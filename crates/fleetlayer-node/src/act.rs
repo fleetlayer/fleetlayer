@@ -98,7 +98,7 @@ pub(crate) async fn here(
     }
     let done = match action {
         SessionAction::Close => {
-            let r = json!({"sessionId": session.session_id});
+            let r = json!({"sessionId": session.manager_session_id()});
             peer.request_within::<_, Value>(
                 fleetlayer_protocol::acp::method::SESSION_CLOSE,
                 &r,
@@ -206,7 +206,7 @@ async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) 
     if session.meta.blocked_prompt().is_some() {
         return Err(busy(format!("{name} is waiting on a prompt: answer it first")));
     }
-    match input_line(&screen(peer, &session.session_id).await?) {
+    match input_line(&screen(peer, session.manager_session_id()).await?) {
         Some(t) if t.is_empty() => {}
         Some(_) => {
             return Err(busy(format!(
@@ -215,7 +215,7 @@ async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) 
         }
         None => return Err(busy(format!("{name} isn't showing an empty prompt, so nothing was typed"))),
     }
-    let keys = |steps| ext::SessionKeys { session_id: session.session_id.clone(), steps };
+    let keys = |steps| ext::SessionKeys { session_id: session.manager_session_id().to_string(), steps };
     peer.request_within::<_, Value>(
         ext::method::SESSION_KEYS,
         &keys(vec![KeyStep::Text(text.to_string())]),
@@ -224,7 +224,7 @@ async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) 
     .await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
     // Read again right before Enter: only a line that is exactly what was typed is submitted.
-    let line = input_line(&screen(peer, &session.session_id).await?);
+    let line = input_line(&screen(peer, session.manager_session_id()).await?);
     if !line.as_deref().is_some_and(|l| reads_as(l, text)) {
         // Someone typed in the same moment. Take back what was typed when it's at the end of the line (where the
         // cursor is), and leave the line alone otherwise, so their own text is never touched.
@@ -321,24 +321,27 @@ async fn answer(
         )));
     }
     let prompt = session.meta.blocked_prompt().filter(|p| p.id == prompt_id).ok_or_else(gone)?.clone();
-    let shown = screen(peer, &session.session_id).await?;
+    let shown = screen(peer, session.manager_session_id()).await?;
     let menu = parse_menu(&shown);
     if !showing(&prompt, &shown, &menu) {
         return Err(gone());
     }
     let steps = keys_for(&prompt, &menu, answers)?;
-    let req = ext::SessionKeys { session_id: session.session_id.clone(), steps };
+    let req = ext::SessionKeys { session_id: session.manager_session_id().to_string(), steps };
     peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &req, Duration::from_secs(20)).await?;
     // A form with several questions, or a multiple choice, ends on a review: submit it once it shows.
     if needs_review(&prompt) {
         tokio::time::sleep(Duration::from_millis(900)).await;
-        let review = screen(peer, &session.session_id).await?;
+        let review = screen(peer, session.manager_session_id()).await?;
         if !review.contains("Submit answers") {
             return Err(RpcError::refused(
                 "the answers went in, but the form's review step didn't show: look at the session before answering again",
             ));
         }
-        let submit = ext::SessionKeys { session_id: session.session_id.clone(), steps: vec![KeyStep::Key("1".into())] };
+        let submit = ext::SessionKeys {
+            session_id: session.manager_session_id().to_string(),
+            steps: vec![KeyStep::Key("1".into())],
+        };
         peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &submit, Duration::from_secs(10)).await?;
     }
     Ok(())
@@ -495,7 +498,7 @@ pub async fn fill_menus(node: std::sync::Arc<Node>) {
             // The menu draws a moment after the hook fires.
             for wait in [300, 1000, 2500] {
                 tokio::time::sleep(Duration::from_millis(wait)).await;
-                let Ok(text) = screen(&peer, &session.session_id).await else { return };
+                let Ok(text) = screen(&peer, session.manager_session_id()).await else { return };
                 let menu = parse_menu(&text);
                 if !menu.is_empty() {
                     node.registry.set_prompt_options(&session.session_id, &prompt_id, menu, "screen").await;

@@ -75,7 +75,9 @@ extension's dialog waits for an answer. Transcripts come from pi's own session f
 
 **OpenCode.** The plugin installs an OpenCode plugin (`~/.config/opencode/plugins/fleetlayer.js`) that does the same
 inside each OpenCode process, through OpenCode's own `session.promptAsync`, so the message appears in the TUI like any
-other. It reports permission requests (with the command) and questions as they happen. OpenCode keeps sessions in
+other. It reports permission requests (with the command) and questions as they happen. OpenCode makes a session only
+at its first prompt, and its TUI takes no prompt from a plugin, so a message to an OpenCode tab that hasn't had one
+yet is typed in (where the node's `typing_fallback` allows it); every message after that arrives through the API. OpenCode keeps sessions in
 SQLite; the plugin reads them with `opencode export`. Tested with OpenCode 1.19; OpenCode 2 (in beta) has a new plugin
 API that the shim doesn't speak yet.
 

@@ -500,18 +500,24 @@ fn add_key(file: &Path, key: &str, value: Value) -> Result<bool, String> {
     Ok(added)
 }
 
-/// Remove `key` from a JSON object file if it still holds `value` (the person may have changed it since).
+/// Remove `key` from a JSON object file if it still holds `value` (the person may have changed it since). A file left
+/// empty by it is deleted (the plugin may have created it).
 fn remove_key(file: &Path, key: &str, value: &Value) -> Result<(), String> {
     if !file.exists() {
         return Ok(());
     }
+    let mut empty = false;
     files::edit_json(file, |r| {
         if r.get(key) == Some(value) {
             r.remove(key);
+            empty = r.is_empty();
         }
         Ok(())
-    })
-    .map(drop)
+    })?;
+    if empty {
+        files::remove(file)?;
+    }
+    Ok(())
 }
 
 /// Session IDs name files here, so only plain ones: letters, digits, `-` and `_`.
@@ -1085,9 +1091,7 @@ mod tests {
         assert_eq!(v[project], "TRUST_FOLDER");
         // A failed start takes it back; a folder the person trusted is never taken back.
         gem.prepare(project, true).unwrap();
-        let v: Value =
-            serde_json::from_slice(&std::fs::read(home.path().join(".gemini/trustedFolders.json")).unwrap()).unwrap();
-        assert!(v.get(project).is_none());
+        assert!(!home.path().join(".gemini/trustedFolders.json").exists(), "a file left empty is removed");
         std::fs::write(home.path().join(".gemini/trustedFolders.json"), format!(r#"{{"{project}":"TRUST_FOLDER"}}"#))
             .unwrap();
         gem.prepare(project, false).unwrap();

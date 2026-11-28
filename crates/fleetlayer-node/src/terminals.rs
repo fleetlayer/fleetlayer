@@ -60,7 +60,7 @@ async fn command(
     let plugin =
         node.plugin(&manager).ok_or_else(|| RpcError::refused(format!("plugin {manager} isn't configured")))?;
     let peer = plugin.peer().await.ok_or_else(|| RpcError::refused(format!("plugin {manager} isn't running")))?;
-    let req = TerminalCommandRequest { session_id: session.session_id.clone(), mode, cols, rows };
+    let req = TerminalCommandRequest { session_id: session.manager_session_id().to_string(), mode, cols, rows };
     peer.request_within(ext::method::TERMINAL_COMMAND, &req, Duration::from_secs(10)).await.map_err(|e| {
         if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
             RpcError::refused(format!("{manager} can't stream terminals"))

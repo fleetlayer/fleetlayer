@@ -20,6 +20,10 @@ pub struct Session {
     pub manager: Option<String>,
     /// A harness plugin that can deliver into it through the agent's own channel.
     pub harness_plugin: Option<String>,
+    /// The ID its session manager knows it by, when that isn't `session_id`: an unnamed session (`@<address>`) a
+    /// harness plugin named (`take_names`). What the node sends the manager (close, keys, screen, terminal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager_id: Option<String>,
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub updated_at: Option<Timestamp>,
@@ -34,6 +38,11 @@ pub struct Ended {
 }
 
 impl Session {
+    /// The ID to send its session manager.
+    pub fn manager_session_id(&self) -> &str {
+        self.manager_id.as_deref().unwrap_or(&self.session_id)
+    }
+
     pub fn running(&self) -> bool {
         self.ended.is_none() && self.meta.running.unwrap_or(true)
     }
@@ -158,6 +167,7 @@ impl Registry {
             match sessions.get_mut(&info.session_id) {
                 Some(to) => {
                     to.manager = from.manager.take();
+                    to.manager_id = Some(unnamed.clone());
                     to.cwd = from.cwd.take().or(to.cwd.take());
                     to.title = from.title.take().or(to.title.take());
                     to.updated_at = from.updated_at.or(to.updated_at);
@@ -170,7 +180,7 @@ impl Registry {
                     to.ended = from.ended;
                 }
                 None => {
-                    from.session_id = info.session_id.clone();
+                    from.manager_id = Some(std::mem::replace(&mut from.session_id, info.session_id.clone()));
                     from.meta.named = Some(true);
                     sessions.insert(info.session_id.clone(), from);
                 }
@@ -183,8 +193,15 @@ impl Registry {
     pub async fn replace(&self, plugin: &str, role: Role, mut list: Vec<SessionInfo>) {
         let now = Timestamp::now();
         let mut sessions = self.sessions.write().await;
+        // For a manager's list: the ID it used for each entry, where an alias names it otherwise.
+        let mut manager_ids: std::collections::HashMap<String, String> = Default::default();
         match role {
-            Role::Manager => list.iter_mut().for_each(|i| i.session_id = self.named(&i.session_id)),
+            Role::Manager => list.iter_mut().for_each(|i| {
+                let named = self.named(&i.session_id);
+                if named != i.session_id {
+                    manager_ids.insert(named.clone(), std::mem::replace(&mut i.session_id, named));
+                }
+            }),
             Role::Harness => self.take_names(plugin, &list, &mut sessions),
         }
         let listed: std::collections::HashSet<String> = list.iter().map(|i| i.session_id.clone()).collect();
@@ -194,6 +211,7 @@ impl Registry {
                 session_id: info.session_id.clone(),
                 manager: None,
                 harness_plugin: None,
+                manager_id: None,
                 cwd: None,
                 title: None,
                 updated_at: None,
@@ -203,6 +221,7 @@ impl Registry {
             match role {
                 Role::Manager => {
                     entry.manager = Some(plugin.into());
+                    entry.manager_id = manager_ids.get(&info.session_id).cloned();
                     entry.cwd = info.cwd.or(entry.cwd.take());
                     entry.title = info.title.or(entry.title.take());
                     entry.updated_at = info.updated_at.or(entry.updated_at);
@@ -301,6 +320,7 @@ impl Registry {
                     session_id: session_id.into(),
                     manager: Some(plugin.into()),
                     harness_plugin: None,
+                    manager_id: None,
                     cwd: None,
                     title: None,
                     updated_at: None,
@@ -509,10 +529,12 @@ mod tests {
         );
         assert_eq!(g.meta.named, Some(true));
         assert_eq!(r.find("@w1:p5").await.len(), 1, "still found by its old name");
+        assert_eq!(g.manager_session_id(), "@w1:p5", "and the manager is asked by the ID it knows");
         // The manager keeps listing it unnamed, and its updates and end land on the named session.
         r.replace("herdr", Role::Manager, vec![unnamed("working")]).await;
         assert!(r.get("@w1:p5").await.is_none());
         assert_eq!(r.get("g1").await.unwrap().status(), Status::Working);
+        assert_eq!(r.get("g1").await.unwrap().manager_session_id(), "@w1:p5", "kept across the manager's lists");
         let e = SessionEnded { session_id: "@w1:p5".into(), at: Timestamp::now(), how: How::TabClosed };
         r.ended(&e).await;
         assert!(!r.get("g1").await.unwrap().running());

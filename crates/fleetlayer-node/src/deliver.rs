@@ -251,6 +251,12 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver) -> Result<Del
     let Some(m) = &session.manager else {
         return Err(RpcError::not_here(format!("no plugin runs session {}", session.session_id)));
     };
+    // The manager by the ID it knows (a session a harness named by its pane is still `@<pane>` to it).
+    if session.manager_id.is_some() {
+        let mut d = d.clone();
+        d.session_id = session.manager_session_id().to_string();
+        return try_plugin(node, m, &d).await;
+    }
     try_plugin(node, m, d).await
 }
 

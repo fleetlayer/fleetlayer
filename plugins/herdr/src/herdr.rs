@@ -193,7 +193,8 @@ fn auto_continue_from(toml_text: &str) -> Option<String> {
 // ---------------------------------------------------------------- events
 
 /// Status changes for every pane, the two close events, and the lifecycle events after which `agent list` reads
-/// differently (a new agent, its session ID arriving, a rename or a move).
+/// differently (a new agent, its session ID arriving, a rename or a move). A herdr that takes these streams every
+/// pane's status change.
 const SUBSCRIPTIONS: &[&str] = &[
     "pane.agent_status_changed",
     "tab.closed",
@@ -205,6 +206,21 @@ const SUBSCRIPTIONS: &[&str] = &[
     "tab.moved",
 ];
 
+/// For a herdr release that wants a pane for `pane.agent_status_changed` and has no `pane.agent_exited` (stock 0.9.5):
+/// status changes arrive in `pane.updated` (each carries the pane's `agent_status`), an ended agent as `pane.exited` or
+/// `pane.closed`.
+const SUBSCRIPTIONS_STOCK: &[&str] = &[
+    "tab.closed",
+    "pane.agent_detected",
+    "pane.updated",
+    "pane.exited",
+    "pane.closed",
+    "pane.moved",
+    "tab.created",
+    "tab.renamed",
+    "tab.moved",
+];
+
 /// One herdr event, in the plugin's terms.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -212,7 +228,7 @@ pub enum Event {
         pane: String,
         status: Status,
     },
-    /// A tab closed, with the session IDs that were running in it.
+    /// A tab closed, with the sessions that were running in it: each by its ID, or `@<pane>` when it had none.
     TabClosed {
         sessions: Vec<String>,
     },
@@ -226,6 +242,8 @@ pub enum Event {
         session: Option<String>,
         tab: Option<String>,
         cwd: Option<String>,
+        /// The pane's agent status, when the event carries it (stock herdr reports status changes this way).
+        status: Option<Status>,
     },
     /// Something `agent list` shows differently now.
     Changed,
@@ -253,13 +271,30 @@ pub fn parse_event(line: &str) -> Event {
             }
             None => Event::Other,
         },
+        // An agent with no session ID yet is the unnamed session `@<pane>`: it ended too.
         "tab_closed" => Event::TabClosed {
             sessions: data
                 .get("agents")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(session_value).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|agent| {
+                            session_value(agent).or_else(|| str_field(agent, "pane_id").map(|p| format!("@{p}")))
+                        })
+                        .collect()
+                })
                 .unwrap_or_default(),
         },
+        "pane_closed" | "pane_exited" => {
+            match str_field(&data, "pane_id").or_else(|| data.get("pane").and_then(|p| str_field(p, "pane_id"))) {
+                Some(pane) => Event::AgentExited {
+                    pane: Some(pane),
+                    session: None,
+                    how: How::AgentExited { final_status: None, terminal_closed: name == "pane_closed" },
+                },
+                None => Event::Changed,
+            }
+        }
         "pane_agent_exited" => Event::AgentExited {
             pane: str_field(&data, "pane_id"),
             session: session_value(&data),
@@ -276,11 +311,12 @@ pub fn parse_event(line: &str) -> Event {
                     session: session_value(&pane),
                     tab: str_field(&pane, "tab_label"),
                     cwd: str_field(&pane, "cwd"),
+                    status: pane.get("agent_status").and_then(Value::as_str).map(|s| parse_status(Some(s))),
                 },
                 None => Event::Changed,
             }
         }
-        "pane_agent_detected" | "pane_moved" | "tab_renamed" | "tab_moved" => Event::Changed,
+        "pane_agent_detected" | "pane_moved" | "tab_renamed" | "tab_moved" | "tab_created" => Event::Changed,
         _ => Event::Other,
     }
 }
@@ -314,11 +350,22 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// Every pane's events: the full set, else the set stock herdr takes.
     pub async fn open(herdr: &str) -> Result<Subscription, SubscribeError> {
+        match Self::open_with(herdr, SUBSCRIPTIONS).await {
+            Err(SubscribeError::Refused(why)) => {
+                tracing::debug!("herdr refused the full subscription ({why}); trying the stock set");
+                Self::open_with(herdr, SUBSCRIPTIONS_STOCK).await
+            }
+            other => other,
+        }
+    }
+
+    async fn open_with(herdr: &str, types: &[&str]) -> Result<Subscription, SubscribeError> {
         let socket = socket_path(herdr).await.map_err(|e| SubscribeError::Unreachable(e.to_string()))?;
         let unreachable = |e: std::io::Error| SubscribeError::Unreachable(e.to_string());
         let mut stream = tokio::net::UnixStream::connect(&socket).await.map_err(unreachable)?;
-        let subs: Vec<Value> = SUBSCRIPTIONS.iter().map(|t| serde_json::json!({"type": t})).collect();
+        let subs: Vec<Value> = types.iter().map(|t| serde_json::json!({"type": t})).collect();
         let req = serde_json::json!({"id": "fleetlayer-herdr", "method": "events.subscribe",
             "params": {"subscriptions": subs}});
         stream.write_all(format!("{req}\n").as_bytes()).await.map_err(unreachable)?;
@@ -394,6 +441,12 @@ pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Opti
         return create_tab_then_start(herdr, open).await;
     }
     AGENT_FLAG.store(1, Ordering::Relaxed);
+    if !out.status.success()
+        && let Some(tab) = timed_out(&out.stderr)
+        && let Some(ready) = ready_anyway(herdr, &open.harness, Some(&tab), None).await
+    {
+        return Ok(ready);
+    }
     if !out.status.success() {
         let mut e = herdr_error(&out.stderr);
         // A start that failed (a resume of a session the agent doesn't have, say) leaves a shell in the tab: close it,
@@ -442,6 +495,12 @@ async fn create_tab_then_start(herdr: &str, open: &OpenSession) -> Result<(Strin
         let _ = run_plain(herdr, &["tab", "rename", &tab, &open.label]).await;
     }
     let out = herdr_output(herdr, &agent_start(open, &pane)).await?;
+    if !out.status.success()
+        && timed_out(&out.stderr).is_some()
+        && let Some(ready) = ready_anyway(herdr, &open.harness, None, Some(&pane)).await
+    {
+        return Ok(ready);
+    }
     if !out.status.success() {
         let mut e = herdr_error(&out.stderr);
         match close_tab(herdr, &tab).await {
@@ -462,11 +521,13 @@ pub fn workspace_create(open: &OpenSession) -> Vec<String> {
     ["workspace", "create", "--label", "fleetlayer", "--cwd", &open.cwd, "--no-focus"].map(String::from).into()
 }
 
-/// `herdr agent start`, waiting up to 110 seconds (inside the two minutes the call is given) for the agent to take
-/// input, with the agent's arguments after `--`.
+/// `herdr agent start`, waiting for the agent to take input, with the agent's arguments after `--`: up to 110 seconds
+/// for Claude Code and Codex (inside the two minutes the call is given; a big resume takes a while), 30 for the others,
+/// whose ready screen herdr doesn't match on every build ([`ready_anyway`] decides then).
 pub fn agent_start(open: &OpenSession, pane: &str) -> Vec<String> {
+    let wait = if matches!(open.harness.as_str(), "claude" | "codex") { "110000" } else { "30000" };
     let mut a: Vec<String> =
-        ["agent", "start", &open.label, "--kind", &open.harness, "--pane", pane, "--timeout", "110000", "--"]
+        ["agent", "start", &open.label, "--kind", &open.harness, "--pane", pane, "--timeout", wait, "--"]
             .map(String::from)
             .into();
     a.extend(open.args.iter().cloned());
@@ -498,6 +559,40 @@ pub fn herdr_error(stderr: &[u8]) -> String {
         Some(l) if failed => format!("{message}: {l}"),
         _ => message,
     }
+}
+
+/// herdr stopped waiting for the agent's ready screen and left the tab open: the tab's ID (empty when herdr didn't
+/// name it).
+fn timed_out(stderr: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(stderr).ok()?;
+    let err = v.get("error")?;
+    if err.get("code")?.as_str()? != "timeout" || err.get("tab_closed") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    Some(err.get("tab_id").and_then(Value::as_str).unwrap_or("").to_string())
+}
+
+/// After herdr gave up waiting for an agent's ready screen (its rules don't match every agent's screen on every
+/// build), its own view of the pane: the same agent running there and waiting for input counts as started. A different
+/// agent, or one still working or blocked, doesn't: the caller then fails the start as before.
+async fn ready_anyway(
+    herdr: &str,
+    harness: &str,
+    tab: Option<&str>,
+    pane: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let sessions = snapshot(herdr).await.ok()?;
+    let found = sessions.into_iter().find(|s| {
+        pane.is_some_and(|p| s.pane == p) || tab.is_some_and(|t| !t.is_empty() && s.tab_id.as_deref() == Some(t))
+    })?;
+    ready_state(&found, harness).then(|| {
+        tracing::info!(pane = %found.pane, "herdr didn't see {harness} ready, but lists it {:?} there: started", found.status);
+        (found.pane.clone(), found.session_id.clone())
+    })
+}
+
+fn ready_state(s: &Session, harness: &str) -> bool {
+    s.harness == harness && matches!(s.status, Status::Idle | Status::Done)
 }
 
 /// The tab a failed start left open, to close.
@@ -713,9 +808,17 @@ mod tests {
                 pane: "w1:p3".into(),
                 session: Some("4f20528f".into()),
                 tab: Some("qd probe".into()),
-                cwd: Some("/Users/x/code/q".into())
+                cwd: Some("/Users/x/code/q".into()),
+                status: Some(Status::Idle),
             }
         );
+        // An agent with no session ID yet ends as its pane's unnamed session.
+        let unnamed =
+            r#"{"data":{"agents":[{"agent":"opencode","pane_id":"w5:p7H"}],"tab_id":"w5:t9"},"event":"tab_closed"}"#;
+        assert_eq!(parse_event(unnamed), Event::TabClosed { sessions: vec!["@w5:p7H".into()] });
+        // Stock herdr's pane events.
+        let gone = r#"{"data":{"pane_id":"w1:p4","workspace_id":"w1"},"event":"pane.closed"}"#;
+        assert!(matches!(parse_event(gone), Event::AgentExited { pane: Some(p), session: None, .. } if p == "w1:p4"));
         assert_eq!(parse_event(r#"{"event":"tab_renamed","data":{"type":"tab_renamed"}}"#), Event::Changed);
         assert_eq!(parse_event(r#"{"event":"some_new_kind","data":{}}"#), Event::Other);
         assert_eq!(parse_event("not json"), Event::Other);
@@ -723,6 +826,33 @@ mod tests {
 
     /// herdr can't start an agent with a first prompt that has newlines in it, so the prompt never goes on the command
     /// line: it's typed with `herdr agent prompt` once the agent takes input, where newlines stay in one turn.
+    #[test]
+    fn a_start_herdr_gave_up_on_counts_only_for_the_same_agent_waiting_for_input() {
+        let err = br#"{"error":{"code":"timeout","message":"timed out waiting for agent startup","tab_id":"w5:t9","tab_closed":false}}"#;
+        assert_eq!(timed_out(err).as_deref(), Some("w5:t9"));
+        assert!(timed_out(br#"{"error":{"code":"agent_start_failed","tab_id":"w5:t9"}}"#).is_none());
+        assert!(timed_out(br#"{"error":{"code":"timeout","tab_closed":true}}"#).is_none());
+        let agents: Envelope<AgentList> = serde_json::from_value(serde_json::json!({"result": {"agents": [
+            {"agent": "opencode", "agent_status": "idle", "pane_id": "w5:p1", "tab_id": "w5:t9"},
+            {"agent": "claude", "agent_status": "idle", "pane_id": "w5:p2", "tab_id": "w5:t8"},
+            {"agent": "pi", "agent_status": "working", "pane_id": "w5:p3", "tab_id": "w5:t7"}
+        ]}}))
+        .unwrap();
+        let s = join(agents.result, TabList { tabs: vec![] });
+        assert!(ready_state(&s[0], "opencode"));
+        assert!(!ready_state(&s[1], "opencode"), "another agent in that pane");
+        assert!(!ready_state(&s[2], "pi"), "still working: not known to take input");
+        let open = |h: &str| OpenSession {
+            label: "t".into(),
+            cwd: "/w".into(),
+            harness: h.into(),
+            args: vec![],
+            prompt: None,
+        };
+        assert!(agent_start(&open("claude"), "w1:p1").contains(&"110000".to_string()));
+        assert!(agent_start(&open("opencode"), "w1:p1").contains(&"30000".to_string()));
+    }
+
     #[test]
     fn the_first_prompt_never_goes_on_the_command_line() {
         let open = OpenSession {

@@ -94,7 +94,8 @@ export const FleetlayerHarness = async ({ client, directory }) => {
           c.write(state());
         } else if (req.type === "deliver") {
           // Only into the session this OpenCode shows now: text never lands in another conversation. No session yet
-          // ("unknown") lets the node type it in; another session ("gone") doesn't.
+          // (OpenCode makes one at the first prompt, and its TUI doesn't take a prompt from a plugin) answers
+          // "unknown", so the node may type it in; another session ("gone") is refused.
           if (!current) {
             c.end(JSON.stringify({ ok: false, code: "unknown", error: "this OpenCode has no session yet" }) + "\n");
             return;

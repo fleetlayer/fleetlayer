@@ -1034,3 +1034,13 @@ managers, machines that sleep.
 - **Two sessions apply Terraform over each other.** A lock per component (one holder per `racks/us`, others free) is a
   lease whose slots count per payload field: `per: component` (leases plugin). A change that touches several takes one
   lease each in sorted order, so two sessions never deadlock. Written: `docs/plugins/leases.md`, the leases skill.
+- **herdr's readiness wait, its event subscription and stock herdr.** On a Mac, `herdr tab create --agent` timed out
+  for pi, OpenCode, Cursor and Gemini CLI with each one's ready prompt on screen, while `herdr pane list` showed the
+  agent idle, so every `fleetlayer session start --harness …` for them failed and closed the tab. The herdr plugin now
+  asks herdr's own view of the pane after such a timeout and accepts only the same agent waiting for input; non-Claude
+  harnesses get 30 seconds instead of 110. Stock herdr 0.9.5 refuses an `events.subscribe` that names
+  `pane.agent_status_changed` without a pane, or `pane.agent_exited` at all, and the whole request fails: the plugin
+  falls back to the types stock herdr knows (status from `pane.updated`, ends from `pane.closed`/`pane.exited`). A
+  closed tab's event names its agents' sessions only when they have IDs, so an unnamed session (`@<pane>`) stayed
+  listed as idle until the plugin ended it too. Where it lives: `plugins/herdr/src/herdr.rs`. Still to write: the
+  herdr guide's note on versions (stock vs a build with `tab create --agent`).

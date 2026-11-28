@@ -21,7 +21,7 @@ use fleetlayer_protocol::acp::{
 };
 use fleetlayer_protocol::ext::{
     self, Deliver, Delivered, How, NodeMeta, OpenSession, OpenedSession, PluginMeta, Roles, SessionEnded,
-    SessionManagerRole, SessionMeta, SessionRenamed, Via, meta_key, unnamed_session_id,
+    SessionManagerRole, SessionMeta, SessionRenamed, Status, Via, meta_key, unnamed_session_id,
 };
 use fleetlayer_protocol::rpc::RpcError;
 use jiff::Timestamp;
@@ -47,6 +47,8 @@ struct Plugin {
     settings: Mutex<Option<Arc<Settings>>>,
     /// The session ID the node knows each pane's session by (`@<pane>` while unnamed), from the last snapshot or event.
     panes: Mutex<HashMap<String, String>>,
+    /// Each pane's last status from `pane.updated` (stock herdr), so a title change isn't taken for a status change.
+    statuses: Mutex<HashMap<String, Status>>,
     events_started: Mutex<bool>,
 }
 
@@ -365,6 +367,9 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
                 panes.retain(|_, s| *s != sid);
                 ended(peer, &sid, How::TabClosed);
             }
+            drop(panes);
+            // And anything the event didn't name: the node reads the list again.
+            changed(peer);
         }
         Event::AgentExited { pane, session, how } => {
             let mut panes = plugin.panes.lock().await;
@@ -377,7 +382,11 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
                 None => changed(peer),
             }
         }
-        Event::Updated { pane, session, tab, cwd } => {
+        Event::Updated { pane, session, tab, cwd, status } => {
+            let status = match status {
+                Some(s) => (plugin.statuses.lock().await.insert(pane.clone(), s) != Some(s)).then_some(s),
+                None => None,
+            };
             let mut panes = plugin.panes.lock().await;
             let known = panes.get(&pane).cloned();
             let sid = match (known, session) {
@@ -395,7 +404,13 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
                 }
             };
             drop(panes);
-            let meta = SessionMeta { tab: tab.clone(), named: Some(!sid.starts_with('@')), ..Default::default() };
+            let meta = SessionMeta {
+                tab: tab.clone(),
+                named: Some(!sid.starts_with('@')),
+                status,
+                status_changed_at: status.map(|_| Timestamp::now()),
+                ..Default::default()
+            };
             update(peer, &sid, meta, tab);
             if cwd.is_some() {
                 // ACP carries cwd only on list entries, so a moved session is re-read.

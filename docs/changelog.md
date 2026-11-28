@@ -26,6 +26,14 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Presence** notices a desk that stopped reporting: with the `fleet.query` grant, a desk whose node has been linked
   for 10 minutes without a report from its desk source is a problem in the authority's status (and its node's
   heartbeat), so a desk source that isn't running, or whose reports can't reach the authority, alerts.
+- **Starting pi, OpenCode, Gemini CLI and Cursor sessions** (`fleetlayer session start --harness …`) works where herdr
+  doesn't recognise their ready screen: after herdr stops waiting, its own view of the pane decides (the same agent,
+  waiting for input), and herdr is given 30 seconds for them instead of 110.
+- **herdr:** stock herdr 0.9.5 streams events again (the plugin subscribes to the events it knows instead of polling),
+  and a closed tab ends the sessions in it that had no ID yet, which stayed listed as idle.
+- `fleetlayer session close`, keys, screen reads and `fleetlayer attach` reach a session a harness plugin named by
+  its pane (Gemini CLI in herdr), which failed with "isn't running in herdr".
+- The harness plugins delete a trust file they leave empty.
 
 ## v0.4.2 (29 November 2026)
 
