@@ -36,6 +36,11 @@ const AHEAD_MAX: SignedDuration = SignedDuration::from_hours(24 * 366 * 2);
 const PLANS_MAX: usize = 50;
 /// Desk reports from nodes that aren't that person's desk are logged once per (person, node), for this many pairs.
 const IGNORED_MAX: usize = 100;
+/// A desk whose node has been linked this long without a report from its desk source is a problem: the source isn't
+/// running there, or its reports don't reach the authority. A node that sleeps is unlinked, so a night is no problem.
+pub const DESK_SILENT: SignedDuration = SignedDuration::from_mins(10);
+/// How often the authority asks which nodes are linked.
+const FLEET_EVERY: SignedDuration = SignedDuration::from_secs(60);
 /// Events that keep failing this long are a problem.
 const EVENTS_FAILING: SignedDuration = SignedDuration::from_mins(10);
 
@@ -45,6 +50,8 @@ pub trait Node: Send + Sync {
     async fn publish(&self, event: Event) -> Result<(), RpcError>;
     fn readings(&self, readings: Vec<Reading>);
     fn status(&self, problem: Option<String>, detail: Value);
+    /// The fleet's nodes and whether each is linked (`_fleetlayer.dev/fleet/query`, grant `fleet.query`).
+    async fn fleet(&self) -> Result<Value, RpcError>;
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +116,12 @@ struct Inner {
     events_failing: Option<(Timestamp, String)>,
     subscribe_problem: Option<String>,
     last_round: Option<Timestamp>,
+    /// Since when each desk node has been linked without a break, as the fleet last said.
+    online_since: BTreeMap<String, Timestamp>,
+    fleet_checked: Option<Timestamp>,
+    /// The fleet can't be read (no `fleet.query` grant): the silent-desk check is off.
+    fleet_off: bool,
+    desk_problem: Option<String>,
 }
 
 pub struct Authority {
@@ -142,6 +155,10 @@ impl Authority {
                 events_failing: None,
                 subscribe_problem: None,
                 last_round: None,
+                online_since: BTreeMap::new(),
+                fleet_checked: None,
+                fleet_off: false,
+                desk_problem: None,
             }),
             announcing: Mutex::new(()),
         });
@@ -238,9 +255,42 @@ impl Authority {
 
     pub async fn round_at(&self, now: Timestamp) {
         let _one = self.announcing.lock().await;
+        let due = {
+            let i = self.inner.lock().await;
+            !i.fleet_off && i.fleet_checked.is_none_or(|t| now.duration_since(t) >= FLEET_EVERY)
+        };
+        if due {
+            let fleet = self.node.fleet().await;
+            let mut i = self.inner.lock().await;
+            match fleet {
+                Ok(v) => {
+                    i.fleet_checked = Some(now);
+                    let online: BTreeSet<&str> = v["nodes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|n| n["online"] == true)
+                        .filter_map(|n| n["name"].as_str())
+                        .collect();
+                    let desks: BTreeSet<String> = i.settings.people.values().flat_map(|p| p.desks.clone()).collect();
+                    i.online_since.retain(|n, _| online.contains(n.as_str()) && desks.contains(n));
+                    for d in desks.into_iter().filter(|d| online.contains(d.as_str())) {
+                        i.online_since.entry(d).or_insert(now);
+                    }
+                }
+                Err(e) if e.code == fleetlayer_protocol::rpc::code::REFUSED => {
+                    tracing::info!("the silent-desk check is off: {} (grant fleet.query to turn it on)", e.message);
+                    i.fleet_off = true;
+                    i.online_since.clear();
+                }
+                // Not linked now, or slow: try again next round, and keep what's known.
+                Err(e) => tracing::debug!("reading the fleet: {}", e.message),
+            }
+        }
         let (readings, events) = {
             let mut i = self.inner.lock().await;
             self.reload(&mut i);
+            i.desk_problem = silent_desks(&i, now);
             let (readings, events) = self.decide_all(&mut i, now, true);
             i.last_round = Some(now);
             (readings, events)
@@ -350,6 +400,7 @@ impl Authority {
         problems.extend(i.settings_problem.clone());
         problems.extend(i.save_problem.clone());
         problems.extend(i.subscribe_problem.clone());
+        problems.extend(i.desk_problem.clone());
         if let Some((since, e)) = &i.events_failing
             && now.duration_since(*since) >= EVENTS_FAILING
         {
@@ -540,6 +591,31 @@ impl Authority {
 pub fn shared(view: &Value) -> Value {
     json!({"person": view["person"], "state": view["state"], "since": view["since"], "until": view["until"],
         "at": view["at"]})
+}
+
+/// Desks whose node has been linked for `DESK_SILENT` with no report in that time, as one line.
+fn silent_desks(i: &Inner, now: Timestamp) -> Option<String> {
+    let lines: Vec<String> = i
+        .online_since
+        .iter()
+        .filter(|(_, since)| now.duration_since(**since) >= DESK_SILENT)
+        .filter_map(|(node, since)| {
+            let last = i.desks.iter().filter(|((_, n), _)| n == node).map(|(_, d)| d.at).max();
+            if last.is_some_and(|t| now.duration_since(t) < DESK_SILENT) {
+                return None;
+            }
+            let heard = match last {
+                Some(t) => format!("its last report was at {}", t.round(jiff::Unit::Second).unwrap_or(t)),
+                None => "it hasn't reported since the authority started".to_string(),
+            };
+            Some(format!(
+                "{node} has been linked since {} but its desk source is silent ({heard}): is presence-desk running \
+                 there, and may this node read {node}?",
+                since.round(jiff::Unit::Second).unwrap_or(*since)
+            ))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("; "))
 }
 
 fn desks_of(i: &Inner, person: &str) -> Vec<Desk> {

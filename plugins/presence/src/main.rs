@@ -134,6 +134,10 @@ impl authority::Node for ToNode {
     fn status(&self, problem: Option<String>, detail: Value) {
         self.0.notify(ext::method::PLUGIN_STATUS, &PluginStatusReport { problem, detail });
     }
+
+    async fn fleet(&self) -> Result<Value, RpcError> {
+        self.0.request_within(ext::method::FLEET_QUERY, &json!({}), NODE_TIMEOUT).await
+    }
 }
 
 fn initialized(name: &str, title: &str) -> Result<Value, RpcError> {

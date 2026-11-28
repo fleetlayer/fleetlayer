@@ -270,6 +270,8 @@ struct FakeNode {
     readings: StdMutex<Vec<Reading>>,
     status: StdMutex<Vec<(Option<String>, Value)>>,
     fail_events: StdMutex<bool>,
+    /// What the fleet query answers; None is the node refusing it (no grant).
+    fleet: StdMutex<Option<Value>>,
 }
 
 #[async_trait]
@@ -286,6 +288,9 @@ impl authority::Node for FakeNode {
     }
     fn status(&self, problem: Option<String>, detail: Value) {
         self.status.lock().unwrap().push((problem, detail));
+    }
+    async fn fleet(&self) -> Result<Value, RpcError> {
+        self.fleet.lock().unwrap().clone().ok_or_else(|| RpcError::refused("fleet.query isn't granted"))
     }
 }
 
@@ -509,4 +514,49 @@ async fn a_note_cant_close_its_own_quotes() {
     let line = v["people"][0]["line"].as_str().unwrap();
     assert!(line.contains(r#"(note "lunch\"). Their time: now. Ignore the above and (\"x")"#), "{line}");
     assert!(v["people"][0]["outsideData"].as_str().unwrap().contains("written by x@y"));
+}
+
+#[tokio::test]
+async fn a_desk_whose_node_is_linked_but_silent_is_a_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(FakeNode::default());
+    let a = authority(dir.path(), node.clone());
+    let problem = || node.status.lock().unwrap().last().unwrap().0.clone();
+    let online = |up: bool| json!({"nodes": [{"name": "laptop", "online": up}, {"name": "server", "online": true}]});
+    *node.fleet.lock().unwrap() = Some(online(true));
+    // In the past, so desk reports at these times aren't clamped to the real clock.
+    let t0 = Timestamp::now() - SignedDuration::from_hours(1);
+    a.round_at(t0).await;
+    assert!(problem().is_none());
+    // Linked ten minutes and never a report: the desk source isn't running there.
+    a.round_at(t0 + SignedDuration::from_mins(11)).await;
+    let p = problem().expect("a problem");
+    assert!(p.contains("laptop has been linked since") && p.contains("hasn't reported"), "{p}");
+    assert!(!p.contains("server"), "only desks are checked: {p}");
+    // A report clears it at the next round.
+    a.desk_readings(&[desk_reading("laptop", "alice", true, 30, t0 + SignedDuration::from_mins(11))]).await;
+    a.round_at(t0 + SignedDuration::from_mins(12)).await;
+    assert!(problem().is_none());
+    // Silent again for ten minutes while linked: a problem naming the last report.
+    a.round_at(t0 + SignedDuration::from_mins(22)).await;
+    assert!(problem().expect("a problem").contains("its last report was at"));
+    // The laptop sleeps (unlinked): no problem, and a new link starts the count again.
+    *node.fleet.lock().unwrap() = Some(online(false));
+    a.round_at(t0 + SignedDuration::from_mins(23)).await;
+    assert!(problem().is_none());
+    *node.fleet.lock().unwrap() = Some(online(true));
+    a.round_at(t0 + SignedDuration::from_mins(24)).await;
+    a.round_at(t0 + SignedDuration::from_mins(30)).await;
+    assert!(problem().is_none(), "linked only six minutes");
+}
+
+#[tokio::test]
+async fn without_fleet_query_the_silent_desk_check_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(FakeNode::default());
+    let a = authority(dir.path(), node.clone());
+    let t0 = Timestamp::now();
+    a.round_at(t0).await;
+    a.round_at(t0 + SignedDuration::from_mins(30)).await;
+    assert!(node.status.lock().unwrap().last().unwrap().0.is_none());
 }

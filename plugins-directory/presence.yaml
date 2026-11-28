@@ -12,12 +12,12 @@ command: fleetlayer-presence
 platforms: [linux, macos]
 min_fleetlayer: 0.4.2
 protocol: 1
-grants: [reading.subscribe, reading.publish, event.publish]
+grants: [reading.subscribe, reading.publish, event.publish, fleet.query]
 config: |
   plugins:
     - name: presence
       command: fleetlayer-presence
-      grants: [reading.subscribe, reading.publish, event.publish]
+      grants: [reading.subscribe, reading.publish, event.publish, fleet.query]
       # people go in ~/.config/fleetlayer/presence.yaml
   tools:
     - name: presence

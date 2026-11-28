@@ -21,6 +21,12 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A node installed before 26 November 2026** wrote its versioned path into its service file, so it kept running the
   old binary after updating. Rerun the installer, then `fleetlayer-node install`.
 
+## Unreleased
+
+- **Presence** notices a desk that stopped reporting: with the `fleet.query` grant, a desk whose node has been linked
+  for 10 minutes without a report from its desk source is a problem in the authority's status (and its node's
+  heartbeat), so a desk source that isn't running, or whose reports can't reach the authority, alerts.
+
 ## v0.4.2 (29 November 2026)
 
 - **Upgrading:** back up the control plane's database (migrations 0031 to 0033 run on start). The first start

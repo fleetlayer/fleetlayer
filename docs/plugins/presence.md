@@ -31,7 +31,7 @@ On the always-on machine, in `node.yaml`:
 plugins:
   - name: presence
     command: fleetlayer-presence
-    grants: [reading.subscribe, reading.publish, event.publish]
+    grants: [reading.subscribe, reading.publish, event.publish, fleet.query]
     config:                                   # all optional
       settings: ~/.config/fleetlayer/presence.yaml
       state_dir: ~/.local/state/fleetlayer/presence
@@ -51,7 +51,8 @@ tools:
 ```
 
 What each grant is for: `reading.subscribe` to hear the desks, `reading.publish` for the `presence` reading,
-`event.publish` for changes on the `presence` channel.
+`event.publish` for changes on the `presence` channel, `fleet.query` to notice a desk that stopped reporting (below;
+leave it out and that check is off).
 
 Then the people, in the settings file:
 
@@ -207,8 +208,9 @@ in `stated.by`, the plans' `by` and a look's "reported by".
 
 The authority reports its status every 15 seconds (`fleetlayer status`, the `plugin.status` reading), and a problem
 when its settings have mistakes, its state can't be saved, it can't hear desk reports, events have failed for 10
-minutes, or a round hasn't finished in 3 minutes. The node's heartbeat carries it, so a stopped or stuck authority
-alerts like any failing plugin. The desk source reports a problem when it can't read the desk for a minute. A desk
+minutes, a round hasn't finished in 3 minutes, or a desk's node has been linked for 10 minutes without a report from
+its desk source (the source isn't running there, or its reports can't reach the authority; needs `fleet.query`). The
+node's heartbeat carries it, so a stopped or stuck authority alerts like any failing plugin. The desk source reports a problem when it can't read the desk for a minute. A desk
 that's simply off (a laptop asleep) isn't a problem: its reports go stale, and the person shows as away with "laptop
 silent since 18:02".
 
