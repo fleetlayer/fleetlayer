@@ -288,7 +288,7 @@ passkey: keep it in a service that runs under its own Unix user, with the token 
 ### Starting sessions
 
 `fleetlayer session start|resume` asks its node on the local socket: `node/session_open` `{tab?, cwd?, harness?,
-prompt?, resume?, model?, effort?, on?, why?, caller?}` → `{node, tab, address, sessionId, promptError}`. For another node it goes
+prompt?, resume?, model?, effort?, notify?, on?, why?, caller?}` → `{node, tab, address, sessionId, promptError}`. For another node it goes
 through the control plane (`link/session_start` → `link/session_serve`, [link.md](link.md)), checked as `start` on
 `<tab>@<node>`. The node that runs the session then:
 
@@ -311,9 +311,38 @@ goes in as it is.
 
 - `close` and `cancel` on a session that isn't there answer `-32010`.
 
+### Parents: who started a session
+
+Every start, resume and handoff made by a session, a plugin or a shell records who made it as the new session's
+parent: the control plane for starts that go through it (another node, every plugin's start, handoffs), and the node
+itself for its own (`link/session_parent`, [link.md](link.md)). `/v1/fleet` and `link/fleet` show it on the child as
+`parent` `{subject, kind, via, notify, at, notifiedAt?, notice?}`: `subject` is `<tab>@<node>`, `plugin:<name>@<node>`
+or `-@<node>`; `kind` is `session`, `plugin` or `shell`; `via` is `start`, `resume` or `handoff`. A later start in the
+same tab replaces it, and it's kept 30 days. `link/fleet` leaves `parent` out for a caller that may not see the parent
+session. `session.status` events carry the parent's subject in `body.parent`.
+
+`notify` (`done` by default, `blocked`, `off`; `fleetlayer session start --notify …`, `--no-notify`) says when the
+parent hears from its child:
+
+- `done`: once, when the child is done (it finished a turn after having worked, with no background work left) or gone,
+  whichever comes first. Its idle before its first turn doesn't count.
+- `blocked`: also each time it's blocked on a prompt (not counted as the one notice).
+- `off`: never. A shell (`-`) is recorded as the starter and never told.
+
+The notice is a message from the child (`from` is the child; `subkind` `session.child_done`, `session.child_blocked`
+or `session.child_gone`), decided as the child messaging its parent, quietly: a rule that refuses it, or one that
+would ask, drops it (nobody waits on an approval for a notice), and the audit log says so. A start with a first prompt
+counts as the parent's message, so the reply window (24 hours) is open, as for any message, past `only:` rules but not
+past a `deny`. The text is Fleetlayer's own lines saying what happened, then, for a parent the policy lets `read` the child, the
+child's last message (from its transcript, read on its node, secrets redacted there, at most 2000 bytes) and its
+latest summary, each quoted line by line as outside data written by the child, plus the outside-data notice when the child reads untrusted input. A plugin
+parent gets it as an event delivery instead. Either way it's kept as an event on `session.status` with its delivery
+result, so a parent that was offline reads it with `fleetlayer events`; one that has gone just never reads it.
+Knowing a parent grants nothing: reading the child's transcript is still up to the policy.
+
 **A plugin starts sessions** (a runner carrying out an approved "start a session for this" action) with
-`_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, why?}` → the same
-answer, with the grant `session.start`. It always goes through the control plane, even for its own node (`on` defaults
+`_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, notify?, why?}` → the
+same answer, with the grant `session.start`. It always goes through the control plane, even for its own node (`on` defaults
 to it), so the policy decides `start` for `plugin:<name>@<node>`, an `ask:` rule waits for the person's approval like
 any other (bound to the whole start: node, tab, folder, harness, model, effort, resumed session, prompt hash), the policy's start limits apply (`starts_per_hour`, `starts_per_day` in `limits:`), and it's audited. The
 `prompt` arrives as a message from the plugin. A node that isn't linked can't. Calls on the node's socket are decided as
@@ -689,7 +718,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/plugin/status` `{problem, detail}` | A notification: whether this plugin does its job (below) |
 | `_fleetlayer.dev/session/answer` `{to, prompt, answers, why?}` | Answer a session's blocked prompt, here or on another node (grant `session.answer`; [Blocked prompts](#blocked-prompts-what-a-session-waits-for-and-answering-it)) |
 | `_fleetlayer.dev/session/close` `{to, why?}` | Close a session, here or on another node (grant `session.close`) |
-| `_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, why?}` | Start or resume a session, always decided by the control plane as the plugin, with the policy's start limits (grant `session.start`; [Starting sessions](#starting-sessions)) |
+| `_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, notify?, why?}` | Start or resume a session, always decided by the control plane as the plugin, with the policy's start limits (grant `session.start`; [Starting sessions](#starting-sessions)). The plugin is its parent: it gets a `session.child_done` event when it's done unless `notify` is `off` ([Parents](#parents-who-started-a-session)) |
 | `_fleetlayer.dev/session/command` `{to, command, why?}` | Type an allowlisted slash command into an idle session, here or on another node (grant `session.command`) |
 
 Each is allowed only if the node's config grants it to that plugin (`grants:` in its plugin section), and the control

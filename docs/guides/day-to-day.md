@@ -216,6 +216,15 @@ harnesses:
 the reply line), unless you typed it in a shell on that same machine. From an agent that reads strangers' text, it
 arrives marked as outside data.
 
+**The session that starts another hears when it's done.** Start a session from an agent and you get one message
+when it has finished its work (or its tab closes): "review@server, the session you started, is done", with its last
+message and latest summary quoted as outside data (when the policy lets you read that session). Don't poll it or set a watch for that. `--notify blocked` also tells
+you each time it's waiting on a prompt; `--no-notify` (or `--notify off`) tells you nothing. A start from your own
+shell is recorded but tells nobody. `fleetlayer fleet` shows who started each session ("started by planning@laptop"),
+`fleetlayer fleet --tree` puts each under its parent, and the dashboard's Sessions page says it too. The notice is a
+message from the child, so the access policy decides it like one: a rule that keeps that agent from messaging you
+drops it.
+
 **Across machines it's under the access policy**: the verb is `start`, on `<tab>@<node>` (a resume without `--tab`
 shows the session ID in place of the tab, so write rules on `*@<node>`). The tab name is shown to you in the approval,
 so it may not hold `@`, `:`, line breaks or invisible characters; that rules out emoji built with zero-width joiners or

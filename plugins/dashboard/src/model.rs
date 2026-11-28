@@ -100,6 +100,8 @@ pub struct Session {
     pub ended: Option<Value>,
     pub node: String,
     pub summary: Option<Value>,
+    /// The session, plugin or shell that started it (`{subject, kind, via, at}`), when the control plane recorded it.
+    pub parent: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -137,6 +139,17 @@ impl Session {
 
     pub fn sentence(&self) -> Option<&str> {
         self.summary.as_ref()?.get("sentence")?.as_str()
+    }
+
+    /// `started by planning@laptop` (or resumed, handed off), when it has a recorded parent.
+    pub fn parent_line(&self) -> Option<String> {
+        let p = self.parent.as_ref()?;
+        let who = p["subject"].as_str()?;
+        Some(match p["via"].as_str() {
+            Some("resume") => format!("resumed by {who}"),
+            Some("handoff") => format!("handed off by {who}"),
+            _ => format!("started by {who}"),
+        })
     }
 
     pub fn harness(&self) -> &str {

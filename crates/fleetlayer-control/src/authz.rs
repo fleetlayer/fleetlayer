@@ -1096,6 +1096,35 @@ pub async fn may_see(app: &App, _home: &str, who: &str, target: &str) -> bool {
     true
 }
 
+/// Whether `who` may message `target` without asking anyone, decided quietly (nothing filed, nothing audited here): a
+/// rule that asks counts as no. `reply`: `target` messaged `who` within the reply window. For a notice nobody waits
+/// on (a child telling its parent it's done), never worth an approval request.
+pub async fn may_message(app: &App, _home: &str, who: &str, target: &str, reply: bool) -> bool {
+    let Ok(fleet) = app.authz.fleet(&app.db).await else { return false };
+    let deciders = fleet.deciders(who, target);
+    if deciders.is_empty() {
+        return false;
+    }
+    for tenant in deciders {
+        let scope = Scope { fleet: &fleet, tenant };
+        let allowed = match app.authz.policy(&app.db, &tenant.id).await {
+            Ok(Some(p)) => {
+                matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None))
+                    && p.decide_in(Some(scope), who, "message", target, reply).is_ok_and(|d| d.allowed)
+            }
+            Ok(None) => {
+                builtin().refused_up_front(scope, who, target).is_none()
+                    && (reply || crate::acl::allowed(&app.db, &tenant.id, who, target).await.unwrap_or(false))
+            }
+            Err(_) => false,
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    true
+}
+
 /// Whether `who` may read `target`, for filtering lists (no audit entry or event per filtered item): every tenant
 /// that decides it must allow it.
 pub async fn may_read(app: &App, _home: &str, who: &str, target: &str) -> bool {

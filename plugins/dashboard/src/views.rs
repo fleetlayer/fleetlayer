@@ -691,7 +691,11 @@ pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>) -> String {
                 x.prompt_line()
                     .map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p)))
                     .unwrap_or_default(),
-                esc(x.sentence().unwrap_or("")),
+                esc(&[x.parent_line(), x.sentence().map(str::to_string)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ")),
                 esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), c.now)),
             );
         }

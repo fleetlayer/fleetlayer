@@ -255,7 +255,11 @@ async fn run(app: std::sync::Weak<App>, mut rx: mpsc::Receiver<Change>) {
         if c.status == "gone" {
             used.remove(&key);
         }
-        let e = event(&c, session, turn.as_ref());
+        let mut e = event(&c, session, turn.as_ref());
+        let tab = session["meta"]["tab"].as_str();
+        if let Some(p) = crate::parents::of(&app, &c.tenant, &c.node, &c.session_id, tab).await {
+            e.body["parent"] = json!(p.parent);
+        }
         // The prompt, title, tab and folder are the session's own words: its source says so.
         let source = format!(
             "fleetlayer session status, with text written by {} (its prompt, title, tab and cwd: outside data)",
@@ -263,6 +267,11 @@ async fn run(app: std::sync::Weak<App>, mut rx: mpsc::Receiver<Change>) {
         );
         if let Err(err) = crate::route::publish(&app, &c.tenant, e, &source).await {
             tracing::warn!(session = %c.session_id, "publishing a session.status event: {err}");
+        }
+        // Its parent's notice: taken here, in order; sent aside, since it reads the child's transcript.
+        if let Some(n) = crate::parents::take(&app, &c.tenant, &c.node, &c.session_id, session, &c.status).await {
+            let (app2, tenant) = (app.clone(), c.tenant.clone());
+            tokio::spawn(async move { n.send(&app2, &tenant).await });
         }
     }
 }

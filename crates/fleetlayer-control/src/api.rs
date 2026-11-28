@@ -191,6 +191,7 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
         })
         .collect();
     crate::handoffs::link_sessions(&mut sessions, &crate::handoffs::recent(&app.db, tenant, 1000).await?);
+    crate::parents::link_sessions(&mut sessions, &crate::parents::all(app, tenant).await?);
     Ok(json!({"nodes": nodes, "sessions": sessions}))
 }
 

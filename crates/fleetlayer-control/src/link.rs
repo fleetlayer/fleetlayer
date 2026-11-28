@@ -883,6 +883,14 @@ impl Handler for FromNode {
                             s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or_default().to_string();
                         let target = format!("{name}@{node}");
                         if node == self.node || crate::authz::may_see(app, tenant, &me, &target).await {
+                            let mut s = s;
+                            // Its parent's name only to a caller that may see the parent too.
+                            if let Some(parent) = s["parent"]["subject"].as_str().map(str::to_string) {
+                                let theirs = crate::route::split_target(&parent).is_some_and(|(_, n)| n == self.node);
+                                if !theirs && !crate::authz::may_see(app, tenant, &me, &parent).await {
+                                    s.as_object_mut().map(|o| o.remove("parent"));
+                                }
+                            }
                             list.push(s);
                         }
                     }
@@ -1012,6 +1020,10 @@ impl Handler for FromNode {
                     }
                     r
                 }
+                Err(e) => Err(e.into()),
+            },
+            l::method::SESSION_PARENT => match serde_json::from_value::<l::SessionParent>(p) {
+                Ok(sp) => crate::parents::from_node(&self.app, tenant, node, sp).await,
                 Err(e) => Err(e.into()),
             },
             l::method::READINGS => {

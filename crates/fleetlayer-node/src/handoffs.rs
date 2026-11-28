@@ -32,6 +32,8 @@ pub struct Ask {
     pub prompt: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// When the caller hears from the new session (default: once it's done).
+    pub notify: Option<fleetlayer_protocol::link::Notify>,
     pub why: Option<String>,
 }
 
@@ -71,6 +73,7 @@ pub async fn start(node: &Node, ask: Ask, caller: Option<&Session>) -> Result<Ha
         resume: None,
         model: ask.model,
         effort: ask.effort,
+        notify: ask.notify,
     };
     let req = SessionHandoff {
         id,

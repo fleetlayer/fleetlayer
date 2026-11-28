@@ -48,7 +48,24 @@ pub async fn open(
         let (from, reply_to) = sender(node, caller);
         spec.prompt = Some(crate::deliver::render_message(&from, &text, reply_to.as_deref()));
     }
-    let Some(target) = target else { return here(node, spec).await };
+    let Some(target) = target else {
+        let (notify, prompted, via) =
+            (spec.notify, spec.prompt.is_some(), if spec.resume.is_some() { "resume" } else { "start" });
+        let started = here(node, spec).await?;
+        // Who started it, for the control plane to record (starts through it are recorded there).
+        if let Some(peer) = node.link.peer().await {
+            let p = l::SessionParent {
+                tab: started.tab.clone(),
+                session_id: started.session_id.clone(),
+                caller: caller.and_then(Session::tab).unwrap_or("-").to_string(),
+                via: via.into(),
+                notify,
+                prompted,
+            };
+            peer.notify(l::method::SESSION_PARENT, &p);
+        }
+        return Ok(started);
+    };
     let peer = node.link.peer().await.ok_or_else(|| {
         RpcError::not_here(format!("{target} is another node, and {} isn't linked to a control plane now", node.name))
     })?;

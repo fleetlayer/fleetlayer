@@ -23,6 +23,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Sessions know who started them, and tell them when they're done.** Every start, resume and handoff made by a
+  session, a plugin or a shell records its parent: `fleetlayer fleet` says "started by planning@laptop", `fleetlayer
+  fleet --tree` puts each session under its parent, and `/v1/fleet`, `--json`, the dashboard's Sessions page,
+  `session.status` events and `fleetlayer transcript` show it. The session that started it gets one message from the
+  child when it's done or gone, with its last message and summary quoted as outside data; `--notify blocked` also
+  says when it waits on a prompt, `--no-notify` turns it off (`notify` for a plugin's start). The notice is decided as
+  the child messaging its parent, and kept for catch-up. **Upgrading:** back up the control plane's database
+  (migration 0034 runs on start); nodes record their own local starts once they're updated too.
 - **Presence** notices a desk that stopped reporting: with the `fleet.query` grant, a desk whose node has been linked
   for 10 minutes without a report from its desk source is a problem in the authority's status (and its node's
   heartbeat), so a desk source that isn't running, or whose reports can't reach the authority, alerts.

@@ -85,8 +85,13 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// Every node and session in the fleet, from the control plane.
-    Fleet,
+    /// Every node and session in the fleet, from the control plane, each with the session that started it (its
+    /// parent).
+    Fleet {
+        /// Each session under the session that started it, instead of under its node.
+        #[arg(long)]
+        tree: bool,
+    },
     /// The newest readings of these kinds (`claude.usage`, `claude.token_health`...) from every node this one may
     /// read, one line each; --json for the whole readings.
     Readings {
@@ -329,6 +334,8 @@ enum SessionCommand {
         /// How hard it thinks: low, medium, high, xhigh or max, as the agent accepts. Default: its own.
         #[arg(long)]
         effort: Option<String>,
+        #[command(flatten)]
+        notify: NotifyArgs,
         /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
@@ -403,6 +410,8 @@ enum SessionCommand {
         model: Option<String>,
         #[arg(long)]
         effort: Option<String>,
+        #[command(flatten)]
+        notify: NotifyArgs,
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -434,9 +443,29 @@ enum SessionCommand {
         /// How hard it thinks from now on: low, medium, high, xhigh or max. Default: its own.
         #[arg(long)]
         effort: Option<String>,
+        #[command(flatten)]
+        notify: NotifyArgs,
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+}
+
+/// When the session that starts another (its parent) hears from it.
+#[derive(clap::Args, Debug, Clone, Default)]
+struct NotifyArgs {
+    /// When you hear from it: done (the default: once, when it has finished its work or gone, with its last message),
+    /// blocked (also each time it's blocked on a prompt), or off. Only a session or a plugin that starts it hears.
+    #[arg(long, value_parser = ["done", "blocked", "off"], conflicts_with = "no_notify")]
+    notify: Option<String>,
+    /// Never hear from it (the same as --notify off).
+    #[arg(long)]
+    no_notify: bool,
+}
+
+impl NotifyArgs {
+    fn value(&self) -> Option<&str> {
+        if self.no_notify { Some("off") } else { self.notify.as_deref() }
+    }
 }
 
 #[derive(clap::Args)]
@@ -1239,6 +1268,79 @@ fn print_hits(v: &Value) {
 }
 
 /// The session this command runs in, from the environment its harness and session manager set.
+/// ` (started by <parent>)` for a session with a recorded parent, else nothing.
+fn started_by(s: &Value) -> String {
+    match (s["parent"]["subject"].as_str(), s["parent"]["via"].as_str()) {
+        (Some(p), Some("resume")) => format!(" (resumed by {p})"),
+        (Some(p), Some("handoff")) => format!(" (handed off by {p})"),
+        (Some(p), _) => format!(" (started by {p})"),
+        _ => String::new(),
+    }
+}
+
+/// The fleet's running sessions as a tree: each under the session that started it, the rest at the top.
+fn fleet_tree(v: &Value) -> String {
+    let running: Vec<&Value> =
+        v["sessions"].as_array().into_iter().flatten().filter(|s| s["ended"].is_null()).collect();
+    let name = |s: &Value| {
+        format!(
+            "{}@{}",
+            s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or("-"),
+            s["node"].as_str().unwrap_or("?")
+        )
+    };
+    let names: std::collections::HashSet<String> = running.iter().map(|s| name(s)).collect();
+    let parent_of = |s: &Value| s["parent"]["subject"].as_str().filter(|p| names.contains(*p)).map(str::to_string);
+    let mut out = String::new();
+    fn walk(
+        out: &mut String,
+        at: &str,
+        depth: usize,
+        running: &[&Value],
+        name: &dyn Fn(&Value) -> String,
+        parent_of: &dyn Fn(&Value) -> Option<String>,
+        seen: &mut std::collections::HashSet<String>,
+    ) {
+        for s in running.iter().filter(|s| parent_of(s).as_deref() == Some(at)) {
+            let n = name(s);
+            if !seen.insert(n.clone()) {
+                continue;
+            }
+            out.push_str(&format!(
+                "{}{:<24} {:<8} {}\n",
+                "  ".repeat(depth),
+                n,
+                s["meta"]["status"].as_str().unwrap_or("unknown"),
+                s["summary"]["sentence"].as_str().unwrap_or("")
+            ));
+            walk(out, &n, depth + 1, running, name, parent_of, seen);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for s in running.iter().filter(|s| parent_of(s).is_none()) {
+        let n = name(s);
+        seen.insert(n.clone());
+        out.push_str(&format!(
+            "{:<24} {:<8} {}{}\n",
+            n,
+            s["meta"]["status"].as_str().unwrap_or("unknown"),
+            s["summary"]["sentence"].as_str().unwrap_or(""),
+            started_by(s)
+        ));
+        walk(&mut out, &n, 1, &running, &name, &parent_of, &mut seen);
+    }
+    // A loop of parents (a tab started again by its own child) has no top: show what's left flat.
+    for s in running.iter().filter(|s| !seen.contains(&name(s))) {
+        out.push_str(&format!(
+            "{:<24} {}{}\n",
+            name(s),
+            s["meta"]["status"].as_str().unwrap_or("unknown"),
+            started_by(s)
+        ));
+    }
+    out
+}
+
 fn caller() -> Value {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     json!({
@@ -1414,29 +1516,58 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Sessions { all } => {
             let v: Value = peer.request("node/sessions", &json!({})).await?;
             let node = v["node"].as_str().unwrap_or("?").to_string();
-            let sessions: Vec<&Value> =
-                v["sessions"].as_array().into_iter().flatten().filter(|s| all || s["ended"].is_null()).collect();
+            // Who started each, from the control plane when it's reachable.
+            let parents: std::collections::HashMap<String, Value> = peer
+                .request::<_, Value>("node/fleet", &json!({"summaries": false}))
+                .await
+                .map(|f| {
+                    f["sessions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| s["node"].as_str() == Some(node.as_str()) && !s["parent"].is_null())
+                        .filter_map(|s| Some((s["sessionId"].as_str()?.to_string(), s["parent"].clone())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut sessions: Vec<Value> = v["sessions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| all || s["ended"].is_null())
+                .cloned()
+                .collect();
+            for s in &mut sessions {
+                if let Some(p) = s["sessionId"].as_str().and_then(|id| parents.get(id)) {
+                    s["parent"] = p.clone();
+                }
+            }
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&sessions)?);
                 return Ok(());
             }
-            for s in sessions {
+            for s in &sessions {
                 let m = &s["meta"];
                 let name = m["tab"].as_str().or(s["title"].as_str()).unwrap_or("-");
                 println!(
-                    "{:<24} {:<8} {:<8} {:<10} {}",
+                    "{:<24} {:<8} {:<8} {:<10} {}{}",
                     format!("{name}@{node}"),
                     m["harness"].as_str().unwrap_or("?"),
                     m["status"].as_str().unwrap_or("unknown"),
                     if s["ended"].is_null() { "" } else { "ended" },
-                    s["sessionId"].as_str().unwrap_or("")
+                    s["sessionId"].as_str().unwrap_or(""),
+                    started_by(s)
                 );
             }
         }
-        Command::Fleet => {
+        Command::Fleet { tree } => {
             let v: Value = peer.request("node/fleet", &json!({})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            if tree {
+                print!("{}", fleet_tree(&v));
                 return Ok(());
             }
             for n in v["nodes"].as_array().into_iter().flatten() {
@@ -1447,11 +1578,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 for s in mine.filter(|s| s["ended"].is_null()) {
                     let m = &s["meta"];
                     println!(
-                        "  {:<24} {:<8} {:<8} {}",
+                        "  {:<24} {:<8} {:<8} {}{}",
                         format!("{}@{name}", m["tab"].as_str().unwrap_or("-")),
                         m["harness"].as_str().unwrap_or("?"),
                         m["status"].as_str().unwrap_or("unknown"),
-                        s["summary"]["sentence"].as_str().unwrap_or("")
+                        s["summary"]["sentence"].as_str().unwrap_or(""),
+                        started_by(s)
                     );
                 }
             }
@@ -1547,6 +1679,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 bytes.len(),
                 v["size"].as_u64().unwrap_or(0),
             );
+            // Who started it, when the control plane remembers.
+            if let Some(id) = v["sessionId"].as_str()
+                && let Ok(f) = peer.request::<_, Value>("node/fleet", &json!({"summaries": false})).await
+                && let Some(s) =
+                    f["sessions"].as_array().into_iter().flatten().find(|s| s["sessionId"].as_str() == Some(id))
+                && !s["parent"].is_null()
+            {
+                eprintln!("-- session {id}{}", started_by(s));
+            }
         }
         Command::Readings { kinds } => {
             let v: Value = peer.request("node/readings", &json!({"kinds": kinds})).await?;
@@ -1801,7 +1942,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Session {
             command:
-                SessionCommand::Handoff { from, to, note, note_file, tab, cwd, harness, prompt, model, effort, why },
+                SessionCommand::Handoff { from, to, note, note_file, tab, cwd, harness, prompt, model, effort, notify, why },
         } => {
             let note = match note_file.as_deref() {
                 Some("-") => Some(std::io::read_to_string(std::io::stdin())?),
@@ -1810,7 +1951,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             };
             let req = json!({
                 "from": from, "to": to, "note": note, "tab": tab, "cwd": cwd.map(|c| absolute(&c, true)),
-                "harness": harness, "prompt": prompt, "model": model, "effort": effort, "why": why, "caller": caller(),
+                "harness": harness, "prompt": prompt, "model": model, "effort": effort, "notify": notify.value(),
+                "why": why, "caller": caller(),
             });
             let v: Value =
                 peer.request_within("node/session_handoff", &req, std::time::Duration::from_secs(180)).await?;
@@ -1867,12 +2009,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 | SessionCommand::Command { .. }
                 | SessionCommand::Handoff { .. }
                 | SessionCommand::HandoffNote { .. } => unreachable!("handled above"),
-                SessionCommand::Start { tab, cwd, on, harness, prompt, model, effort, why } => json!({
+                SessionCommand::Start { tab, cwd, on, harness, prompt, model, effort, notify, why } => json!({
                     "tab": tab, "cwd": absolute(&cwd, on.is_some()), "on": on, "harness": harness, "prompt": prompt,
-                    "model": model, "effort": effort, "why": why, "caller": caller(),
+                    "model": model, "effort": effort, "notify": notify.value(), "why": why, "caller": caller(),
                 }),
-                SessionCommand::Resume { session_id, on, tab, cwd, prompt, model, effort, why } => json!({
+                SessionCommand::Resume { session_id, on, tab, cwd, prompt, model, effort, notify, why } => json!({
                     "resume": session_id, "tab": tab, "cwd": cwd.map(|c| absolute(&c, on.is_some())), "on": on,
+                    "notify": notify.value(),
                     "prompt": prompt, "model": model, "effort": effort, "why": why, "caller": caller(),
                 }),
             };

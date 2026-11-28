@@ -78,7 +78,8 @@ pub mod method {
     pub const SESSION_CLOSE: &str = "_fleetlayer.dev/session/close";
     /// Plugin → node: start or resume a session, here or on another node (grant `session.start`), always decided by
     /// the control plane as `plugin:<name>@<node>` (verb `start`, and the policy's start limits). `{on?, tab?, cwd?,
-    /// harness?, prompt?, resume?, model?, effort?, why?}` → `link::SessionStarted`.
+    /// harness?, prompt?, resume?, model?, effort?, notify?, why?}` → `link::SessionStarted`. The plugin is recorded as its
+    /// parent and gets a `session.child_done` event when it's done, unless `notify` is `off`.
     pub const SESSION_START: &str = "_fleetlayer.dev/session/start";
     /// Plugin → node: type an allowlisted slash command into an idle session, here or on another node (grant
     /// `session.command`). `{to, command, why?}` →

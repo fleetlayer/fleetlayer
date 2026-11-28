@@ -150,7 +150,7 @@ pub async fn start(
             RpcError::internal(e)
         });
     }
-    match crate::route::start_session(app, tenant, from_node, h.start).await {
+    match crate::route::start_session_via(app, tenant, from_node, h.start, "handoff").await {
         Ok(started) => {
             let to = format!("{}@{}", started.tab, started.node);
             sqlx::query("UPDATE handoffs SET to_address = ?, to_session_id = ? WHERE tenant = ? AND id = ?")

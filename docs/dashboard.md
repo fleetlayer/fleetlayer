@@ -25,8 +25,8 @@ look around, not the only way in. The same dashboard works with a control plane 
   service's clients (the `signin.clients` reading, which needs the `reading.publish` grant on the sign-in plugin) and
   the links (`/v1/links`). Behind a proxy that serves TLS, set `public_scheme: https` in `gateway.yaml` so the links say
   https.
-- **Sessions**: every running session, grouped by whether it's waiting on you, working, idle or done, with its latest
-  one-line summary; filter by node.
+- **Sessions**: every running session, grouped by whether it's waiting on you, working, idle or done, with who
+  started it and its latest one-line summary; filter by node.
 - **Events**: the newest hundred events (webhooks, CI results, schedules) and which sessions each reached.
 - **Access**: requests waiting for a person's approval, with Approve and Deny, and the windowed roles (`docs/access-control.md`,
   "Windows"): which are open and until when, with Close now, and the recent windows.

@@ -18,6 +18,7 @@ mod hooks;
 mod link;
 mod me;
 mod pages;
+mod parents;
 mod people;
 mod policy;
 mod policy_files;

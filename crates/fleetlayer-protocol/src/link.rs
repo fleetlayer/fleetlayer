@@ -98,6 +98,9 @@ pub mod method {
     pub const SESSION_START: &str = "link/session_start";
     /// Control plane → node: start or resume one of its sessions for a caller. `SessionServe` → `SessionStarted`.
     pub const SESSION_SERVE: &str = "link/session_serve";
+    /// Node → control plane (notification): a session this node started or resumed itself for one of its sessions or
+    /// its shell, to record as that caller's child. `SessionParent`.
+    pub const SESSION_PARENT: &str = "link/session_parent";
     /// Node → control plane: close a session on another node, after `close` on `<session>@<node>`.
     /// `SessionActRequest` (action `close`) → `SessionActed`.
     pub const SESSION_CLOSE: &str = "link/session_close";
@@ -589,6 +592,61 @@ pub struct StartSpec {
     /// harness's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// When the session that starts it (its parent) hears from it. Default: [`Notify::Done`]. Not part of what a
+    /// start's approval is bound to: it changes only what the caller is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<Notify>,
+}
+
+/// When a started session's parent is told about it: once when it's done (finished a turn after working, with no
+/// background work left) or gone, also each time it's blocked on a prompt, or never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Notify {
+    #[default]
+    Done,
+    Blocked,
+    Off,
+}
+
+impl Notify {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Notify::Done => "done",
+            Notify::Blocked => "blocked",
+            Notify::Off => "off",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Notify> {
+        match s {
+            "done" => Some(Notify::Done),
+            "blocked" => Some(Notify::Blocked),
+            "off" => Some(Notify::Off),
+            _ => None,
+        }
+    }
+}
+
+/// `link/session_parent` (node → control plane, notification): a session this node started or resumed itself, for a
+/// caller on this node, so the control plane records who started it (`/v1/fleet`: `parent`) and tells that session
+/// when it's done. Starts through the control plane (another node, a plugin, a handoff) are recorded there already.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionParent {
+    /// The started session's tab on this node.
+    pub tab: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The calling session's tab, or `-` for a shell.
+    pub caller: String,
+    /// `start` or `resume`.
+    pub via: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<Notify>,
+    /// It started with a first prompt from the caller (which the child may answer, as any message).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompted: bool,
 }
 
 /// `link/session_start`
