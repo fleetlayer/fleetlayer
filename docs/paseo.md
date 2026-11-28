@@ -76,7 +76,10 @@ machine in the fleet, through one control plane. Each message is checked against
 audit log, arrives labelled with who sent it and how to reply, and is marked as outside data when the sender reads
 untrusted input. A session may answer one that wrote to it in the last 24 hours ([How a message
 travels](concepts.md#how-a-message-travels)). The receiving session can be Claude Code, Codex, pi, OpenCode and others
-in your session manager ([Harnesses](harnesses.md)). To hear when another session finishes, use `fleetlayer watch`.
+in your session manager ([Harnesses](harnesses.md)). Fleetlayer records which session (or plugin) started each
+session, and tells that parent once when its child finishes or closes, with its last message quoted as outside data
+(`--notify blocked` adds its prompts, `--no-notify` turns it off; [Parents](protocol.md#parents-who-started-a-session)).
+To hear when any other session finishes, use `fleetlayer watch`.
 
 ## Feature by feature
 
