@@ -214,6 +214,9 @@ pub async fn prune_events(app: Arc<App>) {
         if let Err(e) = db::prune_events(&app.db, all, CHANNEL, status).await {
             tracing::warn!("pruning old events: {e}");
         }
+        if let Err(e) = crate::parents::prune(&app.db).await {
+            tracing::warn!("pruning old session parents: {e}");
+        }
         tokio::time::sleep(Duration::from_secs(3600)).await;
     }
 }

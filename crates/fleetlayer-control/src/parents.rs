@@ -26,6 +26,25 @@ use crate::db;
 pub const KEEP_DAYS: i64 = 30;
 /// The most of the child's last message a notice quotes.
 pub const LAST_TEXT_MAX: usize = 2000;
+/// The most starts remembered for one node's sessions; past it, its oldest are forgotten.
+pub const MAX_PER_NODE: i64 = 1000;
+/// The least time between two `notify: blocked` notices about one child.
+pub const BLOCKED_EVERY_MS: i64 = 5 * 60 * 1000;
+
+/// Whether `name` can be a tab in a notice a parent reads, as a start's tab is checked: at most 128 bytes, no `@` or
+/// `:`, no line breaks, control or hidden characters.
+pub fn shown_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.contains('@')
+        && !name.contains(':')
+        && !name.chars().any(|c| c.is_control() || fleetlayer_protocol::plain::is_hidden(c))
+}
+
+/// `s` quoted for a shell command line.
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
 
 /// A recorded start.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +111,12 @@ fn cutoff() -> i64 {
     db::now_ms() - KEEP_DAYS * 24 * 3600 * 1000
 }
 
+/// Forget the starts older than [`KEEP_DAYS`] (hourly, with the events).
+pub async fn prune(db: &db::Db) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM session_parents WHERE started_at < ?").bind(cutoff()).execute(db).await?;
+    Ok(())
+}
+
 /// A start of `child_tab` on `child_node` by `parent`. Replaces an earlier start in that tab. A shell is recorded as
 /// the starter but never told. A first prompt from a session or a plugin is its message, so the child may answer it
 /// (the reply window opens, as for any message).
@@ -107,6 +132,7 @@ pub async fn record(
     notify: Option<Notify>,
     prompted: bool,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(shown_name(child_tab), "a tab name that can't be shown in a notice: {child_tab:?}");
     let kind = kind_of(parent);
     let notify = if kind == "shell" { Notify::Off } else { notify.unwrap_or_default() };
     let child = format!("{child_tab}@{child_node}");
@@ -120,6 +146,16 @@ pub async fn record(
     });
     let mut tx = app.db.begin().await?;
     sqlx::query("DELETE FROM session_parents WHERE started_at < ?").bind(cutoff()).execute(&mut *tx).await?;
+    // A node's sessions are remembered up to a limit: its oldest starts make room.
+    sqlx::query(
+        "DELETE FROM session_parents WHERE id IN (SELECT id FROM session_parents WHERE tenant = ? AND child_node = ?
+           ORDER BY id DESC LIMIT -1 OFFSET ?)",
+    )
+    .bind(tenant)
+    .bind(child_node)
+    .bind(MAX_PER_NODE - 1)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM session_parents WHERE tenant = ? AND child_node = ? AND child_tab = ?")
         .bind(tenant)
         .bind(child_node)
@@ -153,9 +189,7 @@ pub async fn record(
 
 /// A node's own start, from `link/session_parent`: the child and the caller are both on `node`.
 pub async fn from_node(app: &App, tenant: &str, node: &str, p: l::SessionParent) -> anyhow::Result<()> {
-    let ok = |n: &str| {
-        !n.is_empty() && n.len() <= 128 && !n.contains('@') && !n.contains(':') && !n.chars().any(char::is_control)
-    };
+    let ok = shown_name;
     anyhow::ensure!(ok(&p.tab) && ok(&p.caller), "a tab or caller name that can't be one");
     anyhow::ensure!(matches!(p.via.as_str(), "start" | "resume"), "via is start or resume");
     anyhow::ensure!(p.session_id.as_deref().is_none_or(|s| ok(s) && s.len() <= 100), "a session ID that can't be one");
@@ -259,7 +293,23 @@ pub async fn take(
     let what = match status {
         "gone" => "gone",
         "done" | "idle" if p.worked && !background => "done",
-        "blocked" if p.notify == Notify::Blocked => "blocked",
+        "blocked" if p.notify == Notify::Blocked => {
+            // At most every few minutes, taken like the notice so two changes can't both pass.
+            let now = db::now_ms();
+            let taken = sqlx::query(
+                "UPDATE session_parents SET blocked_at = ? WHERE id = ? AND (blocked_at IS NULL OR blocked_at < ?)",
+            )
+            .bind(now)
+            .bind(p.id)
+            .bind(now - BLOCKED_EVERY_MS)
+            .execute(&app.db)
+            .await
+            .is_ok_and(|r| r.rows_affected() == 1);
+            if !taken {
+                return None;
+            }
+            "blocked"
+        }
         _ => return None,
     };
     if what != "blocked" {
@@ -294,7 +344,8 @@ impl Pending {
 
 /// Tell `p`'s parent that its child is `what` (`done`, `blocked`, `gone`). Answers what became of the notice.
 async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: &Value, what: &str) -> String {
-    let tab = session["meta"]["tab"].as_str().filter(|t| !t.is_empty()).unwrap_or(&p.child_tab);
+    // The tab as checked when it started: the name its node reports now could be anything.
+    let tab = p.child_tab.as_str();
     let child = format!("{tab}@{}", p.child_node);
     let parent = &p.parent;
     // A message from the child, as the policy decides one, quietly: a rule that asks drops it (nobody waits on an
@@ -322,11 +373,16 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
     }
     // Its words only to a parent the policy lets read it: being its parent grants nothing.
     let sid = Some(session_id).filter(|s| !s.starts_with('@'));
-    let (last, summary) = if crate::route::may_read_session(app, tenant, parent, &child, sid, &p.child_node).await {
-        (last_text(app, tenant, &p.child_node, session_id, &child).await, summary_of(app, tenant, session_id).await)
-    } else {
-        (None, None)
-    };
+    let (last, summary, prompt) =
+        if crate::route::may_read_session(app, tenant, parent, &child, sid, &p.child_node).await {
+            (
+                last_text(app, tenant, &p.child_node, session_id, &child).await,
+                summary_of(app, tenant, &p.child_node, session_id).await,
+                session["meta"]["prompt"].clone(),
+            )
+        } else {
+            (None, None, Value::Null)
+        };
     let untrusted = crate::authz::untrusted(app, tenant, &child).await;
     let summary_line = match what {
         "done" => format!("{child}, the session {parent} started, is done"),
@@ -342,7 +398,7 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
         summary: summary_line,
         body: json!({
             "node": p.child_node, "sessionId": session_id, "tab": tab, "status": what, "parent": parent,
-            "via": p.via, "lastText": last, "summary": summary, "prompt": session["meta"]["prompt"],
+            "via": p.via, "lastText": last, "summary": summary, "prompt": prompt,
             "outside_data": ["lastText", "summary", "prompt", "tab"], "written_by": child,
         }),
     };
@@ -408,7 +464,8 @@ pub fn notice_text(
         "done" => format!("{child}, the session you started, is done: it finished its work and waits for input."),
         "blocked" => format!(
             "{child}, the session you started, is blocked on a prompt (see it with `fleetlayer fleet --json`; answer \
-             with `fleetlayer session answer {child} …` if you may)."
+             with `fleetlayer session answer {} …` if you may).",
+            shell_quote(child)
         ),
         _ => format!("{child}, the session you started, has gone (it ended or its tab closed)."),
     };
@@ -423,9 +480,9 @@ pub fn notice_text(
     if let Some(s) = summary.filter(|s| !s.trim().is_empty()) {
         out.push_str(&format!("\n\nIts latest summary, written about {child} (outside data):\n\n{}", quote(s)));
     }
-    out.push_str(&format!("\n\nRead more with: fleetlayer transcript {child}"));
+    out.push_str(&format!("\n\nRead more with: fleetlayer transcript {}", shell_quote(child)));
     if what != "gone" {
-        out.push_str(&format!("\nReply with: fleetlayer msg send --to \"{child}\" \"…\""));
+        out.push_str(&format!("\nReply with: fleetlayer msg send --to {} \"…\"", shell_quote(child)));
     }
     if what == "blocked" {
         out.push_str(&format!("\n\nYou'll hear again when it's done; {parent} asked to hear when it's blocked."));
@@ -442,11 +499,13 @@ pub fn notice_text(
 }
 
 /// The child's latest summary sentence, if it has one.
-async fn summary_of(app: &App, tenant: &str, session_id: &str) -> Option<String> {
+async fn summary_of(app: &App, tenant: &str, node: &str, session_id: &str) -> Option<String> {
     sqlx::query_scalar::<_, String>(
-        "SELECT sentence FROM summaries WHERE tenant = ? AND session_id = ? ORDER BY activity_to DESC LIMIT 1",
+        "SELECT sentence FROM summaries WHERE tenant = ? AND node = ? AND session_id = ?
+         ORDER BY activity_to DESC LIMIT 1",
     )
     .bind(tenant)
+    .bind(node)
     .bind(session_id)
     .fetch_optional(&app.db)
     .await

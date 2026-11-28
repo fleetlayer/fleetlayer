@@ -47,12 +47,13 @@ The control plane puts an event on the `session.status` channel each time a sess
 | `session.blocked` | It's waiting on a person: a question, a permission prompt, a plan. `body.prompt` is the prompt. |
 | `session.unknown` | Its session manager can't tell. |
 | `session.gone` | It ended, or its node stopped listing it. |
-| `session.child_done`, `session.child_blocked`, `session.child_gone` | Not published to subscribers: the notice to the session (or plugin) that started it, kept here so its parent can catch up ([Parents](protocol.md#parents-who-started-a-session)). `body` has `parent`, `via`, `lastText`, `summary` and `prompt`, all but the first two written by the child. |
+| `session.child_done`, `session.child_blocked`, `session.child_gone` | Never sent to the channel's subscribers or watches: the notice to the session (or plugin) that started it, kept so its parent can catch up with `fleetlayer events` ([Parents](protocol.md#parents-who-started-a-session)). Like every event, it's listed by `GET /v1/events` to a token that may read events. `body` has `parent`, `via`, and, when the parent may read the child, `lastText`, `summary` and `prompt`, written by the child. |
 
 The subject is the session, `<tab>@<node>`, so you can subscribe to one session:
 `fleetlayer subscribe session.status --subject "planning@laptop"`. The body has `node`, `sessionId`, `tab`, `title`,
 `cwd`, `status`, `previous`, `statusChangedAt` and, for a session started by another (or a plugin, or a shell),
-`parent` (`<tab>@<node>`), and for `working` the turn:
+`parent` (`<tab>@<node>`: a subscriber who may read the session sees the name of whoever started it, even one it
+can't see otherwise), and for `working` the turn:
 
 ```json
 "turn": {"cause": "message", "at": "2026-11-28T09:12:03Z", "from": "ci (laptop)", "detail": "message"}

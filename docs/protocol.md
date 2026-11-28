@@ -318,7 +318,8 @@ parent: the control plane for starts that go through it (another node, every plu
 itself for its own (`link/session_parent`, [link.md](link.md)). `/v1/fleet` and `link/fleet` show it on the child as
 `parent` `{subject, kind, via, notify, at, notifiedAt?, notice?}`: `subject` is `<tab>@<node>`, `plugin:<name>@<node>`
 or `-@<node>`; `kind` is `session`, `plugin` or `shell`; `via` is `start`, `resume` or `handoff`. A later start in the
-same tab replaces it, and it's kept 30 days. `link/fleet` leaves `parent` out for a caller that may not see the parent
+same tab replaces it (so a node can rewrite the parents of its own sessions, never another node's), it's kept 30 days,
+and one node's sessions keep at most 1000 (the oldest go). `link/fleet` leaves `parent` out for a caller that may not see the parent
 session. `session.status` events carry the parent's subject in `body.parent`.
 
 `notify` (`done` by default, `blocked`, `off`; `fleetlayer session start --notify …`, `--no-notify`) says when the
@@ -326,7 +327,7 @@ parent hears from its child:
 
 - `done`: once, when the child is done (it finished a turn after having worked, with no background work left) or gone,
   whichever comes first. Its idle before its first turn doesn't count.
-- `blocked`: also each time it's blocked on a prompt (not counted as the one notice).
+- `blocked`: also when it's blocked on a prompt, at most every five minutes (not counted as the one notice).
 - `off`: never. A shell (`-`) is recorded as the starter and never told.
 
 The notice is a message from the child (`from` is the child; `subkind` `session.child_done`, `session.child_blocked`

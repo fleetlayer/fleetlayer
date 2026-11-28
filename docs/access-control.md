@@ -420,7 +420,8 @@ A tool runs in an empty directory of its own unless `cwd:` says otherwise: MCP s
 MCP, also pass `--ignore-roots`, so a caller can't widen that with its own MCP roots.
 
 Decision order: a `deny` match refuses; then an `only` rule for that agent and verb refuses anything outside its list
-(a reply within 24 hours to a session that wrote first is always inside); then an `allow` match allows; then the
+(a reply within 24 hours to a session that wrote first is always inside, and a session started with a first prompt
+counts its starter as having written first); then an `allow` match allows; then the
 default. Rate limits apply to whatever is allowed.
 
 ## The MCP gate
