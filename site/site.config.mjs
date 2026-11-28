@@ -84,6 +84,7 @@ export const pages = [
   { file: "claude-code", group: "Comparisons", label: "Beyond Claude Code", description: "What Claude Code's own messaging, Remote Control, cloud sessions, routines and artifacts do, where they stop, and what Fleetlayer adds past them (and when you don't need it)." },
   { file: "openclaw", group: "Comparisons",
     label: "OpenClaw", description: "Compare Fleetlayer with OpenClaw feature by feature, and build your own OpenClaw from Fleetlayer's pieces with Claude Code or Codex." },
+  { file: "paseo", group: "Comparisons", label: "Paseo", description: "Compare Fleetlayer with Paseo, an app for coding with agents, feature by feature, including how each lets agents message each other, and when each is the better fit." },
   { file: "credentials", group: "Reference", label: "Credentials", description: "How Fleetlayer keeps secrets: sealed delivery, per-role grants, using a secret without seeing it, scrubbing, and what none of it covers." },
   { file: "egress", group: "Reference", label: "Network access", description: "Reference for network access per role: the proxy, DNS, modes, presets, approvals and the commands." },
   { file: "access-control", group: "Reference", label: "Access control", description: "Write the access policy: who may message whom, use which tools and receive which secrets, what needs your approval, and how to test and explain each decision." },
