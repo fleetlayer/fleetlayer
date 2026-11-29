@@ -417,7 +417,7 @@ impl Handler for Local {
                     }
                 };
                 let marks = crate::deliver::Marks { untrusted: s.untrusted, subkind: s.subkind.clone() };
-                answer(&crate::deliver::send(node, &s.to, &s.text, from, caller.as_ref(), s.why.clone(), marks).await?)
+                answer(&crate::deliver::send(node, &s.to, &s.text, from, s.why.clone(), marks).await?)
             }
             _ => Err(RpcError::method_not_found(method)),
         }

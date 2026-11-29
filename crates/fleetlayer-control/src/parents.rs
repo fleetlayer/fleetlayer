@@ -433,7 +433,6 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
             untrusted,
             from,
             text,
-            reply_to: None,
             outside_data: false,
             untrusted_sender: untrusted,
         };
@@ -477,9 +476,6 @@ pub fn notice_text(child: &str, parent: &str, what: &str, last: Option<&str>, su
         out.push_str(&format!("\n\nIts latest summary, written about {child} (outside data):\n\n{}", quote(s)));
     }
     out.push_str(&format!("\n\nRead more with: fleetlayer transcript {}", shell_quote(child)));
-    if what != "gone" {
-        out.push_str(&format!("\nReply with: fleetlayer msg send --to {} \"…\"", shell_quote(child)));
-    }
     if what == "blocked" {
         out.push_str(&format!("\n\nYou'll hear again when it's done; {parent} asked to hear when it's blocked."));
     } else {

@@ -64,12 +64,12 @@ pub async fn start(node: &Node, ask: Ask, caller: Option<&Session>) -> Result<Ha
     })?;
     let id = new_id();
     let text = prompt(&id, &from, ask.note.as_deref(), ask.prompt.as_deref());
-    let (sender, reply_to) = crate::start::sender(node, caller);
+    let sender = crate::start::sender(node, caller);
     let spec = StartSpec {
         tab: Some(tab),
         cwd: Some(cwd),
         harness: ask.harness,
-        prompt: Some(crate::deliver::render_message(&sender, &text, reply_to.as_deref())),
+        prompt: Some(crate::deliver::render_message(&sender, &text)),
         resume: None,
         model: ask.model,
         effort: ask.effort,

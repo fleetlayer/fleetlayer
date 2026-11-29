@@ -212,11 +212,8 @@ pub struct SendRequest {
     pub to: String,
     pub delivery_id: String,
     pub from: From,
-    /// The sender's words only: no line naming the sender, no reply line.
+    /// The sender's words only, without the line naming the sender.
     pub text: String,
-    /// `<tab>@<node>` a reply goes to, when the sender is a session that can be replied to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply_to: Option<String>,
     /// Why, in one line, when the sender gave a reason (`--why`): access rules can require one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
@@ -243,8 +240,6 @@ pub struct DeliverRequest {
     pub from: From,
     /// A message's words without the line naming its sender; an event's rendered text.
     pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply_to: Option<String>,
     /// A message's sender says its text is outside data: the receiving node adds the line saying so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside_data: bool,

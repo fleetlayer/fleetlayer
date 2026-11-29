@@ -306,8 +306,8 @@ through the control plane (`link/session_start` → `link/session_serve`, [link.
    caller can't send arguments;
 6. asks the session manager to `open`, and answers once the session is listed (up to 15 seconds after it opened).
 
-A `prompt` from a session, or from another node, arrives rendered as a message from the caller (section 5's header and
-reply line, plus the outside-data notice when the caller reads untrusted input); one typed in a shell on the same node
+A `prompt` from a session, or from another node, arrives rendered as a message from the caller (section 5's header,
+plus the outside-data notice when the caller reads untrusted input); one typed in a shell on the same node
 goes in as it is.
 
 - `close` and `cancel` on a session that isn't there answer `-32010`.
@@ -457,11 +457,12 @@ A message from another session, a webhook or the runner reaches a session throug
 
 - **The node builds the text for each route.** `text` is what a channel that doesn't name the sender shows (typed
   into a terminal, a shim's channel): for a message it starts with "Message from planning (laptop) via Fleetlayer:", so
-  the words can't pass for the person's, then has "Reply with: fleetlayer msg send --to '<tab>@<node>' …" when the
-  sender is a session that can be answered (the address in single quotes, so a name can't run a command). For a message (`kind: "message"`), `body` is the same text without that first line, for a channel that
+  the words can't pass for the person's. There's no line saying how to reply: the label `<tab> (<node>)` names the
+  sender, and the Fleetlayer skill says to answer with `fleetlayer msg send --to '<tab>@<node>'`. For a message
+  (`kind: "message"`), `body` is the same text without that first line, for a channel that
   names the sender itself: Claude Code's socket shows `body` under `<from.label> via Fleetlayer`, so the sender
-  appears once. An event or a wake has no `body`: its `text` is shown as it is, under `from.label`. The reply line and
-  any outside-data line are in both.
+  appears once. An event or a wake has no `body`: its `text` is shown as it is, under `from.label`. Any outside-data
+  line is in both.
 - **`from.label`** is the sender as the agent should see it ("planning (laptop)"; an event's is its source, "circleci
   webhook via Fleetlayer"). `from.name`, `from.node` and `from.sessionId` are set only when the sender is a session; webhooks,
   the runner and the control plane aren't.

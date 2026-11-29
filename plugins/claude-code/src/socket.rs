@@ -251,8 +251,8 @@ mod tests {
                 body,
             }
         };
-        let d = deliver(DeliveryKind::Message, "ci (laptop)", "green\n\nReply with: x");
-        assert_eq!(parts(&d), ("ci (laptop) via Fleetlayer".to_string(), "green\n\nReply with: x"));
+        let d = deliver(DeliveryKind::Message, "ci (laptop)", "green");
+        assert_eq!(parts(&d), ("ci (laptop) via Fleetlayer".to_string(), "green"));
         let e = deliver(DeliveryKind::Event, "ci via Fleetlayer", "Event on channel ci");
         assert_eq!(parts(&e), ("ci via Fleetlayer".to_string(), "Event on channel ci"));
     }

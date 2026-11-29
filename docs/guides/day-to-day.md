@@ -140,14 +140,13 @@ the migration is done, rebase on main
 Nothing is queued. If the session isn't running, the command fails at once and says so, and you can try later or do
 the work another way.
 
-**From inside an agent session**, the same command names the sender and tells the receiver how to answer:
+**From inside an agent session**, the same command names the sender, `<tab> (<node>)`, which is the address to
+answer (`fleetlayer msg send --to 'infra@server' "…"`, as the Fleetlayer skill tells every agent):
 
 ```text
 Message from infra (server) via Fleetlayer:
 
 The database restart is done. Tests can run again.
-
-Reply with: fleetlayer msg send --to 'infra@server' "…"
 ```
 
 A Claude Code session gets it through its own messaging channel instead, so the sender is named once, by that channel
@@ -216,8 +215,8 @@ harnesses:
   claude: { args: [--permission-mode, auto] }
 ```
 
-**The first prompt names who sent it**, as a message does ("Message from planning (laptop) via Fleetlayer: …", with
-the reply line), unless you typed it in a shell on that same machine. From an agent that reads strangers' text, it
+**The first prompt names who sent it**, as a message does ("Message from planning (laptop) via Fleetlayer: …"),
+unless you typed it in a shell on that same machine. From an agent that reads strangers' text, it
 arrives marked as outside data.
 
 **The session that starts another hears when it's done.** Start a session from an agent and you get one message

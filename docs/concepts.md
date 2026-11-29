@@ -41,7 +41,7 @@ text](guides/untrusted-input.md)).
 `fleetlayer msg send --to infra@home "the migration is done"` goes from the sender's node to the control plane, which
 checks the access policy and passes it to the node `home`. That node finds the session `infra` and delivers the text
 through the best channel it has: the agent's own messaging channel when a harness plugin offers one, otherwise typed
-into its terminal by the session manager. The message is labelled with who sent it and how to reply. If the sender
+into its terminal by the session manager. The message is labelled with who sent it (`<tab> (<node>)`, the address to reply to). If the sender
 reads untrusted input, the message is also marked as outside data, so the agent that receives it treats it as it would
 treat the email itself. A session may answer a session that wrote to it in the last 24 hours, even if its rules would
 otherwise limit whom it may message (an explicit deny still holds).

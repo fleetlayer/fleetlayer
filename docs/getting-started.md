@@ -48,8 +48,8 @@ fleetlayer sessions
 fleetlayer msg send --to planning "the migration is done"
 ```
 
-From inside an agent session, `fleetlayer msg send` names the sending session, so the receiver knows who wrote and how
-to reply.
+From inside an agent session, `fleetlayer msg send` names the sending session (`<tab> (<node>)`), so the receiver knows who
+wrote and where to reply.
 
 Claude Code sessions running in bypass-permissions mode hold incoming messages for your approval unless
 `~/.claude/settings.json` has `"crossSessionInbound": "accept"`. That setting also accepts messages from any process of

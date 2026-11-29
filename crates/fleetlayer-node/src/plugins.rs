@@ -507,7 +507,7 @@ async fn plugin_start(
             node: Some(node.name.clone()),
             session_id: None,
         };
-        spec.prompt = Some(crate::deliver::render_message(&from, &text, None));
+        spec.prompt = Some(crate::deliver::render_message(&from, &text));
     }
     let peer = node.link.peer().await.ok_or_else(|| {
         RpcError::not_here(format!(
@@ -662,7 +662,7 @@ impl Handler for FromPlugin {
                     session_id: None,
                 };
                 let marks = crate::deliver::Marks { untrusted: m.untrusted, subkind: m.subkind.clone() };
-                let d = crate::deliver::send(&self.node, &m.to, &m.text, from, None, None, marks).await?;
+                let d = crate::deliver::send(&self.node, &m.to, &m.text, from, None, marks).await?;
                 answer(&d)
             }
             ext::method::SYNC_PUBLISH => {

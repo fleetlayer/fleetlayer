@@ -246,7 +246,7 @@ fleetlayer msg send --to "planning@server" "the migration is done"
 ```
 
 `--to` also takes a bare `<tab>` for a session on the same node, or a session ID. Sent from inside an agent session,
-the message names the sending session, so the receiver knows who wrote and how to reply. A send to a session that isn't
+the message names the sending session, so the receiver knows who wrote and where to reply. A send to a session that isn't
 running fails at once and isn't kept for later, so an agent learns straight away that it needs another plan.
 
 Put the tab names your agents use in your project's instructions (an `AGENTS.md`, for example), so a session started

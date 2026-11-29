@@ -45,8 +45,7 @@ pub async fn open(
     if (caller.is_some() || target.is_some())
         && let Some(text) = spec.prompt.take()
     {
-        let (from, reply_to) = sender(node, caller);
-        spec.prompt = Some(crate::deliver::render_message(&from, &text, reply_to.as_deref()));
+        spec.prompt = Some(crate::deliver::render_message(&sender(node, caller), &text));
     }
     let Some(target) = target else {
         let (notify, prompted, via) =
@@ -89,19 +88,18 @@ pub async fn open(
 }
 
 /// Who a prompt from this node is from, and where its answer goes.
-pub fn sender(node: &Node, caller: Option<&Session>) -> (From, Option<String>) {
+pub fn sender(node: &Node, caller: Option<&Session>) -> From {
     match caller {
         Some(c) => {
             let name = c.tab().unwrap_or(&c.session_id);
-            let from = From {
+            From {
                 label: format!("{name} ({})", node.name),
                 name: c.tab().map(str::to_string),
                 node: Some(node.name.clone()),
                 session_id: Some(c.session_id.clone()),
-            };
-            (from, c.tab().map(|t| format!("{t}@{}", node.name)))
+            }
         }
-        None => (From { label: format!("a shell on {}", node.name), ..Default::default() }, None),
+        None => From { label: format!("a shell on {}", node.name), ..Default::default() },
     }
 }
 

@@ -45,7 +45,7 @@ Rex manages sessions and terminals. Fleetlayer works one level up, with the agen
 and every session manager you use:
 
 - **Messages between agents.** `fleetlayer msg send --to infra@home "the migration is done"` reaches the agent in
-  that session on any machine, labelled with who sent it and how to reply. For Claude Code it arrives through Claude
+  that session on any machine, labelled with who sent it. For Claude Code it arrives through Claude
   Code's own messaging channel, so nothing is typed into a terminal you're working in ([How a message
   travels](concepts.md#how-a-message-travels)).
 - **Events and webhooks.** A CI result or another webhook goes to the agent that owns the branch, not to your inbox

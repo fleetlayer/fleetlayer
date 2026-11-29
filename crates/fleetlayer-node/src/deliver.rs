@@ -106,8 +106,8 @@ pub async fn resolve(node: &Node, name: &str) -> Result<Session, RpcError> {
 
 /// A message as a prompt (a started session's first prompt, a handoff): with the line naming its sender, since a
 /// prompt reads like the person's own words otherwise.
-pub fn render_message(from: &From, text: &str, reply_to: Option<&str>) -> String {
-    ext::labelled(&from.label, &ext::message_body(text, reply_to, ext::Warnings::default()))
+pub fn render_message(from: &From, text: &str) -> String {
+    ext::labelled(&from.label, &ext::message_body(text, ext::Warnings::default()))
 }
 
 /// How a message is marked for its recipient.
@@ -118,19 +118,16 @@ pub struct Marks {
     pub subkind: Option<String>,
 }
 
-/// Send `text` to the session `to` names, from `from`. `caller` is the sending session, when it's one of this
-/// node's: replies go to it.
+/// Send `text` to the session `to` names, from `from` (which names the sending session, when there is one).
 pub async fn send(
     node: &Node,
     to: &str,
     text: &str,
     from: From,
-    caller: Option<&Session>,
     why: Option<String>,
     marks: Marks,
 ) -> Result<Delivered, RpcError> {
     let (name, target_node) = parse_address(to);
-    let reply_to = caller.and_then(|c| c.tab().map(|t| format!("{t}@{}", node.name)));
     if let Some(n) = target_node
         && n != node.name
     {
@@ -144,7 +141,6 @@ pub async fn send(
             delivery_id: node.deliveries.new_id(&node.name),
             from,
             text: text.into(),
-            reply_to,
             justification: why,
             untrusted: marks.untrusted,
             subkind: marks.subkind,
@@ -161,7 +157,6 @@ pub async fn send(
                 delivery_id: node.deliveries.new_id(&node.name),
                 from,
                 text: text.into(),
-                reply_to,
                 justification: why,
                 untrusted: marks.untrusted,
                 subkind: marks.subkind.clone(),
@@ -183,7 +178,7 @@ pub async fn send(
         Err(e) => return Err(e),
     };
     let w = ext::Warnings { outside_data: marks.untrusted, untrusted_sender: false };
-    let body = ext::message_body(text, reply_to.as_deref(), w);
+    let body = ext::message_body(text, w);
     let d = build(&session, node.deliveries.new_id(&node.name), DeliveryKind::Message, marks, from, body);
     deliver(node, &session, &d).await
 }
@@ -290,13 +285,9 @@ mod tests {
     }
 
     #[test]
-    fn a_message_names_its_sender_and_how_to_reply() {
+    fn a_message_names_its_sender_and_carries_no_reply_line() {
         let from = From { label: "ci (laptop)".into(), ..Default::default() };
-        assert_eq!(
-            render_message(&from, "green", Some("ci@laptop")),
-            "Message from ci (laptop) via Fleetlayer:\n\ngreen\n\nReply with: fleetlayer msg send --to 'ci@laptop' \"…\""
-        );
-        assert_eq!(render_message(&from, "x", None), "Message from ci (laptop) via Fleetlayer:\n\nx");
+        assert_eq!(render_message(&from, "green"), "Message from ci (laptop) via Fleetlayer:\n\ngreen");
     }
 
     fn session() -> Session {
@@ -316,14 +307,10 @@ mod tests {
     #[test]
     fn a_message_is_built_for_each_route() {
         let from = From { label: "ci (laptop)".into(), ..Default::default() };
-        let body = ext::message_body(
-            "green",
-            Some("ci@laptop"),
-            ext::Warnings { outside_data: true, untrusted_sender: false },
-        );
+        let body = ext::message_body("green", ext::Warnings { outside_data: true, untrusted_sender: false });
         let marks = Marks { untrusted: true, subkind: None };
         let d = build(&session(), "d1".into(), DeliveryKind::Message, marks, from.clone(), body);
-        let tail = format!("green\n\nReply with: fleetlayer msg send --to 'ci@laptop' \"…\"\n\n{}", ext::OUTSIDE_DATA);
+        let tail = format!("green\n\n{}", ext::OUTSIDE_DATA);
         // A channel that names the sender itself gets the body without the sender line: the sender appears once.
         assert_eq!(d.body.as_deref(), Some(tail.as_str()));
         // Typed into a terminal, the words are labelled so they can't pass for the person's.
@@ -331,12 +318,9 @@ mod tests {
         let e =
             build(&session(), "d2".into(), DeliveryKind::Event, Marks::default(), from, "Event on channel ci".into());
         assert_eq!((e.text.as_str(), e.body), ("Event on channel ci", None), "an event is shown as it is");
-        // The control plane's flag becomes a line worded here; both lines come in this order after the reply line.
+        // The control plane's flag becomes a line worded here; both lines come in this order after the words.
         let w = ext::Warnings { outside_data: true, untrusted_sender: true };
-        assert_eq!(
-            ext::message_body("hi", None, w),
-            format!("hi\n\n{}\n\n{}", ext::OUTSIDE_DATA, ext::UNTRUSTED_SENDER)
-        );
+        assert_eq!(ext::message_body("hi", w), format!("hi\n\n{}\n\n{}", ext::OUTSIDE_DATA, ext::UNTRUSTED_SENDER));
     }
 
     #[tokio::test]

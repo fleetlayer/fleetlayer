@@ -695,13 +695,11 @@ pub struct Warnings {
     pub untrusted_sender: bool,
 }
 
-/// A message's text after its sender line: the sender's words, the line saying how to reply (when the sender can be
-/// replied to) and the outside-data lines it needs, each a paragraph.
-pub fn message_body(text: &str, reply_to: Option<&str>, w: Warnings) -> String {
+/// A message's text after its sender line: the sender's words and the outside-data lines it needs, each a paragraph.
+/// There's no line saying how to reply: the sender's name is `<tab> (<node>)`, and the skill says to answer with
+/// `fleetlayer msg send --to '<tab>@<node>'`.
+pub fn message_body(text: &str, w: Warnings) -> String {
     let mut out = text.to_string();
-    if let Some(to) = reply_to {
-        out.push_str(&format!("\n\nReply with: fleetlayer msg send --to {} \"…\"", shell_quote(to)));
-    }
     if w.outside_data {
         out.push_str(&format!("\n\n{OUTSIDE_DATA}"));
     }

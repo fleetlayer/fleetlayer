@@ -385,7 +385,7 @@ impl Handler for FromControl {
                 let session = crate::deliver::resolve(&self.node, &r.name).await?;
                 // This node builds the texts for its routes: the line naming a message's sender is added here.
                 let w = ext::Warnings { outside_data: r.outside_data, untrusted_sender: r.untrusted_sender };
-                let body = ext::message_body(&r.text, r.reply_to.as_deref(), w);
+                let body = ext::message_body(&r.text, w);
                 let marks = crate::deliver::Marks { untrusted: r.untrusted, subkind: r.subkind };
                 let d = crate::deliver::build(&session, r.delivery_id, r.kind, marks, r.from, body);
                 answer(&crate::deliver::deliver(&self.node, &session, &d).await?)

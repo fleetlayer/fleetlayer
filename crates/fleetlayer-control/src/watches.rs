@@ -278,7 +278,6 @@ pub async fn expire(app: &App) -> anyhow::Result<usize> {
             untrusted: false,
             from: From { label: "watches".into(), ..Default::default() },
             text: format!("Your watch {id}{note} on {what} reached its deadline with nothing seen, and has ended."),
-            reply_to: None,
             outside_data: false,
             untrusted_sender: false,
         };

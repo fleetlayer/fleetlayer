@@ -73,7 +73,7 @@ Paseo runs.
 
 **Fleetlayer:** `fleetlayer msg send --to infra@home "the migration is done"` reaches any session by name, on any
 machine in the fleet, through one control plane. Each message is checked against the access policy and written to the
-audit log, arrives labelled with who sent it and how to reply, and is marked as outside data when the sender reads
+audit log, arrives labelled with who sent it, and is marked as outside data when the sender reads
 untrusted input. A session may answer one that wrote to it in the last 24 hours ([How a message
 travels](concepts.md#how-a-message-travels)). The receiving session can be Claude Code, Codex, pi, OpenCode and others
 in your session manager ([Harnesses](harnesses.md)). Fleetlayer records which session (or plugin) started each

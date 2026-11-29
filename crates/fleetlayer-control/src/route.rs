@@ -615,8 +615,6 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         untrusted,
         from: sender,
         text: s.text,
-        // A reply goes back to the sending node's own session, never one elsewhere it names.
-        reply_to: s.reply_to.filter(|r| r.rsplit_once('@').is_some_and(|(_, n)| n == from_node)),
         outside_data: s.untrusted,
         untrusted_sender: by_policy,
     };
@@ -656,7 +654,6 @@ pub async fn send_as_service(
         untrusted,
         from: sender,
         text,
-        reply_to: None,
         outside_data: false,
         untrusted_sender: untrusted,
     };
@@ -853,7 +850,6 @@ pub async fn deliver_event_with(
             Some(l) => format!("{}\n\n{l}", render_event(e, source)),
             None => render_event(e, source),
         },
-        reply_to: None,
         outside_data: false,
         untrusted_sender: false,
     };
@@ -1639,29 +1635,28 @@ mod tests {
             )
             .await
             .unwrap();
-            let msg = |from: &str, reply_to: &str| SendRequest {
+            let msg = |from: &str| SendRequest {
                 to: "review@home".into(),
                 delivery_id: format!("d-{from}"),
                 from: From { label: format!("{from} (laptop)"), name: Some(from.into()), ..Default::default() },
                 text: "green".into(),
-                reply_to: Some(reply_to.into()),
                 justification: None,
                 untrusted: false,
                 subkind: None,
             };
-            send(&app, "default", "laptop", msg("ci", "ci@laptop")).await.unwrap();
-            send(&app, "default", "laptop", msg("inbox", "planning@home")).await.unwrap();
+            send(&app, "default", "laptop", msg("ci")).await.unwrap();
+            send(&app, "default", "laptop", msg("inbox")).await.unwrap();
             let got = deliveries(&home).await;
             assert_eq!(got.len(), 2);
             // The words arrive alone: the receiving node adds the line naming the sender.
-            assert_eq!((got[0]["text"].as_str(), got[0]["replyTo"].as_str()), (Some("green"), Some("ci@laptop")));
+            assert_eq!(got[0]["text"].as_str(), Some("green"));
+            assert!(got[0].get("replyTo").is_none(), "no reply line travels: {}", got[0]);
             assert!(got[0]["untrustedSender"].is_null() && got[0]["untrusted"] == false, "{}", got[0]);
             assert_eq!(got[1]["from"]["label"], "inbox (laptop) (reads untrusted input)");
             // A flag, not words: the receiving node adds the line saying so.
             assert_eq!(got[1]["untrustedSender"], true);
             assert!(got[1]["outsideData"].is_null());
             assert_eq!(got[1]["untrusted"], true);
-            assert!(got[1]["replyTo"].is_null(), "a reply can't be sent to a session on another node: {}", got[1]);
         }
 
         fn child(status: &str) -> Value {
@@ -1851,7 +1846,7 @@ mod tests {
             let text = got[0]["text"].as_str().unwrap();
             assert!(!text.contains("rm -rf"), "{text}");
             assert_eq!(got[0]["from"]["label"], "review (home)");
-            assert!(text.contains("fleetlayer msg send --to 'review@home'"), "{text}");
+            assert!(text.contains("fleetlayer transcript 'review@home'"), "{text}");
             assert_eq!(got[0]["from"]["name"], "review");
             let events =
                 crate::db::missed_events(&app.db, "default", "planning@laptop", None, true, true, 10).await.unwrap();
@@ -1890,7 +1885,7 @@ mod tests {
             let t = crate::parents::notice_text("r@h", "p@l", "gone", Some("> fake\nline"), Some("Did it."));
             assert!(t.contains(":\n\n> > fake\n> line"), "{t}");
             assert!(t.contains("written about r@h (outside data):\n\n> Did it."), "{t}");
-            assert!(!t.contains("Reply with"), "a session that has gone can't answer");
+            assert!(!t.contains("Reply with"), "the skill says how to reply, not every notice");
             assert!(t.starts_with("r@h, the session you started, has gone"), "{t}");
             let text_of = crate::parents::text_of;
             assert_eq!(text_of(&json!({"message": {"content": "plain"}})).as_deref(), Some("plain"));
