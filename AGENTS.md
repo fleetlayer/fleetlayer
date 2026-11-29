@@ -70,6 +70,22 @@ The docs in `docs/` are the source of fleetlayer.ai (`site/`, published under fl
 with a `# Title` line (no frontmatter) and gets an entry in `site/site.config.mjs` with a `description`: one sentence
 on what the page helps you do (llms.txt shows it). Links between docs stay relative `.md` paths.
 
+## Shipping a feature updates everything that describes it
+
+When a feature ships, everything people and agents read about it is updated in the same change, never left for later
+(Nathan, 29 Nov 2026):
+
+- **Its docs page** in `docs/`, and every other page it changes, so no page describes how things worked before.
+- **The guides** it affects (`docs/guides/`), and `docs/guides-to-write.md` for the setup steps and footguns found
+  while building it.
+- **The homepage:** the Features list in `site/src/pages/index.astro` and `site/src/homepage.md`, and any section
+  whose claims it changes.
+- **`docs/changelog.md`** (Unreleased), the plugin directory entry (`plugins-directory/`) and `site/site.config.mjs`
+  for a new page.
+- **The skills** (below), for anything an agent does differently.
+
+A feature isn't done until a reader of fleetlayer.ai would find it, and find it described correctly.
+
 ## Skills: what agents are told
 
 Agents on a Fleetlayer machine learn what it gives them from skills: the core one in `skills/fleetlayer/`, one per
