@@ -300,9 +300,15 @@ person's own input, with the same idle and empty-input checks as a command. This
 treats it as an instruction from them (an approval, a decision), which is why only a person can do it. It takes a
 delegate token acting for a signed-in person (`Fleetlayer-Person`, as the dashboard sends), is checked as that
 person's `attach` on the session, and is audited as them with the exact text. No node, plugin, agent or service can
-ask for it in its own name: there's no command, plugin method or link method for it. The text is one line (Enter
-submits, so a second line would arrive on its own) that doesn't start with `/` or `!` (a command, a shell line), and
-arrives prefixed with where it was said, one of `the Work tab`, `the dashboard`, `the phone` or `a page` (`From the
+ask for it in its own name: there's no command, plugin method or link method for it. The text is up to 8000 bytes
+in at most 200 lines (counted with its prefix), with no control characters (a tab becomes four spaces), none that
+reorder or hide text (bidirectional overrides, tags), and no line that starts with `/` or `!` (a command, a shell
+line), even behind spaces or characters that don't show. One line is typed as it is. Several lines are for Claude
+Code sessions only, and go in two steps: the first line is typed alone and must read back in the input box; only
+then is the rest put in as one bracketed paste (the session manager's `paste` key step), so its newlines stay in
+the box. The one Enter that submits is pressed only after the box reads back as all of it, or as the first line
+followed by Claude Code's placeholder counting exactly the pasted newlines (`…[Pasted text #1 +3 lines]`), and
+nothing else. It arrives prefixed with where it was said, one of `the Work tab`, `the dashboard`, `the phone` or `a page` (`From the
 Work tab: …`). A delegate token can speak as any member the header names who has `attach` on the session, without a
 fresh passkey: keep it in a service that runs under its own Unix user, with the token where agents can't read it.
 

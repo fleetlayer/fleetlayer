@@ -23,6 +23,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **What a person says in a Claude Code session can have several lines.** `POST /v1/sessions/say` takes up to 200
+  lines: the first is typed and read back, the rest go in as one bracketed paste, and one Enter submits once the
+  input box reads back right. No line may start with `/` or `!`, and text that reorders or hides itself
+  (bidirectional overrides, tags) is refused, in one line too. Session manager plugins gain a `paste` key step
+  (`_fleetlayer.dev/session/keys`); herdr and tmux have it, and a plugin without it refuses the step, so only the
+  first line is typed and then taken out again. Update nodes and their herdr or tmux plugin together to say several
+  lines. A page's chat no longer lets a folder's name add lines to what a person says there.
 - **A device follows the fleet without polling.** A device's `GET /v1/fleet` carries an `etag`, and
   `?unless=<etag>&wait=<seconds>` holds the request until that person's view of the fleet changes (a session's
   status, a node going offline, a summary, a mark from another of their devices).

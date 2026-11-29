@@ -411,20 +411,16 @@ pub async fn say_as_person(
     text: &str,
     from: &str,
 ) -> Result<l::SessionActed, RpcError> {
-    let text = text.trim();
-    if text.is_empty() || text.len() > l::SAY_MAX || text.chars().any(char::is_control) {
-        return Err(RpcError::invalid_params(format!("say one line of 1 to {} bytes", l::SAY_MAX)));
-    }
-    if text.starts_with('/') || text.starts_with('!') {
-        return Err(RpcError::invalid_params("what's said can't start with / or ! (a command or a shell line)"));
-    }
     if !SAY_FROM.contains(&from) {
         return Err(RpcError::invalid_params(format!("from is one of: {}", SAY_FROM.join(", "))));
     }
     let prefix = format!("From {from}: ");
+    // Checked with its prefix, as the node will type it (and check it again).
+    let said = l::sayable(text).map_err(RpcError::invalid_params)?;
+    let text = l::sayable(&format!("{prefix}{said}")).map_err(RpcError::invalid_params)?;
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    let action = l::SessionAction::Say { text: format!("{prefix}{text}") };
+    let action = l::SessionAction::Say { text };
     act_as(app, tenant, person, session, node, action, None).await
 }
 

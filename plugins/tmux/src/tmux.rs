@@ -243,6 +243,12 @@ impl Tmux {
             }
             match step {
                 KeyStep::Text(t) => self.paste(pane, t, false).await?,
+                KeyStep::Paste(t) => {
+                    if t.chars().any(|c| c.is_control() && c != '\n') {
+                        return Err(Failure::Other("a paste can't hold control characters".into()));
+                    }
+                    self.paste(pane, t, true).await?
+                }
                 KeyStep::Key(k) => {
                     for token in k.split_whitespace() {
                         match key(token) {

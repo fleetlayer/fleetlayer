@@ -634,6 +634,16 @@ pub async fn interrupt(herdr: &str, pane: &str) -> Result<(), Failure> {
     run_plain(herdr, &["agent", "send-keys", pane, "esc"]).await
 }
 
+/// `text` inside the terminal's paste markers. `herdr pane send-text` writes its text to the pane as it is (seen with
+/// herdr 0.9.5: escape sequences pass through and it adds no markers of its own), so the program reads one paste and
+/// keeps the newlines in its input. Text that holds an escape character is refused: it could end the paste early.
+fn bracketed(text: &str) -> Result<String, Failure> {
+    if text.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(Failure::Other("a paste can't hold control characters".into()));
+    }
+    Ok(format!("\u{1b}[200~{text}\u{1b}[201~"))
+}
+
 /// Press keys and type text in a pane, one step at a time with a moment between, so the agent's menu redraws before
 /// the next key: `herdr agent send-keys` for a key, `herdr pane send-text` for literal text (no Enter).
 pub async fn keys(herdr: &str, pane: &str, steps: &[ext::KeyStep]) -> Result<(), Failure> {
@@ -648,6 +658,7 @@ pub async fn keys(herdr: &str, pane: &str, steps: &[ext::KeyStep]) -> Result<(),
                 run_plain(herdr, &args).await?
             }
             ext::KeyStep::Text(t) => run_plain(herdr, &["pane", "send-text", pane, t]).await?,
+            ext::KeyStep::Paste(t) => run_plain(herdr, &["pane", "send-text", pane, &bracketed(t)?]).await?,
         }
     }
     Ok(())
@@ -720,6 +731,13 @@ pub async fn prompt(herdr: &str, pane: &str, text: &str) -> Result<(), Failure> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_is_wrapped_in_the_terminals_markers_and_cant_end_itself() {
+        assert_eq!(bracketed("one\n  two").unwrap(), "\u{1b}[200~one\n  two\u{1b}[201~");
+        assert!(bracketed("one\u{1b}[201~\n/clear").is_err());
+        assert!(bracketed("one\rtwo").is_err());
+    }
 
     #[test]
     fn a_herdr_without_tab_create_agent_opens_the_tab_then_starts_the_agent() {

@@ -394,7 +394,8 @@ fn one_line(s: &str) -> String {
 /// `From a page: ` before it). The quote is JSON-quoted, so it can't close the bracket or start a new line; one from a
 /// space whose agent reads outside input says so.
 pub fn say_line(space: &str, folder: &str, quote: Option<&Quote>, text: &str, untrusted: bool) -> String {
-    let mut head = format!("{space}/{folder}");
+    // A folder's name is whatever is on disk: flattened, so it can't add lines of its own to what the person says.
+    let mut head = format!("{}/{}", one_line(space), one_line(folder));
     if let Some(q) = quote {
         let place = if q.lines.contains('-') { "lines" } else { "line" };
         let near = if q.exact { "" } else { "near " };

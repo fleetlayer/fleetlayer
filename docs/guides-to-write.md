@@ -1128,3 +1128,20 @@ managers, machines that sleep.
   `docs/guides/browser.md`, `skills/fleetlayer-browser/SKILL.md`, `crates/fleetlayer-node/src/browser_bridge.rs`.
   Still to test: the Linux desktop path (`FLEETLAYER_CHROME`), and `window: true` on an unlocked Mac with the
   person's own Chrome (seen working with a test Chrome).
+- **Typing several lines into an agent's terminal without submitting them.** In a terminal, a newline in typed text
+  is Enter, so a message of several lines sent as plain text submits its first line and leaves the rest to arrive on
+  their own (and a later line starting with `/` would run as a command). The fix is a bracketed paste: the text goes
+  between the terminal's paste markers (`ESC[200~` and `ESC[201~`), the program keeps its newlines in the input box,
+  and one Enter afterwards submits it. tmux does it with `paste-buffer -p -r` (it adds the markers only when the
+  program asked for them). `herdr pane send-text` writes its text as it is (herdr 0.9.5: escape sequences pass
+  through, and it adds no markers), so the plugin adds the markers itself; herdr's own `agent prompt` pastes and
+  presses Enter in one go, which leaves no moment to read the box back first. Claude Code shows a paste of up to a
+  few lines in full and a longer one as `[Pasted text #1 +12 lines]`, so a read-back has to accept that placeholder,
+  and one backspace takes the whole placeholder out. The text must hold no control characters, or it could end the
+  paste itself. A paste's newlines are only safe in a program that takes bracketed pastes: anywhere else each one is
+  Enter, before any read-back can stop it. So the first line is typed alone (it can't submit anything) and has to
+  read back in the agent's input box before the rest is pasted: a drawing of an input box left on screen above a
+  shell fails that check. The placeholder counts the paste's newlines (`+4 lines` for four), which the read-back
+  checks. Written: `fleetlayer_protocol::link::sayable`, `plugins/herdr/src/herdr.rs`,
+  `plugins/tmux/src/tmux.rs`, `crates/fleetlayer-node/src/act.rs`. Not tested: programs that don't ask for
+  bracketed pastes, where the lines arrive as plain text.

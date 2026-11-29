@@ -821,7 +821,8 @@ pub struct PromptAnswer {
 }
 
 /// `_fleetlayer.dev/session/keys`: each step is a key (`1`, `enter`, `down`, `space`, `tab`, `esc`, `backspace`), several
-/// keys separated by spaces pressed in one go (`backspace backspace`), or literal text.
+/// keys separated by spaces pressed in one go (`backspace backspace`), literal text, or a paste: text of several
+/// lines put in as one bracketed paste, so its newlines stay in the input box and submit nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionKeys {
@@ -834,6 +835,9 @@ pub struct SessionKeys {
 pub enum KeyStep {
     Key(String),
     Text(String),
+    /// Text with newlines, as one bracketed paste (the terminal's paste markers around it). A session manager that
+    /// can't paste refuses the step, and nothing is typed.
+    Paste(String),
 }
 
 /// `_fleetlayer.dev/plugin/status`: a running plugin's own word on whether it does its job.

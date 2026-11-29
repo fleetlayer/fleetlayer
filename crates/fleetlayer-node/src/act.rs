@@ -136,7 +136,7 @@ pub(crate) async fn here(
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
-            type_in(&peer, &session, text).await?;
+            type_in(&peer, &session, &text).await?;
             tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, "typed what a person said");
             "said"
         }
@@ -175,24 +175,18 @@ fn allowed_command(command: &str, allowed: &[String]) -> Result<String, RpcError
     Ok(command.to_string())
 }
 
-/// Whether a person's text can be typed: one line (Enter submits, so a second line would go in on its own, without
-/// the prefix), no control characters, and not a slash command or a shell line (`/…`, `!…`).
-fn sayable(text: &str) -> Result<&str, RpcError> {
-    let text = text.trim();
-    if text.is_empty() || text.len() > l::SAY_MAX || text.chars().any(char::is_control) {
-        return Err(RpcError::invalid_params(format!("say one line of 1 to {} bytes", l::SAY_MAX)));
-    }
-    if text.starts_with('/') || text.starts_with('!') {
-        return Err(RpcError::invalid_params("what's said can't start with / or ! (a command or a shell line)"));
-    }
-    Ok(text)
+/// A person's text, fit to type ([`l::sayable`]): no control characters, and no line that is a slash command or a
+/// shell line (`/…`, `!…`). Several lines are typed as one paste, so only the Enter after the read-back submits.
+fn sayable(text: &str) -> Result<String, RpcError> {
+    l::sayable(text).map_err(RpcError::invalid_params)
 }
 
 fn busy(message: String) -> RpcError {
     RpcError::new(code::BUSY, message)
 }
 
-/// Type `text` into an idle session with an empty input line, and press Enter once the line reads back as it.
+/// Type `text` into an idle session with an empty input line, and press Enter once the line reads back as it. Text
+/// of several lines goes in as one bracketed paste: its newlines stay in the input box.
 async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) -> Result<(), RpcError> {
     let name = session.tab().unwrap_or(&session.session_id);
     match session.meta.status {
@@ -221,21 +215,68 @@ async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) 
         None => return Err(busy(format!("{name} isn't showing an empty prompt, so nothing was typed"))),
     }
     let keys = |steps| ext::SessionKeys { session_id: session.manager_session_id().to_string(), steps };
+    // Several lines: the first is typed alone (no newline, so it can't submit anything) and the rest pasted after
+    // it. The paste's newlines stay in the box only because the program takes a bracketed paste, so it goes in only
+    // once the first line has read back in the input box: the box is live and it's the agent's, not a stale drawing
+    // of one above a shell that would run each line.
+    let (first, rest) = match text.split_once('\n') {
+        Some((first, rest)) => (first, Some(format!("\n{rest}"))),
+        None => (text, None),
+    };
+    if rest.is_some() {
+        let harness = session.meta.harness.as_deref().unwrap_or("claude");
+        if harness != "claude" {
+            return Err(RpcError::refused(format!(
+                "{name} runs {harness}: only one line can be said there, so nothing was typed"
+            )));
+        }
+    }
+    let read = |l: &str| match &rest {
+        Some(rest) => pasted_reads_as(l, first, rest),
+        None => reads_as(l, text),
+    };
     peer.request_within::<_, Value>(
         ext::method::SESSION_KEYS,
-        &keys(vec![KeyStep::Text(text.to_string())]),
+        &keys(vec![KeyStep::Text(first.to_string())]),
         Duration::from_secs(10),
     )
     .await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut line = input_line(&screen(peer, session.manager_session_id(), true).await?);
+    let mut paste_failed = None;
+    // The first line has to be there letter for letter: a placeholder in its place isn't proof of anything.
+    if let Some(rest) = &rest
+        && line.as_deref().is_some_and(|l| squashed(l) == squashed(first))
+    {
+        let pasted = peer
+            .request_within::<_, Value>(
+                ext::method::SESSION_KEYS,
+                &keys(vec![KeyStep::Paste(rest.clone())]),
+                Duration::from_secs(10),
+            )
+            .await;
+        // A session manager that can't paste, or one that didn't answer: the box is read again below, and what's
+        // ours at its end comes out.
+        paste_failed = pasted.err();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        line = input_line(&screen(peer, session.manager_session_id(), true).await?);
+    }
     // Read again right before Enter: only a line that is exactly what was typed is submitted. A grey suggestion can
     // still be drawn after it (Claude Code clears it only once the first key lands), and isn't part of the line.
-    let line = input_line(&screen(peer, session.manager_session_id(), true).await?);
-    if !line.as_deref().is_some_and(|l| reads_as(l, text)) {
-        // Someone typed in the same moment. Take back what was typed when it's at the end of the line (where the
-        // cursor is), and leave the line alone otherwise, so their own text is never touched.
-        let n = text.chars().count();
-        let ours_last = line.as_deref().is_some_and(|l| ends_with(l, text));
+    if paste_failed.is_some() || !line.as_deref().is_some_and(read) {
+        // Someone typed in the same moment, or the paste didn't go in. Take back what was typed when it's at the end
+        // of the line as it reads now (where the cursor is), and leave the line alone otherwise, so their own text
+        // is never touched: one backspace for each character of ours there.
+        let ours = line.as_deref().and_then(|l| {
+            if ends_with(l, text) {
+                backspaces(text)
+            } else if ends_with(l, first) {
+                backspaces(first)
+            } else {
+                None
+            }
+        });
+        let (ours_last, n) = (ours.is_some(), ours.unwrap_or(0));
         let mut cleared = false;
         if ours_last && n <= 2000 {
             let back = keys(vec![KeyStep::Key(vec!["backspace"; n].join(" "))]);
@@ -245,6 +286,15 @@ async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) 
                 .is_ok();
         }
         let what = if cleared { "it was taken out again" } else { "it's still there, beside theirs" };
+        if let Some(e) = paste_failed {
+            return Err(RpcError::new(
+                e.code,
+                format!(
+                    "{}: only the first line went into {name}'s input line, Enter wasn't pressed and {what}",
+                    e.message
+                ),
+            ));
+        }
         return Err(RpcError::refused(format!(
             "the text went into {name}'s input line, but the line then read something else (someone may have \
              started typing there): Enter wasn't pressed and {what}, so look at the session"
@@ -266,6 +316,40 @@ pub(crate) fn reads_as(input: &str, typed: &str) -> bool {
     // Only text long enough to be collapsed counts: a short command never shows as a paste.
     let long = typed.len() >= 200 || typed.lines().count() > 2;
     squash(input) == squash(typed) || (long && pasted_placeholder(input.trim()))
+}
+
+fn squashed(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// How many backspaces take `text` out again, one for each character, or None when a backspace may take more than
+/// one of its characters at once (an emoji made of several, a letter with a combining mark): counting those wrong
+/// would eat into someone else's text beside it, so such text is left for the person to clear.
+fn backspaces(text: &str) -> Option<usize> {
+    let joined = |c: char| {
+        fleetlayer_protocol::plain::is_hidden(c) || matches!(c as u32, 0x0300..=0x036F | 0x20D0..=0x20FF | 0x1F000..)
+    };
+    (!text.chars().any(joined)).then(|| text.chars().count())
+}
+
+/// Whether the input box shows `first` and then the pasted `rest` (which starts with a newline) and nothing else:
+/// the lines in full, however they wrapped, or `first` followed by the placeholder Claude Code puts in place of a
+/// paste of several lines, counting exactly the newlines pasted (`From the phone: one[Pasted text #1 +4 lines]`).
+pub(crate) fn pasted_reads_as(input: &str, first: &str, rest: &str) -> bool {
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let shown = squash(input);
+    if rest.is_empty() {
+        return false;
+    }
+    if shown == squash(first) + &squash(rest) {
+        return true;
+    }
+    let newlines = rest.matches('\n').count();
+    shown
+        .strip_prefix(&squash(first))
+        .and_then(|p| p.strip_prefix("[Pastedtext#"))
+        .and_then(|p| p.strip_suffix(&format!("+{newlines}lines]")))
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Whether the input box ends with `typed`, however it wrapped.
@@ -700,6 +784,26 @@ mod tests {
     }
 
     #[test]
+    fn a_first_line_and_its_pasted_lines_read_back_in_full_or_as_a_counted_placeholder() {
+        let (first, rest) = ("From the phone: two things:", "\n  1. rebase\n2. push");
+        assert!(pasted_reads_as("From the phone: two things:\n1. rebase\n2. push", first, rest));
+        assert!(pasted_reads_as("From the phone: two\nthings:[Pasted text #3 +2 lines]", first, rest));
+        assert!(!pasted_reads_as("From the phone: two things:[Pasted text #3 +50 lines]", first, rest), "not ours");
+        assert!(!pasted_reads_as("[Pasted text #1 +2 lines]", first, rest), "the first line is gone");
+        assert!(!pasted_reads_as("From the phone: two things:[Pasted text #1 +2 lines] and more", first, rest));
+        assert!(!pasted_reads_as("From the phone: two things:[Pasted text # +2 lines]", first, rest));
+        assert!(!pasted_reads_as("From the phone: two things:", first, rest), "the paste never landed");
+    }
+
+    #[test]
+    fn text_is_taken_back_only_when_each_backspace_takes_one_character() {
+        assert_eq!(backspaces("From the phone: ok, déjà vu\nnext"), Some(32));
+        assert_eq!(backspaces("From the phone: ok \u{2764}\u{fe0f}"), None, "a heart with its variation selector");
+        assert_eq!(backspaces("From the phone: \u{1f468}\u{200d}\u{1f469}"), None);
+        assert_eq!(backspaces("e\u{301}"), None, "a combining accent");
+    }
+
+    #[test]
     fn only_allowlisted_commands_are_typed() {
         let allowed = crate::config::default_session_commands();
         assert_eq!(allowed_command(" /compact ", &allowed).unwrap(), "/compact");
@@ -717,9 +821,26 @@ mod tests {
     }
 
     #[test]
-    fn a_person_says_one_line_that_isnt_a_command() {
+    fn a_person_says_lines_that_arent_commands() {
         assert_eq!(sayable(" From the Work tab: yes, go ahead ").unwrap(), "From the Work tab: yes, go ahead");
-        assert!(sayable("From the Work tab: yes\n/clear").is_err(), "a second line would go in on its own");
+        assert!(sayable("From the Work tab: yes\n/clear").is_err(), "no line may be a command");
+        assert!(sayable("From the phone: yes\n  !rm -rf ~").is_err(), "however it's indented");
+        assert_eq!(
+            sayable("From the phone: two things:\r\n\t1. rebase  \r\n2. push\n\n").unwrap(),
+            "From the phone: two things:\n    1. rebase\n2. push"
+        );
+        assert!(sayable("From the phone: a\nb\u{1b}[201~\n/clear").is_err(), "nothing that could end the paste");
+        assert!(sayable(&"x\n".repeat(l::SAY_LINES_MAX + 1)).is_err());
+        assert!(
+            sayable("From the phone: a\n\u{feff}/clear").is_err(),
+            "a command behind a character that doesn't show"
+        );
+        assert!(sayable("From the phone: a\n\u{200b} !ls").is_err());
+        assert!(sayable("From the phone: a \u{202e}b").is_err(), "nothing that reorders the text");
+        assert!(
+            sayable("From the phone: fine \u{2764}\u{fe0f} and a/b, what!").is_ok(),
+            "emoji and marks inside a line"
+        );
         assert!(sayable("/clear").is_err());
         assert!(sayable("!rm -rf ~").is_err());
         assert!(sayable("yes\u{1b}[2J").is_err());
@@ -767,6 +888,7 @@ mod tests {
             .map(|s| match s {
                 KeyStep::Key(k) => k.clone(),
                 KeyStep::Text(t) => format!("text:{t}"),
+                KeyStep::Paste(t) => format!("paste:{t}"),
             })
             .collect()
     }

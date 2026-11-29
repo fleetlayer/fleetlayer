@@ -21,10 +21,12 @@ reg() {
 }
 NAME=""
 BLOCKED=""
+PASTE=""
 while [ $# -gt 0 ]; do
   case $1 in
     --name) NAME=$2; shift ;;
     --blocked) BLOCKED=1 ;;
+    --paste) PASTE=1 ;;
   esac
   shift
 done
@@ -36,6 +38,8 @@ if [ -n "$BLOCKED" ]; then
   reg idle
 fi
 reg idle
+# Asks for bracketed pastes, as an agent's input box does. The terminal's echo shows the markers as ^[[200~.
+[ -n "$PASTE" ] && printf '\033[?2004h'
 printf 'ready> '
 while IFS= read -r line; do
   [ "$line" = exit ] && { rm -f "SESSIONS/$$.json"; exit 0; }
@@ -106,6 +110,19 @@ impl Sandbox {
             "--",
             &fake.display().to_string(),
             "--blocked",
+        ]);
+        sb.tmux(&[
+            "new-window",
+            "-d",
+            "-t",
+            "person:",
+            "-n",
+            "pasting",
+            "--",
+            &fake.display().to_string(),
+            "--name",
+            "pasting",
+            "--paste",
         ]);
         Some(sb)
     }
@@ -340,6 +357,17 @@ fn the_plugin_lists_reaches_and_streams_agents_in_a_real_tmux() {
     d.call("_fleetlayer.dev/session/keys", json!({"sessionId": a, "steps": [{"key": "2"}, {"key": "enter"}]})).unwrap();
     d.wait_screen(&a, "picked: 2");
     d.wait_status("approvals", "done");
+
+    // Several lines go in as one bracketed paste: the program sees the paste markers around them, so their newlines
+    // are text in its input and not Enter. A paste that could end itself early is refused.
+    let pasting = sid(&d.session("pasting"));
+    d.wait_screen(&pasting, "ready>");
+    let steps = json!([{"paste": "From the phone: one\n  two"}]);
+    d.call("_fleetlayer.dev/session/keys", json!({"sessionId": pasting, "steps": steps})).unwrap();
+    let shown = d.wait_screen(&pasting, "two^[[201~");
+    assert!(shown.contains("^[[200~From the phone: one"), "{shown}");
+    let steps = json!([{"paste": "one\u{1b}[201~\n/clear"}]);
+    assert!(d.call("_fleetlayer.dev/session/keys", json!({"sessionId": pasting, "steps": steps})).is_err());
 
     // Watching the terminal through the helper the plugin names.
     let t = d
