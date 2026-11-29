@@ -353,6 +353,11 @@ fleetlayer lease release "$id"
 
 The `fleetlayer-leases` skill says more, including claims the person approves once.
 
+How much room each machine has, where the capacity plugin runs: `fleetlayer readings capacity.host` (one line per
+machine, with its state, `ok`, `busy`, `strained` or `critical`, the reasons in words, memory, swap, disks and what
+runs inside it). Don't start heavy work yourself on a machine that's strained or critical, and tell the person when a
+machine stays critical; the dashboard's Capacity tab shows the same figures.
+
 ## Is the person here?
 
 Before background work only the person reads (an audit, a refresh, a report), check `fleetlayer presence`: present,

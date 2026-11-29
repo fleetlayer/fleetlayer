@@ -28,6 +28,7 @@ impl Demo {
         let min = 60_000;
         let hour = 60 * min;
         let day = 24 * hour;
+        let gib: u64 = 1024 * 1024 * 1024;
         // A tick every 20 seconds, so the live view moves.
         let tick = (now - self.start) / 20_000;
 
@@ -301,7 +302,80 @@ impl Demo {
         };
         let sm = &["session_manager"][..];
         let h = &["harness"][..];
-        let readings = json!({"readings": [
+        // Capacity, usage and queues, each its own json! (one macro this long would pass its recursion limit).
+        let extra: Vec<Value> = vec![
+            json!({"kind": "claude.usage", "key": "account-1", "node": "edge", "at": iso(now - 2 * min),
+             "data": {"fiveHour": {"pct": 34.0, "resetsAt": iso(now + 3 * hour)},
+                      "sevenDay": {"pct": 58.0, "resetsAt": iso(now + 3 * day)}, "source": "poll"}}),
+            json!({"kind": "claude.usage", "key": "account-2", "node": "edge", "at": iso(now - 2 * min),
+             "data": {"fiveHour": {"pct": 12.0, "resetsAt": iso(now + 4 * hour)},
+                      "sevenDay": {"pct": 21.0, "resetsAt": iso(now + 5 * day)}, "source": "poll"}}),
+            json!({"kind": "claude.usage", "key": "account-3", "node": "edge", "at": iso(now - min),
+             "data": {"sevenDay": {"pct": 92.0, "resetsAt": iso(now + 20 * hour)}, "source": "poll"}}),
+            json!({"kind": "claude.signin_age", "key": "account-1", "node": "edge", "at": iso(now - 2 * min),
+             "data": {"email": "alex@example.com", "tier": "default_claude_max_20x", "daysLeft": 300}}),
+            json!({"kind": "claude.signin_age", "key": "account-2", "node": "edge", "at": iso(now - 2 * min),
+             "data": {"email": "team@example.com", "tier": "default_claude_max_5x", "daysLeft": 280}}),
+            json!({"kind": "claude.signin_age", "key": "account-3", "node": "edge", "at": iso(now - 2 * min),
+             "data": {"email": "ci@example.com", "tier": "default_claude_max_20x", "daysLeft": 310}}),
+            json!({"kind": "lease.kind", "key": "build-server", "node": "edge", "at": iso(now - 20_000),
+             "data": {"slots": 2, "held": 2, "waiting": 3, "asking": 0,
+                      "oldestWaitingSince": iso(now - 7 * min),
+                      "holders": [{"holder": "api-refactor@workers"}, {"holder": "release-notes@workers"}]}}),
+            json!({"kind": "lease.kind", "key": "laptop-build", "node": "edge", "at": iso(now - 20_000),
+             "data": {"slots": 1, "held": 0, "waiting": 0, "asking": 0, "holders": []}}),
+            json!({"kind": "capacity.host", "key": "build-server", "node": "build", "at": iso(now - 12_000), "data": {
+                "os": "linux", "cpus": 16, "cpuPct": 71.5, "iowaitPct": 3.1, "load1": 13.2,
+                "memTotal": 64u64 * gib, "memAvailable": 5u64 * gib, "memLimitedBy": "host",
+                "swapTotal": 8u64 * gib, "swapUsed": 3u64 * gib,
+                "pressure": {"cpu": {"some10": 18.0, "some60": 12.0}, "memory": {"some10": 14.0, "some60": 9.0, "full10": 2.0, "full60": 1.0},
+                             "io": {"some10": 4.0, "some60": 3.0, "full10": 1.0, "full60": 0.5}},
+                "disks": [{"mount": "/", "device": "/dev/nvme0n1p2", "total": 1900u64 * gib, "avail": 610u64 * gib},
+                          {"mount": "/boot", "device": "/dev/nvme0n1p1", "total": gib, "avail": gib / 2}],
+                "power": {"onBattery": false, "batteryPct": null},
+                "state": "strained", "reasons": ["tasks waited on memory 14% of the last 10 s", "memory 92% used (5.0 GB free)"],
+                "boundaries": [
+                    {"kind": "vm", "id": "120", "name": "ci-runner", "cpuPct": 38.2, "memBytes": 24u64 * gib, "memMaxBytes": null, "state": "ok"},
+                    {"kind": "vm", "id": "121", "name": "sandbox", "cpuPct": 4.0, "memBytes": 8u64 * gib, "memMaxBytes": null, "state": "ok"},
+                    {"kind": "lxc", "id": "117", "name": "search", "cpuPct": 2.1, "memBytes": 7_700_000_000u64, "memMaxBytes": 8u64 * gib,
+                     "memoryPressure": 22.0, "state": "critical", "reasons": ["memory 90% of its 8.0 GB limit", "tasks waited on memory 22% of the last 10 s"]},
+                    {"kind": "lxc", "id": "118", "name": "pages", "cpuPct": 0.4, "memBytes": 600_000_000u64, "memMaxBytes": 2u64 * gib, "state": "ok"},
+                    {"kind": "container", "id": "3f9a1c2b7d10", "name": "3f9a1c2b7d10", "cpuPct": 12.0, "memBytes": 3u64 * gib, "memMaxBytes": null, "state": "ok"},
+                    {"kind": "user", "id": "1001", "name": "ci", "cpuPct": 14.9, "memBytes": 11u64 * gib, "memMaxBytes": null, "state": "ok"},
+                    {"kind": "slice", "id": "system", "name": "System services", "cpuPct": 1.2, "memBytes": 4u64 * gib, "memMaxBytes": null, "state": "ok"}],
+                "sampledEvery": 15}}),
+            json!({"kind": "capacity.host", "key": "agent-box", "node": "workers", "at": iso(now - 8_000), "data": {
+                "os": "linux", "cpus": 8, "cpuPct": 34.0, "iowaitPct": 0.4, "load1": 2.9,
+                "memTotal": 16u64 * gib, "memAvailable": 7u64 * gib, "memLimitedBy": "host",
+                "swapTotal": 2u64 * gib, "swapUsed": 200_000_000u64,
+                "pressure": {"cpu": {"some10": 3.0, "some60": 2.0}, "memory": {"some10": 0.0, "some60": 0.0, "full10": 0.0, "full60": 0.0},
+                             "io": {"some10": 0.5, "some60": 0.2, "full10": 0.0, "full60": 0.0}},
+                "disks": [{"mount": "/", "device": "/dev/sda1", "total": 200u64 * gib, "avail": 74u64 * gib}],
+                "power": {"onBattery": false, "batteryPct": null},
+                "state": "ok", "reasons": [],
+                "boundaries": [
+                    {"kind": "user", "id": "1001", "name": "agent", "cpuPct": 26.0, "memBytes": 6u64 * gib, "memMaxBytes": null, "state": "ok"},
+                    {"kind": "user", "id": "1002", "name": "reviewer", "cpuPct": 5.5, "memBytes": 2u64 * gib, "memMaxBytes": null, "state": "ok"},
+                    {"kind": "slice", "id": "system", "name": "System services", "cpuPct": 1.0, "memBytes": gib, "memMaxBytes": null, "state": "ok"}],
+                "sampledEvery": 15}}),
+            json!({"kind": "capacity.host", "key": "laptop", "node": "laptop", "at": iso(now - 20_000), "data": {
+                "os": "macos", "cpus": 12, "cpuPct": 9.0, "load1": 2.1,
+                "memTotal": 36u64 * gib, "memAvailable": 19u64 * gib, "memLimitedBy": "host",
+                "swapTotal": 0, "swapUsed": 0, "pressure": {}, "macPressure": "normal",
+                "disks": [{"mount": "/System/Volumes/Data", "device": "/dev/disk3s5", "total": 994u64 * gib, "avail": 412u64 * gib}],
+                "power": {"onBattery": true, "batteryPct": 64.0},
+                "state": "ok", "reasons": [], "boundaries": [], "sampledEvery": 15}}),
+            json!({"kind": "capacity.host", "key": "vps", "node": "edge", "at": iso(now - 5_000), "data": {
+                "os": "linux", "cpus": 2, "cpuPct": 6.0, "load1": 0.2,
+                "memTotal": 4u64 * gib, "memAvailable": 2_900_000_000u64, "memLimitedBy": "host",
+                "swapTotal": 0, "swapUsed": 0,
+                "pressure": {"cpu": {"some10": 0.0, "some60": 0.0}, "memory": {"some10": 0.0, "some60": 0.0, "full10": 0.0, "full60": 0.0},
+                             "io": {"some10": 0.0, "some60": 0.0, "full10": 0.0, "full60": 0.0}},
+                "disks": [{"mount": "/", "device": "/dev/vda1", "total": 80u64 * gib, "avail": 9u64 * gib}],
+                "power": {"onBattery": false, "batteryPct": null},
+                "state": "strained", "reasons": ["/ 89% full (9.0 GB free)"], "boundaries": [], "sampledEvery": 15}}),
+        ];
+        let mut readings = json!({"readings": [
             status("laptop", "macos", vec![plugin("herdr", "running", None, &[], sm), plugin("claude-code", "running", None, &[], h),
                 plugin("shared-folders", "running", None, &[], &[]),
                 plugin("cookies", "running", Some("The x.com cookies have expired: sign in to x.com again in Chrome"), &[], &[])]),
@@ -335,11 +409,10 @@ impl Demo {
                             {"name": "dashboard", "address": "https://dashboard.fleet.example.com"},
                             {"name": "deck", "address": "https://deck.fleet.example.com"},
                             {"name": "grafana", "address": "https://grafana.fleet.example.com"}]}},
-            {"kind": "claude.usage", "key": "account-1", "node": "edge", "at": iso(now - 2 * min),
-             "data": {"fiveHour": 34, "sevenDay": 58}},
-            {"kind": "claude.usage", "key": "account-2", "node": "edge", "at": iso(now - 2 * min),
-             "data": {"fiveHour": 12, "sevenDay": 21}},
         ]});
+        if let Some(list) = readings["readings"].as_array_mut() {
+            list.extend(extra);
+        }
         let tools = json!({"tools": [
             {"name": "browser", "node": "laptop", "online": true, "description": "Alex's signed-in Chrome", "allow": ["*@workers"]},
             {"name": "folders", "node": "laptop", "online": true, "description": "Screenshots and Downloads", "allow": ["*@workers", "*@studio"]},

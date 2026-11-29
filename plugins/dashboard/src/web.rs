@@ -197,6 +197,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/windows/{role}/close", post(close_window))
         .route("/", get(page_overview))
         .route("/machines", get(page_machines))
+        .route("/capacity", get(page_capacity))
         .route("/services", get(page_services))
         .route("/_/links", post(link_add))
         .route("/_/links/{name}/remove", post(link_remove))
@@ -286,6 +287,7 @@ async fn healthz(State(app): St) -> Response {
 enum Page {
     Overview,
     Machines,
+    Capacity,
     Services,
     Sessions,
     Events,
@@ -300,6 +302,7 @@ enum Page {
 const NAV: &[(Page, &str, &str)] = &[
     (Page::Overview, "/", "Overview"),
     (Page::Machines, "/machines", "Machines"),
+    (Page::Capacity, "/capacity", "Capacity"),
     (Page::Services, "/services", "Services"),
     (Page::Sessions, "/sessions", "Sessions"),
     (Page::Events, "/events", "Events"),
@@ -421,6 +424,10 @@ async fn page_machines(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Machines).await
 }
 
+async fn page_capacity(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Capacity).await
+}
+
 async fn page_sessions(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Sessions).await
 }
@@ -479,6 +486,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     let mut main = match which {
         Page::Overview => views::overview(&snap, &c),
         Page::Machines => views::machines(&snap, &c),
+        Page::Capacity => crate::capacity::page(&snap, &c),
         Page::Services => {
             let mine = app.services_for(&v, snap.services()).await;
             crate::services::page(&snap, &mine, &crate::services::Ctx { can_manage: powers.act, csrf: &v.csrf })

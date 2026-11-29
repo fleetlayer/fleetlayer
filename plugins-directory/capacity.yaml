@@ -1,0 +1,32 @@
+name: capacity
+summary: How much room each machine has (CPU, memory, swap, pressure, disks, and the VMs and containers inside it), so nothing runs out.
+kind: plugin
+roles: []
+ships_with_fleetlayer: true
+status: beta
+licence: FSL-1.1-ALv2
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/capacity
+install: bundled
+command: fleetlayer-capacity
+platforms: [linux, macos]
+min_fleetlayer: 0.4.4
+protocol: 1
+grants: [reading.publish]
+config: |
+  plugins:
+    - name: capacity            # on one node per machine
+      command: fleetlayer-capacity
+      grants: [reading.publish]
+      # optional: interval, publish_every, boundaries, thresholds
+security: >-
+  It reads figures any user may read (/proc, /sys/fs/cgroup and /etc/pve on Linux; sysctl, vm_stat, iostat, pmset and
+  df on macOS), needs no privileges or privacy permission, and publishes numbers plus the names of the VMs, containers
+  and Unix users it finds and its disks' mount points and device names. It never stops, starts or changes anything.
+docs: plugins/capacity
+description: |
+  Every 15 seconds it looks at CPU, memory, swap, Linux pressure stall information (or macOS memory pressure), local
+  disks and power, and at each Proxmox VM, LXC container, Docker container, Kubernetes pod group and Unix user's slice
+  inside the machine. It decides one state, ok, busy, strained or critical, with the reasons in words, and publishes a
+  capacity.host reading at once when the state changes and once a minute otherwise. The dashboard's Capacity tab
+  shows every machine beside the Claude accounts' use and the lease queues.

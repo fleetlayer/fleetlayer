@@ -60,6 +60,7 @@ pub const BINARIES: &[&str] = &[
     "fleetlayer-scheduler",
     "fleetlayer-leases",
     "fleetlayer-presence",
+    "fleetlayer-capacity",
     "fleetlayer-herdr-fleet",
     "fleetlayer-cookies",
     "fleetlayer-1password",

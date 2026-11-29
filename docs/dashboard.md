@@ -16,6 +16,12 @@ look around, not the only way in. The same dashboard works with a control plane 
   every machine with its nodes, sessions and plugins, the newest events and the sessions working now.
 - **Machines**: each machine and its nodes (one per Unix user), each node's version, when it was last heard from, its
   plugins and their state, its problems, and the tools it shares and with whom.
+- **Capacity**: how much room the fleet has. Each Claude account's use over 5 hours and 7 days with when it resets,
+  and how many accounts' worth of the week is left; each machine's CPU, memory, swap, fullest disk and pressure, in
+  one state (room to spare, busy, strained, critical) with the reasons in words, and the VMs, containers and Unix
+  users inside it (the `capacity.host` reading from [`fleetlayer-capacity`](plugins/capacity.md)); and each lease
+  queue now: slots held, who holds them, and how long the oldest has waited. A machine without the capacity plugin is
+  named at the bottom; figures older than three minutes show as stale.
 - **Services**: every web service the fleet runs (pages, the Claude hub, sign-in, the dashboard, and everything a
   gateway routes, such as a deck or Executor) with its link, the machine and plugin that run it, and whether it answers
   its health check; the services that sign people in with Fleetlayer are marked, and admins add links to services

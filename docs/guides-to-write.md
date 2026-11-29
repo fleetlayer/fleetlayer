@@ -1054,3 +1054,15 @@ managers, machines that sleep.
   just before Enter (the suggestion can still be drawn there until the first key lands). Where it lives:
   `crates/fleetlayer-node/src/act.rs` (`input_line`), `docs/protocol.md`. Still to write: a note in the guide on
   driving sessions from scripts, for anyone reading Claude Code's screen themselves.
+- **Machines run out of room by surprise.** A build swaps a VM solid, a disk fills, the laptop sits idle while agents
+  queue for one build server, and agents end up watching caps and tuning memory by hand. Memory "used" misleads (page
+  cache); pressure stall information (`/proc/pressure/*`) and macOS's memory pressure level are what predict a freeze,
+  and inside an LXC or Docker container `/proc/meminfo` shows the host's memory unless lxcfs is there, so the
+  container's own cgroup limit (`/sys/fs/cgroup/memory.max` at the namespace root) has to be read instead. Solved: the
+  capacity plugin and the dashboard's Capacity tab. Written: `docs/plugins/capacity.md`, `docs/dashboard.md`. Still to
+  write: a capacity planning guide (one node per machine runs it, what each state means, what to do when a machine is
+  strained), once leases admit work by headroom.
+- **Stopping a command that waits for a lease leaves the wait in the queue.** Killing `scripts/on-dev` while it waits
+  for a build slot (Ctrl-C, or an agent's tool stopping it) left its lease waiting, holding a place in line that nobody
+  would use until its TTL. Solved by hand: `fleetlayer lease release <id>`. Where it lives: the leases plugin (a wait
+  whose holder's process is gone should end, as a held lease does) and `scripts/on-dev`.

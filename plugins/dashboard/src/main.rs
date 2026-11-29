@@ -24,6 +24,7 @@
 
 mod admin;
 mod auth;
+mod capacity;
 mod control;
 mod demo;
 mod graph;

@@ -260,6 +260,27 @@ code.json { font-size: var(--text-xs); color: var(--color-ink-2); overflow-wrap:
 .meter.is-bad .bar > i { background: var(--color-bad); }
 .meter .pct { text-align: right; font-family: var(--font-mono); color: var(--color-ink-2); }
 
+/* ---------------------------------------------------------------- capacity */
+
+.cap-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2xs); padding: 0.375rem var(--space-md) 1.25rem calc(var(--space-md) + 6px + 0.875rem); }
+.cap-meters { max-width: none; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 6px var(--space-lg); }
+.cap-meters .meter { grid-template-columns: minmax(4.5rem, 7.5rem) minmax(3rem, 1fr) 2.5rem; }
+.cap-meters .meter > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cap-body > * { min-width: 0; }
+.cap-group .mhead { flex-wrap: wrap; row-gap: 2px; }
+.cap-group .mhead h3 { overflow-wrap: normal; }
+.cap-usage { margin-top: var(--space-2xs); }
+.cap-why { color: var(--color-warn-ink); }
+.cap-inside { margin-top: var(--space-3xs); }
+.cap-inside summary { cursor: pointer; width: fit-content; font-size: var(--text-sm); color: var(--color-ink-2); }
+.cap-inside summary:hover { color: var(--color-ink); }
+.cap-inside .table-wrap { margin-top: var(--space-2xs); border: 1px solid var(--color-rule); border-radius: var(--radius-md); }
+.cap-inside td .dot { vertical-align: 0.15em; margin-right: 0.25rem; }
+@media (max-width: 40rem) {
+  .cap-body { padding-left: var(--space-sm); padding-right: var(--space-sm); }
+  .cap-meters { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* ---------------------------------------------------------------- the graph */
 
 .graph-panel { padding: var(--space-sm); }

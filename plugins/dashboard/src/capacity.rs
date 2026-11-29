@@ -1,0 +1,599 @@
+//! The Capacity tab: how much room the fleet has. The Claude accounts' use this week, each machine's CPU, memory, swap,
+//! disk and pressure with what runs inside it (`capacity.host` readings from the capacity plugin), and the lease queues
+//! now. It shows only what's measured: a part that isn't set up is one line saying how to set it up.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use serde_json::Value;
+
+use crate::model::{Reading, Snapshot};
+use crate::views::{Ctx, ago, dot, empty, errors, esc, page_head, sec_head, tile};
+
+/// A machine's figures older than this are stale: its node stopped publishing them. A plugin that publishes less
+/// often (`publishEvery`) gets twice its interval and half a minute.
+const STALE_MS: i64 = 3 * 60_000;
+
+fn is_stale(r: &Reading, now: i64) -> bool {
+    let every = r.data["publishEvery"].as_i64().unwrap_or(0) * 1000;
+    let limit = STALE_MS.max(2 * every + 30_000);
+    iso_ms(&r.at).is_none_or(|t| now - t >= limit)
+}
+const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+fn iso_ms(s: &str) -> Option<i64> {
+    s.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond())
+}
+
+/// The newest reading of `kind` per key (several nodes can report the same account or machine).
+fn newest<'a>(s: &'a Snapshot, kind: &str) -> Vec<&'a Reading> {
+    let mut m: BTreeMap<&str, &Reading> = BTreeMap::new();
+    for r in s.readings.iter().filter(|r| r.kind == kind) {
+        let at = iso_ms(&r.at).unwrap_or(0);
+        match m.get(r.key.as_str()) {
+            Some(old) if iso_ms(&old.at).unwrap_or(0) >= at => {}
+            _ => {
+                m.insert(&r.key, r);
+            }
+        }
+    }
+    m.into_values().collect()
+}
+
+pub fn bytes(b: f64) -> String {
+    if b >= 100.0 * GB {
+        format!("{:.0} GB", b / GB)
+    } else if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else {
+        format!("{:.0} MB", b / (1024.0 * 1024.0))
+    }
+}
+
+fn num(v: &Value) -> Option<f64> {
+    v.as_f64()
+}
+
+/// A labelled bar: `warn` and `bad` from the share.
+fn meter(label: &str, pct: f64, value: &str, warn: f64, bad: f64, title: &str) -> String {
+    let tone = if pct >= bad {
+        " is-bad"
+    } else if pct >= warn {
+        " is-warn"
+    } else {
+        ""
+    };
+    format!(
+        r#"<div class="meter{tone}" title="{}"><span>{}</span><span class="bar"><i style="--pct:{:.0}%"></i></span><span class="pct">{}</span></div>"#,
+        esc(title),
+        esc(label),
+        pct.clamp(0.0, 100.0),
+        esc(value)
+    )
+}
+
+fn state_dot(state: &str) -> String {
+    match state {
+        "ok" => dot("ok", "Room to spare"),
+        "busy" => dot("busy", "Busy"),
+        "strained" => dot("warn", "Strained"),
+        "critical" => dot("bad", "Critical"),
+        _ => dot("", "No recent figures"),
+    }
+}
+
+fn state_word(state: &str) -> &'static str {
+    match state {
+        "ok" => "Room to spare",
+        "busy" => "Busy",
+        "strained" => "Strained",
+        "critical" => "Critical",
+        _ => "No recent figures",
+    }
+}
+
+pub fn page(s: &Snapshot, c: &Ctx) -> String {
+    let mut o = errors(s);
+    let hosts = newest(s, "capacity.host");
+    let accounts = newest(s, "claude.usage");
+    let fresh = |r: &Reading| !is_stale(r, c.now);
+
+    // The summary: the machines that need a look, and the week's room on the accounts.
+    let mut summary = vec![];
+    if !hosts.is_empty() {
+        let tight: Vec<String> = hosts
+            .iter()
+            .filter(|r| fresh(r) && matches!(r.data["state"].as_str(), Some("strained" | "critical")))
+            .map(|r| r.key.clone())
+            .collect();
+        summary.push(if tight.is_empty() {
+            format!("{} measured, none short of room.", plural(hosts.len(), "machine"))
+        } else {
+            format!("{} measured; short of room: {}.", plural(hosts.len(), "machine"), tight.join(", "))
+        });
+    }
+    // Only accounts with a weekly figure count: one with none isn't known to be free.
+    let weeks: Vec<f64> = accounts.iter().filter_map(|r| window_pct(&r.data["sevenDay"], c.now)).collect();
+    if !weeks.is_empty() {
+        let left: f64 = weeks.iter().map(|p| 100.0 - p.clamp(0.0, 100.0)).sum();
+        summary.push(format!("Claude: {:.1} of {} accounts' weekly use left.", left / 100.0, weeks.len()));
+    }
+    if summary.is_empty() {
+        summary.push("How much room the fleet has: AI accounts, machines and queues.".into());
+    }
+    o.push_str(&page_head("Capacity", &esc(&summary.join(" "))));
+
+    o.push_str(&ai_section(s, &accounts, c));
+    o.push_str(&machines_section(s, &hosts, c));
+    o.push_str(&queues_section(s, c));
+    o.push_str(
+        r#"<p class="hint">Later on this tab: the hours agents lose waiting in queues, spend on extra usage and machines, and when each disk will fill.</p>"#,
+    );
+    o
+}
+
+fn plural(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A usage window's share, or 0 once it has reset.
+fn window_pct(w: &Value, now: i64) -> Option<f64> {
+    let pct = num(&w["pct"]).or_else(|| num(w))?;
+    match w["resetsAt"].as_str().and_then(iso_ms) {
+        Some(t) if t <= now => Some(0.0),
+        _ => Some(pct),
+    }
+}
+
+fn resets(w: &Value, now: i64) -> Option<String> {
+    let t = w["resetsAt"].as_str().and_then(iso_ms)?;
+    if t <= now {
+        return Some("reset".into());
+    }
+    let mins = (t - now) / 60_000;
+    Some(if mins < 60 {
+        format!("resets in {mins} min")
+    } else if mins < 48 * 60 {
+        format!("resets in {} h", mins / 60)
+    } else {
+        format!("resets in {} days", mins / (24 * 60))
+    })
+}
+
+fn ai_section(s: &Snapshot, accounts: &[&Reading], c: &Ctx) -> String {
+    let mut o = String::from(r#"<section aria-labelledby="cap-ai">"#);
+    o.push_str(&sec_head("cap-ai", "AI subscriptions", Some(accounts.len()), None));
+    if accounts.is_empty() {
+        let _ = write!(
+            o,
+            r#"<div class="list">{}</div>"#,
+            empty(
+                "gauge",
+                "No account usage yet",
+                "The Claude hub and the sessions on each machine report every account's use here."
+            )
+        );
+        return o + "</section>";
+    }
+    let signins = newest(s, "claude.signin_age");
+    let mut rows: Vec<(String, String, &Reading)> = accounts
+        .iter()
+        .map(|r| {
+            let si = signins.iter().find(|x| x.key == r.key).map(|x| &x.data);
+            let name = si
+                .and_then(|d| d["email"].as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Account {}", r.key.chars().take(8).collect::<String>()));
+            let tier = si.and_then(|d| d["tier"].as_str()).map(tier_words).unwrap_or_default();
+            (name, tier, *r)
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    o.push_str(r#"<div class="list">"#);
+    for (name, tier, r) in rows {
+        let d = &r.data;
+        let mut meters = String::new();
+        let mut sub = vec![];
+        if !tier.is_empty() {
+            sub.push(tier);
+        }
+        for (key, label) in [("fiveHour", "5 hours"), ("sevenDay", "7 days")] {
+            if let Some(p) = window_pct(&d[key], c.now) {
+                let when = resets(&d[key], c.now).unwrap_or_default();
+                meters.push_str(&meter(label, p, &format!("{p:.0}%"), 75.0, 90.0, &when));
+                if key == "sevenDay" && !when.is_empty() {
+                    sub.push(format!("week {when}"));
+                }
+            }
+        }
+        let at = iso_ms(&r.at).map(|t| ago(t, c.now)).unwrap_or_default();
+        let week = window_pct(&d["sevenDay"], c.now).unwrap_or(0.0);
+        let tone = if week >= 90.0 {
+            "bad"
+        } else if week >= 75.0 {
+            "warn"
+        } else {
+            ""
+        };
+        let _ = write!(
+            o,
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p><div class="meters cap-usage">{meters}</div></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+            tile("gauge", tone),
+            esc(&name),
+            esc(&sub.join(" · ")),
+            esc(&at)
+        );
+    }
+    o.push_str("</div>");
+    if s.readings.iter().all(|r| r.kind != "codex.usage") {
+        o.push_str(r#"<p class="hint">Codex accounts show here once a node reads their usage.</p>"#);
+    }
+    o + "</section>"
+}
+
+/// `default_claude_max_20x` → "Max 20x".
+fn tier_words(t: &str) -> String {
+    let t = t.trim_start_matches("default_claude_");
+    let mut w: Vec<String> = t.split('_').map(str::to_string).collect();
+    if let Some(first) = w.first_mut() {
+        let mut ch = first.chars();
+        if let Some(f) = ch.next() {
+            *first = f.to_uppercase().collect::<String>() + ch.as_str();
+        }
+    }
+    w.join(" ")
+}
+
+fn machines_section(s: &Snapshot, hosts: &[&Reading], c: &Ctx) -> String {
+    let mut o = String::from(r#"<section aria-labelledby="cap-machines">"#);
+    o.push_str(&sec_head("cap-machines", "Machines", Some(hosts.len()), Some(("/machines", "Nodes and plugins"))));
+    let unmeasured: Vec<String> =
+        s.machines().into_iter().map(|(m, _)| m).filter(|m| !hosts.iter().any(|h| &h.key == m)).collect();
+    if hosts.is_empty() {
+        let _ = write!(
+            o,
+            r#"<div class="list">{}</div>"#,
+            empty(
+                "server",
+                "No machine is measured yet",
+                "Add the capacity plugin to one node on each machine: <code>fleetlayer-capacity</code> with the <code>reading.publish</code> grant."
+            )
+        );
+        return o + "</section>";
+    }
+    o.push_str(r#"<div class="list">"#);
+    let mut sorted: Vec<&&Reading> = hosts.iter().collect();
+    sorted.sort_by_key(|r| (state_rank(r, c.now), r.key.clone()));
+    for r in sorted {
+        o.push_str(&machine(r, c.now));
+    }
+    o.push_str("</div>");
+    if !unmeasured.is_empty() {
+        let _ = write!(
+            o,
+            r#"<p class="hint">Not measured: {}. Add the capacity plugin to one node on each.</p>"#,
+            esc(&unmeasured.join(", "))
+        );
+    }
+    o + "</section>"
+}
+
+/// The machines that need a look first.
+fn state_rank(r: &Reading, now: i64) -> u8 {
+    if is_stale(r, now) {
+        return 1;
+    }
+    match r.data["state"].as_str() {
+        Some("critical") => 0,
+        Some("strained") => 0,
+        Some("busy") => 2,
+        _ => 3,
+    }
+}
+
+fn machine(r: &Reading, now: i64) -> String {
+    let d = &r.data;
+    let at = iso_ms(&r.at).unwrap_or(0);
+    let stale = is_stale(r, now);
+    let state = if stale { "stale" } else { d["state"].as_str().unwrap_or("") };
+    let mem_total = num(&d["memTotal"]).unwrap_or(0.0);
+    let mut meta = vec![];
+    match d["os"].as_str() {
+        Some("linux") => meta.push("Linux".to_string()),
+        Some("macos") => meta.push("macOS".to_string()),
+        _ => {}
+    }
+    if let Some(n) = num(&d["cpus"]) {
+        let quota = num(&d["cpuQuota"]).map(|q| format!(" (limit {q})")).unwrap_or_default();
+        meta.push(format!("{n:.0} CPUs{quota}"));
+    }
+    if mem_total > 0.0 {
+        meta.push(format!("{} memory", bytes(mem_total)));
+    }
+    if d["power"]["onBattery"].as_bool() == Some(true) {
+        let pct = num(&d["power"]["batteryPct"]).map(|p| format!(" {p:.0}%")).unwrap_or_default();
+        meta.push(format!("on battery{pct}"));
+    }
+    let word = if stale { format!("No figures since {}", ago(at, now)) } else { state_word(state).to_string() };
+    let mut o = format!(
+        r#"<div class="mgroup cap-group{}"><div class="mhead">{}<h3>{}</h3><span class="mmeta">{}</span><span class="mstate">{}</span></div><div class="cap-body">"#,
+        if stale { " is-off" } else { "" },
+        state_dot(state),
+        esc(&r.key),
+        esc(&meta.join(" · ")),
+        esc(&word)
+    );
+
+    // The four bars.
+    o.push_str(r#"<div class="meters cap-meters">"#);
+    match num(&d["cpuPct"]) {
+        Some(cpu) => {
+            let load = num(&d["load1"]).map(|l| format!("load {l:.2}")).unwrap_or_default();
+            o.push_str(&meter("CPU", cpu, &format!("{cpu:.0}%"), 80.0, 95.0, &load));
+        }
+        None => o.push_str(&meter("CPU", 0.0, "?", 101.0, 101.0, "not measured yet")),
+    }
+    if mem_total > 0.0 {
+        let avail = num(&d["memAvailable"]).unwrap_or(0.0);
+        let used = mem_total - avail;
+        let pct = used * 100.0 / mem_total;
+        let title = format!("{} used of {}, {} available", bytes(used), bytes(mem_total), bytes(avail));
+        o.push_str(&meter("Memory", pct, &format!("{pct:.0}%"), 88.0, 95.0, &title));
+    }
+    let swap_total = num(&d["swapTotal"]).unwrap_or(0.0);
+    if swap_total > 0.0 {
+        let used = num(&d["swapUsed"]).unwrap_or(0.0);
+        let pct = used * 100.0 / swap_total;
+        let title = format!("{} of {} swap used", bytes(used), bytes(swap_total));
+        o.push_str(&meter("Swap", pct, &format!("{pct:.0}%"), 50.0, 80.0, &title));
+    }
+    if let Some(disk) = d["disks"].as_array().and_then(|a| a.first()) {
+        let total = num(&disk["total"]).unwrap_or(0.0);
+        let avail = num(&disk["avail"]).unwrap_or(0.0);
+        if total > 0.0 {
+            let pct = (total - avail) * 100.0 / total;
+            let mount = disk["mount"].as_str().unwrap_or("disk");
+            let title = format!("{mount}: {} free of {}", bytes(avail), bytes(total));
+            o.push_str(&meter(&format!("Disk {mount}"), pct, &format!("{pct:.0}%"), 92.0, 97.0, &title));
+        }
+    }
+    o.push_str("</div>");
+
+    // Pressure, in words, and why it's in the state it's in.
+    let mut lines = vec![];
+    let p = &d["pressure"];
+    let mut waits = vec![];
+    for (k, label) in [("cpu", "CPU"), ("memory", "memory"), ("io", "disk")] {
+        if let Some(v) = num(&p[k]["some10"]) {
+            waits.push(format!("{label} {v:.0}%"));
+        }
+    }
+    if !waits.is_empty() {
+        lines.push(format!("Waiting in the last 10 s: {}", waits.join(", ")));
+    }
+    if let Some(mp) = d["macPressure"].as_str() {
+        lines.push(format!("Memory pressure: {mp}"));
+    }
+    if let Some(disks) = d["disks"].as_array().filter(|a| a.len() > 1) {
+        let rest: Vec<String> = disks
+            .iter()
+            .skip(1)
+            .take(4)
+            .filter_map(|x| {
+                let total = num(&x["total"])?;
+                let avail = num(&x["avail"])?;
+                (total > 0.0)
+                    .then(|| format!("{} {:.0}%", x["mount"].as_str().unwrap_or("?"), (total - avail) * 100.0 / total))
+            })
+            .collect();
+        lines.push(format!("Other disks: {}", rest.join(", ")));
+    }
+    if !lines.is_empty() {
+        let _ = write!(o, r#"<p class="sub">{}</p>"#, esc(&lines.join(" · ")));
+    }
+    if !stale && let Some(reasons) = d["reasons"].as_array().filter(|a| !a.is_empty()) {
+        let cls = if state == "critical" { "is-bad" } else { "cap-why" };
+        let words: Vec<&str> = reasons.iter().filter_map(Value::as_str).collect();
+        let _ = write!(o, r#"<p class="sub {cls}">{}</p>"#, esc(&sentence(&words.join("; "))));
+    }
+
+    // What runs inside it.
+    if let Some(bs) = d["boundaries"].as_array().filter(|a| !a.is_empty()) {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for b in bs {
+            *counts.entry(b["kind"].as_str().unwrap_or("other")).or_default() += 1;
+        }
+        let words: Vec<String> = counts.iter().map(|(k, n)| kind_count(k, *n)).collect();
+        let tight = bs.iter().filter(|b| matches!(b["state"].as_str(), Some("strained" | "critical"))).count();
+        let _ = write!(
+            o,
+            r#"<details class="cap-inside"{}><summary>Inside: {}{}</summary><div class="table-wrap"><table><thead><tr><th>Name</th><th>Kind</th><th>CPU</th><th>Memory</th><th>Limit</th><th>State</th></tr></thead><tbody>"#,
+            if tight > 0 { " open" } else { "" },
+            esc(&words.join(", ")),
+            if tight > 0 { format!(", {tight} short of room") } else { String::new() }
+        );
+        let mut sorted: Vec<&Value> = bs.iter().collect();
+        sorted.sort_by(|a, b| num(&b["memBytes"]).unwrap_or(0.0).total_cmp(&num(&a["memBytes"]).unwrap_or(0.0)));
+        for b in sorted {
+            let st = b["state"].as_str().unwrap_or("");
+            let why: Vec<&str> =
+                b["reasons"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            let _ = write!(
+                o,
+                r#"<tr><td>{}</td><td>{}</td><td class="nowrap">{}</td><td class="nowrap">{}</td><td class="nowrap">{}</td><td>{} <span class="sub">{}</span></td></tr>"#,
+                esc(b["name"].as_str().unwrap_or("")),
+                esc(kind_word(b["kind"].as_str().unwrap_or(""))),
+                num(&b["cpuPct"]).map(|c| format!("{c:.1}%")).unwrap_or_default(),
+                num(&b["memBytes"]).map(bytes).unwrap_or_default(),
+                num(&b["memMaxBytes"]).map(bytes).unwrap_or_else(|| "none".into()),
+                state_dot(if st.is_empty() { "ok" } else { st }),
+                esc(&why.join("; "))
+            );
+        }
+        o.push_str("</tbody></table></div></details>");
+    }
+    o.push_str("</div></div>");
+    o
+}
+
+fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str() + ".",
+        None => String::new(),
+    }
+}
+
+fn kind_word(k: &str) -> &'static str {
+    match k {
+        "vm" => "VM",
+        "lxc" => "LXC container",
+        "container" => "Docker container",
+        "pods" => "Kubernetes",
+        "user" => "Unix user",
+        "slice" => "System",
+        _ => "Other",
+    }
+}
+
+fn kind_count(k: &str, n: usize) -> String {
+    let (one, many) = match k {
+        "vm" => ("VM", "VMs"),
+        "lxc" => ("LXC container", "LXC containers"),
+        "container" => ("Docker container", "Docker containers"),
+        "pods" => ("Kubernetes pod group", "Kubernetes pod groups"),
+        "user" => ("Unix user", "Unix users"),
+        "slice" => ("system slice", "system slices"),
+        _ => ("other", "others"),
+    };
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn queues_section(s: &Snapshot, c: &Ctx) -> String {
+    let kinds = newest(s, "lease.kind");
+    // Kinds with slots are queues; approval-only kinds (a mail filter) aren't.
+    let queues: Vec<&&Reading> = kinds.iter().filter(|r| r.data["slots"].as_u64().is_some()).collect();
+    if queues.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from(r#"<section aria-labelledby="cap-queues">"#);
+    o.push_str(&sec_head("cap-queues", "Queues now", Some(queues.len()), None));
+    o.push_str(r#"<div class="list">"#);
+    for r in queues {
+        let d = &r.data;
+        let slots = d["slots"].as_u64().unwrap_or(0);
+        let held = d["held"].as_u64().unwrap_or(0);
+        let waiting = d["waiting"].as_u64().unwrap_or(0);
+        let mut sub = format!("{held} of {} held", plural(slots as usize, "slot"));
+        if waiting > 0 {
+            let since = d["oldestWaitingSince"].as_str().and_then(iso_ms).map(|t| wait_words(c.now - t));
+            let _ = write!(
+                sub,
+                ", {waiting} waiting{}",
+                since.map(|w| format!(", the longest for {w}")).unwrap_or_default()
+            );
+        }
+        let holders: Vec<String> = d["holders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|h| h["holder"].as_str().map(str::to_string))
+            .collect();
+        let tone = if waiting > 0 { "warn" } else { "" };
+        let _ = write!(
+            o,
+            r#"<div class="row row-tight">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+            tile("clock", tone),
+            esc(&r.key),
+            esc(&sub),
+            esc(&holders.join(", "))
+        );
+    }
+    o.push_str("</div></section>");
+    o
+}
+
+fn wait_words(ms: i64) -> String {
+    let m = ms.max(0) / 60_000;
+    if m < 1 {
+        "under a minute".into()
+    } else if m < 120 {
+        format!("{m} min")
+    } else {
+        format!("{} h", m / 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::now_ms;
+
+    fn ctx(now: i64) -> Ctx<'static> {
+        Ctx { can_act: false, csrf: "tok", now, stepup: &|_: &str| None, here: "/capacity" }
+    }
+
+    #[test]
+    fn the_demo_reads_as_a_capacity_page() {
+        let s = crate::demo::Demo::new().snapshot();
+        let o = page(&s, &ctx(now_ms()));
+        assert!(o.contains("<h1>Capacity</h1>"), "{o}");
+        assert!(o.contains("AI subscriptions") && o.contains("7 days"));
+        assert!(o.contains("short of room: build"), "{o}");
+        assert!(o.contains("Inside: ") && o.contains("LXC container"));
+        assert!(o.contains("Queues now"));
+        assert!(o.contains("Not measured: "));
+        assert!(!o.contains('\u{2014}'), "no em dashes");
+        assert!(!o.contains("<script"));
+    }
+
+    #[test]
+    fn an_old_reading_is_stale_and_a_reset_window_is_empty() {
+        let mut s = Snapshot::default();
+        let now = now_ms();
+        let old = jiff::Timestamp::from_millisecond(now - 10 * 60_000).unwrap().to_string();
+        s.readings.push(Reading {
+            kind: "capacity.host".into(),
+            key: "mini".into(),
+            node: "mini".into(),
+            at: old.clone(),
+            data: serde_json::json!({"state": "critical", "reasons": ["memory 99% used"], "memTotal": 1000, "memAvailable": 10}),
+        });
+        s.readings.push(Reading {
+            kind: "claude.usage".into(),
+            key: "acct".into(),
+            node: "mini".into(),
+            at: old.clone(),
+            data: serde_json::json!({"sevenDay": {"pct": 97.0, "resetsAt": old}}),
+        });
+        let o = page(&s, &ctx(now));
+        assert!(o.contains("No figures since 10 min ago"), "{o}");
+        assert!(!o.contains("Memory 99% used"));
+        assert!(o.contains("1.0 of 1 accounts"), "{o}");
+    }
+
+    #[test]
+    fn the_newest_reading_per_key_wins() {
+        let mut s = Snapshot::default();
+        for (node, at, pct) in [("a", "2026-11-29T01:00:00Z", 10.0), ("b", "2026-11-29T02:00:00+00:00", 20.0)] {
+            s.readings.push(Reading {
+                kind: "claude.usage".into(),
+                key: "acct".into(),
+                node: node.into(),
+                at: at.into(),
+                data: serde_json::json!({"sevenDay": {"pct": pct}}),
+            });
+        }
+        let n = newest(&s, "claude.usage");
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].node, "b");
+    }
+
+    #[test]
+    fn words() {
+        assert_eq!(tier_words("default_claude_max_20x"), "Max 20x");
+        assert_eq!(bytes(8.0 * GB), "8.0 GB");
+        assert_eq!(bytes(512.0 * 1024.0 * 1024.0), "512 MB");
+        assert_eq!(wait_words(3 * 60_000), "3 min");
+    }
+}

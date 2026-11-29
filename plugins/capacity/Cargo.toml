@@ -1,0 +1,27 @@
+[package]
+name = "fleetlayer-capacity"
+description = "fleetlayer-capacity: CPU, memory, swap, pressure and disk use of a machine and the VMs, containers and slices inside it, published as readings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fleetlayer-protocol.workspace = true
+fleetlayer-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+async-trait = "0.1.92"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

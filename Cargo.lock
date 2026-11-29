@@ -1696,6 +1696,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetlayer-capacity"
+version = "0.4.3"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "fleetlayer-plugin",
+ "fleetlayer-protocol",
+ "jiff 1.0.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fleetlayer-claude-auth-manager"
 version = "0.4.3"
 dependencies = [

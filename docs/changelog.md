@@ -23,6 +23,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A Capacity tab, and a plugin that measures every machine.** `fleetlayer-capacity` looks at a machine every 15
+  seconds: CPU, memory, swap, Linux pressure stall information (or macOS memory pressure), local disks, power, and
+  each Proxmox VM, LXC container, Docker container, Kubernetes pod group and Unix user's slice inside it. It decides one
+  state (ok, busy, strained, critical) with the reasons in words and publishes it as a `capacity.host` reading. The
+  dashboard's new Capacity tab shows every machine with what runs inside it, each Claude account's 5-hour and 7-day use
+  with how much of the week is left, and the lease queues now. Run it on one node per machine
+  ([`plugins/capacity.md`](plugins/capacity.md)).
+
 ## v0.4.3 (29 November 2026)
 
 - **Messages travel in parts, and a Claude Code session sees the sender once.** The node that delivers a message

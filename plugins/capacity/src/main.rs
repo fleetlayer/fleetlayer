@@ -1,0 +1,371 @@
+//! fleetlayer-capacity: how much room a machine has. It samples CPU, memory, swap, pressure (Linux PSI, macOS memory
+//! pressure), local disks and power every few seconds, with the VMs, containers and Unix users' slices inside the
+//! machine, decides one state (`ok`, `busy`, `strained`, `critical`) with its reasons in words, and publishes it as a
+//! `capacity.host` reading keyed by the machine's name (`docs/plugins/capacity.md`). The dashboard's Capacity tab shows
+//! them; leases will admit work by them.
+//!
+//! Run it on one node per machine. Its config section in `node.yaml` (all optional): `interval` (seconds between
+//! samples, default 15), `publish_every` (seconds between readings when nothing changes, default 60), `boundaries`
+//! (default true) and `thresholds`. Grant: `reading.publish`.
+//!
+//! `fleetlayer-capacity sample [--json]` takes one look here and prints it, without a node.
+
+mod disks;
+mod linux;
+mod macos;
+mod model;
+mod sampler;
+mod state;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use clap::{Parser, Subcommand};
+use fleetlayer_plugin::{Handler, Peer, answer, params};
+use fleetlayer_protocol::acp::{self, Capabilities, Implementation, InitializeRequest, InitializeResponse};
+use fleetlayer_protocol::ext::{self, NodeMeta, PluginMeta, PluginStatusReport, Reading, Roles, meta_key};
+use fleetlayer_protocol::rpc::RpcError;
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use crate::sampler::Sampler;
+use crate::state::Thresholds;
+
+/// The reading a machine's figures are published as, keyed by the machine's name.
+pub const KIND: &str = "capacity.host";
+/// Failed looks in a row before the plugin says it can't do its job.
+const FAILS_BEFORE_PROBLEM: u32 = 6;
+/// It reports its status at least this often.
+const STATUS_EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Parser, Debug)]
+#[command(name = "fleetlayer-capacity", version, about = "How much room a machine has, as Fleetlayer readings")]
+struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Take one look at this machine and print it.
+    Sample {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    interval: Option<u64>,
+    publish_every: Option<u64>,
+    boundaries: Option<bool>,
+    #[serde(default)]
+    thresholds: Thresholds,
+}
+
+impl Config {
+    fn interval(&self) -> Duration {
+        Duration::from_secs(self.interval.unwrap_or(15).max(5))
+    }
+    fn publish_every(&self) -> Duration {
+        Duration::from_secs(self.publish_every.unwrap_or(60)).max(self.interval())
+    }
+}
+
+/// When to publish: the first look, a change of state, or after `every` with no change.
+#[derive(Debug, Default)]
+struct Publisher {
+    last: Option<(Instant, String)>,
+}
+
+impl Publisher {
+    fn due(&mut self, now: Instant, state: &str, every: Duration) -> bool {
+        let due = match &self.last {
+            None => true,
+            Some((t, s)) => s != state || now.duration_since(*t) >= every,
+        };
+        if due {
+            self.last = Some((now, state.to_string()));
+        }
+        due
+    }
+}
+
+#[derive(Default)]
+struct Plugin {
+    started: Mutex<bool>,
+}
+
+struct CapacityHandler(Arc<Plugin>);
+
+#[async_trait]
+impl Handler for CapacityHandler {
+    async fn request(&self, peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+        match method {
+            acp::method::INITIALIZE => {
+                let req: InitializeRequest = params(p)?;
+                let node: NodeMeta = ext::get_meta(req.client_capabilities.meta.as_ref(), meta_key::NODE)
+                    .map_err(RpcError::invalid_params)?
+                    .ok_or_else(|| RpcError::refused("fleetlayer-capacity runs under a Fleetlayer node"))?;
+                let config: Config = match &node.config {
+                    Value::Null => Config::default(),
+                    c => serde_json::from_value(c.clone()).map_err(|e| {
+                        RpcError::invalid_params(format!(
+                            "capacity's config takes interval, publish_every, boundaries and thresholds ({e})"
+                        ))
+                    })?,
+                };
+                let mut started = self.0.started.lock().await;
+                if !*started {
+                    *started = true;
+                    tokio::spawn(run(peer.clone(), node.machine.clone(), config));
+                }
+                let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
+                answer(&InitializeResponse {
+                    protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
+                    agent_capabilities: Capabilities {
+                        meta: Some(ext::meta_with(meta_key::PLUGIN, &meta)),
+                        ..Default::default()
+                    },
+                    agent_info: Some(Implementation {
+                        name: "fleetlayer-capacity".into(),
+                        title: Some("Capacity".into()),
+                        version: env!("CARGO_PKG_VERSION").into(),
+                    }),
+                    auth_methods: vec![],
+                })
+            }
+            ext::method::PING => Ok(json!({})),
+            _ => Err(RpcError::method_not_found(method)),
+        }
+    }
+}
+
+/// Sample until the node goes away, publishing readings and saying how it's doing.
+async fn run(peer: Peer, machine: String, config: Config) {
+    // Let the node have our answer first.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let every = config.interval();
+    let publish_every = config.publish_every();
+    let mut s = Sampler::new(config.boundaries.unwrap_or(true), config.thresholds, every);
+    // CPU shares need two looks: a first one now, so the first reading a few seconds later has them.
+    let _ = s.sample().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut publisher = Publisher::default();
+    let health = Arc::new(std::sync::Mutex::new(Health::default()));
+    // Status from a task of its own, so a look that hangs (or a loop that died) is reported, not silent.
+    {
+        let (peer, health) = (peer.clone(), health.clone());
+        tokio::spawn(async move {
+            while !peer.is_closed() {
+                send_status(&peer, &health, every);
+                tokio::time::sleep(STATUS_EVERY).await;
+            }
+        });
+    }
+    while !peer.is_closed() {
+        let look = s.sample().await;
+        match record(&health, look) {
+            Ok(mut h) => {
+                if publisher.due(Instant::now(), &h.state, publish_every) {
+                    h.publish_every = publish_every.as_secs();
+                    let data = serde_json::to_value(&h).unwrap_or(Value::Null);
+                    let r = Reading { kind: KIND.into(), key: machine.clone(), at: Timestamp::now(), node: None, data };
+                    peer.notify(ext::method::READING_PUBLISH, &json!({"readings": [r]}));
+                }
+            }
+            Err(now_failing) => {
+                if now_failing {
+                    send_status(&peer, &health, every);
+                }
+            }
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+#[derive(Debug)]
+struct Health {
+    started: Instant,
+    fails: u32,
+    last_error: Option<String>,
+    last_ok: Option<(Instant, Timestamp, String, usize)>,
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Health { started: Instant::now(), fails: 0, last_error: None, last_ok: None }
+    }
+}
+
+/// Note a look's outcome. Answers the figures, or whether it has just started failing.
+fn record(health: &std::sync::Mutex<Health>, look: Result<model::Host, String>) -> Result<model::Host, bool> {
+    let mut h = health.lock().unwrap_or_else(|e| e.into_inner());
+    match look {
+        Ok(host) => {
+            h.fails = 0;
+            h.last_ok = Some((Instant::now(), Timestamp::now(), host.state.clone(), host.boundaries.len()));
+            Ok(host)
+        }
+        Err(e) => {
+            tracing::warn!("sampling: {e}");
+            h.fails += 1;
+            h.last_error = Some(e);
+            Err(h.fails == FAILS_BEFORE_PROBLEM)
+        }
+    }
+}
+
+/// Whether it does its job: looks keep failing, or none has finished for three intervals (a look stuck on a file
+/// system, or the loop gone).
+fn problem(h: &Health, now: Instant, every: Duration) -> Option<String> {
+    if h.fails >= FAILS_BEFORE_PROBLEM {
+        return Some(format!(
+            "can't measure this machine: {} looks in a row failed, the last with: {}",
+            h.fails,
+            h.last_error.clone().unwrap_or_default()
+        ));
+    }
+    let late = every * 3 + Duration::from_secs(30);
+    let since = h.last_ok.as_ref().map_or(h.started, |(t, ..)| *t);
+    (now.duration_since(since) > late).then(|| {
+        let what = match &h.last_ok {
+            Some((_, at, ..)) => format!("since {at}"),
+            None => "since it started".into(),
+        };
+        format!("no look at this machine has finished {what}: it may be stuck")
+    })
+}
+
+fn send_status(peer: &Peer, health: &std::sync::Mutex<Health>, every: Duration) {
+    let h = health.lock().unwrap_or_else(|e| e.into_inner());
+    let problem = problem(&h, Instant::now(), every);
+    let detail = match &h.last_ok {
+        Some((_, at, state, n)) => json!({"lastSampleAt": at, "state": state, "boundaries": n, "fails": h.fails}),
+        None => json!({"fails": h.fails}),
+    };
+    drop(h);
+    peer.notify(ext::method::PLUGIN_STATUS, &PluginStatusReport { problem, detail });
+}
+
+fn logs() {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+}
+
+fn print_host(h: &model::Host) {
+    use crate::state::size;
+    println!("state: {}", h.state);
+    for r in &h.reasons {
+        println!("  {r}");
+    }
+    let cpu = h.cpu_pct.map(|c| format!("{c:.0}% busy")).unwrap_or_else(|| "busy unknown".into());
+    println!("cpu: {} CPUs, {cpu}, load {:.2}", h.cpus, h.load1.unwrap_or(0.0));
+    println!(
+        "memory: {} of {} free ({}), swap {} of {} used",
+        size(h.mem_available),
+        size(h.mem_total),
+        h.mem_limited_by,
+        size(h.swap_used),
+        size(h.swap_total)
+    );
+    if let Some(p) = h.pressure.memory {
+        println!("memory pressure: some {:.1}% full {:.1}% (10 s)", p.some10, p.full10.unwrap_or(0.0));
+    }
+    if let Some(p) = &h.mac_pressure {
+        println!("memory pressure: {p}");
+    }
+    for d in &h.disks {
+        println!("disk {}: {} of {} free", d.mount, size(d.avail), size(d.total));
+    }
+    if h.power.on_battery {
+        println!("on battery{}", h.power.battery_pct.map(|p| format!(", {p:.0}%")).unwrap_or_default());
+    }
+    for b in &h.boundaries {
+        let mem = b.mem_bytes.map(size).unwrap_or_default();
+        let max = b.mem_max_bytes.map(|m| format!(" of {}", size(m))).unwrap_or_default();
+        let cpu = b.cpu_pct.map(|c| format!(", cpu {c:.1}%")).unwrap_or_default();
+        println!("  {} {} ({}): {mem}{max}{cpu} [{}]", b.kind, b.name, b.id, b.state);
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    match args.command {
+        None => {
+            logs();
+            fleetlayer_plugin::serve_stdio(Arc::new(CapacityHandler(Arc::new(Plugin::default())))).await;
+            Ok(())
+        }
+        Some(Command::Sample { json }) => {
+            let mut s = Sampler::new(true, Thresholds::default(), Duration::from_secs(1));
+            let _ = s.sample().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let h = s.sample().await.map_err(|e| anyhow::anyhow!(e))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&h)?);
+            } else {
+                print_host(&h);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publishes_on_change_or_after_a_while() {
+        let mut p = Publisher::default();
+        let t = Instant::now();
+        let every = Duration::from_secs(60);
+        assert!(p.due(t, "ok", every));
+        assert!(!p.due(t + Duration::from_secs(15), "ok", every));
+        assert!(p.due(t + Duration::from_secs(30), "strained", every));
+        assert!(!p.due(t + Duration::from_secs(45), "strained", every));
+        assert!(p.due(t + Duration::from_secs(91), "strained", every));
+    }
+
+    #[test]
+    fn a_stuck_or_failing_sampler_is_a_problem() {
+        let every = Duration::from_secs(15);
+        let t = Instant::now();
+        let mut h = Health { started: t, ..Default::default() };
+        assert_eq!(problem(&h, t + Duration::from_secs(60), every), None);
+        assert!(problem(&h, t + Duration::from_secs(80), every).unwrap().contains("since it started"));
+        h.last_ok = Some((t + Duration::from_secs(70), Timestamp::now(), "ok".into(), 0));
+        assert_eq!(problem(&h, t + Duration::from_secs(80), every), None);
+        h.fails = FAILS_BEFORE_PROBLEM;
+        h.last_error = Some("can't read /proc/meminfo".into());
+        assert!(problem(&h, t + Duration::from_secs(80), every).unwrap().contains("/proc/meminfo"));
+    }
+
+    #[test]
+    fn config_defaults_and_floors() {
+        let c: Config = serde_json::from_value(json!({"interval": 1, "publish_every": 2})).unwrap();
+        assert_eq!(c.interval(), Duration::from_secs(5));
+        assert_eq!(c.publish_every(), Duration::from_secs(5));
+        let d = Config::default();
+        assert_eq!((d.interval(), d.publish_every()), (Duration::from_secs(15), Duration::from_secs(60)));
+        assert!(serde_json::from_value::<Config>(json!({"every": 3})).is_err());
+    }
+
+    /// On the machine running the tests, a look works and reads sensibly.
+    #[tokio::test]
+    async fn a_real_look() {
+        let mut s = Sampler::new(true, Thresholds::default(), Duration::from_secs(1));
+        let h = s.sample().await.unwrap();
+        assert!(h.mem_total > 0 && h.mem_available <= h.mem_total);
+        assert!(h.cpus >= 1);
+        assert!(!h.state.is_empty());
+    }
+}
