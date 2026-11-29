@@ -29,6 +29,8 @@ Most releases need only the installer or a node's own update. These need more, o
   session, answers a blocked prompt (`POST /v1/sessions/answer`), resumes a session, and keeps their read, unread and
   muted marks per session (`POST /v1/sessions/mark`). It can't name another person and reaches nothing else. The
   first part of the API for a phone app; see [the protocol](protocol.md), section 4.
+- **Sessions carry their place in the session manager's list.** `order` in a session's `fleetlayer.dev/session`
+  metadata, from 0: an app can show sessions in the order herdr shows its tabs. herdr's adapter sets it.
 - **An app on a person's device signs in at the sign-in service.** A client with `device: true` is a public client
   that may return to the app's own scheme, always takes the person's own passkey used in the last five minutes and
   their yes on a page that asks, and gets its device token in the token response. Off until you register such a client; see

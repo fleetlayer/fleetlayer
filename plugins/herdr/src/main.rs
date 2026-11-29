@@ -63,6 +63,7 @@ fn session_info(s: &herdr::Session, machine: &str) -> SessionInfo {
         named: Some(s.session_id.is_some()),
         workspace: s.workspace.clone(),
         tab: s.tab.clone(),
+        order: Some(s.order),
         status: Some(s.status),
         status_changed_at: Some(s.status_changed_at),
         running: Some(true),

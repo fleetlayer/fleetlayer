@@ -83,6 +83,8 @@ pub struct Session {
     pub tab_id: Option<String>,
     pub tab: Option<String>,
     pub workspace: Option<String>,
+    /// Its place in herdr's own order: tabs as `tab list` gives them, panes of one tab as `agent list` does.
+    pub order: u32,
     pub cwd: Option<String>,
     pub status: Status,
     pub status_changed_at: Timestamp,
@@ -141,7 +143,7 @@ fn harness(agent: Option<&str>) -> Option<String> {
 }
 
 pub fn join(agents: AgentList, tabs: TabList) -> Vec<Session> {
-    agents
+    let mut sessions: Vec<Session> = agents
         .agents
         .into_iter()
         .filter_map(|a| {
@@ -157,6 +159,7 @@ pub fn join(agents: AgentList, tabs: TabList) -> Vec<Session> {
                 tab_id: a.tab_id,
                 tab,
                 workspace: a.workspace_id,
+                order: 0,
                 cwd: a.cwd,
                 status: parse_status(a.agent_status.as_deref()),
                 status_changed_at: a
@@ -165,7 +168,17 @@ pub fn join(agents: AgentList, tabs: TabList) -> Vec<Session> {
                     .unwrap_or_else(Timestamp::now),
             })
         })
-        .collect()
+        .collect();
+    // A tab herdr didn't list goes after the listed ones, in the order the agents came.
+    let place = |s: &Session| {
+        s.tab_id.as_deref().and_then(|id| tabs.tabs.iter().position(|t| t.tab_id == id)).unwrap_or(usize::MAX)
+    };
+    let mut by_place: Vec<usize> = (0..sessions.len()).collect();
+    by_place.sort_by_key(|&i| (place(&sessions[i]), i));
+    for (order, i) in by_place.into_iter().enumerate() {
+        sessions[i].order = order as u32;
+    }
+    sessions
 }
 
 /// herdr's link that focuses a tab and brings its terminal forward, on this machine's herdr or a saved one.
@@ -787,6 +800,26 @@ mod tests {
         assert_eq!(s[0].status, Status::Blocked);
         assert_eq!(s[1].session_id, None);
         assert_eq!(s[1].harness, "codex");
+    }
+
+    #[test]
+    fn sessions_are_numbered_in_herdrs_tab_order() {
+        let agents: AgentList = serde_json::from_value(serde_json::json!({"agents": [
+            {"agent": "claude", "pane_id": "w1:p1", "tab_id": "w1:t3"},
+            {"agent": "claude", "pane_id": "w1:p2", "tab_id": "w9:t1"},
+            {"agent": "codex", "pane_id": "w1:p3", "tab_id": "w1:t1"},
+            {"agent": "codex", "pane_id": "w1:p4", "tab_id": "w1:t1"}
+        ]}))
+        .unwrap();
+        let tabs: TabList =
+            serde_json::from_value(serde_json::json!({"tabs": [{"tab_id": "w1:t1"}, {"tab_id": "w1:t3"}]})).unwrap();
+        let s = join(agents, tabs);
+        let order: Vec<(&str, u32)> = s.iter().map(|s| (s.pane.as_str(), s.order)).collect();
+        assert_eq!(
+            order,
+            [("w1:p1", 2), ("w1:p2", 3), ("w1:p3", 0), ("w1:p4", 1)],
+            "tabs as herdr lists them, a tab's panes in turn, an unlisted tab last"
+        );
     }
 
     #[test]

@@ -358,6 +358,9 @@ pub struct SessionMeta {
     pub workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<String>,
+    /// Its place in the session manager's own list, from 0: the order the person sees there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -540,6 +543,7 @@ impl SessionMeta {
             named,
             workspace,
             tab,
+            order,
             status,
             status_changed_at,
             running,

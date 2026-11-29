@@ -639,10 +639,12 @@ mod tests {
     #[tokio::test]
     async fn a_managers_list_replaces_its_sessions_and_a_harness_adds_delivery() {
         let r = Registry::default();
-        r.replace("herdr", Role::Manager, vec![info("a", "planning", json!({})), info("b", "ci", json!({}))]).await;
+        r.replace("herdr", Role::Manager, vec![info("a", "planning", json!({"order": 4})), info("b", "ci", json!({}))])
+            .await;
         r.replace("claude", Role::Harness, vec![info("a", "", json!({"deliverable": true}))]).await;
         let a = r.get("a").await.unwrap();
         assert_eq!(a.tab(), Some("planning"), "the harness doesn't overwrite the manager's fields");
+        assert_eq!(a.meta.order, Some(4), "nor its place in the manager's list");
         assert_eq!(a.harness_plugin.as_deref(), Some("claude"));
 
         r.replace("herdr", Role::Manager, vec![info("a", "planning", json!({}))]).await;
@@ -749,12 +751,12 @@ mod tests {
 
     /// herdr's pane before it ties it to the session's ID.
     fn pane() -> SessionInfo {
-        info("@w5:p70", "fltest", json!({"address": "w5:p70", "named": false}))
+        info("@w5:p70", "fltest", json!({"address": "w5:p70", "named": false, "order": 7}))
     }
 
     /// herdr's entry once it knows the ID.
     fn pane_named() -> SessionInfo {
-        info("2a8e", "fltest", json!({"address": "w5:p70"}))
+        info("2a8e", "fltest", json!({"address": "w5:p70", "order": 7}))
     }
 
     /// Claude Code's own registration: its ID and a channel, no pane.
@@ -773,6 +775,7 @@ mod tests {
             "{s:?}"
         );
         assert_eq!((s.meta.address.as_deref(), s.tab()), (Some("w5:p70"), Some("fltest")));
+        assert_eq!(s.meta.order, Some(7), "its place in the manager's list comes with the manager's half");
         assert_eq!(s.manager_id.as_deref(), manager_id);
         assert_ne!(s.meta.named, Some(false), "never shown as unnamed");
     }

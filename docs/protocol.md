@@ -158,6 +158,7 @@ The node calls ACP's own `session/list`. Each entry is ACP's session info with F
     "address":"w1-3",
     "workspace":"main",
     "tab":"planning",
+    "order":3,
     "status":"working",
     "statusChangedAt":"2026-11-26T01:02:03Z",
     "running":true,
@@ -172,6 +173,8 @@ The node calls ACP's own `session/list`. Each entry is ACP's session info with F
 - `harness`: the agent program, lower case: `claude`, `codex`, or any other name.
 - `status`: `idle` (waiting for input, last turn seen), `done` (waiting, with a finished turn nobody has looked at),
   `working`, `blocked` (waiting on a person: a permission prompt or a question), `unknown`.
+- `order`: the session's place in its manager's own list, from 0, so an app can show sessions in the order the person
+  already knows (herdr: its tabs in turn, then a tab's panes). Absent when the manager has no order to give.
 - `running`: whether the agent process is alive now. A stored session that isn't running may still be listed.
 - `humanAttached`: a person can see and type into it now (it's in a terminal or app), so Fleetlayer never takes it
   over. Absent when the manager can't tell.
