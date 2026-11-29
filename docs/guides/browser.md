@@ -206,7 +206,9 @@ What stays true of background tabs:
 - **If Chrome isn't running,** the first connection starts it, with a new window.
 
 The bridge writes what it did (never a page's content, the token or a message) to
-`~/.local/state/fleetlayer/tools/browser.bridge.log`.
+`~/.local/state/fleetlayer/tools/browser.bridge.log`. If a connection reaches the browser without going through the
+bridge (the opener couldn't run it), the node's health turns red and says so, for an hour or until a connection goes
+through, and the tool's `tool.connections` reading has `unbridged: true`.
 
 The same mechanism shares other things on the laptop: [your screenshots and downloads](shared-folders.md), for example.
 

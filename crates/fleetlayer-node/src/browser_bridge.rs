@@ -45,6 +45,9 @@ pub const BRIDGE_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE";
 pub const KEY_ENV: &str = "FLEETLAYER_BROWSER_FOCUS_KEY";
 /// A file the bridge appends what it did to (Playwright starts it with no output of its own).
 pub const LOG_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_LOG";
+/// A file the bridge writes once the extension has connected through it: how the node knows the connection didn't go
+/// around the bridge.
+pub const READY_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_READY";
 /// The browser to open the connect page in: an app bundle (`…/Google Chrome Beta.app`) or a program. Default on
 /// macOS: Google Chrome. Needed everywhere else.
 pub const CHROME_ENV: &str = "FLEETLAYER_CHROME";
@@ -316,12 +319,19 @@ pub struct Settings {
     pub key: Option<String>,
     /// [`LOG_ENV`].
     pub log: Option<std::path::PathBuf>,
+    /// [`READY_ENV`].
+    pub ready: Option<std::path::PathBuf>,
 }
 
 impl Settings {
     pub fn from_env() -> Self {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-        Self { chrome: var(CHROME_ENV), key: var(KEY_ENV), log: var(LOG_ENV).map(Into::into) }
+        Self {
+            chrome: var(CHROME_ENV),
+            key: var(KEY_ENV),
+            log: var(LOG_ENV).map(Into::into),
+            ready: var(READY_ENV).map(Into::into),
+        }
     }
 }
 
@@ -423,7 +433,7 @@ async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, 
 }
 
 async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
-    let Settings { chrome, key, log: to } = settings;
+    let Settings { chrome, key, log: to, ready } = settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
     // The address comes last; with none (only switches), just bring the browser up.
@@ -445,6 +455,10 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
     let (relay_ws, _) = tokio_tungstenite::connect_async_with_config(relay.as_str(), Some(limits()), true)
         .await
         .map_err(|e| anyhow::anyhow!("connecting to Playwright's relay: {e}"))?;
+    // Before anything passes: the node looks for this when the server's first call has worked.
+    if let Some(ready) = &ready {
+        std::fs::write(ready, "").map_err(|e| anyhow::anyhow!("writing {}: {e}", ready.display()))?;
+    }
     log("the extension is connected");
 
     let mut state = Bridge::new(key);
@@ -699,6 +713,7 @@ mod tests {
             chrome: Some(browser.display().to_string()),
             key: Some("secret".into()),
             log: Some(dir.path().join("log")),
+            ready: Some(dir.path().join("ready")),
         };
         let bridge = tokio::spawn(run(vec!["--open-in-background".into(), page], settings));
         // The extension: reads the page's address and connects to the bridge it names.
@@ -723,6 +738,7 @@ mod tests {
         // Attach: the extension sees it, answers, gets the emulation command, and the relay gets the answer.
         relay_ws.send(Message::Text(attach(1, 7).into())).await.unwrap();
         assert_eq!(text(ext.next().await)["method"], "chrome.debugger.attach");
+        assert!(dir.path().join("ready").exists(), "the node can tell the connection went through the bridge");
         ext.send(Message::Text(r#"{"id":1,"result":{}}"#.into())).await.unwrap();
         let emulate = text(ext.next().await);
         assert_eq!(emulate["params"][1], "Emulation.setFocusEmulationEnabled");

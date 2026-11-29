@@ -237,6 +237,13 @@ fn open_chrome(home: &std::path::Path, value: &mut String) -> Result<bool, Strin
 /// caller's current tab to the front. The tabs otherwise open and work behind what the person is doing.
 pub const FOCUS_TOOL: &str = "browser_focus";
 
+/// What a browser connection's bridge was started with.
+struct Bridged {
+    key: String,
+    /// The file the bridge writes once the extension has connected through it.
+    ready: std::path::PathBuf,
+}
+
 /// A browser connection's bridge: the key its focus markers are made with, and how many it has made.
 struct Focus {
     key: String,
@@ -253,8 +260,8 @@ impl Focus {
 
     /// Have the opener start the bridge for this connection: this binary, a key of the connection's own, and a log.
     /// None (and the browser works as it did without a bridge) when either can't be had.
-    fn start(node: &Node, tool: &str, env: &mut HashMap<String, String>) -> Option<String> {
-        use crate::browser_bridge::{BRIDGE_ENV, KEY_ENV, LOG_ENV, new_key};
+    fn start(node: &Node, tool: &str, env: &mut HashMap<String, String>) -> Option<Bridged> {
+        use crate::browser_bridge::{BRIDGE_ENV, KEY_ENV, LOG_ENV, READY_ENV, new_key};
         let found = std::env::current_exe()
             .map_err(|e| e.to_string())
             .and_then(|exe| Ok((exe, new_key().map_err(|e| e.to_string())?)));
@@ -269,7 +276,13 @@ impl Focus {
         env.insert(KEY_ENV.into(), key.clone());
         let log = node.home.join(".local/state/fleetlayer/tools").join(format!("{tool}.bridge.log"));
         env.entry(LOG_ENV.into()).or_insert_with(|| log.display().to_string());
-        Some(key)
+        // Where the bridge says the extension connected through it: how the node tells a connection that went
+        // around the bridge (the opener couldn't run it) from one that's working.
+        let dir = node.home.join(".local/state/fleetlayer/tools");
+        let ready = dir.join(format!("{tool}.bridge-{}.ready", &key[..8.min(key.len())]));
+        let _ = std::fs::remove_file(&ready);
+        env.insert(READY_ENV.into(), ready.display().to_string());
+        Some(Bridged { key, ready })
     }
 
     fn definition() -> Value {
@@ -447,6 +460,9 @@ pub struct Connections {
 struct ConnState {
     next: u64,
     live: std::collections::BTreeMap<u64, Live>,
+    /// Per tool: when a connection last reached its browser without going through the bridge it was given. Cleared
+    /// by the next connection that goes through.
+    unbridged: std::collections::BTreeMap<String, std::time::Instant>,
     /// Per tool: connections whose cleanup didn't finish (no reply in time, or the server had gone), since the node
     /// started. Each may have left something open (a browser tab).
     unfinished: std::collections::BTreeMap<String, u64>,
@@ -531,6 +547,36 @@ impl Connections {
         }
     }
 
+    /// A browser connection found out whether it went through its bridge.
+    fn bridged(&self, tool: &str, through: bool) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if through {
+            s.unbridged.remove(tool);
+        } else {
+            s.unbridged.insert(tool.to_string(), std::time::Instant::now());
+        }
+        drop(s);
+        self.changed.notify_one();
+    }
+
+    /// The node's health problems from its shared tools: a browser whose last connection (within `within`) went
+    /// around Fleetlayer's bridge. Agents' tabs are then hidden and take no clicks or keys, which otherwise shows
+    /// only as their calls timing out.
+    pub fn problems(&self, within: Duration) -> Vec<String> {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.unbridged
+            .iter()
+            .filter(|(_, at)| at.elapsed() <= within)
+            .map(|(tool, _)| {
+                format!(
+                    "shared tool {tool}: a connection reached the browser without Fleetlayer's browser bridge, so \
+                     agents' background tabs take no clicks or keys (PLAYWRIGHT_MCP_EXECUTABLE_PATH must be Fleetlayer's \
+                     opener, and the opener must be able to run fleetlayer-node)"
+                )
+            })
+            .collect()
+    }
+
     /// The `tool.connections` reading of each tool that has had a connection.
     pub fn readings(&self, tools: &[ToolConfig]) -> Vec<Value> {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -547,6 +593,7 @@ impl Connections {
                     "open": live.len(),
                     "used": live.iter().filter(|l| l.used).count(),
                     "unfinishedCleanups": s.unfinished.get(&t.name).copied().unwrap_or(0),
+                    "unbridged": s.unbridged.contains_key(&t.name),
                     "sessions": sessions,
                 }})
             })
@@ -921,7 +968,7 @@ async fn mcp_pipe<R, W, S>(
     caller: String,
     stream_id: String,
     mut conn: Conn,
-    focus_key: Option<String>,
+    bridged: Option<Bridged>,
 ) where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -959,13 +1006,32 @@ async fn mcp_pipe<R, W, S>(
     // Replies to our own cleanup calls go here, not to the caller.
     let (close_tx, mut close_rx) = tokio::sync::mpsc::channel::<Value>(8);
     // And replies to our own evaluations for the focus tool, on a browser that has a bridge.
+    let (ready, focus_key) = match bridged {
+        Some(b) => (Some(b.ready), Some(b.key)),
+        None => (None, None),
+    };
     let (focus, focus_tx) = match focus_key.map(Focus::new) {
         Some((f, tx)) => (Some(f), Some(tx)),
         None => (None, None),
     };
+    // Judged once, at the server's first tool result that isn't an error: by then it has connected to the browser.
+    let mut judge = ready.clone().map(|ready| (ready, node.tool_connections.clone(), tool.clone()));
     let down = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            if judge.is_some()
+                && line.contains("\"content\"")
+                && let Ok(v) = serde_json::from_str::<Value>(&line)
+                && v["result"]["content"].is_array()
+                && v["result"]["isError"] != true
+                && let Some((ready, conns, tool)) = judge.take()
+            {
+                let through = ready.exists();
+                if !through {
+                    tracing::warn!(tool = %tool, "a connection reached the browser without Fleetlayer's bridge: its hidden tabs won't take clicks or keys");
+                }
+                conns.bridged(&tool, through);
+            }
             if line.contains("fleetlayer-close-")
                 && let Ok(v) = serde_json::from_str::<Value>(&line)
                 && v["id"].as_str().is_some_and(|id| id.starts_with("fleetlayer-close-"))
@@ -1146,6 +1212,9 @@ async fn mcp_pipe<R, W, S>(
         }
     }
     drop(conn);
+    if let Some(ready) = &ready {
+        let _ = std::fs::remove_file(ready);
+    }
     let _ = w.shutdown().await;
     drop(w);
     drop(stdin);
@@ -1654,7 +1723,12 @@ mod liveness_tests {
             let node = Node::for_test(dir.path());
             let conns = node.tool_connections.clone();
             let conn = conns.open("browser", "ci@agents");
-            let focus = focus.map(str::to_string);
+            let ready = dir.path().join("ready");
+            if state != "pending" {
+                // The "bridge" was on the connection.
+                std::fs::write(&ready, "").unwrap();
+            }
+            let focus = focus.map(|key| Bridged { key: key.to_string(), ready });
             let (caller_name, stream) = ("ci@agents".to_string(), "s".repeat(8));
             let task = tokio::spawn(mcp_pipe(stdout, stdin, ws_near, config, node, caller_name, stream, conn, focus));
             Fake { caller, task, child, conns, log, _dir: dir }
@@ -1767,6 +1841,36 @@ mod liveness_tests {
         assert!(!log.contains("k9"), "the key itself isn't in what the page is given: {log}");
         assert!(!log.contains("browser_focus"), "the server never hears of the tool: {log}");
         assert_eq!(log.matches("fleetlayer-close-").count(), 1, "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_went_around_the_bridge_is_a_health_problem_until_one_goes_through() {
+        let hour = Duration::from_secs(3600);
+        // No bridge answered (the opener couldn't run it), and a tool call worked all the same.
+        let mut f = Fake::start_with(Some("k9"), "pending", &[]).await;
+        let conns = f.conns.clone();
+        assert!(conns.problems(hour).is_empty(), "nothing is known before the browser is reached");
+        f.send(NAVIGATE).await;
+        assert_eq!(f.reply().await["id"], 2);
+        let problems = conns.problems(hour);
+        assert!(problems.len() == 1 && problems[0].contains("without Fleetlayer's browser bridge"), "{problems:?}");
+        let tools: Vec<ToolConfig> = vec![serde_json::from_str(r#"{"name":"browser","command":"x"}"#).unwrap()];
+        assert_eq!(conns.readings(&tools)[0]["data"]["unbridged"], true);
+        assert!(conns.problems(Duration::ZERO).is_empty(), "an old one stops counting");
+        f.leave().await;
+        // A connection through the bridge clears it. (Each Fake has its own node: tell this one's what the last saw.)
+        let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
+        f.conns.bridged("browser", false);
+        f.send(NAVIGATE).await;
+        assert_eq!(f.reply().await["id"], 2);
+        assert!(f.conns.problems(hour).is_empty());
+        f.leave().await;
+        // A tool with no bridge (another opener) is never judged.
+        let mut f = Fake::start().await;
+        f.send(NAVIGATE).await;
+        assert_eq!(f.reply().await["id"], 2);
+        assert!(f.conns.problems(hour).is_empty());
+        f.leave().await;
     }
 
     #[tokio::test]
