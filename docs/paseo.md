@@ -10,7 +10,7 @@ also offers Hub, a service that starts agents from GitHub, Slack, Discord and ot
 Fleetlayer connects the agent sessions you already run, in herdr, Rex or tmux, on your laptop, a home server or a VPS,
 into one fleet. Any session can message any other by name, events reach the agent that owns the work, and each agent
 works under access rules you set, with approvals and an audit log ([How Fleetlayer fits together](concepts.md)). It's
-source-available under the Functional Source License, and you run every piece yourself.
+open source under the Apache License 2.0, and you run every piece yourself.
 
 The short version: Paseo is where you sit to do coding work with agents, on one machine or a few. Fleetlayer is the
 layer between the agent sessions on all your machines, coding or not, and the rules they work under.
@@ -103,7 +103,7 @@ To hear when any other session finishes, use `fleetlayer watch`.
 | Network egress | Not covered in its docs | A host list per role through a proxy, Linux only for now ([Network access per role](egress.md)) |
 | Claude accounts | Your own `claude` login on each host | Several accounts, setup tokens on every machine, usage across the fleet ([Many Claude accounts](guides/claude-accounts.md)) |
 | Self-hosting | The app runs locally; the relay and Hub can be self-hosted ([Hub self-hosting](https://paseo.sh/docs/hub/self-hosting)) | Every piece self-hosted, and each can move to another machine ([Move a piece](guides/moving.md)) |
-| Licence | Apache 2.0 ([Why Paseo](https://paseo.sh/docs/why)) | Functional Source License (FSL-1.1-ALv2): source-available, each release becoming Apache 2.0 two years after it ships. The plugin protocol and SDK are Apache 2.0 |
+| Licence | Apache 2.0 ([Why Paseo](https://paseo.sh/docs/why)) | Apache 2.0 |
 
 ## Using them together
 

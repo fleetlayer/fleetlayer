@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A fake model for end-to-end tests of agent harnesses (no account, no tokens): OpenAI-compatible chat completions
-for pi and OpenCode, and Gemini's generateContent for Gemini CLI (GOOGLE_GEMINI_BASE_URL). Part of Fleetlayer (FSL-1.1-ALv2).
+for pi and OpenCode, and Gemini's generateContent for Gemini CLI (GOOGLE_GEMINI_BASE_URL). Part of Fleetlayer (Apache-2.0).
 
 POST /v1/chat/completions (streaming or not): answers "pong: <the last user text>". When the last user text contains
 `RUN: <command>`, it asks for the `bash` tool with that command instead (so a harness shows a permission prompt), and

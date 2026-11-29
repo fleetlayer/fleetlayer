@@ -1,6 +1,6 @@
 // fleetlayer-harness shim for OpenCode (installed by `fleetlayer-harness opencode` as
 // ~/.config/opencode/plugins/fleetlayer.js; it rewrites this file when it changes, and takes it out with
-// `install: false`). Part of Fleetlayer (FSL-1.1-ALv2).
+// `install: false`). Part of Fleetlayer (Apache-2.0).
 //
 // It lets Fleetlayer's OpenCode plugin reach this OpenCode process: a registration file and a Unix socket in
 // ~/.local/state/fleetlayer/harness/opencode/ (0700), named after the process. Over the socket the plugin delivers a

@@ -25,8 +25,8 @@ checks them. Any open-source or source-available licence is listed; copyleft and
 
 ## Licence
 
-Fleetlayer is licensed under the [Functional Source License (FSL-1.1-ALv2)](LICENSE), and contributions are accepted
-under the same licence.
+Fleetlayer is licensed under the [Apache License 2.0](LICENSE), and contributions are accepted under the same
+licence.
 
 To run your own build of Fleetlayer while a change is in review (or forever), see [Make it
 yours](https://fleetlayer.ai/docs/guides/make-it-yours/).

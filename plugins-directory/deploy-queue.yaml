@@ -3,7 +3,7 @@ summary: "Branches take turns on a shared staging environment, with claims on sh
 kind: service
 ships_with_fleetlayer: false
 status: in progress
-licence: FSL-1.1-ALv2
+licence: Apache-2.0
 maintainer: Fleetlayer
 source: https://github.com/fleetlayer/deploy-queue
 install: {command: "docker run -d -p 127.0.0.1:8080:8080 -v deploy-queue:/data -v ./deploy-queue.yaml:/config/deploy-queue.yaml:ro ghcr.io/fleetlayer/deploy-queue:<sha>"}

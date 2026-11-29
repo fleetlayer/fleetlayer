@@ -11,9 +11,8 @@ what you install, what each piece can read, and where the boundaries are.
   releases, and read the [changelog](changelog.md) before upgrading.
 - **The release pipeline.** Binaries are built by GitHub Actions from the tagged source, in the public repository.
   Whoever can push a release tag there can ship code to every machine that updates itself (below).
-- **Source you can read.** Everything is in [the repository](https://github.com/fleetlayer/fleetlayer), under
-  FSL-1.1-ALv2: you may read, run, change and build it for anything except a competing product, and each release
-  becomes Apache 2.0 two years after it ships.
+- **Source you can read.** Everything is in [the repository](https://github.com/fleetlayer/fleetlayer), under the
+  Apache License 2.0.
 
 ## `curl … | sh`, and how to check a release first
 

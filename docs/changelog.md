@@ -29,9 +29,7 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The iOS app's first sources** (`apps/mobile/ios`): signing in with a passkey or a device token, Sessions with
   grouping and order, a session's conversation in three levels of detail, sending with an outbox, answering a
   session's question, and a lock on the app. Built for the simulator only so far.
-- **The plugin protocol and SDK are under the Apache License 2.0:** the `fleetlayer-protocol` and `fleetlayer-plugin`
-  crates and the protocol's specification (`docs/protocol.md`), so a plugin can use any licence. The rest of
-  Fleetlayer stays FSL-1.1-ALv2.
+- **Fleetlayer is open source under the Apache License 2.0,** all of it, from this release on.
 - **The gateway** keeps a request's Host header when the client names it in `Connection`, so a service that serves
   several hosts (pages' apps) still sees which one was asked for, and sends `X-Forwarded-Proto: https` with
   `public_scheme: https` (it always said `http`).

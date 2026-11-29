@@ -4,7 +4,7 @@ The control layer for your fleet of AI agents.
 
 Every machine, every account, one set of rules. Fleetlayer connects the Claude Code and Codex sessions on your laptop,
 home server and VPS, under every account you use. They message each other, share your signed-in browser and files, and
-work under rules you set, on machines you control. Source-available under FSL-1.1-ALv2.
+work under rules you set, on machines you control. Open source under the Apache License 2.0.
 
 **Start small, replace any component as you go.** Begin with everything on your laptop, and move a piece to a home
 server or a VPS when you outgrow it, or swap it for the tool you'd rather use.
@@ -38,9 +38,4 @@ from them on every push to main. Work on Fleetlayer is described in [AGENTS.md](
 
 ## Licence
 
-The Functional Source License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2): each release becomes Apache 2.0
-two years after it ships. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
-
-The plugin protocol and its Rust SDK are under the Apache License 2.0, so a plugin can use any licence: the
-protocol crate (`crates/fleetlayer-protocol`), the plugin SDK (`crates/fleetlayer-plugin`) and the protocol's
-specification ([docs/protocol.md](docs/protocol.md)).
+The Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

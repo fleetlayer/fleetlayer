@@ -11,7 +11,7 @@ It's MIT licensed and run by the OpenClaw Foundation, a non-profit, with no paid
 Fleetlayer connects the agent sessions you already run, Claude Code and Codex in herdr, Rex or tmux, on your laptop, a
 home server or a VPS, into one fleet. Any agent can message any other, events and webhooks reach the agent that owns
 the work, and each agent works under access rules you set, with approvals and an audit log ([How Fleetlayer fits
-together](concepts.md)). It's source-available under the Functional Source License, and you run every piece yourself.
+together](concepts.md)). It's open source under the Apache License 2.0, and you run every piece yourself.
 
 The short version: OpenClaw is one assistant you install and talk to. Fleetlayer gives you the parts to build your own,
 from the agent harnesses and session manager you already use, with each part on whichever machine suits it.
@@ -44,7 +44,7 @@ v2026.11.10 release ([Releases](https://docs.openclaw.ai/releases)). Fleetlayer'
 | Phone | Your chat apps, and iOS and Android companion nodes ([Platforms](https://docs.openclaw.ai/platforms)) | herdr's phone app showing every machine's sessions ([Every machine on your phone](guides/phone.md)); one pairing for everything is coming |
 | Harness and model | Many providers, local models included, a Claude subscription through the Claude CLI or a setup token ([Providers](https://docs.openclaw.ai/providers), [Anthropic](https://docs.openclaw.ai/providers/anthropic)); Claude Code, Codex and others as ACP harnesses ([ACP agents](https://docs.openclaw.ai/tools/acp-agents)) | The harness you already run (Claude Code, Codex, others in your session manager) with whatever model it uses; several Claude accounts shared across machines ([Many Claude accounts](guides/claude-accounts.md)) |
 | Where it runs | macOS, Linux, WSL2 and Windows ([Platforms](https://docs.openclaw.ai/platforms)) | Linux and macOS, everything on one laptop or spread over several machines ([Getting started](getting-started.md)) |
-| Licence | MIT ([GitHub](https://github.com/openclaw/openclaw)) | Functional Source License (FSL-1.1-ALv2): source-available, each release becoming Apache 2.0 two years after it ships. The plugin protocol and SDK are Apache 2.0 |
+| Licence | MIT ([GitHub](https://github.com/openclaw/openclaw)) | Apache 2.0 |
 
 ## Build your own OpenClaw with Fleetlayer
 

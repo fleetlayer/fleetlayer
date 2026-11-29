@@ -8,7 +8,7 @@ building their own. Each is a separate project with its own repository; you can 
 [Quietdeck](https://quietdeck.ai/) is a control deck for one person's agents. An email triage agent reads your inboxes
 and posts cards to the deck, and you approve what it proposes: a reply, a forward to the agent that owns the work, a
 filter. Its runner is a Fleetlayer plugin that carries out what you approved, and forwards mail, alerts and CI
-failures through Fleetlayer's messages, under the access policy. Source-available under the Functional Source License.
+failures through Fleetlayer's messages, under the access policy. Open source under the Apache License 2.0.
 [Its directory entry](directory/quietdeck.md).
 
 ## Deploy Queue
@@ -22,7 +22,7 @@ so two sessions don't apply over each other, and an apply and a deploy on the sa
 Everything about a project is in one settings file: its environments, the steps a branch goes through, which CI jobs
 mean what. The approvals stay in the deploy tool you trust: the queue shows "waiting for approval" and approves
 nothing. It runs on its own today, with an HTTP API and a token per client; using Fleetlayer's leases for its turns
-and claims, and its events for CI status, is being built. Source-available under the Functional Source License.
+and claims, and its events for CI status, is being built. Open source under the Apache License 2.0.
 [Its directory entry](directory/deploy-queue.md), and how it fits a team's deploys: [Deploying with
 agents](guides/deploying-with-agents.md).
 

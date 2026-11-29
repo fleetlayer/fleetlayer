@@ -1,5 +1,5 @@
 // fleetlayer-harness shim for pi (installed by `fleetlayer-harness pi` as ~/.pi/agent/extensions/fleetlayer.ts; it
-// rewrites this file when it changes, and takes it out with `install: false`). Part of Fleetlayer (FSL-1.1-ALv2).
+// rewrites this file when it changes, and takes it out with `install: false`). Part of Fleetlayer (Apache-2.0).
 //
 // It lets Fleetlayer's pi plugin reach this pi process: a registration file and a Unix socket in
 // ~/.local/state/fleetlayer/harness/pi/ (0700), named after the process. Over the socket the plugin delivers a message
