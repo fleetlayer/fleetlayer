@@ -26,6 +26,12 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Pages: a replaced image shows up without a manual reload.** A page's links to its own files carry a version from
   each file's size and modification time (`img/a.jpg?v=…`), and a mock-up's frame one from its folder, so a screenshot
   replaced under the same name gets a new URL and the live page shows it instead of the browser's cached copy.
+- When the control plane stops, every linked node is told it's restarting and reconnects at once. Now and then a node
+  got a plain close instead and waited out its backoff.
+- `fleetlayer move` with `FLEETLAYER_MOVE_SERVICES=process` says at once why the component stopped there (a port
+  already taken, with the end of its log) instead of waiting out the health check.
+- **tmux:** a session whose window closed while the plugin was looking ends as a closed tab, not as an agent that
+  went back to its shell.
 
 ## v0.4.4 (29 November 2026)
 

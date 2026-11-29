@@ -95,6 +95,22 @@ pub fn start(kind: &Kind) -> anyhow::Result<()> {
     }
 }
 
+/// When what runs `kind` was started as a process (`FLEETLAYER_MOVE_SERVICES=process`) and has exited: the end of its
+/// log, so a health check that will never pass says why at once.
+pub fn exited(kind: &Kind) -> Option<String> {
+    let unit = unit_of(kind);
+    if !process_mode() {
+        return None;
+    }
+    let pid: i32 = std::fs::read_to_string(run_dir().join(format!("{unit}.pid"))).ok()?.trim().parse().ok()?;
+    if alive(pid) {
+        return None;
+    }
+    let log = std::fs::read_to_string(run_dir().join(format!("{unit}.log"))).unwrap_or_default();
+    let tail: Vec<&str> = log.lines().rev().take(5).collect();
+    Some(tail.into_iter().rev().collect::<Vec<_>>().join("\n"))
+}
+
 /// Stop what runs `kind` here, and keep it from starting again (its service file is removed; the files it uses stay).
 pub fn stop(kind: &Kind) -> anyhow::Result<()> {
     stop_unit(unit_of(kind))

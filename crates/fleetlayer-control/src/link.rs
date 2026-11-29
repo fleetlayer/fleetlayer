@@ -131,6 +131,8 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
     let writer = tokio::spawn(async move {
         loop {
             tokio::select! {
+                biased;
+                _ = crate::link::until_closing(&mut closing) => break,
                 frame = out_rx.recv() => match frame {
                     Some(frame) => {
                         if sink.send(Message::Text(frame.into())).await.is_err() {
@@ -139,11 +141,12 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
                     }
                     None => break,
                 },
-                _ = crate::link::until_closing(&mut closing) => {
-                    let _ = sink.send(restarting()).await;
-                    break;
-                }
             }
+        }
+        // At shutdown the link's other tasks end too, and its frames can run out before this sees the shutdown:
+        // the node is told the control plane is restarting either way, so it reconnects at once.
+        if *closing.borrow() {
+            let _ = sink.send(restarting()).await;
         }
         let _ = sink.close().await;
     });

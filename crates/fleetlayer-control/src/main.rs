@@ -1450,6 +1450,8 @@ async fn serve(
     let hooks = hooks::router(app.clone());
     let api_listener = tokio::net::TcpListener::bind(listen).await?;
     let hooks_listener = tokio::net::TcpListener::bind(hooks_listen).await?;
+    // The addresses bound, so port 0 (any free port) says which one it got.
+    let (listen, hooks_listen) = (api_listener.local_addr()?, hooks_listener.local_addr()?);
     tracing::info!(%listen, %hooks_listen, "fleetlayer-control listening");
     tokio::spawn({
         let app = app.clone();

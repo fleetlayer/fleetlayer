@@ -3,6 +3,7 @@
 
 #![cfg(unix)]
 
+use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -13,10 +14,6 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 const BIN: &str = env!("CARGO_BIN_EXE_fleetlayer-control");
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 #[tokio::test]
 async fn sigterm_closes_links_and_exits_quickly() {
     let dir = tempfile::tempdir().unwrap();
@@ -25,15 +22,31 @@ async fn sigterm_closes_links_and_exits_quickly() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let token = String::from_utf8(out.stdout).unwrap().trim().to_string();
 
-    let (api, hooks) = (free_port(), free_port());
+    // Any free ports, read back from its log: a port picked here first could be taken by another test's server
+    // before this one binds it, and the link would reach that server instead.
     let mut child = Command::new(BIN)
         .arg("--db")
         .arg(&db)
-        .args(["serve", "--listen", &format!("127.0.0.1:{api}"), "--hooks-listen", &format!("127.0.0.1:{hooks}")])
+        .args(["serve", "--listen", "127.0.0.1:0", "--hooks-listen", "127.0.0.1:0"])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let (log_tx, log) = std::sync::mpsc::channel::<String>();
+    let stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = log_tx.send(line);
+        }
+    });
+    let wait_log = |what: &str| loop {
+        let line = log.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("it never logged {what:?}"));
+        if line.contains(what) {
+            break line;
+        }
+    };
+    let line = wait_log("fleetlayer-control listening");
+    let api = line.split("listen=127.0.0.1:").nth(1).unwrap().split(' ').next().unwrap().to_string();
 
     // Link as the node, once the control plane listens.
     let started = Instant::now();
@@ -51,6 +64,10 @@ async fn sigterm_closes_links_and_exits_quickly() {
             }
         }
     };
+
+    // The handshake can finish before the control plane has taken the link in; a link it doesn't hold yet gets no
+    // close frame.
+    wait_log("node linked");
 
     let signalled = Instant::now();
     assert!(Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());

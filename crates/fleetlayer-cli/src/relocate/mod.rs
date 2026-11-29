@@ -53,7 +53,8 @@ pub struct MoveArgs {
     /// Print the plan and change nothing.
     #[arg(long)]
     pub dry_run: bool,
-    /// Its port there. Default: the port it has here, or its usual one (sign-in 7650, hub 7660, pages 7670).
+    /// Its port there. Default: the port it has here, or its usual one (sign-in 7650, hub 7660, pages 7670). The
+    /// control plane takes the next port too, for webhooks.
     #[arg(long)]
     pub port: Option<u16>,
     /// The address it listens on there. Default: the address SSH reached that machine on (its LAN or tailnet
@@ -373,6 +374,24 @@ impl Journal {
 }
 
 /// For the tests: stop the command right after a stage, as if it was interrupted there.
+/// `FLEETLAYER_MOVE_TEST_FAIL=health`: fail as a check after health would, once this machine's node has linked to the
+/// new control plane (up to two minutes), the case undoing it must survive. A fixed wait was too short on a busy
+/// machine, and the control plane counts a node as linked before the node does.
+async fn test_fail_after_health(kind: &Kind) -> anyhow::Result<()> {
+    if !std::env::var("FLEETLAYER_MOVE_TEST_FAIL").is_ok_and(|v| v == "health") {
+        return Ok(());
+    }
+    if *kind == Kind::Control {
+        let until = std::time::Instant::now() + Duration::from_secs(120);
+        while std::time::Instant::now() < until
+            && !receive::node_call("node/status").await.is_ok_and(|s| s["control"]["connected"] == true)
+        {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    anyhow::bail!("(test) health failed")
+}
+
 fn test_exit_after(stage: &str) {
     if std::env::var("FLEETLAYER_MOVE_TEST_EXIT_AFTER").is_ok_and(|v| v == stage) {
         eprintln!("(test) stopping after {stage}");
@@ -528,6 +547,7 @@ async fn finish(kind: &Kind, here: &Here, dest: &Dest, mut j: Journal) -> anyhow
             dest.call(&["start", &j.session], &json!({}))?;
             println!("Started it there; checking its health…");
             dest.call(&["health", &j.session], &serde_json::to_value(&j.health)?)?;
+            test_fail_after_health(kind).await?;
             dest.call(&["confirm", &j.session], &json!({}))?;
             anyhow::Ok(())
         };

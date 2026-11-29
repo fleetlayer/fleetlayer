@@ -194,8 +194,13 @@ impl Tmux {
                 tab: String::new(),
             });
         }
+        // Which panes still exist comes from a second look, taken after the processes were read: a pane closed in
+        // between (its agent gone with it) is closed, not an agent that went back to its shell. Its agent is left
+        // out too, so its end is reported once, as a closed tab.
+        let still: Vec<String> = self.panes().await?.into_iter().map(|p| p.id).collect();
+        agents.retain(|a| still.contains(&a.pane.id));
         assign_tabs(&mut agents);
-        Ok((agents, panes.into_iter().map(|p| p.id).collect()))
+        Ok((agents, still))
     }
 
     /// What a pane shows now, as plain text: the last `lines` lines of its visible screen.

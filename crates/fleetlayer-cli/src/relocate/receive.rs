@@ -450,12 +450,10 @@ pub async fn health(id: &str) -> anyhow::Result<()> {
     loop {
         match unhealthy(&kind, &req).await {
             None => {
-                if std::env::var("FLEETLAYER_MOVE_TEST_FAIL").is_ok_and(|v| v == "health") {
-                    // Give linked nodes time to reach the new copy first, the case undoing it must survive.
-                    tokio::time::sleep(Duration::from_secs(12)).await;
-                }
-                test_fail("health")?;
                 return print(&json!({"healthy": true}));
+            }
+            Some(why) if let Some(log) = services::exited(&kind) => {
+                anyhow::bail!("it stopped there ({why}); the end of its log:\n{log}")
             }
             Some(why) if Instant::now() >= until => anyhow::bail!("not healthy after {}s: {why}", req.timeout_secs),
             Some(_) => tokio::time::sleep(Duration::from_millis(500)).await,

@@ -39,6 +39,19 @@ fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
+/// A free port whose next port is free too: a moved control plane listens on `--port` and takes the next one for its
+/// hooks. `free_port() + 1` isn't enough: the kernel hands out odd ports to `bind(0)` and even ones to outgoing
+/// connections, so under load the port after a free one is often a connection's.
+fn free_port_pair() -> u16 {
+    loop {
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = first.local_addr().unwrap().port();
+        if port < u16::MAX && std::net::TcpListener::bind(("127.0.0.1", port + 1)).is_ok() {
+            return port;
+        }
+    }
+}
+
 fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < until {
@@ -159,6 +172,32 @@ impl Machine {
         );
     }
 
+    /// A control plane here, running and listening: its port. A port picked beforehand can be taken by another test
+    /// before the control plane binds it, and then it exits: pick another and start it again.
+    fn control_up(&self) -> u16 {
+        let log = self.path(".local/state/fleetlayer/run/control.log");
+        let listening =
+            || std::fs::read_to_string(&log).unwrap_or_default().matches("fleetlayer-control listening").count();
+        for _ in 0..5 {
+            let port = free_port();
+            self.control(port);
+            let before = listening();
+            self.start("control");
+            let until = Instant::now() + Duration::from_secs(60);
+            loop {
+                if listening() > before {
+                    return port;
+                }
+                let running = self.ok(&["move-receive", "service", "running", "control"]);
+                if running.contains("\"running\":false") || Instant::now() > until {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        panic!("the control plane never started:\n{}", std::fs::read_to_string(&log).unwrap_or_default());
+    }
+
     /// Enrol `name` in this machine's control plane; its token.
     fn enrol(&self, name: &str) -> String {
         let out = self
@@ -234,11 +273,10 @@ fn hub_plugin(h: &str) -> String {
 #[test]
 fn the_control_plane_moves_and_its_nodes_follow() {
     let f = Fleet::new();
-    let (old, new) = (free_port(), free_port());
-    f.a.control(old);
+    let old = f.a.control_up();
+    let new = free_port_pair();
     let token = f.a.enrol("laptop");
     f.a.node("laptop", Some((old, &token)), "");
-    f.a.start("control");
     f.a.start("node");
     wait_until("the node to link", 30, || f.a.linked());
     let key = f.a.status().unwrap()["publicKey"].as_str().unwrap().to_string();
@@ -280,13 +318,11 @@ fn the_control_plane_moves_and_its_nodes_follow() {
 #[test]
 fn a_node_moves_with_its_name_and_key() {
     let f = Fleet::new();
-    let port = free_port();
-    f.a.control(port);
+    let port = f.a.control_up();
     let token = f.a.enrol("laptop");
     let h = f.a.home.display().to_string();
     f.a.write(".local/state/fleetlayer/claude-hub-login", &"l".repeat(48));
     f.a.node("laptop", Some((port, &token)), &hub_plugin(&h));
-    f.a.start("control");
     f.a.start("node");
     wait_until("the node to link", 30, || f.a.linked());
     let key = f.a.status().unwrap()["publicKey"].as_str().unwrap().to_string();
@@ -425,9 +461,8 @@ fn the_hub_moves_with_its_folder() {
 #[test]
 fn sign_in_moves_with_its_signing_key() {
     let f = Fleet::new();
-    let (h, control, new) = (f.a.home.display().to_string(), free_port(), free_port());
-    f.a.control(control);
-    f.a.start("control");
+    let (h, control) = (f.a.home.display().to_string(), f.a.control_up());
+    let new = free_port();
     f.a.write(".config/fleetlayer/signin-token", &"t".repeat(40));
     f.a.node(
         "laptop",
@@ -478,11 +513,9 @@ fn the_gateway_moves_and_the_node_checks_it_there() {
 #[test]
 fn a_move_that_cant_finish_puts_everything_back() {
     let f = Fleet::new();
-    let old = free_port();
-    f.a.control(old);
+    let old = f.a.control_up();
     let token = f.a.enrol("laptop");
     f.a.node("laptop", Some((old, &token)), "");
-    f.a.start("control");
     f.a.start("node");
     wait_until("the node to link", 30, || f.a.linked());
     let db = std::fs::read(f.a.path(".local/state/fleetlayer/control/control.db")).unwrap().len();
@@ -507,11 +540,9 @@ fn a_move_that_cant_finish_puts_everything_back() {
 
 /// A control plane here, linked to by this machine's node: (old port, the node's token).
 fn linked_control(f: &Fleet) -> u16 {
-    let old = free_port();
-    f.a.control(old);
+    let old = f.a.control_up();
     let token = f.a.enrol("laptop");
     f.a.node("laptop", Some((old, &token)), "");
-    f.a.start("control");
     f.a.start("node");
     wait_until("the node to link", 30, || f.a.linked());
     old
@@ -523,7 +554,7 @@ fn nodes_keep_the_old_address_until_the_move_is_confirmed() {
     let old = linked_control(&f);
     // Healthy there, then the move fails anyway (as a check after health would): the copy there is undone after
     // the node may already have linked to it. The node must come back to the old address, and node.yaml keep it.
-    let new = free_port().to_string();
+    let new = free_port_pair().to_string();
     let out = f
         .a
         .fleetlayer_with(&[("FLEETLAYER_MOVE_TEST_FAIL", "health")], &["move", "control", &f.dest(), "--port", &new]);
