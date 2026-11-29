@@ -299,8 +299,8 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
                             &SessionPush { session: serde_json::to_value(&session).unwrap_or_default() },
                         );
                     }
-                    Ok(Change::Removed { session_id }) => {
-                        peer.notify(l::method::SESSION_GONE, &SessionGone { session_id });
+                    Ok(Change::Removed { session_id, renamed_to }) => {
+                        peer.notify(l::method::SESSION_GONE, &SessionGone { session_id, renamed_to });
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }

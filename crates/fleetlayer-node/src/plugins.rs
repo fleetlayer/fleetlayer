@@ -29,6 +29,9 @@ use crate::sessions::Role;
 const PING_EVERY: Duration = Duration::from_secs(30);
 /// How often a plugin whose sessions can't be read is asked again.
 const RETRY_FAILING: Duration = Duration::from_secs(30);
+/// How often a harness plugin's sessions are read again even when it says nothing changed: a backstop for a change
+/// the node missed or a record that lost the harness's channel.
+const HARNESS_RELIST_EVERY: Duration = Duration::from_secs(180);
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
 const MISSED_PINGS: u32 = 3;
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
@@ -316,6 +319,7 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
         relist(node, plugin).await;
     }
     let polls = meta.roles.session_manager.as_ref().is_some_and(|r| !r.events);
+    let harness_only = meta.roles.session_manager.is_none() && meta.roles.harness.as_ref().is_some_and(|h| h.list);
 
     let mut reader = reader;
     let mut missed = 0;
@@ -325,6 +329,8 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
     // A plugin whose sessions can't be read is asked again until they can (herdr installed, or back on PATH).
     let mut retry = tokio::time::interval(RETRY_FAILING);
     retry.tick().await;
+    let mut backstop = tokio::time::interval(HARNESS_RELIST_EVERY);
+    backstop.tick().await;
     loop {
         tokio::select! {
             status = child.wait() => {
@@ -346,19 +352,32 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
                     }
                 }
             }
-            _ = poll.tick(), if polls => relist(node, plugin).await,
+            _ = poll.tick(), if polls => {
+                relist(node, plugin).await;
+            }
             _ = retry.tick(), if !polls => {
                 if plugin.inner.lock().await.failing.is_some() {
                     relist(node, plugin).await;
+                }
+            }
+            _ = backstop.tick(), if harness_only => {
+                let repaired = relist(node, plugin).await;
+                if !repaired.is_empty() {
+                    tracing::warn!(
+                        plugin = plugin.name(),
+                        sessions = ?repaired,
+                        "a periodic relist found sessions the node listed without this harness's channel; restored"
+                    );
                 }
             }
         }
     }
 }
 
-/// Read a plugin's sessions again.
-pub async fn relist(node: &Arc<Node>, plugin: &Arc<PluginHandle>) {
-    let Some(peer) = plugin.peer().await else { return };
+/// Read a plugin's sessions again. Answers, for a harness, the sessions the node listed without its channel that the
+/// list gave it back (`Registry::replace`).
+pub async fn relist(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Vec<String> {
+    let Some(peer) = plugin.peer().await else { return vec![] };
     let roles = plugin.roles().await;
     let role = if roles.session_manager.is_some() { Role::Manager } else { Role::Harness };
     match peer.request::<_, ListSessionsResponse>(acp::method::SESSION_LIST, &ListSessionsRequest::default()).await {
@@ -374,6 +393,7 @@ pub async fn relist(node: &Arc<Node>, plugin: &Arc<PluginHandle>) {
                 tracing::warn!(plugin = plugin.name(), "session/list failed: {e}");
             }
             i.failing = Some(format!("its sessions can't be read: {}", e.message));
+            vec![]
         }
     }
 }
@@ -389,7 +409,7 @@ async fn relist_soon(node: Arc<Node>, plugin: Arc<PluginHandle>) {
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     plugin.inner.lock().await.relist_pending = false;
-    relist(&node, &plugin).await;
+    let _ = relist(&node, &plugin).await;
 }
 
 /// A plugin that sent a status report and then nothing for this long is failing: it may be up but stuck.
@@ -713,7 +733,7 @@ impl Handler for FromPlugin {
             }
             ext::method::SESSION_RENAMED => {
                 if let Ok(r) = serde_json::from_value::<SessionRenamed>(p) {
-                    node.registry.renamed(&r.from, &r.to).await;
+                    node.registry.renamed(plugin.name(), &r.from, &r.to).await;
                 }
             }
             ext::method::SESSIONS_CHANGED => relist_soon(node, plugin).await,

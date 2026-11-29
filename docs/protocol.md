@@ -121,7 +121,15 @@ ID); only that plugin reads it.
 A session the manager can't name yet (an agent still starting, or a harness that doesn't report an ID) is still
 listed and reachable: its `sessionId` is `@` followed by its address (`@w1-3`), with `"named": false` in its meta.
 When the harness's ID arrives, the plugin sends `_fleetlayer.dev/session/renamed` `{from, to}` and the node moves
-the session to its real ID.
+the session to its real ID. When a harness plugin listed that ID already (Claude Code lists a session from its own
+registration, often before herdr ties the pane to it), the two records merge into one that keeps both halves: the
+session manager, its address and tab from the manager's record, the harness plugin and its channel (`deliverable`)
+from the harness's. The node tells the control plane the old record was renamed (`link/session_gone` with
+`renamedTo`), not that the session went away, and a list the manager took before it knew the name still lands on the
+named session. A start that opened the pane doesn't wait for the manager: once the harness lists a new session with
+the tab's name in the start's folder and no session manager yet, the start joins the two itself and answers its ID.
+Harness plugins' lists are also read again every three minutes, as a backstop; the node logs a warning when one gives
+back a channel a session's record had lost.
 
 A session's `tab` is its **human address**: people and agents write `<tab>@<node>` (`planning@laptop`), and the node
 or control plane resolves that to a session, answering "ambiguous" when several match. The node can be left out when
@@ -363,7 +371,10 @@ session. `session.status` events carry the parent's subject in `body.parent`.
 parent hears from its child:
 
 - `done`: once, when the child is done (it finished a turn after having worked, with no background work left) or gone,
-  whichever comes first. Its idle before its first turn doesn't count.
+  whichever comes first. Its idle before its first turn doesn't count. Gone means its session manager said it ended
+  (the tab closed, the agent exited) or it stayed missing from its node's list for 30 seconds while the node was
+  linked: a record renamed or merged under the harness's ID, or a node that restarted and lists its sessions again,
+  isn't gone.
 - `blocked`: also when it's blocked on a prompt, at most every five minutes (not counted as the one notice).
 - `off`: never. A shell (`-`) is recorded as the starter and never told.
 

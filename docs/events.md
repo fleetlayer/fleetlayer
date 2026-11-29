@@ -46,7 +46,7 @@ The control plane puts an event on the `session.status` channel each time a sess
 | `session.idle`, `session.done` | It's waiting for input (`done`: with a finished turn nobody has looked at yet). |
 | `session.blocked` | It's waiting on a person: a question, a permission prompt, a plan. `body.prompt` is the prompt. |
 | `session.unknown` | Its session manager can't tell. |
-| `session.gone` | It ended, or its node stopped listing it. |
+| `session.gone` | It ended, or its node stopped listing it for 30 seconds (counted while the node is linked; a session renamed or merged under its harness's ID, or listed again after its node restarts, isn't gone). |
 | `session.child_done`, `session.child_blocked`, `session.child_gone` | Never sent to the channel's subscribers or watches: the notice to the session (or plugin) that started it, kept so its parent can catch up with `fleetlayer events` ([Parents](protocol.md#parents-who-started-a-session)). Like every event, it's listed by `GET /v1/events` to a token that may read events. `body` has `parent`, `via`, and, when the parent may read the child, `lastText`, `summary` and `prompt`, written by the child. |
 
 The subject is the session, `<tab>@<node>`, so you can subscribe to one session:

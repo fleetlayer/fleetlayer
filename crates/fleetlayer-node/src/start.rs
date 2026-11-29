@@ -5,6 +5,8 @@
 //! never from the caller. The answer comes once the agent takes input and the session is listed, so a message sent
 //! right after reaches it.
 
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use fleetlayer_protocol::ext::{self, From, HarnessPrepare, Located, OpenSession, OpenedSession};
@@ -22,10 +24,13 @@ pub const SERVE_TIMEOUT: Duration = Duration::from_secs(150);
 pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(170);
 /// How long to wait for a started session to show up in the node's list.
 const LISTED_WITHIN: Duration = Duration::from_secs(15);
+/// How long a typed first prompt has to start the session's turn before the start presses Enter once for it (a
+/// heavily loaded machine can take the text and lose the key that submits it).
+const SUBMITTED_WITHIN: Duration = Duration::from_secs(20);
 
 /// `node/session_open` from the CLI: start or resume here, or on `on` through the control plane.
 pub async fn open(
-    node: &Node,
+    node: &Arc<Node>,
     mut spec: StartSpec,
     on: Option<&str>,
     why: Option<String>,
@@ -104,7 +109,7 @@ pub fn sender(node: &Node, caller: Option<&Session>) -> From {
 }
 
 /// Control plane → node: a start for a caller on another node, already allowed there.
-pub async fn serve(node: &Node, req: SessionServe) -> Result<Value, RpcError> {
+pub async fn serve(node: &Arc<Node>, req: SessionServe) -> Result<Value, RpcError> {
     tracing::info!(caller = %req.caller, tab = ?req.spec.tab, resume = ?req.spec.resume, "session start asked");
     let started = tokio::time::timeout(SERVE_TIMEOUT, here(node, req.spec))
         .await
@@ -169,7 +174,7 @@ fn secs(n: u64) -> Duration {
 }
 
 /// Start or resume a session on this node.
-pub async fn here(node: &Node, spec: StartSpec) -> Result<SessionStarted, RpcError> {
+pub async fn here(node: &Arc<Node>, spec: StartSpec) -> Result<SessionStarted, RpcError> {
     let plan = plan(node, &spec).await?;
     let manager = manager(node).await?;
     let peer = manager.peer().await.ok_or_else(|| RpcError::refused(format!("{} isn't running", manager.name())))?;
@@ -183,8 +188,11 @@ pub async fn here(node: &Node, spec: StartSpec) -> Result<SessionStarted, RpcErr
         args: plan.args.clone(),
         prompt: spec.prompt.clone(),
     };
-    // Watch for the session before opening it, so its first listing isn't missed.
+    // Watch for the session before opening it, so its first listing isn't missed; the sessions listed before it
+    // opened aren't it.
     let changes = node.registry.subscribe();
+    let before: HashSet<String> = node.registry.all().await.into_iter().map(|s| s.session_id).collect();
+    let opened_at = jiff::Timestamp::now();
     let opened: OpenedSession = match peer.request_within(ext::method::SESSION_OPEN, &open, secs(140)).await {
         Ok(o) => o,
         Err(e) => {
@@ -196,10 +204,16 @@ pub async fn here(node: &Node, spec: StartSpec) -> Result<SessionStarted, RpcErr
             });
         }
     };
-    let session_id =
-        listed(node, &opened, changes).await.or(opened.session_id.clone()).filter(|id| !id.starts_with('@'));
+    let session_id = listed(node, &opened, &plan, &before, changes)
+        .await
+        .or(opened.session_id.clone())
+        .filter(|id| !id.starts_with('@'));
     if let Some(e) = &opened.prompt_error {
         tracing::warn!(tab = %plan.tab, "the session started but its first prompt didn't go in: {e}");
+    } else if spec.prompt.is_some()
+        && let Some(id) = session_id.clone()
+    {
+        tokio::spawn(make_sure_submitted(node.clone(), id, opened_at));
     }
     Ok(SessionStarted {
         node: node.name.clone(),
@@ -453,10 +467,14 @@ async fn manager(node: &Node) -> Result<std::sync::Arc<crate::plugins::PluginHan
     Err(RpcError::refused(format!("no session manager on {} can open sessions", node.name)))
 }
 
-/// The started session's ID, once the node lists it at the address it opened at.
+/// The started session's ID, once the node lists it: at the address it opened at, or (before the session manager
+/// ties its pane to an ID) as the harness's new session with this tab's name in this folder, which the start then
+/// joins to the pane's record so it has both the session manager and the harness's channel at once.
 async fn listed(
     node: &Node,
     opened: &OpenedSession,
+    plan: &Plan,
+    before: &HashSet<String>,
     mut changes: tokio::sync::broadcast::Receiver<crate::sessions::Change>,
 ) -> Option<String> {
     let find = || async {
@@ -465,7 +483,16 @@ async fn listed(
         {
             return Some(id.clone());
         }
-        node.registry.by_address(&opened.address).await.map(|s| s.session_id)
+        let at_address = node.registry.by_address(&opened.address).await.map(|s| s.session_id);
+        if at_address.as_deref().is_some_and(|id| !id.starts_with('@')) {
+            return at_address;
+        }
+        let all = node.registry.all().await;
+        if let Some(id) = harness_match(&all, plan, before) {
+            node.registry.join(&ext::unnamed_session_id(&opened.address), &id).await;
+            return Some(id);
+        }
+        at_address
     };
     let wait = async {
         loop {
@@ -483,6 +510,73 @@ async fn listed(
     match tokio::time::timeout(LISTED_WITHIN, wait).await {
         Ok(id) => id,
         Err(_) => find().await,
+    }
+}
+
+/// The one session a harness plugin listed since the start that has no session manager yet and runs this start's
+/// harness under its tab's name (Claude Code's `--name`) in its folder.
+fn harness_match(all: &[Session], plan: &Plan, before: &HashSet<String>) -> Option<String> {
+    let mut found = all.iter().filter(|s| {
+        s.running()
+            && !before.contains(&s.session_id)
+            && !s.session_id.starts_with('@')
+            && s.harness_plugin.is_some()
+            && s.manager.is_none()
+            && s.meta.harness.as_deref() == Some(plan.harness.as_str())
+            && (s.title.as_deref() == Some(plan.tab.as_str()) || s.tab() == Some(plan.tab.as_str()))
+            && s.cwd.as_deref().is_some_and(|c| same_dir(c, &plan.cwd))
+    });
+    let first = found.next()?;
+    found.next().is_none().then(|| first.session_id.clone())
+}
+
+fn same_dir(a: &str, b: &str) -> bool {
+    a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+}
+
+/// Whether a session shows its turn started since `since`: working, blocked or done, or a turn signal (the harness's
+/// hook saw the prompt submitted).
+fn turn_started(s: &Session, since: jiff::Timestamp) -> bool {
+    use fleetlayer_protocol::ext::Status;
+    matches!(s.status(), Status::Working | Status::Blocked | Status::Done)
+        || s.meta.turn.as_ref().is_some_and(|t| t.at >= since)
+}
+
+/// The first prompt was typed in: if the session shows no sign of its turn starting soon after, the key that submits
+/// it was lost (seen under heavy load, the text left in the agent's input box), so press Enter once. An empty input
+/// box ignores it.
+async fn make_sure_submitted(node: Arc<Node>, id: String, since: jiff::Timestamp) {
+    let mut changes = node.registry.subscribe();
+    let started = async {
+        loop {
+            if node.registry.get(&id).await.as_ref().is_some_and(|s| turn_started(s, since)) {
+                return;
+            }
+            if let Err(tokio::sync::broadcast::error::RecvError::Closed) = changes.recv().await {
+                return;
+            }
+        }
+    };
+    if tokio::time::timeout(SUBMITTED_WITHIN, started).await.is_ok() {
+        return;
+    }
+    let Some(s) = node.registry.get(&id).await.filter(Session::running) else { return };
+    if turn_started(&s, since) {
+        return;
+    }
+    let Some(peer) = (match s.manager.as_deref().and_then(|m| node.plugin(m)) {
+        Some(p) => p.peer().await,
+        None => None,
+    }) else {
+        return;
+    };
+    tracing::warn!(session = %id, "the first prompt was typed in but its turn didn't start; pressing Enter once");
+    let keys = ext::SessionKeys {
+        session_id: s.manager_session_id().to_string(),
+        steps: vec![ext::KeyStep::Key("enter".into())],
+    };
+    if let Err(e) = peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &keys, secs(10)).await {
+        tracing::warn!(session = %id, "pressing Enter for the first prompt: {}", e.message);
     }
 }
 
@@ -558,6 +652,40 @@ mod tests {
         assert_eq!(model_args("cursor", Some("gpt-6"), None).unwrap().join(" "), "--model gpt-6");
         assert!(model_args("cursor", None, Some("high")).is_err());
         assert!(model_args("gemini", Some("x"), Some("high")).is_err());
+    }
+
+    #[test]
+    fn a_start_finds_the_harnesss_new_session_before_the_pane_is_named() {
+        let plan = Plan { tab: "t".into(), cwd: "/w".into(), harness: "claude".into(), args: vec![] };
+        let claude = |id: &str, title: &str, cwd: &str| Session {
+            session_id: id.into(),
+            manager: None,
+            harness_plugin: Some("claude-code".into()),
+            manager_id: None,
+            cwd: Some(cwd.into()),
+            title: Some(title.into()),
+            updated_at: None,
+            meta: fleetlayer_protocol::ext::SessionMeta {
+                harness: Some("claude".into()),
+                deliverable: Some(true),
+                ..Default::default()
+            },
+            ended: None,
+        };
+        let none = HashSet::new();
+        assert_eq!(harness_match(&[claude("s1", "t", "/w")], &plan, &none).as_deref(), Some("s1"));
+        assert_eq!(harness_match(&[claude("s1", "other", "/w")], &plan, &none), None, "another tab's name");
+        assert_eq!(harness_match(&[claude("s1", "t", "/elsewhere")], &plan, &none), None, "another folder");
+        let before: HashSet<String> = ["s1".to_string()].into();
+        assert_eq!(harness_match(&[claude("s1", "t", "/w")], &plan, &before), None, "listed before the start");
+        let mut managed = claude("s1", "t", "/w");
+        managed.manager = Some("herdr".into());
+        assert_eq!(harness_match(&[managed], &plan, &none), None, "already tied to a pane");
+        assert_eq!(
+            harness_match(&[claude("s1", "t", "/w"), claude("s2", "t", "/w")], &plan, &none),
+            None,
+            "two candidates: neither"
+        );
     }
 
     #[test]

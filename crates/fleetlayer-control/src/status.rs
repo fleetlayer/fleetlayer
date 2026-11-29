@@ -11,6 +11,12 @@
 //! `working` and `blocked` events wait [`SETTLE`] and read the session again before they go out. Every event goes
 //! through one queue in order, so a session's events never overtake each other.
 //!
+//! A session missing from its node's whole list isn't gone at once: it may have been renamed or merged into another
+//! record (an unnamed `@<pane>` session that got its harness's ID), or its node may have restarted and not listed it
+//! yet. Such a `gone` waits [`GONE_CONFIRM`] (longer while the node is offline or relinks) and goes out only if no
+//! running session on that node is it by ID, by address, or (for an unnamed one) by tab. A session that ended (its
+//! session manager said so, or it stopped running) is gone at once.
+//!
 //! Events are delivered like any other channel's, except that a subscriber gets one only when it may `read` the
 //! session it's about. They're kept [`KEEP`].
 
@@ -38,6 +44,10 @@ pub const QUEUE_MAX: usize = 10_000;
 /// The most events one session gets a minute. Past that its latest change is held and sent when the minute ends (so
 /// its last status always arrives), saying how many changes weren't reported (`dropped`).
 pub const PER_SESSION_PER_MINUTE: u32 = 30;
+/// How long a session missing from its node's list has to come back before it counts as gone.
+pub const GONE_CONFIRM: Duration = Duration::from_secs(30);
+/// The longest a missing session's `gone` waits for its node to be linked again before it goes out anyway.
+const GONE_OFFLINE_MAX: Duration = Duration::from_secs(600);
 /// A turn signal older than this when the session starts working didn't start it.
 const SIGNAL_FRESH_MS: i64 = 10 * 60 * 1000;
 
@@ -54,6 +64,8 @@ pub struct Change {
     ready_at: tokio::time::Instant,
     /// Changes of this session dropped (over its rate, or a full queue) since its last event.
     dropped: u32,
+    /// A `gone` for a session missing from its node's list, checked after [`GONE_CONFIRM`]: still missing.
+    confirmed: bool,
 }
 
 /// A session's status for this channel: `gone` once it has ended or stopped running.
@@ -90,6 +102,55 @@ pub fn diff(old: &[Value], new: &[Value], full: bool) -> Vec<(Option<String>, St
     out
 }
 
+/// Whether a session that went missing from its node's list (`old`, as last pushed) is listed again among `now`,
+/// running: by its ID, by its session manager's address (merged into the harness's record), or, for an unnamed
+/// session (`@<pane>`), by its tab.
+pub fn came_back(old: &Value, now: &[Value]) -> bool {
+    let id = old["sessionId"].as_str();
+    let address = old["meta"]["address"].as_str().filter(|a| !a.is_empty());
+    let tab = old["meta"]["tab"].as_str().filter(|t| !t.is_empty());
+    let unnamed = id.is_some_and(|i| i.starts_with('@'));
+    now.iter().filter(|s| status_of(s) != "gone").any(|s| {
+        s["sessionId"].as_str() == id
+            || (address.is_some() && s["meta"]["address"].as_str() == address)
+            || (unnamed && tab.is_some() && s["meta"]["tab"].as_str() == tab)
+    })
+}
+
+/// The link a node is on now, if it's linked.
+async fn link_of(app: &App, tenant: &str, node: &str) -> Option<u64> {
+    app.links.nodes.lock().await.get(&(tenant.to_string(), node.to_string())).map(|c| c.conn)
+}
+
+/// Wait for a missing session to come back; queue its `gone` again, confirmed, if it doesn't. The wait starts over
+/// while its node relinks or is offline (a restarted node lists its sessions a moment after it links).
+async fn confirm_gone(app: Arc<App>, mut c: Change) {
+    let wait = match app.links.gone_confirm_ms.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => GONE_CONFIRM,
+        ms => Duration::from_millis(ms),
+    };
+    let started = tokio::time::Instant::now();
+    let mut link = link_of(&app, &c.tenant, &c.node).await;
+    let offline_at_first = link.is_none();
+    loop {
+        tokio::time::sleep(wait).await;
+        let now = link_of(&app, &c.tenant, &c.node).await;
+        let settled = now == link && (now.is_some() || offline_at_first);
+        if settled || started.elapsed() >= GONE_OFFLINE_MAX {
+            break;
+        }
+        link = now;
+    }
+    let sessions = db::node_sessions(&app.db, &c.tenant, &c.node).await.unwrap_or_default();
+    if came_back(&c.session, &sessions) {
+        tracing::debug!(node = %c.node, session = %c.session_id, "a session missing from its node's list came back");
+        return;
+    }
+    c.confirmed = true;
+    c.ready_at = tokio::time::Instant::now();
+    queue(&app, c);
+}
+
 /// Queue the changes between `old` and `new` for node `node`'s sessions.
 pub fn observe(app: &Arc<App>, tenant: &str, node: &str, old: &[Value], new: &[Value], full: bool) {
     for (previous, status, session) in diff(old, new, full) {
@@ -104,6 +165,7 @@ pub fn observe(app: &Arc<App>, tenant: &str, node: &str, old: &[Value], new: &[V
             session,
             ready_at: tokio::time::Instant::now() + wait,
             dropped: 0,
+            confirmed: false,
         };
         queue(app, c);
     }
@@ -228,6 +290,11 @@ async fn run(app: std::sync::Weak<App>, mut rx: mpsc::Receiver<Change>) {
     while let Some(c) = rx.recv().await {
         tokio::time::sleep_until(c.ready_at).await;
         let Some(app) = app.upgrade() else { return };
+        // Missing from its node's list rather than ended: nobody hears it's gone until that's confirmed.
+        if c.status == "gone" && !c.confirmed && status_of(&c.session) != "gone" {
+            tokio::spawn(confirm_gone(app.clone(), c));
+            continue;
+        }
         let key = (c.tenant.clone(), c.node.clone(), c.session_id.clone());
         // The session as it is now, for the signal or prompt that came after the status.
         let current = if c.status == "gone" {
@@ -360,7 +427,7 @@ mod tests {
     }
 
     async fn app() -> Arc<App> {
-        Arc::new(App {
+        let app = Arc::new(App {
             db: crate::db::open_memory().await.unwrap(),
             links: Default::default(),
             hook_limits: Default::default(),
@@ -368,7 +435,9 @@ mod tests {
             streams: Default::default(),
             authz: Default::default(),
             audit: crate::audit::Audit::new(None),
-        })
+        });
+        app.links.gone_confirm_ms.store(300, std::sync::atomic::Ordering::Relaxed);
+        app
     }
 
     /// Push `new` as node n's whole list, as a node does.
@@ -486,6 +555,7 @@ mod tests {
                 session: s("h", "blocked"),
                 ready_at: tokio::time::Instant::now(),
                 dropped: 0,
+                confirmed: false,
             });
         }
         observe(&app, db::DEFAULT_TENANT, "n", &[s("h", "blocked")], &[s("h", "idle")], true);
@@ -521,5 +591,83 @@ mod tests {
         assert_eq!(n, 2);
         let left = db::events_after(&app.db, db::DEFAULT_TENANT, 0, &[], None, 10).await.unwrap();
         assert_eq!(left.len(), 2);
+    }
+
+    fn kinds(e: &[Value]) -> Vec<String> {
+        e.iter().map(|e| e["kind"].as_str().unwrap_or_default().to_string()).collect()
+    }
+
+    async fn all_events(app: &App) -> Vec<Value> {
+        db::events_after(&app.db, db::DEFAULT_TENANT, 0, &[CHANNEL.into()], None, 100).await.unwrap()
+    }
+
+    fn pane(id: &str) -> Value {
+        let mut p = s(id, "idle");
+        p["meta"]["tab"] = json!("t");
+        p["meta"]["address"] = json!("w5:p70");
+        p
+    }
+
+    async fn notified(app: &App) -> Option<i64> {
+        sqlx::query_scalar("SELECT notified_at FROM session_parents WHERE child_tab = 't'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn a_missing_session_comes_back_by_id_address_or_an_unnamed_ones_tab() {
+        let now = vec![pane("2a8e")];
+        assert!(came_back(&pane("2a8e"), &now), "by ID");
+        assert!(came_back(&pane("@w5:p70"), &now), "merged: the same pane's address");
+        let mut no_address = s("@w9:p1", "idle");
+        no_address["meta"]["tab"] = json!("t");
+        assert!(came_back(&no_address, &now), "an unnamed session by its tab");
+        let mut named = s("other", "idle");
+        named["meta"]["tab"] = json!("t");
+        assert!(!came_back(&named, &now), "a named session isn't taken for another in the same tab");
+        let mut ended = pane("2a8e");
+        ended["ended"] = json!({"at": "2026-11-29T00:00:00Z"});
+        assert!(!came_back(&pane("@w5:p70"), &[ended]), "never by a session that ended");
+    }
+
+    #[tokio::test]
+    async fn a_session_renamed_merged_or_relisted_isnt_gone_and_its_parent_hears_nothing() {
+        let app = app().await;
+        crate::parents::record(&app, db::DEFAULT_TENANT, "n", "t", None, "p@n", "start", None, false).await.unwrap();
+        // The session manager lists the new pane unnamed, beside an older session.
+        push(&app, vec![s("a", "idle"), pane("@w5:p70")]).await;
+        // The pane merges into the harness's record, under the harness's ID.
+        push(&app, vec![s("a", "idle"), pane("2a8e")]).await;
+        // A node that restarted lists nothing at first, then its sessions again.
+        push(&app, vec![]).await;
+        push(&app, vec![s("a", "idle"), pane("2a8e")]).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let e = all_events(&app).await;
+        assert!(!kinds(&e).contains(&"session.gone".to_string()), "{:?}", kinds(&e));
+        assert_eq!(notified(&app).await, None, "no notice to the parent");
+        // Really gone: confirmed once it stays missing.
+        push(&app, vec![s("a", "idle")]).await;
+        for _ in 0..50 {
+            if notified(&app).await.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(notified(&app).await.is_some(), "the parent hears it's gone");
+        let e = all_events(&app).await;
+        assert_eq!(kinds(&e).iter().filter(|k| *k == "session.gone").count(), 1, "{:?}", kinds(&e));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ended_is_gone_at_once() {
+        let app = app().await;
+        app.links.gone_confirm_ms.store(60_000, std::sync::atomic::Ordering::Relaxed);
+        push(&app, vec![s("a", "idle")]).await;
+        let mut ended = s("a", "idle");
+        ended["ended"] = json!({"at": "2026-11-29T00:00:00Z"});
+        push(&app, vec![ended]).await;
+        let e = events(&app, 2).await;
+        assert_eq!(kinds(&e), vec!["session.idle", "session.gone"]);
     }
 }

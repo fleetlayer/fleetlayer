@@ -209,6 +209,10 @@ pub struct SessionPush {
 #[serde(rename_all = "camelCase")]
 pub struct SessionGone {
     pub session_id: String,
+    /// Set when the session didn't go away but was renamed or merged into another record (an unnamed `@<pane>`
+    /// session that got its harness's ID): the control plane drops the old record without calling it gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_to: Option<String>,
 }
 
 /// A message for a session on another node, in parts: the node that delivers it builds the text for its route.

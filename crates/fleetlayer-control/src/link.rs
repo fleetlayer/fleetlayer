@@ -54,6 +54,9 @@ pub struct Links {
     pub new_events: tokio::sync::watch::Sender<i64>,
     /// The `session.status` queue (`status.rs`), started with its first change.
     pub status_queue: std::sync::Mutex<Option<crate::status::Queue>>,
+    /// How long a session missing from its node's list waits before it counts as gone, in milliseconds; 0 is
+    /// [`crate::status::GONE_CONFIRM`]. Set shorter by tests.
+    pub gone_confirm_ms: AtomicU64,
 }
 
 /// Resolves once `closing` turns true (without holding its value across an await, which isn't `Send`).
@@ -1018,7 +1021,8 @@ impl Handler for FromNode {
                 Ok(s) => {
                     let old = db::session_data(db, tenant, node, &s.session_id).await.ok().flatten();
                     let r = db::remove_session(db, tenant, node, &s.session_id).await;
-                    if r.is_ok() {
+                    // Renamed or merged into another record (`@<pane>` → its harness's ID): it hasn't gone.
+                    if r.is_ok() && s.renamed_to.is_none() {
                         let old: Vec<Value> = old.into_iter().collect();
                         crate::status::observe(&self.app, tenant, node, &old, &[], true);
                     }
