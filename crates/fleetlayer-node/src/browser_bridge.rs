@@ -84,6 +84,8 @@ pub const PENDING: &str = "pending";
 pub const WINDOW: &str = "pending-window";
 /// The tab was brought to the front.
 pub const FOCUSED: &str = "focused";
+/// Like [`FOCUSED`] (it begins with it), and the browser's app was asked to come in front of the other apps.
+pub const RAISED: &str = "focused-window";
 /// The browser refused, or didn't answer in time.
 pub const REFUSED: &str = "refused";
 
@@ -129,6 +131,8 @@ pub struct Bridge {
     pub events: Vec<String>,
     /// A tab came to the front, and its marker asked for the browser's app to come in front of the others too.
     pub raise: bool,
+    /// Whether there's a way to do that here ([`raise`]).
+    pub can_raise: bool,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +153,7 @@ impl Bridge {
             own: HashMap::new(),
             events: vec![],
             raise: false,
+            can_raise: false,
         }
     }
 
@@ -264,7 +269,8 @@ impl Bridge {
     }
 
     fn settle(&mut self, held: String, n: u64, window: bool, focused: bool) -> String {
-        self.raise |= focused && window;
+        let raised = focused && window && self.can_raise;
+        self.raise |= raised;
         self.events.push(if focused {
             "brought a tab to the front".into()
         } else {
@@ -272,7 +278,17 @@ impl Bridge {
         });
         match &self.key {
             Some(k) => {
-                let now = marker(k, n, if focused { FOCUSED } else { REFUSED });
+                let now = marker(
+                    k,
+                    n,
+                    if raised {
+                        RAISED
+                    } else if focused {
+                        FOCUSED
+                    } else {
+                        REFUSED
+                    },
+                );
                 // The longer one first: the other is its beginning.
                 held.replace(&marker(k, n, WINDOW), &now).replace(&marker(k, n, PENDING), &now)
             }
@@ -489,6 +505,7 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
     log("the extension is connected");
 
     let mut state = Bridge::new(key);
+    state.can_raise = raise(chrome.as_deref(), macos).is_some();
     let (mut ext_tx, mut ext_rx) = extension.split();
     let (mut relay_tx, mut relay_rx) = relay_ws.split();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -810,15 +827,21 @@ mod tests {
         let out = b.on_extension(json!({"id": own[0]["id"], "result": {}}).to_string());
         assert_eq!(expression(&out), format!("'{}'", marker("secret", 1, FOCUSED)));
         assert!(!b.raise, "the tab alone: the browser stays where it is");
+        // Where the app can't be brought forward, the tab still is, and the answer says only that.
         let own = sent(&b.on_relay(eval(2, &marker("secret", 2, WINDOW))));
         assert_eq!(own[0]["params"][1], "Page.bringToFront");
         let out = b.on_extension(json!({"id": own[0]["id"], "result": {}}).to_string());
         assert_eq!(expression(&out), format!("'{}'", marker("secret", 2, FOCUSED)));
+        assert!(!b.raise);
+        b.can_raise = true;
+        let own = sent(&b.on_relay(eval(4, &marker("secret", 4, WINDOW))));
+        let out = b.on_extension(json!({"id": own[0]["id"], "result": {}}).to_string());
+        assert_eq!(expression(&out), format!("'{}'", marker("secret", 4, RAISED)));
         assert!(std::mem::take(&mut b.raise));
         // A tab that didn't come forward leaves the browser behind too.
-        let own = sent(&b.on_relay(eval(3, &marker("secret", 3, WINDOW))));
+        let own = sent(&b.on_relay(eval(5, &marker("secret", 5, WINDOW))));
         let out = b.on_extension(json!({"id": own[0]["id"], "error": "no"}).to_string());
-        assert_eq!(expression(&out), format!("'{}'", marker("secret", 3, REFUSED)));
+        assert_eq!(expression(&out), format!("'{}'", marker("secret", 5, REFUSED)));
         assert!(!b.raise);
     }
 

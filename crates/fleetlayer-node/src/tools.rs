@@ -269,6 +269,7 @@ impl Focus {
             Ok(f) => f,
             Err(e) => {
                 tracing::warn!(tool = %tool, "no browser bridge for this connection (hidden tabs won't take input, and none can be brought to the front): {e}");
+                node.tool_connections.bridged(tool, false);
                 return None;
             }
         };
@@ -279,7 +280,8 @@ impl Focus {
         // Where the bridge says the extension connected through it: how the node tells a connection that went
         // around the bridge (the opener couldn't run it) from one that's working.
         let dir = node.home.join(".local/state/fleetlayer/tools");
-        let ready = dir.join(format!("{tool}.bridge-{}.ready", &key[..8.min(key.len())]));
+        let name = crate::browser_bridge::marker(&key, 0, "ready");
+        let ready = dir.join(format!("{tool}.bridge-{}.ready", &name[name.len().saturating_sub(14)..name.len() - 6]));
         let _ = std::fs::remove_file(&ready);
         env.insert(READY_ENV.into(), ready.display().to_string());
         Some(Bridged { key, ready })
@@ -320,8 +322,9 @@ impl Focus {
 
     /// Bring the caller's current tab to the front: Playwright evaluates a marker in that tab, the bridge sees which
     /// tab the evaluation goes to, brings it forward and rewrites the marker to say so. One at a time.
-    async fn show<W: AsyncWrite + Unpin>(&self, stdin: &tokio::sync::Mutex<W>, window: bool) -> Result<(), String> {
-        use crate::browser_bridge::{FOCUSED, PENDING, REFUSED, WINDOW, marker};
+    /// Ok(true) when the browser's app was also brought in front of the other apps.
+    async fn show<W: AsyncWrite + Unpin>(&self, stdin: &tokio::sync::Mutex<W>, window: bool) -> Result<bool, String> {
+        use crate::browser_bridge::{FOCUSED, PENDING, RAISED, REFUSED, WINDOW, marker};
         let mut replies = self.replies.lock().await;
         let n = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let id = format!("fleetlayer-focus-{n}");
@@ -351,7 +354,7 @@ impl Focus {
             .map(|c| c.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n"))
             .unwrap_or_default();
         if text.contains(&marker(&self.key, n, FOCUSED)) {
-            Ok(())
+            Ok(text.contains(&marker(&self.key, n, RAISED)))
         } else if text.contains(&marker(&self.key, n, REFUSED)) {
             Err("the browser didn't bring the tab to the front (it refused, or didn't answer in 5 seconds)".into())
         } else if !reply["error"].is_null() || reply["result"]["isError"] == true {
@@ -388,13 +391,15 @@ impl Focus {
         let id = call["id"].clone();
         let window = call["params"]["arguments"]["window"] == true;
         let reply = match self.show(stdin, window).await {
-            Ok(()) => {
+            Ok(raised) => {
                 tracing::info!(tool = %tool, caller = %caller, "brought the caller's tab to the front");
                 serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text",
                     "text": format!("Your current tab is now the one showing in its window of the person's browser on \
                         {node}{}. It stays there until they switch away; your other tabs, and tabs you open from now \
                         on, still open in the background.",
-                        if window { ", and the browser was asked to come in front of their other apps" }
+                        if raised { ", and the browser was asked to come in front of their other apps" }
+                        else if window { ". The browser can't be brought in front of their other apps on that machine \
+                            (only on a Mac, with Chrome as an app), so it stayed where it was" }
                         else { ". The browser itself stayed where it was (behind the app they're using, if it was)" })}]}})
             }
             Err(why) => {
@@ -1225,13 +1230,14 @@ async fn mcp_pipe<R, W, S>(
         }
     }
     drop(conn);
-    if let Some(ready) = &ready {
-        let _ = std::fs::remove_file(ready);
-    }
     let _ = w.shutdown().await;
     drop(w);
     drop(stdin);
     let _ = tokio::time::timeout(DRAIN, down).await;
+    // After the server's last output: a first result that arrives while the connection ends is still judged by it.
+    if let Some(ready) = &ready {
+        let _ = std::fs::remove_file(ready);
+    }
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_secs(2), sender).await;
 }
@@ -1859,7 +1865,8 @@ mod liveness_tests {
         f.send(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"browser_focus","arguments":{"window":true}}}"#).await;
         let r = f.reply().await;
         assert_eq!(r["id"], 6);
-        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("in front of their other apps"), "{r}");
+        // This bridge had no way to bring the app forward (not a Mac): the answer says so.
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("can't be brought in front"), "{r}");
         // It reached the tab through the server (an evaluation carrying the marker), so there's a tab to clean up.
         let log = f.leave().await;
         let sent = crate::browser_bridge::marker("k9", 1, crate::browser_bridge::PENDING);
@@ -1870,6 +1877,16 @@ mod liveness_tests {
         assert!(!log.contains("k9"), "the key itself isn't in what the page is given: {log}");
         assert!(!log.contains("browser_focus"), "the server never hears of the tool: {log}");
         assert_eq!(log.matches("fleetlayer-close-").count(), 1, "{log}");
+    }
+
+    #[tokio::test]
+    async fn the_focus_tool_says_when_the_browsers_app_came_forward_too() {
+        let mut f = Fake::start_with(Some("k9"), "focused-window", &[]).await;
+        f.send(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"browser_focus","arguments":{"window":true}}}"#).await;
+        let r = f.reply().await;
+        let said = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(said.contains("was asked to come in front of their other apps"), "{r}");
+        f.leave().await;
     }
 
     #[tokio::test]
