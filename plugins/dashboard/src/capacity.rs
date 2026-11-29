@@ -124,11 +124,10 @@ pub fn page(s: &Snapshot, c: &Ctx) -> String {
     o.push_str(&page_head("Capacity", &esc(&summary.join(" "))));
 
     o.push_str(&ai_section(s, &accounts, c));
+    o.push_str(&spend_section(s, c));
     o.push_str(&machines_section(s, &hosts, c));
     o.push_str(&queues_section(s, c));
-    o.push_str(
-        r#"<p class="hint">Later on this tab: the hours agents lose waiting in queues, spend on extra usage and machines, and when each disk will fill.</p>"#,
-    );
+
     o
 }
 
@@ -158,6 +157,110 @@ fn resets(w: &Value, now: i64) -> Option<String> {
     } else {
         format!("resets in {} days", mins / (24 * 60))
     })
+}
+
+/// Spend this month: each provider account's `spend.month` reading (AI extra usage, machines and hosting), with its
+/// budget and forecast, and totals per currency. Shown only to people who may read the node it comes from: the page's
+/// readings are already the viewer's.
+fn spend_section(s: &Snapshot, c: &Ctx) -> String {
+    let spend = newest(s, "spend.month");
+    if spend.is_empty() {
+        return r#"<p class="hint">Spend on extra AI usage and on machines shows here once a provider plugin reads those bills (and only to people allowed to read them).</p>"#.into();
+    }
+    let mut o = String::from(r#"<section aria-labelledby="cap-spend">"#);
+    o.push_str(&sec_head("cap-spend", "Spend this month", Some(spend.len()), None));
+    // Totals per category and currency, spent and forecast.
+    let mut totals: BTreeMap<(String, String), (f64, f64, Option<f64>)> = BTreeMap::new();
+    o.push_str(r#"<div class="list">"#);
+    let mut rows: Vec<&&Reading> = spend.iter().collect();
+    rows.sort_by(|a, b| {
+        let cat = |r: &Reading| r.data["category"].as_str().unwrap_or("other").to_string();
+        (cat(a), num(&b.data["spent"]).unwrap_or(0.0).to_bits())
+            .cmp(&(cat(b), num(&a.data["spent"]).unwrap_or(0.0).to_bits()))
+    });
+    for r in rows {
+        let d = &r.data;
+        let cur = d["currency"].as_str().unwrap_or("").to_string();
+        let spent = num(&d["spent"]).unwrap_or(0.0);
+        let forecast = num(&d["forecast"]);
+        let budget = num(&d["budget"]);
+        let cat = d["category"].as_str().unwrap_or("other").to_string();
+        let t = totals.entry((cat.clone(), cur.clone())).or_insert((0.0, 0.0, None));
+        t.0 += spent;
+        t.1 += forecast.unwrap_or(spent);
+        if let Some(b) = budget {
+            t.2 = Some(t.2.unwrap_or(0.0) + b);
+        }
+        let label = d["label"].as_str().map(str::to_string).unwrap_or_else(|| r.key.clone());
+        let mut sub = vec![category_word(&cat).to_string()];
+        if let Some(f) = forecast {
+            sub.push(format!("on course for {}", money(f, &cur)));
+        }
+        let meter = match budget.filter(|b| *b > 0.0) {
+            Some(b) => {
+                let pct = forecast.unwrap_or(spent) * 100.0 / b;
+                sub.push(format!("budget {}", money(b, &cur)));
+                format!(
+                    r#"<div class="meters cap-usage">{}</div>"#,
+                    meter(
+                        "of budget",
+                        pct,
+                        &format!("{pct:.0}%"),
+                        90.0,
+                        100.0,
+                        "the month's forecast against its budget"
+                    )
+                )
+            }
+            None => String::new(),
+        };
+        let tone = match budget {
+            Some(b) if b > 0.0 && forecast.unwrap_or(spent) > b => "bad",
+            Some(b) if b > 0.0 && forecast.unwrap_or(spent) > b * 0.9 => "warn",
+            _ => "",
+        };
+        let at = iso_ms(&r.at).map(|t| ago(t, c.now)).unwrap_or_default();
+        let _ = write!(
+            o,
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{} <span class="sub">{}</span></p><p class="row-sub">{}</p>{meter}</div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+            tile("rocket", tone),
+            esc(&label),
+            esc(&money(spent, &cur)),
+            esc(&sub.join(" · ")),
+            esc(&at)
+        );
+    }
+    o.push_str("</div>");
+    let lines: Vec<String> = totals
+        .iter()
+        .map(|((cat, cur), (spent, forecast, budget))| {
+            let mut l = format!(
+                "{}: {} so far, on course for {}",
+                category_word(cat),
+                money(*spent, cur),
+                money(*forecast, cur)
+            );
+            if let Some(b) = budget {
+                l.push_str(&format!(" against {}", money(*b, cur)));
+            }
+            l
+        })
+        .collect();
+    let _ = write!(o, r#"<p class="hint">{}.</p>"#, esc(&lines.join("; ")));
+    o + "</section>"
+}
+
+fn category_word(c: &str) -> &'static str {
+    match c {
+        "ai" => "AI usage",
+        "machines" => "Machines and hosting",
+        _ => "Other",
+    }
+}
+
+/// `120.50 EUR`.
+fn money(v: f64, cur: &str) -> String {
+    if cur.is_empty() { format!("{v:.2}") } else { format!("{v:.2} {cur}") }
 }
 
 fn ai_section(s: &Snapshot, accounts: &[&Reading], c: &Ctx) -> String {
@@ -611,6 +714,12 @@ mod tests {
         assert!(o.contains("23 waits in the last day, typically 4 min") && o.contains("2.3 agent-hours lost"), "{o}");
         assert!(o.contains("a second build server would cost about 0.45 EUR an hour"));
         assert!(o.contains("At the last week&#39;s rate: / fills in about 6 days"), "{o}");
+        assert!(o.contains("Spend this month") && o.contains("Claude extra usage") && o.contains("182.40 USD"), "{o}");
+        assert!(o.contains("on course for 259.00 EUR") && o.contains("budget 250.00 EUR"), "{o}");
+        assert!(
+            o.contains("Machines and hosting: 168.20 EUR so far, on course for 259.00 EUR against 250.00 EUR"),
+            "{o}"
+        );
         assert!(o.contains("Not measured: "));
         assert!(!o.contains('\u{2014}'), "no em dashes");
         assert!(!o.contains("<script"));

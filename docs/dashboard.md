@@ -23,7 +23,9 @@ look around, not the only way in. The same dashboard works with a control plane 
   queue now: slots held, who holds them, and how long the oldest has waited. A machine without the capacity plugin is
   named at the bottom; figures older than three minutes show as stale. Each machine also says what the last week
   predicts (a disk that will fill, the week's memory peak), and each queue its last day: how many waited, how long,
-  the agent-hours lost, and what one more slot would cost when its kind names `extra_capacity`.
+  the agent-hours lost, and what one more slot would cost when its kind names `extra_capacity`. **Spend this month**
+  lists each `spend.month` reading (below), with its budget and where the month is heading, and totals per category
+  and currency; it shows only to people allowed to read the node the bills are read on.
 - **Services**: every web service the fleet runs (pages, the Claude hub, sign-in, the dashboard, and everything a
   gateway routes, such as a deck or Executor) with its link, the machine and plugin that run it, and whether it answers
   its health check; the services that sign people in with Fleetlayer are marked, and admins add links to services
@@ -136,6 +138,20 @@ role windows from the dashboard: that needs a person's passkey. Both can be set 
 | `login_file` | A login key, for a dashboard without the sign-in service. |
 | `trusted_proxies` | Addresses whose `X-Forwarded-For` is believed, for the login key's lockout. |
 | `heartbeat` | `url` and `token_file`: pushed every minute (below). |
+
+### Spend readings, for provider plugins
+
+A plugin that reads a bill (AI extra usage, a cloud or hosting account) publishes one `spend.month` reading per
+account, keyed `<provider>/<account>`, from a node of its own that only the people who may see money can read:
+
+```json
+{"provider": "hetzner", "account": "main", "label": "Hetzner build server", "category": "machines",
+ "currency": "EUR", "spent": 168.2, "forecast": 259.0, "budget": 250.0,
+ "periodStart": "2026-11-01T00:00:00Z", "periodEnd": "2026-12-01T00:00:00Z"}
+```
+
+`category` is `ai` or `machines` (anything else counts as other); `spent` is this period so far, `forecast` where it's
+heading (optional), `budget` the period's limit (optional). Sums only: never invoices, card details or tokens.
 
 ## Who sees what
 

@@ -23,6 +23,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Spend this month on the Capacity tab.** Each `spend.month` reading (from a plugin that reads a bill: AI extra
+  usage, a cloud or hosting account) shows with its budget and where the month is heading, with totals per category
+  and currency, to people allowed to read the node the bills are read on. The reading's format is in
+  [`dashboard.md`](dashboard.md) for provider plugins.
 - **Readings follow the access policy for people, with a delegate token.** `GET /v1/readings` with a delegate token
   and `Fleetlayer-Person` answers only readings from nodes that person may `read` (and, without the header, never
   `spend.*`), and the dashboard's Capacity and Readings pages ask as the signed-in person, saying how many machines
