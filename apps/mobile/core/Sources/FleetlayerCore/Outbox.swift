@@ -30,6 +30,9 @@ public struct OutboxMessage: Codable, Equatable, Sendable, Identifiable {
     /// send it anyway.
     public var ifStatusChangedAt: String?
     public var state: State
+    /// A try went out and no answer said what happened to it. Its words stay as they are until one does: the control
+    /// plane may already hold this ID with them.
+    public var unanswered = false
 
     public init(id: String, to: String, text: String, createdAt: Date, ifStatusChangedAt: String?, state: State = .queued) {
         self.id = id
@@ -46,11 +49,14 @@ public enum SendOutcome: Equatable, Sendable {
     case sent
     /// The session moved on since it was written (409 `moved_on`).
     case movedOn
-    /// Sent before, outcome not known (409 `outcome_unknown`), or this try got no answer after the request went out.
+    /// The control plane says an earlier try's outcome isn't known (409 `outcome_unknown`): the person decides.
     case outcomeUnknown
-    /// Nothing was typed and trying again later is right: the session is working, the node is offline, the phone has
-    /// no connection, too many requests.
+    /// Nothing was typed and trying again later is right: the session is working, the node is offline, too many
+    /// requests. The ID is free again.
     case tryLater
+    /// No answer from the control plane (no connection, a timeout, a proxy's error). It may have the message: the
+    /// same ID is sent again, and its answer says which.
+    case noAnswer
     /// Refused for good (not allowed, no such session, text that can't be said).
     case refused(String)
 
@@ -71,8 +77,8 @@ public enum SendOutcome: Equatable, Sendable {
             // Busy (it's working, or blocked on a prompt): nothing was typed.
             default: self = .tryLater
             }
-        case 429, 502, 503, 504: self = .tryLater
-        case 500..<600: self = .outcomeUnknown
+        case 429, 503: self = .tryLater
+        case 500..<600: self = .noAnswer
         default: self = .refused(text)
         }
     }
@@ -106,7 +112,10 @@ public struct Outbox: Codable, Equatable, Sendable {
     }
 
     public mutating func sending(_ id: String) {
-        update(id) { $0.state = .sending }
+        update(id) { m in
+            m.state = .sending
+            m.unanswered = true
+        }
     }
 
     public mutating func record(_ id: String, _ outcome: SendOutcome) {
@@ -114,15 +123,21 @@ public struct Outbox: Codable, Equatable, Sendable {
         case .sent: messages.removeAll { $0.id == id }
         case .movedOn: update(id) { $0.state = .held(.movedOn) }
         case .outcomeUnknown: update(id) { $0.state = .held(.outcomeUnknown) }
-        case .tryLater: update(id) { $0.state = .queued }
+        case .tryLater:
+            update(id) { m in
+                m.state = .queued
+                m.unanswered = false
+            }
+        case .noAnswer: update(id) { $0.state = .queued }
         case .refused(let why): update(id) { $0.state = .failed(why) }
         }
     }
 
-    /// The app was closed while messages were on their way: their outcome isn't known.
+    /// The app was closed while messages were on their way. Each goes again under the same ID, which is typed at
+    /// most once: the control plane answers that it was sent, or that it can't tell.
     public mutating func recover() {
         for i in messages.indices where messages[i].state == .sending {
-            messages[i].state = .held(.outcomeUnknown)
+            messages[i].state = .queued
         }
     }
 
@@ -132,6 +147,7 @@ public struct Outbox: Codable, Equatable, Sendable {
     public mutating func sendAnyway(_ id: String, newID: String) {
         update(id) { m in
             if m.state == .held(.outcomeUnknown) { m.id = newID }
+            m.unanswered = false
             m.ifStatusChangedAt = nil
             m.state = .queued
         }
@@ -141,10 +157,11 @@ public struct Outbox: Codable, Equatable, Sendable {
         messages.removeAll { $0.id == id }
     }
 
-    /// Change a message's words while it waits (not while it's being sent).
+    /// Change a message's words while it waits. Not once a try has gone out unanswered: the same ID with other
+    /// words would be answered as the first ones.
     public mutating func edit(_ id: String, text: String) {
         update(id) { m in
-            if m.state != .sending { m.text = text }
+            if !m.unanswered { m.text = text }
         }
     }
 

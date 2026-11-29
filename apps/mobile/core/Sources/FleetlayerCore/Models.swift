@@ -43,8 +43,9 @@ public struct Session: Equatable, Sendable, Identifiable {
     public var status: Status
     public var statusChangedAt: String?
     public var running: Bool
-    /// Whether it is waiting on a prompt the person can answer.
-    public var hasPrompt: Bool
+    /// What it is waiting for the person to answer, when it's blocked on a prompt.
+    public var prompt: BlockedPrompt?
+    public var hasPrompt: Bool { prompt != nil }
     /// The latest summary line, when the fleet makes them.
     public var summary: String?
     public var mark: SessionMark
@@ -59,7 +60,7 @@ public struct Session: Equatable, Sendable, Identifiable {
     public init(
         node: String, sessionId: String, title: String? = nil, cwd: String? = nil, harness: String? = nil,
         tab: String? = nil, order: Int? = nil, status: Status = .unknown, statusChangedAt: String? = nil,
-        running: Bool = true, hasPrompt: Bool = false, summary: String? = nil, mark: SessionMark = .init()
+        running: Bool = true, prompt: BlockedPrompt? = nil, summary: String? = nil, mark: SessionMark = .init()
     ) {
         self.node = node
         self.sessionId = sessionId
@@ -71,7 +72,7 @@ public struct Session: Equatable, Sendable, Identifiable {
         self.status = status
         self.statusChangedAt = statusChangedAt
         self.running = running
-        self.hasPrompt = hasPrompt
+        self.prompt = prompt
         self.summary = summary
         self.mark = mark
     }
@@ -112,7 +113,7 @@ extension Session: Decodable {
             status = try m.decodeIfPresent(Status.self, forKey: .status) ?? .unknown
             statusChangedAt = try m.decodeIfPresent(String.self, forKey: .statusChangedAt)
             running = (try m.decodeIfPresent(Bool.self, forKey: .running) ?? true) && !ended
-            hasPrompt = (try? m.decodeIfPresent(Anything.self, forKey: .prompt)) != nil
+            prompt = (try? m.decodeIfPresent(BlockedPrompt.self, forKey: .prompt)) ?? nil
         } else {
             harness = nil
             tab = nil
@@ -120,8 +121,78 @@ extension Session: Decodable {
             status = .unknown
             statusChangedAt = nil
             running = !ended
-            hasPrompt = false
+            prompt = nil
         }
+    }
+}
+
+/// What a blocked session is waiting for: a question with options, a permission to run a tool, or a plan to approve.
+public struct BlockedPrompt: Decodable, Equatable, Sendable, Identifiable {
+    public enum Kind: String, Decodable, Sendable {
+        case question, permission, plan, other
+        public init(from decoder: Decoder) throws {
+            self = Kind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
+        }
+    }
+    public struct Option: Decodable, Equatable, Sendable, Identifiable {
+        public var n: Int
+        public var label: String
+        public var description: String?
+        public var id: Int { n }
+
+        public init(n: Int, label: String, description: String? = nil) {
+            self.n = n
+            self.label = label
+            self.description = description
+        }
+    }
+    public struct Question: Decodable, Equatable, Sendable {
+        public var header: String?
+        public var question: String
+        public var multiSelect: Bool?
+        public var options: [Option]
+        /// The option that takes free text, when there is one.
+        public var other: Int?
+    }
+    public struct Tool: Decodable, Equatable, Sendable {
+        public var name: String
+    }
+
+    public var id: String
+    public var kind: Kind
+    public var at: String?
+    /// `hook` (the harness said so) or `screen` (read off the terminal: less sure).
+    public var source: String?
+    public var questions: [Question]
+    public var tool: Tool?
+    public var plan: String?
+    public var options: [Option]
+
+    private enum Keys: String, CodingKey { case id, kind, at, source, questions, tool, plan, options }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .other
+        at = try c.decodeIfPresent(String.self, forKey: .at)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        questions = try c.decodeIfPresent([Question].self, forKey: .questions) ?? []
+        tool = try c.decodeIfPresent(Tool.self, forKey: .tool)
+        plan = try c.decodeIfPresent(String.self, forKey: .plan)
+        options = try c.decodeIfPresent([Option].self, forKey: .options) ?? []
+    }
+}
+
+/// One question's answer: an option's number, several for a multiple choice, or free text.
+public struct PromptAnswer: Encodable, Equatable, Sendable {
+    public var pick: Int?
+    public var picks: [Int]?
+    public var text: String?
+
+    public init(pick: Int? = nil, picks: [Int]? = nil, text: String? = nil) {
+        self.pick = pick
+        self.picks = picks
+        self.text = text
     }
 }
 

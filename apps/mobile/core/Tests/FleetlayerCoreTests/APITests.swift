@@ -1,0 +1,123 @@
+import Foundation
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
+import Testing
+
+@testable import FleetlayerCore
+
+private struct Offline: Error {}
+
+/// Answers every request from a closure, and can be told there's no connection.
+private struct Scripted: Transport {
+    var answer: @Sendable (APIRequest) throws -> (Int, String)
+
+    func send(_ request: APIRequest) async throws -> (status: Int, body: Data) {
+        let (status, body) = try answer(request)
+        return (status, Data(body.utf8))
+    }
+}
+
+private func body(_ request: APIRequest) -> String {
+    String(decoding: request.body ?? Data(), as: UTF8.self)
+}
+
+@Suite struct Requests {
+    let planning = Session(node: "server", sessionId: "45be", tab: "planning")
+
+    @Test func aRequestCarriesTheDevicesTokenAndKeepsAPlusSign() {
+        let request = APIRequest.timeline("c++ build@server", .after(4096), agentId: "a1")
+            .urlRequest(base: URL(string: "https://fleet.example/base")!, token: "fld_abc")
+        #expect(request.url?.absoluteString == "https://fleet.example/base/v1/sessions/timeline?to=c%2B%2B%20build@server&after=4096&agentId=a1")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fld_abc")
+        #expect(request.httpMethod == "GET" && request.httpBody == nil)
+    }
+
+    @Test func pagesAndRecords() {
+        #expect(APIRequest.timeline("planning@server", .newest).query == [URLQueryItem(name: "to", value: "planning@server")])
+        #expect(APIRequest.timeline("planning@server", .before(900)).query.last == URLQueryItem(name: "before", value: "900"))
+        let record = APIRequest.record("planning@server", of: ItemID("4096.2")!)
+        #expect(record.path == "v1/sessions/record" && record.query.last == URLQueryItem(name: "at", value: "4096"))
+    }
+
+    @Test func whatIsPosted() {
+        let message = OutboxMessage(
+            id: "m-0001-abcd", to: "planning@server", text: "yes, split it", createdAt: Date(timeIntervalSince1970: 0),
+            ifStatusChangedAt: "2026-11-29T10:00:00Z")
+        let say = APIRequest.say(message)
+        #expect(say.method == "POST" && say.path == "v1/sessions/say")
+        #expect(
+            body(say)
+                == #"{"from":"the phone","ifStatusChangedAt":"2026-11-29T10:00:00Z","messageId":"m-0001-abcd","text":"yes, split it","to":"planning@server"}"#
+        )
+        var anyway = message
+        anyway.ifStatusChangedAt = nil
+        #expect(!body(.say(anyway)).contains("ifStatusChangedAt"))
+        #expect(
+            body(.answer("planning@server", prompt: "p1", answers: [PromptAnswer(pick: 2), PromptAnswer(picks: [1, 3]), PromptAnswer(text: "later")]))
+                == #"{"answers":[{"pick":2},{"picks":[1,3]},{"text":"later"}],"prompt":"p1","to":"planning@server"}"#)
+        #expect(body(.mark(planning, read: false)) == #"{"node":"server","read":false,"sessionId":"45be"}"#)
+        #expect(body(.mark(planning, muted: true)) == #"{"muted":true,"node":"server","sessionId":"45be"}"#)
+        #expect(body(.resume(planning)) == #"{"node":"server","sessionId":"45be"}"#)
+        #expect(APIRequest.removeDevice("d1") == APIRequest(method: "DELETE", path: "v1/devices/d1"))
+    }
+}
+
+@Suite struct Clients {
+    let planning = Session(node: "server", sessionId: "45be", tab: "planning")
+
+    @Test func answersAreRead() async throws {
+        let client = Client(
+            Scripted { request in
+                switch request.path {
+                case "v1/me": (200, #"{"person":{"id":"p_1","handle":"sam"},"tenant":"default","device":{"id":"d1","label":"Phone"}}"#)
+                case "v1/devices": (200, #"{"devices":[{"id":"d1","label":"Phone","createdAt":1764400000000,"lastUsedAt":null,"current":true}]}"#)
+                case "v1/sessions/mark": (200, #"{"mark":{"unread":true,"muted":false}}"#)
+                case "v1/sessions/record": (200, #"{"sessionId":"45be","format":"claude-jsonl","record":{"type":"user"}}"#)
+                default: (200, #"{"nodes":[],"sessions":[{"node":"server","sessionId":"45be","meta":{"status":"blocked","prompt":{"id":"p1","kind":"question","at":"2026-11-29T10:00:00Z","source":"hook","questions":[{"header":"Split","question":"Split the migration?","multiSelect":false,"options":[{"n":1,"label":"Yes"},{"n":2,"label":"No","description":"One step"}],"other":3}]}}}]}"#)
+                }
+            })
+        #expect(try await client.me().person.handle == "sam")
+        #expect(try await client.devices().first?.current == true)
+        #expect(try await client.mark(planning, read: false) == SessionMark(unread: true, muted: false))
+        #expect(try await client.record("planning@server", of: ItemID("0.0")!).count > 10)
+        let prompt = try #require(try await client.fleet().sessions.first?.prompt)
+        #expect(prompt.kind == .question && prompt.questions[0].options.map(\.label) == ["Yes", "No"])
+        #expect(prompt.questions[0].other == 3 && prompt.options.isEmpty)
+    }
+
+    @Test func whatGoesWrongHasAName() async {
+        func failure(_ status: Int, _ text: String = "") async -> APIError? {
+            do {
+                _ = try await Client(Scripted { _ in (status, text) }).fleet()
+                return nil
+            } catch {
+                return error
+            }
+        }
+        #expect(await failure(401) == .signedOut)
+        #expect(await failure(403, #"{"code":-32011,"message":"sam may not read it"}"#) == .refused("sam may not read it"))
+        #expect(await failure(404) == .notFound)
+        #expect(await failure(409, "the prompt is gone") == .conflict("the prompt is gone"))
+        #expect(await failure(429) == .tooManyRequests)
+        #expect(await failure(503) == .nodeOffline)
+        #expect(await failure(500) == .server(500))
+        #expect(await failure(200, "<html>") == .unreadable)
+        let offline = Client(Scripted { _ in throw Offline() })
+        do {
+            _ = try await offline.fleet()
+            Issue.record("no connection is an error")
+        } catch {
+            #expect(error == .unreachable && error.isTemporary)
+        }
+        #expect(APIError.signedOut.isTemporary == false)
+    }
+
+    @Test func aSendThatGotNoAnswerIsTriedAgainWithTheSameID() async {
+        let message = OutboxMessage(id: "m-0001-abcd", to: "planning@server", text: "go", createdAt: Date(), ifStatusChangedAt: nil)
+        #expect(await Client(Scripted { _ in throw Offline() }).say(message) == .noAnswer)
+        #expect(await Client(Scripted { _ in (200, #"{"done":"typed","repeat":true}"#) }).say(message) == .sent)
+        #expect(await Client(Scripted { _ in (409, #"{"error":"outcome_unknown"}"#) }).say(message) == .outcomeUnknown)
+    }
+}

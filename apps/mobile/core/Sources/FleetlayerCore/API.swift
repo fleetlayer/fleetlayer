@@ -1,0 +1,265 @@
+import Foundation
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
+
+/// One HTTP request to the control plane, as plain data: the app's networking sends it, tests read it.
+public struct APIRequest: Equatable, Sendable {
+    public var method: String
+    public var path: String
+    public var query: [URLQueryItem]
+    public var body: Data?
+
+    public init(method: String = "GET", path: String, query: [URLQueryItem] = [], body: Data? = nil) {
+        self.method = method
+        self.path = path
+        self.query = query
+        self.body = body
+    }
+
+    /// The request for a control plane at `base`, as the device with this token.
+    public func urlRequest(base: URL, token: String) -> URLRequest {
+        var parts = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        if !query.isEmpty {
+            parts.queryItems = query
+            // URLComponents leaves "+" as it is, and a server reads it as a space.
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        var request = URLRequest(url: parts.url!)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return request
+    }
+}
+
+extension APIRequest {
+    private static func json(_ value: some Encodable) -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        // Only plain structs of strings, numbers and booleans are encoded here: it can't fail.
+        return (try? encoder.encode(value)) ?? Data("{}".utf8)
+    }
+
+    public static let me = APIRequest(path: "v1/me")
+    public static let fleet = APIRequest(path: "v1/fleet")
+    public static let devices = APIRequest(path: "v1/devices")
+
+    public static func removeDevice(_ id: String) -> APIRequest {
+        APIRequest(method: "DELETE", path: "v1/devices/\(id)")
+    }
+
+    /// A page of a session's timeline. `agentId` reads one of its subagents.
+    public static func timeline(_ to: String, _ request: Timeline.Request, agentId: String? = nil) -> APIRequest {
+        var query = [URLQueryItem(name: "to", value: to)]
+        switch request {
+        case .newest: break
+        case .after(let offset): query.append(URLQueryItem(name: "after", value: String(offset)))
+        case .before(let offset): query.append(URLQueryItem(name: "before", value: String(offset)))
+        }
+        if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
+        return APIRequest(path: "v1/sessions/timeline", query: query)
+    }
+
+    /// The whole record an item came from (a tool call's input, a result's output, text an item cut).
+    public static func record(_ to: String, of item: ItemID, agentId: String? = nil) -> APIRequest {
+        var query = [URLQueryItem(name: "to", value: to), URLQueryItem(name: "at", value: String(item.offset))]
+        if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
+        return APIRequest(path: "v1/sessions/record", query: query)
+    }
+
+    /// Sends a message from the outbox. Its ID means it's typed at most once however often this is sent.
+    public static func say(_ message: OutboxMessage) -> APIRequest {
+        struct Body: Encodable {
+            var to: String
+            var text: String
+            var from = "the phone"
+            var messageId: String
+            var ifStatusChangedAt: String?
+        }
+        let body = Body(to: message.to, text: message.text, messageId: message.id, ifStatusChangedAt: message.ifStatusChangedAt)
+        return APIRequest(method: "POST", path: "v1/sessions/say", body: json(body))
+    }
+
+    public static func answer(_ to: String, prompt: String, answers: [PromptAnswer]) -> APIRequest {
+        struct Body: Encodable {
+            var to: String
+            var prompt: String
+            var answers: [PromptAnswer]
+        }
+        return APIRequest(method: "POST", path: "v1/sessions/answer", body: json(Body(to: to, prompt: prompt, answers: answers)))
+    }
+
+    /// Marks a session read or unread (until it next changes status), or muted.
+    public static func mark(_ session: Session, read: Bool? = nil, muted: Bool? = nil) -> APIRequest {
+        struct Body: Encodable {
+            var node: String
+            var sessionId: String
+            var read: Bool?
+            var muted: Bool?
+        }
+        let body = Body(node: session.node, sessionId: session.sessionId, read: read, muted: muted)
+        return APIRequest(method: "POST", path: "v1/sessions/mark", body: json(body))
+    }
+
+    public static func resume(_ session: Session) -> APIRequest {
+        struct Body: Encodable {
+            var node: String
+            var sessionId: String
+        }
+        return APIRequest(method: "POST", path: "v1/sessions/resume", body: json(Body(node: session.node, sessionId: session.sessionId)))
+    }
+}
+
+/// Why a request didn't give what was asked for.
+public enum APIError: Error, Equatable, Sendable {
+    /// No answer: no connection, a timeout, the control plane unreachable. Nothing is known about what happened.
+    case unreachable
+    /// The device was removed or its token is no longer good: sign in again.
+    case signedOut
+    case refused(String)
+    case notFound
+    /// 409: the thing asked about has changed (a prompt that's gone, a session that's working).
+    case conflict(String)
+    case tooManyRequests
+    /// The session's node is offline.
+    case nodeOffline
+    case server(Int)
+    /// An answer this version of the app can't read.
+    case unreadable
+
+    public init?(status: Int, body: Data) {
+        struct Body: Decodable {
+            var message: String?
+            var error: String?
+        }
+        let parsed = try? JSONDecoder().decode(Body.self, from: body)
+        let text = parsed?.message ?? parsed?.error ?? String(decoding: body.prefix(400), as: UTF8.self)
+        switch status {
+        case 200..<300: return nil
+        case 401: self = .signedOut
+        case 404: self = .notFound
+        case 409: self = .conflict(text)
+        case 429: self = .tooManyRequests
+        case 503: self = .nodeOffline
+        case 500..<600: self = .server(status)
+        default: self = .refused(text)
+        }
+    }
+
+    /// Whether asking again later, unchanged, may work.
+    public var isTemporary: Bool {
+        switch self {
+        case .unreachable, .tooManyRequests, .nodeOffline, .server: true
+        default: false
+        }
+    }
+}
+
+/// What carries a request to the control plane and brings back its status and body. The app's is URLSession; a
+/// test's is a closure. It throws only when no answer came.
+public protocol Transport: Sendable {
+    func send(_ request: APIRequest) async throws -> (status: Int, body: Data)
+}
+
+/// The control plane, as one of this person's devices.
+public struct Client<T: Transport>: Sendable {
+    public var transport: T
+
+    public init(_ transport: T) {
+        self.transport = transport
+    }
+
+    private func raw(_ request: APIRequest) async throws(APIError) -> Data {
+        let status: Int
+        let body: Data
+        do {
+            (status, body) = try await transport.send(request)
+        } catch {
+            throw .unreachable
+        }
+        if let error = APIError(status: status, body: body) { throw error }
+        return body
+    }
+
+    private func get<V: Decodable>(_ type: V.Type, _ request: APIRequest) async throws(APIError) -> V {
+        let body = try await raw(request)
+        guard let value = try? JSONDecoder().decode(type, from: body) else { throw .unreadable }
+        return value
+    }
+
+    public func me() async throws(APIError) -> Me { try await get(Me.self, .me) }
+    public func fleet() async throws(APIError) -> Fleet { try await get(Fleet.self, .fleet) }
+
+    public func timeline(_ to: String, _ request: Timeline.Request, agentId: String? = nil) async throws(APIError) -> TimelinePage {
+        try await get(TimelinePage.self, .timeline(to, request, agentId: agentId))
+    }
+
+    /// The record an item came from, as its harness wrote it (JSON).
+    public func record(_ to: String, of item: ItemID, agentId: String? = nil) async throws(APIError) -> Data {
+        try await raw(.record(to, of: item, agentId: agentId))
+    }
+
+    /// One try at sending an outbox message. Never throws: every way it can go is an outcome the outbox records.
+    public func say(_ message: OutboxMessage) async -> SendOutcome {
+        do {
+            let (status, body) = try await transport.send(.say(message))
+            return SendOutcome(status: status, body: body)
+        } catch {
+            return .noAnswer
+        }
+    }
+
+    public func answer(_ to: String, prompt: String, answers: [PromptAnswer]) async throws(APIError) {
+        _ = try await raw(.answer(to, prompt: prompt, answers: answers))
+    }
+
+    public func mark(_ session: Session, read: Bool? = nil, muted: Bool? = nil) async throws(APIError) -> SessionMark {
+        return try await get(MarkAnswer.self, .mark(session, read: read, muted: muted)).mark
+    }
+
+    public func resume(_ session: Session) async throws(APIError) {
+        _ = try await raw(.resume(session))
+    }
+
+    public func devices() async throws(APIError) -> [Device] {
+        return try await get(DevicesAnswer.self, .devices).devices
+    }
+
+    public func removeDevice(_ id: String) async throws(APIError) {
+        _ = try await raw(.removeDevice(id))
+    }
+}
+
+private struct MarkAnswer: Decodable { var mark: SessionMark }
+private struct DevicesAnswer: Decodable { var devices: [Device] }
+
+/// `GET /v1/me`: who this device acts as.
+public struct Me: Decodable, Equatable, Sendable {
+    public struct Person: Decodable, Equatable, Sendable {
+        public var id: String
+        public var handle: String
+    }
+    public struct ThisDevice: Decodable, Equatable, Sendable {
+        public var id: String
+        public var label: String?
+    }
+    public var person: Person
+    public var tenant: String
+    public var device: ThisDevice
+}
+
+/// One of the person's devices.
+public struct Device: Decodable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var label: String?
+    /// Milliseconds since 1970.
+    public var createdAt: Int64?
+    public var lastUsedAt: Int64?
+    /// Whether it's the one asking.
+    public var current: Bool?
+}
