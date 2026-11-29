@@ -29,10 +29,17 @@ It decides one **state** for the machine and for each thing inside it, with the 
 
 | State | When (defaults) |
 |---|---|
-| `critical` | everything stalled on memory 10% of the last 10 s, memory available under 5%, swap over 80% used while memory is under pressure, a disk under 3% free (or under 2 GB and 10%), or macOS memory pressure critical |
-| `strained` | tasks waited on memory 10% of the last 10 s, memory available under 12%, a disk under 8% free (or under 10 GB and 15%), tasks waited for a CPU 60% of the last 10 s, or macOS memory pressure warn |
-| `busy` | CPU over 80% busy, tasks waited for a CPU 25% of the last 10 s (or, without PSI, a load over 1.5 per CPU), or tasks waited on the disk 30% of the last 10 s |
+| `critical` | everything stalled on memory 10% of the last 10 s, memory available under 5%, on Linux swap over 80% used while memory is under pressure, a disk under 3% free (or under 2 GB and 10%), or macOS memory pressure critical |
+| `strained` | tasks waited on memory 10% of the last 10 s, memory available under 12%, a disk under 8% free (or under 10 GB and 15%), tasks waited for a CPU 60% of the last 10 s, macOS memory pressure warn, or on macOS swap over 1× RAM |
+| `busy` | CPU over 80% busy, tasks waited for a CPU 25% of the last 10 s (or, without PSI, a load over 1.5 per CPU), tasks waited on the disk 30% of the last 10 s, or on macOS swap over half of RAM |
 | `ok` | none of these |
+
+Swap is judged differently on a Mac. macOS creates swap files as it needs them and deletes them when it's done, so its
+swap total grows and shrinks with what's in use and swap stays nearly 100% used whenever there's any. Against physical
+memory it means something: over half of RAM in swap makes a Mac `busy`, more than all of it `strained` (`swap is 1.2×
+RAM`). How short memory really is comes from the kernel's own pressure level, the one Activity Monitor graphs: warn
+makes it `strained`, critical `critical`. The thresholds are `mac_swap_ram_busy` and `mac_swap_ram_strained`, in
+percent of RAM.
 
 It also keeps an hourly history in its state directory (30 days, a few hundred KB) and forecasts from the last week:
 the days until each disk fills at that rate (within 60 days), and the week's peak memory use. The fit starts again
@@ -67,7 +74,9 @@ plugins:
         memory_available_strained: 12
         memory_full_critical: 10
         memory_some_strained: 10
-        swap_critical: 80
+        swap_critical: 80             # Linux: % of the swap total, while memory is under pressure
+        mac_swap_ram_busy: 50         # macOS: swap used as % of RAM
+        mac_swap_ram_strained: 100
         cpu_some_strained: 60
         cpu_some_busy: 25
         cpu_busy: 80

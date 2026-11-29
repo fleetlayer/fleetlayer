@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
   (`_fleetlayer.dev/session/keys`); herdr and tmux have it, and a plugin without it refuses the step, so only the
   first line is typed and then taken out again. Update nodes and their herdr or tmux plugin together to say several
   lines. A page's chat no longer lets a folder's name add lines to what a person says there.
+- **A Mac with swap in use is no longer always critical.** macOS sizes its swap to what's in use, so the capacity
+  plugin saw swap nearly 100% used and called the machine `critical`, and a lease kind that admits on its state never
+  admitted. On macOS it now judges swap against physical memory (over half of RAM `busy`, more than all of it
+  `strained`) and memory by the kernel's pressure level. Linux is unchanged.
+
 - **A device follows the fleet without polling.** A device's `GET /v1/fleet` carries an `etag`, and
   `?unless=<etag>&wait=<seconds>` holds the request until that person's view of the fleet changes (a session's
   status, a node going offline, a summary, a mark from another of their devices).

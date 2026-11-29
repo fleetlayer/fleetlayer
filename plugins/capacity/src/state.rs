@@ -18,8 +18,13 @@ pub struct Thresholds {
     pub memory_full_critical: f64,
     /// Memory pressure, `some avg10`, at or above this: strained.
     pub memory_some_strained: f64,
-    /// Swap used above this share while memory pressure is up: critical.
+    /// Swap used above this share of the swap total while memory pressure is up: critical. Linux only: macOS sizes its
+    /// swap to what's in use, so there the share is always near 100%.
     pub swap_critical: f64,
+    /// macOS: swap used above this share of physical memory: busy.
+    pub mac_swap_ram_busy: f64,
+    /// ...and above this share: strained.
+    pub mac_swap_ram_strained: f64,
     /// CPU pressure, `some avg10`, at or above this: strained.
     pub cpu_some_strained: f64,
     /// ...and at or above this: busy.
@@ -42,6 +47,8 @@ impl Default for Thresholds {
             memory_full_critical: 10.0,
             memory_some_strained: 10.0,
             swap_critical: 80.0,
+            mac_swap_ram_busy: 50.0,
+            mac_swap_ram_strained: 100.0,
             cpu_some_strained: 60.0,
             cpu_some_busy: 25.0,
             cpu_busy: 80.0,
@@ -121,18 +128,29 @@ pub fn judge(h: &mut Host, t: &Thresholds) {
             v.add(Level::Strained, format!("tasks waited on memory {:.0}% of the last 10 s", p.some10));
         }
     }
-    let pressure_up =
-        mem_pressure.is_some_and(|p| p.some10 >= 1.0) || matches!(h.mac_pressure.as_deref(), Some("warn" | "critical"));
-    if h.swap_total > 0 {
+    if h.os == "macos" {
+        // macOS creates and deletes swap files as it needs them, so swap used against the swap total stays near 100%
+        // whenever any swap is in use. Judge it against physical memory instead, and let the kernel's own pressure
+        // level (what Activity Monitor graphs) say when memory is really short.
+        if h.mem_total > 0 {
+            let of_ram = h.swap_used as f64 * 100.0 / h.mem_total as f64;
+            let words = format!("swap is {:.1}× RAM", of_ram / 100.0);
+            if of_ram > t.mac_swap_ram_strained {
+                v.add(Level::Strained, words);
+            } else if of_ram > t.mac_swap_ram_busy {
+                v.add(Level::Busy, words);
+            }
+        }
+        match h.mac_pressure.as_deref() {
+            Some("critical") => v.add(Level::Critical, "macOS memory pressure is critical".into()),
+            Some("warn") => v.add(Level::Strained, "macOS memory pressure is high".into()),
+            _ => {}
+        }
+    } else if h.swap_total > 0 && mem_pressure.is_some_and(|p| p.some10 >= 1.0) {
         let used = h.swap_used as f64 * 100.0 / h.swap_total as f64;
-        if used > t.swap_critical && pressure_up {
+        if used > t.swap_critical {
             v.add(Level::Critical, format!("swap {used:.0}% used and memory under pressure"));
         }
-    }
-    match h.mac_pressure.as_deref() {
-        Some("critical") => v.add(Level::Critical, "macOS memory pressure is critical".into()),
-        Some("warn") => v.add(Level::Strained, "macOS memory pressure is high".into()),
-        _ => {}
     }
     // CPU and IO.
     if let Some(p) = h.pressure.cpu {
@@ -245,9 +263,63 @@ mod tests {
         h.swap_used = GB * 9 / 10;
         judge(&mut h, &Thresholds::default());
         assert_eq!(h.state, "ok");
-        h.mac_pressure = Some("warn".into());
+        h.pressure.memory = Some(Pressure { some10: 2.0, ..Default::default() });
         judge(&mut h, &Thresholds::default());
         assert_eq!(h.state, "critical");
+        assert_eq!(h.reasons, vec!["swap 90% used and memory under pressure".to_string()]);
+    }
+
+    /// A 36 GB Mac with 18.5 GB of swap in use out of a 19.5 GB swap total macOS sized to fit.
+    fn mac(level: &str) -> Host {
+        let mb = 1024 * 1024;
+        Host {
+            os: "macos".into(),
+            mem_total: 36 * GB,
+            mem_available: 9 * GB,
+            cpus: 14,
+            swap_total: 19_968 * mb,
+            swap_used: 18_944 * mb,
+            mac_pressure: Some(level.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mac_swap_is_judged_against_ram_not_its_dynamic_total() {
+        let t = Thresholds::default();
+        let mut h = mac("normal");
+        judge(&mut h, &t);
+        assert_eq!(h.state, "busy");
+        assert_eq!(h.reasons, vec!["swap is 0.5× RAM".to_string()]);
+
+        h = mac("critical");
+        judge(&mut h, &t);
+        assert_eq!(h.state, "critical");
+        assert_eq!(h.reasons[0], "macOS memory pressure is critical");
+
+        h = mac("warn");
+        judge(&mut h, &t);
+        assert_eq!(h.state, "strained");
+        assert_eq!(h.reasons[0], "macOS memory pressure is high");
+
+        // A little swap, nearly all of its small total: fine.
+        h = mac("normal");
+        (h.swap_total, h.swap_used) = (2 * GB, 2 * GB - GB / 10);
+        judge(&mut h, &t);
+        assert_eq!(h.state, "ok");
+
+        // The 35.0 of 35.8 GB seen before memory was freed: about RAM's size, still only busy at pressure level 1.
+        h = mac("normal");
+        (h.swap_total, h.swap_used) = (35_840 * 1024 * 1024, 35 * GB);
+        judge(&mut h, &t);
+        assert_eq!(h.state, "busy");
+
+        // More swap than RAM: strained even while the kernel says normal.
+        h = mac("normal");
+        h.swap_used = 43 * GB;
+        judge(&mut h, &t);
+        assert_eq!(h.state, "strained");
+        assert_eq!(h.reasons, vec!["swap is 1.2× RAM".to_string()]);
     }
 
     #[test]
