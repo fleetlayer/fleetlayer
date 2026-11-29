@@ -213,6 +213,8 @@ fn declared(command: &str, config: &Value) -> Declared {
             d.files.push(or(&config["settings"], "~/.config/fleetlayer/leases.yaml"));
             d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/leases"));
         }
+        // Only the hourly history its forecasts come from.
+        "fleetlayer-capacity" => d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/capacity")),
         "fleetlayer-presence" => {
             d.files.push(or(&config["settings"], "~/.config/fleetlayer/presence.yaml"));
             d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/presence"));

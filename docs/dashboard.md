@@ -21,7 +21,9 @@ look around, not the only way in. The same dashboard works with a control plane 
   one state (room to spare, busy, strained, critical) with the reasons in words, and the VMs, containers and Unix
   users inside it (the `capacity.host` reading from [`fleetlayer-capacity`](plugins/capacity.md)); and each lease
   queue now: slots held, who holds them, and how long the oldest has waited. A machine without the capacity plugin is
-  named at the bottom; figures older than three minutes show as stale.
+  named at the bottom; figures older than three minutes show as stale. Each machine also says what the last week
+  predicts (a disk that will fill, the week's memory peak), and each queue its last day: how many waited, how long,
+  the agent-hours lost, and what one more slot would cost when its kind names `extra_capacity`.
 - **Services**: every web service the fleet runs (pages, the Claude hub, sign-in, the dashboard, and everything a
   gateway routes, such as a deck or Executor) with its link, the machine and plugin that run it, and whether it answers
   its health check; the services that sign people in with Fleetlayer are marked, and admins add links to services

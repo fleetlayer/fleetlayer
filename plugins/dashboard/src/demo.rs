@@ -321,7 +321,9 @@ impl Demo {
             json!({"kind": "lease.kind", "key": "build-server", "node": "edge", "at": iso(now - 20_000),
              "data": {"slots": 2, "held": 2, "waiting": 3, "asking": 0,
                       "oldestWaitingSince": iso(now - 7 * min),
-                      "holders": [{"holder": "api-refactor@workers"}, {"holder": "release-notes@workers"}]}}),
+                      "holders": [{"holder": "api-refactor@workers"}, {"holder": "release-notes@workers"}],
+                      "waits": {"day": {"count": 23, "p50Secs": 240, "p95Secs": 1100, "longestSecs": 1460, "agentHoursLost": 2.3}},
+                      "extraCapacity": {"perHour": 0.45, "currency": "EUR", "what": "a second build server"}}}),
             json!({"kind": "lease.kind", "key": "laptop-build", "node": "edge", "at": iso(now - 20_000),
              "data": {"slots": 1, "held": 0, "waiting": 1, "asking": 0, "holders": [],
                       "oldestWaitingSince": iso(now - 25 * min),
@@ -375,7 +377,8 @@ impl Demo {
                              "io": {"some10": 0.0, "some60": 0.0, "full10": 0.0, "full60": 0.0}},
                 "disks": [{"mount": "/", "device": "/dev/vda1", "total": 80u64 * gib, "avail": 9u64 * gib}],
                 "power": {"onBattery": false, "batteryPct": null},
-                "state": "strained", "reasons": ["/ 89% full (9.0 GB free)"], "boundaries": [], "sampledEvery": 15}}),
+                "state": "strained", "reasons": ["/ 89% full (9.0 GB free)"], "boundaries": [], "sampledEvery": 15,
+                "forecast": {"disks": [{"mount": "/", "daysToFull": 6.4}], "weekPeakMemPct": 41.0, "samples": 168}}}),
         ];
         let mut readings = json!({"readings": [
             status("laptop", "macos", vec![plugin("herdr", "running", None, &[], sm), plugin("claude-code", "running", None, &[], h),

@@ -29,6 +29,39 @@ pub const ASK_LIMIT: SignedDuration = SignedDuration::from_hours(24);
 /// How long an ended lease stays in the list.
 const ENDED_KEEP: SignedDuration = SignedDuration::from_hours(24);
 const ENDED_MAX: usize = 200;
+/// How long finished waits are kept, for queue figures.
+const WAITS_KEEP: SignedDuration = SignedDuration::from_hours(24 * 7);
+/// Enough for a week's percentiles, small enough that the state file (rewritten on every change) stays small.
+const WAITS_MAX: usize = 2_000;
+
+/// One wait that ended with the lease starting: how long, and whether its caller was blocked on it (waiting on the
+/// call with `--wait`) rather than getting on with other work.
+/// Short keys: up to [`WAITS_MAX`] of these are saved with the leases on every change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wait {
+    #[serde(rename = "l")]
+    pub lease: u64,
+    #[serde(rename = "k")]
+    pub kind: String,
+    #[serde(rename = "r")]
+    pub requested_at: Timestamp,
+    #[serde(rename = "s")]
+    pub started_at: Timestamp,
+    #[serde(rename = "b")]
+    pub blocked: bool,
+}
+
+/// Queue figures for one kind over a window: how many waits finished, how long they took, and the hours callers spent
+/// blocked on them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitStats {
+    pub count: usize,
+    pub p50_secs: i64,
+    pub p95_secs: i64,
+    pub longest_secs: i64,
+    pub agent_hours_lost: f64,
+}
 /// How long a lease that ran into its TTL keeps the plugin's problem set, so monitoring hears about it.
 pub const EXPIRED_PROBLEM_FOR: SignedDuration = SignedDuration::from_mins(30);
 const MAX_REASON: usize = 300;
@@ -185,6 +218,9 @@ pub struct State {
     /// that removes a filter when its lease ends hears about it even if the node was unlinked at that moment.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub outbox: VecDeque<fleetlayer_protocol::ext::Event>,
+    /// Finished waits of the last week, oldest first.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub waits: VecDeque<Wait>,
 }
 
 /// What a caller asks for.
@@ -292,6 +328,34 @@ impl Engine {
             }
         }
         Engine { state, no_room: BTreeMap::new(), room_checked: Default::default() }
+    }
+
+    /// A kind's finished waits since `since`, and the callers waiting on the call now.
+    pub fn wait_stats(&self, kind: &str, since: Timestamp, now: Timestamp) -> WaitStats {
+        let mut secs: Vec<i64> = vec![];
+        let mut lost = 0i64;
+        for w in self.state.waits.iter().filter(|w| w.kind == kind && w.started_at >= since) {
+            secs.push(w.started_at.duration_since(w.requested_at).as_secs().max(0));
+            if w.blocked {
+                // Only the part inside the window: an hour's figure can't hold a wait's earlier hours.
+                lost += w.started_at.duration_since(w.requested_at.max(since)).as_secs().max(0);
+            }
+        }
+        // Waiting now counts too: those hours are being lost as we speak.
+        for l in self.state.leases.values().filter(|l| l.kind == kind && l.phase == Phase::Waiting && l.bound) {
+            lost += now.duration_since(l.requested_at.max(since)).as_secs().max(0);
+        }
+        secs.sort_unstable();
+        let pick = |q: f64| -> i64 {
+            if secs.is_empty() { 0 } else { secs[((secs.len() as f64 * q).ceil() as usize).clamp(1, secs.len()) - 1] }
+        };
+        WaitStats {
+            count: secs.len(),
+            p50_secs: pick(0.5),
+            p95_secs: pick(0.95),
+            longest_secs: secs.last().copied().unwrap_or(0),
+            agent_hours_lost: (lost as f64 / 3600.0 * 100.0).round() / 100.0,
+        }
     }
 
     /// Whether a kind may start leases now: one without `admit` always may; one with it only when the runner's last
@@ -515,6 +579,10 @@ impl Engine {
     pub fn withdraw(&mut self, settings: &Settings, id: u64, detail: &str, now: Timestamp) -> Vec<Change> {
         let Some(l) = self.state.leases.get(&id) else { return vec![] };
         let why = if l.phase == Phase::Held { EndReason::Released } else { EndReason::Cancelled };
+        // One that started in the same moment as the caller's other choice: its wait was the same wait.
+        if l.phase == Phase::Held {
+            self.state.waits.retain(|w| w.lease != id);
+        }
         let mut changes: Vec<Change> = self.end(id, why, Some(detail.to_string()), None, now).into_iter().collect();
         changes.extend(self.promote(settings, now));
         changes
@@ -639,6 +707,10 @@ impl Engine {
             changes.extend(self.end(id, why, None, None, now));
         }
         changes.extend(self.promote(settings, now));
+        let keep = now - WAITS_KEEP;
+        while self.state.waits.front().is_some_and(|w| w.started_at < keep) || self.state.waits.len() > WAITS_MAX {
+            self.state.waits.pop_front();
+        }
         let cutoff = now - ENDED_KEEP;
         while self.state.ended.front().is_some_and(|e| e.ended_at < cutoff) || self.state.ended.len() > ENDED_MAX {
             self.state.ended.pop_front();
@@ -693,6 +765,17 @@ impl Engine {
             !self.state.leases.values().any(|o| o.id != id && o.phase == Phase::Held && o.same_claim(l))
         };
         let l = self.state.leases.get_mut(&id).expect("listed as waiting");
+        // Only real waits for a slot count: not a lease that started at once, nor one that waited for a person's
+        // approval (that's time waiting on someone, not on capacity). Blocked: its caller waited on the call.
+        if !kind.approval && now > l.requested_at {
+            self.state.waits.push_back(Wait {
+                lease: l.id,
+                kind: l.kind.clone(),
+                requested_at: l.requested_at,
+                started_at: now,
+                blocked: l.bound,
+            });
+        }
         l.phase = Phase::Held;
         l.started_at = Some(now);
         l.expires_at = Some(now + SignedDuration::from_secs(l.ttl_secs));

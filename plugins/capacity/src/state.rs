@@ -96,6 +96,10 @@ pub fn size(bytes: u64) -> String {
     if bytes >= GB { format!("{:.1} GB", b / GB as f64) } else { format!("{:.0} MB", b / (1024.0 * 1024.0)) }
 }
 
+fn days_words(d: f64) -> String {
+    if d < 1.0 { format!("{:.0} hours", (d * 24.0).max(1.0)) } else { format!("{d:.1} days") }
+}
+
 /// Decide the machine's state, and each boundary's.
 pub fn judge(h: &mut Host, t: &Thresholds) {
     let mut v = Verdict::new();
@@ -159,6 +163,16 @@ pub fn judge(h: &mut Host, t: &Thresholds) {
         if free < t.disk_free_critical || (d.avail < 2 * GB && free < 10.0) {
             v.add(Level::Critical, words);
         } else if free < t.disk_free_strained || (d.avail < 10 * GB && free < 15.0) {
+            v.add(Level::Strained, words);
+        }
+    }
+    // A disk that will fill soon at the last week's rate: only from two days of history that a line fits well, so one
+    // big build on a fresh install doesn't stop the machine taking work.
+    for f in h.forecast.iter().flat_map(|f| &f.disks).filter(|f| f.span_hours >= 48 && f.fit >= 0.7) {
+        let words = format!("{} will fill in about {} at the last week's rate", f.mount, days_words(f.days_to_full));
+        if f.days_to_full < 1.0 {
+            v.add(Level::Critical, words);
+        } else if f.days_to_full < 3.0 {
             v.add(Level::Strained, words);
         }
     }
@@ -246,6 +260,28 @@ mod tests {
         judge(&mut h, &Thresholds::default());
         assert_eq!(h.state, "strained");
         assert_eq!(h.reasons, vec!["/ 91% full (9.0 GB free)".to_string()]);
+    }
+
+    #[test]
+    fn a_forecast_counts_only_with_enough_history_and_a_good_fit() {
+        use crate::model::{DiskForecast, Forecast};
+        let f = |span, fit, days| Forecast {
+            disks: vec![DiskForecast { mount: "/".into(), days_to_full: days, span_hours: span, fit }],
+            ..Default::default()
+        };
+        let state = |fc| {
+            let mut h = host();
+            h.forecast = Some(fc);
+            judge(&mut h, &Thresholds::default());
+            (h.state, h.reasons)
+        };
+        assert_eq!(state(f(72, 0.95, 2.0)).0, "strained");
+        assert_eq!(
+            state(f(72, 0.95, 0.5)).1,
+            vec!["/ will fill in about 12 hours at the last week's rate".to_string()]
+        );
+        assert_eq!(state(f(12, 0.95, 0.5)).0, "ok");
+        assert_eq!(state(f(72, 0.3, 0.5)).0, "ok");
     }
 
     #[test]

@@ -448,6 +448,12 @@ impl Authority {
                         "oldestWaitingSince": of(Phase::Waiting).map(|l| l.requested_at).min(),
                         "holders": holders,
                         "room": k.admit.as_ref().map(|_| engine.no_room.get(&k.name).cloned()),
+                        "waits": {
+                            "hour": engine.wait_stats(&k.name, now - SignedDuration::from_hours(1), now),
+                            "day": engine.wait_stats(&k.name, now - SignedDuration::from_hours(24), now),
+                            "blockedNow": of(Phase::Waiting).filter(|l| l.bound).count(),
+                        },
+                        "extraCapacity": k.extra_capacity,
                         "machine": k.admit.as_ref().map(|a| a.machine.clone()),
                     }),
                 }

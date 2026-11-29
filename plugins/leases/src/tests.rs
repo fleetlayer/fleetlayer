@@ -1044,3 +1044,60 @@ async fn or_takes_whichever_kind_starts_first_and_withdraws_the_rest() {
     let e = crate::serve::ask(&sock, "acquire", Some("c@laptop"), args, |_| {}).await.unwrap_err();
     assert!(e.to_string().contains("without approval"), "{e}");
 }
+
+#[test]
+fn finished_waits_become_queue_figures() {
+    let s = settings::parse(
+        "kinds:\n  build-server:\n    slots: 1\n    extra_capacity: { per_hour: 0.45, currency: EUR, what: a second build VM }\n",
+    )
+    .unwrap();
+    assert_eq!(s.kinds["build-server"].extra_capacity.as_ref().unwrap().currency, "EUR");
+    assert!(
+        settings::parse("kinds:\n  x:\n    slots: 1\n    extra_capacity: { per_hour: 1, currency: euro, what: y }\n")
+            .is_err()
+    );
+    let mut e = Engine::new(State::default(), t0());
+    let (a, _) = e.acquire(&s, build("a@laptop", false), t0()).unwrap();
+    let (b, _) = e.acquire(&s, build("b@laptop", true), t0()).unwrap();
+    // a starts at once (no wait); b waits ten minutes on the call.
+    e.release(&s, a, None, t0() + mins(10)).unwrap();
+    assert_eq!(e.get(b).unwrap().phase, Phase::Held);
+    let (_c, _) = e.acquire(&s, build("c@laptop", true), t0() + mins(10)).unwrap();
+    let w = e.wait_stats("build-server", t0() - mins(60), t0() + mins(16));
+    assert_eq!((w.count, w.p50_secs, w.longest_secs), (1, 600, 600));
+    // b's ten minutes, and c's six so far.
+    assert_eq!(w.agent_hours_lost, 0.27);
+    // Old waits drop out of the window.
+    assert_eq!(e.wait_stats("build-server", t0() + mins(11), t0() + mins(16)).count, 0);
+    let saved: State = serde_json::from_value(serde_json::to_value(&e.state).unwrap()).unwrap();
+    assert_eq!(saved.waits.len(), 1);
+}
+
+#[test]
+fn approval_waits_and_withdrawn_twins_dont_count_and_old_state_files_load() {
+    let s = s();
+    let mut e = Engine::new(State::default(), t0());
+    let claim = Request {
+        kind: "gmail-filter".into(),
+        reason: "watch CI for the release".into(),
+        holder: "a@laptop".into(),
+        payload: Some(json!({"account": "work", "query": "from:ci@example.com"})),
+        wait: true,
+        ..Default::default()
+    };
+    let (id, _) = e.acquire(&s, claim, t0()).unwrap();
+    e.approved(&s, id, t0() + mins(30));
+    assert_eq!(e.get(id).unwrap().phase, Phase::Held);
+    assert!(e.state.waits.is_empty(), "a wait for the person isn't queue time");
+    // A lease withdrawn after it started (its --or twin started too) takes its wait with it.
+    let (a, _) = e.acquire(&s, build("a@laptop", false), t0()).unwrap();
+    let (_b, _) = e.acquire(&s, build("b@laptop", false), t0()).unwrap();
+    let (c, _) = e.acquire(&s, build("c@laptop", true), t0()).unwrap();
+    e.release(&s, a, None, t0() + mins(5)).unwrap();
+    assert_eq!(e.state.waits.len(), 1);
+    e.withdraw(&s, c, "another kind it asked for started first", t0() + mins(5));
+    assert!(e.state.waits.is_empty());
+    // A state file from before waits were kept still loads.
+    let old: State = serde_json::from_value(json!({"epoch": "x", "nextId": 3, "leases": {}})).unwrap();
+    assert!(old.waits.is_empty());
+}

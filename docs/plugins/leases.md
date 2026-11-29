@@ -225,6 +225,22 @@ session (30 days): allow it for your agents in the policy (`allow: [{who: "*", c
 The holder is the caller the control plane recorded when the connection opened (`{caller}`), never what the caller
 says. A script's caller is `-@<node>`.
 
+## Queue figures, and what more room would cost
+
+The authority keeps a week of finished waits and publishes, per kind, the last hour's and day's: how many, the
+typical and longest wait, and the **agent-hours lost**: time callers spent blocked on `--wait` (a wait still going
+counts as it goes; a caller that gave up isn't counted). Kinds the person approves are left out: their wait is for a
+person, not for room. A caller using `--or` waits in each kind's queue, so it shows in each one's live figures; the
+wait it finishes counts once. Name what one more slot would cost, and the Capacity tab
+puts the two side by side ("2.3 agent-hours lost waiting; a second build VM would cost about 0.45 EUR an hour"):
+
+```yaml
+kinds:
+  build-server:
+    slots: 1
+    extra_capacity: { per_hour: 0.45, currency: EUR, what: a second build VM }
+```
+
 ## Admitting by headroom: idle machines take builds safely
 
 A kind can start its leases only while a machine has room, so a laptop or a home server takes builds when it can
@@ -304,8 +320,9 @@ any project's scripts.
 ## Watching it
 
 - **Readings**: `lease.kind`, one per kind, key the kind's name: `{slots, held, waiting, asking, oldestHeldSince,
-  oldestWaitingSince, holders, machine, room}` (`machine` and `room` for a kind with `admit`: `room` is null when it
-  has room, or why not), published on every change and every 15 seconds. `fleetlayer readings lease.kind`
+  oldestWaitingSince, holders, machine, room, waits, extraCapacity}` (`machine` and `room` for a kind with `admit`:
+  `room` is null when it has room, or why not; `waits` the last hour's and day's finished waits, `{count, p50Secs,
+  p95Secs, longestSecs, agentHoursLost}`, and `blockedNow`, the callers waiting on the call now), published on every change and every 15 seconds. `fleetlayer readings lease.kind`
   reads them anywhere in the fleet.
 - **Status** (`_fleetlayer.dev/plugin/status`), a problem when a lease ran into its TTL in the last 30 minutes (a
   holder that forgot to release), a kind's queue is stuck (its first in line waited past `stuck_after`), the settings

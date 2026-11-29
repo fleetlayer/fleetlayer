@@ -72,6 +72,17 @@ struct RawKind {
     payload: Option<RawPayload>,
     description: Option<String>,
     admit: Option<crate::admit::RawAdmit>,
+    extra_capacity: Option<ExtraCapacity>,
+}
+
+/// What one more slot of a kind would cost, so queue figures can say what removing the bottleneck costs:
+/// `{per_hour: 0.45, currency: EUR, what: "a second build VM"}`.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, rename_all(serialize = "camelCase"))]
+pub struct ExtraCapacity {
+    pub per_hour: f64,
+    pub currency: String,
+    pub what: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,6 +130,7 @@ pub struct Kind {
     pub payload: Option<PayloadRule>,
     /// Start a lease only while this machine has room (`admit.rs`); None: slots alone decide.
     pub admit: Option<crate::admit::Admit>,
+    pub extra_capacity: Option<ExtraCapacity>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -254,6 +266,20 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
         return Err("approval needs a payload: the person approves each payload once".into());
     }
     let admit = raw.admit.map(crate::admit::admit).transpose()?;
+    if let Some(x) = &raw.extra_capacity {
+        if !(x.per_hour.is_finite() && x.per_hour >= 0.0) {
+            return Err("extra_capacity.per_hour: a cost of zero or more".into());
+        }
+        if x.currency.len() != 3 || !x.currency.chars().all(|c| c.is_ascii_uppercase()) {
+            return Err(format!(
+                "extra_capacity.currency: a three-letter code such as EUR or USD, not '{}'",
+                x.currency
+            ));
+        }
+        if x.what.trim().is_empty() || x.what.chars().count() > 120 || x.what.chars().any(hidden) {
+            return Err("extra_capacity.what: what the extra slot would be, in up to 120 characters".into());
+        }
+    }
     if admit.is_some() && raw.slots.is_none() {
         return Err("admit decides when a slot may start, so it needs slots".into());
     }
@@ -271,6 +297,7 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
         events: raw.events,
         payload,
         admit,
+        extra_capacity: raw.extra_capacity,
     })
 }
 

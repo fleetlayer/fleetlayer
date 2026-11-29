@@ -111,4 +111,30 @@ pub struct Host {
     /// Seconds between readings when nothing changes: a reader treats one older than about twice this as stale.
     #[serde(default)]
     pub publish_every: u64,
+    /// From the plugin's own history (`history.rs`); None from `fleetlayer-capacity sample`, which keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<Forecast>,
+}
+
+/// What the last week says is coming.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Forecast {
+    /// Disks losing space, with the days until full at the last week's rate (within 60 days), soonest first.
+    pub disks: Vec<DiskForecast>,
+    pub week_peak_mem_pct: Option<f64>,
+    pub week_peak_mem_pressure: Option<f64>,
+    /// How many hourly samples the week had.
+    pub samples: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskForecast {
+    pub mount: String,
+    pub days_to_full: f64,
+    /// How many hours of history the fit covers (since the last clean-up).
+    pub span_hours: u64,
+    /// How well a straight line fits them (R², 0 to 1).
+    pub fit: f64,
 }

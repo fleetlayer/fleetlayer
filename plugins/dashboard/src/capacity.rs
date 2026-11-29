@@ -374,6 +374,26 @@ fn machine(r: &Reading, now: i64) -> String {
     if let Some(mp) = d["macPressure"].as_str() {
         lines.push(format!("Memory pressure: {mp}"));
     }
+    // What the last week says is coming.
+    let f = &d["forecast"];
+    let mut ahead = vec![];
+    for x in f["disks"].as_array().into_iter().flatten().take(3) {
+        if let (Some(m), Some(days)) = (x["mount"].as_str(), num(&x["daysToFull"])) {
+            ahead.push(if days < 1.0 {
+                format!("{m} fills within a day")
+            } else if days < 1.5 {
+                format!("{m} fills in about a day")
+            } else {
+                format!("{m} fills in about {days:.0} days")
+            });
+        }
+    }
+    if let Some(peak) = num(&f["weekPeakMemPct"]) {
+        ahead.push(format!("memory peaked at {peak:.0}% this week"));
+    }
+    if !ahead.is_empty() {
+        lines.push(format!("At the last week's rate: {}", ahead.join(", ")));
+    }
     if let Some(disks) = d["disks"].as_array().filter(|a| a.len() > 1) {
         let rest: Vec<String> = disks
             .iter()
@@ -515,17 +535,48 @@ fn queues_section(s: &Snapshot, c: &Ctx) -> String {
                 }
             }
         }
+        let history = waits_line(d);
         let _ = write!(
             o,
-            r#"<div class="row row-tight">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+            r#"<div class="row row-tight">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p>{}</div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
             tile("clock", tone),
             esc(&r.key),
             esc(&sub),
+            history.map(|h| format!(r#"<p class="row-sub">{}</p>"#, esc(&h))).unwrap_or_default(),
             esc(&holders.join(", "))
         );
     }
     o.push_str("</div></section>");
     o
+}
+
+/// The last day of a queue: how many waited and how long, the agent-hours lost, and what more room would cost.
+fn waits_line(d: &Value) -> Option<String> {
+    let day = &d["waits"]["day"];
+    let count = day["count"].as_u64().unwrap_or(0);
+    let lost = num(&day["agentHoursLost"]).unwrap_or(0.0);
+    if count == 0 && lost < 0.05 {
+        return None;
+    }
+    let mut parts = vec![];
+    if count > 0 {
+        parts.push(format!(
+            "{count} wait{} in the last day, typically {}, the longest {}",
+            if count == 1 { "" } else { "s" },
+            wait_words(day["p50Secs"].as_i64().unwrap_or(0) * 1000),
+            wait_words(day["longestSecs"].as_i64().unwrap_or(0) * 1000)
+        ));
+    }
+    if lost >= 0.05 {
+        parts.push(format!("{lost:.1} agent-hours lost waiting"));
+    }
+    if let Some(x) = d["extraCapacity"].as_object() {
+        let per = x.get("perHour").and_then(Value::as_f64).unwrap_or(0.0);
+        let cur = x.get("currency").and_then(Value::as_str).unwrap_or("");
+        let what = x.get("what").and_then(Value::as_str).unwrap_or("more room");
+        parts.push(format!("{what} would cost about {per:.2} {cur} an hour"));
+    }
+    Some(sentence(&parts.join("; ")))
 }
 
 fn wait_words(ms: i64) -> String {
@@ -557,6 +608,9 @@ mod tests {
         assert!(o.contains("short of room: build"), "{o}");
         assert!(o.contains("Inside: ") && o.contains("LXC container"));
         assert!(o.contains("Queues now"));
+        assert!(o.contains("23 waits in the last day, typically 4 min") && o.contains("2.3 agent-hours lost"), "{o}");
+        assert!(o.contains("a second build server would cost about 0.45 EUR an hour"));
+        assert!(o.contains("At the last week&#39;s rate: / fills in about 6 days"), "{o}");
         assert!(o.contains("Not measured: "));
         assert!(!o.contains('\u{2014}'), "no em dashes");
         assert!(!o.contains("<script"));

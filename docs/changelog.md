@@ -23,6 +23,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Queue time and forecasts on the Capacity tab.** Each lease queue shows its last day: how many waited, the typical
+  and longest wait, and the agent-hours lost to callers blocked on `--wait`, next to what one more slot would cost
+  (`extra_capacity` on the kind). The capacity plugin keeps an hourly history and forecasts when each disk will fill
+  at the last week's rate (a disk within three days of full makes its machine strained) and the week's memory peak.
 - **Leases admit work by headroom.** A kind of lease can start its leases only while a machine has room: its state
   from the capacity plugin (ok or busy), memory free, on power, and the person away or asleep. So a laptop takes builds
   while it's idle and stops before it runs short. Losing room never ends a held lease: holders get one message to

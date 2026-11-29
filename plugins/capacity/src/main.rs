@@ -11,6 +11,7 @@
 //! `fleetlayer-capacity sample [--json]` takes one look here and prints it, without a node.
 
 mod disks;
+mod history;
 mod linux;
 mod macos;
 mod model;
@@ -63,6 +64,8 @@ struct Config {
     interval: Option<u64>,
     publish_every: Option<u64>,
     boundaries: Option<bool>,
+    /// Where the hourly history for forecasts is kept (default ~/.local/state/fleetlayer/capacity).
+    state_dir: Option<std::path::PathBuf>,
     #[serde(default)]
     thresholds: Thresholds,
 }
@@ -115,14 +118,22 @@ impl Handler for CapacityHandler {
                     Value::Null => Config::default(),
                     c => serde_json::from_value(c.clone()).map_err(|e| {
                         RpcError::invalid_params(format!(
-                            "capacity's config takes interval, publish_every, boundaries and thresholds ({e})"
+                            "capacity's config takes interval, publish_every, boundaries, state_dir and thresholds ({e})"
                         ))
                     })?,
                 };
                 let mut started = self.0.started.lock().await;
                 if !*started {
                     *started = true;
-                    tokio::spawn(run(peer.clone(), node.machine.clone(), config));
+                    let home = std::path::PathBuf::from(&node.home);
+                    let state_dir = match config.state_dir.clone() {
+                        Some(p) => match p.strip_prefix("~") {
+                            Ok(rest) => home.join(rest),
+                            Err(_) => p,
+                        },
+                        None => home.join(".local/state/fleetlayer/capacity"),
+                    };
+                    tokio::spawn(run(peer.clone(), node.machine.clone(), config, state_dir));
                 }
                 let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
                 answer(&InitializeResponse {
@@ -146,12 +157,13 @@ impl Handler for CapacityHandler {
 }
 
 /// Sample until the node goes away, publishing readings and saying how it's doing.
-async fn run(peer: Peer, machine: String, config: Config) {
+async fn run(peer: Peer, machine: String, config: Config, state_dir: std::path::PathBuf) {
     // Let the node have our answer first.
     tokio::time::sleep(Duration::from_millis(200)).await;
     let every = config.interval();
     let publish_every = config.publish_every();
     let mut s = Sampler::new(config.boundaries.unwrap_or(true), config.thresholds, every);
+    s.history = Some(history::History::open(&state_dir));
     // CPU shares need two looks: a first one now, so the first reading a few seconds later has them.
     let _ = s.sample().await;
     tokio::time::sleep(Duration::from_secs(2)).await;

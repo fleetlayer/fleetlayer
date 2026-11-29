@@ -34,6 +34,12 @@ It decides one **state** for the machine and for each thing inside it, with the 
 | `busy` | CPU over 80% busy, tasks waited for a CPU 25% of the last 10 s (or, without PSI, a load over 1.5 per CPU), or tasks waited on the disk 30% of the last 10 s |
 | `ok` | none of these |
 
+It also keeps an hourly history in its state directory (30 days, a few hundred KB) and forecasts from the last week:
+the days until each disk fills at that rate (within 60 days), and the week's peak memory use. The fit starts again
+after a big jump in free space (a clean-up), so last week's full build directory doesn't count once it's gone. A
+disk that will fill within three days makes the machine `strained`, within a day `critical`, but only from two days
+of history that a straight line fits well: one big build on a fresh install never stops a machine taking work.
+
 Something inside the machine is `critical` at 95% of its memory limit and `strained` at 88%, or when its own tasks
 wait on memory.
 
@@ -55,6 +61,7 @@ plugins:
       interval: 15              # seconds between looks (at least 5)
       publish_every: 60         # seconds between readings when the state doesn't change
       boundaries: true          # the VMs, containers and slices inside the machine
+      state_dir: ~/.local/state/fleetlayer/capacity   # the hourly history forecasts come from
       thresholds:               # any of these, in percent
         memory_available_critical: 5
         memory_available_strained: 12
@@ -104,13 +111,23 @@ memory: 5.0 GB of 64.0 GB free (host), swap 3.0 GB of 8.0 GB used
   "state": "ok", "reasons": [],
   "boundaries": [{"kind": "lxc", "id": "117", "name": "search", "cpuPct": 2.1, "memBytes": 2147483648,
                   "memMaxBytes": 8589934592, "memoryPressure": 0.0, "state": "ok"}],
-  "sampledEvery": 15, "publishEvery": 60
+  "sampledEvery": 15, "publishEvery": 60,
+  "forecast": {"disks": [{"mount": "/", "daysToFull": 6.4, "spanHours": 168, "fit": 0.93}], "weekPeakMemPct": 81.0,
+               "weekPeakMemPressure": 3.0, "samples": 168}
 }
 ```
 
 A boundary's `memBytes` is memory in use, without inactive file cache. `memLimitedBy` is `cgroup` when the node runs in a container whose memory limit is below the host's. A boundary's
 `kind` is `vm`, `lxc`, `container`, `pods`, `user`, `slice`, or `other` (past the 40 largest, the rest summed).
 `cpuPct` of a boundary is its share of the whole machine. Read the newest with `fleetlayer readings capacity.host`.
+
+`forecast` needs at least six hours of history before it names a disk, and lists only disks losing space; each
+entry carries `spanHours` (the history it's fitted to) and `fit` (R², how well a line fits it).
+
+## Moving it
+
+Its state is the history in `state_dir`; `fleetlayer move` carries it. Without it, forecasts start again from
+nothing, which costs a few hours of figures and nothing else.
 
 ## Monitoring
 

@@ -37,6 +37,8 @@ pub struct Sampler {
     /// Linux reads files, some of which (`/etc/pve` on a FUSE file system) can block: they run on a blocking thread,
     /// one look at a time.
     linux: Arc<Mutex<LinuxSampler>>,
+    /// The plugin's own history, for forecasts; None for a one-off look.
+    pub history: Option<crate::history::History>,
 }
 
 impl Sampler {
@@ -46,6 +48,7 @@ impl Sampler {
             thresholds,
             every,
             linux: Arc::new(Mutex::new(LinuxSampler::new(Linux { root: PathBuf::from("/") }, boundaries))),
+            history: None,
         }
     }
 
@@ -78,6 +81,11 @@ impl Sampler {
                 h.disks = disks::parse_df(&s, &read_only);
             }
             Err(e) => tracing::warn!("df: {e}"),
+        }
+        if let Some(hist) = &mut self.history {
+            let now = jiff::Timestamp::now();
+            hist.record(&h, now);
+            h.forecast = Some(hist.forecast(&h, now));
         }
         judge(&mut h, &self.thresholds);
         Ok(h)
