@@ -871,7 +871,9 @@ fn problems_html(r: &Rendered) -> String {
     s
 }
 
-fn page_content(space: &str, folder: &str, r: &Rendered, date: &str) -> String {
+/// A page's HTML inside `#content`. `version` changes whenever any file in the page's folder does: a mock-up's frame
+/// loads `index.html?v=<version>`, so a live refresh opens it as a new document that fetches its files again.
+fn page_content(space: &str, folder: &str, r: &Rendered, date: &str, version: &str) -> String {
     let title = r.title.clone().unwrap_or_else(|| folder.to_string());
     let summary = r.summary.as_deref().map_or(String::new(), |s| format!(r#"<p class="lead">{}</p>"#, esc(s)));
     let meta = format!(
@@ -888,10 +890,11 @@ fn page_content(space: &str, folder: &str, r: &Rendered, date: &str) -> String {
             body = r.body,
         ),
         Kind::Html => format!(
-            r#"<div class="mock"><header class="doc-head doc-head-mock"><div><h1>{t}</h1>{summary}{meta}</div><a class="btn btn-sm" href="/{s}/{f}/index.html" target="_blank" rel="noopener">Open on its own</a></header>{problems}<iframe class="mock-frame" src="/{s}/{f}/index.html" title="{t}" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe></div>"#,
+            r#"<div class="mock"><header class="doc-head doc-head-mock"><div><h1>{t}</h1>{summary}{meta}</div><a class="btn btn-sm" href="/{s}/{f}/index.html?v={v}" target="_blank" rel="noopener">Open on its own</a></header>{problems}<iframe class="mock-frame" src="/{s}/{f}/index.html?v={v}" title="{t}" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe></div>"#,
             t = esc(&title),
             s = url_seg(space),
             f = url_seg(folder),
+            v = esc(version),
             problems = problems_html(r),
         ),
         Kind::Empty => format!(
@@ -929,7 +932,14 @@ async fn page_view(
                 .map_or(0, |d| d.as_secs()),
         )
     });
-    let content = page_content(&name, &folder, &r, &date);
+    let version = if r.kind == Kind::Html {
+        let dir = cfg.dir.join(&folder);
+        let fp = tokio::task::spawn_blocking(move || space::fingerprint(&dir)).await.unwrap_or_default();
+        fp.get(..10).unwrap_or_default().to_string()
+    } else {
+        String::new()
+    };
+    let content = page_content(&name, &folder, &r, &date, &version);
     if q.fragment.is_some() {
         return Html(content).into_response();
     }
@@ -1190,6 +1200,64 @@ mod tests {
         let b = body(get(&app, "/personal/2026-11-26-mock/", Some(&sid)).await).await;
         assert!(b.contains(r#"sandbox="allow-same-origin""#), "{b}");
         assert!(!b.contains("allow-scripts"));
+    }
+
+    fn frame_src(b: &str) -> String {
+        let open = r#"<iframe class="mock-frame" src=""#;
+        let at = b.find(open).expect("a frame") + open.len();
+        b[at..].split('"').next().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_mock_up_s_frame_url_changes_when_any_of_its_files_does() {
+        let (app, d) = app();
+        let sid = signed_in(&app).await;
+        let first = frame_src(&body(get(&app, "/personal/2026-11-26-mock/?fragment=1", Some(&sid)).await).await);
+        assert!(first.starts_with("/personal/2026-11-26-mock/index.html?v="), "{first}");
+        assert_eq!(first, frame_src(&body(get(&app, "/personal/2026-11-26-mock/", Some(&sid)).await).await));
+        // An image the mock-up shows, replaced: index.html is the same but the frame gets a new URL.
+        std::fs::write(d.path().join("2026-11-26-mock/shot.jpg"), b"new screenshot").unwrap();
+        let second = frame_src(&body(get(&app, "/personal/2026-11-26-mock/?fragment=1", Some(&sid)).await).await);
+        assert_ne!(first, second);
+        // The versioned URL serves the file.
+        let r = get(&app, &second, Some(&sid)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(body(r).await.contains("<title>Mock</title>"));
+    }
+
+    #[tokio::test]
+    async fn a_markdown_page_s_images_are_versioned_and_served_with_the_version() {
+        let (app, d) = app();
+        let sid = signed_in(&app).await;
+        let b = body(get(&app, "/personal/2026-11-27-qa/?fragment=1", Some(&sid)).await).await;
+        let at = b.find(r#"<img src=""#).unwrap() + r#"<img src=""#.len();
+        let first = b[at..].split('"').next().unwrap().to_string();
+        assert!(first.starts_with("img/a.svg?v="), "{b}");
+        let r = get(&app, &format!("/personal/2026-11-27-qa/{first}"), Some(&sid)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "image/svg+xml");
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "private, no-cache");
+        // Same name, new contents: a new URL.
+        std::fs::write(d.path().join("2026-11-27-qa/img/a.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#)
+            .unwrap();
+        let b = body(get(&app, "/personal/2026-11-27-qa/?fragment=1", Some(&sid)).await).await;
+        assert!(!b.contains(&first), "{b}");
+        assert!(b.contains(r#"<img src="img/a.svg?v="#), "{b}");
+    }
+
+    #[tokio::test]
+    async fn a_query_doesn_t_open_hidden_or_outside_files() {
+        let (app, _d) = app();
+        let sid = signed_in(&app).await;
+        for path in [
+            "/personal/2026-11-27-qa/../../etc/passwd?v=1",
+            "/personal/2026-11-27-qa/%2e%2e/%2e%2e/etc/passwd?v=1",
+            "/personal/.fleetlayer-space/x?v=1",
+            "/personal/2026-11-27-qa/img/nope.svg?v=1",
+            "/personal/2026-11-27-qa/img/a.svg%3Fv=1",
+        ] {
+            assert_eq!(get(&app, path, Some(&sid)).await.status(), StatusCode::NOT_FOUND, "{path}");
+        }
     }
 
     #[tokio::test]

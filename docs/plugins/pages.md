@@ -102,6 +102,11 @@ An open page updates by itself within about a second of its files changing, and 
 the service checks the folders it's showing (polling, not filesystem events, which miss writes made on the other side
 of a network or virtual-machine share) and tells the browser over server-sent events.
 
+Replacing a file under the same name works too: links to the page's own files carry a version (`img/a.jpg?v=…`, from
+the file's size and modification time), and a mock-up's frame one from its whole folder, so a new screenshot gets a new
+URL and the browser fetches it instead of showing the copy it already has. Keep writing the files you link as they
+are: the version is added when the page is shown.
+
 ## Running it
 
 A Fleetlayer plugin with its own role, run like the Claude sign-in hub: by a node on an always-on machine, under a Unix

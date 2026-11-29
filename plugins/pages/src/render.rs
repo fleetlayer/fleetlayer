@@ -3,11 +3,16 @@
 //! Markdown is GitHub-flavoured (`pulldown-cmark`), with raw HTML turned into text and links limited to safe schemes.
 //! A paragraph made only of images becomes a figure (one image) or a gallery (several), the alt text as each caption.
 //! An `index.html` is never rendered here: it's checked, and shown in a sandboxed frame.
+//!
+//! Links and images to the page's own files carry a version (`?v=…`, from the file's size and modification time), so
+//! a file replaced under the same name gets a new URL: a browser never shows the old copy from its image cache, on the
+//! first load or on a live refresh.
 
 use std::path::{Component, Path, PathBuf};
 
 use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 /// Images bigger than this are flagged: a page should open quickly on a phone.
 pub const MAX_IMAGE: u64 = 5 * 1024 * 1024;
@@ -131,11 +136,19 @@ pub fn servable(rel: &Path) -> bool {
     })
 }
 
-/// Checks a local destination against the space's folder: a problem when it isn't there.
-fn check_local(space: &Path, rel: &Path, what: &str, dest: &str, image: bool, problems: &mut Vec<Problem>) {
+/// Checks a local destination against the space's folder: a problem when it isn't there. Returns its metadata when
+/// it's there and served.
+fn check_local(
+    space: &Path,
+    rel: &Path,
+    what: &str,
+    dest: &str,
+    image: bool,
+    problems: &mut Vec<Problem>,
+) -> Option<std::fs::Metadata> {
     if !servable(rel) {
         problems.push(Problem::new(format!("The {what} {dest} points at a hidden file, which isn't served.")));
-        return;
+        return None;
     }
     match std::fs::metadata(space.join(rel)) {
         Ok(m) => {
@@ -145,8 +158,40 @@ fn check_local(space: &Path, rel: &Path, what: &str, dest: &str, image: bool, pr
                     m.len() as f64 / 1_048_576.0
                 )));
             }
+            Some(m)
         }
-        Err(_) => problems.push(Problem::new(format!("The {what} {dest} isn't in the page's folder."))),
+        Err(_) => {
+            problems.push(Problem::new(format!("The {what} {dest} isn't in the page's folder.")));
+            None
+        }
+    }
+}
+
+/// A short version of a file from its size and modification time: it changes whenever the file is replaced.
+pub(crate) fn file_version(m: &std::fs::Metadata) -> String {
+    let nanos =
+        m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    let mut h = Sha256::new();
+    h.update(m.len().to_le_bytes());
+    h.update(nanos.to_le_bytes());
+    hex::encode(&h.finalize()[..5])
+}
+
+/// `dest` with `v=<version>` added to its query (before any fragment).
+pub(crate) fn with_version(dest: &str, version: &str) -> String {
+    let (path, frag) = match dest.find('#') {
+        Some(i) => dest.split_at(i),
+        None => (dest, ""),
+    };
+    let sep = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{sep}v={version}{frag}")
+}
+
+/// The destination to emit for a local file: versioned when it's a file (not a folder, which is another page).
+fn versioned<'a>(dest: CowStr<'a>, meta: Option<std::fs::Metadata>) -> CowStr<'a> {
+    match meta {
+        Some(m) if m.is_file() => CowStr::from(with_version(&dest, &file_version(&m))),
+        _ => dest,
     }
 }
 
@@ -229,7 +274,10 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
                     Dest::External => {}
                     Dest::Local(rel) => {
                         // A link to a folder (another page) needs no file check beyond existing.
-                        check_local(space, &rel, "link", &dest_url, false, &mut problems);
+                        let meta = check_local(space, &rel, "link", &dest_url, false, &mut problems);
+                        let dest_url = versioned(dest_url, meta);
+                        events.push(Event::Start(Tag::Link { link_type, dest_url, title, id }));
+                        continue;
                     }
                     Dest::Outside => {
                         problems.push(Problem::new(format!("The link {dest_url} points outside your pages folder.")))
@@ -246,7 +294,12 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
             }
             Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
                 match classify(&dest_url, page) {
-                    Dest::Local(rel) => check_local(space, &rel, "image", &dest_url, true, &mut problems),
+                    Dest::Local(rel) => {
+                        let meta = check_local(space, &rel, "image", &dest_url, true, &mut problems);
+                        let dest_url = versioned(dest_url, meta);
+                        events.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
+                        continue;
+                    }
                     Dest::External => problems.push(Problem::new(format!(
                         "The image {dest_url} is on another site, so it isn't loaded: put it in the page's folder."
                     ))),
@@ -469,7 +522,9 @@ pub fn html(src: &str, space: &Path, page: &Path) -> Rendered {
                 }
             }
             Dest::External => {}
-            Dest::Local(rel) => check_local(space, &rel, "file", &r, is_image(&l), &mut problems),
+            Dest::Local(rel) => {
+                check_local(space, &rel, "file", &r, is_image(&l), &mut problems);
+            }
             Dest::Outside => {
                 problems.push(Problem::new(format!("The mock-up refers to {r}, outside your pages folder.")))
             }
@@ -583,7 +638,7 @@ mod tests {
         assert!(r.body.contains(r#"<div class="gallery">"#), "{}", r.body);
         assert_eq!(r.body.matches(r#"<figure class="shot">"#).count(), 2);
         assert!(r.body.contains("<figcaption>Light</figcaption>"));
-        assert!(r.body.contains(r#"<a class="lb" href="img/a.jpg">"#));
+        assert!(r.body.contains(r#"<a class="lb" href="img/a.jpg?v="#), "{}", r.body);
         assert!(r.problems.is_empty(), "{:?}", r.problems);
     }
 
@@ -591,11 +646,49 @@ mod tests {
     fn an_image_on_its_own_is_a_single_figure_and_inline_stays_inline() {
         let r = md("# T\n\nS.\n\n![One](img/a.jpg)\n\nSee ![tiny](img/b.jpg) here.\n");
         assert!(r.body.contains(r#"<figure class="single">"#));
+        let d = space();
+        let v = file_version(&std::fs::metadata(d.path().join("p/img/b.jpg")).unwrap());
+        let r = markdown("# T\n\nS.\n\nSee ![tiny](img/b.jpg) here.\n", d.path(), Path::new("p"));
         assert!(
-            r.body.contains(r#"<p>See <a class="lb" href="img/b.jpg"><img src="img/b.jpg" alt="tiny" />"#),
+            r.body.contains(&format!(
+                r#"<p>See <a class="lb" href="img/b.jpg?v={v}"><img src="img/b.jpg?v={v}" alt="tiny" />"#
+            )),
             "{}",
             r.body
         );
+    }
+
+    #[test]
+    fn links_to_the_page_s_files_carry_a_version_that_changes_with_the_file() {
+        let d = space();
+        let src = "# T\n\nS.\n\n![A](img/a.jpg)\n![B](img/b.jpg)\n\n[shot](img/a.jpg#top) [q](img/a.jpg?x=1) [other](../other/)\n";
+        let before = markdown(src, d.path(), Path::new("p"));
+        let v = file_version(&std::fs::metadata(d.path().join("p/img/a.jpg")).unwrap());
+        assert!(before.body.contains(&format!(r#"src="img/a.jpg?v={v}""#)), "{}", before.body);
+        assert!(before.body.contains(&format!(r#"href="img/a.jpg?v={v}#top""#)), "{}", before.body);
+        assert!(before.body.contains(&format!(r#"href="img/a.jpg?x=1&amp;v={v}""#)), "{}", before.body);
+        // A folder is another page: no version.
+        assert!(before.body.contains(r#"href="../other/""#), "{}", before.body);
+        // Same name, new contents: a new URL for that file only.
+        std::fs::write(d.path().join("p/img/a.jpg"), b"a new screenshot").unwrap();
+        let after = markdown(src, d.path(), Path::new("p"));
+        let v2 = file_version(&std::fs::metadata(d.path().join("p/img/a.jpg")).unwrap());
+        assert_ne!(v, v2);
+        assert!(after.body.contains(&format!(r#"src="img/a.jpg?v={v2}""#)), "{}", after.body);
+        assert!(!after.body.contains(&format!("img/a.jpg?v={v}")), "{}", after.body);
+        let vb = file_version(&std::fs::metadata(d.path().join("p/img/b.jpg")).unwrap());
+        assert!(before.body.contains(&format!("img/b.jpg?v={vb}")));
+        assert!(after.body.contains(&format!("img/b.jpg?v={vb}")));
+        // A missing file isn't versioned.
+        let r = markdown("# T\n\nS.\n\n![gone](img/nope.jpg)\n", d.path(), Path::new("p"));
+        assert!(r.body.contains(r#"src="img/nope.jpg""#), "{}", r.body);
+    }
+
+    #[test]
+    fn a_version_goes_before_the_fragment() {
+        assert_eq!(with_version("a.jpg", "1"), "a.jpg?v=1");
+        assert_eq!(with_version("a.jpg?x=2", "1"), "a.jpg?x=2&v=1");
+        assert_eq!(with_version("a.pdf#page=2", "1"), "a.pdf?v=1#page=2");
     }
 
     #[test]

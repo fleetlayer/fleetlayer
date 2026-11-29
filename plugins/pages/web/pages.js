@@ -123,7 +123,9 @@
     if (!c) return;
     const frame = c.querySelector("iframe.mock-frame");
     if (frame) {
-      // A mock-up: keep the frame (and its scroll), refresh the header, reload the frame.
+      // A mock-up: keep the frame (and its scroll), refresh the header, reload the frame. The new frame URL carries
+      // the folder's version (index.html?v=…), so the frame opens as a new document and fetches its images again
+      // instead of showing the ones it already has under the same names.
       const tmp = document.createElement("div");
       tmp.innerHTML = html;
       const head = tmp.querySelector(".doc-head");
@@ -131,7 +133,18 @@
       c.querySelector(".doc-head")?.replaceWith(head);
       c.querySelector("#problems")?.remove();
       if (problems) head.after(problems);
-      frame.contentWindow?.location.reload();
+      const src = tmp.querySelector("iframe.mock-frame")?.getAttribute("src");
+      if (src && src !== frame.getAttribute("src")) {
+        let x = 0;
+        let y = 0;
+        try { x = frame.contentWindow.scrollX; y = frame.contentWindow.scrollY; } catch (_) { /* not readable */ }
+        frame.addEventListener("load", () => {
+          try { frame.contentWindow.scrollTo(x, y); } catch (_) { /* not readable */ }
+        }, { once: true });
+        frame.setAttribute("src", src);
+      } else {
+        frame.contentWindow?.location.reload();
+      }
     } else {
       const y = window.scrollY;
       c.innerHTML = html;
