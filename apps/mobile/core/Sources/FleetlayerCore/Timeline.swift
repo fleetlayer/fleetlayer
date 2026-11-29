@@ -5,7 +5,7 @@ import Foundation
 /// The phone keeps `epoch`, `next` (what to pass as `after`) and `oldest` (what to pass as `before`). An answer that
 /// brings nothing new changes nothing on screen. When the epoch changes the transcript was replaced: everything is
 /// dropped and the newest page is asked for again.
-public struct Timeline: Equatable, Sendable {
+public struct Timeline: Equatable, Sendable, Codable {
     public enum Request: Equatable, Sendable {
         /// The newest items (no `after`, no `before`).
         case newest

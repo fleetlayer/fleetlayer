@@ -283,3 +283,69 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(try JSONDecoder().decode(Outbox.self, from: saved) == box)
     }
 }
+
+@Suite struct Saved {
+    @Test func settingsFromAnOlderOrNewerVersionStillLoad() throws {
+        #expect(try decode("{}") as ViewSettings == ViewSettings())
+        let s: ViewSettings = try decode(#"{"grouping":"by colour","order":"recent","justFinished":null,"modes":{"45be@server":"everything"}}"#)
+        #expect(s.grouping == .machine && s.order == .recent && s.justFinished == nil)
+        #expect(s.mode(for: Session(node: "server", sessionId: "45be")) == .everything)
+        #expect(s.mode(for: Session(node: "server", sessionId: "9f1e")) == .conversation)
+        #expect(try JSONDecoder().decode(ViewSettings.self, from: JSONEncoder().encode(s)) == s)
+    }
+
+    @Test func aTimelineSurvivesBeingSaved() throws {
+        var t = Timeline()
+        _ = t.apply(page([item("200.0", .user, "hi"), item("260.0", .tool, tool: "t1")], offset: 200, next: 300), for: .newest)
+        let back = try JSONDecoder().decode(Timeline.self, from: JSONEncoder().encode(t))
+        #expect(back == t && back.next == 300 && back.oldest == 200)
+    }
+
+    @Test func waitsDoubleToHalfAMinute() {
+        var b = Backoff()
+        #expect((0..<7).map { _ in b.next(jitter: 0) } == [1, 2, 4, 8, 16, 30, 30])
+        #expect(b.next(jitter: 1) == 22.5)
+        b.succeeded()
+        #expect(b.next(jitter: 0.5) == 0.875)
+        #expect(OutboxMessage.newID().count == 36 && OutboxMessage.newID() != OutboxMessage.newID())
+    }
+}
+
+@Suite struct Colours {
+    @Test func theWorkingMarkIsAWhiteSpinnerAndAYellowDotOrPulse() {
+        var s = ViewSettings()
+        #expect(s.working == .spinner && s.colour(of: .working, dark: true).description == "#ffffff")
+        #expect(s.colour(of: .working, dark: false).description == "#1c1c1e", "white can't be seen on a light screen")
+        s.working = .dot
+        #expect(s.colour(of: .working, dark: true).description == "#f9e2af")
+        s.working = .pulse
+        #expect(s.colour(of: .working, dark: true).description == "#f9e2af" && s.colour(of: .working, dark: false).description == "#df8e1d")
+        #expect(s.colour(of: .needsYou, dark: true).description == "#f0545c" && s.colour(of: .stopped, dark: true) == s.colour(of: .mutedIdle, dark: true))
+    }
+
+    @Test func eachWayOfDrawingItKeepsItsOwnColour() throws {
+        var s = ViewSettings()
+        s.colours[working: .spinner] = HexColour("#94E2D5")
+        s.working = .dot
+        #expect(s.colour(of: .working, dark: true).description == "#f9e2af", "the spinner's colour isn't the dot's")
+        s.colours[working: .dot] = HexColour("f80")
+        s.working = .spinner
+        #expect(s.colour(of: .working, dark: true).description == "#94e2d5" && s.colour(of: .working, dark: false).description == "#94e2d5")
+        s.working = .dot
+        #expect(s.colour(of: .working, dark: false).description == "#ff8800")
+        let back = try JSONDecoder().decode(ViewSettings.self, from: JSONEncoder().encode(s))
+        #expect(back == s && back.colours.workingPulse == nil)
+        s.colours[working: .dot] = nil
+        #expect(s.colour(of: .working, dark: true).description == "#f9e2af")
+    }
+
+    @Test func coloursAreReadCarefully() throws {
+        #expect(HexColour(" #ABCDEF ")?.description == "#abcdef" && HexColour("#abc")?.description == "#aabbcc")
+        #expect(HexColour("#abcd") == nil && HexColour("yellow") == nil && HexColour("#ggg") == nil && HexColour("") == nil)
+        let rgb = HexColour("#ff8000")!.rgb
+        #expect(rgb.red == 1 && rgb.blue == 0 && abs(rgb.green - 0.502) < 0.001)
+        let s: ViewSettings = try decode(##"{"working":"wobble","colours":{"unread":"blue","read":"#0f0"}}"##)
+        #expect(s.working == .spinner && s.colours.unread == nil && s.colours.read?.description == "#00ff00")
+        #expect(MarkColours.palette.count == 12 && Set(MarkColours.palette).count == 12)
+    }
+}
