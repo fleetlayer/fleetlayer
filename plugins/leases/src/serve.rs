@@ -57,6 +57,7 @@ fn tools() -> Value {
                 "reason": {"type": "string", "description": "What it's for, in one line."},
                 "payload": {"type": "object", "description": "What exactly is claimed, for kinds that take one."},
                 "wait": {"type": "boolean", "description": "Wait in line (and for approval) until it's held."},
+                "or": {"type": "array", "items": {"type": "string"}, "description": "Other kinds that would do as well: the first that can start (with wait, whichever starts first); the rest are withdrawn."},
                 "ttl": {"type": "string", "description": "Its limit: 30m, 2h (at most the kind's max_ttl)."},
                 "idle": {"type": "string", "description": "A session holder idle this long loses it."},
                 "tie": {"type": "string", "enum": ["session", "process"]},

@@ -33,6 +33,13 @@ fleetlayer lease release "$id"
   Don't take a slot by hand around them: with one slot, yours and theirs wait on each other. If one stops with
   "couldn't take a build slot", the leases authority can't be reached: say so to your person, and
   build without a slot (`FLEETLAYER_DEV_SLOT=none`) only if they agree.
+- Some kinds start only while their machine has room (a laptop that builds while its person is away, a server that
+  stops taking work when it's strained). Then `acquire` without `--wait` says "no room to start it now: …", and
+  `--wait` waits for room as well as for a slot. If a message says there's no room for more work under a lease you
+  hold, finish the step you're on, release the lease, and don't start more work there; nothing is stopped for you.
+- When another kind would do as well (`fleetlayer lease list` shows a laptop kind beside the build server), add
+  `--or <kind>`: with `--wait` you get whichever starts first. `fleetlayer lease show "$id"` says which kind you got,
+  so you know which machine to build on.
 - `fleetlayer lease acquire` fails with "no leases authority found" when the fleet has none set up: carry on without
   one, and don't set one up unless the person asks.
 

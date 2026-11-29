@@ -15,6 +15,7 @@
 //! Commands: `serve --caller <who>` (the MCP server the node shares), and on the authority's machine `list`, `show
 //! <id>`, `release <id>` and `check [file]`.
 
+mod admit;
 mod engine;
 mod runner;
 mod serve;
@@ -137,6 +138,12 @@ impl runner::Node for ToNode {
         if !readings.is_empty() {
             self.0.notify(ext::method::READING_PUBLISH, &json!({"readings": readings}));
         }
+    }
+
+    async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, RpcError> {
+        let r: Value =
+            self.0.request_within(ext::method::READING_SUBSCRIBE, &json!({"kinds": kinds}), NODE_TIMEOUT).await?;
+        Ok(r["readings"].as_array().cloned().unwrap_or_default())
     }
 
     fn status(&self, problem: Option<String>, detail: Value) {
@@ -319,6 +326,15 @@ pub fn list_text(v: &Value) -> String {
             k["ttl"].as_str().unwrap_or("?"),
             k["idle"].as_str().unwrap_or("?")
         );
+        // A kind that admits by headroom: whether its machine has room now, and why not.
+        if let Some(a) = k.get("admit").filter(|a| a.is_object()) {
+            let machine = a["machine"].as_str().unwrap_or("?");
+            let _ = match a["why"].as_str() {
+                Some(why) => writeln!(o, "  no room, starts nobody: {why}"),
+                None if a["room"] == true => writeln!(o, "  room on {machine}"),
+                None => writeln!(o, "  {machine}'s room not read yet, starts nobody"),
+            };
+        }
         for (what, key) in [("held", "held"), ("waiting", "waiting"), ("asking", "asking")] {
             for l in k[key].as_array().into_iter().flatten() {
                 let extra = match key {

@@ -209,6 +209,8 @@ pub enum Refusal {
     Busy {
         holders: Vec<String>,
         waiting: usize,
+        /// Why a kind that admits by headroom starts nobody now, when that's what holds it up.
+        no_room: Option<String>,
     },
     Invalid(String),
 }
@@ -216,7 +218,14 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Busy { holders, waiting } => {
+            Refusal::Busy { no_room: Some(why), waiting, .. } => {
+                write!(f, "no room to start it now: {why}")?;
+                if *waiting > 0 {
+                    write!(f, ", {waiting} waiting")?;
+                }
+                write!(f, ": add --wait to wait for room")
+            }
+            Refusal::Busy { holders, waiting, .. } => {
                 write!(f, "every slot is held ({})", holders.join("; "))?;
                 if *waiting > 0 {
                     write!(f, ", {waiting} waiting")?;
@@ -245,6 +254,11 @@ pub struct SessionInfo {
 
 pub struct Engine {
     pub state: State,
+    /// Kinds that admit by headroom and have no room now, with why (`admit.rs`), set by the runner each round. Not
+    /// saved: after a restart, no kind with `admit` starts anything until the first round has read the machines.
+    pub no_room: BTreeMap<String, String>,
+    /// The kinds the runner has decided on, with the machine each verdict was for.
+    room_checked: BTreeMap<String, String>,
 }
 
 impl Engine {
@@ -277,7 +291,22 @@ impl Engine {
                 });
             }
         }
-        Engine { state }
+        Engine { state, no_room: BTreeMap::new(), room_checked: Default::default() }
+    }
+
+    /// Whether a kind may start leases now: one without `admit` always may; one with it only when the runner's last
+    /// verdict was for the same machine and found room (a kind it hasn't looked at yet has none).
+    pub fn has_room(&self, kind: &Kind) -> bool {
+        match &kind.admit {
+            None => true,
+            Some(a) => self.room_checked.get(&kind.name) == Some(&a.machine) && !self.no_room.contains_key(&kind.name),
+        }
+    }
+
+    /// The runner's verdict for every kind with `admit`: the machine it looked at, and None for room or why not.
+    pub fn set_room(&mut self, verdicts: BTreeMap<String, (String, Option<String>)>) {
+        self.room_checked = verdicts.iter().map(|(k, (m, _))| (k.clone(), m.clone())).collect();
+        self.no_room = verdicts.into_iter().filter_map(|(k, (_, why))| why.map(|w| (k, w))).collect();
     }
 
     pub fn get(&self, id: u64) -> Option<&Lease> {
@@ -398,7 +427,13 @@ impl Engine {
             let holders = self.holders_in(&kind.name, group.as_deref());
             let waiting = self.waiting_in(&kind.name, group.as_deref()).len().saturating_sub(1);
             self.state.leases.remove(&id);
-            return Err(Refusal::Busy { holders, waiting });
+            let no_room = (!self.has_room(kind)).then(|| {
+                self.no_room
+                    .get(&kind.name)
+                    .cloned()
+                    .unwrap_or_else(|| "its machine's room hasn't been read yet".into())
+            });
+            return Err(Refusal::Busy { holders, waiting, no_room });
         }
         Ok((id, changes))
     }
@@ -473,6 +508,16 @@ impl Engine {
                 vec![]
             }
         }
+    }
+
+    /// End a lease the caller no longer needs (another of its `--or` kinds started, or it stopped waiting):
+    /// cancelled while it waited, or released if it had started. `detail` says why.
+    pub fn withdraw(&mut self, settings: &Settings, id: u64, detail: &str, now: Timestamp) -> Vec<Change> {
+        let Some(l) = self.state.leases.get(&id) else { return vec![] };
+        let why = if l.phase == Phase::Held { EndReason::Released } else { EndReason::Cancelled };
+        let mut changes: Vec<Change> = self.end(id, why, Some(detail.to_string()), None, now).into_iter().collect();
+        changes.extend(self.promote(settings, now));
+        changes
     }
 
     /// End a lease on its holder's (or the authority's admin's) request. `caller` must be on the holder's node, or
@@ -613,6 +658,10 @@ impl Engine {
             }
         }
         for kind in settings.kinds.values() {
+            // A kind that admits by headroom starts nobody while its machine has no room: held leases run on.
+            if !self.has_room(kind) {
+                continue;
+            }
             // First in line first, within each group (the whole kind, unless it counts slots `per` a field): one that
             // can't start keeps everyone behind it in its group waiting, and other groups go ahead.
             let waiting: Vec<(u64, Option<String>)> =
@@ -679,7 +728,9 @@ impl Engine {
     /// Kinds whose first waiting lease has waited past the kind's `stuck_after`.
     /// Each line that's stuck: its kind (and group, for a kind that counts `per` a field), since when its first has
     /// waited, and who holds what it waits for.
-    pub fn stuck(&self, settings: &Settings, now: Timestamp) -> Vec<(String, Timestamp, Vec<String>)> {
+    /// Queues whose first in line has waited past `stuck_after`: the kind, what to call the queue (the kind, or the kind
+    /// and its group), since when, and who holds it up.
+    pub fn stuck(&self, settings: &Settings, now: Timestamp) -> Vec<(String, String, Timestamp, Vec<String>)> {
         let mut out = vec![];
         for k in settings.kinds.values() {
             let mut seen: Vec<Option<String>> = vec![];
@@ -693,7 +744,7 @@ impl Engine {
                         Some(g) => format!("{} {g}", k.name),
                         None => k.name.clone(),
                     };
-                    out.push((what, l.requested_at, self.holders_for(l.id)));
+                    out.push((k.name.clone(), what, l.requested_at, self.holders_for(l.id)));
                 }
             }
         }

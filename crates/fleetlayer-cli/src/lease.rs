@@ -32,6 +32,10 @@ pub enum LeaseCommand {
         /// Wait in line (and for approval) until it's held, instead of failing when every slot is taken.
         #[arg(long)]
         wait: bool,
+        /// Another kind that would do as well (repeat for more): it takes the first that can start, or with --wait
+        /// whichever starts first, and withdraws the rest. `--or docspring-dev` makes a laptop kind extra room.
+        #[arg(long = "or", value_name = "KIND")]
+        or: Vec<String>,
         /// Its limit: 30m, 2h (at most the kind's max_ttl; default the kind's ttl).
         #[arg(long)]
         ttl: Option<String>,
@@ -94,7 +98,7 @@ pub struct At {
 
 pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow::Result<()> {
     match command {
-        LeaseCommand::Acquire { kind, reason, payload, wait, ttl, idle, pid, at } => {
+        LeaseCommand::Acquire { kind, reason, payload, wait, or, ttl, idle, pid, at } => {
             let target = target(socket, &at).await?;
             let payload: Value = match payload {
                 Some(p) => serde_json::from_str(&p).map_err(|e| anyhow::anyhow!("--payload isn't JSON: {e}"))?,
@@ -108,7 +112,7 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             let tie = if in_session && pid.is_none() { "session" } else { "process" };
             let pid = pid.unwrap_or_else(std::os::unix::process::parent_id);
             let args = json!({"kind": kind, "reason": reason, "payload": payload, "wait": wait, "ttl": ttl,
-                "idle": idle, "tie": tie, "pid": pid});
+                "idle": idle, "tie": tie, "pid": pid, "or": or});
             // A wait cut off by the authority, its node or the control plane restarting asks again (its place in line
             // is gone with the connection) for up to ten minutes, rather than leaving the script to go without.
             let deadline = std::time::Instant::now() + Duration::from_secs(600);
@@ -543,6 +547,15 @@ fn list_text(v: &Value) -> String {
             k["ttl"].as_str().unwrap_or("?"),
             k["idle"].as_str().unwrap_or("?")
         );
+        // A kind that admits by headroom: whether its machine has room now, and why not.
+        if let Some(a) = k.get("admit").filter(|a| a.is_object()) {
+            let machine = a["machine"].as_str().unwrap_or("?");
+            let _ = match a["why"].as_str() {
+                Some(why) => writeln!(o, "  no room, starts nobody: {why}"),
+                None if a["room"] == true => writeln!(o, "  room on {machine}"),
+                None => writeln!(o, "  {machine}'s room not read yet, starts nobody"),
+            };
+        }
         for key in ["held", "waiting", "asking"] {
             for l in k[key].as_array().into_iter().flatten() {
                 let extra = match key {

@@ -12,12 +12,12 @@ command: fleetlayer-leases
 platforms: [linux, macos]
 min_fleetlayer: 0.4.0
 protocol: 1
-grants: [fleet.query, access.check, event.publish, message.send, reading.publish]
+grants: [fleet.query, access.check, event.publish, message.send, reading.publish, reading.subscribe]
 config: |
   plugins:
     - name: leases
       command: fleetlayer-leases
-      grants: [fleet.query, access.check, event.publish, message.send, reading.publish]
+      grants: [fleet.query, access.check, event.publish, message.send, reading.publish]   # add reading.subscribe for kinds that admit by headroom
       # kinds go in ~/.config/fleetlayer/leases.yaml
   tools:
     - name: leases

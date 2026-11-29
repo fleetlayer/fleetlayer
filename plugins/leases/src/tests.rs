@@ -127,7 +127,7 @@ fn slots_are_handed_out_first_come_first_served() {
     assert_eq!(e.get(b).unwrap().phase, Phase::Held);
     // Full: without --wait it's refused, naming who holds.
     match e.acquire(&s, build("c@laptop", false), t0()) {
-        Err(Refusal::Busy { holders, waiting }) => {
+        Err(Refusal::Busy { holders, waiting, .. }) => {
             assert_eq!(holders.len(), 2);
             assert!(holders[0].contains("a@laptop") && holders[0].contains("cargo test"), "{holders:?}");
             assert_eq!(waiting, 0);
@@ -186,7 +186,7 @@ fn slots_counted_per_field_make_a_lock_per_named_thing() {
     assert_eq!(started(&ch), vec![b]);
     // The same one does, naming only its own holder
     match e.acquire(&s, claim("c@laptop", "racks/us", false), t0()) {
-        Err(Refusal::Busy { holders, waiting }) => {
+        Err(Refusal::Busy { holders, waiting, .. }) => {
             assert_eq!(holders.len(), 1, "{holders:?}");
             assert!(holders[0].contains("a@laptop"), "{holders:?}");
             assert_eq!(waiting, 0);
@@ -257,8 +257,8 @@ fn a_stuck_line_is_reported_per_group() {
     e.acquire(&s, claim("c@laptop", "racks/us", true), t0()).unwrap();
     let stuck = e.stuck(&s, t0() + mins(31));
     assert_eq!(stuck.len(), 1, "{stuck:?}");
-    assert_eq!(stuck[0].0, "component racks/us");
-    assert!(stuck[0].2[0].contains("a@laptop"), "{stuck:?}");
+    assert_eq!((stuck[0].0.as_str(), stuck[0].1.as_str()), ("component", "component racks/us"));
+    assert!(stuck[0].3[0].contains("a@laptop"), "{stuck:?}");
 }
 
 #[test]
@@ -475,6 +475,9 @@ struct Fake {
     statuses: StdMutex<Vec<Option<String>>>,
     readings: StdMutex<Vec<Reading>>,
     unlinked: StdMutex<bool>,
+    /// What `latest` answers: capacity and presence readings.
+    capacity: StdMutex<Vec<Value>>,
+    latest_error: StdMutex<Option<RpcError>>,
 }
 
 #[async_trait]
@@ -503,6 +506,13 @@ impl runner::Node for Fake {
     }
     fn status(&self, problem: Option<String>, _detail: Value) {
         self.statuses.lock().unwrap().push(problem);
+    }
+    async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, RpcError> {
+        if let Some(e) = self.latest_error.lock().unwrap().clone() {
+            return Err(e);
+        }
+        let all = self.capacity.lock().unwrap().clone();
+        Ok(all.into_iter().filter(|r| kinds.contains(&r["kind"].as_str().unwrap_or(""))).collect())
     }
 }
 
@@ -839,4 +849,198 @@ async fn an_unreadable_state_file_starts_from_its_backup() {
     std::fs::write(paths.state_file().with_extension("json.bak"), b"nope").unwrap();
     let e = Authority::open(paths, "plugin:leases@server".into(), fake).err().unwrap().to_string();
     assert!(e.contains("no readable backup"), "{e}");
+}
+
+// ---------------------------------------------------------------- admission by headroom
+
+const ADMIT: &str = r#"
+kinds:
+  laptop-build:
+    slots: 2
+    admit:
+      machine: laptop
+      memory_free: 4G
+"#;
+
+fn laptop_build(holder: &str, wait: bool) -> Request {
+    Request {
+        kind: "laptop-build".into(),
+        reason: "cargo build on the laptop".into(),
+        holder: holder.into(),
+        wait,
+        ..Default::default()
+    }
+}
+
+fn verdict(why: Option<&str>) -> std::collections::BTreeMap<String, (String, Option<String>)> {
+    [("laptop-build".to_string(), ("laptop".to_string(), why.map(str::to_string)))].into_iter().collect()
+}
+
+#[test]
+fn a_kind_without_room_starts_nobody_and_never_ends_a_held_lease() {
+    let s = settings::parse(ADMIT).unwrap();
+    assert!(settings::parse("kinds:\n  x:\n    admit: { machine: m }\n").unwrap_err().contains("needs slots"));
+    let mut e = Engine::new(State::default(), t0());
+    // Before the runner has read the machine: no room.
+    let busy = e.acquire(&s, laptop_build("a@laptop", false), t0()).unwrap_err();
+    assert!(busy.to_string().contains("hasn't been read yet"), "{busy}");
+    e.set_room(verdict(Some("laptop is strained: memory 92% used")));
+    let busy = e.acquire(&s, laptop_build("a@laptop", false), t0()).unwrap_err();
+    assert_eq!(
+        busy.to_string(),
+        "no room to start it now: laptop is strained: memory 92% used: add --wait to wait for room"
+    );
+    let (a, ch) = e.acquire(&s, laptop_build("a@laptop", true), t0()).unwrap();
+    assert!(started(&ch).is_empty());
+    assert!(started(&e.tick(&s, None, t0() + mins(1))).is_empty());
+    // Room: it starts at the next round.
+    e.set_room(verdict(None));
+    assert_eq!(started(&e.tick(&s, None, t0() + mins(2))), vec![a]);
+    // Room lost again: the held lease runs on, a new one waits.
+    e.set_room(verdict(Some("laptop is on battery")));
+    let ch = e.tick(&s, None, t0() + mins(3));
+    assert!(ended(&ch).is_empty());
+    assert_eq!(e.get(a).unwrap().phase, Phase::Held);
+    let (b, _) = e.acquire(&s, laptop_build("b@laptop", true), t0() + mins(3)).unwrap();
+    assert_eq!(e.get(b).unwrap().phase, Phase::Waiting);
+    // A verdict about another machine (the settings changed under it) is no room.
+    let moved = settings::parse(&ADMIT.replace("machine: laptop", "machine: studio")).unwrap();
+    e.set_room(verdict(None));
+    assert!(started(&e.tick(&moved, None, t0() + mins(4))).is_empty());
+    assert_eq!(started(&e.tick(&s, None, t0() + mins(4))), vec![b]);
+}
+
+#[tokio::test]
+async fn the_authority_reads_the_machine_and_tells_holders_once_when_room_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "laptop", "online": true}], "sessions": [
+        {"node": "laptop", "ended": null, "meta": {"tab": "a", "status": "working"}},
+    ]});
+    let cap = |state: &str, free_gb: u64| {
+        json!({"kind": "capacity.host", "key": "laptop", "node": "laptop", "at": Timestamp::now().to_string(),
+            "data": {"state": state, "reasons": ["memory 92% used"], "memAvailable": free_gb << 30,
+                     "power": {"onBattery": false}}})
+    };
+    *fake.capacity.lock().unwrap() = vec![cap("ok", 12)];
+    let a = authority(dir.path(), fake.clone()).await;
+    std::fs::write(dir.path().join("leases.yaml"), ADMIT).unwrap();
+    a.round().await;
+    let sock = a.paths.socket();
+    let args = json!({"kind": "laptop-build", "reason": "cargo build on the laptop"});
+    let got = crate::serve::ask(&sock, "acquire", Some("a@laptop"), args, |_| {}).await.unwrap();
+    assert_eq!(got["lease"]["phase"], "held");
+    let id = got["lease"]["id"].as_u64().unwrap();
+    let no_room_told = || fake.sent.lock().unwrap().iter().filter(|(_, t)| t.contains("No room")).count();
+    // Room unknown (no reading, or the readings can't be read): nothing starts, nobody is told.
+    fake.capacity.lock().unwrap().clear();
+    a.round().await;
+    assert!(a.engine.lock().await.no_room["laptop-build"].contains("no capacity reading for laptop"));
+    *fake.latest_error.lock().unwrap() = Some(RpcError::refused("not granted"));
+    a.round().await;
+    assert!(a.engine.lock().await.no_room["laptop-build"].contains("reading.subscribe grant"));
+    assert_eq!(no_room_told(), 0);
+    *fake.latest_error.lock().unwrap() = None;
+    // The laptop gets busy with something else: one message, the lease stays; hovering around the line doesn't
+    // message again.
+    *fake.capacity.lock().unwrap() = vec![cap("strained", 2)];
+    a.round().await;
+    a.round().await;
+    *fake.capacity.lock().unwrap() = vec![cap("ok", 12)];
+    a.round().await;
+    *fake.capacity.lock().unwrap() = vec![cap("strained", 2)];
+    a.round().await;
+    let sent = fake.sent.lock().unwrap().clone();
+    let told: Vec<&(String, String)> = sent.iter().filter(|(_, t)| t.contains("No room")).collect();
+    assert_eq!(told.len(), 1, "{sent:?}");
+    assert_eq!(told[0].0, "a@laptop");
+    assert!(
+        told[0].1.contains("laptop is strained: memory 92% used") && told[0].1.contains(&format!("#{id}")),
+        "{}",
+        told[0].1
+    );
+    assert_eq!(a.engine.lock().await.get(id).unwrap().phase, Phase::Held);
+    let list = crate::serve::ask(&sock, "list", None, json!({}), |_| {}).await.unwrap();
+    let text = crate::list_text(&list);
+    assert!(text.contains("no room, starts nobody: laptop is strained"), "{text}");
+    let r = fake.readings.lock().unwrap().iter().rev().find(|r| r.key == "laptop-build").cloned().unwrap();
+    assert_eq!(r.data["machine"], "laptop");
+    assert!(r.data["room"].as_str().unwrap().contains("strained"));
+}
+
+#[tokio::test]
+async fn or_takes_whichever_kind_starts_first_and_withdraws_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "laptop", "online": true}], "sessions": [
+        {"node": "laptop", "ended": null, "meta": {"tab": "a", "status": "working"}},
+        {"node": "laptop", "ended": null, "meta": {"tab": "b", "status": "working"}},
+        {"node": "laptop", "ended": null, "meta": {"tab": "c", "status": "working"}},
+        {"node": "laptop", "ended": null, "meta": {"tab": "d", "status": "working"}},
+    ]});
+    let cap = |state: &str| {
+        json!({"kind": "capacity.host", "key": "laptop", "node": "laptop", "at": Timestamp::now().to_string(),
+            "data": {"state": state, "reasons": [], "memAvailable": 16u64 << 30, "power": {"onBattery": false}}})
+    };
+    *fake.capacity.lock().unwrap() = vec![cap("ok")];
+    let a = authority(dir.path(), fake.clone()).await;
+    std::fs::write(dir.path().join("leases.yaml"), format!("{SETTINGS}{}", ADMIT.trim_start_matches("\nkinds:\n")))
+        .unwrap();
+    a.round().await;
+    let sock = a.paths.socket();
+    let ask = |who: &'static str, wait: bool| {
+        let sock = sock.clone();
+        async move {
+            let args = json!({"kind": "build-server", "or": ["laptop-build"], "reason": "cargo build", "wait": wait});
+            crate::serve::ask(&sock, "acquire", Some(who), args, |_| {}).await
+        }
+    };
+    let build = json!({"kind": "build-server", "reason": "cargo test for leases"});
+    for who in ["a@laptop", "b@laptop"] {
+        crate::serve::ask(&sock, "acquire", Some(who), build.clone(), |_| {}).await.unwrap();
+    }
+    // The build server is full: the laptop has room, so that's what c gets, at once.
+    let got = ask("c@laptop", false).await.unwrap();
+    assert_eq!(got["lease"]["kind"], "laptop-build");
+    // The laptop gets busy too: without --wait, d hears why each kind can't start.
+    *fake.capacity.lock().unwrap() = vec![cap("strained")];
+    a.round().await;
+    let e = ask("d@laptop", false).await.unwrap_err().to_string();
+    assert!(e.contains("build-server is full") && e.contains("laptop-build has no room"), "{e}");
+    // With --wait, d queues for both, and takes the build server when a slot frees; its laptop place is withdrawn.
+    let waiter = tokio::spawn(ask("d@laptop", true));
+    eventually(|| {
+        a.engine.try_lock().is_ok_and(|e| e.state.leases.values().filter(|l| l.holder == "d@laptop").count() == 2)
+    })
+    .await;
+    let first = a.engine.lock().await.state.leases.values().find(|l| l.holder == "a@laptop").unwrap().id;
+    crate::serve::ask(&sock, "release", Some("a@laptop"), json!({"id": first}), |_| {}).await.unwrap();
+    let got = waiter.await.unwrap().unwrap();
+    assert_eq!((got["lease"]["kind"].as_str(), got["lease"]["phase"].as_str()), (Some("build-server"), Some("held")));
+    let engine = a.engine.lock().await;
+    let mine: Vec<&Lease> = engine.state.leases.values().filter(|l| l.holder == "d@laptop").collect();
+    assert_eq!(mine.len(), 1, "the laptop place is gone");
+    let gone = engine.state.ended.iter().rev().find(|e| e.lease.holder == "d@laptop").unwrap();
+    assert_eq!((gone.lease.kind.as_str(), gone.why), ("laptop-build", EndReason::Cancelled));
+    drop(engine);
+    // A caller that stops waiting takes its places with it.
+    let waiter = tokio::spawn(ask("c@laptop", true));
+    eventually(|| {
+        a.engine.try_lock().is_ok_and(|e| e.state.leases.values().filter(|l| l.holder == "c@laptop").count() == 3)
+    })
+    .await;
+    waiter.abort();
+    eventually(|| {
+        a.engine.try_lock().is_ok_and(|e| e.state.leases.values().filter(|l| l.holder == "c@laptop").count() == 1)
+    })
+    .await;
+    // One kind that doesn't exist refuses the whole request and leaves nothing queued.
+    let args = json!({"kind": "build-server", "or": ["nope"], "reason": "cargo build", "wait": true});
+    let e = crate::serve::ask(&sock, "acquire", Some("c@laptop"), args, |_| {}).await.unwrap_err();
+    assert!(e.to_string().contains("nope:"), "{e}");
+    assert_eq!(a.engine.lock().await.state.leases.values().filter(|l| l.holder == "c@laptop").count(), 1);
+    // Kinds the person approves can't be alternatives.
+    let args = json!({"kind": "build-server", "or": ["gmail-filter"], "reason": "cargo build"});
+    let e = crate::serve::ask(&sock, "acquire", Some("c@laptop"), args, |_| {}).await.unwrap_err();
+    assert!(e.to_string().contains("without approval"), "{e}");
 }

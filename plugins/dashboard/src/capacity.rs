@@ -499,7 +499,22 @@ fn queues_section(s: &Snapshot, c: &Ctx) -> String {
             .flatten()
             .filter_map(|h| h["holder"].as_str().map(str::to_string))
             .collect();
-        let tone = if waiting > 0 { "warn" } else { "" };
+        // A kind that admits by headroom: whether its machine has room now.
+        let mut tone = if waiting > 0 { "warn" } else { "" };
+        if let Some(machine) = d["machine"].as_str() {
+            match d["room"].as_str() {
+                Some(why) => {
+                    let _ = write!(sub, "; starts nobody: {why}");
+                    // Worth a mark only when someone waits for it.
+                    if waiting > 0 {
+                        tone = "warn";
+                    }
+                }
+                None => {
+                    let _ = write!(sub, "; room on {machine}");
+                }
+            }
+        }
         let _ = write!(
             o,
             r#"<div class="row row-tight">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,

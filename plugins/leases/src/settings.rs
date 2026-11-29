@@ -71,6 +71,7 @@ struct RawKind {
     events: Option<String>,
     payload: Option<RawPayload>,
     description: Option<String>,
+    admit: Option<crate::admit::RawAdmit>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,6 +117,8 @@ pub struct Kind {
     pub events: Option<String>,
     /// None: the kind takes no payload.
     pub payload: Option<PayloadRule>,
+    /// Start a lease only while this machine has room (`admit.rs`); None: slots alone decide.
+    pub admit: Option<crate::admit::Admit>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -250,6 +253,10 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
     if raw.approval && payload.is_none() {
         return Err("approval needs a payload: the person approves each payload once".into());
     }
+    let admit = raw.admit.map(crate::admit::admit).transpose()?;
+    if admit.is_some() && raw.slots.is_none() {
+        return Err("admit decides when a slot may start, so it needs slots".into());
+    }
     Ok(Kind {
         name: name.to_string(),
         description: raw.description,
@@ -263,6 +270,7 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
         stuck_after,
         events: raw.events,
         payload,
+        admit,
     })
 }
 

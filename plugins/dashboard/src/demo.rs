@@ -323,7 +323,9 @@ impl Demo {
                       "oldestWaitingSince": iso(now - 7 * min),
                       "holders": [{"holder": "api-refactor@workers"}, {"holder": "release-notes@workers"}]}}),
             json!({"kind": "lease.kind", "key": "laptop-build", "node": "edge", "at": iso(now - 20_000),
-             "data": {"slots": 1, "held": 0, "waiting": 0, "asking": 0, "holders": []}}),
+             "data": {"slots": 1, "held": 0, "waiting": 1, "asking": 0, "holders": [],
+                      "oldestWaitingSince": iso(now - 25 * min),
+                      "machine": "laptop", "room": "alex is present (this kind runs only while away or asleep)"}}),
             json!({"kind": "capacity.host", "key": "build-server", "node": "build", "at": iso(now - 12_000), "data": {
                 "os": "linux", "cpus": 16, "cpuPct": 71.5, "iowaitPct": 3.1, "load1": 13.2,
                 "memTotal": 64u64 * gib, "memAvailable": 5u64 * gib, "memLimitedBy": "host",

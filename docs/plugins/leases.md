@@ -27,6 +27,7 @@ plugins:
   - name: leases
     command: fleetlayer-leases
     grants: [fleet.query, access.check, event.publish, message.send, reading.publish]
+    # add reading.subscribe when a kind admits by headroom (admit:, below)
     config:                                   # all optional
       settings: ~/.config/fleetlayer/leases.yaml
       state_dir: ~/.local/state/fleetlayer/leases
@@ -224,6 +225,59 @@ session (30 days): allow it for your agents in the policy (`allow: [{who: "*", c
 The holder is the caller the control plane recorded when the connection opened (`{caller}`), never what the caller
 says. A script's caller is `-@<node>`.
 
+## Admitting by headroom: idle machines take builds safely
+
+A kind can start its leases only while a machine has room, so a laptop or a home server takes builds when it can
+spare them and stops taking them before it runs short. It reads the machine's `capacity.host` reading (from the
+[capacity plugin](capacity.md)) and, optionally, the person's presence:
+
+```yaml
+kinds:
+  laptop-build:
+    slots: 2
+    admit:
+      machine: laptop        # the machine's name, as its capacity reading is keyed
+      node: laptop           # trust that reading only from this node (optional, recommended)
+      worst_state: busy      # ok or busy (default busy): strained and critical never admit
+      memory_free: 8G        # at least this available (K, M, G, T)
+      on_power: true         # not on battery
+      presence:              # only while this person is in one of these states
+        person: alex
+        node: home-presence  # the presence authority's node (required: any node could claim alex is away)
+        in: [away, asleep]
+      fresh: 2m              # a reading older than this means room is unknown (default 2m)
+```
+
+- A waiting lease of the kind starts only when a slot is free **and** every rule holds on the newest readings. No
+  reading, a stale one, or no presence reading for the person means room is unknown, and nothing starts either: it
+  fails closed. Readings from any node but the named ones are ignored.
+- Losing room **never ends a held lease**: it stops new starts only. When the machine runs short (not when room is
+  merely unknown), each holder gets one message ("No room for more laptop-build work now: laptop is strained: memory
+  92% used. Finish what you're running under lease #12, then release it"). A holder is told again only after room has
+  held for five minutes, so a machine hovering around a threshold doesn't message anyone every round.
+- `acquire` without `--wait` says why there's no room; `fleetlayer lease list` shows it under the kind ("no room,
+  starts nobody: alex is present (this kind runs only while away or asleep)"), and so do the `lease.kind` reading and
+  the dashboard's Capacity tab. A queue that waits for room on purpose isn't reported as stuck.
+- The authority's node needs the `reading.subscribe` grant for it (it asks for the newest `capacity.host` and
+  `presence` readings each round), and the access policy must let it `read` the machine's node and the presence
+  authority's node: readings it may not read never reach it. When the readings can't be read for five minutes, the
+  plugin's status says why.
+
+**Extra room, not another queue:** `--or` names other kinds that would do as well. Without `--wait` it takes the
+first that can start; with it, it waits in every queue and takes whichever starts first, withdrawing its other places
+(or releasing one that started in the same moment). So a laptop kind becomes extra room beside the build server:
+
+```sh
+id=$(fleetlayer lease acquire build-server --or laptop-build --reason "full test run" --wait)
+```
+
+`fleetlayer lease show "$id"` (or `--json` on `acquire`) says which kind it got, so the script knows which machine
+to build on. Up to five kinds in all, none that needs approval; `--payload`, `--ttl` and `--idle` apply to every kind
+named, so they must suit them all.
+
+Room is decided only on the authority's word: the agents that hold leases never check the machine themselves, and
+nothing is ever stopped or killed.
+
 ## Build slots for `scripts/on-dev`
 
 Fleetlayer's own `scripts/on-dev` and `scripts/build-images` take a build slot first when the machine has a helper:
@@ -250,11 +304,12 @@ any project's scripts.
 ## Watching it
 
 - **Readings**: `lease.kind`, one per kind, key the kind's name: `{slots, held, waiting, asking, oldestHeldSince,
-  oldestWaitingSince, holders}`, published on every change and every 15 seconds. `fleetlayer readings lease.kind`
+  oldestWaitingSince, holders, machine, room}` (`machine` and `room` for a kind with `admit`: `room` is null when it
+  has room, or why not), published on every change and every 15 seconds. `fleetlayer readings lease.kind`
   reads them anywhere in the fleet.
 - **Status** (`_fleetlayer.dev/plugin/status`), a problem when a lease ran into its TTL in the last 30 minutes (a
   holder that forgot to release), a kind's queue is stuck (its first in line waited past `stuck_after`), the settings
-  can't be read, the fleet can't be read for 5 minutes, or its loop hasn't finished a round for 3 minutes. A problem
+  can't be read, the readings `admit` needs can't be read, the fleet can't be read for 5 minutes, or its loop hasn't finished a round for 3 minutes. A problem
   turns the node's health and heartbeat red, so the node's own monitoring catches it.
 - **Log**: every start and end, with the whole lease, in `log.jsonl` in its state directory (cut to its newest half
   past 8 MB).

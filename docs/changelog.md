@@ -23,6 +23,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Leases admit work by headroom.** A kind of lease can start its leases only while a machine has room: its state
+  from the capacity plugin (ok or busy), memory free, on power, and the person away or asleep. So a laptop takes builds
+  while it's idle and stops before it runs short. Losing room never ends a held lease: holders get one message to
+  finish and release. `fleetlayer lease list`, refusals, the `lease.kind` reading and the Capacity tab say why a kind
+  has no room. `fleetlayer lease acquire build-server --or laptop-build --wait` takes whichever starts first, so the
+  laptop is extra room rather than another queue. The authority's node needs the `reading.subscribe` grant for it
+  ([`plugins/leases.md`](plugins/leases.md)).
 - **Pages: a replaced image shows up without a manual reload.** A page's links to its own files carry a version from
   each file's size and modification time (`img/a.jpg?v=…`), and a mock-up's frame one from its folder, so a screenshot
   replaced under the same name gets a new URL and the live page shows it instead of the browser's cached copy.

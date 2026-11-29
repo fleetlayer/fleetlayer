@@ -8,7 +8,7 @@
 //! authority's own admin (`fleetlayer-leases release` on its machine). A connection that keeps a lease (`hold`, a
 //! `wait`) keeps it until it closes.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +24,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, watch};
 
+use crate::admit::NoRoom;
 use crate::engine::{Change, EndReason, Engine, FleetView, Phase, Refusal, Request, SessionInfo, State, Tie, short};
 use crate::settings::{self, Settings};
 
@@ -38,6 +39,9 @@ pub trait Node: Send + Sync {
     async fn send(&self, to: &str, text: &str) -> Result<(), RpcError>;
     fn readings(&self, readings: Vec<Reading>);
     fn status(&self, problem: Option<String>, detail: Value);
+    /// The newest readings of `kinds` from every node this one may read (`_fleetlayer.dev/reading/subscribe`), as
+    /// `{kind, key, node, at, data}`: what admission by headroom decides from.
+    async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, RpcError>;
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +73,11 @@ const FLEET_PROBLEM_AFTER: SignedDuration = SignedDuration::from_mins(5);
 const MAX_WHY: usize = 1000;
 /// How long an event may wait in the outbox before it's a problem.
 const OUTBOX_PROBLEM_AFTER: SignedDuration = SignedDuration::from_mins(5);
+/// How long the readings admission needs may be unreadable before it's a problem.
+const ROOM_PROBLEM_AFTER: SignedDuration = SignedDuration::from_mins(5);
+/// Room must hold this long before a holder who was told it had gone can be told again: a machine hovering around a
+/// threshold doesn't message anyone every round.
+const ROOM_SETTLED: SignedDuration = SignedDuration::from_mins(5);
 
 pub struct Authority {
     pub paths: Paths,
@@ -88,6 +97,13 @@ pub struct Authority {
     /// One flush of the outbox at a time, so events go out in order.
     flushing: Mutex<()>,
     outbox_error: Mutex<Option<String>>,
+    /// Leases whose holders were told their machine is short of room: each is told once, until room has held for
+    /// [`ROOM_SETTLED`].
+    told: Mutex<HashSet<u64>>,
+    /// Since when each kind with `admit` has had room, without a break.
+    room_since: Mutex<BTreeMap<String, Timestamp>>,
+    /// Since when, and why, the readings admission needs can't be read, for the status.
+    room_error: Mutex<Option<(Timestamp, String)>>,
     node: Arc<dyn Node>,
 }
 
@@ -110,6 +126,9 @@ impl Authority {
             reported: Mutex::new(None),
             flushing: Mutex::new(()),
             outbox_error: Mutex::new(None),
+            told: Mutex::new(HashSet::new()),
+            room_since: Mutex::new(BTreeMap::new()),
+            room_error: Mutex::new(None),
             node,
         });
         Ok(a)
@@ -321,6 +340,87 @@ impl Authority {
         }
     }
 
+    /// Each kind with `admit`: the machine it looked at, and room or why not. Asks for the readings only when a kind
+    /// needs them; readings that can't be read leave room unknown for every such kind.
+    async fn room(&self, settings: &Settings) -> BTreeMap<String, (String, Result<(), NoRoom>)> {
+        let kinds: Vec<&settings::Kind> = settings.kinds.values().filter(|k| k.admit.is_some()).collect();
+        if kinds.is_empty() {
+            *self.room_error.lock().await = None;
+            return BTreeMap::new();
+        }
+        let now = Timestamp::now();
+        let machine = |k: &settings::Kind| k.admit.as_ref().map(|a| a.machine.clone()).unwrap_or_default();
+        match self.node.latest(&[crate::admit::CAPACITY_KIND, crate::admit::PRESENCE_KIND]).await {
+            Ok(readings) => {
+                *self.room_error.lock().await = None;
+                kinds
+                    .iter()
+                    .map(|k| {
+                        let a = k.admit.as_ref().expect("filtered on admit");
+                        (k.name.clone(), (machine(k), crate::admit::room(a, &readings, now)))
+                    })
+                    .collect()
+            }
+            Err(e) => {
+                let hint = if e.code == fleetlayer_protocol::rpc::code::REFUSED {
+                    " (give the leases plugin the reading.subscribe grant)"
+                } else {
+                    ""
+                };
+                let why = format!("can't read machines' capacity: {}{hint}", e.message);
+                let mut err = self.room_error.lock().await;
+                let since = err.as_ref().map_or(now, |(t, _)| *t);
+                *err = Some((since, why.clone()));
+                kinds.iter().map(|k| (k.name.clone(), (machine(k), Err(NoRoom::Unknown(why.clone()))))).collect()
+            }
+        }
+    }
+
+    /// The messages to send this round: each session holder of a kind whose machine is short of room, once per lease
+    /// until room has held for [`ROOM_SETTLED`]. Room that's unknown (a reading missing or late) tells nobody.
+    async fn holders_to_tell(
+        &self,
+        engine: &Engine,
+        verdicts: &BTreeMap<String, (String, Result<(), NoRoom>)>,
+    ) -> Vec<(String, String)> {
+        let now = Timestamp::now();
+        let mut told = self.told.lock().await;
+        let mut since = self.room_since.lock().await;
+        told.retain(|id| engine.state.leases.contains_key(id));
+        since.retain(|k, _| verdicts.contains_key(k));
+        let mut out = vec![];
+        for (kind, (_, verdict)) in verdicts {
+            match verdict {
+                Ok(()) => {
+                    let from = *since.entry(kind.clone()).or_insert(now);
+                    if from + ROOM_SETTLED <= now {
+                        told.retain(|id| engine.state.leases.get(id).is_none_or(|l| &l.kind != kind));
+                    }
+                }
+                Err(NoRoom::Unknown(_)) => {
+                    since.remove(kind);
+                }
+                Err(NoRoom::Short(why)) => {
+                    since.remove(kind);
+                    for l in engine.state.leases.values() {
+                        if &l.kind == kind && l.phase == Phase::Held && l.tie == Tie::Session && told.insert(l.id) {
+                            out.push((
+                                l.holder.clone(),
+                                format!(
+                                    "No room for more {kind} work now: {why}. Finish what you're running under lease \
+                                     #{id}, then release it (`fleetlayer lease release {id}`); don't start more there \
+                                     until it has room again.",
+                                    id = l.id
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// One reading per kind: how many hold, wait and ask, and since when.
     fn readings_now(&self, engine: &Engine, settings: &Settings) -> Vec<Reading> {
         let now = Timestamp::now();
@@ -347,6 +447,8 @@ impl Authority {
                         "oldestHeldSince": oldest(Phase::Held),
                         "oldestWaitingSince": of(Phase::Waiting).map(|l| l.requested_at).min(),
                         "holders": holders,
+                        "room": k.admit.as_ref().map(|_| engine.no_room.get(&k.name).cloned()),
+                        "machine": k.admit.as_ref().map(|a| a.machine.clone()),
                     }),
                 }
             })
@@ -372,14 +474,28 @@ impl Authority {
             }
         };
         let settings = self.settings.lock().await.clone();
-        let asking: Vec<u64> = {
+        let verdicts = self.room(&settings).await;
+        let (tell, asking): (Vec<(String, String)>, Vec<u64>) = {
             let mut engine = self.engine.lock().await;
+            engine.set_room(
+                verdicts
+                    .iter()
+                    .map(|(k, (m, v))| (k.clone(), (m.clone(), v.as_ref().err().map(|n| n.words().to_string()))))
+                    .collect(),
+            );
+            let tell = self.holders_to_tell(&engine, &verdicts).await;
             let changes = engine.tick(&settings, fleet.as_ref(), Timestamp::now());
             self.changed(&mut engine, changes).await;
             let readings = self.readings_now(&engine, &settings);
             self.node.readings(readings);
-            engine.state.leases.values().filter(|l| l.phase == Phase::Asking).map(|l| l.id).collect()
+            (tell, engine.state.leases.values().filter(|l| l.phase == Phase::Asking).map(|l| l.id).collect())
         };
+        // Sent with no lock held: a slow node mustn't hold up acquires and releases.
+        for (holder, text) in tell {
+            if let Err(e) = self.node.send(&holder, &text).await {
+                tracing::info!(to = %holder, "telling a holder its machine is short of room: {}", e.message);
+            }
+        }
         for id in asking {
             self.ask(id).await;
         }
@@ -478,9 +594,19 @@ impl Authority {
                 e.lease.reason
             ));
         }
-        for (kind, since, holders) in engine.stuck(&settings, now) {
+        if let Some((since, e)) = self.room_error.lock().await.clone()
+            && since + ROOM_PROBLEM_AFTER <= now
+        {
+            problems.push(format!("{e}, since {}: kinds that admit by headroom start nothing", short(since)));
+        }
+        for (kind, queue, since, holders) in engine.stuck(&settings, now) {
+            // A queue that waits for its machine to have room does what it's set up to do (the laptop while the
+            // person works on it); the capacity plugin reports a machine that stays short of room.
+            if engine.no_room.contains_key(&kind) {
+                continue;
+            }
             problems.push(format!(
-                "the {kind} queue is stuck: its first in line has waited since {} ({})",
+                "the {queue} queue is stuck: its first in line has waited since {} ({})",
                 short(since),
                 if holders.is_empty() { "nobody holds a slot".to_string() } else { holders.join("; ") }
             ));
@@ -653,6 +779,8 @@ impl Authority {
             Some(other) => return Err(format!("tie: session or process, not {other}")),
         };
         let wait = args["wait"].as_bool().unwrap_or(false);
+        let alternatives: Vec<String> =
+            args["or"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_string)).collect();
         let req = Request {
             kind: args["kind"].as_str().unwrap_or("").to_string(),
             payload: args.get("payload").filter(|p| !p.is_null()).cloned(),
@@ -664,6 +792,9 @@ impl Authority {
             idle: dur("idle")?,
             wait,
         };
+        if !alternatives.is_empty() {
+            return self.acquire_any(req, alternatives, progress, closed).await;
+        }
         let settings = self.settings.lock().await.clone();
         let id = {
             let mut engine = self.engine.lock().await;
@@ -691,60 +822,193 @@ impl Authority {
         self: &Arc<Self>,
         id: u64,
         progress: tokio::sync::mpsc::UnboundedSender<String>,
+        closed: watch::Receiver<bool>,
+    ) -> Result<Value, String> {
+        {
+            let mut engine = self.engine.lock().await;
+            if !engine.attach(id) {
+                return Err(ended_words(&engine, id));
+            }
+        }
+        self.wait_attached(&[id], &HashSet::new(), progress, closed).await
+    }
+
+    /// Wait until one of `ids` (attached to this call already) is held. For `--or`, `own` are the leases this call
+    /// made: once one is held, the others of them are withdrawn under the same lock (so two never hold at once for
+    /// longer than one change), and if the caller hangs up, its places in the queues go with it. Leases it didn't
+    /// make (the same claim the holder already had) are only detached. Says where each stands as it changes.
+    async fn wait_attached(
+        self: &Arc<Self>,
+        ids: &[u64],
+        own: &HashSet<u64>,
+        progress: tokio::sync::mpsc::UnboundedSender<String>,
         mut closed: watch::Receiver<bool>,
     ) -> Result<Value, String> {
-        if !self.engine.lock().await.attach(id) {
-            let engine = self.engine.lock().await;
-            return Err(ended_words(&engine, id));
-        }
+        let settings = self.settings.lock().await.clone();
         let mut version = self.version.subscribe();
         let mut said = String::new();
-        let out = loop {
+        loop {
             {
-                let engine = self.engine.lock().await;
-                match engine.get(id) {
-                    None => break Err(ended_words(&engine, id)),
-                    Some(l) if l.phase == Phase::Held => break Ok(json!({"lease": l})),
-                    Some(l) => {
-                        let now = match l.phase {
-                            Phase::Asking => format!(
-                                "waiting for approval: {}",
-                                l.approval.as_deref().unwrap_or("asking the access policy")
-                            ),
-                            _ => {
-                                let pos = engine.position(id).unwrap_or(0);
-                                let holders = engine.holders_for(id);
-                                let what = match &l.group {
-                                    Some(g) => format!("{} {g}", l.kind),
-                                    None => l.kind.clone(),
-                                };
-                                format!("waiting: number {pos} in line for {what} (held: {})", holders.join("; "))
-                            }
+                let mut engine = self.engine.lock().await;
+                let held = ids.iter().copied().find(|id| engine.get(*id).is_some_and(|l| l.phase == Phase::Held));
+                if let Some(won) = held {
+                    let now = Timestamp::now();
+                    for id in ids {
+                        let changes = if *id == won || !own.contains(id) {
+                            // Started: the caller's wait no longer keeps it (a keeper or the session does).
+                            engine.detach(&settings, *id, now)
+                        } else {
+                            engine.withdraw(&settings, *id, "another kind it asked for started first", now)
                         };
-                        if now != said {
-                            let _ = progress.send(now.clone());
-                            said = now;
-                        }
+                        self.changed(&mut engine, changes).await;
                     }
+                    let l = engine.get(won).ok_or_else(|| ended_words(&engine, won))?;
+                    return Ok(json!({"lease": l}));
+                }
+                let live: Vec<&crate::engine::Lease> = ids.iter().filter_map(|id| engine.get(*id)).collect();
+                if live.is_empty() {
+                    return Err(ended_words(&engine, ids[0]));
+                }
+                let lines: Vec<String> = live
+                    .iter()
+                    .map(|l| match l.phase {
+                        Phase::Asking => format!(
+                            "waiting for approval: {}",
+                            l.approval.as_deref().unwrap_or("asking the access policy")
+                        ),
+                        _ => {
+                            let pos = engine.position(l.id).unwrap_or(0);
+                            let holders = engine.holders_for(l.id);
+                            let what = match &l.group {
+                                Some(g) => format!("{} {g}", l.kind),
+                                None => l.kind.clone(),
+                            };
+                            match engine.no_room.get(&l.kind) {
+                                Some(why) => {
+                                    format!("waiting: number {pos} in line for {what}, which has no room now ({why})")
+                                }
+                                None => {
+                                    format!("waiting: number {pos} in line for {what} (held: {})", holders.join("; "))
+                                }
+                            }
+                        }
+                    })
+                    .collect();
+                let now = if lines.len() == 1 {
+                    lines[0].clone()
+                } else {
+                    format!("waiting for whichever starts first: {}", lines.join(" | "))
+                };
+                if now != said {
+                    let _ = progress.send(now.clone());
+                    said = now;
                 }
             }
             tokio::select! {
-                r = version.changed() => if r.is_err() { break Err("the authority is stopping".into()) },
+                r = version.changed() => if r.is_err() { return Err("the authority is stopping".into()) },
                 _ = hung_up(&mut closed) => {
-                    let settings = self.settings.lock().await.clone();
                     let mut engine = self.engine.lock().await;
-                    let changes = engine.detach(&settings, id, Timestamp::now());
-                    self.changed(&mut engine, changes).await;
+                    let now = Timestamp::now();
+                    for id in ids {
+                        // A place this --or call made in a queue goes now: the caller never got its ID, so nobody
+                        // could release it if it started.
+                        let changes = if own.contains(id) && engine.get(*id).is_some_and(|l| l.phase == Phase::Waiting) {
+                            engine.withdraw(&settings, *id, "the caller stopped waiting", now)
+                        } else {
+                            engine.detach(&settings, *id, now)
+                        };
+                        self.changed(&mut engine, changes).await;
+                    }
                     return Err("the caller stopped waiting".into());
                 }
             }
-        };
+        }
+    }
+
+    /// `acquire` with `--or`: the first of the kinds that can start now; with `--wait`, a place in each kind's queue
+    /// and whichever starts first.
+    async fn acquire_any(
+        self: &Arc<Self>,
+        req: Request,
+        alternatives: Vec<String>,
+        progress: tokio::sync::mpsc::UnboundedSender<String>,
+        closed: watch::Receiver<bool>,
+    ) -> Result<Value, String> {
         let settings = self.settings.lock().await.clone();
-        let mut engine = self.engine.lock().await;
-        // Started: the caller's wait no longer keeps it (a keeper or the session does).
-        let changes = engine.detach(&settings, id, Timestamp::now());
-        self.changed(&mut engine, changes).await;
-        out
+        let mut kinds = vec![req.kind.clone()];
+        for k in alternatives {
+            if !kinds.contains(&k) {
+                kinds.push(k);
+            }
+        }
+        if kinds.len() > 5 {
+            return Err("--or: at most five kinds in all".into());
+        }
+        for k in &kinds {
+            if settings.kinds.get(k).is_some_and(|k| k.approval) {
+                return Err(format!("--or takes kinds without approval, and {k} needs it"));
+            }
+        }
+        let wait = req.wait;
+        let mut ids = vec![];
+        // The leases this call made (not a claim the holder already had): only these may be withdrawn.
+        let mut own: HashSet<u64> = HashSet::new();
+        {
+            let mut engine = self.engine.lock().await;
+            for k in &kinds {
+                let r = Request { kind: k.clone(), ..req.clone() };
+                let next = engine.state.next_id;
+                match engine.acquire(&settings, r, Timestamp::now()) {
+                    Ok((id, changes)) => {
+                        self.changed(&mut engine, changes).await;
+                        ids.push(id);
+                        if id >= next {
+                            own.insert(id);
+                        }
+                        if engine.get(id).is_some_and(|l| l.phase == Phase::Held) {
+                            break;
+                        }
+                    }
+                    // Without --wait a kind that can't start leaves nothing queued: try the next.
+                    Err(Refusal::Busy { .. }) => {}
+                    Err(Refusal::Invalid(e)) => {
+                        let now = Timestamp::now();
+                        for id in ids.iter().filter(|id| own.contains(id)) {
+                            let changes = engine.withdraw(&settings, *id, "the rest of the request was refused", now);
+                            self.changed(&mut engine, changes).await;
+                        }
+                        return Err(format!("{k}: {e}"));
+                    }
+                }
+            }
+            // One started at once: the places it took before it go, under this same lock.
+            if let Some(won) = ids.iter().copied().find(|id| engine.get(*id).is_some_and(|l| l.phase == Phase::Held)) {
+                let now = Timestamp::now();
+                for id in ids.iter().filter(|id| **id != won && own.contains(id)) {
+                    let changes = engine.withdraw(&settings, *id, "another kind it asked for started first", now);
+                    self.changed(&mut engine, changes).await;
+                }
+                let l = engine.get(won).ok_or_else(|| ended_words(&engine, won))?;
+                return Ok(json!({"lease": l}));
+            }
+            if !wait || ids.is_empty() {
+                let why: Vec<String> = kinds
+                    .iter()
+                    .map(|k| match settings.kinds.get(k) {
+                        Some(kind) if !engine.has_room(kind) => format!(
+                            "{k} has no room ({})",
+                            engine.no_room.get(k).map_or("its machine's room hasn't been read yet", String::as_str)
+                        ),
+                        _ => format!("{k} is full"),
+                    })
+                    .collect();
+                return Err(format!("busy: {}: add --wait to wait for whichever starts first", why.join("; ")));
+            }
+            // Attached before the lock goes, so a place that starts in the meantime isn't announced to the holder
+            // as a lease of its own.
+            ids.retain(|id| engine.attach(*id));
+        }
+        self.wait_attached(&ids, &own, progress, closed).await
     }
 
     /// Keep a lease while this connection is open (the CLI's keeper of a process-tied lease); answers when the lease
@@ -797,6 +1061,11 @@ impl Authority {
                     "held": of(Phase::Held),
                     "waiting": of(Phase::Waiting),
                     "asking": of(Phase::Asking),
+                    "admit": k.admit.as_ref().map(|a| json!({
+                        "machine": a.machine,
+                        "room": !engine.no_room.contains_key(&k.name) && engine.has_room(k),
+                        "why": engine.no_room.get(&k.name),
+                    })),
                 })
             })
             .collect();
