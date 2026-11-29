@@ -23,6 +23,9 @@ Fleetlayer with the agents you choose, on any machine, whatever account or model
   mode: its Chrome extension connects it to your real Chrome profile, with your sign-ins, instead of a fresh browser.
 - **The laptop's Fleetlayer node shares it as a tool.** Each session that connects gets its own Playwright MCP
   process and its own tab group, named after the session.
+- **Agents' tabs open and work in the background.** The tab you're in stays in front and Chrome stays behind the app
+  you're using. An agent brings a tab to the front only on purpose, with the `browser_focus` tool the node adds, when
+  you asked to see or use it ([below](#in-the-background-and-in-front-on-purpose)).
 - **A session anywhere uses it** with `fleetlayer mcp browser@laptop` as its MCP server command. The control plane
   checks it may, joins the two nodes and logs the connection, and never reads what passes through.
 
@@ -55,11 +58,11 @@ tools:
     # Run node directly: a launchd or systemd service may not have npx on its PATH.
     command: /opt/homebrew/bin/node
     args: ["/Users/you/.local/share/browser-mcp/node_modules/@playwright/mcp/cli.js",
-           "--extension", "--profile-dir-name", "Default", "--session-name", "{session}",
+           "--extension", "--background", "--profile-dir-name", "Default", "--session-name", "{session}",
            "--ignore-roots"]
     cwd: ~/.local/state/fleetlayer/tools/browser      # an empty folder: uploads are confined to it
     env:
-      PLAYWRIGHT_MCP_EXECUTABLE_PATH: ~/.local/state/fleetlayer/open-chrome   # the node writes it (macOS)
+      PLAYWRIGHT_MCP_EXECUTABLE_PATH: ~/.local/state/fleetlayer/open-chrome   # the node writes it
       PATH: /opt/homebrew/bin:/usr/bin:/bin
     env_files: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: ~/.config/browser-mcp/extension-token }
     allow: ["*@server"]                 # which sessions may connect: <tab>@<node> patterns
@@ -78,10 +81,15 @@ What each line is for:
   Chrome's profile folders, so without them the server fails with "Playwright Extension not found". Playwright MCP
   opens its connect page by starting Chrome's binary, and macOS counts that Chrome as the node's: it shows "would like
   to access data from other apps" at every connection. Pointed at `~/.local/state/fleetlayer/open-chrome` (the node
-  writes it the first time), the page goes to the Chrome that's running through `open -g -b com.google.Chrome`
-  instead, and macOS asks nothing. It drops Chrome's other arguments, so the page opens in the profile you used last.
-  To use another profile, keep Chrome open in it, or set Chrome's own binary
-  (`/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`) and accept the question at each connection.
+  writes it the first time), the page goes to the Chrome that's running through Launch Services (`open`) instead, and
+  macOS asks nothing. The opener is also what puts Fleetlayer's browser bridge on the connection, which the
+  background tabs and `browser_focus` need. It opens Google Chrome; for another browser set `FLEETLAYER_CHROME` in
+  `env:` to its app (`/Applications/Google Chrome Beta.app`). On Linux set both: the opener as
+  `PLAYWRIGHT_MCP_EXECUTABLE_PATH` and the browser's program as `FLEETLAYER_CHROME` (`/usr/bin/google-chrome`); that
+  path hasn't been tested on a Linux desktop yet.
+- **`--background`:** Playwright MCP's own switch (0.0.86 or later, with version 0.5.0 or later of its extension and
+  Chrome 158 or later): tabs are created without being activated, and nothing focuses Chrome's window. By itself it
+  isn't enough, which is what the bridge is for (see [below](#in-the-background-and-in-front-on-purpose)).
 - **`{session}`:** replaced by the calling session's name, so each session gets its own tab group in Chrome.
 - **`--ignore-roots` and `cwd`:** Playwright MCP lets file arguments (uploads) reach anything under its working
   directory and the caller's MCP roots. An empty folder, and no roots from the caller, keep your home out of reach.
@@ -162,6 +170,43 @@ sessions that start after it: restart the ones already running.
 
 `fleetlayer-control tools` on the control plane lists every connection: who used which tool, and when.
 
+## In the background, and in front on purpose
+
+Without `--background`, every tab an agent opens becomes the tab in front, and Chrome's window is focused each time a
+session connects: with a few agents working, the tab you're typing in keeps being taken away. With it, nothing is
+activated, but that alone breaks the agents: Chrome gives a hidden tab no animation frames and drops its mouse and
+key input, so a click waits for the page to "be stable" until it times out, and typed keys are lost without an
+error.
+
+Fleetlayer closes both gaps without changing Playwright MCP or its extension. The Chrome opener starts a small bridge
+(part of `fleetlayer-node`) for each connection, which sits between Playwright MCP and the extension on the laptop
+and passes their messages through unchanged, adding two of its own:
+
+- **Focus emulation for every tab the session attaches** (Chrome's `Emulation.setFocusEmulationEnabled`). The hidden
+  tab then renders and takes clicks and keys like the one in front: clicking, typing, hovering, the clipboard,
+  snapshots and screenshots all work while you stay in your own tab.
+- **`Page.bringToFront` when the agent calls `browser_focus`.** The node adds that tool to the browser's list. It
+  brings the session's current tab to the front and takes no arguments. Agents are told (in the tool's description and
+  the `fleetlayer-browser` skill) to call it only when you asked to see or use the tab (to fill in a form, sign in,
+  create a credential) or are at your desk waiting for it. To take it away from agents altogether, add it to
+  `tools: deny:`.
+
+The connect page that starts each connection opens in the background too (the opener passes Chrome's
+`--open-in-background` on), and becomes the session's first tab.
+
+What stays true of background tabs:
+
+- **A page a session's tab opens in a window of its own** (`window.open` with a size) comes up in front for a moment:
+  Chrome focuses new windows itself.
+- **Pages see themselves as focused and visible** while a session is connected to them, including a tab of your own
+  that you drag into a session's group. A chat or mail site in such a tab may hold back its notifications.
+- **Timers in a hidden tab run slower** in Chrome (about once a second), which only matters to pages that animate or
+  poll on a timer.
+- **If Chrome isn't running,** the first connection starts it, with a new window.
+
+The bridge writes what it did (never a page's content, the token or a message) to
+`~/.local/state/fleetlayer/tools/browser.bridge.log`.
+
 The same mechanism shares other things on the laptop: [your screenshots and downloads](shared-folders.md), for example.
 
 ## Leftover tabs
@@ -191,5 +236,12 @@ If you only ever run one Claude account on one machine, Claude in Chrome is the 
 - **The connection drops after a few idle minutes:** a proxy in front of the control plane is closing idle WebSockets.
   Fleetlayer pings every 30 seconds, so any proxy idle timeout above that works. Traefik's default (180 seconds) is
   fine.
+- **Agents' tabs still take the tab you're in:** `--background` is missing from the tool's `args:`, or Playwright
+  MCP, its extension or Chrome is older than the versions above. A node from before the release that added the bridge
+  opens each connection's first tab in front too.
+- **Clicks time out ("waiting for element to be visible, enabled and stable") or typed text goes missing:** the tab is
+  hidden and the bridge isn't on the connection. `PLAYWRIGHT_MCP_EXECUTABLE_PATH` must name
+  `~/.local/state/fleetlayer/open-chrome`; the bridge's log says whether the extension connected through it.
+- **`browser_focus` answers that the connection "didn't go through Fleetlayer's browser bridge":** the same cause.
 - **Refused, with a reason:** the laptop is asleep, off the networks you listed, or the session isn't allowed. The
   refusal says which.

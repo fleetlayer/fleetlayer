@@ -3,6 +3,7 @@
 //! CLI on a local socket. Linking to the control plane comes next.
 
 mod act;
+mod browser_bridge;
 mod commands;
 mod config;
 mod deliver;
@@ -64,6 +65,14 @@ enum Command {
     },
     /// Stop the service and remove its file.
     Uninstall,
+    /// Run by Fleetlayer's Chrome opener for a shared browser: opens Playwright MCP's connect page and stays between
+    /// its extension and Playwright (`browser_bridge.rs`).
+    #[command(hide = true)]
+    BrowserBridge {
+        /// What Playwright MCP passes to the browser: its arguments, then the connect page's address.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 /// Everything the node's tasks share.
@@ -186,9 +195,17 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    // The bridge reads no config: it's started for one browser connection, by the opener.
+    let command = match cli.command.unwrap_or(Command::Run) {
+        Command::BrowserBridge { args } => {
+            return browser_bridge::run(args, browser_bridge::Settings::from_env()).await;
+        }
+        other => other,
+    };
     let path = cli.config.unwrap_or_else(config::default_path);
     let cfg = NodeConfig::load(&path)?;
-    match cli.command.unwrap_or(Command::Run) {
+    match command {
+        Command::BrowserBridge { .. } => unreachable!("handled above"),
         Command::Config => {
             println!("# {}", path.display());
             println!(

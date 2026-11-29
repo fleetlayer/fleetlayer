@@ -23,6 +23,15 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The shared browser's tabs work in the background, and come to the front only on purpose.** With `--background`
+  in the browser tool's arguments, agents' tabs open behind the tab you're in, and Chrome stays behind the app you're
+  using. A hidden tab used to be useless to an agent (Chrome drops its clicks and keys), so the node's Chrome opener
+  now starts a small bridge on each connection that turns on focus emulation for the session's tabs: clicks, typing
+  and screenshots work there. The node adds a `browser_focus` tool that brings a session's current tab to the front,
+  for when you asked to see or use it. Nothing in Playwright MCP or its extension is changed. To get it: add
+  `"--background"` to the tool's `args:` in node.yaml (the [browser guide](guides/browser.md)); the first connection
+  after upgrading rewrites `~/.local/state/fleetlayer/open-chrome`.
+
 ## v0.4.5 (29 November 2026)
 
 - **fleetlayer-spend reads the bills.** One plugin, on a billing node of its own, reads this month's spend and

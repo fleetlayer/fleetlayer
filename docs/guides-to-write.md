@@ -1096,3 +1096,17 @@ managers, machines that sleep.
   page; a plugin's access check could ask only about things a tenant owns, so a look-only `attach` question about a
   session was added. Written: `docs/plugins/pages.md` ("Chat"), `plugins/pages/skill/SKILL.md`. Still to write: a
   short guide section on turning chat on for an existing pages service (the delegate token, the grant, `control:`).
+- **Agents in your own browser keep taking the tab you're typing in.** Playwright MCP's extension mode activates
+  every tab it opens and focuses Chrome's window at each connection. Its `--background` switch (0.0.86, extension
+  0.5.0, Chrome 158 for the connect page) stops that, and then agents stop working: Chrome gives a hidden tab no
+  animation frames and drops its input, so `browser_click` times out on the "stable" check and typed keys vanish
+  without an error; and in background mode Playwright's relay answers `Page.bringToFront` itself, so no tab can be
+  shown on purpose. Solved without a fork: Fleetlayer's Chrome opener starts a bridge between Playwright's relay and
+  the extension (`fleetlayer-node browser-bridge`), which sends `Emulation.setFocusEmulationEnabled` for each tab the
+  session attaches and `Page.bringToFront` when the node's `browser_focus` tool asks. The node learns which tab is
+  the session's current one by having Playwright evaluate a marker string there and watching which tab the
+  evaluation goes to. Other footguns: the opener must pass Chrome's `--open-in-background` on, and on macOS the way to
+  pass arguments to a running Chrome without the "data from other apps" prompt is `open -n … --args`; a test Chrome
+  for Testing started without `--use-mock-keychain` raises a keychain prompt that takes the person's focus. Written:
+  `docs/guides/browser.md`, `skills/fleetlayer-browser/SKILL.md`, `crates/fleetlayer-node/src/browser_bridge.rs`.
+  Still to test: the Linux desktop path (`FLEETLAYER_CHROME`).
