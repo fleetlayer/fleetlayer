@@ -206,7 +206,8 @@ async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) 
     if session.meta.blocked_prompt().is_some() {
         return Err(busy(format!("{name} is waiting on a prompt: answer it first")));
     }
-    match input_line(&screen(peer, session.manager_session_id()).await?) {
+    // With its styles, so the grey suggestion Claude Code draws on an empty prompt isn't read as someone's typing.
+    match input_line(&screen(peer, session.manager_session_id(), true).await?) {
         Some(t) if t.is_empty() => {}
         Some(_) => {
             return Err(busy(format!(
@@ -223,8 +224,9 @@ async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) 
     )
     .await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
-    // Read again right before Enter: only a line that is exactly what was typed is submitted.
-    let line = input_line(&screen(peer, session.manager_session_id()).await?);
+    // Read again right before Enter: only a line that is exactly what was typed is submitted. A grey suggestion can
+    // still be drawn after it (Claude Code clears it only once the first key lands), and isn't part of the line.
+    let line = input_line(&screen(peer, session.manager_session_id(), true).await?);
     if !line.as_deref().is_some_and(|l| reads_as(l, text)) {
         // Someone typed in the same moment. Take back what was typed when it's at the end of the line (where the
         // cursor is), and leave the line alone otherwise, so their own text is never touched.
@@ -279,28 +281,121 @@ fn pasted_placeholder(s: &str) -> bool {
 
 /// What's in the input box at the bottom of a Claude Code screen (the `❯` line between the last two rules, its
 /// lines joined), `""` when it's empty, or None when no such box shows (a menu, another mode, another harness).
+///
+/// The screen may carry its styles as escape sequences (a session manager asked for them): then dim text in the box
+/// is left out. That's the grey suggestion Claude Code shows on an empty prompt (`❯ ` then the suggestion in SGR 2),
+/// which reads as typed text in plain text. A plain-text screen is read as it is.
 pub fn input_line(screen: &str) -> Option<String> {
-    let lines: Vec<&str> = screen.lines().collect();
+    let lines = styled_lines(screen);
+    let plain = |l: &[Cell]| l.iter().map(|c| c.ch).collect::<String>();
     // A named session shows its name in the top rule (`──── review ─`).
-    let rule = |l: &str| l.trim_start().starts_with("────────");
+    let rule = |l: &[Cell]| plain(l).trim_start().starts_with("────────");
     let bottom = lines.iter().rposition(|l| rule(l))?;
     let top = lines[..bottom].iter().rposition(|l| rule(l))?;
     let inside = &lines[top + 1..bottom];
-    let first = inside.first()?.trim_start().strip_prefix('❯')?;
-    let mut text: Vec<&str> = vec![first.trim()];
-    text.extend(inside[1..].iter().map(|l| l.trim()));
+    // The prompt mark itself counts however it's drawn; after it, only text that isn't dim.
+    let first = inside.first()?;
+    let mark = first.iter().position(|c| !c.ch.is_whitespace())?;
+    if first[mark].ch != '❯' {
+        return None;
+    }
+    let typed = |l: &[Cell]| l.iter().filter(|c| !c.dim).map(|c| c.ch).collect::<String>().trim().to_string();
+    let mut text = vec![typed(&first[mark + 1..])];
+    text.extend(inside[1..].iter().map(|l| typed(l)));
     Some(text.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"))
+}
+
+/// One character of a screen, and whether it's drawn dim (SGR 2).
+#[derive(Clone, Copy)]
+struct Cell {
+    ch: char,
+    dim: bool,
+}
+
+/// A screen's lines without their escape sequences, each character marked dim or not. Dim starts at SGR 2 and ends
+/// at SGR 0 (or an empty `ESC[m`) or 22, and carries over line ends. Colour arguments (`38;5;n`, `38;2;r;g;b`, and
+/// the same for 48 and 58) are skipped, so their numbers are never read as codes. Other escape sequences (cursor
+/// moves, OSC titles and links) and control characters are dropped. Plain text comes back as it is.
+fn styled_lines(screen: &str) -> Vec<Vec<Cell>> {
+    let mut lines = vec![vec![]];
+    let mut dim = false;
+    let mut chars = screen.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\n' => lines.push(vec![]),
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    let mut params = String::new();
+                    let mut end = None;
+                    for c in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&c) {
+                            end = Some(c);
+                            break;
+                        }
+                        params.push(c);
+                    }
+                    if end == Some('m') {
+                        dim = sgr_dim(&params, dim);
+                    }
+                }
+                // OSC: up to BEL or ST (ESC \\).
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                // A character set (`ESC ( B`) takes one more character.
+                Some('(' | ')' | '*' | '+') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            c if c.is_control() && c != '\t' => {}
+            c => lines.last_mut().expect("never empty").push(Cell { ch: c, dim }),
+        }
+    }
+    lines
+}
+
+/// Whether text is dim after one SGR sequence's parameters (`2`, `0;2`, `38;5;244`...).
+fn sgr_dim(params: &str, mut dim: bool) -> bool {
+    if params.is_empty() {
+        return false;
+    }
+    let mut codes = params.split(';');
+    while let Some(code) = codes.next() {
+        // `38:2:r:g:b` keeps its arguments in one parameter; only its first number is the code.
+        match code.split(':').next().unwrap_or("") {
+            "" | "0" | "22" => dim = false,
+            "2" => dim = true,
+            "38" | "48" | "58" if !code.contains(':') => match codes.next() {
+                Some("5") => {
+                    codes.next();
+                }
+                Some("2") => {
+                    codes.nth(2);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    dim
 }
 
 fn gone() -> RpcError {
     RpcError::new(code::PROMPT_GONE, "that prompt isn't showing any more (answered or gone)")
 }
 
-async fn screen(peer: &fleetlayer_plugin::Peer, session_id: &str) -> Result<String, RpcError> {
+/// A session's screen. `ansi` asks for it with its styles as escape sequences; a session manager that can't send
+/// them sends plain text, which every reader here takes too.
+async fn screen(peer: &fleetlayer_plugin::Peer, session_id: &str, ansi: bool) -> Result<String, RpcError> {
     let v: Value = peer
         .request_within(
             ext::method::SESSION_SCREEN,
-            &json!({"sessionId": session_id, "lines": 80}),
+            &json!({"sessionId": session_id, "lines": 80, "ansi": ansi}),
             Duration::from_secs(8),
         )
         .await?;
@@ -321,7 +416,7 @@ async fn answer(
         )));
     }
     let prompt = session.meta.blocked_prompt().filter(|p| p.id == prompt_id).ok_or_else(gone)?.clone();
-    let shown = screen(peer, session.manager_session_id()).await?;
+    let shown = screen(peer, session.manager_session_id(), false).await?;
     let menu = parse_menu(&shown);
     if !showing(&prompt, &shown, &menu) {
         return Err(gone());
@@ -332,7 +427,7 @@ async fn answer(
     // A form with several questions, or a multiple choice, ends on a review: submit it once it shows.
     if needs_review(&prompt) {
         tokio::time::sleep(Duration::from_millis(900)).await;
-        let review = screen(peer, session.manager_session_id()).await?;
+        let review = screen(peer, session.manager_session_id(), false).await?;
         if !review.contains("Submit answers") {
             return Err(RpcError::refused(
                 "the answers went in, but the form's review step didn't show: look at the session before answering again",
@@ -498,7 +593,7 @@ pub async fn fill_menus(node: std::sync::Arc<Node>) {
             // The menu draws a moment after the hook fires.
             for wait in [300, 1000, 2500] {
                 tokio::time::sleep(Duration::from_millis(wait)).await;
-                let Ok(text) = screen(&peer, session.manager_session_id()).await else { return };
+                let Ok(text) = screen(&peer, session.manager_session_id(), false).await else { return };
                 let menu = parse_menu(&text);
                 if !menu.is_empty() {
                     node.registry.set_prompt_options(&session.session_id, &prompt_id, menu, "screen").await;
@@ -556,6 +651,31 @@ mod tests {
         // Bash mode, a menu, or no box at all: not an empty prompt.
         assert_eq!(input_line(&screen("! ls")), None);
         assert_eq!(input_line("Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"), None);
+    }
+
+    #[test]
+    fn a_dim_suggestion_on_the_prompt_line_isnt_typed_text() {
+        let rule = "\u{1b}[2m\u{1b}[38;5;244m────────────────────────────────────────\u{1b}[0m";
+        let screen = |input: &str| format!("● Done.\n{rule}\n{input}\n{rule}\n  ⏵⏵ bypass permissions on\n");
+        // As herdr's `--format ansi` drew an idle session's prompt line with Claude Code's suggestion.
+        let idle = "❯\u{a0}\u{1b}[0m\u{1b}[2madd the go ahead rule to CLAUDE.md\u{1b}[0m";
+        assert_eq!(input_line(&screen(idle)).as_deref(), Some(""));
+        // The mark itself drawn dim, or in colour, still counts as the prompt.
+        assert_eq!(input_line(&screen("\u{1b}[2m❯ push\u{1b}[0m")).as_deref(), Some(""));
+        assert_eq!(input_line(&screen("\u{1b}[38;5;2m❯\u{1b}[39m /compact")).as_deref(), Some("/compact"));
+        // Typed text isn't dim, whatever its colour (a 2 inside a colour isn't dim).
+        assert_eq!(input_line(&screen("❯ \u{1b}[38;2;2;2;2mgo ahead\u{1b}[0m")).as_deref(), Some("go ahead"));
+        assert_eq!(input_line(&screen("❯ \u{1b}[1mgo\u{1b}[0m ahead")).as_deref(), Some("go ahead"));
+        // Dim ends at 22 or a reset, not before.
+        assert_eq!(input_line(&screen("❯ \u{1b}[2mhint\u{1b}[22mtyped")).as_deref(), Some("typed"));
+        assert_eq!(input_line(&screen("❯ \u{1b}[2;1mhint\u{1b}[1mstill\u{1b}[mtyped")).as_deref(), Some("typed"));
+        // Typed text with the rest of a suggestion after it: just the typed text, so it reads back before Enter.
+        let readback = "❯ From the Work tab: yes\u{1b}[2m, and push it\u{1b}[0m";
+        let line = input_line(&screen(readback));
+        assert_eq!(line.as_deref(), Some("From the Work tab: yes"));
+        assert!(reads_as(line.as_deref().unwrap(), "From the Work tab: yes"));
+        // A menu drawn with styles is still no prompt.
+        assert_eq!(input_line(&screen("\u{1b}[1m! ls\u{1b}[0m")), None);
     }
 
     #[test]

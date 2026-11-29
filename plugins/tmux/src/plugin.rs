@@ -389,7 +389,7 @@ async fn wait_ready(s: &Settings, pane: &str, harness: &str) -> Result<Option<St
         let Some(agent) = tmux::find_agent(p.pid, &procs) else { continue };
         let since = *seen.get_or_insert_with(tokio::time::Instant::now);
         let settled = since.elapsed() > Duration::from_secs(3);
-        let screen = s.tmux.screen(pane, 30).await.unwrap_or_default();
+        let screen = s.tmux.screen(pane, 30, false).await.unwrap_or_default();
         if harness == "claude" {
             let regs = tmux::claude_registrations(&s.claude_sessions).await;
             if let Some(r) = regs.iter().find(|r| r.pid == agent.pid) {
@@ -517,9 +517,10 @@ impl Handler for Shared {
                 let id = p["sessionId"].as_str().ok_or_else(|| RpcError::invalid_params("sessionId"))?.to_string();
                 let lines = p["lines"].as_u64().unwrap_or(60).clamp(1, 400);
                 let s = plugin.settings().await?;
+                let ansi = p["ansi"].as_bool().unwrap_or(false);
                 let pane = plugin.pane_of(peer, &id).await?;
-                let text = s.tmux.screen(&pane, usize::try_from(lines).unwrap_or(60)).await.map_err(failure)?;
-                Ok(json!({"text": text}))
+                let text = s.tmux.screen(&pane, usize::try_from(lines).unwrap_or(60), ansi).await.map_err(failure)?;
+                Ok(json!({"text": text, "ansi": ansi}))
             }
             _ => Err(RpcError::method_not_found(method)),
         }

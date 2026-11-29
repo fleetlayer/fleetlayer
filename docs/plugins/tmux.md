@@ -58,7 +58,8 @@ plugin types a message in only for agents with no channel of their own (Codex, f
 - **Blocked prompts and commands.** The node answers a prompt (`fleetlayer session answer`), types an allowed slash
   command (`fleetlayer session command`) or what a person said from the dashboard by reading the pane's screen and
   pressing keys in it, with the same checks as everywhere: only into the prompt that's showing, only into an empty
-  input line.
+  input line. For the input line it reads the pane with `capture-pane -e`, so the node can tell Claude Code's grey
+  prompt suggestion (dim text) from someone's typing.
 - **Starting and closing.** `fleetlayer session start` opens a new window in the `session` tmux session (made,
   detached, when it isn't there) with `new-window -d`, so no client switches to it. The agent starts through your
   login shell, so it finds what's on your PATH, with its arguments passed as they are, never spliced into shell text.

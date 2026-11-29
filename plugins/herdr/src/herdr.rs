@@ -640,14 +640,10 @@ pub async fn keys(herdr: &str, pane: &str, steps: &[ext::KeyStep]) -> Result<(),
     Ok(())
 }
 
-/// What a pane shows now, as plain text: the visible screen, its last `lines` lines (herdr can't read history while
-/// an agent is blocked at a menu, and the menu is on screen anyway).
-pub async fn screen(herdr: &str, pane: &str, lines: u64) -> Result<String, Failure> {
-    let n = lines.to_string();
-    let out = tokio::process::Command::new(herdr)
-        .args(["agent", "read", pane, "--source", "visible", "--lines", &n])
-        .kill_on_drop(true)
-        .output();
+/// What a pane shows now, as plain text or with its styles (`ansi`): the visible screen, its last `lines` lines (herdr
+/// can't read history while an agent is blocked at a menu, and the menu is on screen anyway).
+pub async fn screen(herdr: &str, pane: &str, lines: u64, ansi: bool) -> Result<String, Failure> {
+    let out = tokio::process::Command::new(herdr).args(screen_args(pane, lines, ansi)).kill_on_drop(true).output();
     let out = tokio::time::timeout(std::time::Duration::from_secs(5), out)
         .await
         .map_err(|_| Failure::Other(format!("{herdr} agent read didn't finish within 5 seconds")))?
@@ -656,6 +652,15 @@ pub async fn screen(herdr: &str, pane: &str, lines: u64) -> Result<String, Failu
         return Err(classify(herdr_error(&out.stderr)));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `herdr agent read`'s arguments: the visible screen, as plain text or with its styles (`--format ansi`: colours
+/// and dim text as escape sequences, so a grey prompt suggestion can be told from typed text).
+fn screen_args(pane: &str, lines: u64, ansi: bool) -> Vec<String> {
+    let format = if ansi { "ansi" } else { "text" };
+    ["agent", "read", pane, "--source", "visible", "--lines", &lines.to_string(), "--format", format]
+        .map(String::from)
+        .to_vec()
 }
 
 /// Close a tab.
@@ -734,6 +739,13 @@ mod tests {
             ]
         );
         assert_eq!(workspace_create(&open)[..4], ["workspace", "create", "--label", "fleetlayer"]);
+    }
+
+    #[test]
+    fn a_screen_read_asks_for_the_styles_only_when_wanted() {
+        let args = screen_args("w1:p2", 80, true);
+        assert_eq!(args, ["agent", "read", "w1:p2", "--source", "visible", "--lines", "80", "--format", "ansi"]);
+        assert_eq!(screen_args("w1:p2", 80, false)[7..], ["--format", "text"]);
     }
 
     #[test]

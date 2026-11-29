@@ -88,8 +88,9 @@ pub mod method {
     /// Node → session manager: press keys in a session, or type literal text (no Enter unless a key says so).
     /// `SessionKeys` → `{}`.
     pub const SESSION_KEYS: &str = "_fleetlayer.dev/session/keys";
-    /// Node → session manager: the last `lines` lines of a session's screen as plain text. `{sessionId, lines}` →
-    /// `{text}`.
+    /// Node → session manager: the last `lines` lines of a session's screen as plain text, or with its styles as
+    /// escape sequences when `ansi` is true and the manager can (it then answers `ansi: true`; one that can't sends
+    /// plain text). `{sessionId, lines, ansi?}` → `{text, ansi?}`.
     pub const SESSION_SCREEN: &str = "_fleetlayer.dev/session/screen";
     pub const READING_SUBSCRIBE: &str = "_fleetlayer.dev/reading/subscribe";
     pub const READING_UPDATE: &str = "_fleetlayer.dev/reading/update";

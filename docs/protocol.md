@@ -247,8 +247,10 @@ another node it goes through the control plane (`link/session_answer` → `link/
 `answer` on `<session>@<node>`, asked by default, and written to the audit log with what was picked. The session's
 node then reads the screen, and refuses with `-32015` unless that same prompt shows (an answered or replaced prompt
 is never answered again), and types the answer through its session manager: `_fleetlayer.dev/session/keys`
-`{sessionId, steps: [{key: "2"} | {text: "…"}]}`, with `_fleetlayer.dev/session/screen` `{sessionId, lines}` →
-`{text}` to read it (a manager announces both with `keys: true`). In Claude Code's menus a digit picks an option
+`{sessionId, steps: [{key: "2"} | {text: "…"}]}`, with `_fleetlayer.dev/session/screen` `{sessionId, lines, ansi?}` →
+`{text, ansi?}` to read it (a manager announces both with `keys: true`). With `ansi: true` a manager that can sends
+the screen with its styles as escape sequences and answers `ansi: true` (herdr's `--format ansi`, tmux's
+`capture-pane -e`); one that can't sends plain text, which the node reads too. In Claude Code's menus a digit picks an option
 (toggles one in a multiple choice, then Tab), free text is the "Type something" option, the text and Enter, and a form
 with several questions or a multiple choice ends on a review the node submits once it shows.
 
@@ -263,8 +265,10 @@ would, and presses Enter. The session's node allows only the commands in its `se
 written (default `[/compact, /clear]`; `[]` allows none). Arguments are refused: `/compact <instructions>` would let
 a caller steer the agent with words of its own. It types one only when the session is idle: refused with `-32012`
 while it's working, blocked on a prompt, or someone is typing in it. To know that, it reads the screen and finds
-Claude Code's input box (the `❯` line between the last two rules) empty; no box, no typing. Enter goes only when the
-box, read again right before, is exactly the command. When someone typed in the same moment, nothing is sent: the
+Claude Code's input box (the `❯` line between the last two rules) empty; no box, no typing. It asks for the screen
+with its styles and leaves out dim text (SGR 2) in the box: that's the grey suggestion Claude Code draws on an empty
+prompt, which in plain text looks just like typed text. Enter goes only when the box, read again right before (still
+leaving out a suggestion that hasn't cleared yet), is exactly the command. When someone typed in the same moment, nothing is sent: the
 node takes its own text back out when it sits at the end of the line, and otherwise leaves the line alone.
 
 From another node or a service, each command is its own approval by default (`ask:` with `for: once`, the person

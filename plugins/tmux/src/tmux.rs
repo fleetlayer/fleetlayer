@@ -176,7 +176,7 @@ impl Tmux {
             let reg = (harness == "claude").then(|| regs.iter().find(|r| r.pid == proc_.pid)).flatten();
             let mut status = reg.and_then(|r| r.status.as_deref()).map(registry_status);
             if status.is_none() {
-                let screen = self.screen(&p.id, 30).await.unwrap_or_default();
+                let screen = self.screen(&p.id, 30, false).await.unwrap_or_default();
                 status = Some(screen_status(&harness, &screen));
             }
             let session_id = match reg {
@@ -199,8 +199,8 @@ impl Tmux {
     }
 
     /// What a pane shows now, as plain text: the last `lines` lines of its visible screen.
-    pub async fn screen(&self, pane: &str, lines: usize) -> Result<String, Failure> {
-        let out = self.run(&["capture-pane", "-p", "-t", pane]).await?;
+    pub async fn screen(&self, pane: &str, lines: usize, ansi: bool) -> Result<String, Failure> {
+        let out = self.run(&screen_args(pane, ansi)).await?;
         Ok(last_lines(&out, lines))
     }
 
@@ -321,6 +321,17 @@ pub fn window_command(shell: &str, program: &str, args: &[String]) -> Vec<String
 }
 
 /// The last `n` lines of a capture, after its trailing blank lines (tmux prints every row of the pane).
+/// `capture-pane`'s arguments: the visible screen, as plain text or with its styles (`-e`: colours and dim text as
+/// escape sequences, so a grey prompt suggestion can be told from typed text).
+pub fn screen_args(pane: &str, ansi: bool) -> Vec<&str> {
+    let mut args = vec!["capture-pane", "-p"];
+    if ansi {
+        args.push("-e");
+    }
+    args.extend(["-t", pane]);
+    args
+}
+
 pub fn last_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let end = lines.iter().rposition(|l| !l.trim().is_empty()).map_or(0, |i| i + 1);
@@ -827,6 +838,12 @@ mod tests {
         assert_eq!(registry_status("shell"), Status::Idle);
         assert_eq!(registry_status("waiting"), Status::Blocked);
         assert_eq!(registry_status("napping"), Status::Unknown);
+    }
+
+    #[test]
+    fn a_screen_read_asks_for_the_styles_only_when_wanted() {
+        assert_eq!(screen_args("%3", true), ["capture-pane", "-p", "-e", "-t", "%3"]);
+        assert_eq!(screen_args("%3", false), ["capture-pane", "-p", "-t", "%3"]);
     }
 
     #[test]

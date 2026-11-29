@@ -1044,3 +1044,13 @@ managers, machines that sleep.
   closed tab's event names its agents' sessions only when they have IDs, so an unnamed session (`@<pane>`) stayed
   listed as idle until the plugin ended it too. Where it lives: `plugins/herdr/src/herdr.rs`. Still to write: the
   herdr guide's note on versions (stock vs a build with `tab create --agent`).
+- **Claude Code's grey prompt suggestions look like typed text to a screen reader.** An idle Claude Code session often
+  shows a suggestion on its empty prompt line (`❯ ` then, say, `add the rule to the docs` in grey). Read as plain text
+  (`herdr agent read`, `tmux capture-pane -p`), the line looks typed, so anything that checks "is the input line
+  empty?" before typing into a session (Fleetlayer's say and session commands, from the dashboard's Work tab too)
+  refused every idle session with a suggestion as "someone is typing". The suggestion is drawn dim (SGR 2), so the
+  node now asks the session manager for the screen with its styles (`ansi: true` on the screen method: herdr's
+  `--format ansi`, tmux's `capture-pane -e`) and leaves dim text out of the input box, before typing and on the re-read
+  just before Enter (the suggestion can still be drawn there until the first key lands). Where it lives:
+  `crates/fleetlayer-node/src/act.rs` (`input_line`), `docs/protocol.md`. Still to write: a note in the guide on
+  driving sessions from scripts, for anyone reading Claude Code's screen themselves.

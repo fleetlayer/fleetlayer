@@ -249,9 +249,10 @@ impl Handler for Shared {
                 let id = p["sessionId"].as_str().ok_or_else(|| RpcError::invalid_params("sessionId"))?.to_string();
                 let lines = p["lines"].as_u64().unwrap_or(60).clamp(1, 400);
                 let s = plugin.settings().await?;
+                let ansi = p["ansi"].as_bool().unwrap_or(false);
                 let pane = plugin.pane_of(&id).await?;
-                let text = herdr::screen(&s.program, &pane, lines).await.map_err(failure)?;
-                Ok(json!({"text": text}))
+                let text = herdr::screen(&s.program, &pane, lines, ansi).await.map_err(failure)?;
+                Ok(json!({"text": text, "ansi": ansi}))
             }
             ext::method::SESSION_DELIVER => {
                 let d: Deliver = params(p)?;
