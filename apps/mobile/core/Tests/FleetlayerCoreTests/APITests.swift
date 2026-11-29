@@ -138,3 +138,75 @@ private func body(_ request: APIRequest) -> String {
         #expect(await Client(Scripted { _ in (409, #"{"error":"outcome_unknown"}"#) }).say(message) == .outcomeUnknown)
     }
 }
+
+/// What a scripted control plane was sent, and what it answers next.
+private final class Line: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [(Int, String)?]
+    private(set) var sent: [String] = []
+    private(set) var saves = 0
+
+    init(_ answers: [(Int, String)?]) { self.answers = answers }
+
+    func answer(_ request: APIRequest) throws -> (Int, String) {
+        lock.lock()
+        defer { lock.unlock() }
+        struct Said: Decodable { var messageId: String }
+        sent.append((try? JSONDecoder().decode(Said.self, from: request.body ?? Data()))?.messageId ?? "?")
+        guard let next = answers.isEmpty ? (200, "{}") : answers.removeFirst() else { throw Offline() }
+        return next
+    }
+
+    func saved() {
+        lock.lock()
+        saves += 1
+        lock.unlock()
+    }
+}
+
+@Suite struct Senders {
+    private func message(_ id: String, to: String = "api@server") -> OutboxMessage {
+        OutboxMessage(id: id, to: to, text: "go", createdAt: Date(timeIntervalSince1970: 0), ifStatusChangedAt: nil)
+    }
+
+    @Test func eachSessionsMessagesGoInOrderAndABusyOneWaitsItsTurn() async {
+        // api is working when its first message arrives; ci's goes through.
+        let line = Line([(409, #"{"code":-32012,"message":"working"}"#), (200, "{}")])
+        let sender = Sender(Client(Scripted { try line.answer($0) }), outbox: Outbox()) { _ in line.saved() }
+        await sender.enqueue(message("a1-000000"))
+        await sender.enqueue(message("a2-000000"))
+        await sender.enqueue(message("c1-000000", to: "ci@laptop"))
+        #expect(await sender.drain() == true)
+        #expect(line.sent == ["a1-000000", "c1-000000"], "a2 never overtakes a1")
+        #expect(await sender.outbox.messages.map(\.id) == ["a1-000000", "a2-000000"])
+        #expect(await sender.drain() == false)
+        #expect(line.sent == ["a1-000000", "c1-000000", "a1-000000", "a2-000000"])
+        #expect(await sender.outbox.messages.isEmpty && line.saves == 3 + 8)
+    }
+
+    @Test func noAnswerMeansTheSameIDAgainAndAHeldMessageStopsItsSession() async {
+        let line = Line([nil, (200, #"{"repeat":true}"#), (409, #"{"error":"moved_on"}"#)])
+        let sender = Sender(Client(Scripted { try line.answer($0) }), outbox: Outbox()) { _ in }
+        await sender.enqueue(message("a1-000000"))
+        #expect(await sender.drain() == true)
+        #expect(await sender.outbox.messages[0].unanswered)
+        await sender.enqueue(message("a2-000000"))
+        await sender.enqueue(message("a3-000000"))
+        #expect(await sender.drain() == false, "a2 is held for the person: nothing to try again by itself")
+        #expect(line.sent == ["a1-000000", "a1-000000", "a2-000000"])
+        #expect(await sender.outbox.messages.map(\.state) == [.held(.movedOn), .queued])
+        await sender.change { $0.sendAnyway("a2-000000", newID: "unused") }
+        #expect(await sender.drain() == false)
+        #expect(await sender.outbox.messages.isEmpty && line.sent.suffix(2) == ["a2-000000", "a3-000000"])
+    }
+
+    @Test func aMessageOnItsWayWhenTheAppClosedGoesAgain() async {
+        var saved = Outbox()
+        saved.enqueue(message("a1-000000"))
+        saved.sending("a1-000000")
+        let line = Line([])
+        let sender = Sender(Client(Scripted { try line.answer($0) }), outbox: saved) { _ in }
+        #expect(await sender.drain() == false)
+        #expect(line.sent == ["a1-000000"])
+    }
+}
