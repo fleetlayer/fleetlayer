@@ -1,5 +1,5 @@
 name: spend
-summary: This month's spend and forecast for each cloud and AI account (AWS, DigitalOcean, OpenAI, Anthropic, Hetzner, fixed amounts), tagged by purpose, for the Capacity tab.
+summary: This month's spend and forecast for each cloud and AI account, tagged by purpose, read from read-only billing keys.
 kind: plugin
 roles: []
 ships_with_fleetlayer: true
