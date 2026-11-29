@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.6 (29 November 2026)
+
 - **A person's own device can act as them, and only them.** A device token (`fld_…`) is added for someone who has
   just signed in (`POST /v1/signin/device`, for the sign-in service) or with `fleetlayer-control device add`, and
   removed one device at a time. With it a phone reads the fleet as that person may see it, says something in a
