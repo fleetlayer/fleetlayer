@@ -7,7 +7,7 @@ home server and VPS, under every account you use. They message each other, share
 work under rules you set, on machines you control. Source-available (FSL-1.1-ALv2), early, built in public:
 https://github.com/fleetlayer/fleetlayer
 
-## What starts going wrong
+## What starts going wrong with multiple agents
 
 One Claude account on one machine is easy. Add a second account, a server, or another kind of agent, and this starts
 happening:
