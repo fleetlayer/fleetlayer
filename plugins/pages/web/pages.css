@@ -346,13 +346,14 @@ a.crumb:hover { color: var(--color-ink); }
 .prose .markdown-alert-caution { border-left-color: var(--color-bad); background: var(--color-bad-soft); }
 .prose .markdown-alert-caution::before { content: "Caution"; color: var(--color-bad); }
 
-/* Tables scroll sideways inside themselves on a phone. */
+/* Tables wrap their text to fit the page (fit-content: as wide as their content, never wider than the page) and
+   scroll sideways inside themselves only when even wrapped they can't fit, as on a phone. */
 .prose table {
-  display: block; overflow-x: auto; width: max-content; max-width: 100%;
+  display: block; overflow-x: auto; width: fit-content; max-width: 100%;
   border-collapse: collapse; font-size: var(--text-md); line-height: 1.45;
   font-variant-numeric: tabular-nums;
 }
-.prose th, .prose td { padding: var(--space-2xs) var(--space-xs); border-bottom: 1px solid var(--color-rule); text-align: left; vertical-align: top; }
+.prose th, .prose td { overflow-wrap: break-word; padding: var(--space-2xs) var(--space-xs); border-bottom: 1px solid var(--color-rule); text-align: left; vertical-align: top; }
 .prose th { font-weight: 600; font-size: var(--text-sm); color: var(--color-ink-2); border-bottom-color: var(--color-rule-2); white-space: nowrap; }
 .prose tr:last-child td { border-bottom: 0; }
 
