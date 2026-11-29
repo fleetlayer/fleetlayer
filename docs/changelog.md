@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.5 (29 November 2026)
+
 - **fleetlayer-spend reads the bills.** One plugin, on a billing node of its own, reads this month's spend and
   forecast from AWS Cost Explorer, DigitalOcean, OpenAI and Anthropic, estimates Hetzner Cloud from its servers and
   prices, and takes fixed amounts for bills with no API. Each account carries purpose tags (`agents`, `ci`,
