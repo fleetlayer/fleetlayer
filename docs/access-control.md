@@ -74,12 +74,17 @@ Saying something in a session as the person (`POST /v1/sessions/say` `{to, text,
 takes it as the person's own words, approvals included. So it takes a delegate token acting for a signed-in person
 (the `Fleetlayer-Person` header, as the dashboard sends), is decided as that person's `attach` on the session (by
 default, people may on sessions of nodes they own), is audited as them with the exact text, and arrives as
-`From <from>: <text>`, `from` being `the Work tab`, `the dashboard` (the default) or `the phone`. The text is one line
+`From <from>: <text>`, `from` being `the Work tab`, `the dashboard` (the default), `the phone` or `a page` (a
+page's [chat](plugins/pages.md#chat)). The text is one line
 and can't start with `/` or `!`. A send token, an agent or a node can't say anything. Whoever holds a delegate token
 can speak as any member with `attach` on a session, with no fresh passkey, so a service holding one runs under its
 own Unix user with the token out of agents' reach. Both routes are rate-limited: 20 a minute per caller, 10 a
 minute per session, answered with 429 (`-32016`) past either; a try the node refuses as busy (409) did nothing and
-doesn't count.
+doesn't count. A `speak` token does the same for a service that only speaks for people (a page's chat): it says and
+resumes as the person it names, reads the fleet's sessions, and nothing else. Either token resumes a session for the
+person it names (`POST /v1/sessions/resume`
+`{node, sessionId}`): checked as their `start` and `read` on `<sessionId>@<node>`, like any resume, rate-limited the same
+way, and audited as them.
 
 For the same reason, a node always sees, messages and drives its own sessions with no policy check: a message to a
 session on the same node is delivered straight to it, and so is `fleetlayer attach`. `message`, `read` and `attach`

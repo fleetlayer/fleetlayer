@@ -19,6 +19,8 @@ by Fleetlayer's pages plugin behind one sign-in.
 - **`fleetlayer-pages` hosts whatever is there.** There's no publish step and nothing to build. A page's address
   follows from its path (`/<space>/<folder>/`), so the agent that wrote it knows its link, and an open page reloads by
   itself when its files change.
+- **A page has a chat with the agent that made it** once pages runs with Fleetlayer's sign-in and a delegate token:
+  select text, ask for a change, and the answer comes back beside the page ([Chat](../plugins/pages.md#chat)).
 - **People sign in once and read the spaces they're allowed.** A login key lets whoever has it read every space.
   With `signin:` set, people sign in with Fleetlayer's sign-in instead, and each reads the spaces the access policy
   gives them ([Sign-in](sign-in.md)).

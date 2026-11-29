@@ -564,6 +564,23 @@ enum PagesCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+    /// Answer in a page's chat (what the person sees beside the page): say what changed, in Markdown. `-` reads the
+    /// text from stdin.
+    Reply {
+        /// The page, `<space>/<folder>` (`personal/2026-11-29-signing-qa`).
+        page: String,
+        text: String,
+        /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
+    /// A page's chat so far, oldest first, with each quote in full and where it is in the page.
+    Chat {
+        /// The page, `<space>/<folder>`.
+        page: String,
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1845,7 +1862,33 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         | Command::Lease { .. }
         | Command::Presence(_)
         | Command::Attach { .. }
-        | Command::Pages { .. } => {}
+        | Command::Pages { command: PagesCommand::Push { .. } } => {}
+        Command::Pages { command: PagesCommand::Reply { page, text, why } } => {
+            let text = if text == "-" {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+                s
+            } else {
+                text
+            };
+            let v: Value = peer
+                .request("node/pages_chat", &json!({"page": page, "text": text, "why": why, "caller": caller()}))
+                .await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!("Posted in the chat of {page}.");
+            }
+        }
+        Command::Pages { command: PagesCommand::Chat { page, why } } => {
+            let v: Value =
+                peer.request("node/pages_chat", &json!({"page": page, "why": why, "caller": caller()})).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                print!("{}", pages::chat_text(&v));
+            }
+        }
         Command::Commands { node } => {
             let v: Value = peer.request("node/me", &json!({"caller": caller()})).await?;
             if cli.json {

@@ -16,6 +16,7 @@
 
 mod apps;
 mod auth;
+mod chat;
 use fleetlayer_oidc as oidc;
 mod receive;
 mod render;
@@ -63,6 +64,13 @@ struct Config {
     login_hint: Option<String>,
     #[serde(default)]
     heartbeat: Option<Heartbeat>,
+    /// Chat with a page's agent from the page: the control plane and this service's delegate token
+    /// (`docs/plugins/pages.md`, "Chat"). No chat when absent.
+    #[serde(default)]
+    control: Option<chat::ControlConfig>,
+    /// Where the service keeps its state (page chats). Default: `~/.local/state/fleetlayer/pages`.
+    #[serde(default)]
+    state_dir: Option<PathBuf>,
 }
 
 /// The sign-in service, and this site's client there.
@@ -152,6 +160,18 @@ fn build(
         None => None,
     };
     let checker = peer.map(|p| auth::Checker::Node(p.clone()));
+    let chat = match &cfg.control {
+        Some(ctl) => {
+            anyhow::ensure!(
+                peer.is_some() && cfg.signin.is_some(),
+                "chat (control:) needs pages to run under a node, with signin: it speaks as the signed-in person"
+            );
+            let state =
+                cfg.state_dir.as_ref().map_or_else(|| home.join(".local/state/fleetlayer/pages"), |d| expand(home, d));
+            Some(Arc::new(chat::Chat::new(chat::Control::new(ctl, home)?, &state)?))
+        }
+        None => None,
+    };
     let app = web::App {
         spaces: cfg.spaces,
         auth: auth::Auth::new(key, oidc, checker)?,
@@ -161,6 +181,7 @@ fn build(
         base_url: cfg.base_url.map(|b| b.trim_end_matches('/').to_string()),
         apps_domain: cfg.apps_domain.map(|d| d.trim_matches('.').to_ascii_lowercase()),
         broker: apps::Broker::default(),
+        chat,
     };
     let heartbeat = cfg.heartbeat.map(|h| Heartbeat { token_file: expand(home, &h.token_file), ..h });
     Ok((Arc::new(app), cfg.listen, heartbeat))
@@ -214,6 +235,24 @@ async fn run(
         // So `fleetlayer pages push` from other machines finds these spaces.
         let spaces: Vec<&String> = app.spaces.keys().collect();
         peer.notify(ext::method::PAGES_SPACES, &json!({ "spaces": spaces }));
+        if let Some(chat) = app.chat.clone() {
+            // Status changes as they happen; the fleet is read too, so without the grant it's only slower.
+            match peer
+                .request_within::<_, Value>(
+                    ext::method::EVENT_SUBSCRIBE,
+                    &json!({"channel": "session.status"}),
+                    Duration::from_secs(15),
+                )
+                .await
+            {
+                Ok(_) => tracing::info!("page chats follow session.status"),
+                Err(e) => tracing::warn!(
+                    "page chats can't subscribe to session.status ({}): statuses update every 10 seconds instead",
+                    e.message
+                ),
+            }
+            tokio::spawn(chat.run(app.clone()));
+        }
     }
     let a = app.clone();
     tokio::spawn(async move {
@@ -234,6 +273,7 @@ async fn run(
 #[derive(Default)]
 struct Plugin {
     started: Mutex<bool>,
+    app: Mutex<Option<Arc<web::App>>>,
 }
 
 struct Shared(Arc<Plugin>);
@@ -253,6 +293,7 @@ impl Handler for Shared {
                 let mut started = self.0.started.lock().await;
                 if !*started {
                     *started = true;
+                    *self.0.app.lock().await = Some(app.clone());
                     let peer = peer.clone();
                     tokio::spawn(async move {
                         if let Err(e) = run(app, listen, heartbeat, Some(peer)).await {
@@ -280,18 +321,33 @@ impl Handler for Shared {
                 })
             }
             ext::method::PING => Ok(json!({})),
+            ext::method::EVENT_DELIVER => {
+                if let Some(chat) = self.0.app.lock().await.as_ref().and_then(|a| a.chat.clone())
+                    && p["event"]["channel"] == "session.status"
+                {
+                    chat.saw_event(&p);
+                }
+                Ok(json!({}))
+            }
+            ext::method::PAGES_CHAT => {
+                let req: fleetlayer_protocol::link::PagesChatServe = params(p)?;
+                let app =
+                    self.0.app.lock().await.clone().ok_or_else(|| RpcError::not_here("pages isn't serving yet"))?;
+                web::agent_chat(&app, req).await
+            }
             _ => Err(RpcError::method_not_found(method)),
         }
     }
 }
 
-/// `fleetlayer-pages receive --space <space> --name <name> [--new] [--date YYYY-MM-DD] [--caller <tab@node>]`: one push on stdin and
+/// `fleetlayer-pages receive --space <space> --name <name> [--new] [--date YYYY-MM-DD] [--caller <tab@node>] [--untrusted]`: one push on stdin and
 /// stdout (`receive.rs`). The node that hosts the space starts it for `link/pages_serve`, with the plugin's config as
 /// JSON in `FLEETLAYER_PAGES_CONFIG`.
 fn receive_main(args: &[String]) -> i32 {
     let mut space = None;
     let mut name = None;
     let mut caller = String::from("-");
+    let mut untrusted = false;
     let mut new = false;
     let mut date: Option<String> = None;
     let mut it = args.iter();
@@ -300,6 +356,7 @@ fn receive_main(args: &[String]) -> i32 {
             "--space" => space = it.next().cloned(),
             "--name" => name = it.next().cloned(),
             "--caller" => caller = it.next().cloned().unwrap_or_default(),
+            "--untrusted" => untrusted = true,
             "--date" => date = it.next().cloned(),
             "--new" => new = true,
             other => {
@@ -352,6 +409,17 @@ fn receive_main(args: &[String]) -> i32 {
     let stdin = std::io::stdin();
     match receive::run(&req, &mut stdin.lock(), &mut out) {
         Ok(done) => {
+            // Who pushed it, for the page's chat: in the service's state folder, out of the agents' reach.
+            if cfg.control.is_some() {
+                let state = cfg
+                    .state_dir
+                    .as_ref()
+                    .map_or_else(|| home.join(".local/state/fleetlayer/pages"), |d| expand(&home, d));
+                let folder = done["folder"].as_str().unwrap_or_default();
+                if let Err(e) = chat::record_push(&state, &space, folder, &caller, untrusted) {
+                    eprintln!("fleetlayer-pages receive: recording who pushed {space}/{folder}: {e}");
+                }
+            }
             eprintln!(
                 "fleetlayer-pages receive: {caller} pushed {space}/{} ({} written, {} kept, {} removed)",
                 done["folder"].as_str().unwrap_or_default(),

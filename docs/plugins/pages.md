@@ -69,6 +69,15 @@ What this shows, from when and from where, in one paragraph: this paragraph is t
 - **No raw HTML and no scripts.** HTML in Markdown is shown as text. For a chart, render an image.
 - Images are files in the page's folder: JPEG (quality about 82) for screenshots, PNG where it matters, SVG, WebP,
   GIF, AVIF. Images from other sites aren't loaded.
+- **Who made it**, for the page's [chat](#chat): frontmatter above the title, which isn't shown. `session` is the
+  agent's address (`fleetlayer me` prints it). The title rule reads "the first line after the frontmatter".
+
+  ```markdown
+  ---
+  session: review@server
+  ---
+  # Signing flow: QA on the new editor
+  ```
 
 ### `index.html`, for a mock-up
 
@@ -80,6 +89,8 @@ change.
   and the file is served with a policy that forbids scripts, so nothing would run anyway.
 - Its own files (CSS, images, fonts) by relative path from the page's folder. Nothing from other sites.
 - A `<title>`: it's the page's title in the list. `<meta name="description" content="…">` is its summary.
+- `<meta name="fleetlayer-session" content="review@server">` names who made it, for its chat. A mock-up's
+  chat takes no quotes: its frame runs no scripts, so text selected inside it can't be sent.
 
 ### Problems are shown on the page
 
@@ -106,6 +117,89 @@ Replacing a file under the same name works too: links to the page's own files ca
 the file's size and modification time), and a mock-up's frame one from its whole folder, so a new screenshot gets a new
 URL and the browser fetches it instead of showing the copy it already has. Keep writing the files you link as they
 are: the version is added when the page is shown.
+
+## Chat
+
+Each page can have a chat with the agent that made it. Select text and choose **Chat about this** (on a phone, the
+button appears at the bottom of the screen), type, and press Return: the agent gets your words with the quote and where
+it is in the file, makes the change if you ask for one, and answers in a sidebar beside the page. The page updates as
+it changes. The **Chat** button in the bar opens and closes the sidebar, with a dot when there's an answer you haven't
+seen. With the sidebar open, a selection shows as "Quoted text: …" above the box and goes with your next message.
+
+The sidebar shows the agent as **Idle**, **Working**, **Needs you in its terminal** (it's waiting on a question there)
+or **Offline**. A message sent while it works says "Sends when it's idle" and goes the moment it's idle. Offline shows
+when it stopped and a **Resume** button, which starts the same session again with its conversation. Resume uses the
+session ID the fleet last showed at that address, never one a page names; a session the pages service never saw
+running can't be resumed from the page.
+
+What the agent receives, typed into its session as you:
+
+```
+From a page: [personal/2026-11-29-signing-qa, index.md line 13, under "Desktop", quoted: "The phone layout clips the signature box"] Fix this for 320 pixels too.
+```
+
+- **Your words are yours to the agent.** They go in through [say](../access-control.md), as the signed-in person, so
+  a change you ask for counts as yours, approvals included. The line is built by the pages service from the file on
+  disk, never by the browser: it finds the selection in the block it came from and writes the file, the lines and the
+  heading itself. A selection from a block that's no longer in the file (the page changed since) is refused, and you
+  select it again; one it can't find word for word in its block (across a footnote mark, say) is sent with the
+  block's place, as `near index.md line N`.
+- **The quote** travels in the same line, up to 300 characters, JSON-quoted so it stays one line (curly quote marks
+  and line separators become plain ones, so a page can't make its quote look closed). The agent reads a longer one in
+  full with `fleetlayer pages chat`. In a space marked `untrusted`, or on a page pushed by an agent that
+  reads outside input, the quote is marked as outside data: you chose it, but its words aren't yours.
+- **Who the page's agent is:** its frontmatter ([above](#indexmd)), or, for a page sent with `fleetlayer pages push`,
+  whoever pushed it (recorded by the pages service in its own state folder, from the caller the control plane
+  checked; the frontmatter wins). Agents can write the vault, so frontmatter alone is only a claim. The service
+  believes the page's session when one of these holds, and otherwise the page gets a problem in its box and no chat:
+  1. it pushed the page;
+  2. the space lists it in `sessions:` (`["*@triage"]`, `["review@server"]`); a list decides alone;
+  3. the space isn't marked `untrusted`, lists no sessions, nobody else pushed the page, and the access policy lets
+     that session write the page without asking.
+
+  So in an `untrusted` space, only listed sessions and pushes get a chat, and a page can't point your words at a
+  session of its choosing. List each space's sessions when the policy asks before agents write pages (the default
+  for a fleet with approvals).
+- **Who may chat:** whoever may read the page and `attach` to its session (by default, the person whose machine the
+  session runs on). Nobody else sees the button. Saying something is checked again by the control plane as your
+  `attach` and recorded in its audit log with the exact line; Resume is checked as your `start` on the session.
+- **Agents answer** with `fleetlayer pages reply <space>/<folder> "…"` (Markdown, up to 8,000 bytes), allowed by the
+  same right as `pages push` (`write` on the page), and read the history with `fleetlayer pages chat <space>/<folder>`
+  (`read`). Replies are limited to 20 a minute per session. A reply from a session other than the page's own says so,
+  and one from a session that reads outside input (the policy's `untrusted:`) is marked as outside data, in the
+  sidebar and in `pages chat`. Replies show without raw HTML or images, and with links only to http, https and mailto.
+- **History** is kept by the pages service in its state folder, never in the vault, so an agent writing files can't
+  put words in your mouth. Up to 1,000 messages a page; up to 30 waiting at once; a message still waiting after a day
+  is given up on, and says so. Before a waiting message goes, the page must still name that session, believed; signing
+  out drops what you left waiting.
+
+To turn it on, give the pages service a `speak` token and the `event.subscribe` grant (it follows `session.status`;
+without the grant it reads the fleet every few seconds instead):
+
+```sh
+fleetlayer-control token add pages-chat --scope speak     # on the control plane; shown once
+```
+
+```yaml
+plugins:
+  - name: pages
+    command: fleetlayer-pages
+    grants: [access.check, event.subscribe]
+    config:
+      # … as below, with signin set
+      control:
+        url: https://control.example
+        token_file: /etc/fleetlayer-pages/speak-token    # 0600, readable by this service's user only
+      state_dir: ~/.local/state/fleetlayer/pages             # the default: page chats' history
+```
+
+> [!IMPORTANT]
+> A `speak` token does three things and nothing else: says something in a session and resumes one as the person it
+> names (any member the policy lets attach to or start that session, without a fresh passkey), and reads the fleet's
+> sessions. It can't decide approvals or read events, people or the audit log, unlike a `delegate` token. The pages
+> service already runs under a Unix user of its own; keep the token file where no agent can read it. The service
+> refuses a token file others can read. Chat needs sign-in through Fleetlayer (`signin:`), so `fleetlayer up`'s laptop
+> setup, which uses the login key, has none.
 
 ## Running it
 
@@ -143,8 +237,9 @@ such as `fleetlayer-gateway` routes `pages.<domain>` and every app to it.
 a page format change locally.
 
 Space fields: `dir` (its pages), `title`, `owner` and `tenant` (labels only: pages doesn't read them; who may read a
-space comes from the policy's `owners:` and `allow:`, under [Sign-in](#sign-in)), `apps` (its apps folder) and
-`untrusted` (its agent reads outside input: its apps can't reach other sites and open behind a notice).
+space comes from the policy's `owners:` and `allow:`, under [Sign-in](#sign-in)), `apps` (its apps folder),
+`untrusted` (its agent reads outside input: its apps can't reach other sites and open behind a notice; its pages' chat
+speaks only to listed or pushing sessions) and `sessions` (the sessions whose pages these are, for [chat](#chat)).
 
 ### Moving it
 
@@ -154,7 +249,8 @@ and routes `pages` on this machine's gateway to it ([Moving a piece](../guides/m
 - **Settings** are the plugin's section of the node's config: nothing about the machine is assumed. The addresses
   (`base_url`, `apps_domain`) and folders are settings; the move rewrites the folders for the other machine's home
   and `listen` for its address.
-- **State:** the login file. Sessions are kept in memory, so moving signs everyone out once.
+- **State:** the login file, and with chat the state folder (its history and push records) and the token file. Sessions are
+  kept in memory, so moving signs everyone out once.
 - **The vault folders move with the share**, not with the service: a space folder the other machine already has
   (mounted or synced, with its `.fleetlayer-space` marker) is left alone; one it hasn't is copied.
 
@@ -259,6 +355,9 @@ and the state is tied to the browser that started the sign-in by a cookie. The I
   limits on where styles, images and fonts come from), so an SVG or an HTML file opened directly can't run anything.
   Paths are checked inside the space's folder, symbolic links included.
 - Markdown is rendered with raw HTML turned into text and links limited to safe schemes.
+- Chat requests are JSON only, and need the page's own origin (exactly `base_url`'s) and a token derived from the
+  sign-in cookie, sent in a header. The cookie's SameSite=Strict isn't enough on its own: apps live on a sibling
+  subdomain, the same "site" to a browser, and run scripts.
 
 ### Monitoring
 

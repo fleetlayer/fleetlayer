@@ -37,6 +37,11 @@ pub struct SpaceConfig {
     /// a notice first.
     #[serde(default)]
     pub untrusted: bool,
+    /// The sessions whose pages these are (`tab@node`, `*@node`): a page's chat speaks only to one of them. Without a
+    /// list, a page's session is believed when the policy lets it write the page (never in an `untrusted` space), or
+    /// when it pushed the page.
+    #[serde(default)]
+    pub sessions: Vec<String>,
 }
 
 /// A space name: lower case letters, digits and hyphens, not starting with `_` or `.` (those paths are the app's).
@@ -228,6 +233,7 @@ mod tests {
             tenant: None,
             apps: None,
             untrusted: false,
+            sessions: vec![],
         }
     }
 

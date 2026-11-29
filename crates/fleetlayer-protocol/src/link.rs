@@ -93,6 +93,13 @@ pub mod method {
     pub const PAGES_OPEN: &str = "link/pages_open";
     /// Control plane → node: receive a page push into one of its spaces on stream `streamId`. `PagesServe` → `{}`.
     pub const PAGES_SERVE: &str = "link/pages_serve";
+    /// Node → control plane: a session posts a reply in a page's chat, or reads its history (`fleetlayer pages reply`,
+    /// `fleetlayer pages chat`), after `write` (a reply) or `read` (the history) on `page:<space>/<folder>`.
+    /// `PagesChat` → the pages plugin's answer.
+    pub const PAGES_CHAT: &str = "link/pages_chat";
+    /// Control plane → node: pass a chat reply or history read to the pages plugin that hosts the space.
+    /// `PagesChatServe` → the plugin's answer.
+    pub const PAGES_CHAT_SERVE: &str = "link/pages_chat_serve";
     /// Node → control plane: start or resume a session on another node, after `start` on `<tab>@<node>`.
     /// `SessionStart` → `SessionStarted`.
     pub const SESSION_START: &str = "link/session_start";
@@ -560,6 +567,40 @@ pub struct PagesOpen {
     pub justification: Option<String>,
 }
 
+/// `link/pages_chat`: a session replies in a page's chat (`text`), or reads its history (no `text`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagesChat {
+    pub space: String,
+    /// The page's folder (`2026-11-29-signing-qa`).
+    pub folder: String,
+    /// The calling session's name (its tab), or `-` for a shell.
+    pub caller: String,
+    /// The reply, Markdown. None reads the history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justification: Option<String>,
+}
+
+/// `link/pages_chat_serve` (and the plugin's `_fleetlayer.dev/pages/chat`): what reaches the pages service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagesChatServe {
+    pub space: String,
+    pub folder: String,
+    /// `<tab>@<node>` of the caller, as the control plane recorded it.
+    pub caller: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The caller reads outside input (the policy's `untrusted:`): its reply is outside data.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
+}
+
+/// The longest chat reply, in bytes.
+pub const PAGES_REPLY_MAX: usize = 8000;
+
 /// `link/pages_serve`: the hosting node receives the push on stream `streamId`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -573,6 +614,9 @@ pub struct PagesServe {
     pub date: Option<String>,
     /// `<tab>@<node>` of the caller.
     pub caller: String,
+    /// The caller reads outside input (the policy's `untrusted:`): the page's words are outside data to its chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
 }
 
 /// What a session start or resume asks for, wherever it runs.

@@ -42,6 +42,18 @@ Most releases need only the installer or a node's own update. These need more, o
   and longest wait, and the agent-hours lost to callers blocked on `--wait`, next to what one more slot would cost
   (`extra_capacity` on the kind). The capacity plugin keeps an hourly history and forecasts when each disk will fill
   at the last week's rate (a disk within three days of full makes its machine strained) and the week's memory peak.
+- **Chat with the agent that made a page, from inside the page.** Select text on a page, choose "Chat about this",
+  type and press Return: the agent gets your words with the quote and where it is in the file, makes the change, and
+  answers in a sidebar beside the page. The sidebar shows whether the agent is idle, working or offline, and resumes a
+  stopped session with its conversation. A page names its agent in its frontmatter (`session:`), and `fleetlayer pages
+  push` records it by itself; agents answer with `fleetlayer pages reply` and read the chat with `fleetlayer pages
+  chat`. Your words go in through say, as yours, so a requested change counts as yours; messages sent while the agent
+  works wait and go when it's idle. Needs `control:` in the pages config (a new `speak` token, which only
+  says, resumes and reads the fleet) and sign-in through Fleetlayer. In a space marked `untrusted`, a page's chat speaks
+  only to sessions the space lists (`sessions:`) or that pushed the page. New in the control plane: the `speak` token
+  scope (a migration rebuilds the tokens table), `POST /v1/sessions/resume` (a person resumes a session by its ID),
+  `a page` as a place a person says something from, `link/pages_chat`, and a look-only access check of a person's
+  `attach` on a session. [How](plugins/pages.md#chat)
 - **Leases admit work by headroom.** A kind of lease can start its leases only while a machine has room: its state
   from the capacity plugin (ok or busy), memory free, on power, and the person away or asleep. So a laptop takes builds
   while it's idle and stops before it runs short. Losing room never ends a held lease: holders get one message to

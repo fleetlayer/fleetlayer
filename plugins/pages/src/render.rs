@@ -45,6 +45,8 @@ pub struct Rendered {
     /// The body's HTML, without the title and summary (Markdown pages only).
     pub body: String,
     pub problems: Vec<Problem>,
+    /// Who made it, as the file says (not yet believed: see `chat::page_session`).
+    pub front: Front,
 }
 
 fn options() -> Options {
@@ -256,48 +258,89 @@ fn figure(img: &Img, class: &str) -> String {
     )
 }
 
+/// Who made a page, from its frontmatter (`session:` in `index.md`, `<meta name="fleetlayer-session"
+/// content="<tab>@<node>">` in `index.html`). Only the words: whether the pages service believes them is
+/// decided elsewhere (`chat::page_session`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Front {
+    pub session: Option<String>,
+}
+
+/// The frontmatter at the top of a Markdown file (`---` lines around `key: value` lines), and where the body starts.
+/// No closing `---` means there's no frontmatter: the file renders as it is.
+pub fn split_front(src: &str) -> (Front, usize) {
+    let first = if src.starts_with("---\n") {
+        4
+    } else if src.starts_with("---\r\n") {
+        5
+    } else {
+        return (Front::default(), 0);
+    };
+    let mut front = Front::default();
+    let mut at = first;
+    for line in src[first..].split_inclusive('\n') {
+        let t = line.trim_end_matches(['\n', '\r']);
+        at += line.len();
+        if t == "---" || t == "..." {
+            return (front, at);
+        }
+        if let Some((k, v)) = t.split_once(':') {
+            let v = v.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string();
+            let v = Some(v).filter(|v| !v.is_empty());
+            if k.trim() == "session" {
+                front.session = v;
+            }
+        }
+    }
+    (Front::default(), 0)
+}
+
 /// Renders a Markdown page. `space` is the space's folder on disk, `page` the page's folder relative to it.
+///
+/// Each top-level block of the body carries `data-src="<start>-<end>"`, its byte range in the file, so a selection
+/// in the browser can be found again in the file (`locate`).
 pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
     let mut problems = vec![];
     let mut raw_html = false;
+    let (front, off) = split_front(src);
+    let body_src = &src[off..];
 
-    // First pass: neutralise raw HTML and unsafe links, check local files.
+    // First pass: neutralise raw HTML and unsafe links, check local files. `ranges[i]` is where `events[i]` is in the
+    // body.
     let mut events: Vec<Event> = vec![];
-    for ev in Parser::new_ext(src, options()) {
+    let mut ranges: Vec<std::ops::Range<usize>> = vec![];
+    for (ev, range) in Parser::new_ext(body_src, options()).into_offset_iter() {
         let ev = match ev {
             Event::Html(h) | Event::InlineHtml(h) => {
                 raw_html = true;
                 Event::Text(h)
             }
-            Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
-                match classify(&dest_url, page) {
-                    Dest::External => {}
-                    Dest::Local(rel) => {
-                        // A link to a folder (another page) needs no file check beyond existing.
-                        let meta = check_local(space, &rel, "link", &dest_url, false, &mut problems);
-                        let dest_url = versioned(dest_url, meta);
-                        events.push(Event::Start(Tag::Link { link_type, dest_url, title, id }));
-                        continue;
-                    }
-                    Dest::Outside => {
-                        problems.push(Problem::new(format!("The link {dest_url} points outside your pages folder.")))
-                    }
-                    Dest::Refused => {
-                        problems.push(Problem::new(format!(
-                            "The link {dest_url} isn't allowed (http, https, mailto or a relative path only)."
-                        )));
-                        events.push(Event::Start(Tag::Link { link_type, dest_url: CowStr::Borrowed("#"), title, id }));
-                        continue;
-                    }
+            Event::Start(Tag::Link { link_type, dest_url, title, id }) => match classify(&dest_url, page) {
+                Dest::External => Event::Start(Tag::Link { link_type, dest_url, title, id }),
+                Dest::Local(rel) => {
+                    // A link to a folder (another page) needs no file check beyond existing.
+                    let meta = check_local(space, &rel, "link", &dest_url, false, &mut problems);
+                    let dest_url = versioned(dest_url, meta);
+                    Event::Start(Tag::Link { link_type, dest_url, title, id })
                 }
-                Event::Start(Tag::Link { link_type, dest_url, title, id })
-            }
+                Dest::Outside => {
+                    problems.push(Problem::new(format!("The link {dest_url} points outside your pages folder.")));
+                    Event::Start(Tag::Link { link_type, dest_url, title, id })
+                }
+                Dest::Refused => {
+                    problems.push(Problem::new(format!(
+                        "The link {dest_url} isn't allowed (http, https, mailto or a relative path only)."
+                    )));
+                    Event::Start(Tag::Link { link_type, dest_url: CowStr::Borrowed("#"), title, id })
+                }
+            },
             Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
                 match classify(&dest_url, page) {
                     Dest::Local(rel) => {
                         let meta = check_local(space, &rel, "image", &dest_url, true, &mut problems);
                         let dest_url = versioned(dest_url, meta);
                         events.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
+                        ranges.push(range);
                         continue;
                     }
                     Dest::External => problems.push(Problem::new(format!(
@@ -313,6 +356,7 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
             e => e,
         };
         events.push(ev);
+        ranges.push(range);
     }
     if raw_html {
         problems.push(Problem::new("The page has raw HTML, which is shown as text: use Markdown only."));
@@ -370,9 +414,45 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
         }
     }
 
-    // Second pass: emit HTML, with image-only paragraphs as figures and galleries.
+    // Second pass: emit HTML one top-level block at a time, each marked with its place in the file.
     let mut body = String::new();
-    let rest = &events[start..];
+    let mut i = start;
+    while i < events.len() {
+        let j = block_end(&events, i);
+        let html = block_html(&events[i..j]);
+        let (a, b) = (off + ranges[i].start, off + ranges[i].end.max(ranges[j - 1].end));
+        body.push_str(&with_src(&html, a, b));
+        i = j;
+    }
+
+    Rendered { kind: Kind::Markdown, title, summary, body, problems, front }
+}
+
+/// The index just past the top-level block that starts at `i`: its matching end, or `i + 1` for an event that is a
+/// block of its own (a rule, text left from raw HTML).
+fn block_end(events: &[Event], i: usize) -> usize {
+    if !matches!(events[i], Event::Start(_)) {
+        return i + 1;
+    }
+    let mut depth = 0usize;
+    for (k, e) in events.iter().enumerate().skip(i) {
+        match e {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => {
+                depth -= 1;
+                if depth == 0 {
+                    return k + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    events.len()
+}
+
+/// One block's HTML, with image-only paragraphs as figures and galleries, and every image opening in the lightbox.
+fn block_html(rest: &[Event]) -> String {
+    let mut body = String::new();
     let mut i = 0;
     let mut pending: Vec<Event> = vec![];
     while i < rest.len() {
@@ -409,8 +489,172 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
         i += 1;
     }
     pulldown_cmark::html::push_html(&mut body, pending.into_iter());
+    body
+}
 
-    Rendered { kind: Kind::Markdown, title, summary, body, problems }
+/// `html` with `data-src="<a>-<b>"` on its first element, or wrapped in a paragraph that carries it.
+fn with_src(html: &str, a: usize, b: usize) -> String {
+    let attr = format!(r#" data-src="{a}-{b}""#);
+    let bytes = html.as_bytes();
+    if bytes.first() == Some(&b'<') && bytes.get(1).is_some_and(u8::is_ascii_alphabetic) {
+        let name_end = 1 + html[1..].find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(html.len() - 1);
+        let mut out = String::with_capacity(html.len() + attr.len());
+        out.push_str(&html[..name_end]);
+        out.push_str(&attr);
+        out.push_str(&html[name_end..]);
+        return out;
+    }
+    if html.trim().is_empty() {
+        return html.to_string();
+    }
+    format!("<p{attr}>{html}</p>\n")
+}
+
+/// Where a quote is in a Markdown file: its lines (1-based) and the heading it's under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located {
+    pub first_line: usize,
+    pub last_line: usize,
+    pub heading: Option<String>,
+    /// The quote was found word for word in the block (else the place is the block's).
+    pub exact: bool,
+}
+
+/// Finds `quote` (text selected in the browser) inside the block at `src[a..b]`, as rendered text: Markdown marks,
+/// link targets and line breaks don't count, and runs of white space are one space. `hint` is the selection's offset in
+/// the block's text, to choose between repeats. None when the range isn't a block of this file (the page changed).
+pub fn locate(src: &str, a: usize, b: usize, quote: &str, hint: Option<usize>) -> Option<Located> {
+    let (_, off) = split_front(src);
+    if a < off || b > src.len() || a >= b || !src.is_char_boundary(a) || !src.is_char_boundary(b) {
+        return None;
+    }
+    let body = &src[off..];
+    let (ba, bb) = (a - off, b - off);
+    let mut heading: Option<String> = None;
+    let mut in_heading: Option<String> = None;
+    let mut is_block = false;
+    // The block's text, and where each piece of it came from.
+    let mut plain = String::new();
+    let mut pieces: Vec<(usize, std::ops::Range<usize>)> = vec![];
+    for (ev, r) in Parser::new_ext(body, options()).into_offset_iter() {
+        if r.start < ba {
+            match &ev {
+                Event::Start(Tag::Heading { level, .. }) if *level != HeadingLevel::H1 => {
+                    in_heading = Some(String::new())
+                }
+                Event::Text(t) | Event::Code(t) => {
+                    if let Some(h) = in_heading.as_mut() {
+                        h.push_str(t)
+                    }
+                }
+                Event::End(TagEnd::Heading(_)) => {
+                    if let Some(h) = in_heading.take() {
+                        heading = Some(h.trim().to_string()).filter(|h| !h.is_empty());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if r.start == ba && r.end == bb {
+            is_block = true;
+        }
+        if r.start >= ba && r.end <= bb {
+            match &ev {
+                Event::Text(t) | Event::Code(t) => {
+                    pieces.push((plain.len(), r.clone()));
+                    plain.push_str(t);
+                }
+                Event::SoftBreak | Event::HardBreak => plain.push(' '),
+                Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::TableCell | TagEnd::Heading(_)) => {
+                    plain.push(' ')
+                }
+                _ => {}
+            }
+        }
+    }
+    if !is_block {
+        return None;
+    }
+    let line_of = |at: usize| src.as_bytes()[..at.min(src.len())].iter().filter(|&&c| c == b'\n').count() + 1;
+    let block = |exact| Located {
+        first_line: line_of(a),
+        last_line: line_of(b.saturating_sub(1).max(a)),
+        heading: heading.clone(),
+        exact,
+    };
+    // White space collapsed, with each kept character's place in `plain`.
+    let (norm, map) = collapse(&plain);
+    let (q, _) = collapse(quote.trim());
+    if q.is_empty() {
+        return Some(block(false));
+    }
+    let mut found: Vec<usize> = norm.match_indices(&q).map(|(i, _)| i).collect();
+    if found.is_empty() {
+        return Some(block(false));
+    }
+    if let Some(h) = hint {
+        found.sort_by_key(|&i| map.get(i).copied().unwrap_or(0).abs_diff(h));
+    }
+    let start = map[found[0]];
+    let end = map[(found[0] + q.len()).saturating_sub(1).min(map.len() - 1)];
+    let to_src = |p: usize| {
+        let i = pieces.partition_point(|(s, _)| *s <= p).saturating_sub(1);
+        pieces.get(i).map_or(ba, |(s, r)| (r.start + (p - s)).min(r.end.saturating_sub(1)).max(r.start))
+    };
+    Some(Located {
+        first_line: line_of(off + to_src(start)),
+        last_line: line_of(off + to_src(end)),
+        heading,
+        exact: true,
+    })
+}
+
+/// `s` with runs of white space as one space, and for each byte of the result, the byte of `s` it came from.
+fn collapse(s: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(s.len());
+    let mut map = Vec::with_capacity(s.len());
+    let mut space = false;
+    for (i, ch) in s.char_indices() {
+        if ch.is_whitespace() {
+            if !space && !out.is_empty() {
+                out.push(' ');
+                map.push(i);
+            }
+            space = true;
+            continue;
+        }
+        space = false;
+        let mut buf = [0u8; 4];
+        for _ in ch.encode_utf8(&mut buf).bytes() {
+            map.push(i);
+        }
+        out.push(ch);
+    }
+    if out.ends_with(' ') {
+        out.pop();
+        map.pop();
+    }
+    (out, map)
+}
+
+/// An agent's chat reply as HTML: Markdown with raw HTML shown as text, links only to http, https and mailto, and
+/// images shown as their alt text (nothing is loaded from a reply).
+pub fn chat_html(src: &str) -> String {
+    let events = Parser::new_ext(src, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).map(|ev| match ev {
+        Event::Html(h) | Event::InlineHtml(h) => Event::Text(h),
+        Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
+            let l = dest_url.trim().to_ascii_lowercase();
+            let ok = l.starts_with("https://") || l.starts_with("http://") || l.starts_with("mailto:");
+            let dest_url = if ok { dest_url } else { CowStr::Borrowed("#") };
+            Event::Start(Tag::Link { link_type, dest_url, title, id })
+        }
+        Event::Start(Tag::Image { .. }) => Event::Text(CowStr::Borrowed("[image: ")),
+        Event::End(TagEnd::Image) => Event::Text(CowStr::Borrowed("]")),
+        e => e,
+    });
+    let mut out = String::new();
+    pulldown_cmark::html::push_html(&mut out, events);
+    out
 }
 
 /// Finds the text of the first `<tag ...>…</tag>`, case-insensitively.
@@ -428,13 +672,18 @@ fn decode_entities(s: &str) -> String {
 
 /// The `content` of `<meta name="description">`.
 fn meta_description(html: &str) -> Option<String> {
+    meta_named(html, "description")
+}
+
+/// The `content` of `<meta name="<name>">`.
+fn meta_named(html: &str, name: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let mut from = 0;
     while let Some(p) = lower[from..].find("<meta") {
         let at = from + p;
         let end = at + lower[at..].find('>')?;
         let tag = &lower[at..end];
-        if tag.contains("name=\"description\"") || tag.contains("name='description'") {
+        if tag.contains(&format!("name=\"{name}\"")) || tag.contains(&format!("name='{name}'")) {
             let raw = &html[at..end];
             let lraw = &lower[at..end];
             let c = lraw.find("content=")? + "content=".len();
@@ -531,7 +780,13 @@ pub fn html(src: &str, space: &Path, page: &Path) -> Rendered {
             Dest::Refused => problems.push(Problem::new(format!("The mock-up refers to {r}, which isn't allowed."))),
         }
     }
-    Rendered { kind: Kind::Html, title, summary: meta_description(src), body: String::new(), problems }
+    let front = meta_named(src, "fleetlayer-session")
+        .map(|v| {
+            let mut w = v.split_whitespace();
+            Front { session: w.next().map(str::to_string) }
+        })
+        .unwrap_or_default();
+    Rendered { kind: Kind::Html, title, summary: meta_description(src), body: String::new(), problems, front }
 }
 
 pub(crate) fn has_event_handler(lower: &str) -> bool {
@@ -590,6 +845,7 @@ pub fn page(space: &Path, page: &Path) -> Rendered {
         summary: None,
         body: String::new(),
         problems: vec![Problem::new("The folder has neither index.md nor index.html.")],
+        front: Front::default(),
     }
 }
 
@@ -619,7 +875,7 @@ mod tests {
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         assert!(!r.body.contains("Signing QA"));
         assert!(!r.body.contains("What this shows"));
-        assert!(r.body.contains("<h2>Desktop</h2>"));
+        assert!(r.body.contains(">Desktop</h2>"));
     }
 
     #[test]
@@ -635,7 +891,7 @@ mod tests {
     #[test]
     fn consecutive_images_make_a_gallery_with_captions() {
         let r = md("# T\n\nS.\n\n![Light](img/a.jpg)\n![Dark](img/b.jpg)\n");
-        assert!(r.body.contains(r#"<div class="gallery">"#), "{}", r.body);
+        assert!(r.body.contains(r#" class="gallery">"#), "{}", r.body);
         assert_eq!(r.body.matches(r#"<figure class="shot">"#).count(), 2);
         assert!(r.body.contains("<figcaption>Light</figcaption>"));
         assert!(r.body.contains(r#"<a class="lb" href="img/a.jpg?v="#), "{}", r.body);
@@ -645,13 +901,13 @@ mod tests {
     #[test]
     fn an_image_on_its_own_is_a_single_figure_and_inline_stays_inline() {
         let r = md("# T\n\nS.\n\n![One](img/a.jpg)\n\nSee ![tiny](img/b.jpg) here.\n");
-        assert!(r.body.contains(r#"<figure class="single">"#));
+        assert!(r.body.contains(r#" class="single">"#));
         let d = space();
         let v = file_version(&std::fs::metadata(d.path().join("p/img/b.jpg")).unwrap());
         let r = markdown("# T\n\nS.\n\nSee ![tiny](img/b.jpg) here.\n", d.path(), Path::new("p"));
         assert!(
             r.body.contains(&format!(
-                r#"<p>See <a class="lb" href="img/b.jpg?v={v}"><img src="img/b.jpg?v={v}" alt="tiny" />"#
+                r#">See <a class="lb" href="img/b.jpg?v={v}"><img src="img/b.jpg?v={v}" alt="tiny" />"#
             )),
             "{}",
             r.body
@@ -732,7 +988,7 @@ mod tests {
     fn callouts_tables_and_task_lists_render() {
         let r = md("# T\n\nS.\n\n> [!WARNING]\n> Careful.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n");
         assert!(r.body.contains("markdown-alert-warning"), "{}", r.body);
-        assert!(r.body.contains("<table>"));
+        assert!(r.body.contains("<table data-src="));
         assert!(r.body.contains("checkbox"));
     }
 
@@ -779,5 +1035,84 @@ mod tests {
     fn percent_encoded_paths_resolve() {
         assert_eq!(classify("img/my%20shot.jpg", Path::new("p")), Dest::Local(PathBuf::from("p/img/my shot.jpg")));
         assert_eq!(classify("a%2", Path::new("p")), Dest::Local(PathBuf::from("p/a%2")));
+    }
+
+    #[test]
+    fn frontmatter_names_the_session_and_isnt_shown() {
+        let src = "---\nsession: review@agents\nsession_id: \"4f0c-9a\"\nother: x\n---\n# T\n\nS.\n\nBody.\n";
+        let r = md(src);
+        assert_eq!(r.front.session.as_deref(), Some("review@agents"));
+        assert_eq!(r.title.as_deref(), Some("T"), "the title is the first line after the frontmatter");
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert!(!r.body.contains("review@agents"));
+        // No closing line: not frontmatter.
+        assert_eq!(split_front("---\nsession: a@b\n# T\n").1, 0);
+        let h = html(
+            "<title>M</title><meta name=\"fleetlayer-session\" content=\"mock@laptop abc-1\">",
+            Path::new("/x"),
+            Path::new("p"),
+        );
+        assert_eq!(h.front.session.as_deref(), Some("mock@laptop"));
+    }
+
+    #[test]
+    fn every_top_level_block_carries_its_place_in_the_file() {
+        let src = "---\nsession: a@b\n---\n# T\n\nS.\n\n## Part\n\nOne **two** three.\n\n---\n\n- a\n- b\n";
+        let r = md(src);
+        let spans: Vec<(usize, usize)> = r
+            .body
+            .match_indices("data-src=\"")
+            .map(|(i, m)| {
+                let rest = &r.body[i + m.len()..];
+                let v = &rest[..rest.find('"').unwrap()];
+                let (a, b) = v.split_once('-').unwrap();
+                (a.parse().unwrap(), b.parse().unwrap())
+            })
+            .collect();
+        assert_eq!(spans.len(), 4, "{}", r.body);
+        assert!(src[spans[0].0..spans[0].1].starts_with("## Part"));
+        assert!(src[spans[1].0..spans[1].1].starts_with("One **two**"));
+        assert!(src[spans[3].0..spans[3].1].starts_with("- a"));
+    }
+
+    #[test]
+    fn a_quote_is_found_in_its_block_across_markdown_marks() {
+        let src = "# T\n\nS.\n\n## The answers\n\nToday every **MFA** method\nis good. And [a link](https://x.example) here.\n\nOther.\n";
+        let r = md(src);
+        let span = r
+            .body
+            .match_indices("data-src=\"")
+            .map(|(i, m)| {
+                let rest = &r.body[i + m.len()..];
+                let (a, b) = rest[..rest.find('"').unwrap()].split_once('-').unwrap();
+                (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap())
+            })
+            .find(|(a, _)| src[*a..].starts_with("Today"))
+            .unwrap();
+        let (a, b) = span;
+        let at = locate(src, a, b, "every MFA method is good", None).unwrap();
+        assert_eq!((at.first_line, at.last_line, at.exact), (7, 8, true));
+        assert_eq!(at.heading.as_deref(), Some("The answers"));
+        let at = locate(src, a, b, "a link here", None).unwrap();
+        assert_eq!(at.first_line, 8);
+        // Not found word for word: the block's place.
+        let at = locate(src, a, b, "nowhere in it", None).unwrap();
+        assert_eq!((at.first_line, at.last_line, at.exact), (7, 8, false));
+        // A range that isn't a block of this file: the page changed.
+        assert!(locate(src, a + 1, b, "every", None).is_none());
+        assert!(locate(src, a, src.len() + 5, "every", None).is_none());
+    }
+
+    #[test]
+    fn a_chat_reply_renders_without_html_scripts_or_images() {
+        let h = chat_html(
+            "Done: **bold** <script>x</script> [ok](https://a.example) [no](javascript:alert(1)) ![pic](https://t.example/p.png)",
+        );
+        assert!(h.contains("<strong>bold</strong>"));
+        assert!(h.contains("&lt;script&gt;"));
+        assert!(h.contains(r#"href="https://a.example""#));
+        assert!(!h.contains("javascript:"));
+        assert!(!h.contains("<img"));
+        assert!(h.contains("[image: pic]"), "{h}");
     }
 }

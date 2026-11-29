@@ -926,6 +926,7 @@ impl Handler for FromNode {
                 answer(&crate::authz::access_check(app, &self.node, &req).await?)
             }
             l::method::PAGES_OPEN => answer(&crate::pages::open(app, tenant, &self.node, params(p)?).await?),
+            l::method::PAGES_CHAT => answer(&crate::pages::chat(app, tenant, &self.node, params(p)?).await?),
             l::method::ROLE_ACTIVATE => {
                 let req: l::RoleActivate = params(p)?;
                 let who = format!("{}@{}", req.caller, self.node);

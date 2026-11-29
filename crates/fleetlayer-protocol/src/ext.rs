@@ -103,6 +103,9 @@ pub mod method {
     /// Plugin → node (notification): the pages spaces this plugin hosts, `{spaces: [name]}`, replacing its earlier list,
     /// so `fleetlayer pages push` from other machines reaches them. The node drops them when the plugin exits.
     pub const PAGES_SPACES: &str = "_fleetlayer.dev/pages/spaces";
+    /// Node → plugin: a session replies in a page's chat or reads its history, already allowed by the control plane
+    /// (`link::PagesChatServe` → the plugin's answer: `{posted}` or `{session, messages}`).
+    pub const PAGES_CHAT: &str = "_fleetlayer.dev/pages/chat";
 }
 
 pub mod meta_key {

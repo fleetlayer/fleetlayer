@@ -59,6 +59,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::ACCESS_CHECK, None),
     (m::PAGES_SPACES, None),
     (m::PAGES_OPEN, Some("write")),
+    // `write` on `page:<space>/<folder>` for a reply, `read` for the history (`pages::chat`).
+    (m::PAGES_CHAT, Some("write")),
     (m::SESSION_START, Some("start")),
     // `start` on the new session, and `read` on the old one when someone else hands it off (`handoffs::start`).
     (m::SESSION_HANDOFF, Some("start")),
@@ -389,6 +391,21 @@ pub async fn check_as(
     tenant: &crate::directory::Tenant,
     req: &fleetlayer_protocol::link::AccessCheck,
 ) -> Result<fleetlayer_protocol::link::AccessDecision, RpcError> {
+    // One question about a session, only looked at: may this person attach to it (and so say something in it)? A
+    // page's chat asks it before showing a person the chat; saying anything is checked again when it's said.
+    if req.can == "attach" && crate::directory::is_agent_side(&req.to) && !req.to.contains(':') {
+        let Some(h) = tenant.handles.get(&req.who) else {
+            return Err(RpcError::invalid_params("only a person's attach on a session can be asked about"));
+        };
+        if !req.peek {
+            return Err(RpcError::invalid_params("attach on a session is only looked at: send peek"));
+        }
+        // Only yes or no: no approval request IDs, and no renewal of an approval in use (looking isn't using).
+        let allowed =
+            matches!(dry(app, &tenant.id, &format!("person:{h}"), "attach", &req.to).await, Dry::Allowed { .. });
+        let reason = if allowed { "allowed" } else { "not allowed" };
+        return Ok(fleetlayer_protocol::link::AccessDecision { allowed, reason: reason.into(), ..Default::default() });
+    }
     if !crate::directory::is_tenant_thing(&req.to) || req.to.starts_with("person:") {
         return Err(RpcError::invalid_params(format!(
             "{} isn't something a tenant owns: ask about service:…, page:… or app:…",
@@ -1833,6 +1850,7 @@ mod tests {
             m::ACCESS_CHECK,
             m::PAGES_SPACES,
             m::PAGES_OPEN,
+            m::PAGES_CHAT,
             m::SESSION_START,
             m::SESSION_HANDOFF,
             m::HANDOFF_GET,

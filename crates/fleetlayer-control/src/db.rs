@@ -257,8 +257,8 @@ pub async fn add_owned_token(
 ) -> anyhow::Result<String> {
     anyhow::ensure!(valid_name(name), "a token name is letters, digits, - and _");
     anyhow::ensure!(
-        matches!(scope, "read" | "admin" | "send" | "approve" | "delegate"),
-        "a scope is read, admin, send, approve or delegate"
+        matches!(scope, "read" | "admin" | "send" | "approve" | "delegate" | "speak"),
+        "a scope is read, admin, send, approve, delegate or speak"
     );
     anyhow::ensure!(
         (scope == "approve") == owner.is_some(),

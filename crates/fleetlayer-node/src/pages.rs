@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fleetlayer_plugin::Peer;
-use fleetlayer_protocol::link::{self as l, PagesOpen, PagesServe, ToolOpened};
+use fleetlayer_protocol::ext;
+use fleetlayer_protocol::link::{self as l, PagesChat, PagesChatServe, PagesOpen, PagesServe, ToolOpened};
 use fleetlayer_protocol::rpc::RpcError;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -54,6 +55,9 @@ pub async fn serve(node: Arc<Node>, req: PagesServe) -> Result<Value, RpcError> 
         plugin.ok_or_else(|| RpcError::not_here(format!("{} hosts no pages space {}", node.name, req.space)))?;
     let mut args = vec!["receive".to_string(), "--space".into(), req.space.clone(), "--name".into(), req.name.clone()];
     args.extend(["--caller".into(), req.caller.clone()]);
+    if req.untrusted {
+        args.push("--untrusted".into());
+    }
     if req.new {
         args.push("--new".into());
     }
@@ -94,6 +98,47 @@ pub async fn serve(node: Arc<Node>, req: PagesServe) -> Result<Value, RpcError> 
         }
     });
     Ok(json!({}))
+}
+
+// ---------------------------------------------------------------- chat
+
+/// A chat reply or history read the control plane allowed: to the pages plugin hosting the space.
+pub async fn chat_serve(node: &Node, req: PagesChatServe) -> Result<Value, RpcError> {
+    for p in &node.plugins {
+        if p.pages_spaces().await.contains(&req.space) {
+            let peer = p.peer().await.ok_or_else(|| RpcError::not_here("the pages plugin isn't running"))?;
+            return peer.request_within(ext::method::PAGES_CHAT, &req, Duration::from_secs(15)).await;
+        }
+    }
+    Err(RpcError::not_here(format!("{} hosts no pages space {}", node.name, req.space)))
+}
+
+/// `node/pages_chat` from the CLI (`fleetlayer pages reply|chat`): `{page: "<space>/<folder>", text?, why?}` from the
+/// calling session, through the control plane.
+pub async fn chat(
+    node: &Node,
+    page: &str,
+    text: Option<String>,
+    why: Option<String>,
+    caller: String,
+) -> Result<Value, RpcError> {
+    let (space, folder) = page
+        .trim_matches('/')
+        .split_once('/')
+        .ok_or_else(|| RpcError::invalid_params("say the page as <space>/<folder>"))?;
+    let peer = node
+        .link
+        .peer()
+        .await
+        .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
+    let req = PagesChat { space: space.into(), folder: folder.into(), caller, text, justification: why };
+    peer.request_within(l::method::PAGES_CHAT, &req, Duration::from_secs(30)).await.map_err(|e| {
+        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
+            RpcError::refused("the control plane is too old for page chat: update it")
+        } else {
+            e
+        }
+    })
 }
 
 // ---------------------------------------------------------------- pushing, on the CLI's node

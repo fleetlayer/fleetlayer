@@ -179,4 +179,368 @@
   }
 
   markTall(document);
+
+  // ---------------------------------------------------------------- chat with the page's agent
+
+  const chatPage = document.body.dataset.chat;
+  if (chatPage) startChat(chatPage);
+
+  function startChat(page) {
+    const session = document.body.dataset.chatSession;
+    const token = document.body.dataset.chatToken;
+    const me = document.body.dataset.chatMe;
+    const quotes = document.body.dataset.chatQuotes === "1";
+    const api = `/_/chat/${page.split("/").map(encodeURIComponent).join("/")}`;
+    let state = { status: "gone", messages: [], canResume: false };
+    let seenAgent = -1;
+    let pendingQuote = null;
+    let starting = false;
+
+    const icon = (name) => {
+      const paths = {
+        chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
+        x: '<path d="M6 6l12 12M18 6 6 18"/>',
+        send: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+      };
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
+    };
+
+    // The header button.
+    const toggle = el("button", "btn btn-ghost btn-sm chat-toggle");
+    toggle.type = "button";
+    toggle.setAttribute("aria-pressed", "false");
+    toggle.setAttribute("aria-label", `Chat with ${session}`);
+    toggle.innerHTML = `${icon("chat")}<span class="live-label">Chat</span><span class="unread" hidden></span>`;
+    const end = document.querySelector(".appbar-end");
+    end?.insertBefore(toggle, end.querySelector("form"));
+    const unread = toggle.querySelector(".unread");
+
+    // The sidebar.
+    const side = el("aside", "chat");
+    side.setAttribute("aria-label", `Chat with ${session}`);
+    side.innerHTML = `
+      <div class="chat-head"><div class="chat-who"><b></b><span class="status" data-s="gone"><span class="status-dot"></span><span class="status-label"></span></span></div>
+      <button class="btn btn-ghost icon-btn chat-close" type="button" aria-label="Close the chat">${icon("x")}</button></div>
+      <div class="msgs" aria-live="polite"></div>
+      <form class="composer"><div class="quoted-panel" hidden><span class="ql"><b>Quoted text:</b> <span class="qtext"></span></span><button class="x" type="button" aria-label="Remove the quote">${icon("x")}</button></div>
+      <p class="composer-error" role="alert" hidden></p>
+      <div class="composer-row"><textarea class="box" rows="1" maxlength="4000"></textarea><button class="btn btn-primary send" type="submit" aria-label="Send">${icon("send")}</button></div></form>`;
+    document.body.append(side);
+    side.querySelector(".chat-who b").textContent = session;
+    const msgs = side.querySelector(".msgs");
+    const box = side.querySelector(".box");
+    const panel = side.querySelector(".quoted-panel");
+    const errorLine = side.querySelector(".composer-error");
+    const statusEl = side.querySelector(".status");
+
+    const isOpen = () => document.body.classList.contains("chat-open");
+    function openChat(focus) {
+      document.body.classList.add("chat-open");
+      toggle.setAttribute("aria-pressed", "true");
+      unread.hidden = true;
+      seenAgent = agentCount();
+      msgs.scrollTop = msgs.scrollHeight;
+      if (focus) box.focus();
+      try { sessionStorage.setItem(`chat:${page}`, "open"); } catch (_) { /* private mode */ }
+    }
+    function closeChat() {
+      document.body.classList.remove("chat-open");
+      toggle.setAttribute("aria-pressed", "false");
+      try { sessionStorage.removeItem(`chat:${page}`); } catch (_) { /* private mode */ }
+    }
+    toggle.addEventListener("click", () => (isOpen() ? closeChat() : openChat(true)));
+    side.querySelector(".chat-close").addEventListener("click", closeChat);
+
+    const agentCount = () => state.messages.filter((m) => !m.state).length;
+
+    function when(iso) {
+      if (!iso) return "";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return "";
+      const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+      const diff = Math.round((day(new Date()) - day(d)) / 86400000);
+      if (diff === 0) return `today at ${time}`;
+      if (diff === 1) return `yesterday at ${time}`;
+      return `on ${d.toLocaleDateString([], { day: "numeric", month: "short" })} at ${time}`;
+    }
+
+    function setStatus() {
+      const s = state.status;
+      const label = starting && s === "gone" ? "Starting…"
+        : s === "working" ? "Working"
+        : s === "blocked" ? "Needs you in its terminal"
+        : s === "gone" ? "Offline"
+        : starting && s === "unknown" ? "Starting…"
+        : "Idle";
+      statusEl.dataset.s = starting && (s === "gone" || s === "unknown") ? "working" : s;
+      statusEl.querySelector(".status-label").textContent = label;
+      box.placeholder = s === "gone" ? (state.canResume ? "Sends once it's resumed" : "Sends once it's running again") : `Message ${session}`;
+    }
+
+    function quoteEl(q) {
+      const d = el("div", "quote");
+      d.append(el("span", "qt", q.text));
+      if (q.heading) d.append(el("span", "quote-where", `Under “${q.heading}”`));
+      return d;
+    }
+
+    function render() {
+      setStatus();
+      const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
+      msgs.replaceChildren();
+      let lastDay = "";
+      for (const m of state.messages) {
+        const d = new Date(m.at);
+        const dayKey = d.toDateString();
+        if (dayKey !== lastDay) {
+          lastDay = dayKey;
+          const w = when(m.at).split(" at ")[0];
+          msgs.append(el("span", "day-sep", w ? w[0].toUpperCase() + w.slice(1).replace(/^On /, "") : ""));
+        }
+        const person = !!m.state;
+        const box_ = el("div", `msg ${person ? "mine" : "agent"}`);
+        const meta = el("div", "msg-meta");
+        meta.append(el("b", "", person ? (m.from === me ? "You" : m.from.replace(/^person:/, "")) : m.from));
+        meta.append(el("span", "", d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })));
+        if (m.otherAgent) meta.append(el("span", "msg-other", "not this page's agent"));
+        if (m.outside) meta.append(el("span", "msg-other", "outside data"));
+        box_.append(meta);
+        if (m.quote) box_.append(quoteEl(m.quote));
+        const bubble = el("div", "bubble");
+        if (person) bubble.textContent = m.text;
+        else bubble.innerHTML = m.html || "";
+        box_.append(bubble);
+        if (m.state === "waiting") box_.append(el("span", "msg-state wait", "Sends when it's idle"));
+        if (m.state === "failed") box_.append(el("span", "msg-state fail", `Not sent: ${m.error || "refused"}`));
+        msgs.append(box_);
+      }
+      if (state.status === "gone") {
+        const card = el("div", "offline-card");
+        const stopped = state.since ? `Stopped ${when(state.since)}.` : "Not running.";
+        if (state.canResume) {
+          card.append(el("p", "", `${stopped} Resume picks up this conversation where it left off.`));
+          const b = el("button", "btn btn-primary btn-sm", starting ? "Starting…" : "Resume");
+          b.type = "button";
+          b.disabled = starting;
+          b.addEventListener("click", resume);
+          card.append(b);
+        } else {
+          card.append(el("p", "", `${stopped} Its session ID isn't known, so it can't be resumed from here.`));
+        }
+        msgs.append(card);
+      }
+      if (atBottom || isOpen()) msgs.scrollTop = msgs.scrollHeight;
+      if (!isOpen() && seenAgent >= 0 && agentCount() > seenAgent) unread.hidden = false;
+      if (isOpen()) seenAgent = agentCount();
+    }
+
+    async function load() {
+      const res = await fetch(api, { credentials: "same-origin", cache: "no-store" });
+      if (!res.ok) return;
+      state = await res.json();
+      if (state.status !== "gone" && state.status !== "unknown") starting = false;
+      if (seenAgent < 0) seenAgent = agentCount();
+      render();
+    }
+
+    async function post(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Pages-Chat": token },
+        body: JSON.stringify(body),
+      });
+      let v = {};
+      try { v = await res.json(); } catch (_) { /* empty */ }
+      if (!res.ok) throw new Error(v.error || `Couldn't send it (${res.status})`);
+      return v;
+    }
+
+    async function send(text, quote) {
+      errorLine.hidden = true;
+      const v = await post(api, { text, quote: quote || undefined });
+      state.messages.push(v.message);
+      render();
+    }
+
+    async function resume() {
+      starting = true;
+      render();
+      try {
+        await post(`${api}/resume`, {});
+      } catch (e) {
+        starting = false;
+        errorLine.textContent = e.message;
+        errorLine.hidden = false;
+        render();
+      }
+    }
+
+    // The bottom input: Return sends, Shift+Return is a new line.
+    const form = side.querySelector(".composer");
+    const grow = (t) => { t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, 128)}px`; };
+    box.addEventListener("input", () => grow(box));
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+    });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = box.value.trim();
+      if (!text) return;
+      try {
+        await send(text, pendingQuote);
+        box.value = "";
+        grow(box);
+        setQuote(null);
+      } catch (err) {
+        errorLine.textContent = err.message;
+        errorLine.hidden = false;
+      }
+    });
+    panel.querySelector(".x").addEventListener("click", () => setQuote(null));
+
+    function setQuote(q) {
+      pendingQuote = q;
+      panel.hidden = !q;
+      if (q) panel.querySelector(".qtext").textContent = q.text;
+    }
+
+    // ------------------------------------------------ selecting text
+
+    let pill = null;
+    let inline = null;
+    const touch = window.matchMedia("(pointer: coarse)").matches;
+
+    function selected() {
+      if (!quotes) return null;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+      const range = sel.getRangeAt(0);
+      const prose = document.querySelector("#content .prose");
+      if (!prose || !prose.contains(range.commonAncestorContainer)) return null;
+      const startNode = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+      const block = startNode?.closest("[data-src]");
+      if (!block || !prose.contains(block)) return null;
+      const text = sel.toString().trim();
+      if (!text || text.length > 4000) return null;
+      let offset = 0;
+      try {
+        const before = document.createRange();
+        before.setStart(block, 0);
+        before.setEnd(range.startContainer, range.startOffset);
+        offset = before.toString().length;
+      } catch (_) { /* outside the block */ }
+      return { src: block.dataset.src, text, offset, range };
+    }
+
+    function hidePill() { pill?.remove(); pill = null; }
+    function hideInline() {
+      inline?.remove();
+      inline = null;
+      document.querySelectorAll("mark.q").forEach((m) => m.replaceWith(...m.childNodes));
+    }
+
+    function showPill(q) {
+      hidePill();
+      pill = el("button", "sel-pill");
+      pill.type = "button";
+      pill.innerHTML = `${icon("chat")}<span>Chat about this</span>`;
+      if (touch || window.innerWidth < 600) {
+        pill.classList.add("bottom");
+      } else {
+        const r = q.range.getClientRects()[0] || q.range.getBoundingClientRect();
+        const all = q.range.getBoundingClientRect();
+        pill.style.left = `${window.scrollX + all.left + all.width / 2}px`;
+        pill.style.top = `${window.scrollY + r.top}px`;
+      }
+      pill.addEventListener("mousedown", (e) => e.preventDefault());
+      pill.addEventListener("click", () => { hidePill(); openInline(q); });
+      document.body.append(pill);
+    }
+
+    function openInline(q) {
+      hideInline();
+      const quote = { src: q.src, text: q.text, offset: q.offset };
+      const rect = q.range.getBoundingClientRect();
+      inline = el("form", "inline-composer");
+      inline.innerHTML = `<div class="to-line">To <b></b></div><div class="quote"><span class="qt"></span></div>
+        <textarea class="box" rows="2" maxlength="4000"></textarea><p class="composer-error" role="alert" hidden></p>
+        <div class="hint">Shift+Return for a new line</div>`;
+      inline.querySelector(".to-line b").textContent = session;
+      inline.querySelector(".qt").textContent = q.text;
+      const width = Math.min(416, window.innerWidth - 32);
+      inline.style.left = `${Math.max(16, Math.min(window.scrollX + rect.left, window.scrollX + window.innerWidth - 16 - width))}px`;
+      inline.style.top = `${window.scrollY + rect.bottom + 8}px`;
+      document.body.append(inline);
+      try {
+        const m = document.createElement("mark");
+        m.className = "q";
+        q.range.surroundContents(m);
+      } catch (_) { /* spans several elements: no mark */ }
+      window.getSelection()?.removeAllRanges();
+      const t = inline.querySelector("textarea");
+      const err = inline.querySelector(".composer-error");
+      t.addEventListener("input", () => grow(t));
+      t.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") { e.preventDefault(); hideInline(); }
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); inline.requestSubmit(); }
+      });
+      inline.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const text = t.value.trim();
+        if (!text) return;
+        try {
+          await send(text, quote);
+          hideInline();
+          openChat(false);
+        } catch (er) {
+          err.textContent = er.message;
+          err.hidden = false;
+        }
+      });
+      t.focus();
+    }
+
+    let timer = null;
+    document.addEventListener("selectionchange", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const q = selected();
+        if (!q) { hidePill(); return; }
+        if (isOpen()) {
+          hidePill();
+          setQuote({ src: q.src, text: q.text, offset: q.offset });
+        } else if (!inline) {
+          showPill(q);
+        }
+      }, 180);
+    });
+    document.addEventListener("mousedown", (e) => {
+      if (inline && !inline.contains(e.target)) hideInline();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { hidePill(); hideInline(); }
+    });
+
+    // ------------------------------------------------ live
+
+    if (typeof EventSource === "function") {
+      let backoff = 1000;
+      const connect = () => {
+        const es = new EventSource(`${api}/events`);
+        es.addEventListener("ready", () => { backoff = 1000; load().catch(() => {}); });
+        es.addEventListener("chat", () => { load().catch(() => {}); });
+        es.onerror = () => {
+          es.close();
+          setTimeout(connect, backoff);
+          backoff = Math.min(backoff * 2, 30000);
+        };
+      };
+      connect();
+    } else {
+      load().catch(() => {});
+    }
+    try { if (sessionStorage.getItem(`chat:${page}`) === "open") openChat(false); } catch (_) { /* private mode */ }
+  }
 })();

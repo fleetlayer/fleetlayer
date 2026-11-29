@@ -176,6 +176,47 @@ pub async fn start_session_via(
         ));
     }
     let caller = format!("{}@{from_node}", t.caller);
+    start_checked(app, tenant, &caller, t, via).await
+}
+
+/// A signed-in person resumes a session by its ID (`POST /v1/sessions/resume`, a delegate token naming them, as a
+/// page's chat sends): checked as their `start` on `<session ID>@<node>` and `read` on it, like any resume, audited as
+/// them. Nothing is typed in, and nobody is told when it's done: the person's page watches its status.
+pub async fn resume_as_person(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    node: &str,
+    session_id: &str,
+) -> Result<l::SessionStarted, RpcError> {
+    let ok_id = |s: &str| {
+        !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    if !ok_id(session_id) {
+        return Err(RpcError::invalid_params("a session ID is letters, digits, - and _ (at most 128)"));
+    }
+    if node.is_empty() || node.len() > 128 || node.contains('@') || node.chars().any(char::is_control) {
+        return Err(RpcError::invalid_params("say which node"));
+    }
+    let t = l::SessionStart {
+        node: node.to_string(),
+        spec: l::StartSpec { resume: Some(session_id.to_string()), notify: Some(l::Notify::Off), ..Default::default() },
+        caller: String::new(),
+        justification: None,
+    };
+    start_checked(app, tenant, person, t, "resume").await
+}
+
+/// Start or resume for `caller` (`<tab>@<node>`, `plugin:<name>@<node>` or `person:<handle>`), once its name is known
+/// good: limits, the policy's `start`, then the node.
+async fn start_checked(
+    app: &App,
+    tenant: &str,
+    caller: &str,
+    t: l::SessionStart,
+    via: &str,
+) -> Result<l::SessionStarted, RpcError> {
+    let caller = caller.to_string();
     // A resume may not name its tab: the policy sees the session ID in its place.
     let name = t.spec.tab.clone().or(t.spec.resume.clone()).unwrap_or_default();
     let target = format!("{name}@{}", t.node);
@@ -194,7 +235,9 @@ pub async fn start_session_via(
     {
         crate::authz::start_failed(app, record).await;
     }
+    // A person who resumes a session isn't its parent: nobody is told when it's done, and its parent keeps its notices.
     if let Ok(s) = &started
+        && !caller.starts_with("person:")
         && let Err(e) = crate::parents::record(
             app,
             tenant,
@@ -355,7 +398,7 @@ pub async fn act_as_service(
 }
 
 /// Where a person can say something from, as the text's prefix names it (`From the Work tab: …`).
-pub const SAY_FROM: &[&str] = &["the Work tab", "the dashboard", "the phone"];
+pub const SAY_FROM: &[&str] = &["the Work tab", "the dashboard", "the phone", "a page"];
 
 /// A signed-in person says `text` in a session (`POST /v1/sessions/say`, with a delegate token naming them): checked
 /// as their `attach` on it, typed in as their own input after `From <from>: `, and audited as them with the text. One

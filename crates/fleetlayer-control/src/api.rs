@@ -29,6 +29,9 @@ enum Scope {
     /// A service that people sign in to (the dashboard): reads like `Read`, and acts only for the person it names in
     /// `Fleetlayer-Person`, as that person.
     Delegate,
+    /// A service that speaks for people and nothing else (a page's chat): says something in a session and resumes one
+    /// as the person it names, and reads the fleet's sessions. No approvals, events, people or audit.
+    Speak,
 }
 
 /// The header a delegate token names the signed-in person in (their person ID, the sign-in's `sub`).
@@ -48,6 +51,7 @@ async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
             "send" => Scope::Send,
             "approve" => Scope::Approve,
             "delegate" => Scope::Delegate,
+            "speak" => Scope::Speak,
             _ => Scope::Read,
         }),
         _ => None,
@@ -66,6 +70,10 @@ async fn guard(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, String
         Some(Scope::Approve) => Err((
             StatusCode::FORBIDDEN,
             "an approve token only reads and decides approvals and windows (/v1/approvals, /v1/windows)".into(),
+        )),
+        Some(Scope::Speak) => Err((
+            StatusCode::FORBIDDEN,
+            "a speak token only says something in a session or resumes one as a person, and reads the fleet".into(),
         )),
         None => Err((StatusCode::UNAUTHORIZED, "a read or admin token is needed".into())),
     }
@@ -196,7 +204,10 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
 }
 
 pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
-    guard(&app, &headers).await?;
+    // A speak token reads the sessions too: a page's chat shows whether its agent is idle, working or gone.
+    if scope_of(&app, &headers).await != Some(Scope::Speak) {
+        guard(&app, &headers).await?;
+    }
     Ok(Json(fleet(&app, DEFAULT_TENANT).await.map_err(internal)?))
 }
 
@@ -404,6 +415,7 @@ pub async fn get_token(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiRe
         Scope::Send => "send",
         Scope::Approve => "approve",
         Scope::Delegate => "delegate",
+        Scope::Speak => "speak",
     };
     let slug: Option<String> = sqlx::query_scalar("SELECT slug FROM tenants WHERE id = ?")
         .bind(DEFAULT_TENANT)
@@ -1077,7 +1089,7 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): 
         .await
         .map_err(internal)?
         .ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
-    if scope != "delegate" || tenant != DEFAULT_TENANT {
+    if !matches!(scope.as_str(), "delegate" | "speak") || tenant != DEFAULT_TENANT {
         return Err((
             StatusCode::FORBIDDEN,
             "only a person says something in a session: a delegate token acting for them is needed".into(),
@@ -1097,6 +1109,44 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): 
         .await
         .map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostResume {
+    node: String,
+    session_id: String,
+}
+
+/// `POST /v1/sessions/resume` `{node, sessionId}`: a signed-in person resumes a session by its ID, as a page's chat
+/// does for a session that stopped. Only a delegate token naming the person in `Fleetlayer-Person`; checked as that
+/// person's `start` (and `read`) on `<sessionId>@<node>`, rate-limited like acting on a session, and audited as them.
+pub async fn post_resume(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PostResume>) -> ApiResult {
+    let token = bearer(&headers).ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
+    let (tenant, scope, name) = db::token_info(&app.db, token)
+        .await
+        .map_err(internal)?
+        .ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
+    if !matches!(scope.as_str(), "delegate" | "speak") || tenant != DEFAULT_TENANT {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "only a person resumes a session this way: a delegate token acting for them is needed".into(),
+        ));
+    }
+    let Some(person) = headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) else {
+        return Err((StatusCode::FORBIDDEN, "a delegate token acts for a person: send Fleetlayer-Person".into()));
+    };
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    let t = fleet.tenant(DEFAULT_TENANT).ok_or((StatusCode::NOT_FOUND, "no tenant".to_string()))?;
+    let Some(handle) = t.handles.get(person).cloned() else {
+        return Err((StatusCode::FORBIDDEN, format!("{person} isn't a member of the tenant")));
+    };
+    let who = format!("person:{handle}");
+    crate::authz::act_rate(&app, &who, &format!("{}@{}", r.session_id, r.node)).map_err(rpc_status)?;
+    tracing::info!(person = %handle, token = %name, node = %r.node, session = %r.session_id, "a person resumes a session");
+    let started =
+        crate::route::resume_as_person(&app, &tenant, &who, &r.node, &r.session_id).await.map_err(rpc_status)?;
+    Ok(Json(serde_json::to_value(started).unwrap_or_default()))
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -1364,6 +1414,35 @@ mod tests {
         h.insert(PERSON_HEADER, sam.parse().unwrap());
         let Json(shared) = get_readings(State(app.clone()), h, q()).await.unwrap();
         assert_eq!(kinds(&shared), ["capacity.host", "spend.month"]);
+    }
+
+    #[tokio::test]
+    async fn a_speak_token_only_speaks_resumes_and_reads_the_fleet() {
+        let app = app().await;
+        let db = &app.db;
+        let i = crate::people::NewInvite { handle: "sam", role: "admin", teams: &[], person: None };
+        let code = crate::people::invite(db, DEFAULT_TENANT, i, "admin").await.unwrap();
+        let r = crate::people::invite_redeem(db, &code, crate::people::Redeemer::New { display_name: "sam" });
+        let sam = r.await.unwrap().person;
+        let token = db::add_token(db, DEFAULT_TENANT, "pages-chat", "speak").await.unwrap();
+        let mut h = bearer(&token);
+        h.insert(PERSON_HEADER, sam.parse().unwrap());
+        assert!(get_fleet(State(app.clone()), h.clone()).await.is_ok());
+        assert_eq!(get_approvals(State(app.clone()), h.clone()).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(get_people(State(app.clone()), h.clone()).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        let q = Query(EventsQuery { after: None, ..Default::default() });
+        assert_eq!(get_events(State(app.clone()), h.clone(), q).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        pending(&app, "ap_tool", "use_tool", "tool:browser@laptop").await;
+        let path = axum::extract::Path("ap_tool".to_string());
+        let e = post_approval(State(app.clone()), h.clone(), path, body(true)).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "a speak token never decides approvals, even naming an admin");
+        // Saying and resuming get past the token check (to the session, which isn't there).
+        let say = Json(PostSay { to: "review@laptop".into(), text: "hi".into(), from: Some("a page".into()) });
+        let e = post_say(State(app.clone()), h.clone(), say).await.unwrap_err();
+        assert!(e.1.contains("may not attach") && !e.1.contains("token"), "the policy decides, not the token: {}", e.1);
+        let resume = Json(PostResume { node: "laptop".into(), session_id: "s-1".into() });
+        let e = post_resume(State(app.clone()), h.clone(), resume).await.unwrap_err();
+        assert!(!e.1.contains("token"), "{}", e.1);
     }
 
     #[tokio::test]

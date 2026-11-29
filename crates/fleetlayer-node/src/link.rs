@@ -365,6 +365,7 @@ impl Handler for FromControl {
             l::method::TERMINAL_SERVE => crate::terminals::serve(self.node.clone(), params(p)?).await,
             l::method::COMMAND_SERVE => crate::commands::serve(self.node.clone(), params(p)?).await,
             l::method::PAGES_SERVE => crate::pages::serve(self.node.clone(), params(p)?).await,
+            l::method::PAGES_CHAT_SERVE => crate::pages::chat_serve(&self.node, params(p)?).await,
             l::method::SESSION_SERVE => crate::start::serve(&self.node, params(p)?).await,
             l::method::SESSION_ACT_SERVE => crate::act::serve(&self.node, params(p)?).await,
             l::method::TRANSCRIPT_SERVE => {

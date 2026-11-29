@@ -170,6 +170,7 @@ it needs it.
 - Approved commands that run on another machine: https://fleetlayer.ai/docs/guides/shared-commands/
 - Executor's MCP tools, with each call checked by your policy: https://fleetlayer.ai/docs/guides/executor/
 - Pages and apps your agents publish, behind one sign-in: https://fleetlayer.ai/docs/guides/pages/
+- Chat with the agent that made a page, from inside the page: https://fleetlayer.ai/docs/plugins/pages/#chat
 - Prompts sent to a session on a schedule: https://fleetlayer.ai/docs/plugins/scheduler/
 - Matrix rooms as channels agents hear and answer: https://fleetlayer.ai/docs/plugins/matrix/
 - Slack: alert channels your agents hear, and a bot that answers when mentioned: https://fleetlayer.ai/docs/plugins/slack/
@@ -195,7 +196,6 @@ it needs it.
 Coming soon:
 
 - Fleetlayer's own phone app: every agent, every machine and your usage, built for patchy connections
-- Chat with the agent that made a page, from inside the page
 - Build queues that wait until a machine has room
 - Slack approval buttons
 - Paseo's agents in your fleet

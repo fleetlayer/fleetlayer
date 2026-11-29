@@ -1,5 +1,5 @@
 name: pages
-summary: Hosts the pages your agents write (screenshots, reports, mock-ups) as plain folders, behind one sign-in.
+summary: Hosts the pages your agents write (screenshots, reports, mock-ups) behind one sign-in, each with a chat to its agent.
 kind: plugin
 roles: []
 ships_with_fleetlayer: true
@@ -13,12 +13,12 @@ platforms: [linux, macos]
 min_fleetlayer: 0.3.6
 protocol: 1
 needs: [a synced folder (Syncthing or any sync), an HTTPS proxy on a server]
-grants: [access.check]
+grants: [access.check, event.subscribe]
 config: |
   plugins:
     - name: pages
       command: fleetlayer-pages
-      grants: [access.check]   # needed only for sign-in through Fleetlayer
+      grants: [access.check, event.subscribe]   # sign-in through Fleetlayer; page chat follows session.status
       config:
         listen: 127.0.0.1:0
         base_url: https://pages.example
@@ -26,13 +26,19 @@ config: |
         spaces:
           personal: { dir: /srv/pages/personal, apps: /srv/apps/personal }
         login_file: /etc/fleetlayer-pages/login
+        control:                 # optional: chat with a page's agent from the page
+          url: https://control.example
+          token_file: /etc/fleetlayer-pages/speak-token   # fleetlayer-control token add pages-chat --scope speak
 security: >-
   Serves the files in its spaces' folders behind a sign-in: whoever has the login key reads every space, and with
   Fleetlayer's sign-in each person reads only what the access policy gives them. Pages run no scripts. Apps
   (interactive pages) run agents' JavaScript, each on a subdomain of its own with a strict content policy; an app from
-  an untrusted space can't reach other sites and opens behind a notice.
+  an untrusted space can't reach other sites and opens behind a notice. Page chat holds a speak token that types
+  into sessions as the signed-in person (checked as their attach on the session) and does nothing else, so the service
+  runs under a Unix user of its own.
 docs: plugins/pages
 description: |
   A page is a folder with `index.md` and its images, written by any agent; there's no publish step. The same plugin
-  hosts apps. `fleetlayer up` starts it on a laptop with one space.
+  hosts apps. `fleetlayer up` starts it on a laptop with one space. With `control:` set, each page has a chat with the
+  agent that made it: select text, ask for a change, and the answer comes back beside the page.
   To run it on another machine later, `fleetlayer move pages <machine>` moves it with its keys and data.

@@ -107,6 +107,7 @@ pub async fn open(app: &Arc<App>, tenant: &str, node: &str, t: PagesOpen) -> Res
         name: t.name.clone(),
         new: t.new,
         date: t.date.clone(),
+        untrusted: crate::authz::untrusted(app, tenant, &caller).await,
         caller,
     };
     if let Err(e) = server.request_within::<_, Value>(l::method::PAGES_SERVE, &serve, Duration::from_secs(20)).await {
@@ -115,6 +116,59 @@ pub async fn open(app: &Arc<App>, tenant: &str, node: &str, t: PagesOpen) -> Res
         return Err(e);
     }
     Ok(ToolOpened { stream_id: id })
+}
+
+/// A page's folder: a page name, optionally after a date (`2026-11-29-signing-qa`).
+fn valid_folder(s: &str) -> bool {
+    valid_name(s) || (s.len() > 11 && s.as_bytes()[10] == b'-' && valid_name(&s[11..]) && valid_name(&s[..10]))
+}
+
+/// A reply in a page's chat, or a read of its history, from one of `node`'s sessions: checked as `write` (a reply) or
+/// `read` (the history) on `page:<space>/<folder>`, then passed to the node hosting the space. The caller the pages
+/// service sees is the one recorded here, never one the asking node names.
+pub async fn chat(app: &Arc<App>, tenant: &str, node: &str, t: l::PagesChat) -> Result<Value, RpcError> {
+    if !valid_name(&t.space) || !valid_folder(&t.folder) {
+        return Err(RpcError::invalid_params(
+            "say the page as <space>/<folder>, lower-case letters, digits and hyphens",
+        ));
+    }
+    if t.caller.contains('@') || t.caller.contains(':') || t.caller.is_empty() || t.caller.len() > 128 {
+        return Err(RpcError::invalid_params("caller is a tab or -"));
+    }
+    if let Some(text) = &t.text
+        && (text.trim().is_empty() || text.len() > l::PAGES_REPLY_MAX)
+    {
+        return Err(RpcError::invalid_params(format!("a reply is 1 to {} bytes", l::PAGES_REPLY_MAX)));
+    }
+    let shown = !t.caller.chars().any(|c| c.is_control() || fleetlayer_protocol::plain::is_hidden(c));
+    if !shown {
+        return Err(RpcError::invalid_params("the caller's name has control or hidden characters"));
+    }
+    let caller = format!("{}@{}", t.caller, node);
+    let target = format!("page:{}/{}", t.space, t.folder);
+    let verb = if t.text.is_some() { "write" } else { "read" };
+    crate::authz::check_why(app, tenant, &caller, verb, &target, t.justification.as_deref()).await?;
+    if t.text.is_some() {
+        // Replies are limited like acting on a session, once allowed: 20 a minute per caller, 10 a minute per page.
+        crate::authz::act_rate(app, &caller, &target)?;
+    }
+    // A reply from an agent that reads outside input is outside data, as its messages are.
+    let untrusted = t.text.is_some() && crate::authz::untrusted(app, tenant, &caller).await;
+    let host = app
+        .links
+        .pages
+        .lock()
+        .await
+        .get(&(tenant.to_string(), t.space.clone()))
+        .cloned()
+        .ok_or_else(|| RpcError::not_here(format!("no pages service has a space called {}", t.space)))?;
+    let server = app
+        .links
+        .peer(tenant, &host)
+        .await
+        .ok_or_else(|| RpcError::not_here(format!("the pages node for {} ({host}) is offline", t.space)))?;
+    let serve = l::PagesChatServe { space: t.space, folder: t.folder, caller, text: t.text, untrusted };
+    server.request_within(l::method::PAGES_CHAT_SERVE, &serve, Duration::from_secs(20)).await
 }
 
 #[cfg(test)]

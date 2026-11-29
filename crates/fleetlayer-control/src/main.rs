@@ -270,7 +270,8 @@ enum TokenCommand {
     /// sends messages; `approve`: reads and decides approvals and closes role windows, as its --owner (one of the
     /// tenant's admins), with a passkey step-up to open a window; `delegate`: reads like `read`, and decides approvals
     /// and closes windows as the signed-in person a service names (the dashboard), who must be one of the tenant's
-    /// admins, with the same step-up for windows. Recorded in the audit log.
+    /// admins, with the same step-up for windows; `speak`: only says something in a session and resumes one as the
+    /// person a service names, and reads the fleet (a page's chat). Recorded in the audit log.
     Add {
         name: String,
         #[arg(long, default_value = "read")]
@@ -1422,6 +1423,7 @@ async fn serve(
         .route("/v1/sessions/{id}/catchup", axum::routing::post(api::post_catchup))
         .route("/v1/sessions/act", axum::routing::post(api::post_session_act))
         .route("/v1/sessions/say", axum::routing::post(api::post_say))
+        .route("/v1/sessions/resume", axum::routing::post(api::post_resume))
         .route("/v1/token", get(api::get_token))
         .route("/v1/people", get(api::get_people))
         .route("/v1/people/{action}", axum::routing::post(api::post_people))

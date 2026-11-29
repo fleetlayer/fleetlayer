@@ -1085,3 +1085,14 @@ managers, machines that sleep.
   nodes"; give the nodes an owner (`fleetlayer-control node owner <name> <person>`) or share them with a `read` rule.
   Written: `docs/dashboard.md` ("Who sees what"). Still to write: the guide for a team, where who owns which machine
   decides who sees its figures and its spend.
+- **Asking an agent for a change on the page it made, without leaving the page.** Copying a sentence from a report
+  into a terminal and saying where it was is slow, and a message from a web service in its own name is outside data,
+  so it could never approve the change. Solved: a page's chat sends the person's words through say with a delegate
+  token, as them, and the pages service builds the quote's place from the file on disk (blocks carry their byte range,
+  `data-src`, so a selection is found again across Markdown marks). Footguns met on the way: say types only into an
+  idle session at an empty prompt, so messages have to wait for idle; an app on a sibling subdomain is the same "site"
+  to the browser, so SameSite=Strict cookies don't stop it posting, and chat requests need a token and an exact
+  Origin; a page's frontmatter could name any session, so the service believes it only if that session may write the
+  page; a plugin's access check could ask only about things a tenant owns, so a look-only `attach` question about a
+  session was added. Written: `docs/plugins/pages.md` ("Chat"), `plugins/pages/skill/SKILL.md`. Still to write: a
+  short guide section on turning chat on for an existing pages service (the delegate token, the grant, `control:`).

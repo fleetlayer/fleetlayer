@@ -340,6 +340,7 @@ mod tests {
             tenant: None,
             apps: None,
             untrusted: false,
+            sessions: vec![],
         };
         (d, cfg)
     }

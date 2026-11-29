@@ -286,9 +286,16 @@ delegate token acting for a signed-in person (`Fleetlayer-Person`, as the dashbo
 person's `attach` on the session, and is audited as them with the exact text. No node, plugin, agent or service can
 ask for it in its own name: there's no command, plugin method or link method for it. The text is one line (Enter
 submits, so a second line would arrive on its own) that doesn't start with `/` or `!` (a command, a shell line), and
-arrives prefixed with where it was said, one of `the Work tab`, `the dashboard` or `the phone` (`From the Work tab:
-…`). A delegate token can speak as any member the header names who has `attach` on the session, without a fresh
-passkey: keep it in a service that runs under its own Unix user, with the token where agents can't read it.
+arrives prefixed with where it was said, one of `the Work tab`, `the dashboard`, `the phone` or `a page` (`From the
+Work tab: …`). A delegate token can speak as any member the header names who has `attach` on the session, without a
+fresh passkey: keep it in a service that runs under its own Unix user, with the token where agents can't read it.
+
+**Resuming, as the person.** `POST /v1/sessions/resume` `{node, sessionId}` resumes a stopped session by its ID for the
+person a delegate or `speak` token names (a `speak` token says and resumes as a person and reads the fleet, nothing
+else) (a page's chat does it when the person presses Resume). It's checked as their `start` and
+`read` on `<sessionId>@<node>` (a resume's target is the session ID, as for agents), limited like acting on a session,
+and audited as them; nothing is typed in, nobody is told when it's done, and the person isn't recorded as its parent. Answers like `link/session_start`:
+`{node, tab, address, sessionId, promptError}`.
 
 ### Starting sessions
 

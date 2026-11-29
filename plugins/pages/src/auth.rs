@@ -75,22 +75,27 @@ pub enum Checker {
 
 impl Checker {
     async fn check(&self, person: &Person, target: &str) -> Result<bool, String> {
+        let ask = AccessCheck {
+            tenant: person.tenant.clone(),
+            who: person.sub.clone(),
+            can: "read".into(),
+            to: target.to_string(),
+            ..Default::default()
+        };
+        self.ask(&ask).await.map(|d| d.allowed)
+    }
+
+    async fn ask(&self, ask: &AccessCheck) -> Result<AccessDecision, String> {
         match self {
-            Checker::Node(peer) => {
-                let ask = AccessCheck {
-                    tenant: person.tenant.clone(),
-                    who: person.sub.clone(),
-                    can: "read".into(),
-                    to: target.to_string(),
-                    ..Default::default()
-                };
-                peer.request_within::<_, AccessDecision>(ext::method::ACCESS_CHECK, &ask, Duration::from_secs(10))
-                    .await
-                    .map(|d| d.allowed)
-                    .map_err(|e| e.message)
-            }
+            Checker::Node(peer) => peer
+                .request_within::<_, AccessDecision>(ext::method::ACCESS_CHECK, ask, Duration::from_secs(10))
+                .await
+                .map_err(|e| e.message),
             #[cfg(test)]
-            Checker::Fixed(f) => f(target),
+            Checker::Fixed(f) => {
+                let q = if ask.can == "read" { ask.to.clone() } else { format!("{} {} {}", ask.who, ask.can, ask.to) };
+                f(&q).map(|allowed| AccessDecision { allowed, ..Default::default() })
+            }
         }
     }
 }
@@ -157,6 +162,16 @@ impl Auth {
         self.sessions.lock().await.remove(&sid).map(|(v, _)| v)
     }
 
+    /// The people whose sessions a back-channel logout ends (their IDs).
+    pub async fn signed_out_people(&self, out: &fleetlayer_oidc::SignedOut) -> Vec<String> {
+        let s = self.sessions.lock().await;
+        let mut subs: Vec<String> =
+            s.values().filter_map(|(v, _)| v.person.as_ref().filter(|p| out.ends(p)).map(|p| p.sub.clone())).collect();
+        subs.sort();
+        subs.dedup();
+        subs
+    }
+
     /// End the sessions a back-channel logout names (the person signed out at the sign-in service); how many ended.
     pub async fn end_signed_out(&self, out: &fleetlayer_oidc::SignedOut) -> usize {
         let mut s = self.sessions.lock().await;
@@ -172,6 +187,15 @@ impl Auth {
         let (v, _) = s.get(&sid)?;
         // A login-key session ends when the deployment drops the key.
         (v.person.is_some() || self.key.is_some()).then(|| v.clone())
+    }
+
+    /// Any access question, asked of the node (page chat: whether a session may write a page, whether a person may
+    /// attach to a session). Not remembered here.
+    pub async fn ask(&self, a: AccessCheck) -> Result<AccessDecision, String> {
+        match &self.checker {
+            Some(c) => c.ask(&a).await,
+            None => Err("no Fleetlayer node to ask".into()),
+        }
     }
 
     /// Whether the viewer may read `target` (`page:<space>/*`, `page:<space>/<folder>`, `app:<space>/<name>`).
