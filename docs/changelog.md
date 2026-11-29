@@ -35,9 +35,17 @@ Most releases need only the installer or a node's own update. These need more, o
   interrupted). Pages go backward from the newest and forward from where the app is, items have stable IDs, and
   `GET /v1/sessions/record` fetches the whole record behind one. The node that holds the transcript makes the items
   after redacting its secrets (a transcript read with `timeline: true`), from Claude Code's and Codex's transcripts
-  and the copies the harness plugin writes for pi, Gemini CLI, Cursor and OpenCode. Messages that reached Claude
+  and the copies the harness plugin writes for pi, Gemini CLI, Cursor and OpenCode (OpenCode's copy is written
+  again as a message grows, so an app re-reads its last page instead of following it). Messages that reached Claude
   Code while it was working are in it: Claude Code keeps those as attachments, not as user records. Nodes need this
   version to serve it.
+- **A transcript read always starts on a line (security fix).** A read from an offset inside a line returned the
+  rest of that line redacted as a fragment, so a secret that straddled the offset could come back without its
+  first characters, unredacted. Any caller allowed to read the transcript could ask for it. A read from inside a
+  line now starts at the next line. Update nodes.
+- **What a phone says is typed once.** `POST /v1/sessions/say` from a device takes `messageId` (a repeat with the
+  same ID gets the first answer, and is never typed again when the first try's outcome isn't known) and
+  `ifStatusChangedAt` (said only if the session hasn't taken a turn since the person wrote it). Migration 0038.
 - **Sessions carry their place in the session manager's list.** `order` in a session's `fleetlayer.dev/session`
   metadata, from 0: an app can show sessions in the order herdr shows its tabs. herdr's adapter sets it.
 - **An app on a person's device signs in at the sign-in service.** A client with `device: true` is a public client

@@ -1196,6 +1196,9 @@ pub struct TranscriptRange {
     /// One of the session's subagents' transcripts instead of its own (Claude Code's `agent-<id>.jsonl`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// Reading forward: at most this many lines (1 reads one record).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<u64>,
     /// The lines as timeline items instead ([`TRANSCRIPT_TIMELINE`]): one shape for every harness. `types`, `lineMax`
     /// and cutting don't apply; `kinds` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]

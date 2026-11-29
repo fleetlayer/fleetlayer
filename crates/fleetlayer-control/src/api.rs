@@ -1088,6 +1088,32 @@ pub struct PostSay {
     /// dashboard.
     #[serde(default)]
     from: Option<String>,
+    /// From a device: the device's own ID for this message. A repeat with the same ID is never typed twice.
+    #[serde(default, rename = "messageId")]
+    message_id: Option<String>,
+    /// From a device: say it only if the session's `statusChangedAt` is still this (it hasn't taken a turn since the
+    /// person wrote the message).
+    #[serde(default, rename = "ifStatusChangedAt")]
+    if_status_changed_at: Option<String>,
+}
+
+/// From a device: the session moved on since the message was written (409, with where it is now).
+async fn moved_on(app: &App, to: &str, expected: &str) -> Result<(), (StatusCode, String)> {
+    let Some((name, node)) = crate::route::split_target(to) else { return Ok(()) };
+    let ms = |t: &str| t.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond());
+    let want = ms(expected).ok_or((StatusCode::BAD_REQUEST, "ifStatusChangedAt is a time (RFC 3339)".to_string()))?;
+    let sessions = db::node_sessions(&app.db, DEFAULT_TENANT, node).await.map_err(internal)?;
+    let found = sessions.iter().find(|s| {
+        s["sessionId"].as_str() == Some(name)
+            || (s["meta"]["tab"].as_str() == Some(name) && s["meta"]["running"].as_bool().unwrap_or(true))
+    });
+    let now = found.and_then(|s| s["meta"]["statusChangedAt"].as_str());
+    if now.and_then(ms) == Some(want) {
+        return Ok(());
+    }
+    let body = json!({"error": "moved_on", "message": format!("{to} has moved on since this was written"),
+        "statusChangedAt": now});
+    Err((StatusCode::CONFLICT, body.to_string()))
 }
 
 /// `POST /v1/sessions/say` `{to, text, from?}`: a signed-in person says something in a session, typed in and
@@ -1102,10 +1128,43 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): 
             return Err((StatusCode::BAD_REQUEST, "a device says things from the phone".into()));
         }
         tracing::info!(person = %device.handle, device = %device.id, to = %s.to, "a person says something in a session");
-        let done = crate::route::say_as_person(&app, DEFAULT_TENANT, &device.who(), &s.to, &s.text, "the phone")
-            .await
-            .map_err(rpc_status)?;
-        return Ok(Json(serde_json::to_value(done).unwrap_or_default()));
+        let id = s.message_id.as_deref();
+        if let Some(id) = id {
+            use crate::sends::Begin;
+            if !crate::sends::valid_id(id) {
+                return Err((StatusCode::BAD_REQUEST, "messageId is 8 to 64 letters, digits, - or _".into()));
+            }
+            match crate::sends::begin(&app.db, DEFAULT_TENANT, &device.person, id, &s.to).await.map_err(internal)? {
+                Begin::Send => {}
+                Begin::Sent(mut done) => {
+                    done["repeat"] = json!(true);
+                    return Ok(Json(done));
+                }
+                Begin::Unknown => {
+                    let body = json!({"error": "outcome_unknown",
+                        "message": "this message was sent before and may have been typed: it isn't sent again"});
+                    return Err((StatusCode::CONFLICT, body.to_string()));
+                }
+                Begin::Other => {
+                    return Err((StatusCode::BAD_REQUEST, "this messageId was used for another session".into()));
+                }
+            }
+        }
+        if let Some(expected) = s.if_status_changed_at.as_deref()
+            && let Err(e) = moved_on(&app, &s.to, expected).await
+        {
+            if let Some(id) = id {
+                crate::sends::release(&app.db, DEFAULT_TENANT, &device.person, id).await.map_err(internal)?;
+            }
+            return Err(e);
+        }
+        let done = crate::route::say_as_person(&app, DEFAULT_TENANT, &device.who(), &s.to, &s.text, "the phone").await;
+        if let Some(id) = id
+            && let Err(e) = crate::sends::finish(&app.db, DEFAULT_TENANT, &device.person, id, &done).await
+        {
+            tracing::error!("recording how message {id} went: {e}");
+        }
+        return Ok(Json(serde_json::to_value(done.map_err(rpc_status)?).unwrap_or_default()));
     }
     let token = bearer(&headers).ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
     let (tenant, scope, name) = db::token_info(&app.db, token)
@@ -1469,7 +1528,13 @@ mod tests {
         let e = post_approval(State(app.clone()), h.clone(), path, body(true)).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "a speak token never decides approvals, even naming an admin");
         // Saying and resuming get past the token check (to the session, which isn't there).
-        let say = Json(PostSay { to: "review@laptop".into(), text: "hi".into(), from: Some("a page".into()) });
+        let say = Json(PostSay {
+            to: "review@laptop".into(),
+            text: "hi".into(),
+            from: Some("a page".into()),
+            message_id: None,
+            if_status_changed_at: None,
+        });
         let e = post_say(State(app.clone()), h.clone(), say).await.unwrap_err();
         assert!(e.1.contains("may not attach") && !e.1.contains("token"), "the policy decides, not the token: {}", e.1);
         let resume = Json(PostResume { node: "laptop".into(), session_id: "s-1".into() });

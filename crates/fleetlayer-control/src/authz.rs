@@ -1088,6 +1088,27 @@ pub fn act_rate(app: &App, caller: &str, target: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// The most transcript pages one person's devices read in a minute: an app following a few sessions stays far under.
+const READS_PER_MINUTE: usize = 240;
+
+/// Count a transcript read by `caller` (a person on their own device), refusing past [`READS_PER_MINUTE`].
+pub fn read_rate(app: &App, caller: &str) -> Result<(), RpcError> {
+    let now = Instant::now();
+    let mut all = app.authz.searches.lock().unwrap_or_else(|e| e.into_inner());
+    let q = all.entry(format!("read:{caller}")).or_default();
+    while q.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
+        q.pop_front();
+    }
+    if q.len() >= READS_PER_MINUTE {
+        return Err(RpcError::new(
+            fleetlayer_protocol::rpc::code::RATE_LIMITED,
+            format!("{caller} read transcripts {READS_PER_MINUTE} times in the last minute: wait a little"),
+        ));
+    }
+    q.push_back(now);
+    Ok(())
+}
+
 /// Take back the latest count [`act_rate`] made for `caller` on `target`: the node refused the act as busy, so
 /// nothing was done, and a caller that waits for the session to be free isn't held up by its own tries.
 pub fn act_unrate(app: &App, caller: &str, target: &str) {

@@ -104,6 +104,8 @@ pub struct Context<'a> {
     pub format: &'a str,
     /// The home directory on the machine, shown as `~` in a tool call's path. Empty: paths stay as they are.
     pub home: &'a str,
+    /// The transcript is a subagent's own (Claude Code's `agent-<id>.jsonl`), where every record is a sidechain's.
+    pub subagent: bool,
 }
 
 /// Whether [`items`] reads `format`.
@@ -266,11 +268,11 @@ static SYSTEM_REMINDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<system-reminder>.*?</system-reminder>").unwrap());
 static COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<command-name>(.*?)</command-name>").unwrap());
 static COMMAND_ARGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<command-args>(.*?)</command-args>").unwrap());
-static PEER_BODY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?s)<(?:cross-session-message|agent-message)(?:[^>]*?\bfrom-name="([^"]*)")?[^>]*>(.*?)</(?:cross-session-message|agent-message)>"#,
-    )
-    .unwrap()
+/// The envelope a message from another session arrives in, under either of its names: from the opening tag to the
+/// last closing tag of the same name, so a closing tag inside the body doesn't end it early.
+static PEER_BODIES: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    ["cross-session-message", "agent-message"]
+        .map(|tag| Regex::new(&format!(r#"(?s)<{tag}(?:[^>]*?\bfrom-name="([^"]*)")?[^>]*>(.*)</{tag}>"#)).unwrap())
 });
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?[a-zA-Z][a-zA-Z0-9_-]*[^>]*>").unwrap());
 static PASTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?pasted_content[^>]*>\n?").unwrap());
@@ -340,7 +342,7 @@ fn text_and_images(content: Option<&Value>) -> (String, u32) {
 
 fn claude(cx: Context<'_>, record: &Value, out: &mut Out) {
     // A subagent's turns inside its parent's file: the parent's own text says what came back.
-    if flag(record, "isSidechain") {
+    if flag(record, "isSidechain") && !cx.subagent {
         return;
     }
     let content = record.get("message").and_then(|m| m.get("content"));
@@ -410,7 +412,6 @@ fn claude_user(record: &Value, content: Option<&Value>, out: &mut Out) {
         for b in blocks.iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")) {
             any = true;
             let (text, _) = text_and_images(b.get("content"));
-            let text = SYSTEM_REMINDER.replace_all(&text, "");
             let (kept, cut) = head(text.trim(), RESULT_MAX);
             let mut item = out.item(Kind::Result, Some(kept).filter(|t| !t.is_empty()));
             item.cut = cut;
@@ -419,6 +420,10 @@ fn claude_user(record: &Value, content: Option<&Value>, out: &mut Out) {
             out.push(item);
         }
         if any {
+            // An interruption is written beside the results it cut short.
+            if text_and_images(content).0.contains("[Request interrupted by user") {
+                out.notice("Interrupted");
+            }
             return;
         }
     }
@@ -426,14 +431,18 @@ fn claude_user(record: &Value, content: Option<&Value>, out: &mut Out) {
     let (joined, images) = text_and_images(content);
     match origin {
         Some("peer") => {
-            let (from, body) = match PEER_BODY.captures(&joined) {
+            let found = PEER_BODIES
+                .iter()
+                .filter_map(|r| r.captures(&joined))
+                .min_by_key(|m| m.get(0).map_or(usize::MAX, |all| all.start()));
+            let (from, body) = match found {
                 Some(m) => (m.get(1).map(|f| unescape(f.as_str())), m[2].to_owned()),
                 None => (None, joined.clone()),
             };
             let from = from
                 .filter(|f| !f.is_empty())
                 .or_else(|| record.get("origin").and_then(|o| str_of(o, "name")).filter(|f| !f.is_empty()));
-            let body = SYSTEM_REMINDER.replace_all(&body, "");
+            // All of it, reminders included: the agent read them, and a sender could hide words in one.
             if !body.trim().is_empty()
                 && let Some(item) = out.text(Kind::Peer, body.trim(), TEXT_MAX)
             {
@@ -665,8 +674,8 @@ mod tests {
 
     use super::*;
 
-    const CLAUDE: Context<'static> = Context { format: "claude-jsonl", home: "/Users/sam" };
-    const CODEX: Context<'static> = Context { format: "codex-jsonl", home: "" };
+    const CLAUDE: Context<'static> = Context { format: "claude-jsonl", home: "/Users/sam", subagent: false };
+    const CODEX: Context<'static> = Context { format: "codex-jsonl", home: "", subagent: false };
 
     fn kinds(cx: Context<'_>, v: Value) -> Vec<(Kind, String)> {
         items(cx, &v, 0).into_iter().map(|i| (i.kind, i.text.unwrap_or_default())).collect()
@@ -720,12 +729,18 @@ mod tests {
     #[test]
     fn a_message_from_another_session_names_its_sender() {
         let r = json!({"type": "user", "isMeta": true, "origin": {"kind": "peer"}, "message": {"content":
-            "Another session sent a message:\n<cross-session-message from-name=\"ci (laptop) &amp; co\">\ngreen\n<system-reminder>x</system-reminder></cross-session-message>"}});
+            "Another session sent a message:\n<cross-session-message from-name=\"ci (laptop) &amp; co\">\ngreen\n</cross-session-message>"}});
         let got = items(CLAUDE, &r, 0);
         assert_eq!(
             (got[0].kind, got[0].text.as_deref(), got[0].from.as_deref()),
             (Kind::Peer, Some("green"), Some("ci (laptop) & co"))
         );
+        // Everything the agent read is shown: a closing tag of the other name or a reminder in the body hides nothing.
+        let r = json!({"type": "user", "isMeta": true, "origin": {"kind": "peer"}, "message": {"content":
+            "<cross-session-message from-name=\"ci\">one</agent-message> two <system-reminder>three</system-reminder></cross-session-message>"}});
+        let got = items(CLAUDE, &r, 0);
+        assert_eq!(got[0].text.as_deref(), Some("one</agent-message> two <system-reminder>three</system-reminder>"));
+        assert_eq!(got[0].from.as_deref(), Some("ci"));
     }
 
     #[test]
@@ -820,6 +835,18 @@ mod tests {
         assert_eq!(got[0].tool.as_ref().unwrap().id.as_deref(), Some("t1"));
         assert_eq!((got[1].error, got[1].cut), (Some(true), Some(RESULT_MAX as u64 + 50)));
         assert_eq!(got[1].text.as_ref().unwrap().len(), RESULT_MAX);
+    }
+
+    #[test]
+    fn a_subagents_own_transcript_is_read_and_an_interruption_beside_results_is_kept() {
+        let r = json!({"type": "assistant", "isSidechain": true, "message": {"content": [{"type": "text", "text": "Found it."}]}});
+        assert_eq!(kinds(CLAUDE, r.clone()), vec![], "inside its parent's file: left out");
+        let sub = Context { subagent: true, ..CLAUDE };
+        assert_eq!(kinds(sub, r), vec![(Kind::Assistant, "Found it.".into())]);
+        let r = json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "stopped"},
+            {"type": "text", "text": "[Request interrupted by user for tool use]"}]}});
+        assert_eq!(kinds(CLAUDE, r), vec![(Kind::Result, "stopped".into()), (Kind::Notice, "Interrupted".into())]);
     }
 
     #[test]

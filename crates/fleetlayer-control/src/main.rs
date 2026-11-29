@@ -25,6 +25,7 @@ mod policy;
 mod policy_files;
 mod readings;
 mod route;
+mod sends;
 mod settings;
 mod signin;
 mod status;

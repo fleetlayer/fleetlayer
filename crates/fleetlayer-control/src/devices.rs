@@ -527,13 +527,18 @@ pub struct RecordQuery {
 pub async fn get_record(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<RecordQuery>) -> ApiResult {
     use base64::Engine;
     let d = needed(&app, &headers).await?;
-    let range =
-        fleetlayer_protocol::link::TranscriptRange { offset: Some(q.at), agent_id: q.agent_id, ..Default::default() };
+    let range = fleetlayer_protocol::link::TranscriptRange {
+        offset: Some(q.at),
+        lines: Some(1),
+        agent_id: q.agent_id,
+        ..Default::default()
+    };
     let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;
     let data = base64::engine::general_purpose::STANDARD.decode(&chunk.data).map_err(internal)?;
-    let line = data.split(|b| *b == b'\n').next().filter(|l| !l.is_empty());
+    // A read from inside a record starts at the next one: only a record that starts at `at` is the one asked for.
+    let line = data.split(|b| *b == b'\n').next().filter(|l| !l.is_empty() && chunk.offset == q.at);
     let record = line
         .and_then(|l| serde_json::from_slice::<Value>(l).ok())
         .ok_or((StatusCode::NOT_FOUND, format!("no record starts at {} in {}", q.at, q.to)))?;
@@ -709,6 +714,28 @@ mod tests {
         assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{e:?}");
         let e = get_timeline(State(app.clone()), bearer("flt_nothing"), page("api@laptop")).await.unwrap_err();
         assert_eq!(e.0, StatusCode::UNAUTHORIZED, "only a device token: {e:?}");
+        // A message with an ID: refused with nothing typed (the node is offline), so the same ID may be tried again.
+        let say = |extra: Value| {
+            let mut v = json!({"to": "api@laptop", "text": "hi"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            Json(serde_json::from_value::<crate::api::PostSay>(v).unwrap())
+        };
+        for _ in 0..2 {
+            let e = crate::api::post_say(State(app.clone()), h.clone(), say(json!({"messageId": "message-0001"})))
+                .await
+                .unwrap_err();
+            assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{e:?}");
+        }
+        let e = crate::api::post_say(State(app.clone()), h.clone(), say(json!({"messageId": "no"}))).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::BAD_REQUEST);
+        // Written before the session moved on: not said, and the ID stays free.
+        let stale = json!({"messageId": "message-0002", "ifStatusChangedAt": "2020-01-01T00:00:00Z"});
+        let e = crate::api::post_say(State(app.clone()), h.clone(), say(stale)).await.unwrap_err();
+        assert!(e.0 == StatusCode::CONFLICT && e.1.contains("moved_on"), "{e:?}");
+        let e = crate::api::post_say(State(app.clone()), h.clone(), say(json!({"messageId": "message-0002"})))
+            .await
+            .unwrap_err();
+        assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{e:?}");
         // A device speaks from the phone, never under the dashboard's name.
         let say: crate::api::PostSay =
             serde_json::from_value(json!({"to": "api@laptop", "text": "hi", "from": "the dashboard"})).unwrap();

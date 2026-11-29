@@ -75,7 +75,7 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
     let (read, hits, epoch) = tokio::task::spawn_blocking(move || {
         let mut hits = vec![];
         let home = std::env::var("HOME").unwrap_or_default();
-        let cx = fleetlayer_timeline::Context { format: &format2, home: &home };
+        let cx = fleetlayer_timeline::Context { format: &format2, home: &home, subagent: range2.agent_id.is_some() };
         let kinds = range2.kinds.as_ref().filter(|k| !k.is_empty());
         let read = read_range(Path::new(&path), &range2, &mut |at: u64, line: &[u8]| {
             let text = String::from_utf8_lossy(line);
@@ -120,14 +120,22 @@ fn timeline_line(
         Err(_) if line.trim().is_empty() => vec![],
         Err(_) => vec![fleetlayer_timeline::unreadable(at, len)],
     };
-    let mut bytes = vec![];
-    for item in items.iter().filter(|i| kinds.is_none_or(|k| k.iter().any(|k| k == i.kind.name()))) {
-        if serde_json::to_writer(&mut bytes, item).is_ok() {
-            bytes.push(b'\n');
+    let write = |items: &[fleetlayer_timeline::Item]| {
+        let mut bytes = vec![];
+        for item in items.iter().filter(|i| kinds.is_none_or(|k| k.iter().any(|k| k == i.kind.name()))) {
+            if serde_json::to_writer(&mut bytes, item).is_ok() {
+                bytes.push(b'\n');
+            }
         }
-    }
-    bytes
+        bytes
+    };
+    let bytes = write(&items);
+    if bytes.len() > TIMELINE_ITEMS_MAX { write(&[fleetlayer_timeline::unreadable(at, len)]) } else { bytes }
 }
+
+/// The longest record read as timeline items, and the most its items take: past either it's one "can't be shown".
+const TIMELINE_LINE_MAX: u64 = 8 << 20;
+const TIMELINE_ITEMS_MAX: usize = 256 * 1024;
 
 /// The kinds of timeline item a read can ask for.
 const KINDS: [&str; 7] = ["user", "peer", "assistant", "thought", "tool", "result", "notice"];
@@ -230,6 +238,11 @@ pub fn read_range(
         (None, Some(t)) => Some(t.min(TRANSCRIPT_TAIL_MAX)),
     };
     let start = match (range.offset, tail) {
+        // A read starts on a line: one from inside a line would be redacted as a fragment, which can leave part of a
+        // secret that straddles the offset. From inside one, it starts at the next.
+        (Some(o), _) if o > 0 && o < size && !starts_a_line(&mut f, o)? => {
+            first_line_start(&mut f, o + 1, stop)?.unwrap_or(stop)
+        }
         (Some(o), _) => o.min(size),
         (None, None) => 0,
         (None, Some(t)) => {
@@ -249,6 +262,7 @@ pub fn read_range(
     let mut reader = std::io::BufReader::with_capacity(256 * 1024, f);
     let wanted = |line: &RawLine| types.is_none_or(|t| line.kind().is_some_and(|k| t.contains(&k)));
     let mut pos = start;
+    let mut sent = 0u64;
     if tail.is_none() {
         // Forward: the first lines that fit.
         while pos < stop {
@@ -263,13 +277,44 @@ pub fn read_range(
                 }
                 out.data.extend_from_slice(&bytes);
                 out.cut += was_cut as u64;
+                sent += 1;
             }
             pos = next;
-            if pos - start >= SCAN_MAX {
+            if pos - start >= SCAN_MAX || range.lines.is_some_and(|n| sent >= n.max(1)) {
                 break;
             }
         }
         out.next = pos;
+        return Ok(out);
+    }
+    if timeline {
+        // A timeline's tail in one pass: items are far smaller than their lines, so going back for each line (as
+        // below) would read the tail many times over. Keep the newest that fit as they come.
+        let mut kept: std::collections::VecDeque<(u64, Vec<u8>)> = Default::default();
+        let (mut total, mut dropped) = (0usize, false);
+        while pos < stop {
+            let line = read_line(&mut reader, true)?;
+            let (bytes, _) = line.emit(pos, cap, true, clean);
+            if !bytes.is_empty() {
+                total += bytes.len();
+                kept.push_back((pos, bytes));
+                while total > max && kept.len() > 1 {
+                    total -= kept.pop_front().map_or(0, |(_, b)| b.len());
+                    dropped = true;
+                }
+            }
+            pos += line.len + 1;
+        }
+        out.next = pos;
+        // Where the page begins: the oldest record kept when older ones didn't fit, else where the tail began (the
+        // records between gave nothing), so the page before this one ends exactly there.
+        if dropped && let Some((at, _)) = kept.front() {
+            out.offset = *at;
+        }
+        out.data.reserve(total);
+        for (_, bytes) in &kept {
+            out.data.extend_from_slice(bytes);
+        }
         return Ok(out);
     }
     // A tail: find the lines it holds, then send the newest that fit.
@@ -306,6 +351,13 @@ pub fn read_range(
         out.data.extend_from_slice(bytes);
     }
     Ok(out)
+}
+
+/// Whether `at` (after the file's start) is where a line begins: the byte before it is a newline.
+fn starts_a_line(f: &mut std::fs::File, at: u64) -> std::io::Result<bool> {
+    let mut b = [0u8; 1];
+    f.seek(SeekFrom::Start(at - 1))?;
+    Ok(f.read(&mut b)? == 1 && b[0] == b'\n')
 }
 
 /// The position of the last newline before `end`, looking backwards from it.
@@ -426,7 +478,8 @@ impl RawLine {
         clean: &mut dyn FnMut(u64, &[u8]) -> Vec<u8>,
     ) -> (Vec<u8>, bool) {
         if timeline {
-            if self.whole {
+            // A record this long isn't parsed (a hostile one could take many times its size in memory): it says so.
+            if self.whole && self.len <= TIMELINE_LINE_MAX {
                 return (clean(at, &self.bytes), false);
             }
             let mut b = serde_json::to_vec(&fleetlayer_timeline::unreadable(at, self.len)).unwrap_or_default();
@@ -960,7 +1013,7 @@ mod tests {
     /// A read as timeline items: their IDs, and the chunk.
     fn items_of(p: &std::path::Path, range: TranscriptRange) -> (Vec<String>, Lines) {
         let range = TranscriptRange { timeline: Some(true), ..range };
-        let cx = fleetlayer_timeline::Context { format: "claude-jsonl", home: "" };
+        let cx = fleetlayer_timeline::Context { format: "claude-jsonl", home: "", subagent: false };
         let kinds = range.kinds.clone();
         let l = read_range(p, &range, &mut |at, b: &[u8]| {
             timeline_line(cx, kinds.as_ref(), at, &String::from_utf8_lossy(b), b.len() as u64)
@@ -1041,6 +1094,56 @@ mod tests {
         let (rest, l2) = items_of(&p, r(Some(l.next), None, None));
         assert_eq!(first.len() + rest.len(), 50, "no record twice, none missed");
         assert_eq!(l2.next, text.len() as u64);
+    }
+
+    #[test]
+    fn a_read_from_inside_a_line_starts_at_the_next_line() {
+        let (_d, p) = file("first line\nsecond\nthird\n");
+        for inside in 1..11 {
+            let l = read(&p, &r(Some(inside), None, None));
+            assert_eq!((l.offset, l.data.as_slice()), (11, &b"second\nthird\n"[..]), "from byte {inside}");
+        }
+        let l = read(&p, &r(Some(11), None, None));
+        assert_eq!((l.offset, l.data.as_slice()), (11, &b"second\nthird\n"[..]));
+        // Inside the last whole line: nothing, and the next read starts after it.
+        let l = read(&p, &r(Some(20), None, None));
+        assert_eq!((l.data.len(), l.next), (0, 24));
+        // One line only, when asked.
+        let one = TranscriptRange { offset: Some(0), lines: Some(1), ..Default::default() };
+        let l = read(&p, &one);
+        assert_eq!((l.data.as_slice(), l.next), (&b"first line\n"[..], 11));
+    }
+
+    #[test]
+    fn a_timelines_tail_keeps_the_newest_that_fit_and_says_where_it_begins() {
+        let line = |i: usize| format!(r#"{{"type":"user","message":{{"content":"message {i}"}}}}"#);
+        let text: String = (0..50).map(|i| line(i) + "\n").collect();
+        let (_d, p) = file(&text);
+        let (newest, l) = items_of(&p, r(None, Some(1 << 20), Some(300)));
+        assert!(newest.len() > 1 && newest.len() < 50, "{newest:?}");
+        assert!(newest.last().unwrap().starts_with(&format!("{}.0", text.len() - line(49).len() - 1)));
+        assert!(newest[0].starts_with(&format!("{}.0", l.offset)), "the page begins at its oldest record");
+        // Every page before it, until the start: each record once.
+        let (mut count, mut before) = (newest.len(), l.offset);
+        while before > 0 {
+            let older =
+                TranscriptRange { tail: Some(1 << 20), before: Some(before), max: Some(300), ..Default::default() };
+            let (ids, l) = items_of(&p, older);
+            assert!(l.offset < before, "a page always goes further back");
+            count += ids.len();
+            before = l.offset;
+        }
+        assert_eq!(count, 50);
+    }
+
+    #[test]
+    fn a_record_too_long_or_with_too_much_to_show_says_so() {
+        let cx = fleetlayer_timeline::Context { format: "claude-jsonl", home: "", subagent: false };
+        let blocks: Vec<Value> = (0..150).map(|_| json!({"type": "text", "text": "x".repeat(20_000)})).collect();
+        let big = json!({"type": "assistant", "message": {"content": blocks}}).to_string();
+        let out = String::from_utf8(timeline_line(cx, None, 7, &big, big.len() as u64)).unwrap();
+        assert_eq!(out.lines().count(), 1);
+        assert!(out.contains("can't be shown") && out.contains("\"7.0\""), "{out}");
     }
 
     #[test]

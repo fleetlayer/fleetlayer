@@ -317,7 +317,16 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   session's parent and the other end of a handoff only when they may read those too, and on each session their `mark: {unread, muted}`.
 - `GET /v1/readings` → readings from nodes they may read.
 - `POST /v1/sessions/say` and `POST /v1/sessions/resume`, as below, with no `Fleetlayer-Person` (a header naming
-  someone else is ignored); what's said arrives as `From the phone: …`, and any other `from` is refused.
+  someone else is ignored); what's said arrives as `From the phone: …`, and any other `from` is refused. A say can
+  carry two more fields, for a phone on a bad connection:
+  - `messageId` (8 to 64 letters, digits, `-` or `_`; the app makes one per message): the message is typed at most
+    once. A repeat with the same ID gets the first answer again with `repeat: true`; if the first try's outcome
+    isn't known (no answer came back from the node), 409 `{"error": "outcome_unknown"}` and nothing is typed. A
+    refusal that typed nothing (the session is working, the node is offline) leaves the ID free to try again. IDs
+    are the person's, on all their devices, and remembered for a week.
+  - `ifStatusChangedAt` (the session's `statusChangedAt` as the app last saw it): said only if the session hasn't
+    changed status since, else 409 `{"error": "moved_on", "statusChangedAt": …}`: the person wrote it before the
+    session took another turn, and decides again.
 - `POST /v1/sessions/answer` `{to, prompt, answers}` answers a session's blocked prompt, checked as the person's
   `answer` on it and audited with what they picked; 409 when the prompt is gone.
 - `POST /v1/sessions/mark` `{node, sessionId, read?, muted?}` → `{mark}`. `read: true` marks it read and `read:
@@ -338,18 +347,28 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   - `id` is `<byte offset of the item's record in the transcript>.<its place in the record>`. A transcript only
     grows, so an ID is stable and items sort by it (by the two numbers).
   - Text longer than 24 KB (400 bytes for a result) is cut on a character, and `cut` is its whole length in bytes.
+    A record longer than 8 MiB, or whose items would take more than 256 KiB, is one notice saying it can't be shown.
+  - A message from another session and a tool's result are shown as the agent read them, reminders and all; only
+    a person's own message has the harness's additions taken out.
   - Which answer of a turn was the last isn't marked: it's the last `assistant` item before the next `user` or
     `peer` one.
 
   With nothing else, the page is the newest items that begin in the last `tail` bytes of the transcript (2 MiB;
-  at most 16 MiB) and fit in 1 MiB; `before=<an earlier page's offset>` gives the page before that one.
-  `after=<next>` gives what came since, the oldest first, and an answer with no items means nothing changed.
+  at most 16 MiB) and fit in 1 MiB (one record's items always come, up to their 256 KiB);
+  `before=<an earlier page's offset>` gives the page before that one, and history starts where a page's `offset` is
+  0, not where a page is empty. `after=<next>` gives what came since, the oldest first. An app always keeps the
+  answer's `next`: it moves on past records that gave no items, so an answer with no items changes nothing on
+  screen but may still move `next`. A person's devices read 240 pages a minute at most (429 past that).
   `kinds=user,assistant` keeps only those kinds; `agentId` reads a subagent's transcript. `epoch` names the
   transcript (from its first line): when it differs from the one an app's saved items came with, the file was
-  replaced and the app drops them. 503 when the node is offline; 403 from a node too old to make items.
+  replaced and the app drops them. 503 when the node is offline; 403 from a node too old to make items. The
+  session is named by its tab or its ID, never by an unnamed session's address (`@…`). One limit: OpenCode's
+  transcript is a copy the harness plugin writes again as a message grows, so its offsets aren't stable while a
+  turn runs; an app following an OpenCode session reads its last page again instead of asking for what came since.
 - `GET /v1/sessions/record?to=…&at=<offset>` → `{sessionId, format, record}`: the whole record an item came from
   (`at` is the first number of its `id`), as its harness wrote it, for a tool call's input, a result's output or
-  text an item cut. Secrets are redacted and anything past 1 MiB is cut, as in a transcript read.
+  text an item cut. Secrets are redacted and anything past 1 MiB is cut, as in a transcript read. 404 when no
+  record starts at `at`.
 - `GET /v1/devices` → `{devices: [{id, label, createdAt, lastUsedAt, current}]}`, and `DELETE /v1/devices/{id}`
   removes one of their own (its token stops at once).
 
@@ -798,7 +817,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/sessions/query` `{}` | `{sessions}`: every session on this node (grant `sessions.query`) |
 | `_fleetlayer.dev/sessions/subscribe` `{}` | `{sessions, ownMessages}`: this node's sessions now, and the messages session managers type in by themselves (an auto-continue), which aren't the person's. Changes follow as `_fleetlayer.dev/sessions/update` notifications, or `{change: "reset", sessions}` after a gap (grant `sessions.watch`) |
 | `_fleetlayer.dev/summary/publish` `{event}` | A notification: a session summary, passed on to the control plane (grant `summary.publish`; dropped without it) |
-| `_fleetlayer.dev/transcript/read` `{to, offset?, tail?, max?, before?, lineMax?, types?, agentId?, timeline?, kinds?, why?}` | `{sessionId, format, size, offset, next, data, cut?, skipped?}`: part of a session's transcript (`data` base64, with every secret delivered to the serving node redacted from the plain text; `next` is where the following read starts, since redaction changes the length), here or on another node, checked as `read` on it. From byte `offset`, or the last `tail` bytes starting at a line (the last whole line when none starts in them; 256 MB at most), ending at byte `before`; at most `max` bytes (1 MiB at most), whole lines only: a forward read the first that fit, a tail the newest. A line longer than `lineMax` (or `max`) comes back cut, never dropped: a JSON line keeps its shape with its longest strings ending `…[cut: 1.4 MB]`, or becomes `{type, _fleetlayerCut: {bytes, head}}`, and carries `_fleetlayerCut: {bytes}`; `types` (`user`, `assistant`, `tool_result`...) keeps only those lines. With `timeline: true` the lines come back as timeline items instead, one a line (`format`: `fleetlayer-timeline`, the shape `GET /v1/sessions/timeline` gives, with `epoch` naming the transcript; `kinds` keeps only some; `types`, `lineMax` and cutting don't apply), from `claude-jsonl`, `codex-jsonl` and `fleetlayer-jsonl` transcripts. The answer counts them in `cut` and `skipped`. The session's harness plugin names the file (`_fleetlayer.dev/harness/transcript`); the control plane passes the bytes on and keeps none (grant `transcript.read`) |
+| `_fleetlayer.dev/transcript/read` `{to, offset?, tail?, max?, before?, lineMax?, types?, agentId?, lines?, timeline?, kinds?, why?}` | `{sessionId, format, size, offset, next, data, cut?, skipped?, epoch?}`: part of a session's transcript (`data` base64, with every secret delivered to the serving node redacted from the plain text; `next` is where the following read starts, since redaction changes the length), here or on another node, checked as `read` on it. From byte `offset` (a read always starts on a line: from inside one it starts at the next, since a line is redacted whole; `lines` stops a forward read after that many), or the last `tail` bytes starting at a line (the last whole line when none starts in them; 256 MB at most), ending at byte `before`; at most `max` bytes (1 MiB at most), whole lines only: a forward read the first that fit, a tail the newest. A line longer than `lineMax` (or `max`) comes back cut, never dropped: a JSON line keeps its shape with its longest strings ending `…[cut: 1.4 MB]`, or becomes `{type, _fleetlayerCut: {bytes, head}}`, and carries `_fleetlayerCut: {bytes}`; `types` (`user`, `assistant`, `tool_result`...) keeps only those lines. With `timeline: true` the lines come back as timeline items instead, one a line (`format`: `fleetlayer-timeline`, the shape `GET /v1/sessions/timeline` gives, with `epoch` naming the transcript; `kinds` keeps only some; `types`, `lineMax` and cutting don't apply), from `claude-jsonl`, `codex-jsonl` and `fleetlayer-jsonl` transcripts. The answer counts them in `cut` and `skipped`. The session's harness plugin names the file (`_fleetlayer.dev/harness/transcript`); the control plane passes the bytes on and keeps none (grant `transcript.read`) |
 | `_fleetlayer.dev/fleet/query` `{}` | `{nodes, sessions}`: every node and session in the fleet that this node may see, as the control plane has them, without summaries, so it's light enough to poll every few seconds (grant `fleet.query`) |
 | `_fleetlayer.dev/access/check` `{tenant, who, can, to}` | `{allowed, rules, reason}`: may this person (`person:<handle>` or their ID) or agent do this to something the tenant owns (`service:…`, `page:…`, `app:…`)? Grant `access.check`; answered only if the node is a member of that tenant ([`sso.md`](sso.md)) |
 | `_fleetlayer.dev/log` `{level, message}` | A structured log line (stderr works too) |

@@ -588,27 +588,38 @@ pub async fn read_transcript_as_person(
     to: &str,
     range: l::TranscriptRange,
 ) -> Result<l::TranscriptChunk, RpcError> {
+    use fleetlayer_protocol::rpc::code;
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab or session ID>@<node>")))?;
-    let target = format!("{session}@{node}");
-    crate::authz::check_why(app, tenant, person, "read", &target, None).await?;
-    for name in crate::authz::session_names(app, tenant, &target).await {
-        if name != target && !crate::authz::may_read(app, tenant, person, &name).await {
-            return Err(RpcError::refused(format!("{person} may not read {target}")));
-        }
+    // A node knows an unnamed session by its address too (`@<address>`), a name the policy never sees.
+    if session.starts_with('@') || session.contains(':') || session == "-" {
+        return Err(RpcError::invalid_params(format!("{to} isn't a session's tab or ID")));
     }
+    let target = format!("{session}@{node}");
+    crate::authz::read_rate(app, person)?;
+    crate::authz::check_why(app, tenant, person, "read", &target, None).await?;
     let server =
         app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
     let timeline = range.timeline == Some(true);
     let serve = l::TranscriptServe { session: session.into(), range, caller: person.into() };
-    let chunk: l::TranscriptChunk =
-        server.request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(40)).await.map_err(|e| {
-            if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
+    let chunk: l::TranscriptChunk = server
+        .request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(40))
+        .await
+        .map_err(|e| match e.code {
+            code::METHOD_NOT_FOUND => {
                 RpcError::refused(format!("node {node} is too old to read transcripts: update it"))
-            } else {
-                e
             }
+            // The node's own words name other sessions (a wrong name gets the tabs that contain it).
+            code::NO_SUCH => RpcError::new(code::NO_SUCH, format!("no session {target}")),
+            _ => e,
         })?;
+    // The session the node read may go by names the request didn't: the person must be allowed every one of them.
+    let read = format!("{}@{node}", chunk.session_id);
+    for name in crate::authz::session_names(app, tenant, &read).await {
+        if name != target && !crate::authz::may_read(app, tenant, person, &name).await {
+            return Err(RpcError::refused(format!("{person} may not read {target}")));
+        }
+    }
     // A node from before timelines ignores the request for one and sends the transcript's own lines.
     if timeline && chunk.format != l::TRANSCRIPT_TIMELINE {
         return Err(RpcError::refused(format!("node {node} is too old to show a session's timeline: update it")));
