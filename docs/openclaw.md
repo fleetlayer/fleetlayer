@@ -44,7 +44,7 @@ v2026.11.10 release ([Releases](https://docs.openclaw.ai/releases)). Fleetlayer'
 | Phone | Your chat apps, and iOS and Android companion nodes ([Platforms](https://docs.openclaw.ai/platforms)) | herdr's phone app showing every machine's sessions ([Every machine on your phone](guides/phone.md)); one pairing for everything is coming |
 | Harness and model | Many providers, local models included, a Claude subscription through the Claude CLI or a setup token ([Providers](https://docs.openclaw.ai/providers), [Anthropic](https://docs.openclaw.ai/providers/anthropic)); Claude Code, Codex and others as ACP harnesses ([ACP agents](https://docs.openclaw.ai/tools/acp-agents)) | The harness you already run (Claude Code, Codex, others in your session manager) with whatever model it uses; several Claude accounts shared across machines ([Many Claude accounts](guides/claude-accounts.md)) |
 | Where it runs | macOS, Linux, WSL2 and Windows ([Platforms](https://docs.openclaw.ai/platforms)) | Linux and macOS, everything on one laptop or spread over several machines ([Getting started](getting-started.md)) |
-| Licence | MIT ([GitHub](https://github.com/openclaw/openclaw)) | Functional Source License (FSL-1.1-ALv2): source-available, each release becoming Apache 2.0 two years after it ships |
+| Licence | MIT ([GitHub](https://github.com/openclaw/openclaw)) | Functional Source License (FSL-1.1-ALv2): source-available, each release becoming Apache 2.0 two years after it ships. The plugin protocol and SDK are Apache 2.0 |
 
 ## Build your own OpenClaw with Fleetlayer
 

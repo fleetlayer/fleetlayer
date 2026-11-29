@@ -40,3 +40,7 @@ from them on every push to main. Work on Fleetlayer is described in [AGENTS.md](
 
 The Functional Source License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2): each release becomes Apache 2.0
 two years after it ships. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+The plugin protocol and its Rust SDK are under the Apache License 2.0, so a plugin can use any licence: the
+protocol crate (`crates/fleetlayer-protocol`), the plugin SDK (`crates/fleetlayer-plugin`) and the protocol's
+specification ([docs/protocol.md](docs/protocol.md)).

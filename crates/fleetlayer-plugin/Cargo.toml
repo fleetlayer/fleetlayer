@@ -3,7 +3,7 @@ name = "fleetlayer-plugin"
 description = "Write a Fleetlayer plugin in Rust: a JSON-RPC peer over stdio (or any stream) with typed handlers. The node uses the same peer."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "Apache-2.0"
 repository.workspace = true
 rust-version.workspace = true
 

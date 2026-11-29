@@ -1,8 +1,10 @@
 # Fleetlayer
 
-Fleetlayer is source-available under the Functional Source License (FSL-1.1-ALv2), built in public: everything in this
-repo is public, so no hostnames, tokens, private repo names, customer data or anything from Nathan's private notes goes
-into it.
+Fleetlayer is source-available under the Functional Source License (FSL-1.1-ALv2), except the plugin protocol and
+SDK (`crates/fleetlayer-protocol`, `crates/fleetlayer-plugin`, `docs/protocol.md`), which are Apache-2.0 so plugins
+can use any licence. Keep those free of FSL code: they never depend on Fleetlayer's other crates. It's built in
+public: everything in this repo is public, so no hostnames, tokens, private repo names, customer data or anything
+from Nathan's private notes goes into it.
 
 ## Rules that shape the design
 

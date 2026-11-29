@@ -103,7 +103,7 @@ To hear when any other session finishes, use `fleetlayer watch`.
 | Network egress | Not covered in its docs | A host list per role through a proxy, Linux only for now ([Network access per role](egress.md)) |
 | Claude accounts | Your own `claude` login on each host | Several accounts, setup tokens on every machine, usage across the fleet ([Many Claude accounts](guides/claude-accounts.md)) |
 | Self-hosting | The app runs locally; the relay and Hub can be self-hosted ([Hub self-hosting](https://paseo.sh/docs/hub/self-hosting)) | Every piece self-hosted, and each can move to another machine ([Move a piece](guides/moving.md)) |
-| Licence | Apache 2.0 ([Why Paseo](https://paseo.sh/docs/why)) | Functional Source License (FSL-1.1-ALv2): source-available, each release becoming Apache 2.0 two years after it ships |
+| Licence | Apache 2.0 ([Why Paseo](https://paseo.sh/docs/why)) | Functional Source License (FSL-1.1-ALv2): source-available, each release becoming Apache 2.0 two years after it ships. The plugin protocol and SDK are Apache 2.0 |
 
 ## Using them together
 

@@ -23,6 +23,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The plugin protocol and SDK are under the Apache License 2.0:** the `fleetlayer-protocol` and `fleetlayer-plugin`
+  crates and the protocol's specification (`docs/protocol.md`), so a plugin can use any licence. The rest of
+  Fleetlayer stays FSL-1.1-ALv2.
+
 ## v0.4.7 (29 November 2026)
 
 - **What a person says in a Claude Code session can have several lines.** `POST /v1/sessions/say` takes up to 200

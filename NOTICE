@@ -1,7 +1,10 @@
 Fleetlayer
 Copyright 2026 Nathan Broadbent
 
-This product is licensed under the Functional Source License, Version 1.1, ALv2 Future License (see LICENSE).
+This product is licensed under the Functional Source License, Version 1.1, ALv2 Future License (see LICENSE),
+except the plugin protocol crate (crates/fleetlayer-protocol), the plugin SDK (crates/fleetlayer-plugin) and the
+protocol's specification (docs/protocol.md), which are licensed under the Apache License, Version 2.0 (see the
+LICENSE file in each crate).
 Parts were first written for Quietdeck by the same author.
 
 The Claude account coordinator in plugins/claude-auth-manager/src/coordinator/ is a port of the coordinator in

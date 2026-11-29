@@ -9,6 +9,10 @@ The protocol is the [Agent Client Protocol](https://agentclientprotocol.com) (AC
 the way ACP's own extensibility rules allow. A plain ACP agent is already a valid plugin; a plugin that speaks
 Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
 
+This specification, the protocol's Rust types (`crates/fleetlayer-protocol`) and the plugin SDK
+(`crates/fleetlayer-plugin`) are under the Apache License 2.0, so a plugin can use any licence, closed source
+included.
+
 ## Contents
 
 1. [Transport and lifecycle](#1-transport-and-lifecycle)
