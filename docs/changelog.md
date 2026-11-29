@@ -40,6 +40,15 @@ Most releases need only the installer or a node's own update. These need more, o
   before Slack is told they arrived and read back after the connection was down; the plugin reports a refused token,
   a connection down for 2 minutes, a channel the bot isn't in and messages that stop getting through
   ([docs/plugins/slack.md](plugins/slack.md)).
+- **Messages no longer end with a "Reply with: fleetlayer msg send …" line**, nor do parent notices: a message names
+  its sender once as `<tab> (<node>)`, and you reply with `fleetlayer msg send --to '<tab>@<node>' "…"`.
+  **Upgrading:** upgrade the control plane and every node together (`replyTo` leaves `link/send` and `link/deliver`).
+- **Answers typed into a session** (a deck's or dashboard's `say`, `fleetlayer session command`) were refused on any
+  idle Claude Code session showing a grey suggested prompt, as if someone were typing. The node reads the screen with
+  its styles and leaves dim text out of the input box, before typing and on the check before Enter.
+- **Rate limits on acting on sessions:** a try the node refuses as busy no longer counts, and past a limit the answer
+  is 429 (`-32016`) instead of a 403 refusal.
+- **Pages:** a table's text wraps to fit the page, and the table scrolls sideways only when it can't fit even wrapped.
 
 ## v0.4.3 (29 November 2026)
 
