@@ -1,0 +1,41 @@
+{
+  "_metadata": { "major_version": 1, "minor_version": 1 },
+  "display_information": {
+    "name": "Fleetlayer",
+    "description": "Your agents in Slack: they hear your channels and answer in the thread.",
+    "long_description": "Connects this workspace to your own Fleetlayer fleet. Messages in the channels you invite the bot to reach the agents subscribed to them, marked as outside data. Mention the bot, or send it a direct message, and the agent you chose answers in the thread. It runs as Socket Mode on a machine you control: there's no public URL, and the bot's tokens never leave that machine.",
+    "background_color": "#1d2433"
+  },
+  "features": {
+    "app_home": {
+      "home_tab_enabled": false,
+      "messages_tab_enabled": true,
+      "messages_tab_read_only_enabled": false
+    },
+    "bot_user": { "display_name": "fleetlayer", "always_online": true }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "app_mentions:read",
+        "channels:history",
+        "channels:read",
+        "chat:write",
+        "groups:history",
+        "groups:read",
+        "im:history",
+        "reactions:write",
+        "users:read"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "bot_events": ["app_mention", "message.channels", "message.groups", "message.im"]
+    },
+    "interactivity": { "is_enabled": false },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": true,
+    "token_rotation_enabled": false
+  }
+}

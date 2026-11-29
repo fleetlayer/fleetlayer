@@ -43,6 +43,7 @@ machine](agent-instructions.md)), this block goes in the shared one: it's true e
 | `fleetlayer-leases` | `plugins/leases/skill/` | `fleetlayer lease`: a slot on a shared build server before a heavy build or test run, or a claim you approve once, such as a mail filter while an agent watches CI |
 | `fleetlayer-scheduler` | `plugins/scheduler/skill/` | Messages to a session on a schedule (every few hours, a cron expression) or once at a set time, and checking the entries |
 | `fleetlayer-matrix` | `plugins/matrix/skill/` | Hearing a Matrix room's messages (an alerts room, a team room) as events, and answering in the room as its bot |
+| `fleetlayer-slack` | `plugins/slack/skill/` | Answering people who mention the bot or message it in Slack, in the thread; hearing a Slack channel's messages as events |
 | `fleetlayer-cookies` | `plugins/cookies/skill/` | Using a site as you from the command line on a machine without your browser, with cookies copied from your signed-in browser |
 | `fleetlayer-1password` | `plugins/1password/skill/` | 1Password items granted to the machine's role (`op://` references) without a 1Password token, and setting the plugin up |
 | `fleetlayer-egress` | `plugins/egress/skill/` | Network access rules: what a refused connection looks like, asking for a host with a reason, and setting the rules up per role |

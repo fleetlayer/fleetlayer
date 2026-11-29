@@ -1066,3 +1066,16 @@ managers, machines that sleep.
   for a build slot (Ctrl-C, or an agent's tool stopping it) left its lease waiting, holding a place in line that nobody
   would use until its TTL. Solved by hand: `fleetlayer lease release <id>`. Where it lives: the leases plugin (a wait
   whose holder's process is gone should end, as a held lease does) and `scripts/on-dev`.
+- **Putting agents in Slack without a public URL or a hosted app.** Teams want the Shopify River shape (mention the
+  bot, an agent answers in the thread), but a hosted Slack app has to be on the Marketplace to get usable rate limits,
+  and Marketplace apps can't use Socket Mode, so the vendor would receive every message in plaintext. Solved with the
+  customer's own internal app made from a shipped manifest (`fleetlayer-slack manifest` prints the pre-filled
+  `api.slack.com/apps?new_app=1&manifest_json=…` link) and Socket Mode on their node. Footguns met on the way: the
+  manifest can't create the app-level token (`xapp-`, scope `connections:write`), so that's a manual step after
+  creating the app; a bot's `display_name` takes only lowercase letters, digits and `- _ .`; `agent_view` is a one-way
+  switch and partly needs a paid plan, so the manifest stays a plain bot; Socket Mode keeps nothing for a bot that's
+  away, so the plugin reads each channel's history back after a gap, and acknowledges an envelope only after saving
+  it; slack-morphism's Socket Mode listener has no disconnect hook, so a health check couldn't see a dead connection,
+  and the plugin runs its own small loop (pings every 30 s, a new connection after 90 s of silence). Written:
+  `docs/plugins/slack.md`, `plugins/slack/skill/SKILL.md`. Still to write: the hosted path (a Marketplace app whose
+  HTTP ingress seals bodies to the customer's node), and Slack's AI-app surfaces once the plugin uses them.

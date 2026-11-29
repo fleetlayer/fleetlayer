@@ -30,6 +30,16 @@ Most releases need only the installer or a node's own update. These need more, o
   dashboard's new Capacity tab shows every machine with what runs inside it, each Claude account's 5-hour and 7-day use
   with how much of the week is left, and the lease queues now. Run it on one node per machine
   ([`plugins/capacity.md`](plugins/capacity.md)).
+- **Slack.** `fleetlayer-slack` joins your workspace as a bot, over Socket Mode (no public URL). A channel's messages
+  become events on a Fleetlayer channel, so the agent that owns an alert hears it and answers in the thread; a mention
+  of the bot in a channel you choose, or a direct message, goes to the session you chose as outside data that says who
+  wrote it, and the agent answers in the thread through the plugin's tool (`post`, `thread`, `history`, `channels`).
+  Slack users map to Fleetlayer people in its config, and with `tenant:` the access policy decides per person
+  (`message` on `service:slack/<route>`). `fleetlayer-slack manifest` prints the link that creates the app from
+  Fleetlayer's manifest in one click; `fleetlayer-slack check` checks the tokens and channels. Events are saved
+  before Slack is told they arrived and read back after the connection was down; the plugin reports a refused token,
+  a connection down for 2 minutes, a channel the bot isn't in and messages that stop getting through
+  ([docs/plugins/slack.md](plugins/slack.md)).
 
 ## v0.4.3 (29 November 2026)
 

@@ -1,0 +1,54 @@
+name: slack
+summary: A bot in your Slack - agents hear the channels you choose, and people mention it to ask an agent, which answers in the thread.
+kind: plugin
+roles: [event_source]
+ships_with_fleetlayer: true
+status: beta
+licence: FSL-1.1-ALv2
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/slack
+install: bundled
+command: fleetlayer-slack
+platforms: [linux, macos]
+min_fleetlayer: 0.4.4
+protocol: 1
+needs: [a Slack app made from Fleetlayer's manifest in your workspace (fleetlayer-slack manifest prints the link)]
+grants: [event.publish, message.send]
+config: |
+  plugins:
+    - name: slack
+      command: fleetlayer-slack
+      grants: [event.publish, message.send]
+      config:
+        bot_token_file: ~/.config/fleetlayer/slack-bot-token
+        app_token_file: ~/.config/fleetlayer/slack-app-token
+        tool: slack
+        people:
+          U012ABCDEF: sam
+        channels:
+          - id: C0123ALERTS
+            channel: infrastructure-alerts
+          - id: C0456HELPME
+            session: support@server
+  tools:
+    - name: slack
+      command: fleetlayer-slack
+      args: [mcp]
+      allow: ["*@server"]
+security: >-
+  Socket Mode: the plugin opens the connection to Slack, so nothing needs a public URL. The bot and app-level tokens are
+  read from files only its Unix user can read and never leave the machine; agents post and read through the plugin's
+  local socket, never with a token. Everything from Slack reaches agents marked as outside data, people's mentions
+  included, with who wrote it (Slack users map to Fleetlayer people in its config, and the access policy can decide
+  per person). Mentions from other bots never reach a session. Events and messages go out as plugin:slack@<node>, and
+  posting goes through the node's shared-tool checks, so the policy decides who hears a channel, which sessions Slack
+  reaches, and who may post. It posts only in the channels its config names and in direct messages to the bot.
+docs: plugins/slack
+description: |
+  Two things, together or apart. A channel's messages become events on a Fleetlayer channel (an alerts channel your
+  monitors post to): the agent that owns each service hears its alerts and answers in the thread. And the bot answers
+  when it's mentioned: a mention in a channel you choose, or a direct message, goes to the session you chose with who
+  wrote it, and the agent reads the thread and answers there. The app is your own, made in one click from Fleetlayer's
+  manifest. Events are saved before Slack is told they arrived, read back after the connection was down, and never
+  delivered twice; the plugin reports a problem when a token is refused, the connection drops, the bot isn't in a
+  channel, or messages stop getting through.

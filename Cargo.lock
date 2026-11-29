@@ -2228,6 +2228,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetlayer-slack"
+version = "0.4.3"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "clap",
+ "fleetlayer-plugin",
+ "fleetlayer-protocol",
+ "futures",
+ "jiff 1.0.3",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "yaml_serde",
+]
+
+[[package]]
 name = "fleetlayer-summaries"
 version = "0.4.3"
 dependencies = [

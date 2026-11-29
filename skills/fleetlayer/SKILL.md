@@ -105,6 +105,9 @@ fleetlayer unsubscribe infrastructure-alerts
   everything sent to you, delivered or not. Run it when you start or resume work that subscribes to a channel.
 - **Matrix rooms** are channels too (the `fleetlayer-matrix` skill): a message in the room arrives as an event with
   its sender, its text and a link, and the event says how to post a reply to the room.
+- **Slack channels** are channels too (the `fleetlayer-slack` skill), and someone who mentions the bot in Slack or
+  messages it reaches a session as a message saying who wrote it: answer in the Slack thread with the command it
+  gives, since that's where they read it.
 - **Other sessions' status** is a channel: `session.status` has an event each time a session starts working (with
   what started it: a person, a message, a scheduler entry or nothing seen), goes idle or done, gets blocked on a
   prompt, or goes away. The subject is `<tab>@<node>`.

@@ -75,6 +75,7 @@ export const pages = [
   { file: "plugins/shared-folders", group: "Plugins", label: "Folders", description: "Configure the shared folders tool: which folders, read or write, and what macOS asks for." },
   { file: "plugins/scheduler", group: "Plugins", label: "Scheduler", description: "Send a message to an agent session on a schedule: every few hours, on a cron expression, or once at a set time." },
   { file: "plugins/matrix", group: "Plugins", label: "Matrix rooms", description: "Turn Matrix rooms (an alerts room, a team room) into channels agents hear, and let them answer as the room's bot." },
+  { file: "plugins/slack", group: "Plugins", label: "Slack", description: "Add a bot to your Slack: agents hear the channels you choose and answer people who mention it, in the thread." },
   { file: "plugins/leases", group: "Plugins", label: "Leases", description: "Take turns on shared machines and claim things for a while (a build slot, an approved mail filter), with leases that end when their holder dies." },
   { file: "plugins/capacity", group: "Plugins", label: "Capacity", description: "Measure each machine's CPU, memory, swap, pressure and disks, and the VMs and containers inside it, so nothing runs out of room." },
   { file: "plugins/presence", group: "Plugins", label: "Presence", description: "Know whether the person is at their desk, on their phone, away or asleep, so agents skip background work nobody will read." },

@@ -227,6 +227,12 @@ fn declared(command: &str, config: &Value) -> Declared {
             d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/matrix"));
             d.files.extend(strs(&config["password_file"]));
         }
+        "fleetlayer-slack" => {
+            // Its queues and position: what's waiting to reach Fleetlayer, and where to read back from after a gap.
+            d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/slack"));
+            d.files.extend(strs(&config["bot_token_file"]));
+            d.files.extend(strs(&config["app_token_file"]));
+        }
         "fleetlayer-1password" => {
             d.dirs.push("~/.local/state/fleetlayer/1password".into());
             for f in config["source"]["token_files"].as_array().into_iter().flatten() {
@@ -788,6 +794,22 @@ mod tests {
         );
         let d = declared("/usr/local/bin/fleetlayer-matrix", &cfg(r#"{"state_dir": "~/m"}"#));
         assert_eq!(d.dirs, ["~/m"]);
+        let d = declared(
+            "fleetlayer-slack",
+            &cfg(
+                r#"{"bot_token_file": "~/.config/fleetlayer/slack-bot-token", "app_token_file": "~/.config/fleetlayer/slack-app-token"}"#,
+            ),
+        );
+        assert_eq!(
+            (d.dirs, d.files),
+            (
+                vec!["~/.local/state/fleetlayer/slack".to_string()],
+                vec![
+                    "~/.config/fleetlayer/slack-bot-token".to_string(),
+                    "~/.config/fleetlayer/slack-app-token".to_string()
+                ]
+            )
+        );
         let d = declared("fleetlayer-1password", &cfg(r#"{"source": {"token_files": ["~/a", "~/b"]}}"#));
         assert_eq!(
             (d.dirs, d.files),
