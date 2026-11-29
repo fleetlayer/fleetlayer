@@ -5,7 +5,7 @@
 //! tools:
 //!   - name: browser
 //!     command: npx
-//!     args: ["@playwright/mcp@0.0.86", "--extension", "--session-name", "{session}"]
+//!     args: ["@playwright/mcp@0.0.86", "--extension", "--background", "--session-name", "{session}"]
 //!     env_files: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: ~/.config/browser-mcp/extension-token }
 //!     allow: ["*@agents"]          # who may use it: <tab>@<node> patterns. Nobody when empty.
 //! ```
@@ -218,17 +218,193 @@ fn expand(node: &Node, p: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// `PLAYWRIGHT_MCP_EXECUTABLE_PATH` with a leading `~/` expanded, and Fleetlayer's Chrome opener written when it
-/// names it (`fleetlayer_protocol::local::OPEN_CHROME_SCRIPT`, the macOS setup in `docs/guides/browser.md`).
-fn open_chrome(home: &std::path::Path, value: &mut String) -> Result<(), String> {
+/// names it (`fleetlayer_protocol::local::OPEN_CHROME_SCRIPT`, the setup in `docs/guides/browser.md`). Answers whether
+/// it names the opener.
+fn open_chrome(home: &std::path::Path, value: &mut String) -> Result<bool, String> {
     if let Some(rest) = value.strip_prefix("~/") {
         *value = home.join(rest).display().to_string();
     }
     let opener = fleetlayer_protocol::local::open_chrome_path(home);
-    if std::path::Path::new(value.as_str()) == opener {
+    let ours = std::path::Path::new(value.as_str()) == opener;
+    if ours {
         fleetlayer_protocol::local::ensure_open_chrome(&opener)
             .map_err(|e| format!("writing Fleetlayer's Chrome opener {}: {e}", opener.display()))?;
     }
-    Ok(())
+    Ok(ours)
+}
+
+/// The tool the node adds to a shared browser that goes through its bridge (`browser_bridge.rs`): it brings the
+/// caller's current tab to the front. The tabs otherwise open and work behind what the person is doing.
+pub const FOCUS_TOOL: &str = "browser_focus";
+
+/// What a browser connection's bridge was started with.
+struct Bridged {
+    key: String,
+    /// The file the bridge writes once the extension has connected through it.
+    ready: std::path::PathBuf,
+}
+
+/// A browser connection's bridge: the key its focus markers are made with, and how many it has made.
+struct Focus {
+    key: String,
+    made: std::sync::atomic::AtomicU64,
+    /// Replies to the node's own evaluations, from the task that reads the server's output.
+    replies: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Value>>,
+}
+
+impl Focus {
+    fn new(key: String) -> (Arc<Self>, tokio::sync::mpsc::Sender<Value>) {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        (Arc::new(Self { key, made: Default::default(), replies: tokio::sync::Mutex::new(rx) }), tx)
+    }
+
+    /// Have the opener start the bridge for this connection: this binary, a key of the connection's own, and a log.
+    /// None (and the browser works as it did without a bridge) when either can't be had.
+    fn start(node: &Node, tool: &str, env: &mut HashMap<String, String>) -> Option<Bridged> {
+        use crate::browser_bridge::{BRIDGE_ENV, KEY_ENV, LOG_ENV, READY_ENV, new_key};
+        let found = std::env::current_exe()
+            .map_err(|e| e.to_string())
+            .and_then(|exe| Ok((exe, new_key().map_err(|e| e.to_string())?)));
+        let (exe, key) = match found {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(tool = %tool, "no browser bridge for this connection (hidden tabs won't take input, and none can be brought to the front): {e}");
+                return None;
+            }
+        };
+        env.insert(BRIDGE_ENV.into(), exe.display().to_string());
+        env.insert(KEY_ENV.into(), key.clone());
+        let log = node.home.join(".local/state/fleetlayer/tools").join(format!("{tool}.bridge.log"));
+        env.entry(LOG_ENV.into()).or_insert_with(|| log.display().to_string());
+        // Where the bridge says the extension connected through it: how the node tells a connection that went
+        // around the bridge (the opener couldn't run it) from one that's working.
+        let dir = node.home.join(".local/state/fleetlayer/tools");
+        let ready = dir.join(format!("{tool}.bridge-{}.ready", &key[..8.min(key.len())]));
+        let _ = std::fs::remove_file(&ready);
+        env.insert(READY_ENV.into(), ready.display().to_string());
+        Some(Bridged { key, ready })
+    }
+
+    fn definition() -> Value {
+        serde_json::json!({
+            "name": FOCUS_TOOL,
+            "title": "Show your tab to the person",
+            "description": "Bring your current tab to the front of the person's browser, on their screen. Your tabs \
+                open and work in the background, so the person keeps the tab they're in: clicks, typing, snapshots and \
+                screenshots all work there, and you never need this to do your own work. Call it only when the person \
+                asked to see or use the tab (to fill in a form, sign in, create a credential, look at a result), or is \
+                at their desk waiting for it. It makes the tab the one showing in its browser window (and that window \
+                the browser's front one), taking the tab they had there off their screen; the browser stays behind \
+                the app they're using unless you pass window: true.",
+            "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"window": {"type": "boolean",
+                "description": "Also bring the browser in front of the app the person is using (a Mac only), and its \
+                    window in front of their other windows. It takes their keyboard away from what they're doing: \
+                    only when they asked to see the tab right now. Default false."}}},
+            "annotations": {"title": "Show your tab to the person", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        })
+    }
+
+    /// A `tools/list` result gains the focus tool (unless the server has one of that name).
+    fn list(line: &str) -> std::borrow::Cow<'_, str> {
+        if !line.contains("\"tools\"") {
+            return line.into();
+        }
+        let Ok(mut v) = serde_json::from_str::<Value>(line) else { return line.into() };
+        let Some(tools) = v.pointer_mut("/result/tools").and_then(Value::as_array_mut) else { return line.into() };
+        if tools.iter().any(|t| t["name"] == FOCUS_TOOL) {
+            return line.into();
+        }
+        tools.push(Self::definition());
+        v.to_string().into()
+    }
+
+    /// Bring the caller's current tab to the front: Playwright evaluates a marker in that tab, the bridge sees which
+    /// tab the evaluation goes to, brings it forward and rewrites the marker to say so. One at a time.
+    async fn show<W: AsyncWrite + Unpin>(&self, stdin: &tokio::sync::Mutex<W>, window: bool) -> Result<(), String> {
+        use crate::browser_bridge::{FOCUSED, PENDING, REFUSED, WINDOW, marker};
+        let mut replies = self.replies.lock().await;
+        let n = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let id = format!("fleetlayer-focus-{n}");
+        let call = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "browser_evaluate",
+            "arguments": {"function": format!("() => '{}'", marker(&self.key, n, if window { WINDOW } else { PENDING }))}}});
+        {
+            let mut w = stdin.lock().await;
+            if w.write_all(format!("{call}\n").as_bytes()).await.is_err() || w.flush().await.is_err() {
+                return Err("the browser's server has stopped".into());
+            }
+        }
+        // The first call of a connection also connects to the browser.
+        let deadline = tokio::time::Instant::now() + FIRST_CLOSE_CALL_TIMEOUT;
+        let reply = loop {
+            match tokio::time::timeout_at(deadline, replies.recv()).await {
+                // An answer to an earlier call that timed out.
+                Ok(Some(r)) if r["id"] != id.as_str() => continue,
+                Ok(Some(r)) => break r,
+                Ok(None) => return Err("the browser's server has stopped".into()),
+                Err(_) => {
+                    return Err(format!("the browser didn't answer within {}s", FIRST_CLOSE_CALL_TIMEOUT.as_secs()));
+                }
+            }
+        };
+        let text: String = reply["result"]["content"]
+            .as_array()
+            .map(|c| c.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default();
+        if text.contains(&marker(&self.key, n, FOCUSED)) {
+            Ok(())
+        } else if text.contains(&marker(&self.key, n, REFUSED)) {
+            Err("the browser didn't bring the tab to the front (it refused, or didn't answer in 5 seconds)".into())
+        } else if !reply["error"].is_null() || reply["result"]["isError"] == true {
+            // The bridge brings the tab forward before the page runs the evaluation, so it may be in front already.
+            let why = reply["error"]["message"].as_str().unwrap_or(&text).to_string();
+            let why: String = why
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#') && !l.contains("fleetlayer-focus:"))
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            Err(format!(
+                "the page didn't confirm it (the tab may be in front all the same; ask the person): {}",
+                why.chars().take(300).collect::<String>()
+            ))
+        } else {
+            // The evaluation ran with the marker as sent: nothing between Playwright and the extension read it.
+            Err("this browser's tabs can't be brought to the front: its connection didn't go through Fleetlayer's \
+                 browser bridge (the sharing machine's setup, in Fleetlayer's browser guide)"
+                .into())
+        }
+    }
+
+    /// The caller's `browser_focus` call, answered: the line to send back.
+    async fn answer<W: AsyncWrite + Unpin>(
+        &self,
+        stdin: &tokio::sync::Mutex<W>,
+        call: &str,
+        node: &str,
+        tool: &str,
+        caller: &str,
+    ) -> String {
+        let call = serde_json::from_str::<Value>(call).unwrap_or_default();
+        let id = call["id"].clone();
+        let window = call["params"]["arguments"]["window"] == true;
+        let reply = match self.show(stdin, window).await {
+            Ok(()) => {
+                tracing::info!(tool = %tool, caller = %caller, "brought the caller's tab to the front");
+                serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text",
+                    "text": format!("Your current tab is now the one showing in its window of the person's browser on \
+                        {node}{}. It stays there until they switch away; your other tabs, and tabs you open from now \
+                        on, still open in the background.",
+                        if window { ", and the browser was asked to come in front of their other apps" }
+                        else { ". The browser itself stayed where it was (behind the app they're using, if it was)" })}]}})
+            }
+            Err(why) => {
+                tracing::warn!(tool = %tool, caller = %caller, "couldn't bring the caller's tab to the front: {why}");
+                serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"isError": true, "content": [{"type": "text",
+                    "text": format!("The tab wasn't brought to the front: {why}.")}]}})
+            }
+        };
+        reply.to_string()
+    }
 }
 
 /// A remote tool's address and headers, with the secret ones read from their files now.
@@ -294,6 +470,9 @@ pub struct Connections {
 struct ConnState {
     next: u64,
     live: std::collections::BTreeMap<u64, Live>,
+    /// Per tool: when a connection last reached its browser without going through the bridge it was given. Cleared
+    /// by the next connection that goes through.
+    unbridged: std::collections::BTreeMap<String, std::time::Instant>,
     /// Per tool: connections whose cleanup didn't finish (no reply in time, or the server had gone), since the node
     /// started. Each may have left something open (a browser tab).
     unfinished: std::collections::BTreeMap<String, u64>,
@@ -378,6 +557,36 @@ impl Connections {
         }
     }
 
+    /// A browser connection found out whether it went through its bridge.
+    fn bridged(&self, tool: &str, through: bool) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if through {
+            s.unbridged.remove(tool);
+        } else {
+            s.unbridged.insert(tool.to_string(), std::time::Instant::now());
+        }
+        drop(s);
+        self.changed.notify_one();
+    }
+
+    /// The node's health problems from its shared tools: a browser whose last connection (within `within`) went
+    /// around Fleetlayer's bridge. Agents' tabs are then hidden and take no clicks or keys, which otherwise shows
+    /// only as their calls timing out.
+    pub fn problems(&self, within: Duration) -> Vec<String> {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.unbridged
+            .iter()
+            .filter(|(_, at)| at.elapsed() <= within)
+            .map(|(tool, _)| {
+                format!(
+                    "shared tool {tool}: a connection reached the browser without Fleetlayer's browser bridge, so \
+                     agents' background tabs take no clicks or keys (PLAYWRIGHT_MCP_EXECUTABLE_PATH must be Fleetlayer's \
+                     opener, and the opener must be able to run fleetlayer-node)"
+                )
+            })
+            .collect()
+    }
+
     /// The `tool.connections` reading of each tool that has had a connection.
     pub fn readings(&self, tools: &[ToolConfig]) -> Vec<Value> {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -394,6 +603,7 @@ impl Connections {
                     "open": live.len(),
                     "used": live.iter().filter(|l| l.used).count(),
                     "unfinishedCleanups": s.unfinished.get(&t.name).copied().unwrap_or(0),
+                    "unbridged": s.unbridged.contains_key(&t.name),
                     "sessions": sessions,
                 }})
             })
@@ -533,6 +743,9 @@ pub enum Inbound {
     Refuse(String),
 }
 
+/// How the ids of the node's own calls to a tool's server start.
+const OWN_IDS: [&str; 2] = ["fleetlayer-close-", "fleetlayer-focus-"];
+
 /// Look at one JSON-RPC line from the caller: a `tools/call` for a refused tool is answered with an MCP error result.
 pub fn inbound(filter: Option<&ToolFilter>, line: &str, node: &str, tool: &str) -> Inbound {
     // Only single JSON objects pass: a batch (an array, which MCP no longer has) or text that isn't JSON could carry a
@@ -552,6 +765,12 @@ pub fn inbound(filter: Option<&ToolFilter>, line: &str, node: &str, tool: &str) 
         Ok(Value::Array(_)) => return refuse("batches aren't accepted"),
         Ok(_) | Err(_) => return refuse("this line isn't a JSON-RPC message"),
     };
+    // The node's own calls to the server (cleanup, the focus tool) carry ids that start these ways, and their answers
+    // are kept from the caller: a caller's message with one would lose its answer, or be taken for the node's. Only
+    // these two: `fleetlayer mcp` sends `fleetlayer-reinit` when it reconnects.
+    if v["id"].as_str().is_some_and(|id| OWN_IDS.iter().any(|own| id.starts_with(own))) {
+        return refuse("ids starting with fleetlayer-close- or fleetlayer-focus- are the node's own");
+    }
     if v["method"] != "tools/call" {
         return Inbound::Forward(None);
     }
@@ -763,6 +982,7 @@ async fn mcp_pipe<R, W, S>(
     caller: String,
     stream_id: String,
     mut conn: Conn,
+    bridged: Option<Bridged>,
 ) where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -799,9 +1019,33 @@ async fn mcp_pipe<R, W, S>(
     let (down_node, down_ctx) = (node.clone(), format!("MCP result from tool:{tool}@{node_name} to {caller}"));
     // Replies to our own cleanup calls go here, not to the caller.
     let (close_tx, mut close_rx) = tokio::sync::mpsc::channel::<Value>(8);
+    // And replies to our own evaluations for the focus tool, on a browser that has a bridge.
+    let (ready, focus_key) = match bridged {
+        Some(b) => (Some(b.ready), Some(b.key)),
+        None => (None, None),
+    };
+    let (focus, focus_tx) = match focus_key.map(Focus::new) {
+        Some((f, tx)) => (Some(f), Some(tx)),
+        None => (None, None),
+    };
+    // Judged once, at the server's first tool result that isn't an error: by then it has connected to the browser.
+    let mut judge = ready.clone().map(|ready| (ready, node.tool_connections.clone(), tool.clone()));
     let down = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            if judge.is_some()
+                && line.contains("\"content\"")
+                && let Ok(v) = serde_json::from_str::<Value>(&line)
+                && v["result"]["content"].is_array()
+                && v["result"]["isError"] != true
+                && let Some((ready, conns, tool)) = judge.take()
+            {
+                let through = ready.exists();
+                if !through {
+                    tracing::warn!(tool = %tool, "a connection reached the browser without Fleetlayer's bridge: its hidden tabs won't take clicks or keys");
+                }
+                conns.bridged(&tool, through);
+            }
             if line.contains("fleetlayer-close-")
                 && let Ok(v) = serde_json::from_str::<Value>(&line)
                 && v["id"].as_str().is_some_and(|id| id.starts_with("fleetlayer-close-"))
@@ -809,6 +1053,16 @@ async fn mcp_pipe<R, W, S>(
                 let _ = close_tx.send(v).await;
                 continue;
             }
+            if let Some(tx) = &focus_tx
+                && line.contains("fleetlayer-focus-")
+                && let Ok(v) = serde_json::from_str::<Value>(&line)
+                && v["id"].as_str().is_some_and(|id| id.starts_with("fleetlayer-focus-"))
+            {
+                // Never waits: an answer nobody is waiting for is dropped.
+                let _ = tx.try_send(v);
+                continue;
+            }
+            let line = if focus_tx.is_some() { Focus::list(&line).into_owned() } else { line };
             let line = outbound(f2.as_ref(), &line);
             let line = crate::gate::scrub(&down_node, &line, &down_ctx);
             if down_tx.send(Message::Binary(format!("{line}\n").into_bytes().into())).await.is_err() {
@@ -874,13 +1128,27 @@ async fn mcp_pipe<R, W, S>(
                         "text": format!("Closed what this session opened ({made} cleanup calls).")}]}});
                     let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
                 }
+                // The node's own tool. On a tool whose calls are checked, it's checked like the rest (below).
+                Inbound::Forward(Some(n)) if n == FOCUS_TOOL && focus.is_some() && gated.is_none() => {
+                    let Some(f) = focus.clone() else { continue };
+                    // Reaching the tab starts the server and its browser connection, like any call.
+                    used.set(true);
+                    let (out_tx, stdin) = (out_tx.clone(), stdin.clone());
+                    let (node_name, tool, caller) = (node_name.clone(), tool.clone(), caller.clone());
+                    // In a task of its own: the first call waits for the browser, and other calls go on meanwhile.
+                    checks.spawn(async move {
+                        let reply = f.answer(&stdin, &text, &node_name, &tool, &caller).await;
+                        let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
+                    });
+                }
                 Inbound::Refuse(reply) => {
                     tracing::warn!(tool = %tool, caller = %caller, line = %text, "refused a tool call");
                     let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
                 }
-                Inbound::Forward(_) if gated.is_some() => {
+                Inbound::Forward(name) if gated.is_some() => {
                     let Some(g) = gated.take() else { continue };
                     let n = g.label.clone();
+                    let shows = if name.as_deref() == Some(FOCUS_TOOL) { focus.clone() } else { None };
                     let (node, out_tx, stdin, used) = (node.clone(), out_tx.clone(), stdin.clone(), used.clone());
                     let (config, caller, stream_id, tool) =
                         (config.clone(), caller.clone(), stream_id.clone(), tool.clone());
@@ -909,6 +1177,11 @@ async fn mcp_pipe<R, W, S>(
                             crate::gate::Verdict::Allowed => {
                                 tracing::info!(tool = %tool, caller = %caller, call = %n, "tool call (checked)");
                                 used.set(true);
+                                if let Some(f) = shows {
+                                    let reply = f.answer(&stdin, &line, &node.name, &tool, &caller).await;
+                                    let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
+                                    return;
+                                }
                                 let mut w = stdin.lock().await;
                                 let _ = w.write_all(line.as_bytes()).await;
                                 let _ = w.flush().await;
@@ -952,6 +1225,9 @@ async fn mcp_pipe<R, W, S>(
         }
     }
     drop(conn);
+    if let Some(ready) = &ready {
+        let _ = std::fs::remove_file(ready);
+    }
     let _ = w.shutdown().await;
     drop(w);
     drop(stdin);
@@ -1029,15 +1305,20 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
         let (caller, stream_id) = (req.caller.clone(), req.stream_id.clone());
         let conn = node.tool_connections.open(&tool.name, &caller);
         tokio::spawn(async move {
-            mcp_pipe(r, w, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn).await;
+            mcp_pipe(r, w, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn, None).await;
             tracing::info!(tool = %tool.name, caller = %caller, "tool connection closed");
         });
         return Ok(serde_json::json!({}));
     }
     let args: Vec<String> = substitute(&tool.args, &name, &req.caller);
     let mut env = tool.env.clone();
-    if let Some(chrome) = env.get_mut("PLAYWRIGHT_MCP_EXECUTABLE_PATH") {
-        open_chrome(&node.home, chrome).map_err(RpcError::refused)?;
+    // A browser that opens through Fleetlayer's opener gets the bridge: its tabs work in the background, and
+    // `browser_focus` can bring one to the front.
+    let mut focus = None;
+    if let Some(chrome) = env.get_mut("PLAYWRIGHT_MCP_EXECUTABLE_PATH")
+        && open_chrome(&node.home, chrome).map_err(RpcError::refused)?
+    {
+        focus = Focus::start(&node, &tool.name, &mut env);
     }
     for (var, file) in &tool.env_files {
         let file = expand(&node, file);
@@ -1064,7 +1345,7 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
     let (caller, stream_id) = (req.caller.clone(), req.stream_id.clone());
     let conn = node.tool_connections.open(&tool.name, &caller);
     tokio::spawn(async move {
-        mcp_pipe(stdout, stdin, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn).await;
+        mcp_pipe(stdout, stdin, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn, focus).await;
         tracing::info!(tool = %tool.name, caller = %caller, "tool connection closed");
     });
     Ok(serde_json::json!({}))
@@ -1253,6 +1534,13 @@ mod tests {
             Inbound::Forward(None)
         );
         assert_eq!(inbound(None, &call("anything"), "l", "b"), Inbound::Forward(Some("anything".into())));
+        // What `fleetlayer mcp` sends when it reconnects after the node restarted: not one of the node's own ids.
+        let reinit = r#"{"jsonrpc":"2.0","id":"fleetlayer-reinit","method":"initialize","params":{}}"#;
+        assert_eq!(inbound(Some(&f), reinit, "l", "b"), Inbound::Forward(None));
+        for own in ["fleetlayer-close-3", "fleetlayer-focus-1"] {
+            let line = format!(r#"{{"jsonrpc":"2.0","id":"{own}","method":"initialize"}}"#);
+            assert!(matches!(inbound(None, &line, "l", "b"), Inbound::Refuse(_)), "{own}");
+        }
         // A batch, or a line that isn't one JSON object, can't slip a call past the checks.
         let batch = format!("[{}]", call("browser_file_upload"));
         for line in [batch.as_str(), "not json", "7", r#""tools/call""#] {
@@ -1394,15 +1682,24 @@ mod liveness_tests {
     }
 
     /// A stand-in MCP server: logs every line it gets, answers cleanup calls with an error (nothing left to close)
-    /// and other tool calls with a result.
-    const FAKE_SERVER: &str = r#"while IFS= read -r l; do
+    /// and other tool calls with a result. The node's own evaluation for the focus tool is answered the way
+    /// Playwright MCP does, with the marker's last word as the bridge left it (`$FOCUS`: `pending` with no bridge).
+    const FAKE_SERVER: &str = r####"while IFS= read -r l; do
         printf '%s\n' "$l" >> "$LOG"
         id=$(printf '%s' "$l" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
         case "$l" in
           *fleetlayer-close-*) printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[]}}\n' "$id" ;;
+          *fleetlayer-focus-*)
+            m=$(printf '%s' "$l" | sed -nE 's/.*(fleetlayer-focus:[a-z0-9-]+):pending.*/\1/p')
+            if [ "$FOCUS" = error ]; then
+              printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"### Error\\nError: page.evaluate: Target crashed %s:pending"}]}}\n' "$id" "$m"
+            else
+              printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"### Result\\n\\"%s:%s\\"\\n### Ran Playwright code\\nawait page.evaluate(%s:pending);"}]}}\n' "$id" "$m" "$FOCUS" "$m"
+            fi ;;
+          *tools/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"browser_navigate"}]}}\n' "$id" ;;
           *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}\n' "$id" ;;
         esac
-      done"#;
+      done"####;
 
     struct Fake {
         caller: WebSocketStream<tokio::io::DuplexStream>,
@@ -1415,12 +1712,18 @@ mod liveness_tests {
 
     impl Fake {
         async fn start() -> Self {
+            Self::start_with(None, "pending", &[]).await
+        }
+
+        /// With a browser bridge's focus key, what the "bridge" made of the marker, and tools the node denies.
+        async fn start_with(focus: Option<&str>, state: &str, deny: &[&str]) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("server.log");
             std::fs::write(&log, "").unwrap();
             let mut child = tokio::process::Command::new("sh")
                 .args(["-c", FAKE_SERVER])
                 .env("LOG", &log)
+                .env("FOCUS", state)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .kill_on_drop(true)
@@ -1434,13 +1737,20 @@ mod liveness_tests {
                 "name": "browser", "command": "x",
                 "on_close": [{"name": "browser_tabs", "arguments": {"action": "close", "index": 0}, "repeat": 50}],
                 "close_with": ["browser_close"],
+                "tools": {"deny": deny},
             }))
             .unwrap();
             let node = Node::for_test(dir.path());
             let conns = node.tool_connections.clone();
             let conn = conns.open("browser", "ci@agents");
-            let task =
-                tokio::spawn(mcp_pipe(stdout, stdin, ws_near, config, node, "ci@agents".into(), "s".repeat(8), conn));
+            let ready = dir.path().join("ready");
+            if state != "pending" {
+                // The "bridge" was on the connection.
+                std::fs::write(&ready, "").unwrap();
+            }
+            let focus = focus.map(|key| Bridged { key: key.to_string(), ready });
+            let (caller_name, stream) = ("ci@agents".to_string(), "s".repeat(8));
+            let task = tokio::spawn(mcp_pipe(stdout, stdin, ws_near, config, node, caller_name, stream, conn, focus));
             Fake { caller, task, child, conns, log, _dir: dir }
         }
 
@@ -1522,6 +1832,122 @@ mod liveness_tests {
         assert!(!log.contains("browser_close"), "browser_close never reaches the server: {log}");
     }
 
+    const FOCUS: &str =
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"browser_focus","arguments":{}}}"#;
+
+    fn names(list: &Value) -> Vec<&str> {
+        list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_bridged_browser_lists_the_focus_tool_and_it_brings_the_tab_forward() {
+        let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
+        f.send(LIST).await;
+        let list = f.reply().await;
+        assert_eq!(names(&list), ["browser_navigate", "browser_focus"]);
+        let tool = &list["result"]["tools"][1];
+        assert!(tool["description"].as_str().unwrap().contains("only when the person"), "{tool}");
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        f.send(FOCUS).await;
+        let r = f.reply().await;
+        assert_eq!(r["id"], 5);
+        assert!(r["result"]["isError"].is_null(), "{r}");
+        let said = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(said.contains("now the one showing") && said.contains("stayed where it was"), "{r}");
+        assert!(!r.to_string().contains("k9"), "the key stays with the node: {r}");
+        // With the window asked for, the marker says so and the bridge brings the browser's app forward.
+        f.send(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"browser_focus","arguments":{"window":true}}}"#).await;
+        let r = f.reply().await;
+        assert_eq!(r["id"], 6);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("in front of their other apps"), "{r}");
+        // It reached the tab through the server (an evaluation carrying the marker), so there's a tab to clean up.
+        let log = f.leave().await;
+        let sent = crate::browser_bridge::marker("k9", 1, crate::browser_bridge::PENDING);
+        assert!(log.contains("browser_evaluate") && log.contains(&format!("{sent}'")), "{log}");
+        let window = crate::browser_bridge::marker("k9", 2, crate::browser_bridge::WINDOW);
+        assert!(log.contains(&window), "{log}");
+        assert_eq!(tool["inputSchema"]["properties"]["window"]["type"], "boolean");
+        assert!(!log.contains("k9"), "the key itself isn't in what the page is given: {log}");
+        assert!(!log.contains("browser_focus"), "the server never hears of the tool: {log}");
+        assert_eq!(log.matches("fleetlayer-close-").count(), 1, "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_went_around_the_bridge_is_a_health_problem_until_one_goes_through() {
+        let hour = Duration::from_secs(3600);
+        // No bridge answered (the opener couldn't run it), and a tool call worked all the same.
+        let mut f = Fake::start_with(Some("k9"), "pending", &[]).await;
+        let conns = f.conns.clone();
+        assert!(conns.problems(hour).is_empty(), "nothing is known before the browser is reached");
+        f.send(NAVIGATE).await;
+        assert_eq!(f.reply().await["id"], 2);
+        let problems = conns.problems(hour);
+        assert!(problems.len() == 1 && problems[0].contains("without Fleetlayer's browser bridge"), "{problems:?}");
+        let tools: Vec<ToolConfig> = vec![serde_json::from_str(r#"{"name":"browser","command":"x"}"#).unwrap()];
+        assert_eq!(conns.readings(&tools)[0]["data"]["unbridged"], true);
+        assert!(conns.problems(Duration::ZERO).is_empty(), "an old one stops counting");
+        f.leave().await;
+        // A connection through the bridge clears it. (Each Fake has its own node: tell this one's what the last saw.)
+        let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
+        f.conns.bridged("browser", false);
+        f.send(NAVIGATE).await;
+        assert_eq!(f.reply().await["id"], 2);
+        assert!(f.conns.problems(hour).is_empty());
+        f.leave().await;
+        // A tool with no bridge (another opener) is never judged.
+        let mut f = Fake::start().await;
+        f.send(NAVIGATE).await;
+        assert_eq!(f.reply().await["id"], 2);
+        assert!(f.conns.problems(hour).is_empty());
+        f.leave().await;
+    }
+
+    #[tokio::test]
+    async fn the_focus_tool_says_why_a_tab_wasnt_shown() {
+        for (state, why) in [
+            ("refused", "didn't bring the tab to the front"),
+            // The marker came back as sent: no bridge read it.
+            ("pending", "didn't go through Fleetlayer's browser bridge"),
+            ("error", "the tab may be in front all the same"),
+        ] {
+            let mut f = Fake::start_with(Some("k9"), state, &[]).await;
+            f.send(FOCUS).await;
+            let r = f.reply().await;
+            assert_eq!(r["result"]["isError"], true, "{state}: {r}");
+            let text = r["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(why), "{state}: {text}");
+            assert!(!text.contains("k9"), "{state}: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_focus_tool_exists_only_with_a_bridge_and_can_be_denied() {
+        // No bridge (another opener, a remote server): nothing is added, and the name is the server's to answer.
+        let mut f = Fake::start().await;
+        f.send(LIST).await;
+        assert_eq!(names(&f.reply().await), ["browser_navigate"]);
+        f.send(FOCUS).await;
+        assert_eq!(f.reply().await["id"], 5);
+        assert!(f.leave().await.contains("browser_focus"), "passed to the server like any call");
+        // Denied in the tool's rules: not listed, and refused.
+        let mut f = Fake::start_with(Some("k9"), "focused", &["browser_focus"]).await;
+        f.send(LIST).await;
+        assert_eq!(names(&f.reply().await), ["browser_navigate"]);
+        f.send(FOCUS).await;
+        let r = f.reply().await;
+        assert!(
+            r["result"]["content"][0]["text"].as_str().unwrap().contains("doesn't let callers use the browser_focus"),
+            "{r}"
+        );
+        assert!(!f.leave().await.contains("fleetlayer-focus"), "nothing was evaluated");
+        // A caller's message with one of the node's own ids is turned away, not swallowed.
+        let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
+        f.send(r#"{"jsonrpc":"2.0","id":"fleetlayer-focus-1","method":"tools/call","params":{"name":"browser_navigate","arguments":{}}}"#).await;
+        let r = f.reply().await;
+        assert!(r["error"]["message"].as_str().unwrap().contains("the node's own"), "{r}");
+        assert!(!f.leave().await.contains("browser_navigate"));
+    }
+
     #[tokio::test]
     async fn a_stopping_node_cleans_up_live_connections_first() {
         let mut f = Fake::start().await;
@@ -1552,14 +1978,14 @@ mod liveness_tests {
     fn a_browser_tool_naming_the_chrome_opener_gets_it_written() {
         let home = tempfile::tempdir().unwrap();
         let mut v = "~/.local/state/fleetlayer/open-chrome".to_string();
-        open_chrome(home.path(), &mut v).unwrap();
+        assert!(open_chrome(home.path(), &mut v).unwrap(), "Fleetlayer's opener: the connection gets a bridge");
         let opener = fleetlayer_protocol::local::open_chrome_path(home.path());
         assert_eq!(v, opener.display().to_string());
         assert_eq!(std::fs::read_to_string(&opener).unwrap(), fleetlayer_protocol::local::OPEN_CHROME_SCRIPT);
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&opener).unwrap().permissions().mode() & 0o777, 0o755);
         let mut chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_string();
-        open_chrome(home.path(), &mut chrome).unwrap();
+        assert!(!open_chrome(home.path(), &mut chrome).unwrap());
         assert!(chrome.starts_with("/Applications"), "another path is left alone");
     }
 }

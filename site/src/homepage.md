@@ -24,7 +24,7 @@ happening:
 
 - **Fleetlayer Pages and Apps.** Claude, Codex and Gemini agents write pages and interactive apps as plain folders, and Fleetlayer hosts them behind one sign-in. [How](https://fleetlayer.ai/docs/guides/pages/)
 - **Messages between any two agents.** Claude or Codex, on the same machine or another one: `fleetlayer msg send --to api@laptop`. [How](https://fleetlayer.ai/docs/guides/day-to-day/)
-- **Any agent can control your browser.** Agents on any machine and any Claude account can use the Chrome on your Mac, signed in as you (via Playwright MCP). [How](https://fleetlayer.ai/docs/guides/browser/)
+- **Any agent can control your browser.** Agents on any machine and any Claude account can use the Chrome on your Mac, signed in as you, in background tabs that leave yours in front (via Playwright MCP). [How](https://fleetlayer.ai/docs/guides/browser/)
 - **Your own accounts, on your own machines.** Year-long sign-ins for each of your Claude accounts on every machine you run, and each account's usage visible to every session. [How](https://fleetlayer.ai/docs/guides/claude-accounts/)
 
 

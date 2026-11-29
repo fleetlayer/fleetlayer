@@ -102,13 +102,15 @@ tools:
     # service may not have npx on its PATH.
     command: /opt/homebrew/bin/node
     args: ["/Users/you/.local/share/browser-mcp/node_modules/@playwright/mcp/cli.js",
-           "--extension", "--profile-dir-name", "Default", "--session-name", "{session}",
+           "--extension", "--background",   # tabs open behind the one you're in
+           "--profile-dir-name", "Default", "--session-name", "{session}",
            "--ignore-roots"]        # don't let a caller widen file access with its own MCP roots
     # File arguments (uploads) are confined to the server's working directory: give it an empty one, never your home.
     # (Without cwd: a tool gets an empty directory of its own, ~/.local/state/fleetlayer/tools/<name>.)
     cwd: ~/.local/state/fleetlayer/tools/browser
     env:
-      PLAYWRIGHT_MCP_EXECUTABLE_PATH: ~/.local/state/fleetlayer/open-chrome   # the node writes it (macOS)
+      # The node writes it. It opens Playwright's connect page and keeps background tabs working (the browser guide).
+      PLAYWRIGHT_MCP_EXECUTABLE_PATH: ~/.local/state/fleetlayer/open-chrome
       PATH: /opt/homebrew/bin:/usr/bin:/bin
     env_files: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: ~/.config/browser-mcp/extension-token }   # read at start; keep it 0600
     description: Your Chrome, signed in to your sites   # optional: one line agents see in `fleetlayer me`

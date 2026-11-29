@@ -1104,3 +1104,27 @@ managers, machines that sleep.
   long working session (in one real session, 9 of 17 messages). Pasted text arrives wrapped in `<pasted_content>`
   markers. Solved for the timeline: `crates/fleetlayer-timeline` reads them (`what_arrives_while_the_agent_works_is_shown_too`).
   Still to do: the summaries plugin's own parser reads only `user` records.
+- **Agents in your own browser keep taking the tab you're typing in.** Playwright MCP's extension mode activates
+  every tab it opens and focuses Chrome's window at each connection. Its `--background` switch (0.0.86, extension
+  0.5.0, Chrome 158 for the connect page) stops that, and then agents stop working: Chrome gives a hidden tab no
+  animation frames and drops its input, so `browser_click` times out on the "stable" check and typed keys vanish
+  without an error; and in background mode Playwright's relay answers `Page.bringToFront` itself, so no tab can be
+  shown on purpose. Solved without a fork: Fleetlayer's Chrome opener starts a bridge between Playwright's relay and
+  the extension (`fleetlayer-node browser-bridge`), which sends `Emulation.setFocusEmulationEnabled` for each tab the
+  session attaches and `Page.bringToFront` when the node's `browser_focus` tool asks. The node learns which tab is
+  the session's current one by having Playwright evaluate a marker string there and watching which tab the
+  evaluation goes to. Other footguns: the opener must pass Chrome's `--open-in-background` on, and on macOS the way to
+  pass arguments to a running Chrome without the "data from other apps" prompt is `open -n … --args` (checked with
+  the signed node under launchd, Chrome 158, macOS 27: macOS counts the short-lived second Chrome as Chrome and asks
+  nothing); a test Chrome for Testing started without `--use-mock-keychain` raises a keychain prompt that takes the
+  person's focus. `Page.bringToFront` makes the tab the one showing and its window the browser's front window, but
+  macOS leaves the browser behind the app in use, which is what most people want; the tool's `window: true` adds
+  `open -b com.google.Chrome` to bring the app forward. A switch of the tab alone, leaving the browser's windows in
+  their order, isn't possible through the extension as it is. With the screen locked, background tabs kept rendering
+  and taking clicks in the person's Chrome, while a test browser whose window was fully covered rendered nothing; and
+  nothing comes in front of the lock screen. A guard on message ids the node uses itself must name them exactly:
+  `fleetlayer mcp` reconnects with an id of its own (`fleetlayer-reinit`), and a guard on the whole `fleetlayer-`
+  prefix stopped every session reconnecting. Written:
+  `docs/guides/browser.md`, `skills/fleetlayer-browser/SKILL.md`, `crates/fleetlayer-node/src/browser_bridge.rs`.
+  Still to test: the Linux desktop path (`FLEETLAYER_CHROME`), and `window: true` on an unlocked Mac with the
+  person's own Chrome (seen working with a test Chrome).

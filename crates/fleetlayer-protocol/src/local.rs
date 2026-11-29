@@ -101,9 +101,23 @@ pub fn open_chrome_path(home: &Path) -> PathBuf {
 /// This passes only the address (the last argument) to the Chrome that's running, through Launch Services, so macOS
 /// checks nothing. Chrome's other arguments (`--profile-directory`) are dropped: the page opens in the profile last
 /// used.
+///
+/// For a browser a node shares, the node names its bridge in `FLEETLAYER_BROWSER_BRIDGE` (its own binary), and the
+/// opener hands everything to it instead: the bridge opens the page behind what the person is doing and keeps the
+/// session's tabs working in the background (`fleetlayer-node`'s `browser_bridge.rs`).
 pub const OPEN_CHROME_SCRIPT: &str = r#"#!/bin/sh
-# Written by Fleetlayer (fleetlayer_protocol::local::OPEN_CHROME_SCRIPT): opens the address Playwright MCP passes in
-# the Chrome that's running, so macOS doesn't ask about access to other apps' data at every connection.
+# Written by Fleetlayer (fleetlayer_protocol::local::OPEN_CHROME_SCRIPT). Playwright MCP runs this as "the browser",
+# with its connect page's address as the last argument.
+# A node that shares this browser names its bridge: it opens the page and stays between Playwright and the extension.
+# The arguments go on its standard input, one a line: the address holds the extension's token, and the bridge lives
+# as long as the connection, so they stay out of its command line.
+if [ -n "$FLEETLAYER_BROWSER_BRIDGE" ] && [ -x "$FLEETLAYER_BROWSER_BRIDGE" ]; then
+  exec "$FLEETLAYER_BROWSER_BRIDGE" browser-bridge <<FLEETLAYER_ARGS
+$(printf '%s\n' "$@")
+FLEETLAYER_ARGS
+fi
+# Otherwise, open the address in the Chrome that's running, so macOS doesn't ask about access to other apps' data at
+# every connection.
 last=
 for a in "$@"; do last=$a; done
 case $last in
@@ -213,6 +227,32 @@ mod tests {
             "open -g -b com.google.Chrome chrome-extension://abc/connect.html?token=1"
         );
         assert_eq!(run(&["--no-first-run"]), "open -g -b com.google.Chrome", "no address: just bring Chrome up");
+        // With a bridge named (a node sharing the browser), everything goes to it.
+        let bridge = dir.join("bridge");
+        std::fs::write(&bridge, "#!/bin/sh\necho bridge \"$@\": $(tr '\\n' ' ')\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bridge, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let bridged = |bridge: &std::path::Path| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg(&script)
+                .args(["--profile-directory=Default", "--open-in-background", "chrome-extension://abc/connect.html"])
+                .env("FLEETLAYER_BROWSER_BRIDGE", bridge)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        assert_eq!(
+            bridged(&bridge),
+            "bridge browser-bridge: --profile-directory=Default --open-in-background chrome-extension://abc/connect.html",
+            "the arguments arrive on standard input, not in the bridge's command line"
+        );
+        assert_eq!(
+            bridged(&dir.join("missing")),
+            "open -g -b com.google.Chrome chrome-extension://abc/connect.html",
+            "a bridge that isn't there (the node moved): the page still opens"
+        );
         let path = open_chrome_path(&dir);
         ensure_open_chrome(&path).unwrap();
         ensure_open_chrome(&path).unwrap();
