@@ -39,6 +39,19 @@ pub fn valid_label(label: &str) -> bool {
     (1..=60).contains(&n) && !label.chars().any(char::is_control) && label.trim() == label
 }
 
+/// Whether a device with this label could be added for `person` now.
+pub async fn addable(db: &Db, tenant: &str, person: &str, label: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(valid_label(label), "a device's label is one line of 1 to 60 characters");
+    let have: i64 = sqlx::query("SELECT COUNT(*) FROM devices WHERE tenant = ? AND person = ?")
+        .bind(tenant)
+        .bind(person)
+        .fetch_one(db)
+        .await?
+        .get(0);
+    anyhow::ensure!(have < MAX_DEVICES, "that person already has {MAX_DEVICES} devices: remove one first");
+    Ok(())
+}
+
 /// Add a device for `person` (a person ID): returns its ID and its token, shown once.
 pub async fn add(db: &Db, tenant: &str, person: &str, label: &str, by: &str) -> anyhow::Result<(String, String)> {
     anyhow::ensure!(valid_label(label), "a device's label is one line of 1 to 60 characters");
@@ -621,6 +634,36 @@ mod tests {
         crate::people::member_remove(&app.db, DEFAULT_TENANT, "alex", "admin").await.unwrap();
         assert_ne!(get_me(State(app.clone()), bearer(&alex_token)).await.unwrap_err().0, StatusCode::OK);
         assert!(list(&app.db, DEFAULT_TENANT, &alex).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_sign_in_service_adds_a_device_only_for_this_tenant() {
+        let (app, sam, _) = sam().await;
+        let signin = crate::signin::token_add(&app.db, "signin").await.unwrap();
+        let ask = |v: Value| {
+            let app = app.clone();
+            let h = bearer(&signin);
+            async move { crate::signin::post_device(State(app), h, Json(serde_json::from_value(v).unwrap())).await }
+        };
+        let before = list(&app.db, DEFAULT_TENANT, &sam).await.unwrap().len();
+        // Asking whether one could be added adds nothing.
+        let dry = json!({"tenant": DEFAULT_TENANT, "person": sam, "label": "Phone", "dry": true});
+        assert_eq!(ask(dry).await.unwrap().0, json!({}));
+        assert_eq!(list(&app.db, DEFAULT_TENANT, &sam).await.unwrap().len(), before);
+        // A sign-in for another tenant never yields a device here.
+        let other = json!({"tenant": "t_other", "person": sam, "label": "Phone"});
+        assert_eq!(ask(other).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        let stranger = json!({"tenant": DEFAULT_TENANT, "person": "p_stranger", "label": "Phone"});
+        assert_eq!(ask(stranger).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        let Json(added) = ask(json!({"tenant": DEFAULT_TENANT, "person": sam, "label": "Sam's iPad"})).await.unwrap();
+        let token = added["token"].as_str().unwrap();
+        let Json(me) = get_me(State(app.clone()), bearer(token)).await.unwrap();
+        assert_eq!(me["device"], json!({"id": added["id"], "label": "Sam's iPad"}));
+        // Only the sign-in service's own token adds one.
+        let h = bearer("admin-token");
+        let v = json!({"tenant": DEFAULT_TENANT, "person": sam, "label": "Phone"});
+        let e = crate::signin::post_device(State(app.clone()), h, Json(serde_json::from_value(v).unwrap())).await;
+        assert_eq!(e.unwrap_err().0, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

@@ -292,7 +292,7 @@ fresh passkey: keep it in a service that runs under its own Unix user, with the 
 
 **A person's own device.** A device token (`fld_…`) acts as one person and nobody else: unlike a delegate token it
 can't name another member, so a phone can hold it. The sign-in service adds one for someone who has just signed in
-(`POST /v1/signin/device {person, label}` → `{id, token}`, shown once), or an admin does on the control plane's
+(`POST /v1/signin/device {tenant, person, label}` → `{id, token}`, shown once), or an admin does on the control plane's
 machine (`fleetlayer-control device add <handle> --label "…"`, with `device list <handle>` and `device remove <id>`).
 Only its hash is kept, a person keeps at most 20, and adding and removing are audited. With it:
 

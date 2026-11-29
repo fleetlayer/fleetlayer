@@ -51,6 +51,24 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
         )
         .route("/healthz", get(|| async { "ok" }))
         .route(
+            "/v1/signin/device",
+            post({
+                let s = seen.clone();
+                move |Json(b): Json<Value>| {
+                    let s = s.clone();
+                    async move {
+                        let (person, label) = (b["person"].as_str().unwrap_or("-"), b["label"].as_str().unwrap_or("-"));
+                        let tenant = b["tenant"].as_str().unwrap_or("-");
+                        if b["dry"] == true {
+                            return Json(json!({}));
+                        }
+                        s.lock().unwrap().events.push(format!("device {person} {tenant} {label}"));
+                        Json(json!({"id": "dev_1", "token": "fld_for-the-phone"}))
+                    }
+                }
+            }),
+        )
+        .route(
             "/v1/signin/person",
             post(move |Json(b): Json<Value>| {
                 let p = person.clone();
@@ -153,7 +171,7 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 let ok = (b["tenant"] == "t_acme" || b["tenant"] == "t_home")
                     && (b["who"] == "p_a" || b["who"] == "p_two")
                     && b["can"] == "sign_in"
-                    && b["to"] == "service:hub";
+                    && (b["to"] == "service:hub" || b["to"] == "service:phone");
                 Json(json!({"allowed": ok, "rules": if ok { vec!["allow[0]"] } else { vec![] },
                 "reason": if ok { "allow[0]".to_string() } else {
                     format!("person:a may not sign_in {} (access control: no rule allows it). If this stops you \
@@ -181,6 +199,9 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
     format!("http://{addr}")
 }
 
+/// Where the phone app takes its code: its own scheme.
+const PHONE_RETURN: &str = "ai.fleetlayer.app:/signin";
+
 fn app(dir: &std::path::Path, control: &str) -> Arc<web::App> {
     app_with(dir, control, None)
 }
@@ -195,6 +216,16 @@ fn app_with(dir: &std::path::Path, control: &str, backchannel: Option<String>) -
         secret: Some("s3cret".into()),
         post_logout_redirect_uris: vec![],
         backchannel_logout_uri: if name == "hub" { backchannel.clone() } else { None },
+        device: false,
+    };
+    // The phone app: a public client that returns to its own scheme.
+    let phone = web::Client {
+        name: "phone".into(),
+        redirect_uris: vec![PHONE_RETURN.into()],
+        secret: None,
+        post_logout_redirect_uris: vec![],
+        backchannel_logout_uri: None,
+        device: true,
     };
     let settings = web::Settings {
         issuer: ORIGIN.into(),
@@ -205,7 +236,7 @@ fn app_with(dir: &std::path::Path, control: &str, backchannel: Option<String>) -
         forward: None,
         stepup_return_origins: vec![],
         dashboard: Some("https://dashboard.example.com".into()),
-        clients: vec![client("hub"), client("vault")],
+        clients: vec![client("hub"), client("vault"), phone],
     };
     Arc::new(web::App::new(settings, store, keys, crate::control::Control::new(control, "fls_test")).unwrap())
 }
@@ -426,6 +457,106 @@ async fn an_invite_a_passkey_and_a_token_for_a_service_the_policy_allows() {
 }
 
 #[tokio::test]
+async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_token() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let mut key = SoftPasskey::new(true);
+    let cookie = register(&a, &mut key).await;
+    let (verifier, challenge) = pkce();
+    let uri = authorize_uri("hub", &challenge)
+        .replace("client_id=hub", "client_id=phone")
+        .replace("https%3A%2F%2Fhub.example.com%2Fcb", "ai.fleetlayer.app%3A%2Fsignin");
+    // Just after the passkey: a page that asks, and no code yet. Any app can open this address, so nothing is
+    // handed over until the person says yes.
+    let r = call(&a, "GET", &uri, Some(&cookie), None, "").await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.location);
+    assert!(r.location.is_none() && r.text.contains("Add this device?"), "{}", r.text);
+    let asked = r.text.clone();
+    let made_up = format!("{uri}&fleetlayer_confirm={}", "0".repeat(64));
+    let r = call(&a, "GET", &made_up, Some(&cookie), None, "").await;
+    assert!(r.location.is_none(), "a yes nobody gave gets no code: {:?}", r.location);
+    // Their yes is the page's own link: then a code, sent to the app's own scheme.
+    let yes = |text: &str| {
+        assert_eq!(text.matches("fleetlayer_confirm=").count(), 1, "the page's link carries one yes: {text}");
+        let at = text.find("fleetlayer_confirm=").expect("the page's link");
+        let confirm: String = text[at..].chars().take_while(|c| *c != '"' && *c != '&').collect();
+        format!("{uri}&{confirm}")
+    };
+    let uri_yes = yes(&asked);
+    let r = call(&a, "GET", &uri_yes, Some(&cookie), None, "").await;
+    let location = r.location.clone().expect("a redirect to the app");
+    assert!(location.starts_with("ai.fleetlayer.app:/signin?code="), "{location}");
+    let form = |code: &str, extra: &str| {
+        format!(
+            "grant_type=authorization_code&client_id=phone&code={code}&redirect_uri=ai.fleetlayer.app%3A%2Fsignin&code_verifier={verifier}{extra}"
+        )
+    };
+    let public = |body: String| {
+        let a = a.clone();
+        async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap();
+            let resp = web::router(a).oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        }
+    };
+    let (status, t) = public(form(&code_of(&location), "&device_label=Sam%27s+iPhone")).await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    assert_eq!(t["fleetlayer_device_token"], "fld_for-the-phone");
+    assert_eq!(t["fleetlayer_device_id"], "dev_1");
+    assert!(seen.lock().unwrap().events.contains(&"device p_a t_acme Sam's iPhone".to_string()));
+    // The code works once, and the phone's code is no other service's.
+    assert_eq!(public(form(&code_of(&location), "")).await.0, StatusCode::BAD_REQUEST);
+    let r = call(&a, "GET", &uri_yes, Some(&cookie), None, "").await;
+    let as_hub = exchange(&a, &code_of(r.location.as_deref().unwrap()), &verifier).await;
+    assert_eq!(as_hub.status, StatusCode::BAD_REQUEST, "{}", as_hub.text);
+    // Another service's token response never carries one.
+    let r = call(&a, "GET", &authorize_uri("hub", &challenge), Some(&cookie), None, "").await;
+    let t = exchange(&a, &code_of(r.location.as_deref().unwrap()), &verifier).await;
+    assert!(t.body.get("fleetlayer_device_token").is_none(), "{}", t.text);
+    // A passkey used ten minutes ago isn't enough for a device, whatever max_age the app asks for.
+    {
+        let mut sessions = a.store.sessions.lock().await;
+        for s in sessions.sessions.values_mut() {
+            s.verified_at -= 600_000;
+        }
+    }
+    for stale in [uri_yes.clone(), format!("{uri_yes}&max_age=86400")] {
+        let r = call(&a, "GET", &stale, Some(&cookie), None, "").await;
+        assert!(r.location.as_deref().is_some_and(|l| l.starts_with("/login?return=%2Fauthorize")), "{:?}", r.location);
+    }
+    // A yes belongs to the session that gave it: a new session is asked again.
+    let again = sign_in(&a, &mut key).await.cookie.expect("a new session");
+    let r = call(&a, "GET", &uri_yes, Some(&again), None, "").await;
+    assert!(r.location.is_none() && r.text.contains("Add this device?"), "{:?}", r.location);
+    // The wrong verifier gets no device.
+    let r = call(&a, "GET", &yes(&r.text), Some(&again), None, "").await;
+    let code = code_of(r.location.as_deref().unwrap());
+    let wrong = form(&code, "").replace(&verifier, "the-wrong-verifier-but-long-enough-to-look-plausible-0000");
+    assert_eq!(public(wrong).await.0, StatusCode::BAD_REQUEST);
+    let devices = seen.lock().unwrap().events.iter().filter(|e| e.starts_with("device ")).count();
+    assert_eq!(devices, 1);
+    // Signed in through another provider (no passkey of their own here): no device, however recent.
+    {
+        let mut sessions = a.store.sessions.lock().await;
+        for s in sessions.sessions.values_mut() {
+            s.via_tenant = Some("t_acme".into());
+        }
+    }
+    let r = call(&a, "GET", &uri, Some(&again), None, "").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(r.text.contains("Adding a device takes your passkey"), "{}", r.text);
+}
+
+#[tokio::test]
 async fn moving_the_folder_keeps_passkeys_tokens_and_sessions() {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let control = control_plane(seen).await;
@@ -556,6 +687,7 @@ async fn with_upstream(
             secret: Some("s3cret".into()),
             post_logout_redirect_uris: vec![],
             backchannel_logout_uri: None,
+            device: false,
         }],
     };
     let oidc = fleetlayer_oidc::Oidc::with_redirect(

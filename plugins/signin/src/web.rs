@@ -31,6 +31,9 @@ const SESSION_MS: i64 = 14 * 86_400_000;
 const CEREMONY_MS: i64 = 5 * 60_000;
 
 /// A service that signs people in here (an OpenID Connect client), named as in the policy (`service:<name>`).
+/// How recently a person must have used their passkey for an app on their device to be signed in.
+const DEVICE_MAX_AGE_SECS: i64 = 300;
+
 #[derive(Debug, Clone)]
 pub struct Client {
     pub name: String,
@@ -40,6 +43,8 @@ pub struct Client {
     pub post_logout_redirect_uris: Vec<String>,
     /// Where it takes back-channel logouts, if it does.
     pub backchannel_logout_uri: Option<String>,
+    /// An app on a person's own device: its token response carries a device token for the control plane.
+    pub device: bool,
 }
 
 pub struct Settings {
@@ -449,6 +454,8 @@ pub struct AuthorizeQuery {
     tenant: Option<String>,
     #[serde(rename = "fleetlayer.dev/tenant")]
     fleetlayer_tenant: Option<String>,
+    /// A person's yes to adding a device, from the page that asks (`device_confirm`).
+    fleetlayer_confirm: Option<String>,
     /// OpenID Connect's `max_age`: the person must have used their passkey within this many seconds, or sign in
     /// again first. A service asks for it before a change that's hard to undo (the dashboard: removing someone).
     max_age: Option<i64>,
@@ -509,7 +516,13 @@ async fn authorize(
     };
     // Too long since their passkey for what the service asks: sign in again (a new session), then come back here. A
     // few seconds' slack, or max_age=0 would send someone who just signed in straight back to sign in again.
-    if let Some(max) = q.max_age
+    // A device gets a token that lasts, so it always takes a passkey used in the last few minutes.
+    let max_age = match (q.max_age, client.device) {
+        (Some(m), true) => Some(m.min(DEVICE_MAX_AGE_SECS)),
+        (None, true) => Some(DEVICE_MAX_AGE_SECS),
+        (m, false) => m,
+    };
+    if let Some(max) = max_age
         && now_ms() - session.verified_at > max.max(0).saturating_mul(1000) + MAX_AGE_SLACK_MS
     {
         let ret: String = form_urlencoded::byte_serialize(here.as_bytes()).collect();
@@ -529,6 +542,18 @@ async fn authorize(
             );
         }
     };
+    // A device's token lasts, so it takes their own passkey: never a sign-in through an upstream provider.
+    if client.device && session.via_tenant.is_some() {
+        let ret: String = form_urlencoded::byte_serialize(here.as_bytes()).collect();
+        return page(
+            StatusCode::FORBIDDEN,
+            "Sign in with your passkey",
+            &format!(
+                "<p>Adding a device takes your passkey. <a href=\"/login?return={ret}\">Sign in with your \
+                 passkey</a> to go on.</p>"
+            ),
+        );
+    }
     // Signed in through an upstream provider: tokens for its tenant only.
     let mut person = person;
     if let Some(via) = &session.via_tenant {
@@ -617,6 +642,42 @@ async fn authorize(
             );
         }
     }
+    // An app on a device: whether a device can be added for them here at all, and then their own yes. Without it,
+    // any app that opens this address minutes after they signed in would be handed a code without them seeing
+    // anything. The yes is bound to this session and this request's challenge.
+    if client.device {
+        if let Err(e) = app.control.device_addable(&m.tenant, &person.id).await {
+            tracing::warn!("no device for {} in {}: {e}", person.id, m.tenant);
+            return page_with(
+                StatusCode::FORBIDDEN,
+                Some(Mark::Refused),
+                "This device can't be added",
+                "<p>A device can't be added to your account here right now. If you already have many devices, remove \
+                 one first.</p>",
+            );
+        }
+        let want = device_confirm(&cookie_value, &challenge);
+        let given = q.fleetlayer_confirm.as_deref().unwrap_or("");
+        if !bool::from(want.as_bytes().ct_eq(given.as_bytes())) {
+            // This request again with their yes, in place of any other the address came with.
+            let (path, query) = here.split_once('?').unwrap_or((here.as_str(), ""));
+            let kept: Vec<&str> =
+                query.split('&').filter(|kv| !kv.is_empty() && !kv.starts_with("fleetlayer_confirm=")).collect();
+            let href = format!("{path}?{}&fleetlayer_confirm={want}", kept.join("&"));
+            return page(
+                StatusCode::OK,
+                "Add this device?",
+                &format!(
+                    "<p><b>{}</b> on this device will act as you in {}: read your sessions, send them messages and \
+                     answer their prompts, until you remove the device.</p>\
+                     <ul class=\"choices\"><li><a class=\"choice\" href=\"{}\">Add this device</a></li></ul>",
+                    esc(&client.name),
+                    esc(&m.name),
+                    esc(&href)
+                ),
+            );
+        }
+    }
     // Remember the service, so signing out reaches it.
     {
         let mut sessions = app.store.sessions.lock().await;
@@ -669,6 +730,22 @@ pub struct TokenForm {
     code_verifier: Option<String>,
     client_id: Option<String>,
     client_secret: Option<String>,
+    /// For a device client: what the person will see the device listed as (`Sam's iPhone`).
+    device_label: Option<String>,
+}
+
+/// What a person's yes to adding a device looks like in the address: only their browser, holding their session's
+/// cookie, can make it, and only for the request that carries this challenge.
+fn device_confirm(cookie_value: &str, challenge: &str) -> String {
+    sha256_hex(&format!("device-confirm:{cookie_value}:{challenge}"))
+}
+
+/// A device's label as the app sent it, made safe to keep: one line of at most 60 characters, `Phone` when empty.
+fn device_label(given: Option<&str>) -> String {
+    let clean: String = given.unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+    let clean: String = clean.trim().chars().take(60).collect();
+    let clean = clean.trim();
+    if clean.is_empty() { "Phone".into() } else { clean.into() }
 }
 
 fn token_error(status: StatusCode, error: &str) -> Response {
@@ -745,6 +822,21 @@ async fn token(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): Form<To
             return token_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
         }
     };
+    // An app on the person's own device also gets its device token: the one thing the control plane takes from it.
+    let mut extra = serde_json::Map::new();
+    if app.client(&client).is_some_and(|c| c.device) {
+        let label = device_label(f.device_label.as_deref());
+        match app.control.device(&m.tenant, &person.id, &label).await {
+            Ok((id, token)) => {
+                extra.insert("fleetlayer_device_id".into(), json!(id));
+                extra.insert("fleetlayer_device_token".into(), json!(token));
+            }
+            Err(e) => {
+                tracing::error!("adding a device for {}: {e}", person.id);
+                return token_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+            }
+        }
+    }
     let access = random(32);
     app.pending.lock().await.access.insert(
         access.clone(),
@@ -755,11 +847,12 @@ async fn token(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): Form<To
             email: code.email,
         },
     );
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({"access_token": access, "token_type": "Bearer", "expires_in": TOKEN_SECS, "id_token": id_token})),
-    )
-        .into_response()
+    let mut body =
+        json!({"access_token": access, "token_type": "Bearer", "expires_in": TOKEN_SECS, "id_token": id_token});
+    if let Some(o) = body.as_object_mut() {
+        o.extend(extra);
+    }
+    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
 async fn userinfo(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -1130,6 +1223,7 @@ async fn api_check(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Jso
         code_verifier: None,
         client_id: None,
         client_secret: None,
+        device_label: None,
     };
     let Some(client) = client_auth(&app, &headers, &f).filter(|c| app.client(c).is_some_and(|c| c.secret.is_some()))
     else {

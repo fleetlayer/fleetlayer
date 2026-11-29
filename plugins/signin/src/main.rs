@@ -66,6 +66,11 @@ struct ClientConfig {
     /// Where it takes OpenID Connect back-channel logouts, so signing out here signs out there too.
     #[serde(default)]
     backchannel_logout_uri: Option<String>,
+    /// An app on a person's own device (a phone): a public client whose token response also carries a device token
+    /// for the control plane, which acts as that person only. Its return address may be the app's own scheme, in
+    /// reverse-domain form (`ai.fleetlayer.app:/signin`).
+    #[serde(default)]
+    device: bool,
 }
 
 /// A provider people may sign in with (`docs/sso.md`, "Upstream providers").
@@ -285,8 +290,29 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
     for c in cfg.clients {
         anyhow::ensure!(valid_client_name(&c.name), "client {:?}: lower-case letters, digits and hyphens", c.name);
         anyhow::ensure!(!c.redirect_uris.is_empty(), "client {} has no redirect_uris", c.name);
-        for u in c.redirect_uris.iter().chain(&c.post_logout_redirect_uris).chain(&c.backchannel_logout_uri) {
+        anyhow::ensure!(
+            !c.device || c.secret_file.is_none(),
+            "client {}: an app on a device is a public client: it can't keep a secret, so it has no secret_file",
+            c.name
+        );
+        let returns = c.redirect_uris.iter().map(|u| (u, true));
+        let others = c.post_logout_redirect_uris.iter().chain(&c.backchannel_logout_uri).map(|u| (u, false));
+        for (u, is_return) in returns.chain(others) {
             let parsed = url::Url::parse(u).map_err(|e| anyhow::anyhow!("client {}: {u}: {e}", c.name))?;
+            // An app's own scheme, for a device client's return address only: reverse-domain (two dots or more), so
+            // it's nobody's `javascript:` or `file:` nor a web address missing its `https://`, with a path and
+            // nothing else (`ai.fleetlayer.app:/signin`).
+            if c.device && is_return && parsed.scheme().matches('.').count() >= 2 {
+                anyhow::ensure!(
+                    !parsed.has_host()
+                        && parsed.path().starts_with('/')
+                        && parsed.query().is_none()
+                        && parsed.fragment().is_none(),
+                    "client {}: {u}: an app's own scheme takes a path and nothing else (ai.example.app:/signin)",
+                    c.name
+                );
+                continue;
+            }
             anyhow::ensure!(
                 parsed.scheme() == "https" || (parsed.scheme() == "http" && domain::local(&parsed)),
                 "client {}: {u} must be https (plain http only on this machine)",
@@ -304,6 +330,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
             secret,
             post_logout_redirect_uris: c.post_logout_redirect_uris,
             backchannel_logout_uri: c.backchannel_logout_uri,
+            device: c.device,
         });
     }
     let dir = expand(home, &cfg.dir);
@@ -456,8 +483,13 @@ fn clients_reading(settings: &web::Settings) -> serde_json::Value {
         .clients
         .iter()
         .map(|c| {
-            let address =
-                c.redirect_uris.first().and_then(|u| url::Url::parse(u).ok()).map(|u| u.origin().ascii_serialization());
+            // An app on a device has no address to open.
+            let address = c
+                .redirect_uris
+                .first()
+                .and_then(|u| url::Url::parse(u).ok())
+                .filter(|u| matches!(u.scheme(), "http" | "https"))
+                .map(|u| u.origin().ascii_serialization());
             serde_json::json!({"name": c.name, "address": address})
         })
         .collect();

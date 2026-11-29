@@ -176,7 +176,7 @@ For Google, the service account, once:
 | `passkey_domain` | What passkeys are made for. Leave it out: it's the issuer's own domain (`example.com` for `signin.home.example.com`), so sign-in can move anywhere under it. |
 | `control_plane`, `token_file` | The control plane's address and the token from step 1. On one machine, use `http://127.0.0.1:<port>`: a server often can't resolve `*.localhost` names the way a browser does. |
 | `listen` | Where it listens, behind your proxy. |
-| `clients` | Each service that signs people in: `name` (as in the policy, `service:<name>`), its exact `redirect_uris`, a `secret_file` for a service that keeps a secret (leave it out for one that can't, such as an app in a browser), `post_logout_redirect_uris`, and `backchannel_logout_uri`, where it's told someone signed out (below). |
+| `clients` | Each service that signs people in: `name` (as in the policy, `service:<name>`), its exact `redirect_uris`, a `secret_file` for a service that keeps a secret (leave it out for one that can't, such as an app in a browser), `post_logout_redirect_uris`, `backchannel_logout_uri`, where it's told someone signed out (below), and `device: true` for an app on a person's own device (below). |
 | `upstreams` | Providers people may sign in with (above): `name`, `kind` (`google` or `oidc`), `issuer` (oidc), `domain` (required for google), `label`, `tenant`, `client_id`, `client_secret_file`, `join`; groups as teams: `teams` (google: `service_account_file`, `map`, `subject`), `teams_claim` and `map` (oidc), `teams_grace_hours`, `teams_expire_days`. |
 | `previous_issuers` | Addresses it had before, still pointed at it while services are repointed (below). |
 | `forward_auth` | `cookie_domain` and `hosts` (`host`, `service`, `tenant`), for services behind a proxy's forward-auth (above). |
@@ -228,6 +228,38 @@ with its client ID (the `name`) and secret.
 - The token never says what someone may do. For anything finer, a Fleetlayer plugin asks its node
   (`_fleetlayer.dev/access/check`), and any other service asks `POST /api/check` with its client ID and secret, about
   its own `service:<name>` only.
+
+## An app on a person's own device
+
+A phone app signs its person in like any service (the code flow with PKCE), in the system's sign-in sheet, and gets
+one more thing in the token response: a device token for the control plane (`fleetlayer_device_token`, with
+`fleetlayer_device_id`), which acts as that person only and lasts until the device is removed
+([protocol](../protocol.md), section 4). Register the app as a client with `device: true`:
+
+```yaml
+clients:
+  - name: phone
+    device: true
+    redirect_uris: ["ai.example.app:/signin"]
+```
+
+- It is a public client: no `secret_file`. PKCE keeps a code from being used by anyone but the app that asked for
+  it.
+- The person is always asked first ("Add this device?"): any app can open the sign-in address, so no code is
+  handed over without their yes.
+- Its return address may be the app's own scheme, in reverse-domain form with a path and nothing else
+  (`ai.example.app:/signin`), or an https address the app has claimed (a universal link), which no other app can
+  take. Every other address stays https.
+- It always takes the person's own passkey, used in the last five minutes, whatever `max_age` it asks for: someone
+  signed in days ago, or through another provider, uses their passkey before a device gets a token that lasts.
+- The app may send `device_label` with its token request (`Sam's iPhone`): what the person sees the device listed
+  as. Without one it is `Phone`.
+- Who may sign in from it is the policy's `sign_in` on `service:phone`, as for any service. A device is added only
+  for the control plane's own tenant: signing in for another one is refused before any code.
+- A label longer than 60 characters is cut. If the control plane can't be reached when the app trades its code, the
+  token request answers 503 `temporarily_unavailable` and the app starts again.
+- Signing out here doesn't remove the device: the person removes it from another device, or an admin does
+  (`fleetlayer-control device remove <id>`).
 
 ## Services that can't sign people in themselves: forward-auth
 

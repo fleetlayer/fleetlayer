@@ -188,6 +188,27 @@ impl Control {
 
     /// The person just used their passkey (signing in, or making one with an invite): the control plane keeps the time,
     /// for changes to people that need a recent one.
+    /// Add a device for someone who has just signed in: its ID and its token, which acts as them at the control
+    /// plane and is passed on to the device once.
+    pub async fn device(&self, tenant: &str, person: &str, label: &str) -> anyhow::Result<(String, String)> {
+        let body = json!({"tenant": tenant, "person": person, "label": label});
+        let v = self.post("/v1/signin/device", body).await?.ok_or_else(|| {
+            anyhow::anyhow!("this control plane doesn't add devices (it's older than the sign-in service)")
+        })?;
+        match (v["id"].as_str(), v["token"].as_str()) {
+            (Some(id), Some(token)) => Ok((id.to_string(), token.to_string())),
+            _ => anyhow::bail!("the control plane's answer has no device"),
+        }
+    }
+
+    /// Whether a device could be added for them now, for the tenant they're signing in for: `Err` says why not.
+    pub async fn device_addable(&self, tenant: &str, person: &str) -> anyhow::Result<()> {
+        let body = json!({"tenant": tenant, "person": person, "label": "Phone", "dry": true});
+        self.post("/v1/signin/device", body).await?.map(|_| ()).ok_or_else(|| {
+            anyhow::anyhow!("this control plane doesn't add devices (it's older than the sign-in service)")
+        })
+    }
+
     pub async fn passkey_used(&self, person: &str) {
         if let Err(e) = self.post("/v1/signin/passkey", json!({"person": person})).await {
             tracing::warn!("recording a passkey use for {person}: {e}");

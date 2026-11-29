@@ -337,8 +337,8 @@ tenant per request. No dynamic registration.
   - `/v1/signin/passkey {person}`: the person just used their passkey (signing in, or making one with an invite). The
     control plane keeps the time: a change to people made through a delegate token (the dashboard) needs one from the
     last ten minutes.
-  - `/v1/signin/device {person, label}` → `{id, token}`: add a device (a phone app) for a member who has just signed
-    in; the token is shown once and acts as that person only ([protocol](protocol.md), section 4). Audited.
+  - `/v1/signin/device {tenant, person, label, dry?}` → `{id, token}`: add a device (a phone app) for a member who
+    has just signed in for `tenant` (only the control plane's own; `dry` only says whether one could be added); the token is shown once and acts as that person only ([protocol](protocol.md), section 4). Audited.
   - `/v1/signin/event {tenant, person, kind, client?, detail?}`: `kind` is `signed_in`, `signed_out`, `refused`,
     `passkey_added`, `passkey_removed` or `upstream_linked`, `detail` one line (how, or why refused, never a
     credential). Recorded in the tenant's audit log as `signin.<kind>`, with the token's name.

@@ -246,18 +246,31 @@ pub struct DeviceRequest {
     person: String,
     /// What they'll see it listed as: `Sam's iPhone`.
     label: String,
+    /// The tenant they signed in for (its ID). Devices act in the default tenant only, so any other is refused:
+    /// passing a sign-in check elsewhere never yields a device here.
+    tenant: String,
+    /// Only say whether a device could be added now (a member, under the limit, a label that's allowed).
+    #[serde(default)]
+    dry: bool,
 }
 
-/// `POST /v1/signin/device` `{person, label}`: the sign-in service adds a device for someone who has just signed in
-/// there, and passes its token on to that device. `{id, token}`: the token is shown once and acts as that person
-/// only. Recorded in the audit log.
+/// `POST /v1/signin/device` `{person, label, tenant, dry?}`: the sign-in service adds a device for someone who has
+/// just signed in there for `tenant`, and passes its token on to that device. `{id, token}`: the token is shown once
+/// and acts as that person only. Recorded in the audit log. With `dry`, nothing is added: `{}` when one could be.
 pub async fn post_device(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<DeviceRequest>) -> ApiResult {
     let by = guard(&app, &headers).await?;
+    if r.tenant != crate::db::DEFAULT_TENANT {
+        return Err((StatusCode::FORBIDDEN, "a device can be added only for this control plane's own tenant".into()));
+    }
     let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
     let handle = fleet
         .tenant(crate::db::DEFAULT_TENANT)
         .and_then(|t| t.handles.get(&r.person).cloned())
         .ok_or((StatusCode::FORBIDDEN, format!("{} isn't a member of the tenant", r.person)))?;
+    if r.dry {
+        crate::devices::addable(&app.db, crate::db::DEFAULT_TENANT, &r.person, &r.label).await.map_err(bad)?;
+        return Ok(Json(json!({})));
+    }
     let (id, token) =
         crate::devices::add(&app.db, crate::db::DEFAULT_TENANT, &r.person, &r.label, &format!("signin:{by}"))
             .await
