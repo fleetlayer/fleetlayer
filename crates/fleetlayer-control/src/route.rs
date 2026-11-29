@@ -578,6 +578,44 @@ pub async fn read_transcript(
     })
 }
 
+/// Part of a session's transcript for a person on their own device (`GET /v1/sessions/timeline` and `/record`):
+/// checked as their `read` on it, under every name the session goes by, like the fleet they're shown. The control plane
+/// passes the bytes on and keeps none of them.
+pub async fn read_transcript_as_person(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    to: &str,
+    range: l::TranscriptRange,
+) -> Result<l::TranscriptChunk, RpcError> {
+    let (session, node) =
+        split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab or session ID>@<node>")))?;
+    let target = format!("{session}@{node}");
+    crate::authz::check_why(app, tenant, person, "read", &target, None).await?;
+    for name in crate::authz::session_names(app, tenant, &target).await {
+        if name != target && !crate::authz::may_read(app, tenant, person, &name).await {
+            return Err(RpcError::refused(format!("{person} may not read {target}")));
+        }
+    }
+    let server =
+        app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
+    let timeline = range.timeline == Some(true);
+    let serve = l::TranscriptServe { session: session.into(), range, caller: person.into() };
+    let chunk: l::TranscriptChunk =
+        server.request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(40)).await.map_err(|e| {
+            if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
+                RpcError::refused(format!("node {node} is too old to read transcripts: update it"))
+            } else {
+                e
+            }
+        })?;
+    // A node from before timelines ignores the request for one and sends the transcript's own lines.
+    if timeline && chunk.format != l::TRANSCRIPT_TIMELINE {
+        return Err(RpcError::refused(format!("node {node} is too old to show a session's timeline: update it")));
+    }
+    Ok(chunk)
+}
+
 /// Every transcript on another node searched for a caller on `from_node`. Only hits in sessions the caller may read
 /// without asking come back, each checked under every name its session goes by (a subagent's under its session's, an
 /// ended session's under the tabs it had); how many were left out isn't said. The node is asked for its most hits and

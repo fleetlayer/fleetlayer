@@ -29,6 +29,15 @@ Most releases need only the installer or a node's own update. These need more, o
   session, answers a blocked prompt (`POST /v1/sessions/answer`), resumes a session, and keeps their read, unread and
   muted marks per session (`POST /v1/sessions/mark`). It can't name another person and reaches nothing else. The
   first part of the API for a phone app; see [the protocol](protocol.md), section 4.
+- **A session's conversation as a timeline, the same for every harness.** `GET /v1/sessions/timeline` (a device
+  token, checked as the person's `read`) gives a page of items: what a person typed, messages from other sessions,
+  the agent's text and reasoning, each tool call with a one-line summary, how each call went, and notices (compacted,
+  interrupted). Pages go backward from the newest and forward from where the app is, items have stable IDs, and
+  `GET /v1/sessions/record` fetches the whole record behind one. The node that holds the transcript makes the items
+  after redacting its secrets (a transcript read with `timeline: true`), from Claude Code's and Codex's transcripts
+  and the copies the harness plugin writes for pi, Gemini CLI, Cursor and OpenCode. Messages that reached Claude
+  Code while it was working are in it: Claude Code keeps those as attachments, not as user records. Nodes need this
+  version to serve it.
 - **Sessions carry their place in the session manager's list.** `order` in a session's `fleetlayer.dev/session`
   metadata, from 0: an app can show sessions in the order herdr shows its tabs. herdr's adapter sets it.
 - **An app on a person's device signs in at the sign-in service.** A client with `device: true` is a public client

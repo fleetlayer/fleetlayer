@@ -2022,6 +2022,7 @@ dependencies = [
  "fleetlayer-plugin",
  "fleetlayer-protocol",
  "fleetlayer-secrets",
+ "fleetlayer-timeline",
  "futures",
  "hex",
  "jiff 1.0.3",
@@ -2290,6 +2291,15 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "fleetlayer-timeline"
+version = "0.4.5"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

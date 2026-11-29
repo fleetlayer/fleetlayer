@@ -62,23 +62,38 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
     };
     let path = v["path"].as_str().ok_or_else(|| RpcError::internal("the harness plugin named no transcript path"))?;
     let format = v["format"].as_str().unwrap_or("jsonl").to_string();
-    let (path, range2) = (path.to_string(), range.clone());
-    // Each line is redacted whole before it's cut, so a cut never leaves half a secret behind.
+    let timeline = range.timeline == Some(true);
+    if timeline && !fleetlayer_timeline::reads(&format) {
+        return Err(RpcError::refused(format!("{name}'s transcript ({format}) can't be read as a timeline yet")));
+    }
+    if let Some(k) = range.kinds.iter().flatten().find(|k| !KINDS.contains(&k.as_str())) {
+        return Err(RpcError::invalid_params(format!("{k} isn't a kind of timeline item: {}", KINDS.join(", "))));
+    }
+    let (path, range2, format2) = (path.to_string(), range.clone(), format.clone());
+    // Each line is redacted whole before it's cut or turned into items, so neither leaves half a secret behind.
     let scrubber = node.secrets.scrubber();
-    let (read, hits) = tokio::task::spawn_blocking(move || {
+    let (read, hits, epoch) = tokio::task::spawn_blocking(move || {
         let mut hits = vec![];
-        let read = read_range(Path::new(&path), &range2, &mut |line: &[u8]| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let cx = fleetlayer_timeline::Context { format: &format2, home: &home };
+        let kinds = range2.kinds.as_ref().filter(|k| !k.is_empty());
+        let read = read_range(Path::new(&path), &range2, &mut |at: u64, line: &[u8]| {
             let text = String::from_utf8_lossy(line);
             let (out, h) = scrubber.scrub(&text);
             hits.extend(h);
-            out.into_owned().into_bytes()
+            if !timeline {
+                return out.into_owned().into_bytes();
+            }
+            timeline_line(cx, kinds, at, &out, line.len() as u64)
         });
-        (read, hits)
+        let epoch = timeline.then(|| epoch(Path::new(&path))).flatten();
+        (read, hits, epoch)
     })
     .await
     .map_err(|e| RpcError::internal(e.to_string()))?;
     node.secrets.report(&hits, &format!("the transcript of {name} on {}", node.name));
     let read = read.map_err(|e| RpcError::refused(format!("reading {name}'s transcript: {e}")))?;
+    let format = if timeline { l::TRANSCRIPT_TIMELINE.to_string() } else { format };
     Ok(TranscriptChunk {
         session_id,
         format,
@@ -88,7 +103,48 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
         data: base64::engine::general_purpose::STANDARD.encode(read.data),
         cut: read.cut,
         skipped: read.skipped,
+        epoch,
     })
+}
+
+/// One (redacted) line of a transcript as its timeline items, one a line: only those of `kinds`, when given.
+fn timeline_line(
+    cx: fleetlayer_timeline::Context<'_>,
+    kinds: Option<&Vec<String>>,
+    at: u64,
+    line: &str,
+    len: u64,
+) -> Vec<u8> {
+    let items = match serde_json::from_str::<Value>(line) {
+        Ok(record) => fleetlayer_timeline::items(cx, &record, at),
+        Err(_) if line.trim().is_empty() => vec![],
+        Err(_) => vec![fleetlayer_timeline::unreadable(at, len)],
+    };
+    let mut bytes = vec![];
+    for item in items.iter().filter(|i| kinds.is_none_or(|k| k.iter().any(|k| k == i.kind.name()))) {
+        if serde_json::to_writer(&mut bytes, item).is_ok() {
+            bytes.push(b'\n');
+        }
+    }
+    bytes
+}
+
+/// The kinds of timeline item a read can ask for.
+const KINDS: [&str; 7] = ["user", "peer", "assistant", "thought", "tool", "result", "notice"];
+
+/// Which transcript a file is: a hash of its first line (its first 1024 bytes at most), which never changes while the
+/// file only grows. `None` until it has a whole line.
+fn epoch(path: &Path) -> Option<String> {
+    use sha2::Digest;
+    let mut head = vec![0u8; 1024];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    head.truncate(n);
+    let line = match head.iter().position(|b| *b == b'\n') {
+        Some(i) => &head[..i],
+        None if n == 1024 => &head[..],
+        None => return None,
+    };
+    Some(hex::encode(&sha2::Sha256::digest(line)[..8]))
 }
 
 /// Whether `name` has a session ID's shape (a UUID): only such a name is passed to the harness plugins for a session
@@ -146,14 +202,16 @@ pub struct Lines {
 }
 
 /// Read `range` of the file. Only whole lines come back (up to the last newline), so a follower never gets half a line
-/// that's still being written. `clean` sees each line whole (redaction) before it's cut to fit. A forward read
+/// that's still being written. `clean` sees each line whole, with where it starts in the file (redaction), before it's
+/// cut to fit. With `timeline`, what `clean` returns is the line's items (any number of lines, or nothing) and goes
+/// out as it is: `types`, `line_max` and cutting don't apply. A forward read
 /// (`offset`, or neither) returns the first lines that fit in `max`; a tail returns the newest, starting at the first
 /// line that begins inside it (or the last whole line, when none does). A line longer than `line_max`, or than `max`,
 /// is cut with a marker, never dropped, and `next` always lands on a line's start in the file.
 pub fn read_range(
     path: &Path,
     range: &TranscriptRange,
-    clean: &mut dyn FnMut(&[u8]) -> Vec<u8>,
+    clean: &mut dyn FnMut(u64, &[u8]) -> Vec<u8>,
 ) -> std::io::Result<Lines> {
     let mut f = std::fs::File::open(path)?;
     let size = f.metadata()?.len();
@@ -162,7 +220,8 @@ pub fn read_range(
         Some(n) if n > 0 => (n as usize).min(max),
         _ => max,
     };
-    let types = range.types.as_ref().filter(|t| !t.is_empty());
+    let timeline = range.timeline == Some(true);
+    let types = range.types.as_ref().filter(|t| !t.is_empty() && !timeline);
     let end = range.before.unwrap_or(size).min(size);
     // Where the whole lines end: just after the last newline before `end`.
     let stop = last_newline_before(&mut f, end)?.map_or(0, |i| i + 1);
@@ -198,7 +257,7 @@ pub fn read_range(
             if !wanted(&line) {
                 out.skipped += 1;
             } else {
-                let (bytes, was_cut) = line.emit(cap, clean);
+                let (bytes, was_cut) = line.emit(pos, cap, timeline, clean);
                 if out.data.len() + bytes.len() > max && !out.data.is_empty() {
                     break;
                 }
@@ -230,7 +289,7 @@ pub fn read_range(
     let mut total = 0;
     for &(at, skipped_before) in found.iter().rev() {
         reader.seek(SeekFrom::Start(at))?;
-        let (bytes, was_cut) = read_line(&mut reader, true)?.emit(cap, clean);
+        let (bytes, was_cut) = read_line(&mut reader, true)?.emit(at, cap, timeline, clean);
         if total + bytes.len() > max && !chosen.is_empty() {
             break;
         }
@@ -359,8 +418,22 @@ impl RawLine {
     }
 
     /// The line to send, with its newline, and whether it was cut to fit in `cap`.
-    fn emit(&self, cap: usize, clean: &mut dyn FnMut(&[u8]) -> Vec<u8>) -> (Vec<u8>, bool) {
-        let clean_line = clean(&self.bytes);
+    fn emit(
+        &self,
+        at: u64,
+        cap: usize,
+        timeline: bool,
+        clean: &mut dyn FnMut(u64, &[u8]) -> Vec<u8>,
+    ) -> (Vec<u8>, bool) {
+        if timeline {
+            if self.whole {
+                return (clean(at, &self.bytes), false);
+            }
+            let mut b = serde_json::to_vec(&fleetlayer_timeline::unreadable(at, self.len)).unwrap_or_default();
+            b.push(b'\n');
+            return (b, false);
+        }
+        let clean_line = clean(at, &self.bytes);
         if self.whole && clean_line.len() < cap {
             let mut b = clean_line;
             b.push(b'\n');
@@ -862,7 +935,7 @@ mod tests {
     }
 
     fn read(p: &Path, range: &TranscriptRange) -> Lines {
-        read_range(p, range, &mut |b: &[u8]| b.to_vec()).unwrap()
+        read_range(p, range, &mut |_, b: &[u8]| b.to_vec()).unwrap()
     }
 
     fn text(l: &Lines) -> &str {
@@ -882,6 +955,104 @@ mod tests {
         };
         let kind = if kind == "tool_result" { "user" } else { kind };
         format!("{}\n", json!({"type": kind, "uuid": "u", "message": {"role": kind, "content": content}}))
+    }
+
+    /// A read as timeline items: their IDs, and the chunk.
+    fn items_of(p: &std::path::Path, range: TranscriptRange) -> (Vec<String>, Lines) {
+        let range = TranscriptRange { timeline: Some(true), ..range };
+        let cx = fleetlayer_timeline::Context { format: "claude-jsonl", home: "" };
+        let kinds = range.kinds.clone();
+        let l = read_range(p, &range, &mut |at, b: &[u8]| {
+            timeline_line(cx, kinds.as_ref(), at, &String::from_utf8_lossy(b), b.len() as u64)
+        })
+        .unwrap();
+        let ids = String::from_utf8(l.data.clone())
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let v: Value = serde_json::from_str(line).unwrap();
+                format!("{} {}", v["id"].as_str().unwrap(), v["kind"].as_str().unwrap())
+            })
+            .collect();
+        (ids, l)
+    }
+
+    #[test]
+    fn a_timeline_pages_forward_and_backward_by_the_records_offsets() {
+        let user = r#"{"type":"user","message":{"content":"fix it"}}"#;
+        let noise = r#"{"type":"ai-title","title":"x"}"#;
+        let turn = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"On it."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#;
+        let result =
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a.rs"}]}}"#;
+        let (_d, p) = file(&format!("{user}\n{noise}\n{turn}\n{result}\nnot json\n{{\"type\":\"user\",\"mess"));
+        let o2 = (user.len() + noise.len()) as u64 + 2;
+        let o3 = o2 + turn.len() as u64 + 1;
+        let o4 = o3 + result.len() as u64 + 1;
+        let end = o4 + "not json\n".len() as u64;
+
+        let (ids, l) = items_of(&p, r(Some(0), None, None));
+        assert_eq!(
+            ids,
+            [
+                "0.0 user".to_string(),
+                format!("{o2}.0 assistant"),
+                format!("{o2}.1 tool"),
+                format!("{o3}.0 result"),
+                format!("{o4}.0 notice"),
+            ],
+            "a record with nothing to show gives nothing; one that isn't JSON says so; the half-written last line waits"
+        );
+        assert_eq!((l.offset, l.next, l.cut), (0, end, 0));
+
+        // Nothing new: an empty page, and the reader stays where it was.
+        let (ids, l) = items_of(&p, r(Some(end), None, None));
+        assert!(ids.is_empty());
+        assert_eq!(l.next, end);
+
+        // The newest records that begin in the last bytes, then the page before them.
+        let size = std::fs::metadata(&p).unwrap().len();
+        let (ids, l) = items_of(&p, r(None, Some(size - o3), None));
+        assert_eq!(ids, [format!("{o3}.0 result"), format!("{o4}.0 notice")]);
+        assert_eq!(l.offset, o3);
+        let older = TranscriptRange { tail: Some(1 << 20), before: Some(l.offset), ..Default::default() };
+        let (ids, l) = items_of(&p, older);
+        assert_eq!(ids, ["0.0 user".to_string(), format!("{o2}.0 assistant"), format!("{o2}.1 tool")]);
+        assert_eq!(l.offset, 0);
+
+        // Only some kinds: `types` (for raw lines) is ignored.
+        let some = TranscriptRange {
+            offset: Some(0),
+            kinds: Some(vec!["user".into(), "assistant".into()]),
+            types: Some(vec!["nothing".into()]),
+            ..Default::default()
+        };
+        let (ids, l) = items_of(&p, some);
+        assert_eq!(ids, ["0.0 user".to_string(), format!("{o2}.0 assistant")]);
+        assert_eq!(l.next, end);
+    }
+
+    #[test]
+    fn a_timeline_page_holds_what_fits_and_says_where_the_next_starts() {
+        let line = |i: usize| format!(r#"{{"type":"user","message":{{"content":"message {i}"}}}}"#);
+        let text: String = (0..50).map(|i| line(i) + "\n").collect();
+        let (_d, p) = file(&text);
+        let (first, l) = items_of(&p, r(Some(0), None, Some(300)));
+        assert!(first.len() > 1 && first.len() < 50, "{first:?}");
+        let (rest, l2) = items_of(&p, r(Some(l.next), None, None));
+        assert_eq!(first.len() + rest.len(), 50, "no record twice, none missed");
+        assert_eq!(l2.next, text.len() as u64);
+    }
+
+    #[test]
+    fn an_epoch_names_the_file_by_its_first_line() {
+        let (_d, p) = file("{\"type\":\"us");
+        assert_eq!(epoch(&p), None, "no whole line yet");
+        std::fs::write(&p, "{\"type\":\"user\"}\n").unwrap();
+        let first = epoch(&p).unwrap();
+        std::fs::write(&p, "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n").unwrap();
+        assert_eq!(epoch(&p).as_deref(), Some(first.as_str()), "it grew: the same transcript");
+        std::fs::write(&p, "{\"type\":\"summary\"}\n").unwrap();
+        assert_ne!(epoch(&p).as_deref(), Some(first.as_str()), "replaced: another");
     }
 
     #[test]
@@ -1137,7 +1308,7 @@ mod tests {
         let (_d, p) = file(&line("assistant", &body));
         for line_max in [None, Some(2030)] {
             let range = TranscriptRange { line_max, ..Default::default() };
-            let l = read_range(&p, &range, &mut |b: &[u8]| {
+            let l = read_range(&p, &range, &mut |_, b: &[u8]| {
                 scrubber.scrub(&String::from_utf8_lossy(b)).0.into_owned().into_bytes()
             })
             .unwrap();

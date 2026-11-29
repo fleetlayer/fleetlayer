@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -443,6 +443,103 @@ pub async fn post_answer(State(app): State<Arc<App>>, headers: HeaderMap, Json(a
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
 
+/// The most of a transcript one timeline page looks back through, in bytes of the file, and what it looks through
+/// when the app doesn't say.
+const TIMELINE_TAIL_MAX: u64 = 16 << 20;
+const TIMELINE_TAIL: u64 = 2 << 20;
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineQuery {
+    /// `<tab or session ID>@<node>`.
+    to: String,
+    /// What came after: the `next` of the page the app has. Without it, the newest items.
+    after: Option<u64>,
+    /// With no `after`: the items before this offset (an earlier page's `offset`), for older history.
+    before: Option<u64>,
+    /// With no `after`: how far back to look, in bytes of the transcript.
+    tail: Option<u64>,
+    /// Only these kinds, separated by commas.
+    kinds: Option<String>,
+    /// One of the session's subagents' transcripts instead.
+    agent_id: Option<String>,
+}
+
+/// The items in a timeline chunk's `data`.
+fn chunk_items(chunk: &fleetlayer_protocol::link::TranscriptChunk) -> Result<Vec<Value>, (StatusCode, String)> {
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.decode(&chunk.data).map_err(internal)?;
+    Ok(data.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice::<Value>(line).ok()).collect())
+}
+
+/// `GET /v1/sessions/timeline?to=<tab>@<node>`: a page of a session's conversation as items, the same shape for every
+/// harness (a device token, checked as the person's `read`). `{sessionId, epoch, size, offset, next, items}`: with
+/// no `after`, the newest items (ending at `before`, for the page before one the app has, whose `offset` it passes);
+/// with `after`, what came since. `next` is the `after` of the following read, and an answer with no items changes
+/// nothing. `epoch` names the transcript: when it differs from the one the app's items came with, they're dropped.
+pub async fn get_timeline(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(q): Query<TimelineQuery>,
+) -> ApiResult {
+    let d = needed(&app, &headers).await?;
+    let kinds: Option<Vec<String>> = q
+        .kinds
+        .as_deref()
+        .map(|k| k.split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned).collect())
+        .filter(|k: &Vec<String>| !k.is_empty());
+    let range = fleetlayer_protocol::link::TranscriptRange {
+        offset: q.after,
+        tail: q.after.is_none().then(|| q.tail.unwrap_or(TIMELINE_TAIL).clamp(1, TIMELINE_TAIL_MAX)),
+        before: q.before.filter(|_| q.after.is_none()),
+        agent_id: q.agent_id,
+        timeline: Some(true),
+        kinds,
+        ..Default::default()
+    };
+    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
+        .await
+        .map_err(crate::api::rpc_status)?;
+    let items = chunk_items(&chunk)?;
+    Ok(Json(json!({
+        "sessionId": chunk.session_id,
+        "epoch": chunk.epoch,
+        "size": chunk.size,
+        "offset": chunk.offset,
+        "next": chunk.next,
+        "items": items,
+    })))
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordQuery {
+    /// `<tab or session ID>@<node>`.
+    to: String,
+    /// The record's offset: the part of an item's `id` before the dot.
+    at: u64,
+    agent_id: Option<String>,
+}
+
+/// `GET /v1/sessions/record?to=<tab>@<node>&at=<offset>`: the whole record an item came from, as its harness wrote it
+/// (a tool call's input, a result's output, text an item cut), with secrets redacted and anything past 1 MiB cut.
+/// `{sessionId, format, record}`; 404 when no record starts there.
+pub async fn get_record(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<RecordQuery>) -> ApiResult {
+    use base64::Engine;
+    let d = needed(&app, &headers).await?;
+    let range =
+        fleetlayer_protocol::link::TranscriptRange { offset: Some(q.at), agent_id: q.agent_id, ..Default::default() };
+    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
+        .await
+        .map_err(crate::api::rpc_status)?;
+    let data = base64::engine::general_purpose::STANDARD.decode(&chunk.data).map_err(internal)?;
+    let line = data.split(|b| *b == b'\n').next().filter(|l| !l.is_empty());
+    let record = line
+        .and_then(|l| serde_json::from_slice::<Value>(l).ok())
+        .ok_or((StatusCode::NOT_FOUND, format!("no record starts at {} in {}", q.at, q.to)))?;
+    Ok(Json(json!({"sessionId": chunk.session_id, "format": chunk.format, "record": record})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -599,6 +696,19 @@ mod tests {
                 .unwrap();
         let e = post_answer(State(app.clone()), h.clone(), Json(answer)).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        // Their own session's timeline and records: allowed, and the node isn't linked. Someone else's: refused.
+        let page = |to: &str| Query(serde_json::from_value::<TimelineQuery>(json!({"to": to})).unwrap());
+        let e = get_timeline(State(app.clone()), h.clone(), page("api@laptop")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{e:?}");
+        let e = get_timeline(State(app.clone()), h.clone(), page("invoices@billing")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        let record = |to: &str| Query(serde_json::from_value::<RecordQuery>(json!({"to": to, "at": 0})).unwrap());
+        let e = get_record(State(app.clone()), h.clone(), record("invoices@billing")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        let e = get_record(State(app.clone()), h.clone(), record("api@laptop")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{e:?}");
+        let e = get_timeline(State(app.clone()), bearer("flt_nothing"), page("api@laptop")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::UNAUTHORIZED, "only a device token: {e:?}");
         // A device speaks from the phone, never under the dashboard's name.
         let say: crate::api::PostSay =
             serde_json::from_value(json!({"to": "api@laptop", "text": "hi", "from": "the dashboard"})).unwrap();
@@ -608,6 +718,26 @@ mod tests {
         let say: crate::api::PostSay = serde_json::from_value(json!({"to": "invoices@billing", "text": "hi"})).unwrap();
         let e = crate::api::post_say(State(app.clone()), h.clone(), Json(say)).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+    }
+
+    #[test]
+    fn a_timeline_chunks_items_are_read_a_line_each() {
+        use base64::Engine;
+        let data = "{\"id\":\"0.0\",\"kind\":\"user\",\"text\":\"hi\"}\n\n{\"id\":\"40.0\",\"kind\":\"assistant\"}\n";
+        let chunk = fleetlayer_protocol::link::TranscriptChunk {
+            session_id: "s".into(),
+            format: fleetlayer_protocol::link::TRANSCRIPT_TIMELINE.into(),
+            size: 80,
+            offset: 0,
+            next: 80,
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+            cut: 0,
+            skipped: 0,
+            epoch: Some("e".into()),
+        };
+        let items = chunk_items(&chunk).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!((items[0]["text"].as_str(), items[1]["id"].as_str()), (Some("hi"), Some("40.0")));
     }
 
     #[tokio::test]

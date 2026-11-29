@@ -1196,7 +1196,21 @@ pub struct TranscriptRange {
     /// One of the session's subagents' transcripts instead of its own (Claude Code's `agent-<id>.jsonl`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// The lines as timeline items instead ([`TRANSCRIPT_TIMELINE`]): one shape for every harness. `types`, `lineMax`
+    /// and cutting don't apply; `kinds` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<bool>,
+    /// With `timeline`: only items of these kinds (`user`, `peer`, `assistant`, `thought`, `tool`, `result`,
+    /// `notice`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
 }
+
+/// The `format` of a chunk read with `timeline`: `data` is one item a line, `{id, kind, at?, text?, cut?, from?,
+/// tool?: {id?, name?, summary?}, error?, images?}`. An item's `id` is `<its record's byte offset>.<its place in the
+/// record>`, stable while the transcript only grows. A node that doesn't know `timeline` answers in the transcript's
+/// own format.
+pub const TRANSCRIPT_TIMELINE: &str = "fleetlayer-timeline";
 
 /// The most a transcript read returns at once.
 pub const TRANSCRIPT_CHUNK_MAX: u64 = 1 << 20;
@@ -1255,6 +1269,10 @@ pub struct TranscriptChunk {
     /// How many lines between `offset` and `next` were passed over by `types`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped: u64,
+    /// With `timeline`: which transcript this is, from its first line. A reader that kept items from another epoch
+    /// drops them (the file was replaced), since their IDs no longer mean the same records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<String>,
 }
 
 fn is_zero(n: &u64) -> bool {

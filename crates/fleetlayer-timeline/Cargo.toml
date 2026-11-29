@@ -1,0 +1,16 @@
+[package]
+name = "fleetlayer-timeline"
+description = "One shape for every harness's transcript: turns a record of Claude Code's, Codex's or Fleetlayer's JSONL into timeline items (what a person said, what the agent said, each tool call and its result) for an app to show"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex = "1.13"
+
+[lints]
+workspace = true

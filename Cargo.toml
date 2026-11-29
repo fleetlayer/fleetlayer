@@ -15,6 +15,7 @@ rust-version = "1.99"
 fleetlayer-protocol = { path = "crates/fleetlayer-protocol" }
 fleetlayer-plugin = { path = "crates/fleetlayer-plugin" }
 fleetlayer-secrets = { path = "crates/fleetlayer-secrets" }
+fleetlayer-timeline = { path = "crates/fleetlayer-timeline" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 schemars = "1.2.3"

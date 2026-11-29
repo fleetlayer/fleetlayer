@@ -1096,3 +1096,11 @@ managers, machines that sleep.
   page; a plugin's access check could ask only about things a tenant owns, so a look-only `attach` question about a
   session was added. Written: `docs/plugins/pages.md` ("Chat"), `plugins/pages/skill/SKILL.md`. Still to write: a
   short guide section on turning chat on for an existing pages service (the delegate token, the grant, `control:`).
+
+- **Reading what a person said from Claude Code's transcript: the messages sent mid-turn aren't `user` records.**
+  A message typed while Claude Code is working (and a message from another session, or a background task's notice,
+  that arrives then) is written as an `attachment` record of type `queued_command`, with the text in `prompt`, its
+  own `origin` and `timestamp`. A reader that only looks at `user` records misses most of what a person says in a
+  long working session (in one real session, 9 of 17 messages). Pasted text arrives wrapped in `<pasted_content>`
+  markers. Solved for the timeline: `crates/fleetlayer-timeline` reads them (`what_arrives_while_the_agent_works_is_shown_too`).
+  Still to do: the summaries plugin's own parser reads only `user` records.
