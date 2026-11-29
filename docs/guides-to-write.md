@@ -1145,3 +1145,12 @@ managers, machines that sleep.
   checks. Written: `fleetlayer_protocol::link::sayable`, `plugins/herdr/src/herdr.rs`,
   `plugins/tmux/src/tmux.rs`, `crates/fleetlayer-node/src/act.rs`. Not tested: programs that don't ask for
   bracketed pastes, where the lines arrive as plain text.
+- **Building the iOS app.** The app (`apps/mobile/ios`) is SwiftUI over the core package, and its Xcode project is
+  generated, not kept in git: `xcodegen generate` in that folder writes `Fleetlayer.xcodeproj` from `project.yml`,
+  so two sessions never fight over a project file. A simulator build is
+  `xcodebuild -project Fleetlayer.xcodeproj -scheme Fleetlayer -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build build`.
+  It needs a Mac, so it's the one build that can't go to the Linux build server: on a laptop shared with other
+  sessions, take a lease on it first and release it after. The core package holds everything that can be tested
+  without Apple's UI, and its tests run on Linux. The app locks itself with Face ID, Touch ID or the phone's
+  passcode whenever it leaves the foreground; a phone with no passcode stays open. Written: `apps/mobile/ios`. Not
+  tested: anything past the first launch (no fleet was connected), a real phone, and a build in CI.

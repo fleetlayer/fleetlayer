@@ -1,0 +1,31 @@
+# The iOS app's Xcode project is generated from this file: `xcodegen generate` here, then open Fleetlayer.xcodeproj
+# or build with xcodebuild. The project file itself isn't kept in git.
+name: Fleetlayer
+options:
+  bundleIdPrefix: ai.fleetlayer
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  FleetlayerCore:
+    path: ../core
+targets:
+  Fleetlayer:
+    type: application
+    platform: iOS
+    sources: [Fleetlayer]
+    dependencies:
+      - package: FleetlayerCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.mobile
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Unlock Fleetlayer.
+        TARGETED_DEVICE_FAMILY: "1"
