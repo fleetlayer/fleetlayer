@@ -743,6 +743,9 @@ pub enum Inbound {
     Refuse(String),
 }
 
+/// How the ids of the node's own calls to a tool's server start.
+const OWN_IDS: [&str; 2] = ["fleetlayer-close-", "fleetlayer-focus-"];
+
 /// Look at one JSON-RPC line from the caller: a `tools/call` for a refused tool is answered with an MCP error result.
 pub fn inbound(filter: Option<&ToolFilter>, line: &str, node: &str, tool: &str) -> Inbound {
     // Only single JSON objects pass: a batch (an array, which MCP no longer has) or text that isn't JSON could carry a
@@ -762,10 +765,11 @@ pub fn inbound(filter: Option<&ToolFilter>, line: &str, node: &str, tool: &str) 
         Ok(Value::Array(_)) => return refuse("batches aren't accepted"),
         Ok(_) | Err(_) => return refuse("this line isn't a JSON-RPC message"),
     };
-    // The node's own calls to the server (cleanup, the focus tool) carry ids that start this way, and their answers
-    // are kept from the caller: a caller's message with one would lose its answer, or be taken for the node's.
-    if v["id"].as_str().is_some_and(|id| id.starts_with("fleetlayer-")) {
-        return refuse("ids starting with fleetlayer- are the node's own");
+    // The node's own calls to the server (cleanup, the focus tool) carry ids that start these ways, and their answers
+    // are kept from the caller: a caller's message with one would lose its answer, or be taken for the node's. Only
+    // these two: `fleetlayer mcp` sends `fleetlayer-reinit` when it reconnects.
+    if v["id"].as_str().is_some_and(|id| OWN_IDS.iter().any(|own| id.starts_with(own))) {
+        return refuse("ids starting with fleetlayer-close- or fleetlayer-focus- are the node's own");
     }
     if v["method"] != "tools/call" {
         return Inbound::Forward(None);
@@ -1530,6 +1534,13 @@ mod tests {
             Inbound::Forward(None)
         );
         assert_eq!(inbound(None, &call("anything"), "l", "b"), Inbound::Forward(Some("anything".into())));
+        // What `fleetlayer mcp` sends when it reconnects after the node restarted: not one of the node's own ids.
+        let reinit = r#"{"jsonrpc":"2.0","id":"fleetlayer-reinit","method":"initialize","params":{}}"#;
+        assert_eq!(inbound(Some(&f), reinit, "l", "b"), Inbound::Forward(None));
+        for own in ["fleetlayer-close-3", "fleetlayer-focus-1"] {
+            let line = format!(r#"{{"jsonrpc":"2.0","id":"{own}","method":"initialize"}}"#);
+            assert!(matches!(inbound(None, &line, "l", "b"), Inbound::Refuse(_)), "{own}");
+        }
         // A batch, or a line that isn't one JSON object, can't slip a call past the checks.
         let batch = format!("[{}]", call("browser_file_upload"));
         for line in [batch.as_str(), "not json", "7", r#""tools/call""#] {
