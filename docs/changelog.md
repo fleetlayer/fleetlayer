@@ -23,6 +23,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.3 (29 November 2026)
+
+- **Messages travel in parts, and a Claude Code session sees the sender once.** The node that delivers a message
+  writes its text: in Claude Code the sender is Claude Code's own label ("ci (laptop) via Fleetlayer"); typed into a
+  terminal, as a started session's first prompt or through another agent's messaging, the text keeps its "Message
+  from <sender> via Fleetlayer:" line. The reply line single-quotes the address, a message can't open or close Claude
+  Code's message tags, and summaries keep who a message came from. **Upgrading:** upgrade the control plane and every
+  node together; v0.4.2 and v0.4.3 nodes can't message each other.
 - **Sessions know who started them, and tell them when they're done.** Every start, resume and handoff made by a
   session, a plugin or a shell records its parent: `fleetlayer fleet` says "started by planning@laptop", `fleetlayer
   fleet --tree` puts each session under its parent, and `/v1/fleet`, `--json`, the dashboard's Sessions page,
