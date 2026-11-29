@@ -148,12 +148,21 @@ role windows from the dashboard: that needs a person's passkey. Both can be set 
   page for that request, which comes back to the dashboard to confirm; the control plane accepts it within five
   minutes, once, and only from that person. The login key's holder can't open windows from the dashboard.
 - When the access check can't be made (the control plane is down), the dashboard shows nothing rather than guessing.
+- The **Capacity** and **Readings** pages show a signed-in person only the readings from nodes the access policy lets
+  them `read` (asked of the control plane as them, with the delegate token), and say how many machines they left out
+  ("2 machines hidden: you can't read their nodes"). People read what they own by default, admins included, so give
+  each node an owner (`fleetlayer-control node owner <name> <person>`) or share it with a rule for its figures to
+  show. Put spend on a node of its own and share it with the admins only:
+  `allow: [{who: "role:admin", can: [read], to: ["-@billing"]}]`. With a token that can't act as the person (admin,
+  read), those pages leave out every `spend.*` reading instead, and the dashboard's shared view never holds any. The other pages show
+  machine health (`node.status`, `plugin.status`) to everyone who may look, as the Machines page always has.
 - A session lasts 12 hours, in memory: restarting the dashboard signs everyone out. Signing out at the sign-in
   service ends it here too (back-channel logout).
 
 ## What it reads
 
-Its calls to the control plane, made at most once every three seconds however many people are looking:
+Its calls to the control plane, made at most once every three seconds however many people are looking (plus, for
+each signed-in person on the Capacity or Readings page, `/v1/readings` as them, at most once every three seconds):
 
 | Call | For |
 |---|---|
@@ -162,7 +171,7 @@ Its calls to the control plane, made at most once every three seconds however ma
 | `GET /v1/events` | The newest hundred events and their deliveries. `?after=<id>` is the cursor feed services read events with ([Events](events.md)). |
 | `GET /v1/approvals` | Requests waiting for a person. |
 | `GET /v1/windows` | Windowed roles and recent windows. |
-| `GET /v1/readings` | Every reading's newest value; `?kind=a,b` for some kinds only. |
+| `GET /v1/readings` | Every reading's newest value; `?kind=a,b` for some kinds only. With a delegate token and `Fleetlayer-Person`, only readings from nodes that person may `read`, and nothing for someone who isn't a member. |
 | `GET /v1/tools` | The tools each node shares (names, descriptions, `allow:` patterns, folder names; never paths). |
 | `GET /v1/token` | What its token is (scope) and which tenant it shows. |
 | `GET /v1/links` | Links to services Fleetlayer doesn't run, for Services (`POST /v1/links {name, url, description?}` and `DELETE /v1/links/<name>` for the tenant's admins). |

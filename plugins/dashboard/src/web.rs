@@ -30,6 +30,9 @@ pub struct App {
     token: std::sync::RwLock<Option<TokenInfo>>,
     /// An invite code just made, per session (by its CSRF token), shown once on the People page.
     flashes: tokio::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    /// Each person's readings, as the control plane answered for them, for a few seconds.
+    person_readings:
+        tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<crate::model::Reading>)>>,
     /// Invites each person made in the last hour (`admin::INVITES_PER_HOUR`).
     invites_made: tokio::sync::Mutex<std::collections::HashMap<String, Vec<std::time::Instant>>>,
 }
@@ -54,6 +57,9 @@ pub struct Powers {
 
 type St = State<Arc<App>>;
 
+/// How long a person's readings are reused: the live view refreshes every three seconds.
+const PERSON_READINGS_FRESH: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl App {
     pub fn new(source: Source, auth: Auth, base_url: Option<String>, trusted_proxies: Vec<IpAddr>) -> App {
         App {
@@ -66,6 +72,7 @@ impl App {
             token: std::sync::RwLock::new(None),
             invites_made: Default::default(),
             flashes: Default::default(),
+            person_readings: Default::default(),
         }
     }
 
@@ -160,6 +167,80 @@ impl App {
     fn acting_as<'a>(&self, v: &'a Viewer) -> Option<&'a str> {
         (self.token_scope().as_deref() == Some("delegate")).then_some(())?;
         v.person.as_ref().map(|p| p.sub.as_str())
+    }
+
+    /// The readings this viewer may see, for the pages that show readings wholesale (Capacity, Readings), with a
+    /// line saying what was left out. With a delegate token the control plane answers as the person, from the nodes
+    /// the policy lets them read. With any other token a person's view can't be filtered, so it leaves out every kind
+    /// that may carry money (`spend.*`). The login key's holder (and the demo) sees everything.
+    pub async fn readings_for(
+        &self,
+        v: &Viewer,
+        snap: Arc<crate::model::Snapshot>,
+    ) -> (Arc<crate::model::Snapshot>, Option<String>) {
+        let Source::Control(c) = &self.source else { return (snap, None) };
+        if v.person.is_none() {
+            return (snap, None);
+        }
+        let mut mine = (*snap).clone();
+        let note = match self.acting_as(v) {
+            Some(person) => match self.person_readings(c, person).await {
+                Ok(r) => {
+                    mine.readings = r;
+                    let hidden: Vec<&str> = snap
+                        .readings
+                        .iter()
+                        .filter(|r| r.kind == "capacity.host")
+                        .filter(|r| !mine.readings.iter().any(|m| m.kind == r.kind && m.key == r.key))
+                        .map(|r| r.key.as_str())
+                        .collect();
+                    // Machines only: the Machines page names them anyway. Other hidden readings aren't counted, so the
+                    // note never says how much there is that the person may not see.
+                    match hidden.len() {
+                        0 => None,
+                        n => Some(format!(
+                            "{n} machine{} hidden: you can't read {} node{}. An admin can make you their owner or share them in the access policy.",
+                            if n == 1 { "" } else { "s" },
+                            if n == 1 { "its" } else { "their" },
+                            if n == 1 { "" } else { "s" }
+                        )),
+                    }
+                }
+                Err(e) => {
+                    mine.readings.clear();
+                    Some(format!("Your readings can't be read right now ({e}), so none are shown."))
+                }
+            },
+            None => {
+                let before = mine.readings.len();
+                mine.readings.retain(|r| !r.kind.starts_with("spend."));
+                (mine.readings.len() < before).then(|| {
+                    "Spend is hidden: the dashboard needs a delegate token to show it only to people allowed to see it."
+                        .to_string()
+                })
+            }
+        };
+        (Arc::new(mine), note)
+    }
+
+    /// The readings `person` may see, asked of the control plane as them, remembered for a few seconds per person so a
+    /// page left open (refreshed every three seconds) doesn't ask each time.
+    async fn person_readings(
+        &self,
+        c: &crate::control::Control,
+        person: &str,
+    ) -> Result<Vec<crate::model::Reading>, crate::control::Failed> {
+        {
+            let mut cache = self.person_readings.lock().await;
+            cache.retain(|_, (at, _)| at.elapsed() < PERSON_READINGS_FRESH);
+            if let Some((_, r)) = cache.get(person) {
+                return Ok(r.clone());
+            }
+        }
+        let r = c.get_for("/v1/readings", Some(person)).await?;
+        let list: Vec<crate::model::Reading> = serde_json::from_value(r["readings"].clone()).unwrap_or_default();
+        self.person_readings.lock().await.insert(person.to_string(), (std::time::Instant::now(), list.clone()));
+        Ok(list)
     }
 
     /// The sign-in service's passkey page for approval `id`, coming back to the confirm page here.
@@ -481,6 +562,8 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     };
     let powers = app.powers(&v).await;
     let snap = app.cache.get(&app.source).await;
+    let (snap, hidden) =
+        if matches!(which, Page::Capacity | Page::Readings) { app.readings_for(&v, snap).await } else { (snap, None) };
     let stepup = |id: &str| if powers.windows { app.stepup_url(&v, id) } else { None };
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: path };
     let mut main = match which {
@@ -503,6 +586,9 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
             admin_page(&app, &v, which, invite.as_deref(), path).await
         }
     };
+    if let Some(h) = hidden {
+        main.insert_str(0, &format!(r#"<p class="hint cap-hidden" role="note">{}</p>"#, esc(&h)));
+    }
     if let Some(m) = q.msg.as_deref().filter(|_| q.fragment.is_none()) {
         main.insert_str(
             0,
@@ -1273,7 +1359,18 @@ mod tests {
             .route("/v1/token", get(move || async move { axum::Json(serde_json::json!({"scope": scope, "name": "dashboard", "tenant": "default", "tenantSlug": "home"})) }))
             .route("/v1/fleet", get(|| async { axum::Json(serde_json::json!({"nodes": [], "sessions": []})) }))
             .route("/v1/events", get(|| async { axum::Json(serde_json::json!({"events": []})) }))
-            .route("/v1/readings", get(|| async { axum::Json(serde_json::json!({"readings": []})) }))
+            .route(
+                "/v1/readings",
+                get(|h: HeaderMap| async move {
+                    // As the real one: the token alone sees every reading; a named person only those from nodes
+                    // they may read (here, the laptop).
+                    let laptop = serde_json::json!({"kind": "capacity.host", "key": "laptop", "node": "laptop", "at": jiff::Timestamp::now().to_string(), "data": {"state": "ok", "memTotal": 1000, "memAvailable": 500}});
+                    let studio = serde_json::json!({"kind": "capacity.host", "key": "studio", "node": "studio", "at": jiff::Timestamp::now().to_string(), "data": {"state": "ok", "memTotal": 1000, "memAvailable": 500}});
+                    let spend = serde_json::json!({"kind": "spend.month", "key": "cloud/acme", "node": "billing", "at": "2026-11-29T00:00:00Z", "data": {"spent": 120}});
+                    let readings = if h.contains_key("fleetlayer-person") { vec![laptop] } else { vec![laptop, studio, spend] };
+                    axum::Json(serde_json::json!({"readings": readings}))
+                }),
+            )
             .route("/v1/tools", get(|| async { axum::Json(serde_json::json!({"tools": []})) }))
             .route("/v1/windows", get(|| async { axum::Json(serde_json::json!({"roles": [], "windows": []})) }))
             .route(
@@ -1349,6 +1446,31 @@ mod tests {
             .body(Body::from(body))
             .unwrap();
         router(app.clone()).oneshot(req).await.unwrap()
+    }
+
+    async fn get_page(app: &Arc<App>, path: &str, cookie: &str) -> String {
+        let req = Request::get(path).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let r = router(app.clone()).oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        String::from_utf8(b.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_person_sees_only_the_readings_they_may_read() {
+        // With a delegate token: as the person, and the page says what it left out.
+        let (app, cookie, _, _) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/capacity", &cookie).await;
+        assert!(page.contains("laptop") && !page.contains(">studio<"), "{page}");
+        assert!(page.contains("1 machine hidden: you can&#39;t read its node"), "{page}");
+        let page = get_page(&app, "/readings", &cookie).await;
+        assert!(!page.contains("spend.month"), "{page}");
+        // Other pages keep the shared view (machine health is for everyone who may look).
+        // With a token that can't act as the person: spend is left out, the rest shown.
+        let (app, cookie, _, _) = signed_in_person("admin").await;
+        let page = get_page(&app, "/readings", &cookie).await;
+        assert!(!page.contains("spend.month") && page.contains("capacity.host"), "{page}");
+        assert!(page.contains("Spend is hidden"), "{page}");
     }
 
     #[tokio::test]

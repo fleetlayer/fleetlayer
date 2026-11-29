@@ -432,7 +432,62 @@ pub async fn get_readings(
         None => crate::readings::kinds(&app.db, DEFAULT_TENANT).await.map_err(internal)?,
     };
     let readings = crate::readings::latest(&app.db, DEFAULT_TENANT, &kinds).await.map_err(internal)?;
+    let readings = match reading_viewer(&app, &headers).await.map_err(internal)? {
+        Viewer::Token => readings,
+        // A delegate token on its own is the dashboard's shared view, shown to everyone signed in: never money.
+        Viewer::Shared => {
+            readings.into_iter().filter(|r| !r["kind"].as_str().unwrap_or("").starts_with("spend.")).collect()
+        }
+        Viewer::Nobody => vec![],
+        Viewer::Person(who) => {
+            // Each source node once: whether this person may read it, as the policy says.
+            let mut may: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+            let mut out = vec![];
+            for r in readings {
+                let node = r["node"].as_str().unwrap_or_default().to_string();
+                let ok = match may.get(&node) {
+                    Some(ok) => *ok,
+                    None => {
+                        let ok = !node.is_empty()
+                            && crate::authz::may_read(&app, DEFAULT_TENANT, &who, &format!("-@{node}")).await;
+                        may.insert(node, ok);
+                        ok
+                    }
+                };
+                if ok {
+                    out.push(r);
+                }
+            }
+            out
+        }
+    };
     Ok(Json(json!({"readings": readings})))
+}
+
+/// Whose eyes readings are for: a token's (the admin token, a read token: all of them), a delegate token on its own
+/// (the dashboard's shared view: everything but `spend.*`), or the person a delegate token names in
+/// `Fleetlayer-Person`, who sees only readings from nodes the policy lets them read. A named person who isn't a member
+/// of the tenant sees nothing.
+enum Viewer {
+    Token,
+    Shared,
+    Person(String),
+    Nobody,
+}
+
+async fn reading_viewer(app: &App, headers: &HeaderMap) -> anyhow::Result<Viewer> {
+    if scope_of(app, headers).await != Some(Scope::Delegate) {
+        return Ok(Viewer::Token);
+    }
+    let Some(person) = headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) else {
+        return Ok(Viewer::Shared);
+    };
+    let fleet = app.authz.fleet(&app.db).await?;
+    let handle = fleet.tenant(DEFAULT_TENANT).and_then(|t| t.handles.get(person).cloned());
+    Ok(match handle {
+        Some(h) => Viewer::Person(format!("person:{h}")),
+        None => Viewer::Nobody,
+    })
 }
 
 /// `GET /v1/tools`: the tools each node shares, as it last said (names, descriptions, its own `allow:` patterns and
@@ -1243,6 +1298,72 @@ mod tests {
 
     fn body(approve: bool) -> Json<ApprovalBody> {
         Json(ApprovalBody { approve, hold: None })
+    }
+
+    #[tokio::test]
+    async fn a_person_sees_readings_only_from_nodes_the_policy_lets_them_read() {
+        let app = app().await;
+        let db = &app.db;
+        let i = crate::people::NewInvite { handle: "sam", role: "member", teams: &[], person: None };
+        let code = crate::people::invite(db, DEFAULT_TENANT, i, "admin").await.unwrap();
+        let sam = crate::people::invite_redeem(db, &code, crate::people::Redeemer::New { display_name: "sam" })
+            .await
+            .unwrap()
+            .person;
+        // Sam's laptop is Sam's; the billing node is nobody's, so people may read it only if a rule says so.
+        for (name, owner) in [("laptop", Some(sam.clone())), ("billing", None)] {
+            sqlx::query(
+                "INSERT INTO nodes (tenant, name, token_hash, created_at, owner) VALUES ('default', ?, ?, 0, ?)",
+            )
+            .bind(name)
+            .bind(format!("h-{name}"))
+            .bind(owner)
+            .execute(db)
+            .await
+            .unwrap();
+        }
+        crate::authz::store(db, DEFAULT_TENANT, "version: 2\ndefault: allow\n").await.unwrap();
+        sqlx::query(
+            "INSERT INTO readings (tenant, kind, key, node, at, data) VALUES
+             ('default', 'capacity.host', 'laptop', 'laptop', 1, '{\"state\":\"ok\"}'),
+             ('default', 'spend.month', 'cloud/acme', 'billing', 2, '{\"spent\":120}')",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        let q = || Query(ReadingsQuery { kind: None });
+        let token = db::add_token(db, DEFAULT_TENANT, "dashboard", "delegate").await.unwrap();
+        let kinds = |v: &Value| -> Vec<String> {
+            v["readings"].as_array().unwrap().iter().map(|r| r["kind"].as_str().unwrap().to_string()).collect()
+        };
+        // The token on its own (the dashboard's shared view, shown to everyone signed in): everything but money.
+        let Json(all) = get_readings(State(app.clone()), bearer(&token), q()).await.unwrap();
+        assert_eq!(kinds(&all), ["capacity.host"]);
+        let admin = db::add_token(db, DEFAULT_TENANT, "ops", "admin").await.unwrap();
+        let Json(all) = get_readings(State(app.clone()), bearer(&admin), q()).await.unwrap();
+        assert_eq!(kinds(&all), ["capacity.host", "spend.month"]);
+        // As Sam: only what Sam may read.
+        let mut h = bearer(&token);
+        h.insert(PERSON_HEADER, sam.parse().unwrap());
+        let Json(mine) = get_readings(State(app.clone()), h, q()).await.unwrap();
+        assert_eq!(kinds(&mine), ["capacity.host"]);
+        // Someone who isn't a member: nothing.
+        let mut h = bearer(&token);
+        h.insert(PERSON_HEADER, "p_stranger".parse().unwrap());
+        let Json(none) = get_readings(State(app.clone()), h, q()).await.unwrap();
+        assert!(kinds(&none).is_empty());
+        // A rule that shares the billing node with Sam shows it.
+        crate::authz::store(
+            db,
+            DEFAULT_TENANT,
+            "version: 2\ndefault: allow\nallow:\n  - who: person:sam\n    can: [read]\n    to: [\"-@billing\"]\n",
+        )
+        .await
+        .unwrap();
+        let mut h = bearer(&token);
+        h.insert(PERSON_HEADER, sam.parse().unwrap());
+        let Json(shared) = get_readings(State(app.clone()), h, q()).await.unwrap();
+        assert_eq!(kinds(&shared), ["capacity.host", "spend.month"]);
     }
 
     #[tokio::test]

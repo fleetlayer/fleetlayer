@@ -1154,6 +1154,11 @@ pub async fn may_read(app: &App, _home: &str, who: &str, target: &str) -> bool {
                 matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None))
                     && p.decide_in(Some(scope), who, "read", target, false).is_ok_and(|d| d.allowed)
             }
+            // Version 1 rules decide agents as they always have; a person is decided by the built-in policy's whole
+            // rules (people read what they own), never by membership alone.
+            Ok(None) if who.starts_with("person:") => {
+                builtin().decide_in(Some(scope), who, "read", target, false).is_ok_and(|d| d.allowed)
+            }
             Ok(None) => builtin().refused_up_front(scope, who, target).is_none(),
             Err(_) => false,
         };

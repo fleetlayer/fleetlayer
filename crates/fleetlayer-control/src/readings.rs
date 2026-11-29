@@ -16,8 +16,15 @@ pub async fn publish(app: &App, tenant: &str, node: &str, readings: Vec<Value>) 
         else {
             continue;
         };
-        let at = r["at"].as_str().and_then(|s| s.parse::<jiff::Timestamp>().ok()).unwrap_or_else(jiff::Timestamp::now);
+        // A time in the future would make a reading the newest for good: no later than now, with a little skew.
+        let now = jiff::Timestamp::now();
+        let at = r["at"]
+            .as_str()
+            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+            .unwrap_or(now)
+            .min(now + jiff::SignedDuration::from_mins(5));
         r["node"] = json!(node);
+        r["at"] = json!(at.to_string());
         sqlx::query(
             "INSERT INTO readings (tenant, kind, key, node, at, data) VALUES (?, ?, ?, ?, ?, ?)
              ON CONFLICT (tenant, kind, key, node) DO UPDATE SET at = excluded.at, data = excluded.data
@@ -89,6 +96,26 @@ pub async fn kinds(db: &Db, tenant: &str) -> anyhow::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_reading_from_the_future_is_brought_back_to_now() {
+        let app = App {
+            db: crate::db::open_memory().await.unwrap(),
+            links: Default::default(),
+            hook_limits: Default::default(),
+            admin_token_hash: None,
+            streams: Default::default(),
+            authz: Default::default(),
+            audit: crate::audit::Audit::new(None),
+        };
+        let far = "2099-01-01T00:00:00Z";
+        publish(&app, "default", "laptop", vec![json!({"kind": "spend.month", "key": "k", "at": far, "data": {}})])
+            .await
+            .unwrap();
+        let r = latest(&app.db, "default", &["spend.month".into()]).await.unwrap();
+        let at: jiff::Timestamp = r[0]["at"].as_str().unwrap().parse().unwrap();
+        assert!(at < jiff::Timestamp::now() + jiff::SignedDuration::from_mins(6), "{at}");
+    }
 
     #[tokio::test]
     async fn the_newest_reading_per_key_and_node_is_kept() {

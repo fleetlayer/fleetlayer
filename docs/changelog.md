@@ -23,6 +23,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Readings follow the access policy for people, with a delegate token.** `GET /v1/readings` with a delegate token
+  and `Fleetlayer-Person` answers only readings from nodes that person may `read` (and, without the header, never
+  `spend.*`), and the dashboard's Capacity and Readings pages ask as the signed-in person, saying how many machines
+  they hid. People read what they own by default, admins included: give your nodes an owner (`fleetlayer-control node
+  owner`) or share them with a rule so their figures show. With an admin or read token those pages show every reading
+  except `spend.*`. A reading's time can no longer be set in the future.
 - **Queue time and forecasts on the Capacity tab.** Each lease queue shows its last day: how many waited, the typical
   and longest wait, and the agent-hours lost to callers blocked on `--wait`, next to what one more slot would cost
   (`extra_capacity` on the kind). The capacity plugin keeps an hourly history and forecasts when each disk will fill
