@@ -479,6 +479,13 @@ impl Registry {
             return;
         }
         let mut sessions = self.sessions.write().await;
+        // Never onto a record of another agent: checked before anything changes, aliases included.
+        if let (Some(s), Some(other)) = (sessions.get(from), sessions.get(to))
+            && other_agents(s, other)
+        {
+            tracing::warn!(from, to, "{plugin} renamed a session onto one that runs another agent; left as it was");
+            return;
+        }
         {
             let mut aliases = self.aliases.lock().expect("aliases");
             // Names that led to `from` lead to `to` now; a list the manager took before it knew the name still lands
@@ -493,14 +500,6 @@ impl Registry {
             }
         }
         let Some(mut s) = sessions.remove(from) else { return };
-        if let Some(other) = sessions.get(to)
-            && other_agents(&s, other)
-        {
-            tracing::warn!(from, to, "{plugin} renamed a session onto one that runs another agent; left as it was");
-            self.aliases.lock().expect("aliases").retain(|k, _| k != from);
-            sessions.insert(from.into(), s);
-            return;
-        }
         let merged = match sessions.remove(to) {
             Some(mut harness) => {
                 merge_unnamed(&mut harness, s, None);
@@ -937,8 +936,12 @@ mod tests {
         let gemini = info("g1", "gem", json!({"harness": "gemini", "address": "w9:p1"}));
         r.replace("gemini", Role::Harness, vec![gemini]).await;
         r.replace("herdr", Role::Manager, vec![pane()]).await;
+        // A name that led to the pane before stays as it was too.
+        r.aliases.lock().unwrap().insert("@w5:p1".into(), ("@w5:p70".into(), "renamed:herdr".into()));
         r.renamed("herdr", "@w5:p70", "g1").await;
         assert!(r.get("@w5:p70").await.is_some(), "left as it was");
+        assert_eq!(r.aliases.lock().unwrap().get("@w5:p1").map(|(t, _)| t.as_str()), Some("@w5:p70"));
+        assert!(!r.aliases.lock().unwrap().contains_key("@w5:p70"), "no name added for the pane");
         assert_eq!(r.get("g1").await.unwrap().meta.harness.as_deref(), Some("gemini"));
         assert!(!r.join("herdr", "@w5:p70", "g1").await);
         // Nor a session that has a session manager already.

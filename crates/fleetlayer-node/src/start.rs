@@ -578,7 +578,9 @@ fn turn_started(s: &Session, since: jiff::Timestamp) -> bool {
 /// Whether the start may press Enter for the first prompt it typed: only into a Claude Code session known to be idle,
 /// on no prompt or dialog, whose input line reads exactly as that prompt. Anything else (a startup dialog whose first
 /// option Enter would choose, someone's own typing, an empty line, a state nobody can read) is left alone.
-fn may_press_enter(s: &Session, input: Option<&str>, prompt: &str) -> bool {
+fn may_press_enter(s: &Session, shown: &str, prompt: &str) -> bool {
+    let input = crate::act::input_line(shown);
+    let input = input.as_deref().filter(|_| !crate::act::menu_showing(shown));
     s.running()
         && s.meta.status == Some(fleetlayer_protocol::ext::Status::Idle)
         && s.meta.blocked_prompt().is_none()
@@ -591,8 +593,7 @@ async fn ready_for_enter(node: &Node, id: &str, prompt: &str) -> Option<(Session
     let s = node.registry.get(id).await?;
     let peer = node.plugin(s.manager.as_deref()?)?.peer().await?;
     let shown = crate::act::screen(&peer, s.manager_session_id(), true).await.ok()?;
-    let input = crate::act::input_line(&shown);
-    may_press_enter(&s, input.as_deref(), prompt).then_some((s, peer))
+    may_press_enter(&s, &shown, prompt).then_some((s, peer))
 }
 
 /// The first prompt was typed in: if the session shows no sign of its turn starting soon after, the key that submits
@@ -758,22 +759,32 @@ mod tests {
         assert!(claim_tab("concurrent").is_ok(), "free again once the first start is done");
     }
 
+    /// A Claude Code screen whose input box holds `input`, with `above` before the box.
+    fn box_with(above: &str, input: &str) -> String {
+        let rule = "─".repeat(40);
+        format!("{above}\n{rule}\n❯ {input}\n{rule}\n  ? for shortcuts\n")
+    }
+
     #[test]
     fn enter_goes_in_only_for_the_prompt_sitting_unsent() {
         use fleetlayer_protocol::ext::{BlockedPrompt, Status};
         let prompt = "Message from p (n) via Fleetlayer:\n\nReply ok.";
         let mut s = claude("s1", "t", "/w", jiff::Timestamp::now());
         s.meta.status = Some(Status::Idle);
-        let shown = "Message from p (n) via Fleetlayer: Reply ok.";
-        assert!(may_press_enter(&s, Some(shown), prompt));
-        assert!(!may_press_enter(&s, Some(""), prompt), "an empty line");
-        assert!(!may_press_enter(&s, Some("something else"), prompt), "someone's own typing");
-        assert!(!may_press_enter(&s, Some(&format!("{shown} and more")), prompt), "the prompt and more");
-        assert!(!may_press_enter(&s, None, prompt), "no input line: a dialog or a menu");
+        let line = "Message from p (n) via Fleetlayer: Reply ok.";
+        let shown = box_with("Welcome", line);
+        assert!(may_press_enter(&s, &shown, prompt));
+        assert!(!may_press_enter(&s, &box_with("Welcome", ""), prompt), "an empty line");
+        assert!(!may_press_enter(&s, &box_with("Welcome", "something else"), prompt), "someone's own typing");
+        assert!(!may_press_enter(&s, &box_with("Welcome", &format!("{line} and more")), prompt), "the prompt and more");
+        assert!(!may_press_enter(&s, "Do you trust this folder?\n", prompt), "no input line: a dialog");
+        // A menu whose option reads as the prompt, around a box that does too: a menu shows, so never.
+        let menu = format!("New MCP servers found\n❯ 1. {line}\n  2. Continue without them");
+        assert!(!may_press_enter(&s, &box_with(&menu, line), prompt), "a menu showing");
         for status in [None, Some(Status::Unknown), Some(Status::Working), Some(Status::Blocked), Some(Status::Done)] {
             let mut other = s.clone();
             other.meta.status = status;
-            assert!(!may_press_enter(&other, Some(shown), prompt), "{status:?}");
+            assert!(!may_press_enter(&other, &shown, prompt), "{status:?}");
         }
         let mut dialog = s.clone();
         let p: BlockedPrompt = serde_json::from_value(
@@ -781,10 +792,10 @@ mod tests {
         )
         .unwrap();
         dialog.meta.prompt = Some(Some(p));
-        assert!(!may_press_enter(&dialog, Some(shown), prompt), "a prompt or dialog showing");
+        assert!(!may_press_enter(&dialog, &shown, prompt), "a prompt or dialog showing");
         let mut codex = s.clone();
         codex.meta.harness = Some("codex".into());
-        assert!(!may_press_enter(&codex, Some(shown), prompt), "only Claude Code");
+        assert!(!may_press_enter(&codex, &shown, prompt), "only Claude Code");
     }
 
     #[test]

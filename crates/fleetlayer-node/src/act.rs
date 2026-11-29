@@ -207,7 +207,11 @@ async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) 
         return Err(busy(format!("{name} is waiting on a prompt: answer it first")));
     }
     // With its styles, so the grey suggestion Claude Code draws on an empty prompt isn't read as someone's typing.
-    match input_line(&screen(peer, session.manager_session_id(), true).await?) {
+    let shown = screen(peer, session.manager_session_id(), true).await?;
+    if menu_showing(&shown) {
+        return Err(busy(format!("{name} is showing a menu, so nothing was typed")));
+    }
+    match input_line(&shown) {
         Some(t) if t.is_empty() => {}
         Some(_) => {
             return Err(busy(format!(
@@ -524,6 +528,12 @@ fn keys_for(p: &BlockedPrompt, menu: &[PromptOption], answers: &[PromptAnswer]) 
             }
         }
     }
+}
+
+/// Whether a screen (plain, or with its styles) shows a numbered menu: then a `❯` line isn't an input line.
+pub(crate) fn menu_showing(screen: &str) -> bool {
+    let plain = styled_lines(screen).iter().map(|l| l.iter().map(|c| c.ch).collect::<String>()).collect::<Vec<_>>();
+    !parse_menu(&plain.join("\n")).is_empty()
 }
 
 /// The numbered menu around the cursor (`❯ 1. Yes`) on a Claude Code screen: the options in order, without their
