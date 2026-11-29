@@ -1,6 +1,6 @@
 # Fleetlayer
 
-Claude Code is awesome, until you add a second machine or account.
+The control layer for your fleet of AI agents: every machine, every account, one set of rules.
 
 Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every account you
 use. They message each other, share your signed-in browser and files, and work under rules you set, on machines you
