@@ -15,11 +15,12 @@
 //! the extension and the relay unchanged, adding two commands of its own to the extension:
 //!
 //! - after each `chrome.debugger.attach` that succeeded, `Emulation.setFocusEmulationEnabled` for that tab;
-//! - `Page.bringToFront` for the tab that receives a command carrying the focus marker ([`marker`]): the node's
+//! - `Page.bringToFront` for the tab that receives a command carrying a focus marker ([`marker`]): the node's
 //!   `browser_focus` tool makes Playwright evaluate a string with the marker in the session's current tab, which is
-//!   how the bridge learns which tab that is. The marker holds a key only the node and the bridge know
-//!   ([`KEY_ENV`]), and the bridge rewrites its last word to say what happened, so the node reads the result in the
-//!   evaluation's answer.
+//!   how the bridge learns which tab that is. A marker is a number and a proof made from it with a key only the node
+//!   and the bridge hold ([`KEY_ENV`]); each number counts once, so a page or a caller that reads a marker (the
+//!   evaluation runs in the page) can do nothing with it. The bridge rewrites the marker's last word to say what
+//!   happened, and the node reads that in the evaluation's answer.
 //!
 //! One bridge per connection: it ends when either side closes. Nothing here is Playwright's code; the messages are
 //! the ones its published extension accepts (protocol version 2: `packages/extension/design.md` in
@@ -33,13 +34,14 @@ use std::time::{Duration, Instant};
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 /// Set by the node for a shared browser: this binary's path. The opener runs it as the bridge.
 pub const BRIDGE_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE";
-/// The connection's focus key: a random word in the marker, so only the node can ask for a tab to be shown.
+/// The connection's focus key: what the proof in each marker is made with. It never leaves the node and the bridge.
 pub const KEY_ENV: &str = "FLEETLAYER_BROWSER_FOCUS_KEY";
 /// A file the bridge appends what it did to (Playwright starts it with no output of its own).
 pub const LOG_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_LOG";
@@ -47,17 +49,32 @@ pub const LOG_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_LOG";
 /// macOS: Google Chrome. Needed everywhere else.
 pub const CHROME_ENV: &str = "FLEETLAYER_CHROME";
 
-/// How long the extension has to connect after the page is opened. Playwright itself gives up after 30 seconds.
+/// How long the extension has to connect after the page is opened, when it connects by itself (with a token).
+/// Playwright gives up after 30 seconds. Without a token the person approves the connection on the page, and
+/// Playwright waits as long as that takes: so does the bridge, for as long as Playwright's relay is there.
 const CONNECT: Duration = Duration::from_secs(60);
+/// How long a connection to the bridge's port has to finish its handshake.
+const HANDSHAKE: Duration = Duration::from_secs(5);
 /// How long a command waits for the tab to come to the front before it goes on as `refused`.
 const FOCUS: Duration = Duration::from_secs(5);
 /// The bridge's own command ids start here, far above the relay's (which count from 1) and exact in JavaScript.
 const OWN_IDS: u64 = 9_000_000_000_000_000;
 
-/// What the node has Playwright evaluate, and what comes back: `fleetlayer-focus:<key>:<state>`.
-pub fn marker(key: &str, state: &str) -> String {
-    format!("fleetlayer-focus:{key}:{state}")
+const MARK: &str = "fleetlayer-focus:";
+
+/// What the node has Playwright evaluate for its `n`th request, and what comes back:
+/// `fleetlayer-focus:<n>-<proof>:<state>`.
+pub fn marker(key: &str, n: u64, state: &str) -> String {
+    format!("{MARK}{n}-{}:{state}", proof(key, n))
 }
+
+/// 32 hex characters only the key's holders can make for `n`.
+fn proof(key: &str, n: u64) -> String {
+    let inner = Sha256::digest(format!("{key}:{n}"));
+    let outer = Sha256::digest(format!("{key}:{}", hex::encode(inner)));
+    hex::encode(outer)[..32].to_string()
+}
+
 /// As the node sends it.
 pub const PENDING: &str = "pending";
 /// The tab was brought to the front.
@@ -84,9 +101,10 @@ enum Own {
     Emulate {
         tab: i64,
     },
-    /// The relay's command that carried the marker, held until the tab has come to the front.
+    /// The relay's command that carried marker `n`, held until the tab has come to the front.
     Focus {
         held: String,
+        n: u64,
         since: Instant,
     },
 }
@@ -94,11 +112,13 @@ enum Own {
 /// The bridge's bookkeeping, apart from the sockets: which messages pass, and which it adds.
 pub struct Bridge {
     key: Option<String>,
+    /// The highest marker number acted on: each counts once, and only upwards.
+    last: u64,
     next: u64,
     /// `chrome.debugger.attach` commands not answered yet: command id to tab id.
     attaching: HashMap<u64, i64>,
     own: HashMap<u64, Own>,
-    /// What happened, for the log: never a message's text (it can hold the token, the key or page content).
+    /// What happened, for the log: never a message's text (it can hold the token or page content).
     pub events: Vec<String>,
 }
 
@@ -114,6 +134,7 @@ impl Bridge {
     pub fn new(key: Option<String>) -> Self {
         Self {
             key: key.filter(|k| !k.is_empty()),
+            last: 0,
             next: OWN_IDS,
             attaching: HashMap::new(),
             own: HashMap::new(),
@@ -128,13 +149,31 @@ impl Bridge {
             .to_string()
     }
 
+    /// The number of a pending marker in `text` that this connection's key made and that hasn't counted yet.
+    fn marked(&self, text: &str) -> Option<u64> {
+        let key = self.key.as_deref()?;
+        let mut rest = text;
+        while let Some(at) = rest.find(MARK) {
+            rest = &rest[at + MARK.len()..];
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if let Ok(n) = rest[..digits].parse::<u64>()
+                && n > self.last
+                && rest[digits..].strip_prefix('-').is_some_and(|r| {
+                    r.strip_prefix(proof(key, n).as_str()).is_some_and(|r| r.starts_with(&format!(":{PENDING}")))
+                })
+            {
+                return Some(n);
+            }
+        }
+        None
+    }
+
     /// A message from Playwright's relay, on its way to the extension.
     pub fn on_relay(&mut self, text: String) -> Out {
         let mut out = Out::default();
-        let pending = self.key.as_deref().map(|k| marker(k, PENDING));
-        let marked = pending.as_deref().is_some_and(|p| text.contains(p));
+        let marked = self.marked(&text);
         // Only two commands matter; the rest pass without being read.
-        if !marked && !text.contains("chrome.debugger.attach") {
+        if marked.is_none() && !text.contains("chrome.debugger.attach") {
             out.extension.push(text);
             return out;
         }
@@ -143,15 +182,16 @@ impl Bridge {
             return out;
         };
         let tab = v["params"][0]["tabId"].as_i64();
-        match (v["method"].as_str(), v["id"].as_u64(), tab) {
-            (Some("chrome.debugger.attach"), Some(id), Some(tab)) => {
+        match (v["method"].as_str(), v["id"].as_u64(), tab, marked) {
+            (Some("chrome.debugger.attach"), Some(id), Some(tab), _) => {
                 self.attaching.insert(id, tab);
                 out.extension.push(text);
             }
-            (Some("chrome.debugger.sendCommand"), _, Some(tab)) if marked => {
+            (Some("chrome.debugger.sendCommand"), _, Some(tab), Some(n)) => {
+                self.last = n;
                 self.events.push(format!("asked to bring tab {tab} to the front"));
-                let own =
-                    self.own(Own::Focus { held: text, since: Instant::now() }, tab, "Page.bringToFront", json!({}));
+                let what = Own::Focus { held: text, n, since: Instant::now() };
+                let own = self.own(what, tab, "Page.bringToFront", json!({}));
                 out.extension.push(own);
             }
             _ => out.extension.push(text),
@@ -179,13 +219,13 @@ impl Bridge {
             match own {
                 Own::Emulate { tab } if failed => self.events.push(format!("focus emulation failed for tab {tab}")),
                 Own::Emulate { .. } => {}
-                Own::Focus { held, .. } => out.extension.push(self.settle(held, !failed)),
+                Own::Focus { held, n, .. } => out.extension.push(self.settle(held, n, !failed)),
             }
         } else if let Some(tab) = self.attaching.remove(&id) {
             if !failed {
                 // Before the relay hears the tab is attached, so it's on for the tab's first command.
-                let own =
-                    self.own(Own::Emulate { tab }, tab, "Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
+                let params = json!({"enabled": true});
+                let own = self.own(Own::Emulate { tab }, tab, "Emulation.setFocusEmulationEnabled", params);
                 out.extension.push(own);
             }
             out.relay.push(text);
@@ -205,29 +245,30 @@ impl Bridge {
             .collect();
         let mut out = Out::default();
         for id in late {
-            if let Some(Own::Focus { held, .. }) = self.own.remove(&id) {
-                out.extension.push(self.settle(held, false));
+            if let Some(Own::Focus { held, n, .. }) = self.own.remove(&id) {
+                out.extension.push(self.settle(held, n, false));
             }
         }
         out
     }
 
-    fn settle(&mut self, held: String, focused: bool) -> String {
+    fn settle(&mut self, held: String, n: u64, focused: bool) -> String {
         self.events.push(if focused {
             "brought a tab to the front".into()
         } else {
             "the browser didn't bring the tab to the front".into()
         });
         match &self.key {
-            Some(k) => held.replace(&marker(k, PENDING), &marker(k, if focused { FOCUSED } else { REFUSED })),
+            Some(k) => held.replace(&marker(k, n, PENDING), &marker(k, n, if focused { FOCUSED } else { REFUSED })),
             None => held,
         }
     }
 }
 
-/// The connect page's address with the bridge's address in place of the relay's, and the relay's address. None when
-/// the address isn't a connect page's (no `mcpRelayUrl`), or the relay isn't on this machine.
-pub fn reroute(page: &str, port: u16) -> Option<(String, String)> {
+/// The connect page's address with the bridge's address in place of the relay's, the relay's address, and whether
+/// the page carries a token (the extension then connects by itself). None when the address isn't a connect page's
+/// (no `mcpRelayUrl`), or the relay isn't on this machine.
+pub fn reroute(page: &str, port: u16) -> Option<(String, String, bool)> {
     let mut url = reqwest::Url::parse(page).ok()?;
     let pairs: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
     let relay = pairs.iter().find(|(k, _)| k == "mcpRelayUrl").map(|(_, v)| v.clone())?;
@@ -236,40 +277,33 @@ pub fn reroute(page: &str, port: u16) -> Option<(String, String)> {
     if parsed.scheme() != "ws" || !host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
         return None;
     }
+    let token = pairs.iter().any(|(k, v)| k == "token" && !v.is_empty());
     // The same path: its random part is what lets the extension, and nobody else on this machine, in.
     let own = format!("ws://127.0.0.1:{port}{}", parsed.path());
     url.query_pairs_mut().clear().extend_pairs(
         pairs.iter().map(|(k, v)| (k.as_str(), if k == "mcpRelayUrl" { own.as_str() } else { v.as_str() })),
     );
-    Some((url.to_string(), relay))
+    Some((url.to_string(), relay, token))
 }
 
-/// The command that opens `page` in the browser, given the arguments Playwright passed before it
+/// The command that opens `page` (or just the browser, with none) given the arguments Playwright passed before it
 /// (`--profile-directory=…`, `--open-in-background`).
 ///
 /// On macOS the page goes through Launch Services (`open -n … --args`): the short-lived second Chrome it starts hands
 /// its arguments to the Chrome that's running and exits, and macOS counts it as Chrome, not as the node, so it asks
 /// nothing about other apps' data. `-g` keeps the browser behind whatever is in front.
-pub fn opener(chrome: Option<&str>, macos: bool, args: &[String], page: &str) -> Result<Vec<String>, String> {
+pub fn opener(chrome: Option<&str>, macos: bool, args: &[String], page: Option<&str>) -> Result<Vec<String>, String> {
+    let open = |how: &str, what: &str| -> Vec<String> {
+        ["/usr/bin/open", "-g", "-n", how, what, "--args"].map(String::from).to_vec()
+    };
     let mut cmd: Vec<String> = match chrome {
-        Some(app) if app.trim_end_matches('/').ends_with(".app") => {
-            vec!["/usr/bin/open".into(), "-g".into(), "-n".into(), "-a".into(), app.into(), "--args".into()]
-        }
+        Some(app) if app.trim_end_matches('/').ends_with(".app") => open("-a", app),
         Some(program) => vec![program.into()],
-        None if macos => {
-            vec![
-                "/usr/bin/open".into(),
-                "-g".into(),
-                "-n".into(),
-                "-b".into(),
-                "com.google.Chrome".into(),
-                "--args".into(),
-            ]
-        }
+        None if macos => open("-b", "com.google.Chrome"),
         None => return Err(format!("set {CHROME_ENV} to the browser's program: only macOS has a default")),
     };
     cmd.extend(args.iter().cloned());
-    cmd.push(page.into());
+    cmd.extend(page.map(String::from));
     Ok(cmd)
 }
 
@@ -289,6 +323,12 @@ impl Settings {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         Self { chrome: var(CHROME_ENV), key: var(KEY_ENV), log: var(LOG_ENV).map(Into::into) }
     }
+}
+
+/// The browser's arguments, one a line on standard input: how the opener passes them, so the connect page's address
+/// (which holds the extension's token) isn't in the arguments of a process that lives as long as the connection.
+pub fn args_from_stdin() -> Vec<String> {
+    std::io::stdin().lines().map_while(Result::ok).filter(|l| !l.is_empty()).collect()
 }
 
 fn log(to: Option<&std::path::Path>, line: &str) {
@@ -322,7 +362,7 @@ fn limits() -> WebSocketConfig {
     WebSocketConfig::default().max_message_size(Some(1 << 30)).max_frame_size(Some(1 << 30))
 }
 
-/// `fleetlayer-node browser-bridge <the browser's arguments…> <connect page>`: run by the Chrome opener.
+/// `fleetlayer-node browser-bridge`, run by the Chrome opener with the browser's arguments and then the connect page.
 pub async fn run(args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
     let to = settings.log.clone();
     let result = bridge(args, settings).await;
@@ -332,48 +372,76 @@ pub async fn run(args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
     result
 }
 
+type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+/// The extension's connection to the bridge's port. Each connection gets its own handshake, with a time limit, so one
+/// that says nothing doesn't keep the extension out; anything asking for another path isn't the extension.
+async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, token: bool) -> anyhow::Result<Socket> {
+    let (found_tx, mut found) = tokio::sync::mpsc::channel::<Socket>(1);
+    let started = Instant::now();
+    let mut probe = tokio::time::interval(Duration::from_secs(10));
+    let relay_at = reqwest::Url::parse(&relay)?;
+    let relay_at = (
+        relay_at.host_str().unwrap_or("127.0.0.1").trim_matches(['[', ']']).to_string(),
+        relay_at.port().unwrap_or(80),
+    );
+    loop {
+        tokio::select! {
+            Some(ws) = found.recv() => return Ok(ws),
+            c = listener.accept() => {
+                let (tcp, _) = c?;
+                let (path, found_tx) = (path.clone(), found_tx.clone());
+                tokio::spawn(async move {
+                    // The type tungstenite's handshake callback takes.
+                    #[allow(clippy::result_large_err)]
+                    let check = move |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+                        if req.uri().path() == path {
+                            Ok(resp)
+                        } else {
+                            let mut no = ErrorResponse::new(None);
+                            *no.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::NOT_FOUND;
+                            Err(no)
+                        }
+                    };
+                    let shake = tokio_tungstenite::accept_hdr_async_with_config(tcp, check, Some(limits()));
+                    if let Ok(Ok(ws)) = tokio::time::timeout(HANDSHAKE, shake).await {
+                        let _ = found_tx.send(ws).await;
+                    }
+                });
+            }
+            _ = probe.tick() => {
+                if token && started.elapsed() >= CONNECT {
+                    anyhow::bail!("the extension didn't connect within {}s of opening its page", CONNECT.as_secs());
+                }
+                // With no token the person approves on the page, whenever they get to it: wait while Playwright does.
+                if !token && tokio::net::TcpStream::connect((relay_at.0.as_str(), relay_at.1)).await.is_err() {
+                    anyhow::bail!("Playwright stopped waiting before the connection was approved");
+                }
+            }
+        }
+    }
+}
+
 async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
     let Settings { chrome, key, log: to } = settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
-    let page = args.pop().filter(|a| !a.starts_with('-'));
+    // The address comes last; with none (only switches), just bring the browser up.
+    let page = if args.last().is_some_and(|a| !a.starts_with('-')) { args.pop() } else { None };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
-    let Some((page, relay)) = page.as_deref().and_then(|p| reroute(p, port)) else {
+    let Some((page, relay, token)) = page.as_deref().and_then(|p| reroute(p, port)) else {
         // Not a connect page: open what was asked, as the opener did before there was a bridge.
-        let cmd =
-            opener(chrome.as_deref(), macos, &args, page.as_deref().unwrap_or_default()).map_err(anyhow::Error::msg)?;
+        let cmd = opener(chrome.as_deref(), macos, &args, page.as_deref()).map_err(anyhow::Error::msg)?;
         spawn(&cmd)?;
         return Ok(());
     };
     let path = reqwest::Url::parse(&relay)?.path().to_string();
-    let cmd = opener(chrome.as_deref(), macos, &args, &page).map_err(anyhow::Error::msg)?;
+    let cmd = opener(chrome.as_deref(), macos, &args, Some(&page)).map_err(anyhow::Error::msg)?;
     spawn(&cmd).map_err(|e| anyhow::anyhow!("starting {}: {e}", cmd[0]))?;
     log(&format!("opened the connect page with {} ({} arguments before it)", cmd[0], args.len()));
 
-    // The extension connects once the page has loaded. Anything asking for another path isn't the extension.
-    let accept = async {
-        loop {
-            let (tcp, _) = listener.accept().await?;
-            // The type tungstenite's handshake callback takes.
-            #[allow(clippy::result_large_err)]
-            let check = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
-                if req.uri().path() == path {
-                    Ok(resp)
-                } else {
-                    let mut no = ErrorResponse::new(None);
-                    *no.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::NOT_FOUND;
-                    Err(no)
-                }
-            };
-            if let Ok(ws) = tokio_tungstenite::accept_hdr_async_with_config(tcp, check, Some(limits())).await {
-                return anyhow::Ok(ws);
-            }
-        }
-    };
-    let extension = tokio::time::timeout(CONNECT, accept).await.map_err(|_| {
-        anyhow::anyhow!("the extension didn't connect within {}s of opening its page", CONNECT.as_secs())
-    })??;
+    let extension = accept(listener, path, relay.clone(), token).await?;
     let (relay_ws, _) = tokio_tungstenite::connect_async_with_config(relay.as_str(), Some(limits()), true)
         .await
         .map_err(|e| anyhow::anyhow!("connecting to Playwright's relay: {e}"))?;
@@ -383,27 +451,30 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
     let (mut ext_tx, mut ext_rx) = extension.split();
     let (mut relay_tx, mut relay_rx) = relay_ws.split();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let why = loop {
+    // Why it ended, and the close message to pass on to the other side (its reason is what Playwright reports).
+    let (why, to_extension, to_relay) = loop {
         let out = tokio::select! {
             m = relay_rx.next() => match m {
                 Some(Ok(Message::Text(t))) => state.on_relay(t.as_str().to_string()),
                 Some(Ok(m @ Message::Binary(_))) => {
-                    if ext_tx.send(m).await.is_err() { break "the extension went away" }
+                    if ext_tx.send(m).await.is_err() { break ("the extension went away", None, None) }
                     continue;
                 }
-                Some(Ok(Message::Close(_))) | None => break "Playwright closed the connection",
+                Some(Ok(Message::Close(frame))) => break ("Playwright closed the connection", Some(frame), None),
+                None => break ("Playwright closed the connection", Some(None), None),
                 Some(Ok(_)) => continue,
-                Some(Err(_)) => break "the connection to Playwright failed",
+                Some(Err(_)) => break ("the connection to Playwright failed", Some(None), None),
             },
             m = ext_rx.next() => match m {
                 Some(Ok(Message::Text(t))) => state.on_extension(t.as_str().to_string()),
                 Some(Ok(m @ Message::Binary(_))) => {
-                    if relay_tx.send(m).await.is_err() { break "Playwright went away" }
+                    if relay_tx.send(m).await.is_err() { break ("Playwright went away", None, None) }
                     continue;
                 }
-                Some(Ok(Message::Close(_))) | None => break "the extension closed the connection",
+                Some(Ok(Message::Close(frame))) => break ("the extension closed the connection", None, Some(frame)),
+                None => break ("the extension closed the connection", None, Some(None)),
                 Some(Ok(_)) => continue,
-                Some(Err(_)) => break "the connection to the extension failed",
+                Some(Err(_)) => break ("the connection to the extension failed", None, Some(None)),
             },
             _ = tick.tick() => state.expire(Instant::now()),
         };
@@ -422,13 +493,19 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
             }
         }
         if let Some(why) = gone {
-            break why;
+            break (why, None, None);
         }
     };
     log(&format!("closing: {why}"));
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
-        let _ = ext_tx.close().await;
-        let _ = relay_tx.close().await;
+        match to_extension {
+            Some(frame) => drop(ext_tx.send(Message::Close(frame)).await),
+            None => drop(ext_tx.close().await),
+        }
+        match to_relay {
+            Some(frame) => drop(relay_tx.send(Message::Close(frame)).await),
+            None => drop(relay_tx.close().await),
+        }
     })
     .await;
     Ok(())
@@ -482,53 +559,66 @@ mod tests {
         assert_eq!(b.on_extension(refused.clone()), Out { extension: vec![], relay: vec![refused] });
     }
 
+    fn eval(id: u64, text: &str) -> String {
+        command(id, 7, "Runtime.evaluate", json!({"expression": format!("'{text}'")}))
+    }
+
+    fn expression(out: &Out) -> String {
+        sent(out)[0]["params"][2]["expression"].as_str().unwrap().to_string()
+    }
+
     #[test]
-    fn the_marker_brings_its_tab_to_the_front_and_says_so() {
+    fn a_marker_brings_its_tab_to_the_front_and_says_so() {
         let mut b = Bridge::new(Some("secret".into()));
-        let eval = command(
-            40,
-            7,
-            "Runtime.callFunctionOn",
-            json!({"arguments": [{"value": "() => 'fleetlayer-focus:secret:pending'"}]}),
-        );
-        let out = b.on_relay(eval);
+        let out = b.on_relay(eval(40, &marker("secret", 1, PENDING)));
         let own = sent(&out);
         assert_eq!(own.len(), 1, "the command waits; only the bridge's own goes out");
         assert_eq!(own[0]["params"], json!([{"tabId": 7}, "Page.bringToFront", {}]));
-        let id = own[0]["id"].as_u64().unwrap();
-        let out = b.on_extension(json!({"id": id, "result": {}}).to_string());
+        let out = b.on_extension(json!({"id": own[0]["id"], "result": {}}).to_string());
         assert!(out.relay.is_empty());
-        let held = sent(&out);
-        assert_eq!(held[0]["id"], 40);
-        assert_eq!(held[0]["params"][2]["arguments"][0]["value"], "() => 'fleetlayer-focus:secret:focused'");
+        assert_eq!(sent(&out)[0]["id"], 40);
+        assert_eq!(expression(&out), format!("'{}'", marker("secret", 1, FOCUSED)));
+        assert!(!marker("secret", 1, PENDING).contains("secret"), "the key isn't in what the page evaluates");
     }
 
     #[test]
     fn a_refusal_or_no_answer_goes_on_as_refused() {
         let mut b = Bridge::new(Some("secret".into()));
-        let eval = |id| command(id, 7, "Runtime.evaluate", json!({"expression": "'fleetlayer-focus:secret:pending'"}));
-        let own = sent(&b.on_relay(eval(1)));
+        let own = sent(&b.on_relay(eval(1, &marker("secret", 1, PENDING))));
         let out = b.on_extension(json!({"id": own[0]["id"], "error": "No tab"}).to_string());
-        assert_eq!(sent(&out)[0]["params"][2]["expression"], "'fleetlayer-focus:secret:refused'");
+        assert_eq!(expression(&out), format!("'{}'", marker("secret", 1, REFUSED)));
         // No answer: nothing yet, then refused once the wait is over.
-        b.on_relay(eval(2));
+        b.on_relay(eval(2, &marker("secret", 2, PENDING)));
         assert_eq!(b.expire(Instant::now()), Out::default());
         let out = b.expire(Instant::now() + FOCUS);
-        assert_eq!(sent(&out)[0]["params"][2]["expression"], "'fleetlayer-focus:secret:refused'");
+        assert_eq!(expression(&out), format!("'{}'", marker("secret", 2, REFUSED)));
         assert_eq!(b.expire(Instant::now() + FOCUS), Out::default(), "sent on once");
     }
 
     #[test]
-    fn only_the_connections_own_key_counts() {
-        // A page, or a caller, that writes the marker with another key (or with none set) changes nothing.
-        for key in [Some("secret".to_string()), None] {
-            let mut b = Bridge::new(key);
-            let typed = command(5, 7, "Input.insertText", json!({"text": "fleetlayer-focus:guess:pending"}));
-            assert_eq!(b.on_relay(typed.clone()), Out { extension: vec![typed], relay: vec![] });
-        }
-        // And text that isn't JSON passes untouched.
+    fn a_marker_counts_once_and_only_with_this_connections_key() {
         let mut b = Bridge::new(Some("secret".into()));
-        let odd = "fleetlayer-focus:secret:pending".to_string();
+        let passes = |b: &mut Bridge, text: String| {
+            let line = eval(9, &text);
+            assert_eq!(b.on_relay(line.clone()), Out { extension: vec![line], relay: vec![] }, "{text}");
+        };
+        // Made with another key, a made-up proof, or the right proof on another number.
+        passes(&mut b, marker("guess", 1, PENDING));
+        passes(&mut b, "fleetlayer-focus:1-00000000000000000000000000000000:pending".into());
+        passes(&mut b, marker("secret", 1, PENDING).replace("fleetlayer-focus:1-", "fleetlayer-focus:2-"));
+        passes(&mut b, "fleetlayer-focus:".into());
+        passes(&mut b, "fleetlayer-focus:99999999999999999999999999-x:pending".into());
+        // A real one works, and a page or caller that read it can't use it again, nor an older one.
+        assert_eq!(sent(&b.on_relay(eval(1, &marker("secret", 5, PENDING))))[0]["params"][1], "Page.bringToFront");
+        passes(&mut b, marker("secret", 5, PENDING));
+        passes(&mut b, marker("secret", 4, PENDING));
+        // A later marker counts even when an unusable one comes first in the same message.
+        let both = format!("{} {}", marker("secret", 5, PENDING), marker("secret", 6, PENDING));
+        assert_eq!(sent(&b.on_relay(eval(2, &both)))[0]["params"][1], "Page.bringToFront");
+        // With no key nothing is a marker, and text that isn't JSON passes untouched.
+        let mut none = Bridge::new(None);
+        passes(&mut none, marker("secret", 1, PENDING));
+        let odd = marker("secret", 7, PENDING);
         assert_eq!(b.on_relay(odd.clone()), Out { extension: vec![odd], relay: vec![] });
     }
 
@@ -536,7 +626,8 @@ mod tests {
     fn the_connect_page_names_the_bridge_and_keeps_everything_else() {
         let page = "chrome-extension://abc/connect.html?mcpRelayUrl=ws%3A%2F%2F%5B%3A%3A1%5D%3A62890%2Fextension%2F7b69&\
                     client=%7B%22name%22%3A%22my+tab%22%7D&protocolVersion=2&tabGroupTitle=my+tab&background=true&token=t0k";
-        let (rerouted, relay) = reroute(page, 5000).unwrap();
+        let (rerouted, relay, token) = reroute(page, 5000).unwrap();
+        assert!(token, "the extension connects by itself");
         assert_eq!(relay, "ws://[::1]:62890/extension/7b69");
         let url = reqwest::Url::parse(&rerouted).unwrap();
         let get = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned()).unwrap();
@@ -559,19 +650,24 @@ mod tests {
         let args = vec!["--profile-directory=Default".to_string(), "--open-in-background".to_string()];
         let s = |v: Vec<String>| v.join(" ");
         assert_eq!(
-            s(opener(None, true, &args, "chrome-extension://a/connect.html").unwrap()),
+            s(opener(None, true, &args, Some("chrome-extension://a/connect.html")).unwrap()),
             "/usr/bin/open -g -n -b com.google.Chrome --args --profile-directory=Default --open-in-background \
              chrome-extension://a/connect.html"
         );
         assert_eq!(
-            s(opener(Some("/Applications/Google Chrome Beta.app"), true, &[], "x").unwrap()),
+            s(opener(Some("/Applications/Google Chrome Beta.app"), true, &[], Some("x")).unwrap()),
             "/usr/bin/open -g -n -a /Applications/Google Chrome Beta.app --args x"
         );
         assert_eq!(
-            s(opener(Some("/usr/bin/google-chrome"), false, &args, "x").unwrap()),
+            s(opener(Some("/usr/bin/google-chrome"), false, &args, Some("x")).unwrap()),
             "/usr/bin/google-chrome --profile-directory=Default --open-in-background x"
         );
-        assert!(opener(None, false, &args, "x").unwrap_err().contains(CHROME_ENV));
+        assert!(opener(None, false, &args, Some("x")).unwrap_err().contains(CHROME_ENV));
+        // No address (only switches): the browser comes up, with no empty argument.
+        assert_eq!(
+            s(opener(None, true, &["--no-first-run".to_string()], None).unwrap()),
+            "/usr/bin/open -g -n -b com.google.Chrome --args --no-first-run"
+        );
     }
 
     /// The whole bridge between a stand-in relay and a stand-in extension, over real sockets.
@@ -633,17 +729,25 @@ mod tests {
         assert_eq!(text(relay_ws.next().await), json!({"id": 1, "result": {}}));
         ext.send(Message::Text(json!({"id": emulate["id"], "result": {}}).to_string().into())).await.unwrap();
         // The marker: the tab comes to the front first, then the command arrives saying so.
-        let eval = command(2, 7, "Runtime.evaluate", json!({"expression": "'fleetlayer-focus:secret:pending'"}));
-        relay_ws.send(Message::Text(eval.into())).await.unwrap();
+        relay_ws.send(Message::Text(eval(2, &marker("secret", 1, PENDING)).into())).await.unwrap();
         let front = text(ext.next().await);
         assert_eq!(front["params"][1], "Page.bringToFront");
         ext.send(Message::Text(json!({"id": front["id"], "result": {}}).to_string().into())).await.unwrap();
-        assert_eq!(text(ext.next().await)["params"][2]["expression"], "'fleetlayer-focus:secret:focused'");
+        assert_eq!(text(ext.next().await)["params"][2]["expression"], format!("'{}'", marker("secret", 1, FOCUSED)));
         // An event goes straight to the relay.
         ext.send(Message::Text(r#"{"method":"chrome.tabs.onRemoved","params":[7,{}]}"#.into())).await.unwrap();
         assert_eq!(text(relay_ws.next().await)["method"], "chrome.tabs.onRemoved");
-        // The relay leaves: the bridge closes the extension's side and ends.
-        relay_ws.close(None).await.unwrap();
+        // The relay leaves: the bridge passes its reason to the extension and ends.
+        use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+        relay_ws.close(Some(CloseFrame { code: CloseCode::Normal, reason: "Server stopped".into() })).await.unwrap();
+        let closed = loop {
+            match ext.next().await {
+                Some(Ok(Message::Close(frame))) => break frame,
+                Some(Ok(_)) => continue,
+                other => panic!("no close message: {other:?}"),
+            }
+        };
+        assert_eq!(closed.unwrap().reason.as_str(), "Server stopped");
         tokio::time::timeout(Duration::from_secs(5), bridge).await.unwrap().unwrap().unwrap();
         let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
         assert!(log.contains("brought a tab to the front") && log.contains("closing: Playwright closed"), "{log}");

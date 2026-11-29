@@ -109,8 +109,12 @@ pub const OPEN_CHROME_SCRIPT: &str = r#"#!/bin/sh
 # Written by Fleetlayer (fleetlayer_protocol::local::OPEN_CHROME_SCRIPT). Playwright MCP runs this as "the browser",
 # with its connect page's address as the last argument.
 # A node that shares this browser names its bridge: it opens the page and stays between Playwright and the extension.
+# The arguments go on its standard input, one a line: the address holds the extension's token, and the bridge lives
+# as long as the connection, so they stay out of its command line.
 if [ -n "$FLEETLAYER_BROWSER_BRIDGE" ] && [ -x "$FLEETLAYER_BROWSER_BRIDGE" ]; then
-  exec "$FLEETLAYER_BROWSER_BRIDGE" browser-bridge -- "$@"
+  exec "$FLEETLAYER_BROWSER_BRIDGE" browser-bridge <<FLEETLAYER_ARGS
+$(printf '%s\n' "$@")
+FLEETLAYER_ARGS
 fi
 # Otherwise, open the address in the Chrome that's running, so macOS doesn't ask about access to other apps' data at
 # every connection.
@@ -225,7 +229,7 @@ mod tests {
         assert_eq!(run(&["--no-first-run"]), "open -g -b com.google.Chrome", "no address: just bring Chrome up");
         // With a bridge named (a node sharing the browser), everything goes to it.
         let bridge = dir.join("bridge");
-        std::fs::write(&bridge, "#!/bin/sh\necho bridge \"$@\"\n").unwrap();
+        std::fs::write(&bridge, "#!/bin/sh\necho bridge \"$@\": $(tr '\\n' ' ')\n").unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&bridge, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -241,7 +245,8 @@ mod tests {
         };
         assert_eq!(
             bridged(&bridge),
-            "bridge browser-bridge -- --profile-directory=Default --open-in-background chrome-extension://abc/connect.html"
+            "bridge browser-bridge: --profile-directory=Default --open-in-background chrome-extension://abc/connect.html",
+            "the arguments arrive on standard input, not in the bridge's command line"
         );
         assert_eq!(
             bridged(&dir.join("missing")),

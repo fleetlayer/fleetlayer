@@ -69,7 +69,8 @@ enum Command {
     /// its extension and Playwright (`browser_bridge.rs`).
     #[command(hide = true)]
     BrowserBridge {
-        /// What Playwright MCP passes to the browser: its arguments, then the connect page's address.
+        /// What Playwright MCP passes to the browser: its arguments, then the connect page's address. With none,
+        /// they're read from standard input, one a line.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -198,6 +199,8 @@ async fn main() -> anyhow::Result<()> {
     // The bridge reads no config: it's started for one browser connection, by the opener.
     let command = match cli.command.unwrap_or(Command::Run) {
         Command::BrowserBridge { args } => {
+            // The opener passes them on standard input, one a line.
+            let args = if args.is_empty() { browser_bridge::args_from_stdin() } else { args };
             return browser_bridge::run(args, browser_bridge::Settings::from_env()).await;
         }
         other => other,

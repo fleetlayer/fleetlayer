@@ -237,16 +237,23 @@ fn open_chrome(home: &std::path::Path, value: &mut String) -> Result<bool, Strin
 /// caller's current tab to the front. The tabs otherwise open and work behind what the person is doing.
 pub const FOCUS_TOOL: &str = "browser_focus";
 
-/// A browser connection's bridge: the key in its focus marker.
-#[derive(Clone)]
+/// A browser connection's bridge: the key its focus markers are made with, and how many it has made.
 struct Focus {
     key: String,
+    made: std::sync::atomic::AtomicU64,
+    /// Replies to the node's own evaluations, from the task that reads the server's output.
+    replies: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Value>>,
 }
 
 impl Focus {
+    fn new(key: String) -> (Arc<Self>, tokio::sync::mpsc::Sender<Value>) {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        (Arc::new(Self { key, made: Default::default(), replies: tokio::sync::Mutex::new(rx) }), tx)
+    }
+
     /// Have the opener start the bridge for this connection: this binary, a key of the connection's own, and a log.
     /// None (and the browser works as it did without a bridge) when either can't be had.
-    fn start(node: &Node, tool: &str, env: &mut HashMap<String, String>) -> Option<Self> {
+    fn start(node: &Node, tool: &str, env: &mut HashMap<String, String>) -> Option<String> {
         use crate::browser_bridge::{BRIDGE_ENV, KEY_ENV, LOG_ENV, new_key};
         let found = std::env::current_exe()
             .map_err(|e| e.to_string())
@@ -254,7 +261,7 @@ impl Focus {
         let (exe, key) = match found {
             Ok(f) => f,
             Err(e) => {
-                tracing::warn!(tool = %tool, "no browser bridge for this connection (tabs can't be brought to the front): {e}");
+                tracing::warn!(tool = %tool, "no browser bridge for this connection (hidden tabs won't take input, and none can be brought to the front): {e}");
                 return None;
             }
         };
@@ -262,7 +269,7 @@ impl Focus {
         env.insert(KEY_ENV.into(), key.clone());
         let log = node.home.join(".local/state/fleetlayer/tools").join(format!("{tool}.bridge.log"));
         env.entry(LOG_ENV.into()).or_insert_with(|| log.display().to_string());
-        Some(Self { key })
+        Some(key)
     }
 
     fn definition() -> Value {
@@ -293,21 +300,20 @@ impl Focus {
         v.to_string().into()
     }
 
-    /// Bring the caller's current tab to the front: Playwright evaluates the marker in that tab, the bridge sees
-    /// which tab the evaluation goes to, brings it forward and rewrites the marker to say so.
-    async fn show<W: AsyncWrite + Unpin>(
-        &self,
-        stdin: &mut W,
-        replies: &mut tokio::sync::mpsc::Receiver<Value>,
-        seq: &mut u32,
-    ) -> Result<(), String> {
+    /// Bring the caller's current tab to the front: Playwright evaluates a marker in that tab, the bridge sees which
+    /// tab the evaluation goes to, brings it forward and rewrites the marker to say so. One at a time.
+    async fn show<W: AsyncWrite + Unpin>(&self, stdin: &tokio::sync::Mutex<W>) -> Result<(), String> {
         use crate::browser_bridge::{FOCUSED, PENDING, REFUSED, marker};
-        *seq += 1;
-        let id = format!("fleetlayer-focus-{seq}");
+        let mut replies = self.replies.lock().await;
+        let n = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let id = format!("fleetlayer-focus-{n}");
         let call = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "browser_evaluate",
-            "arguments": {"function": format!("() => '{}'", marker(&self.key, PENDING))}}});
-        if stdin.write_all(format!("{call}\n").as_bytes()).await.is_err() || stdin.flush().await.is_err() {
-            return Err("the browser's server has stopped".into());
+            "arguments": {"function": format!("() => '{}'", marker(&self.key, n, PENDING))}}});
+        {
+            let mut w = stdin.lock().await;
+            if w.write_all(format!("{call}\n").as_bytes()).await.is_err() || w.flush().await.is_err() {
+                return Err("the browser's server has stopped".into());
+            }
         }
         // The first call of a connection also connects to the browser.
         let deadline = tokio::time::Instant::now() + FIRST_CLOSE_CALL_TIMEOUT;
@@ -326,25 +332,55 @@ impl Focus {
             .as_array()
             .map(|c| c.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n"))
             .unwrap_or_default();
-        if text.contains(&marker(&self.key, FOCUSED)) {
+        if text.contains(&marker(&self.key, n, FOCUSED)) {
             Ok(())
-        } else if text.contains(&marker(&self.key, REFUSED)) {
+        } else if text.contains(&marker(&self.key, n, REFUSED)) {
             Err("the browser didn't bring the tab to the front (it refused, or didn't answer in 5 seconds)".into())
         } else if !reply["error"].is_null() || reply["result"]["isError"] == true {
-            let why = reply["error"]["message"].as_str().unwrap_or(&text).replace(&self.key, "…");
+            // The bridge brings the tab forward before the page runs the evaluation, so it may be in front already.
+            let why = reply["error"]["message"].as_str().unwrap_or(&text).to_string();
             let why: String = why
                 .lines()
-                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#') && !l.contains("fleetlayer-focus:"))
                 .take(2)
                 .collect::<Vec<_>>()
                 .join(" ");
-            Err(format!("your current tab couldn't be reached: {}", why.chars().take(300).collect::<String>()))
+            Err(format!(
+                "the page didn't confirm it (the tab may be in front all the same; ask the person): {}",
+                why.chars().take(300).collect::<String>()
+            ))
         } else {
             // The evaluation ran with the marker as sent: nothing between Playwright and the extension read it.
             Err("this browser's tabs can't be brought to the front: its connection didn't go through Fleetlayer's \
                  browser bridge (the sharing machine's setup, in Fleetlayer's browser guide)"
                 .into())
         }
+    }
+
+    /// The caller's `browser_focus` call, answered: the line to send back.
+    async fn answer<W: AsyncWrite + Unpin>(
+        &self,
+        stdin: &tokio::sync::Mutex<W>,
+        id: Value,
+        node: &str,
+        tool: &str,
+        caller: &str,
+    ) -> String {
+        let reply = match self.show(stdin).await {
+            Ok(()) => {
+                tracing::info!(tool = %tool, caller = %caller, "brought the caller's tab to the front");
+                serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text",
+                    "text": format!("Your current tab is now in front in the person's browser on {node}. It stays \
+                        where they can see it until they switch away; your other tabs, and tabs you open from now on, \
+                        still open in the background.")}]}})
+            }
+            Err(why) => {
+                tracing::warn!(tool = %tool, caller = %caller, "couldn't bring the caller's tab to the front: {why}");
+                serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"isError": true, "content": [{"type": "text",
+                    "text": format!("The tab wasn't brought to the front: {why}.")}]}})
+            }
+        };
+        reply.to_string()
     }
 }
 
@@ -669,6 +705,11 @@ pub fn inbound(filter: Option<&ToolFilter>, line: &str, node: &str, tool: &str) 
         Ok(Value::Array(_)) => return refuse("batches aren't accepted"),
         Ok(_) | Err(_) => return refuse("this line isn't a JSON-RPC message"),
     };
+    // The node's own calls to the server (cleanup, the focus tool) carry ids that start this way, and their answers
+    // are kept from the caller: a caller's message with one would lose its answer, or be taken for the node's.
+    if v["id"].as_str().is_some_and(|id| id.starts_with("fleetlayer-")) {
+        return refuse("ids starting with fleetlayer- are the node's own");
+    }
     if v["method"] != "tools/call" {
         return Inbound::Forward(None);
     }
@@ -880,7 +921,7 @@ async fn mcp_pipe<R, W, S>(
     caller: String,
     stream_id: String,
     mut conn: Conn,
-    focus: Option<Focus>,
+    focus_key: Option<String>,
 ) where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -917,9 +958,11 @@ async fn mcp_pipe<R, W, S>(
     let (down_node, down_ctx) = (node.clone(), format!("MCP result from tool:{tool}@{node_name} to {caller}"));
     // Replies to our own cleanup calls go here, not to the caller.
     let (close_tx, mut close_rx) = tokio::sync::mpsc::channel::<Value>(8);
-    // And replies to our own calls for the focus tool.
-    let (focus_tx, mut focus_rx) = tokio::sync::mpsc::channel::<Value>(8);
-    let down_focus = focus.clone();
+    // And replies to our own evaluations for the focus tool, on a browser that has a bridge.
+    let (focus, focus_tx) = match focus_key.map(Focus::new) {
+        Some((f, tx)) => (Some(f), Some(tx)),
+        None => (None, None),
+    };
     let down = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -930,22 +973,16 @@ async fn mcp_pipe<R, W, S>(
                 let _ = close_tx.send(v).await;
                 continue;
             }
-            if line.contains("fleetlayer-focus-")
+            if let Some(tx) = &focus_tx
+                && line.contains("fleetlayer-focus-")
                 && let Ok(v) = serde_json::from_str::<Value>(&line)
                 && v["id"].as_str().is_some_and(|id| id.starts_with("fleetlayer-focus-"))
             {
-                let _ = focus_tx.send(v).await;
+                // Never waits: an answer nobody is waiting for is dropped.
+                let _ = tx.try_send(v);
                 continue;
             }
-            // The focus key stays between the node and its bridge.
-            let line = match &down_focus {
-                Some(f) if line.contains(&f.key) => line.replace(&f.key, "…"),
-                _ => line,
-            };
-            let line = match &down_focus {
-                Some(_) => Focus::list(&line).into_owned(),
-                None => line,
-            };
+            let line = if focus_tx.is_some() { Focus::list(&line).into_owned() } else { line };
             let line = outbound(f2.as_ref(), &line);
             let line = crate::gate::scrub(&down_node, &line, &down_ctx);
             if down_tx.send(Message::Binary(format!("{line}\n").into_bytes().into())).await.is_err() {
@@ -1011,38 +1048,28 @@ async fn mcp_pipe<R, W, S>(
                         "text": format!("Closed what this session opened ({made} cleanup calls).")}]}});
                     let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
                 }
-                Inbound::Forward(Some(n)) if n == FOCUS_TOOL && focus.is_some() => {
-                    let Some(f) = &focus else { continue };
+                // The node's own tool. On a tool whose calls are checked, it's checked like the rest (below).
+                Inbound::Forward(Some(n)) if n == FOCUS_TOOL && focus.is_some() && gated.is_none() => {
+                    let Some(f) = focus.clone() else { continue };
                     // Reaching the tab starts the server and its browser connection, like any call.
                     used.set(true);
-                    let shown = {
-                        let mut w = stdin.lock().await;
-                        f.show(&mut *w, &mut focus_rx, &mut seq).await
-                    };
                     let id = serde_json::from_str::<Value>(&text).map(|v| v["id"].clone()).unwrap_or_default();
-                    let reply = match shown {
-                        Ok(()) => {
-                            tracing::info!(tool = %tool, caller = %caller, "brought the caller's tab to the front");
-                            serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text",
-                                "text": format!("Your current tab is now in front in the person's browser on {node_name}. \
-                                    It stays where they can see it until they switch away; your other tabs, and tabs \
-                                    you open from now on, still open in the background.")}]}})
-                        }
-                        Err(why) => {
-                            tracing::warn!(tool = %tool, caller = %caller, "couldn't bring the caller's tab to the front: {why}");
-                            serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"isError": true, "content": [{"type": "text",
-                                "text": format!("The tab wasn't brought to the front: {why}.")}]}})
-                        }
-                    };
-                    let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
+                    let (out_tx, stdin) = (out_tx.clone(), stdin.clone());
+                    let (node_name, tool, caller) = (node_name.clone(), tool.clone(), caller.clone());
+                    // In a task of its own: the first call waits for the browser, and other calls go on meanwhile.
+                    checks.spawn(async move {
+                        let reply = f.answer(&stdin, id, &node_name, &tool, &caller).await;
+                        let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
+                    });
                 }
                 Inbound::Refuse(reply) => {
                     tracing::warn!(tool = %tool, caller = %caller, line = %text, "refused a tool call");
                     let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
                 }
-                Inbound::Forward(_) if gated.is_some() => {
+                Inbound::Forward(name) if gated.is_some() => {
                     let Some(g) = gated.take() else { continue };
                     let n = g.label.clone();
+                    let shows = if name.as_deref() == Some(FOCUS_TOOL) { focus.clone() } else { None };
                     let (node, out_tx, stdin, used) = (node.clone(), out_tx.clone(), stdin.clone(), used.clone());
                     let (config, caller, stream_id, tool) =
                         (config.clone(), caller.clone(), stream_id.clone(), tool.clone());
@@ -1071,6 +1098,11 @@ async fn mcp_pipe<R, W, S>(
                             crate::gate::Verdict::Allowed => {
                                 tracing::info!(tool = %tool, caller = %caller, call = %n, "tool call (checked)");
                                 used.set(true);
+                                if let Some(f) = shows {
+                                    let reply = f.answer(&stdin, g.id.clone(), &node.name, &tool, &caller).await;
+                                    let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
+                                    return;
+                                }
                                 let mut w = stdin.lock().await;
                                 let _ = w.write_all(line.as_bytes()).await;
                                 let _ = w.flush().await;
@@ -1569,7 +1601,7 @@ mod liveness_tests {
         case "$l" in
           *fleetlayer-close-*) printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[]}}\n' "$id" ;;
           *fleetlayer-focus-*)
-            m=$(printf '%s' "$l" | sed -nE 's/.*(fleetlayer-focus:[a-z0-9]+):pending.*/\1/p')
+            m=$(printf '%s' "$l" | sed -nE 's/.*(fleetlayer-focus:[a-z0-9-]+):pending.*/\1/p')
             if [ "$FOCUS" = error ]; then
               printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"### Error\\nError: page.evaluate: Target crashed %s:pending"}]}}\n' "$id" "$m"
             else
@@ -1622,7 +1654,7 @@ mod liveness_tests {
             let node = Node::for_test(dir.path());
             let conns = node.tool_connections.clone();
             let conn = conns.open("browser", "ci@agents");
-            let focus = focus.map(|key| Focus { key: key.into() });
+            let focus = focus.map(str::to_string);
             let (caller_name, stream) = ("ci@agents".to_string(), "s".repeat(8));
             let task = tokio::spawn(mcp_pipe(stdout, stdin, ws_near, config, node, caller_name, stream, conn, focus));
             Fake { caller, task, child, conns, log, _dir: dir }
@@ -1730,7 +1762,9 @@ mod liveness_tests {
         assert!(!r.to_string().contains("k9"), "the key stays with the node: {r}");
         // It reached the tab through the server (an evaluation carrying the marker), so there's a tab to clean up.
         let log = f.leave().await;
-        assert!(log.contains("browser_evaluate") && log.contains("fleetlayer-focus:k9:pending"), "{log}");
+        let sent = crate::browser_bridge::marker("k9", 1, crate::browser_bridge::PENDING);
+        assert!(log.contains("browser_evaluate") && log.contains(&sent), "{log}");
+        assert!(!log.contains("k9"), "the key itself isn't in what the page is given: {log}");
         assert!(!log.contains("browser_focus"), "the server never hears of the tool: {log}");
         assert_eq!(log.matches("fleetlayer-close-").count(), 1, "{log}");
     }
@@ -1741,7 +1775,7 @@ mod liveness_tests {
             ("refused", "didn't bring the tab to the front"),
             // The marker came back as sent: no bridge read it.
             ("pending", "didn't go through Fleetlayer's browser bridge"),
-            ("error", "couldn't be reached: Error: page.evaluate: Target crashed"),
+            ("error", "the tab may be in front all the same"),
         ] {
             let mut f = Fake::start_with(Some("k9"), state, &[]).await;
             f.send(FOCUS).await;
@@ -1773,6 +1807,12 @@ mod liveness_tests {
             "{r}"
         );
         assert!(!f.leave().await.contains("fleetlayer-focus"), "nothing was evaluated");
+        // A caller's message with one of the node's own ids is turned away, not swallowed.
+        let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
+        f.send(r#"{"jsonrpc":"2.0","id":"fleetlayer-focus-1","method":"tools/call","params":{"name":"browser_navigate","arguments":{}}}"#).await;
+        let r = f.reply().await;
+        assert!(r["error"]["message"].as_str().unwrap().contains("the node's own"), "{r}");
+        assert!(!f.leave().await.contains("browser_navigate"));
     }
 
     #[tokio::test]

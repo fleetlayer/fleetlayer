@@ -189,7 +189,8 @@ and passes their messages through unchanged, adding two of its own:
   brings the session's current tab to the front and takes no arguments. Agents are told (in the tool's description and
   the `fleetlayer-browser` skill) to call it only when you asked to see or use the tab (to fill in a form, sign in,
   create a credential) or are at your desk waiting for it. To take it away from agents altogether, add it to
-  `tools: deny:`.
+  `tools: deny:`; if you list the tools agents may use (`tools: allow:`), add it there to offer it. On a tool with
+  `check_calls: true` it's checked with the access policy like every other call.
 
 The connect page that starts each connection opens in the background too (the opener passes Chrome's
 `--open-in-background` on), and becomes the session's first tab.
