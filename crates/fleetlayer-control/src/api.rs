@@ -203,10 +203,20 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
     Ok(json!({"nodes": nodes, "sessions": sessions}))
 }
 
-pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct FleetQuery {
+    /// From a device: the `etag` of the fleet it holds. With `wait`, the answer comes when its fleet differs.
+    #[serde(default)]
+    pub unless: Option<String>,
+    /// Seconds to wait for a change, at most [`MAX_EVENTS_WAIT_S`].
+    #[serde(default)]
+    pub wait: Option<u64>,
+}
+
+pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<FleetQuery>) -> ApiResult {
     // A person's own device sees what the policy lets that person read, with their marks.
     if let Some(device) = crate::devices::of(&app, &headers).await? {
-        return Ok(Json(crate::devices::fleet_for(&app, &device).await.map_err(internal)?));
+        return Ok(Json(crate::devices::fleet_when_changed(&app, &device, &q).await.map_err(internal)?));
     }
     // A speak token reads the sessions too: a page's chat shows whether its agent is idle, working or gone.
     if scope_of(&app, &headers).await != Some(Scope::Speak) {
@@ -1518,7 +1528,7 @@ mod tests {
         let token = db::add_token(db, DEFAULT_TENANT, "pages-chat", "speak").await.unwrap();
         let mut h = bearer(&token);
         h.insert(PERSON_HEADER, sam.parse().unwrap());
-        assert!(get_fleet(State(app.clone()), h.clone()).await.is_ok());
+        assert!(get_fleet(State(app.clone()), h.clone(), Query(Default::default())).await.is_ok());
         assert_eq!(get_approvals(State(app.clone()), h.clone()).await.unwrap_err().0, StatusCode::FORBIDDEN);
         assert_eq!(get_people(State(app.clone()), h.clone()).await.unwrap_err().0, StatusCode::FORBIDDEN);
         let q = Query(EventsQuery { after: None, ..Default::default() });
@@ -1562,7 +1572,7 @@ mod tests {
             h
         };
         // It reads like a read token, and says what it is.
-        assert!(get_fleet(State(app.clone()), h.clone()).await.is_ok());
+        assert!(get_fleet(State(app.clone()), h.clone(), Query(Default::default())).await.is_ok());
         assert!(get_approvals(State(app.clone()), h.clone()).await.is_ok());
         let Json(t) = get_token(State(app.clone()), h.clone()).await.unwrap();
         assert_eq!(
@@ -1742,7 +1752,10 @@ mod tests {
         // It reads approvals and windows, and nothing else.
         assert!(get_approvals(State(app.clone()), h.clone()).await.is_ok());
         assert!(get_windows(State(app.clone()), h.clone()).await.is_ok());
-        assert_eq!(get_fleet(State(app.clone()), h.clone()).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            get_fleet(State(app.clone()), h.clone(), Query(Default::default())).await.unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
         assert_eq!(
             get_events(State(app.clone()), h.clone(), Query(EventsQuery::default())).await.unwrap_err().0,
             StatusCode::FORBIDDEN

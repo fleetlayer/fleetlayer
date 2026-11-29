@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -312,6 +313,48 @@ pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
     Ok(fleet)
 }
 
+/// Names what a device's fleet shows: the same while nothing in it changed. A node's `lastSeenAt` moves with every
+/// heartbeat, so it's left out.
+fn fleet_etag(fleet: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut shown = fleet.clone();
+    for n in shown["nodes"].as_array_mut().into_iter().flatten() {
+        n.as_object_mut().map(|o| o.remove("lastSeenAt"));
+    }
+    hex::encode(&Sha256::digest(shown.to_string().as_bytes())[..8])
+}
+
+/// How long changes are gathered before a waiting device's fleet is made again: sessions change in bursts.
+const FLEET_SETTLE: Duration = Duration::from_millis(200);
+/// How often a waiting device's fleet is made again with no change signalled (the policy, a handoff, a parent).
+const FLEET_RECHECK: Duration = Duration::from_secs(15);
+
+/// A device's fleet with its `etag`. With `unless=<etag>&wait=<seconds>`, the answer waits until the fleet differs
+/// from the one that etag named; if it never does, `{unchanged: true, etag}`.
+pub async fn fleet_when_changed(app: &App, device: &Device, q: &crate::api::FleetQuery) -> anyhow::Result<Value> {
+    // Subscribed before the first read, so a change in between still wakes the wait.
+    let mut changed = app.links.fleet_changed.subscribe();
+    let deadline =
+        tokio::time::Instant::now() + Duration::from_secs(q.wait.unwrap_or(0).min(crate::api::MAX_EVENTS_WAIT_S));
+    loop {
+        changed.borrow_and_update();
+        let mut fleet = fleet_for(app, device).await?;
+        let etag = fleet_etag(&fleet);
+        if q.unless.as_deref() != Some(etag.as_str()) {
+            fleet["etag"] = json!(etag);
+            return Ok(fleet);
+        }
+        let recheck = (tokio::time::Instant::now() + FLEET_RECHECK).min(deadline);
+        let woken = tokio::time::timeout_at(recheck, changed.changed()).await.is_ok();
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(json!({"unchanged": true, "etag": etag}));
+        }
+        if woken {
+            tokio::time::sleep(FLEET_SETTLE.min(deadline - tokio::time::Instant::now())).await;
+        }
+    }
+}
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PostMark {
@@ -366,6 +409,8 @@ pub async fn post_mark(State(app): State<Arc<App>>, headers: HeaderMap, Json(m):
     .execute(&app.db)
     .await
     .map_err(internal)?;
+    // Their other devices show it at once.
+    app.links.fleet_touched();
     Ok(Json(json!({"mark": new.of(session["meta"]["status"].as_str().unwrap_or_default(), changed)})))
 }
 
@@ -635,12 +680,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_waiting_device_hears_when_its_fleet_changes() {
+        let (app, _sam, token) = sam().await;
+        let fleet = |unless: Option<String>, wait: u64| {
+            let (app, token) = (app.clone(), token.clone());
+            async move {
+                let q = crate::api::FleetQuery { unless, wait: Some(wait) };
+                crate::api::get_fleet(State(app), bearer(&token), Query(q)).await.unwrap().0
+            }
+        };
+        let first = fleet(None, 0).await;
+        let etag = first["etag"].as_str().unwrap().to_string();
+        assert_eq!(names(&first, "sessions", "sessionId"), ["s1"], "billing's session isn't theirs to read");
+        // Nothing changed: the same etag, however often it's asked, and nothing but the etag after the wait.
+        assert_eq!(fleet(None, 0).await["etag"], etag.as_str());
+        assert_eq!(fleet(Some(etag.clone()), 0).await, json!({"unchanged": true, "etag": etag}));
+        // A session takes a turn while the device waits: the answer comes then, not at the end of the wait.
+        let started = std::time::Instant::now();
+        let waiting = tokio::spawn(fleet(Some(etag.clone()), 30));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        session(&app.db, "laptop", "s1", "api", "working", "2026-11-29T10:05:00Z").await;
+        app.links.fleet_touched();
+        let next = waiting.await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10), "answered when it changed");
+        assert_ne!(next["etag"], etag.as_str());
+        assert_eq!(next["sessions"][0]["meta"]["status"], "working");
+        // A mark from another of their devices wakes it too.
+        let etag = next["etag"].as_str().unwrap().to_string();
+        let waiting = tokio::spawn(fleet(Some(etag.clone()), 30));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let m = serde_json::from_value(json!({"node": "laptop", "sessionId": "s1", "muted": true})).unwrap();
+        let _ = post_mark(State(app.clone()), bearer(&token), Json(m)).await.unwrap();
+        let next = waiting.await.unwrap();
+        assert_eq!(next["sessions"][0]["mark"]["muted"], true);
+        // A change to something they can't read doesn't answer them: their fleet is the same.
+        let etag = next["etag"].as_str().unwrap().to_string();
+        let waiting = tokio::spawn(fleet(Some(etag.clone()), 1));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        session(&app.db, "billing", "s2", "invoices", "working", "2026-11-29T10:06:00Z").await;
+        app.links.fleet_touched();
+        assert_eq!(waiting.await.unwrap(), json!({"unchanged": true, "etag": etag}));
+    }
+
+    #[tokio::test]
     async fn a_device_sees_the_fleet_as_its_person_does() {
         let (app, sam, token) = sam().await;
         let Json(me) = get_me(State(app.clone()), bearer(&token)).await.unwrap();
         assert_eq!(me["person"], json!({"id": sam, "handle": "sam"}));
         assert_eq!(me["device"]["label"], "Sam's phone");
-        let Json(fleet) = crate::api::get_fleet(State(app.clone()), bearer(&token)).await.unwrap();
+        let Json(fleet) =
+            crate::api::get_fleet(State(app.clone()), bearer(&token), Query(Default::default())).await.unwrap();
         assert_eq!(names(&fleet, "nodes", "name"), ["laptop"], "nobody's node isn't Sam's to read");
         assert_eq!(names(&fleet, "sessions", "sessionId"), ["s1"]);
         assert_eq!(fleet["sessions"][0]["mark"], json!({"unread": true, "muted": false}));
@@ -648,10 +737,12 @@ mod tests {
         let shared =
             "version: 2\ndefault: allow\nallow:\n  - who: person:sam\n    can: [read]\n    to: [\"*@billing\"]\n";
         crate::authz::store(&app.db, DEFAULT_TENANT, shared).await.unwrap();
-        let Json(fleet) = crate::api::get_fleet(State(app.clone()), bearer(&token)).await.unwrap();
+        let Json(fleet) =
+            crate::api::get_fleet(State(app.clone()), bearer(&token), Query(Default::default())).await.unwrap();
         assert_eq!(names(&fleet, "sessions", "sessionId"), ["s2", "s1"]);
         // The whole fleet stays what an admin token reads.
-        let Json(all) = crate::api::get_fleet(State(app.clone()), bearer("admin-token")).await.unwrap();
+        let Json(all) =
+            crate::api::get_fleet(State(app.clone()), bearer("admin-token"), Query(Default::default())).await.unwrap();
         assert_eq!(names(&all, "nodes", "name").len(), 2);
         assert!(all["sessions"][0].get("mark").is_none(), "marks are a person's");
     }
@@ -685,7 +776,9 @@ mod tests {
         assert_eq!(get_me(State(app.clone()), bearer(&delegate)).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
         assert_eq!(get_me(State(app.clone()), bearer("fld_made-up")).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
         // An unknown device token never falls through to a route's other tokens.
-        let e = crate::api::get_fleet(State(app.clone()), bearer("fld_made-up")).await.unwrap_err();
+        let e = crate::api::get_fleet(State(app.clone()), bearer("fld_made-up"), Query(Default::default()))
+            .await
+            .unwrap_err();
         assert_eq!(e.0, StatusCode::UNAUTHORIZED);
         // Answering and saying get past the token to the session's node, which isn't linked.
         let say: crate::api::PostSay = serde_json::from_value(json!({"to": "api@laptop", "text": "hi"})).unwrap();
@@ -842,7 +935,8 @@ mod tests {
         let Json(v) = post_mark(State(app.clone()), h.clone(), mark(with(json!({"read": true})))).await.unwrap();
         assert_eq!(v["mark"]["unread"], false);
         session(&app.db, "laptop", "s1", "api", "done", "2099-01-01T00:00:00Z").await;
-        let Json(fleet) = crate::api::get_fleet(State(app.clone()), h.clone()).await.unwrap();
+        let Json(fleet) =
+            crate::api::get_fleet(State(app.clone()), h.clone(), Query(Default::default())).await.unwrap();
         assert_eq!(fleet["sessions"][0]["mark"], json!({"unread": true, "muted": false}));
         // Muted: never unread, until it's unmuted.
         let Json(v) = post_mark(State(app.clone()), h.clone(), mark(with(json!({"muted": true})))).await.unwrap();
@@ -860,7 +954,8 @@ mod tests {
             "version: 2\ndefault: allow\nallow:\n  - who: person:alex\n    can: [read]\n    to: [\"*@laptop\"]\n";
         crate::authz::store(&app.db, DEFAULT_TENANT, shared).await.unwrap();
         let (_, alex_token) = add(&app.db, DEFAULT_TENANT, &alex, "Alex's phone", "test").await.unwrap();
-        let Json(fleet) = crate::api::get_fleet(State(app.clone()), bearer(&alex_token)).await.unwrap();
+        let Json(fleet) =
+            crate::api::get_fleet(State(app.clone()), bearer(&alex_token), Query(Default::default())).await.unwrap();
         assert_eq!(fleet["sessions"][0]["mark"], json!({"unread": true, "muted": false}));
     }
 }

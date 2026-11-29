@@ -52,6 +52,9 @@ pub struct Links {
     /// The newest stored event's ID, bumped as each is stored, so `GET /v1/events?after=&wait=` answers as soon as one
     /// arrives.
     pub new_events: tokio::sync::watch::Sender<i64>,
+    /// Counts up whenever what `GET /v1/fleet` shows may have changed (a node's sessions, a node linking or
+    /// unlinking, a summary, a person's mark), so a device waiting on the fleet is answered as soon as it does.
+    pub fleet_changed: tokio::sync::watch::Sender<u64>,
     /// The `session.status` queue (`status.rs`), started with its first change.
     pub status_queue: std::sync::Mutex<Option<crate::status::Queue>>,
     /// How long a session missing from its node's list waits before it counts as gone, in milliseconds; 0 is
@@ -99,6 +102,11 @@ impl Links {
 
     pub async fn peer(&self, tenant: &str, node: &str) -> Option<Peer> {
         self.nodes.lock().await.get(&(tenant.to_string(), node.to_string())).map(|c| c.peer.clone())
+    }
+
+    /// What the fleet shows may have changed: wake the devices waiting on it.
+    pub fn fleet_touched(&self) {
+        self.fleet_changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     pub async fn online(&self, tenant: &str) -> Vec<String> {
@@ -175,6 +183,7 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
         tracing::info!(node = %name, "a new link replaces the old one");
         drop(old);
     }
+    app.links.fleet_touched();
     tracing::info!(node = %name, tenant = %tenant, "node linked");
 
     let pinger = {
@@ -227,6 +236,8 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
         nodes.remove(&(tenant.clone(), name.clone()));
         app.links.reading_kinds.lock().await.remove(&(tenant.clone(), name.clone()));
     }
+    drop(nodes);
+    app.links.fleet_touched();
     tracing::info!(node = %name, "node unlinked");
 }
 
@@ -999,6 +1010,7 @@ impl Handler for FromNode {
                     let r = db::replace_sessions(db, tenant, node, &s.sessions).await;
                     if r.is_ok() {
                         crate::status::observe(&self.app, tenant, node, &old, &s.sessions, true);
+                        self.app.links.fleet_touched();
                     }
                     r
                 }
@@ -1012,6 +1024,7 @@ impl Handler for FromNode {
                     if r.is_ok() {
                         let old: Vec<Value> = old.into_iter().collect();
                         crate::status::observe(&self.app, tenant, node, &old, std::slice::from_ref(&s.session), false);
+                        self.app.links.fleet_touched();
                     }
                     r
                 }
@@ -1058,7 +1071,11 @@ impl Handler for FromNode {
             }
             l::method::SUMMARY => {
                 match serde_json::from_value::<fleetlayer_protocol::summary::SummaryEvent>(p["event"].clone()) {
-                    Ok(e) => crate::summaries::store(db, tenant, node, &e).await,
+                    Ok(e) => {
+                        let r = crate::summaries::store(db, tenant, node, &e).await;
+                        self.app.links.fleet_touched();
+                        r
+                    }
                     Err(e) => Err(e.into()),
                 }
             }

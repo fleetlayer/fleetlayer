@@ -31,6 +31,9 @@ Most releases need only the installer or a node's own update. These need more, o
   session, answers a blocked prompt (`POST /v1/sessions/answer`), resumes a session, and keeps their read, unread and
   muted marks per session (`POST /v1/sessions/mark`). It can't name another person and reaches nothing else. The
   first part of the API for a phone app; see [the protocol](protocol.md), section 4.
+- **A device follows the fleet without polling.** A device's `GET /v1/fleet` carries an `etag`, and
+  `?unless=<etag>&wait=<seconds>` holds the request until that person's view of the fleet changes (a session's
+  status, a node going offline, a summary, a mark from another of their devices).
 - **A session's conversation as a timeline, the same for every harness.** `GET /v1/sessions/timeline` (a device
   token, checked as the person's `read`) gives a page of items: what a person typed, messages from other sessions,
   the agent's text and reasoning, each tool call with a one-line summary, how each call went, and notices (compacted,

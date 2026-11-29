@@ -49,6 +49,11 @@ extension APIRequest {
     public static let fleet = APIRequest(path: "v1/fleet")
     public static let devices = APIRequest(path: "v1/devices")
 
+    /// The fleet once it differs from the one `etag` named, waiting up to `wait` seconds (60 at most) for that.
+    public static func fleet(unless etag: String, wait: Int) -> APIRequest {
+        APIRequest(path: "v1/fleet", query: [URLQueryItem(name: "unless", value: etag), URLQueryItem(name: "wait", value: String(wait))])
+    }
+
     public static func removeDevice(_ id: String) -> APIRequest {
         APIRequest(method: "DELETE", path: "v1/devices/\(id)")
     }
@@ -195,6 +200,18 @@ public struct Client<T: Transport>: Sendable {
     public func me() async throws(APIError) -> Me { try await get(Me.self, .me) }
     public func fleet() async throws(APIError) -> Fleet { try await get(Fleet.self, .fleet) }
 
+    /// Waits up to `wait` seconds for the fleet to differ from `held`; nil when it didn't. The transport's own
+    /// timeout must be longer than the wait.
+    public func fleet(after held: Fleet, wait: Int = 50) async throws(APIError) -> Fleet? {
+        guard let etag = held.etag else { return try await fleet() }
+        let answer = try await get(FleetAnswer.self, .fleet(unless: etag, wait: wait))
+        if answer.unchanged == true { return nil }
+        guard let nodes = answer.nodes, let sessions = answer.sessions else { throw .unreadable }
+        var fleet = Fleet(nodes: nodes, sessions: sessions)
+        fleet.etag = answer.etag
+        return fleet
+    }
+
     public func timeline(_ to: String, _ request: Timeline.Request, agentId: String? = nil) async throws(APIError) -> TimelinePage {
         try await get(TimelinePage.self, .timeline(to, request, agentId: agentId))
     }
@@ -235,6 +252,12 @@ public struct Client<T: Transport>: Sendable {
     }
 }
 
+private struct FleetAnswer: Decodable {
+    var unchanged: Bool?
+    var etag: String?
+    var nodes: [Node]?
+    var sessions: [Session]?
+}
 private struct MarkAnswer: Decodable { var mark: SessionMark }
 private struct DevicesAnswer: Decodable { var devices: [Device] }
 

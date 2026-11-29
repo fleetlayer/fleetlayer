@@ -315,6 +315,11 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
 - `GET /v1/me` → `{person: {id, handle}, tenant, device: {id, label}}`.
 - `GET /v1/fleet` → the fleet as that person may read it: nodes and sessions the policy's `read` allows them, a
   session's parent and the other end of a handoff only when they may read those too, and on each session their `mark: {unread, muted}`.
+  The answer carries an `etag` naming what it shows (the same while nothing in it changed; a node's `lastSeenAt`
+  doesn't count). `?unless=<etag>&wait=<seconds>` (at most 60) holds the request until the person's fleet differs
+  from the one that etag named and answers with the new one, or with `{unchanged: true, etag}` when the wait ends:
+  how an open app follows the fleet without asking again and again. A change to something they may not read never
+  answers them.
 - `GET /v1/readings` → readings from nodes they may read.
 - `POST /v1/sessions/say` and `POST /v1/sessions/resume`, as below, with no `Fleetlayer-Person` (a header naming
   someone else is ignored); what's said arrives as `From the phone: …`, and any other `from` is refused. A say can

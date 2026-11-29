@@ -219,6 +219,8 @@ public struct Node: Codable, Equatable, Sendable, Identifiable {
 public struct Fleet: Decodable, Equatable, Sendable {
     public var nodes: [Node]
     public var sessions: [Session]
+    /// Names what this fleet shows; passed back as `unless` to wait for the next change.
+    public var etag: String?
 
     public init(nodes: [Node] = [], sessions: [Session] = []) {
         self.nodes = nodes

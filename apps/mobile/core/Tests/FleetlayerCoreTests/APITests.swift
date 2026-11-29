@@ -87,6 +87,23 @@ private func body(_ request: APIRequest) -> String {
         #expect(prompt.questions[0].other == 3 && prompt.options.isEmpty)
     }
 
+    @Test func theFleetIsFollowedByWaitingForItToChange() async throws {
+        let client = Client(
+            Scripted { request in
+                switch request.query.first?.value {
+                case nil: (200, #"{"etag":"e1","nodes":[],"sessions":[]}"#)
+                case "e1": (200, #"{"etag":"e2","nodes":[{"name":"server"}],"sessions":[]}"#)
+                default: (200, #"{"unchanged":true,"etag":"e2"}"#)
+                }
+            })
+        let first = try await client.fleet()
+        #expect(first.etag == "e1")
+        let second = try #require(try await client.fleet(after: first))
+        #expect(second.etag == "e2" && second.nodes.map(\.name) == ["server"])
+        #expect(try await client.fleet(after: second) == nil)
+        #expect(APIRequest.fleet(unless: "e2", wait: 50).query.map(\.value) == ["e2", "50"])
+    }
+
     @Test func whatGoesWrongHasAName() async {
         func failure(_ status: Int, _ text: String = "") async -> APIError? {
             do {
