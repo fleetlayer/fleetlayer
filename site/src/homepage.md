@@ -1,10 +1,11 @@
 # Fleetlayer
 
-The control layer for your fleet of AI agents: every machine, every account, one set of rules.
+The control layer for your fleet of AI agents.
 
-Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every account you
-use. They message each other, share your signed-in browser and files, and work under rules you set, on machines you
-control. Source-available (FSL-1.1-ALv2), early, built in public: https://github.com/fleetlayer/fleetlayer
+Every machine, every account, one set of rules. Fleetlayer connects the Claude Code and Codex sessions on your laptop,
+home server and VPS, under every account you use. They message each other, share your signed-in browser and files, and
+work under rules you set, on machines you control. Source-available (FSL-1.1-ALv2), early, built in public:
+https://github.com/fleetlayer/fleetlayer
 
 ## What starts going wrong
 
