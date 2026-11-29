@@ -23,6 +23,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A person's own device can act as them, and only them.** A device token (`fld_…`) is added for someone who has
+  just signed in (`POST /v1/signin/device`, for the sign-in service) or with `fleetlayer-control device add`, and
+  removed one device at a time. With it a phone reads the fleet as that person may see it, says something in a
+  session, answers a blocked prompt (`POST /v1/sessions/answer`), resumes a session, and keeps their read, unread and
+  muted marks per session (`POST /v1/sessions/mark`). It can't name another person and reaches nothing else. The
+  first part of the API for a phone app; see [the protocol](protocol.md), section 4.
+
 ## v0.4.5 (29 November 2026)
 
 - **fleetlayer-spend reads the bills.** One plugin, on a billing node of its own, reads this month's spend and

@@ -428,6 +428,21 @@ pub async fn say_as_person(
     act_as(app, tenant, person, session, node, action, None).await
 }
 
+/// A person answers a session's blocked prompt from their own device (`POST /v1/sessions/answer`): checked as their
+/// `answer` on it, and audited as them with what they picked.
+pub async fn answer_as_person(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    to: &str,
+    prompt: String,
+    answers: Vec<fleetlayer_protocol::ext::PromptAnswer>,
+) -> Result<l::SessionActed, RpcError> {
+    let (session, node) =
+        split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
+    act_as(app, tenant, person, session, node, l::SessionAction::Answer { prompt, answers }, None).await
+}
+
 async fn act_as(
     app: &App,
     tenant: &str,

@@ -204,6 +204,10 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
 }
 
 pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
+    // A person's own device sees what the policy lets that person read, with their marks.
+    if let Some(device) = crate::devices::of(&app, &headers).await? {
+        return Ok(Json(crate::devices::fleet_for(&app, &device).await.map_err(internal)?));
+    }
     // A speak token reads the sessions too: a page's chat shows whether its agent is idle, working or gone.
     if scope_of(&app, &headers).await != Some(Scope::Speak) {
         guard(&app, &headers).await?;
@@ -438,7 +442,9 @@ pub async fn get_readings(
     headers: HeaderMap,
     Query(q): Query<ReadingsQuery>,
 ) -> ApiResult {
-    guard(&app, &headers).await?;
+    if crate::devices::of(&app, &headers).await?.is_none() {
+        guard(&app, &headers).await?;
+    }
     let kinds: Vec<String> = match q.kind.as_deref().filter(|k| !k.trim().is_empty()) {
         Some(k) => k.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect(),
         None => crate::readings::kinds(&app.db, DEFAULT_TENANT).await.map_err(internal)?,
@@ -488,6 +494,11 @@ enum Viewer {
 }
 
 async fn reading_viewer(app: &App, headers: &HeaderMap) -> anyhow::Result<Viewer> {
+    match crate::devices::of(app, headers).await {
+        Ok(Some(device)) => return Ok(Viewer::Person(device.who())),
+        Ok(None) => {}
+        Err(_) => return Ok(Viewer::Nobody),
+    }
     if scope_of(app, headers).await != Some(Scope::Delegate) {
         return Ok(Viewer::Token);
     }
@@ -1022,7 +1033,7 @@ pub async fn post_message(State(app): State<Arc<App>>, headers: HeaderMap, Json(
 }
 
 /// An RPC refusal as an HTTP answer: the status, and the error as JSON.
-fn rpc_status(e: fleetlayer_protocol::rpc::RpcError) -> (StatusCode, String) {
+pub(crate) fn rpc_status(e: fleetlayer_protocol::rpc::RpcError) -> (StatusCode, String) {
     use fleetlayer_protocol::rpc::code;
     let status = match e.code {
         code::REFUSED => StatusCode::FORBIDDEN,
@@ -1084,6 +1095,18 @@ pub struct PostSay {
 /// `Fleetlayer-Person` (a service people sign in to, acting for them), checked as that person's `attach` on the
 /// session and audited as them with the exact text: no service or agent says anything on its own.
 pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): Json<PostSay>) -> ApiResult {
+    // From their own device, the person is whoever the device belongs to.
+    if let Some(device) = crate::devices::of(&app, &headers).await? {
+        // A device says where it is: never the dashboard's or a page's name.
+        if s.from.as_deref().is_some_and(|f| f != "the phone") {
+            return Err((StatusCode::BAD_REQUEST, "a device says things from the phone".into()));
+        }
+        tracing::info!(person = %device.handle, device = %device.id, to = %s.to, "a person says something in a session");
+        let done = crate::route::say_as_person(&app, DEFAULT_TENANT, &device.who(), &s.to, &s.text, "the phone")
+            .await
+            .map_err(rpc_status)?;
+        return Ok(Json(serde_json::to_value(done).unwrap_or_default()));
+    }
     let token = bearer(&headers).ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
     let (tenant, scope, name) = db::token_info(&app.db, token)
         .await
@@ -1122,6 +1145,15 @@ pub struct PostResume {
 /// does for a session that stopped. Only a delegate token naming the person in `Fleetlayer-Person`; checked as that
 /// person's `start` (and `read`) on `<sessionId>@<node>`, rate-limited like acting on a session, and audited as them.
 pub async fn post_resume(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PostResume>) -> ApiResult {
+    if let Some(device) = crate::devices::of(&app, &headers).await? {
+        let who = device.who();
+        crate::authz::act_rate(&app, &who, &format!("{}@{}", r.session_id, r.node)).map_err(rpc_status)?;
+        tracing::info!(person = %device.handle, device = %device.id, node = %r.node, session = %r.session_id, "a person resumes a session");
+        let started = crate::route::resume_as_person(&app, DEFAULT_TENANT, &who, &r.node, &r.session_id)
+            .await
+            .map_err(rpc_status)?;
+        return Ok(Json(serde_json::to_value(started).unwrap_or_default()));
+    }
     let token = bearer(&headers).ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
     let (tenant, scope, name) = db::token_info(&app.db, token)
         .await

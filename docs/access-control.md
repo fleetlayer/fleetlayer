@@ -80,7 +80,9 @@ and can't start with `/` or `!`. A send token, an agent or a node can't say anyt
 can speak as any member with `attach` on a session, with no fresh passkey, so a service holding one runs under its
 own Unix user with the token out of agents' reach. Both routes are rate-limited: 20 a minute per caller, 10 a
 minute per session, answered with 429 (`-32016`) past either; a try the node refuses as busy (409) did nothing and
-doesn't count. A `speak` token does the same for a service that only speaks for people (a page's chat): it says and
+doesn't count. A person's own device holds a device token instead (`fld_…`, [protocol](protocol.md), section 4): it acts as
+that one person only, says, answers and resumes as them under the same checks and limits, and reads only what their
+`read` allows. A `speak` token does the same for a service that only speaks for people (a page's chat): it says and
 resumes as the person it names, reads the fleet's sessions, and nothing else. Either token resumes a session for the
 person it names (`POST /v1/sessions/resume`
 `{node, sessionId}`): checked as their `start` and `read` on `<sessionId>@<node>`, like any resume, rate-limited the same

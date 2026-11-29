@@ -1,0 +1,666 @@
+//! A person's own devices (a phone app) and what that person has marked on sessions.
+//!
+//! A device token (`fld_…`) acts as one person and nobody else: unlike a delegate token, it can't name another
+//! member. It is added after the person signs in (the sign-in service asks, `POST /v1/signin/device`) or from the
+//! command line, kept only as a hash, and removed one device at a time. Every route it reaches decides with the
+//! access policy as `person:<handle>`; routes that don't know device tokens refuse them like any unknown token.
+//!
+//! Marks are per person, so they follow them to every device: read, unread (each compared with the session's last
+//! status change, [`Mark::of`]) and muted.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use serde_json::{Value, json};
+use sqlx::Row;
+
+use crate::App;
+use crate::db::{self, DEFAULT_TENANT, Db, now_ms};
+
+type ApiResult = Result<Json<Value>, (StatusCode, String)>;
+
+/// A device token's prefix.
+pub const PREFIX: &str = "fld_";
+/// The most devices one person keeps.
+const MAX_DEVICES: i64 = 20;
+/// `last_used_at` is written at most this often.
+const TOUCH_EVERY_MS: i64 = 60_000;
+
+fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+/// A device's label: one line of 1 to 60 characters.
+pub fn valid_label(label: &str) -> bool {
+    let n = label.chars().count();
+    (1..=60).contains(&n) && !label.chars().any(char::is_control) && label.trim() == label
+}
+
+/// Add a device for `person` (a person ID): returns its ID and its token, shown once.
+pub async fn add(db: &Db, tenant: &str, person: &str, label: &str, by: &str) -> anyhow::Result<(String, String)> {
+    anyhow::ensure!(valid_label(label), "a device's label is one line of 1 to 60 characters");
+    let id = format!("dev_{}", db::new_id());
+    let token = format!("{PREFIX}{}", db::new_secret());
+    // The limit in the same statement as the insert, so two at once can't both pass it.
+    let added = sqlx::query(
+        "INSERT INTO devices (id, tenant, person, label, token_hash, created_at, added_by)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE (SELECT COUNT(*) FROM devices WHERE tenant = ?2 AND person = ?3) < ?8",
+    )
+    .bind(&id)
+    .bind(tenant)
+    .bind(person)
+    .bind(label)
+    .bind(db::hash(&token))
+    .bind(now_ms())
+    .bind(by)
+    .bind(MAX_DEVICES)
+    .execute(db)
+    .await?
+    .rows_affected();
+    anyhow::ensure!(added == 1, "that person already has {MAX_DEVICES} devices: remove one first");
+    Ok((id, token))
+}
+
+/// A person's devices, oldest first: `{id, label, createdAt, lastUsedAt}`.
+pub async fn list(db: &Db, tenant: &str, person: &str) -> anyhow::Result<Vec<Value>> {
+    let rows = sqlx::query(
+        "SELECT id, label, created_at, last_used_at FROM devices WHERE tenant = ? AND person = ? ORDER BY created_at, id",
+    )
+    .bind(tenant)
+    .bind(person)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<String, _>(0),
+                "label": r.get::<String, _>(1),
+                "createdAt": r.get::<i64, _>(2),
+                "lastUsedAt": r.get::<Option<i64>, _>(3),
+            })
+        })
+        .collect())
+}
+
+/// Remove a device: its token stops working at once. `person`: only when it's theirs.
+pub async fn remove(db: &Db, tenant: &str, id: &str, person: Option<&str>) -> anyhow::Result<Option<String>> {
+    let row = sqlx::query("SELECT person FROM devices WHERE tenant = ? AND id = ?")
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    let Some(owner) = row.map(|r| r.get::<String, _>(0)) else { return Ok(None) };
+    if person.is_some_and(|p| p != owner) {
+        return Ok(None);
+    }
+    sqlx::query("DELETE FROM devices WHERE tenant = ? AND id = ?").bind(tenant).bind(id).execute(db).await?;
+    Ok(Some(owner))
+}
+
+/// The person a request acts as, with their own device's token.
+pub struct Device {
+    pub id: String,
+    pub label: String,
+    /// The person's ID.
+    pub person: String,
+    pub handle: String,
+}
+
+impl Device {
+    /// The policy's name for them: `person:<handle>`.
+    pub fn who(&self) -> String {
+        format!("person:{}", self.handle)
+    }
+}
+
+/// The device whose token the request carries. `Ok(None)`: not a device token at all, so the caller's other tokens
+/// apply. A device token that's unknown or removed, or whose person is no longer a member, is refused here.
+pub async fn of(app: &App, headers: &HeaderMap) -> Result<Option<Device>, (StatusCode, String)> {
+    let Some(token) =
+        headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return Ok(None);
+    };
+    if !token.starts_with(PREFIX) {
+        return Ok(None);
+    }
+    let gone = || (StatusCode::UNAUTHORIZED, "this device isn't signed in any more: sign in again".to_string());
+    let row = sqlx::query("SELECT id, tenant, person, label, last_used_at FROM devices WHERE token_hash = ?")
+        .bind(db::hash(token))
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?
+        .ok_or_else(gone)?;
+    let (id, tenant, person, label): (String, String, String, String) =
+        (row.get(0), row.get(1), row.get(2), row.get(3));
+    if tenant != DEFAULT_TENANT {
+        return Err(gone());
+    }
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    let Some(handle) = fleet.tenant(DEFAULT_TENANT).and_then(|t| t.handles.get(&person).cloned()) else {
+        return Err((StatusCode::FORBIDDEN, "this device's person isn't a member any more".into()));
+    };
+    let now = now_ms();
+    if row.get::<Option<i64>, _>(4).is_none_or(|at| now - at > TOUCH_EVERY_MS) {
+        let touched = sqlx::query("UPDATE devices SET last_used_at = ? WHERE id = ?").bind(now).bind(&id);
+        if let Err(e) = touched.execute(&app.db).await {
+            tracing::warn!(device = %id, "a device's last use couldn't be written: {e}");
+        }
+    }
+    Ok(Some(Device { id, label, person, handle }))
+}
+
+/// Like [`of`], for a route only a device reaches.
+async fn needed(app: &App, headers: &HeaderMap) -> Result<Device, (StatusCode, String)> {
+    of(app, headers).await?.ok_or((StatusCode::UNAUTHORIZED, "a device's token is needed".to_string()))
+}
+
+// ---------------------------------------------------------------- marks
+
+/// What one person has marked on one session, as stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    /// The session's `statusChangedAt` when they marked it read or unread (-1: never). Compared only with the
+    /// session's own later `statusChangedAt`: both are the node's clock.
+    pub marked_changed: i64,
+    pub unread: bool,
+    pub muted: bool,
+}
+
+impl Default for Mark {
+    fn default() -> Self {
+        Mark { marked_changed: -1, unread: false, muted: false }
+    }
+}
+
+impl Mark {
+    /// How the session shows to that person: `{unread, muted}`.
+    ///
+    /// - Unread: what they last marked it, while its status hasn't changed since. Otherwise (never marked, or it has
+    ///   moved on) it is unread when it has a finished turn nobody has looked at (`done`).
+    /// - Muted (a long-running background session), until they unmute it: never unread, and nothing notifies.
+    pub fn of(self, status: &str, changed: i64) -> Value {
+        let unread = if self.marked_changed >= changed { self.unread } else { status == "done" };
+        json!({"unread": unread && !self.muted, "muted": self.muted})
+    }
+}
+
+/// When a session's status last changed, in milliseconds (0 when it never said).
+fn changed_at(session: &Value) -> i64 {
+    session["meta"]["statusChangedAt"]
+        .as_str()
+        .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+        .map(|t| t.as_millisecond())
+        .unwrap_or(0)
+}
+
+/// Every mark of one person, by `(node, session ID)`.
+async fn marks(db: &Db, tenant: &str, person: &str) -> anyhow::Result<HashMap<(String, String), Mark>> {
+    let rows = sqlx::query(
+        "SELECT node, session_id, marked_changed, unread, muted FROM session_marks WHERE tenant = ? AND person = ?",
+    )
+    .bind(tenant)
+    .bind(person)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let mark =
+                Mark { marked_changed: r.get(2), unread: r.get::<i64, _>(3) != 0, muted: r.get::<i64, _>(4) != 0 };
+            ((r.get(0), r.get(1)), mark)
+        })
+        .collect())
+}
+
+/// One person's mark on one session.
+async fn mark(db: &Db, tenant: &str, person: &str, node: &str, session_id: &str) -> anyhow::Result<Mark> {
+    let row = sqlx::query(
+        "SELECT marked_changed, unread, muted FROM session_marks
+         WHERE tenant = ? AND person = ? AND node = ? AND session_id = ?",
+    )
+    .bind(tenant)
+    .bind(person)
+    .bind(node)
+    .bind(session_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row
+        .map(|r| Mark { marked_changed: r.get(0), unread: r.get::<i64, _>(1) != 0, muted: r.get::<i64, _>(2) != 0 })
+        .unwrap_or_default())
+}
+
+/// Whether `who` may read a session, under every name it goes by (its tab now and before, its ID), as acting on it
+/// checks.
+async fn may_read(app: &App, who: &str, session: &Value, node: &str) -> bool {
+    let about = format!("{}@{node}", name_of(session));
+    crate::route::may_read_session(app, DEFAULT_TENANT, who, &about, session["sessionId"].as_str(), node).await
+}
+
+/// Whether `who` may read the session `target` names (`<tab or ID>@<node>`): a parent, or a handoff's other end.
+async fn may_read_named(app: &App, who: &str, target: &str, id: Option<&str>) -> bool {
+    let node = crate::route::split_target(target).map(|(_, n)| n).unwrap_or_default();
+    crate::route::may_read_session(app, DEFAULT_TENANT, who, target, id, node).await
+}
+
+/// The name the policy knows a session by: its tab, or its ID.
+fn name_of(session: &Value) -> &str {
+    session["meta"]["tab"].as_str().or(session["sessionId"].as_str()).unwrap_or_default()
+}
+
+/// The fleet as one person may see it: the sessions and nodes the policy lets them read, each session with their
+/// `mark`. A session's parent, and the other end of a handoff, are named only when they may read those too.
+pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
+    let who = device.who();
+    let mut fleet = crate::api::fleet(app, DEFAULT_TENANT).await?;
+    let marks = marks(&app.db, DEFAULT_TENANT, &device.person).await?;
+    let mut nodes_ok: HashMap<String, bool> = HashMap::new();
+    if let Some(nodes) = fleet["nodes"].as_array_mut() {
+        let all = std::mem::take(nodes);
+        for n in all {
+            let name = n["name"].as_str().unwrap_or_default().to_string();
+            let ok = crate::authz::may_read(app, DEFAULT_TENANT, &who, &format!("-@{name}")).await;
+            nodes_ok.insert(name, ok);
+            if ok {
+                nodes.push(n);
+            }
+        }
+    }
+    if let Some(list) = fleet["sessions"].as_array_mut() {
+        let all = std::mem::take(list);
+        for mut s in all {
+            let node = s["node"].as_str().unwrap_or_default().to_string();
+            if !may_read(app, &who, &s, &node).await {
+                continue;
+            }
+            if let Some(parent) = s["parent"]["subject"].as_str().map(str::to_string)
+                && !may_read_named(app, &who, &parent, None).await
+            {
+                s.as_object_mut().map(|o| o.remove("parent"));
+            }
+            for (link, end, end_id) in [("handoffFrom", "from", "fromSessionId"), ("handoffTo", "to", "toSessionId")] {
+                let Some(other) = s[link][end].as_str().map(str::to_string) else { continue };
+                let id = s[link][end_id].as_str().map(str::to_string);
+                if !may_read_named(app, &who, &other, id.as_deref()).await {
+                    s.as_object_mut().map(|o| o.remove(link));
+                }
+            }
+            let id = s["sessionId"].as_str().unwrap_or_default().to_string();
+            let mark = marks.get(&(node, id)).copied().unwrap_or_default();
+            s["mark"] = mark.of(s["meta"]["status"].as_str().unwrap_or_default(), changed_at(&s));
+            list.push(s);
+        }
+    }
+    Ok(fleet)
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostMark {
+    node: String,
+    session_id: String,
+    /// True: read. False: unread. Either holds until the session next changes status.
+    #[serde(default)]
+    read: Option<bool>,
+    #[serde(default)]
+    muted: Option<bool>,
+}
+
+/// `POST /v1/sessions/mark` `{node, sessionId, read?, muted?}`: the person marks a session they may read.
+/// Answers its `mark` as it shows now. Only they see it; nothing is typed into the session.
+pub async fn post_mark(State(app): State<Arc<App>>, headers: HeaderMap, Json(m): Json<PostMark>) -> ApiResult {
+    let device = needed(&app, &headers).await?;
+    let no_such = || (StatusCode::NOT_FOUND, format!("no session {} on {}", m.session_id, m.node));
+    let session = db::sessions(&app.db, DEFAULT_TENANT)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .find(|(node, s)| *node == m.node && s["sessionId"].as_str() == Some(m.session_id.as_str()))
+        .map(|(_, s)| s)
+        .ok_or_else(no_such)?;
+    // A session they may not read answers like one that isn't there.
+    if !may_read(&app, &device.who(), &session, &m.node).await {
+        return Err(no_such());
+    }
+    let changed = changed_at(&session);
+    let mut new = mark(&app.db, DEFAULT_TENANT, &device.person, &m.node, &m.session_id).await.map_err(internal)?;
+    if let Some(read) = m.read {
+        new.marked_changed = changed;
+        new.unread = !read;
+    }
+    if let Some(muted) = m.muted {
+        new.muted = muted;
+    }
+    sqlx::query(
+        "INSERT INTO session_marks (tenant, person, node, session_id, marked_changed, unread, muted, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (tenant, person, node, session_id) DO UPDATE SET marked_changed = excluded.marked_changed,
+         unread = excluded.unread, muted = excluded.muted, updated_at = excluded.updated_at",
+    )
+    .bind(DEFAULT_TENANT)
+    .bind(&device.person)
+    .bind(&m.node)
+    .bind(&m.session_id)
+    .bind(new.marked_changed)
+    .bind(i64::from(new.unread))
+    .bind(i64::from(new.muted))
+    .bind(now_ms())
+    .execute(&app.db)
+    .await
+    .map_err(internal)?;
+    Ok(Json(json!({"mark": new.of(session["meta"]["status"].as_str().unwrap_or_default(), changed)})))
+}
+
+// ---------------------------------------------------------------- routes
+
+/// `GET /v1/me`: who this device acts as: `{person: {id, handle}, tenant, device: {id, label}}`.
+pub async fn get_me(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
+    let d = needed(&app, &headers).await?;
+    Ok(Json(json!({
+        "person": {"id": d.person, "handle": d.handle},
+        "tenant": DEFAULT_TENANT,
+        "device": {"id": d.id, "label": d.label},
+    })))
+}
+
+/// `GET /v1/devices`: the person's devices, with `current` on the one asking.
+pub async fn get_devices(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
+    let d = needed(&app, &headers).await?;
+    let mut devices = list(&app.db, DEFAULT_TENANT, &d.person).await.map_err(internal)?;
+    for v in &mut devices {
+        v["current"] = json!(v["id"].as_str() == Some(d.id.as_str()));
+    }
+    Ok(Json(json!({"devices": devices})))
+}
+
+/// `DELETE /v1/devices/{id}`: the person removes one of their devices (this one signs it out).
+pub async fn delete_device(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    let d = needed(&app, &headers).await?;
+    let theirs = list(&app.db, DEFAULT_TENANT, &d.person).await.map_err(internal)?;
+    if !theirs.iter().any(|v| v["id"].as_str() == Some(id.as_str())) {
+        return Err((StatusCode::NOT_FOUND, format!("no device {id}")));
+    }
+    // On record first: a removal that can't be recorded doesn't happen.
+    audit(&app, &d.who(), "device.remove", &id, format!("removing, from device {}", d.id)).await?;
+    remove(&app.db, DEFAULT_TENANT, &id, Some(&d.person)).await.map_err(internal)?;
+    Ok(Json(json!({})))
+}
+
+/// Record a change to someone's devices; a change that can't be recorded is an error.
+pub async fn audit(
+    app: &App,
+    subject: &str,
+    verb: &str,
+    device: &str,
+    reason: String,
+) -> Result<(), (StatusCode, String)> {
+    let entry = crate::audit::Entry {
+        decision: "changed".into(),
+        subject: subject.into(),
+        verb: verb.into(),
+        target: format!("device:{device}"),
+        reason,
+    };
+    app.audit.record(&app.db, DEFAULT_TENANT, entry).await.map_err(internal)
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct PostAnswer {
+    /// `<tab>@<node>`.
+    to: String,
+    /// The blocked prompt's ID, as the fleet shows it.
+    prompt: String,
+    answers: Vec<fleetlayer_protocol::ext::PromptAnswer>,
+}
+
+/// `POST /v1/sessions/answer` `{to, prompt, answers}`: the person answers a session's blocked prompt from their own
+/// device, checked as their `answer` on it and audited as them with what they picked. A prompt that's gone answers
+/// 409.
+pub async fn post_answer(State(app): State<Arc<App>>, headers: HeaderMap, Json(a): Json<PostAnswer>) -> ApiResult {
+    let d = needed(&app, &headers).await?;
+    tracing::info!(person = %d.handle, device = %d.id, to = %a.to, "a person answers a session's prompt");
+    let done = crate::route::answer_as_person(&app, DEFAULT_TENANT, &d.who(), &a.to, a.prompt, a.answers)
+        .await
+        .map_err(crate::api::rpc_status)?;
+    Ok(Json(serde_json::to_value(done).unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn app() -> Arc<App> {
+        Arc::new(App {
+            db: db::open_memory().await.unwrap(),
+            links: Default::default(),
+            hook_limits: Default::default(),
+            admin_token_hash: Some(db::hash("admin-token")),
+            streams: Default::default(),
+            authz: Default::default(),
+            audit: crate::audit::Audit::new(None),
+        })
+    }
+
+    fn bearer(token: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        h
+    }
+
+    async fn person(db: &Db, handle: &'static str) -> String {
+        let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+        let code = crate::people::invite(db, DEFAULT_TENANT, i, "admin").await.unwrap();
+        crate::people::invite_redeem(db, &code, crate::people::Redeemer::New { display_name: handle })
+            .await
+            .unwrap()
+            .person
+    }
+
+    async fn node(db: &Db, name: &str, owner: Option<&str>) {
+        sqlx::query("INSERT INTO nodes (tenant, name, token_hash, created_at, owner) VALUES ('default', ?, ?, 0, ?)")
+            .bind(name)
+            .bind(format!("h-{name}"))
+            .bind(owner)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    async fn session(db: &Db, node: &str, id: &str, tab: &str, status: &str, changed: &str) {
+        let data = json!({"sessionId": id, "meta": {"tab": tab, "status": status, "statusChangedAt": changed}});
+        sqlx::query(
+            "INSERT INTO sessions (tenant, node, session_id, data, updated_at) VALUES ('default', ?, ?, ?, 0)
+             ON CONFLICT (tenant, node, session_id) DO UPDATE SET data = excluded.data",
+        )
+        .bind(node)
+        .bind(id)
+        .bind(data.to_string())
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    fn names(fleet: &Value, of: &str, key: &str) -> Vec<String> {
+        fleet[of].as_array().unwrap().iter().map(|v| v[key].as_str().unwrap().to_string()).collect()
+    }
+
+    /// Sam with a laptop of their own and a device, beside a billing node that's nobody's.
+    async fn sam() -> (Arc<App>, String, String) {
+        let app = app().await;
+        let sam = person(&app.db, "sam").await;
+        node(&app.db, "laptop", Some(&sam)).await;
+        node(&app.db, "billing", None).await;
+        crate::authz::store(&app.db, DEFAULT_TENANT, "version: 2\ndefault: allow\n").await.unwrap();
+        session(&app.db, "laptop", "s1", "api", "done", "2026-11-29T10:00:00Z").await;
+        session(&app.db, "billing", "s2", "invoices", "idle", "2026-11-29T10:00:00Z").await;
+        let (_, token) = add(&app.db, DEFAULT_TENANT, &sam, "Sam's phone", "test").await.unwrap();
+        (app, sam, token)
+    }
+
+    #[test]
+    fn a_mark_holds_until_the_session_moves_on() {
+        let none = Mark::default();
+        assert_eq!(none.of("done", 100)["unread"], true, "with no mark, a finished turn nobody looked at is unread");
+        assert_eq!(none.of("idle", 100)["unread"], false);
+        assert_eq!(none.of("done", 0)["unread"], true, "a session that never said when it changed");
+        let read = Mark { marked_changed: 100, ..none };
+        assert_eq!(read.of("done", 100)["unread"], false);
+        assert_eq!(read.of("done", 200)["unread"], true, "it finished another turn since");
+        assert_eq!(Mark { marked_changed: 0, ..none }.of("done", 0)["unread"], false, "read, with no time to go by");
+        let unread = Mark { marked_changed: 100, unread: true, ..none };
+        assert_eq!(unread.of("idle", 100)["unread"], true, "marked unread");
+        assert_eq!(unread.of("working", 300)["unread"], false, "it started working since: the mark is spent");
+        let muted = Mark { muted: true, ..unread };
+        assert_eq!(muted.of("done", 500), json!({"unread": false, "muted": true}), "a muted session is never unread");
+    }
+
+    #[tokio::test]
+    async fn a_device_sees_the_fleet_as_its_person_does() {
+        let (app, sam, token) = sam().await;
+        let Json(me) = get_me(State(app.clone()), bearer(&token)).await.unwrap();
+        assert_eq!(me["person"], json!({"id": sam, "handle": "sam"}));
+        assert_eq!(me["device"]["label"], "Sam's phone");
+        let Json(fleet) = crate::api::get_fleet(State(app.clone()), bearer(&token)).await.unwrap();
+        assert_eq!(names(&fleet, "nodes", "name"), ["laptop"], "nobody's node isn't Sam's to read");
+        assert_eq!(names(&fleet, "sessions", "sessionId"), ["s1"]);
+        assert_eq!(fleet["sessions"][0]["mark"], json!({"unread": true, "muted": false}));
+        // A rule that shares the billing node shows it and its sessions.
+        let shared =
+            "version: 2\ndefault: allow\nallow:\n  - who: person:sam\n    can: [read]\n    to: [\"*@billing\"]\n";
+        crate::authz::store(&app.db, DEFAULT_TENANT, shared).await.unwrap();
+        let Json(fleet) = crate::api::get_fleet(State(app.clone()), bearer(&token)).await.unwrap();
+        assert_eq!(names(&fleet, "sessions", "sessionId"), ["s2", "s1"]);
+        // The whole fleet stays what an admin token reads.
+        let Json(all) = crate::api::get_fleet(State(app.clone()), bearer("admin-token")).await.unwrap();
+        assert_eq!(names(&all, "nodes", "name").len(), 2);
+        assert!(all["sessions"][0].get("mark").is_none(), "marks are a person's");
+    }
+
+    #[tokio::test]
+    async fn a_device_token_is_nothing_but_its_person() {
+        let (app, sam, token) = sam().await;
+        let h = bearer(&token);
+        // Routes that don't know devices refuse it like any unknown token.
+        let q = axum::extract::Query(crate::api::EventsQuery::default());
+        assert_eq!(
+            crate::api::get_events(State(app.clone()), h.clone(), q).await.unwrap_err().0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            crate::api::get_people(State(app.clone()), h.clone()).await.unwrap_err().0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            crate::api::get_approvals(State(app.clone()), h.clone()).await.unwrap_err().0,
+            StatusCode::UNAUTHORIZED
+        );
+        // Naming someone else changes nothing: the device is Sam's.
+        let alex = person(&app.db, "alex").await;
+        let mut named = h.clone();
+        named.insert(crate::api::PERSON_HEADER, alex.parse().unwrap());
+        let Json(me) = get_me(State(app.clone()), named).await.unwrap();
+        assert_eq!(me["person"]["id"], sam);
+        // Other tokens aren't devices.
+        let delegate = db::add_token(&app.db, DEFAULT_TENANT, "dashboard", "delegate").await.unwrap();
+        assert_eq!(get_me(State(app.clone()), bearer(&delegate)).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        assert_eq!(get_me(State(app.clone()), bearer("fld_made-up")).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        // An unknown device token never falls through to a route's other tokens.
+        let e = crate::api::get_fleet(State(app.clone()), bearer("fld_made-up")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::UNAUTHORIZED);
+        // Answering and saying get past the token to the session's node, which isn't linked.
+        let say: crate::api::PostSay = serde_json::from_value(json!({"to": "api@laptop", "text": "hi"})).unwrap();
+        let e = crate::api::post_say(State(app.clone()), h.clone(), Json(say)).await.unwrap_err();
+        assert_ne!(e.0, StatusCode::UNAUTHORIZED);
+        assert_ne!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        let answer: PostAnswer =
+            serde_json::from_value(json!({"to": "api@laptop", "prompt": "p1", "answers": [{"pick": 1}]})).unwrap();
+        let e = post_answer(State(app.clone()), h.clone(), Json(answer)).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "allowed on their own node, which isn't linked: {e:?}");
+        let answer: PostAnswer =
+            serde_json::from_value(json!({"to": "invoices@billing", "prompt": "p1", "answers": [{"pick": 1}]}))
+                .unwrap();
+        let e = post_answer(State(app.clone()), h.clone(), Json(answer)).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        // A device speaks from the phone, never under the dashboard's name.
+        let say: crate::api::PostSay =
+            serde_json::from_value(json!({"to": "api@laptop", "text": "hi", "from": "the dashboard"})).unwrap();
+        let e = crate::api::post_say(State(app.clone()), h.clone(), Json(say)).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::BAD_REQUEST);
+        // Someone else's session is refused as that person's.
+        let say: crate::api::PostSay = serde_json::from_value(json!({"to": "invoices@billing", "text": "hi"})).unwrap();
+        let e = crate::api::post_say(State(app.clone()), h.clone(), Json(say)).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn devices_are_listed_and_removed_by_their_person_only() {
+        let (app, sam, token) = sam().await;
+        let alex = person(&app.db, "alex").await;
+        let (alexs, alex_token) = add(&app.db, DEFAULT_TENANT, &alex, "Alex's phone", "test").await.unwrap();
+        let Json(mine) = get_devices(State(app.clone()), bearer(&token)).await.unwrap();
+        assert_eq!(names(&mine, "devices", "label"), ["Sam's phone"]);
+        assert_eq!(mine["devices"][0]["current"], true);
+        let id = mine["devices"][0]["id"].as_str().unwrap().to_string();
+        let e = delete_device(State(app.clone()), bearer(&token), Path(alexs.clone())).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::NOT_FOUND, "someone else's device isn't there to remove");
+        assert!(get_me(State(app.clone()), bearer(&alex_token)).await.is_ok());
+        let _ = delete_device(State(app.clone()), bearer(&token), Path(id)).await.unwrap();
+        assert_eq!(get_me(State(app.clone()), bearer(&token)).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        assert!(list(&app.db, DEFAULT_TENANT, &sam).await.unwrap().is_empty());
+        assert!(add(&app.db, DEFAULT_TENANT, &sam, "two\nlines", "test").await.is_err());
+        for n in 0..MAX_DEVICES {
+            add(&app.db, DEFAULT_TENANT, &sam, &format!("phone {n}"), "test").await.unwrap();
+        }
+        assert!(add(&app.db, DEFAULT_TENANT, &sam, "one too many", "test").await.is_err());
+        // Removed from the tenant, their devices are gone for good: invited again, the old tokens stay dead.
+        crate::people::member_remove(&app.db, DEFAULT_TENANT, "alex", "admin").await.unwrap();
+        assert_ne!(get_me(State(app.clone()), bearer(&alex_token)).await.unwrap_err().0, StatusCode::OK);
+        assert!(list(&app.db, DEFAULT_TENANT, &alex).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn marks_are_one_persons_and_only_on_sessions_they_may_read() {
+        let (app, _, token) = sam().await;
+        let mark = |v: Value| Json(serde_json::from_value::<PostMark>(v).unwrap());
+        let h = bearer(&token);
+        let mine = json!({"node": "laptop", "sessionId": "s1"});
+        let with = |extra: Value| {
+            let mut v = mine.clone();
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
+        let Json(v) = post_mark(State(app.clone()), h.clone(), mark(with(json!({"read": true})))).await.unwrap();
+        assert_eq!(v["mark"]["unread"], false);
+        let Json(v) = post_mark(State(app.clone()), h.clone(), mark(with(json!({"read": false})))).await.unwrap();
+        assert_eq!(v["mark"]["unread"], true);
+        // The session works and finishes again, later than every mark: unread again.
+        let Json(v) = post_mark(State(app.clone()), h.clone(), mark(with(json!({"read": true})))).await.unwrap();
+        assert_eq!(v["mark"]["unread"], false);
+        session(&app.db, "laptop", "s1", "api", "done", "2099-01-01T00:00:00Z").await;
+        let Json(fleet) = crate::api::get_fleet(State(app.clone()), h.clone()).await.unwrap();
+        assert_eq!(fleet["sessions"][0]["mark"], json!({"unread": true, "muted": false}));
+        // Muted: never unread, until it's unmuted.
+        let Json(v) = post_mark(State(app.clone()), h.clone(), mark(with(json!({"muted": true})))).await.unwrap();
+        assert_eq!(v["mark"], json!({"unread": false, "muted": true}));
+        let Json(v) = post_mark(State(app.clone()), h.clone(), mark(with(json!({"muted": false})))).await.unwrap();
+        assert_eq!(v["mark"], json!({"unread": true, "muted": false}));
+        // A session Sam may not read answers like one that isn't there.
+        let theirs = json!({"node": "billing", "sessionId": "s2", "read": true});
+        assert_eq!(post_mark(State(app.clone()), h.clone(), mark(theirs)).await.unwrap_err().0, StatusCode::NOT_FOUND);
+        let none = json!({"node": "laptop", "sessionId": "nope", "read": true});
+        assert_eq!(post_mark(State(app.clone()), h.clone(), mark(none)).await.unwrap_err().0, StatusCode::NOT_FOUND);
+        // Another person's marks are their own.
+        let alex = person(&app.db, "alex").await;
+        let shared =
+            "version: 2\ndefault: allow\nallow:\n  - who: person:alex\n    can: [read]\n    to: [\"*@laptop\"]\n";
+        crate::authz::store(&app.db, DEFAULT_TENANT, shared).await.unwrap();
+        let (_, alex_token) = add(&app.db, DEFAULT_TENANT, &alex, "Alex's phone", "test").await.unwrap();
+        let Json(fleet) = crate::api::get_fleet(State(app.clone()), bearer(&alex_token)).await.unwrap();
+        assert_eq!(fleet["sessions"][0]["mark"], json!({"unread": true, "muted": false}));
+    }
+}

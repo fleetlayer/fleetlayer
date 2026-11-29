@@ -240,6 +240,37 @@ pub async fn post_passkey(State(app): State<Arc<App>>, headers: HeaderMap, Json(
     Ok(Json(json!({})))
 }
 
+#[derive(Deserialize)]
+pub struct DeviceRequest {
+    /// The person's ID, who has just signed in at the sign-in service.
+    person: String,
+    /// What they'll see it listed as: `Sam's iPhone`.
+    label: String,
+}
+
+/// `POST /v1/signin/device` `{person, label}`: the sign-in service adds a device for someone who has just signed in
+/// there, and passes its token on to that device. `{id, token}`: the token is shown once and acts as that person
+/// only. Recorded in the audit log.
+pub async fn post_device(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<DeviceRequest>) -> ApiResult {
+    let by = guard(&app, &headers).await?;
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    let handle = fleet
+        .tenant(crate::db::DEFAULT_TENANT)
+        .and_then(|t| t.handles.get(&r.person).cloned())
+        .ok_or((StatusCode::FORBIDDEN, format!("{} isn't a member of the tenant", r.person)))?;
+    let (id, token) =
+        crate::devices::add(&app.db, crate::db::DEFAULT_TENANT, &r.person, &r.label, &format!("signin:{by}"))
+            .await
+            .map_err(bad)?;
+    let added = format!("added for {} (by signin:{by})", serde_json::to_string(&r.label).unwrap_or_default());
+    if let Err(e) = crate::devices::audit(&app, &format!("person:{handle}"), "device.add", &id, added).await {
+        // Never a device nobody can see was added.
+        let _ = crate::devices::remove(&app.db, crate::db::DEFAULT_TENANT, &id, None).await;
+        return Err(e);
+    }
+    Ok(Json(json!({"id": id, "token": token})))
+}
+
 pub async fn post_event(State(app): State<Arc<App>>, headers: HeaderMap, Json(e): Json<EventRequest>) -> ApiResult {
     let by = guard(&app, &headers).await?;
     if !EVENTS.contains(&e.kind.as_str()) {

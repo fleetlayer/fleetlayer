@@ -314,13 +314,20 @@ pub async fn member_remove(db: &Db, tenant: &str, handle: &str, by: &str) -> any
             .execute(db)
             .await?;
     }
+    // Their devices here stop for good: invited again, they sign in again.
+    let devices = sqlx::query("DELETE FROM devices WHERE tenant = ? AND person = ?")
+        .bind(tenant)
+        .bind(&person)
+        .execute(db)
+        .await?
+        .rows_affected();
     log(
         db,
         tenant,
         by,
         "member.remove",
         &format!("person:{handle}"),
-        &format!("removed (was {role}); the handle stays reserved"),
+        &format!("removed (was {role}); the handle stays reserved; {devices} of their devices removed"),
     )
     .await
 }

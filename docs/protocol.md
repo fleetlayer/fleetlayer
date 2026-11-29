@@ -290,6 +290,31 @@ arrives prefixed with where it was said, one of `the Work tab`, `the dashboard`,
 Work tab: …`). A delegate token can speak as any member the header names who has `attach` on the session, without a
 fresh passkey: keep it in a service that runs under its own Unix user, with the token where agents can't read it.
 
+**A person's own device.** A device token (`fld_…`) acts as one person and nobody else: unlike a delegate token it
+can't name another member, so a phone can hold it. The sign-in service adds one for someone who has just signed in
+(`POST /v1/signin/device {person, label}` → `{id, token}`, shown once), or an admin does on the control plane's
+machine (`fleetlayer-control device add <handle> --label "…"`, with `device list <handle>` and `device remove <id>`).
+Only its hash is kept, a person keeps at most 20, and adding and removing are audited. With it:
+
+- `GET /v1/me` → `{person: {id, handle}, tenant, device: {id, label}}`.
+- `GET /v1/fleet` → the fleet as that person may read it: nodes and sessions the policy's `read` allows them, a
+  session's parent and the other end of a handoff only when they may read those too, and on each session their `mark: {unread, muted}`.
+- `GET /v1/readings` → readings from nodes they may read.
+- `POST /v1/sessions/say` and `POST /v1/sessions/resume`, as below, with no `Fleetlayer-Person` (a header naming
+  someone else is ignored); what's said arrives as `From the phone: …`, and any other `from` is refused.
+- `POST /v1/sessions/answer` `{to, prompt, answers}` answers a session's blocked prompt, checked as the person's
+  `answer` on it and audited with what they picked; 409 when the prompt is gone.
+- `POST /v1/sessions/mark` `{node, sessionId, read?, muted?}` → `{mark}`. `read: true` marks it read and `read:
+  false` unread, each until the session next changes status; `muted` is for a long-running background session:
+  never unread to them. With no mark, a session is unread when its status is `done` (a finished turn
+  nobody has looked at). Marks are that person's only, on every device of theirs; a session they may not read
+  answers 404.
+- `GET /v1/devices` → `{devices: [{id, label, createdAt, lastUsedAt, current}]}`, and `DELETE /v1/devices/{id}`
+  removes one of their own (its token stops at once).
+
+Every other route refuses a device token like an unknown one (401). A device stops working when it's removed, and
+a person removed from the tenant loses theirs for good; signing out at the sign-in service doesn't remove devices.
+
 **Resuming, as the person.** `POST /v1/sessions/resume` `{node, sessionId}` resumes a stopped session by its ID for the
 person a delegate or `speak` token names (a `speak` token says and resumes as a person and reads the fleet, nothing
 else) (a page's chat does it when the person presses Resume). It's checked as their `start` and

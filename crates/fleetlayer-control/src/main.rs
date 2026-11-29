@@ -12,6 +12,7 @@ mod approvals;
 mod audit;
 mod authz;
 mod db;
+mod devices;
 mod directory;
 mod handoffs;
 mod hooks;
@@ -180,8 +181,13 @@ enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// People's own devices (a phone app): each holds a token that acts as that person only.
+    Device {
+        #[command(subcommand)]
+        command: DeviceCommand,
+    },
     /// The sign-in service's token (`docs/sso.md`): it reads memberships, redeems invites, asks checks and records
-    /// sign-ins, for every tenant, and nothing else.
+    /// sign-ins, for every tenant, adds a device for someone who has just signed in, and nothing else.
     Signin {
         #[command(subcommand)]
         command: SigninCommand,
@@ -284,6 +290,26 @@ enum TokenCommand {
     Remove {
         name: String,
     },
+}
+
+#[derive(Subcommand)]
+enum DeviceCommand {
+    /// Add a device for a person and print its token (shown once): for a device that can't sign in itself. The
+    /// sign-in service adds one when a person signs in from the app. Recorded in the audit log.
+    Add {
+        /// The person's handle.
+        handle: String,
+        /// What they'll see it listed as.
+        #[arg(long)]
+        label: String,
+    },
+    /// A person's devices.
+    List {
+        /// The person's handle.
+        handle: String,
+    },
+    /// Remove a device by its ID: its token stops working at once.
+    Remove { id: String },
 }
 
 #[derive(Subcommand)]
@@ -1108,6 +1134,53 @@ async fn main() -> anyhow::Result<()> {
                 Ok(())
             }
         },
+        Command::Device { command } => {
+            let person_of = |fleet: &directory::Fleet, handle: &str| -> anyhow::Result<String> {
+                let handle = handle.trim_start_matches("person:");
+                fleet
+                    .tenant(t)
+                    .and_then(|tn| tn.handles.iter().find(|(_, h)| h.as_str() == handle).map(|(id, _)| id.clone()))
+                    .ok_or_else(|| anyhow::anyhow!("no person {handle}"))
+            };
+            match command {
+                DeviceCommand::Add { handle, label } => {
+                    let fleet = directory::Fleet::load(&db).await?;
+                    let person = person_of(&fleet, &handle)?;
+                    let (id, token) = devices::add(&db, t, &person, &label, &cli.actor).await?;
+                    let what = format!("added for {}", serde_json::to_string(&label)?);
+                    people::log(&db, t, &cli.actor, "device.add", &format!("device:{id}"), &what).await?;
+                    println!("{token}");
+                    eprintln!("Device {id} added for {handle}. Its token isn't shown again.");
+                    Ok(())
+                }
+                DeviceCommand::List { handle } => {
+                    let fleet = directory::Fleet::load(&db).await?;
+                    let person = person_of(&fleet, &handle)?;
+                    for d in devices::list(&db, t, &person).await? {
+                        let at = |v: &serde_json::Value| {
+                            v.as_i64()
+                                .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+                                .map(|t| t.to_string())
+                                .unwrap_or_else(|| "never".into())
+                        };
+                        println!(
+                            "{:<22} {:<28} added {}  last used {}",
+                            d["id"].as_str().unwrap_or_default(),
+                            d["label"].as_str().unwrap_or_default(),
+                            at(&d["createdAt"]),
+                            at(&d["lastUsedAt"])
+                        );
+                    }
+                    Ok(())
+                }
+                DeviceCommand::Remove { id } => {
+                    // On record first: a removal that can't be recorded doesn't happen.
+                    people::log(&db, t, &cli.actor, "device.remove", &format!("device:{id}"), "removing").await?;
+                    anyhow::ensure!(devices::remove(&db, t, &id, None).await?.is_some(), "no device {id}");
+                    Ok(())
+                }
+            }
+        }
         Command::Token { command } => match command {
             TokenCommand::Add { name, scope, owner } => {
                 let owner_handle = owner.as_deref().map(|o| o.trim_start_matches("person:").to_string());
@@ -1424,6 +1497,11 @@ async fn serve(
         .route("/v1/sessions/act", axum::routing::post(api::post_session_act))
         .route("/v1/sessions/say", axum::routing::post(api::post_say))
         .route("/v1/sessions/resume", axum::routing::post(api::post_resume))
+        .route("/v1/sessions/answer", axum::routing::post(devices::post_answer))
+        .route("/v1/sessions/mark", axum::routing::post(devices::post_mark))
+        .route("/v1/me", get(devices::get_me))
+        .route("/v1/devices", get(devices::get_devices))
+        .route("/v1/devices/{id}", axum::routing::delete(devices::delete_device))
         .route("/v1/token", get(api::get_token))
         .route("/v1/people", get(api::get_people))
         .route("/v1/people/{action}", axum::routing::post(api::post_people))
@@ -1443,6 +1521,7 @@ async fn serve(
         .route("/v1/signin/invite_redeem", axum::routing::post(signin::post_invite_redeem))
         .route("/v1/signin/check", axum::routing::post(signin::post_check))
         .route("/v1/signin/event", axum::routing::post(signin::post_event))
+        .route("/v1/signin/device", axum::routing::post(signin::post_device))
         .route("/v1/signin/passkey", axum::routing::post(signin::post_passkey))
         .route("/v1/signin/approval_view", axum::routing::post(signin::post_approval_view))
         .route("/v1/signin/stepup", axum::routing::post(signin::post_stepup))
@@ -1564,6 +1643,7 @@ fn reads_only(c: &Command) -> bool {
             | Command::Role { command: RoleCommand::List }
             | Command::Endpoint { command: EndpointCommand::List }
             | Command::Token { command: TokenCommand::List }
+            | Command::Device { command: DeviceCommand::List { .. } }
             | Command::Signin { command: SigninCommand::Tokens }
             | Command::Approvals { command: ApprovalsCommand::List { .. } }
             | Command::Tools { .. }
