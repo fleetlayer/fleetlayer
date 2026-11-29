@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.8 (30 November 2026)
+
 - **The control plane says where its sign-in service is.** Set `signin: https://…` in `control.yaml` and
   `GET /.well-known/fleetlayer` (no token) answers `{"signin": "…"}`, so a phone app asks for one address, the
   control plane's. Without the setting the answer is `{}` and the app asks for the sign-in address as well.
