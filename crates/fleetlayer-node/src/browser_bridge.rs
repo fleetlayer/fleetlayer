@@ -80,6 +80,8 @@ fn proof(key: &str, n: u64) -> String {
 
 /// As the node sends it.
 pub const PENDING: &str = "pending";
+/// Like [`PENDING`], and the browser's app comes in front of the other apps too.
+pub const WINDOW: &str = "pending-window";
 /// The tab was brought to the front.
 pub const FOCUSED: &str = "focused";
 /// The browser refused, or didn't answer in time.
@@ -108,6 +110,8 @@ enum Own {
     Focus {
         held: String,
         n: u64,
+        /// Bring the browser's app in front of the others as well.
+        window: bool,
         since: Instant,
     },
 }
@@ -123,6 +127,8 @@ pub struct Bridge {
     own: HashMap<u64, Own>,
     /// What happened, for the log: never a message's text (it can hold the token or page content).
     pub events: Vec<String>,
+    /// A tab came to the front, and its marker asked for the browser's app to come in front of the others too.
+    pub raise: bool,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +148,7 @@ impl Bridge {
             attaching: HashMap::new(),
             own: HashMap::new(),
             events: vec![],
+            raise: false,
         }
     }
 
@@ -153,7 +160,8 @@ impl Bridge {
     }
 
     /// The number of a pending marker in `text` that this connection's key made and that hasn't counted yet.
-    fn marked(&self, text: &str) -> Option<u64> {
+    /// The number of a marker not acted on yet, and whether it asks for the browser's window too.
+    fn marked(&self, text: &str) -> Option<(u64, bool)> {
         let key = self.key.as_deref()?;
         let mut rest = text;
         while let Some(at) = rest.find(MARK) {
@@ -161,11 +169,11 @@ impl Bridge {
             let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
             if let Ok(n) = rest[..digits].parse::<u64>()
                 && n > self.last
-                && rest[digits..].strip_prefix('-').is_some_and(|r| {
-                    r.strip_prefix(proof(key, n).as_str()).is_some_and(|r| r.starts_with(&format!(":{PENDING}")))
-                })
+                && let Some(state) =
+                    rest[digits..].strip_prefix('-').and_then(|r| r.strip_prefix(proof(key, n).as_str()))
+                && state.starts_with(&format!(":{PENDING}"))
             {
-                return Some(n);
+                return Some((n, state.starts_with(&format!(":{WINDOW}"))));
             }
         }
         None
@@ -190,10 +198,10 @@ impl Bridge {
                 self.attaching.insert(id, tab);
                 out.extension.push(text);
             }
-            (Some("chrome.debugger.sendCommand"), _, Some(tab), Some(n)) => {
+            (Some("chrome.debugger.sendCommand"), _, Some(tab), Some((n, window))) => {
                 self.last = n;
                 self.events.push(format!("asked to bring tab {tab} to the front"));
-                let what = Own::Focus { held: text, n, since: Instant::now() };
+                let what = Own::Focus { held: text, n, window, since: Instant::now() };
                 let own = self.own(what, tab, "Page.bringToFront", json!({}));
                 out.extension.push(own);
             }
@@ -222,7 +230,7 @@ impl Bridge {
             match own {
                 Own::Emulate { tab } if failed => self.events.push(format!("focus emulation failed for tab {tab}")),
                 Own::Emulate { .. } => {}
-                Own::Focus { held, n, .. } => out.extension.push(self.settle(held, n, !failed)),
+                Own::Focus { held, n, window, .. } => out.extension.push(self.settle(held, n, window, !failed)),
             }
         } else if let Some(tab) = self.attaching.remove(&id) {
             if !failed {
@@ -248,21 +256,26 @@ impl Bridge {
             .collect();
         let mut out = Out::default();
         for id in late {
-            if let Some(Own::Focus { held, n, .. }) = self.own.remove(&id) {
-                out.extension.push(self.settle(held, n, false));
+            if let Some(Own::Focus { held, n, window, .. }) = self.own.remove(&id) {
+                out.extension.push(self.settle(held, n, window, false));
             }
         }
         out
     }
 
-    fn settle(&mut self, held: String, n: u64, focused: bool) -> String {
+    fn settle(&mut self, held: String, n: u64, window: bool, focused: bool) -> String {
+        self.raise |= focused && window;
         self.events.push(if focused {
             "brought a tab to the front".into()
         } else {
             "the browser didn't bring the tab to the front".into()
         });
         match &self.key {
-            Some(k) => held.replace(&marker(k, n, PENDING), &marker(k, n, if focused { FOCUSED } else { REFUSED })),
+            Some(k) => {
+                let now = marker(k, n, if focused { FOCUSED } else { REFUSED });
+                // The longer one first: the other is its beginning.
+                held.replace(&marker(k, n, WINDOW), &now).replace(&marker(k, n, PENDING), &now)
+            }
             None => held,
         }
     }
@@ -308,6 +321,20 @@ pub fn opener(chrome: Option<&str>, macos: bool, args: &[String], page: Option<&
     cmd.extend(args.iter().cloned());
     cmd.extend(page.map(String::from));
     Ok(cmd)
+}
+
+/// The command that brings the browser's app in front of the other apps, for a marker that asks for it. By then
+/// `Page.bringToFront` has made the tab the one showing and its window the browser's front window. macOS leaves an app that raises its own window behind the
+/// app in use, so Launch Services activates it (seen with Chrome 158 and 159 on macOS 27). None where the browser is
+/// a plain program: there the window manager decides.
+pub fn raise(chrome: Option<&str>, macos: bool) -> Option<Vec<String>> {
+    let open = |how: &str, what: &str| Some(["/usr/bin/open", how, what].map(String::from).to_vec());
+    match chrome {
+        Some(app) if app.trim_end_matches('/').ends_with(".app") => open("-a", app),
+        Some(_) => None,
+        None if macos => open("-b", "com.google.Chrome"),
+        None => None,
+    }
 }
 
 /// What the opener's environment tells the bridge.
@@ -494,6 +521,12 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
         };
         for e in state.events.drain(..) {
             log(&e);
+        }
+        if std::mem::take(&mut state.raise)
+            && let Some(cmd) = raise(chrome.as_deref(), macos)
+            && let Err(e) = spawn(&cmd)
+        {
+            log(&format!("couldn't bring the browser in front of the other apps ({}): {e}", cmd[0]));
         }
         let mut gone = None;
         for m in out.extension {
@@ -768,5 +801,36 @@ mod tests {
         let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
         assert!(log.contains("brought a tab to the front") && log.contains("closing: Playwright closed"), "{log}");
         assert!(!log.contains("secret") && !log.contains("token"), "the log holds no key or token: {log}");
+    }
+
+    #[test]
+    fn only_a_window_marker_brings_the_browsers_app_forward() {
+        let mut b = Bridge::new(Some("secret".into()));
+        let own = sent(&b.on_relay(eval(1, &marker("secret", 1, PENDING))));
+        let out = b.on_extension(json!({"id": own[0]["id"], "result": {}}).to_string());
+        assert_eq!(expression(&out), format!("'{}'", marker("secret", 1, FOCUSED)));
+        assert!(!b.raise, "the tab alone: the browser stays where it is");
+        let own = sent(&b.on_relay(eval(2, &marker("secret", 2, WINDOW))));
+        assert_eq!(own[0]["params"][1], "Page.bringToFront");
+        let out = b.on_extension(json!({"id": own[0]["id"], "result": {}}).to_string());
+        assert_eq!(expression(&out), format!("'{}'", marker("secret", 2, FOCUSED)));
+        assert!(std::mem::take(&mut b.raise));
+        // A tab that didn't come forward leaves the browser behind too.
+        let own = sent(&b.on_relay(eval(3, &marker("secret", 3, WINDOW))));
+        let out = b.on_extension(json!({"id": own[0]["id"], "error": "no"}).to_string());
+        assert_eq!(expression(&out), format!("'{}'", marker("secret", 3, REFUSED)));
+        assert!(!b.raise);
+    }
+
+    #[test]
+    fn the_command_that_brings_the_browsers_app_in_front() {
+        let s = |v: &[&str]| Some(v.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(raise(None, true), s(&["/usr/bin/open", "-b", "com.google.Chrome"]));
+        assert_eq!(
+            raise(Some("/Applications/Chromium.app/"), true),
+            s(&["/usr/bin/open", "-a", "/Applications/Chromium.app/"])
+        );
+        assert_eq!(raise(Some("/usr/bin/chromium"), false), None);
+        assert_eq!(raise(None, false), None);
     }
 }

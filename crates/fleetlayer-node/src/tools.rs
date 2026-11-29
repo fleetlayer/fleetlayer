@@ -293,8 +293,13 @@ impl Focus {
                 open and work in the background, so the person keeps the tab they're in: clicks, typing, snapshots and \
                 screenshots all work there, and you never need this to do your own work. Call it only when the person \
                 asked to see or use the tab (to fill in a form, sign in, create a credential, look at a result), or is \
-                at their desk waiting for it. It takes the tab they were in off their screen.",
-            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+                at their desk waiting for it. It makes the tab the one showing in its browser window (and that window \
+                the browser's front one), taking the tab they had there off their screen; the browser stays behind \
+                the app they're using unless you pass window: true.",
+            "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"window": {"type": "boolean",
+                "description": "Also bring the browser in front of the app the person is using (a Mac only), and its \
+                    window in front of their other windows. It takes their keyboard away from what they're doing: \
+                    only when they asked to see the tab right now. Default false."}}},
             "annotations": {"title": "Show your tab to the person", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         })
     }
@@ -315,13 +320,13 @@ impl Focus {
 
     /// Bring the caller's current tab to the front: Playwright evaluates a marker in that tab, the bridge sees which
     /// tab the evaluation goes to, brings it forward and rewrites the marker to say so. One at a time.
-    async fn show<W: AsyncWrite + Unpin>(&self, stdin: &tokio::sync::Mutex<W>) -> Result<(), String> {
-        use crate::browser_bridge::{FOCUSED, PENDING, REFUSED, marker};
+    async fn show<W: AsyncWrite + Unpin>(&self, stdin: &tokio::sync::Mutex<W>, window: bool) -> Result<(), String> {
+        use crate::browser_bridge::{FOCUSED, PENDING, REFUSED, WINDOW, marker};
         let mut replies = self.replies.lock().await;
         let n = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let id = format!("fleetlayer-focus-{n}");
         let call = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "browser_evaluate",
-            "arguments": {"function": format!("() => '{}'", marker(&self.key, n, PENDING))}}});
+            "arguments": {"function": format!("() => '{}'", marker(&self.key, n, if window { WINDOW } else { PENDING }))}}});
         {
             let mut w = stdin.lock().await;
             if w.write_all(format!("{call}\n").as_bytes()).await.is_err() || w.flush().await.is_err() {
@@ -374,18 +379,23 @@ impl Focus {
     async fn answer<W: AsyncWrite + Unpin>(
         &self,
         stdin: &tokio::sync::Mutex<W>,
-        id: Value,
+        call: &str,
         node: &str,
         tool: &str,
         caller: &str,
     ) -> String {
-        let reply = match self.show(stdin).await {
+        let call = serde_json::from_str::<Value>(call).unwrap_or_default();
+        let id = call["id"].clone();
+        let window = call["params"]["arguments"]["window"] == true;
+        let reply = match self.show(stdin, window).await {
             Ok(()) => {
                 tracing::info!(tool = %tool, caller = %caller, "brought the caller's tab to the front");
                 serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text",
-                    "text": format!("Your current tab is now in front in the person's browser on {node}. It stays \
-                        where they can see it until they switch away; your other tabs, and tabs you open from now on, \
-                        still open in the background.")}]}})
+                    "text": format!("Your current tab is now the one showing in its window of the person's browser on \
+                        {node}{}. It stays there until they switch away; your other tabs, and tabs you open from now \
+                        on, still open in the background.",
+                        if window { ", and the browser was asked to come in front of their other apps" }
+                        else { ". The browser itself stayed where it was (behind the app they're using, if it was)" })}]}})
             }
             Err(why) => {
                 tracing::warn!(tool = %tool, caller = %caller, "couldn't bring the caller's tab to the front: {why}");
@@ -1119,12 +1129,11 @@ async fn mcp_pipe<R, W, S>(
                     let Some(f) = focus.clone() else { continue };
                     // Reaching the tab starts the server and its browser connection, like any call.
                     used.set(true);
-                    let id = serde_json::from_str::<Value>(&text).map(|v| v["id"].clone()).unwrap_or_default();
                     let (out_tx, stdin) = (out_tx.clone(), stdin.clone());
                     let (node_name, tool, caller) = (node_name.clone(), tool.clone(), caller.clone());
                     // In a task of its own: the first call waits for the browser, and other calls go on meanwhile.
                     checks.spawn(async move {
-                        let reply = f.answer(&stdin, id, &node_name, &tool, &caller).await;
+                        let reply = f.answer(&stdin, &text, &node_name, &tool, &caller).await;
                         let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
                     });
                 }
@@ -1165,7 +1174,7 @@ async fn mcp_pipe<R, W, S>(
                                 tracing::info!(tool = %tool, caller = %caller, call = %n, "tool call (checked)");
                                 used.set(true);
                                 if let Some(f) = shows {
-                                    let reply = f.answer(&stdin, g.id.clone(), &node.name, &tool, &caller).await;
+                                    let reply = f.answer(&stdin, &line, &node.name, &tool, &caller).await;
                                     let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
                                     return;
                                 }
@@ -1832,12 +1841,21 @@ mod liveness_tests {
         let r = f.reply().await;
         assert_eq!(r["id"], 5);
         assert!(r["result"]["isError"].is_null(), "{r}");
-        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("now in front"), "{r}");
+        let said = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(said.contains("now the one showing") && said.contains("stayed where it was"), "{r}");
         assert!(!r.to_string().contains("k9"), "the key stays with the node: {r}");
+        // With the window asked for, the marker says so and the bridge brings the browser's app forward.
+        f.send(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"browser_focus","arguments":{"window":true}}}"#).await;
+        let r = f.reply().await;
+        assert_eq!(r["id"], 6);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("in front of their other apps"), "{r}");
         // It reached the tab through the server (an evaluation carrying the marker), so there's a tab to clean up.
         let log = f.leave().await;
         let sent = crate::browser_bridge::marker("k9", 1, crate::browser_bridge::PENDING);
-        assert!(log.contains("browser_evaluate") && log.contains(&sent), "{log}");
+        assert!(log.contains("browser_evaluate") && log.contains(&format!("{sent}'")), "{log}");
+        let window = crate::browser_bridge::marker("k9", 2, crate::browser_bridge::WINDOW);
+        assert!(log.contains(&window), "{log}");
+        assert_eq!(tool["inputSchema"]["properties"]["window"]["type"], "boolean");
         assert!(!log.contains("k9"), "the key itself isn't in what the page is given: {log}");
         assert!(!log.contains("browser_focus"), "the server never hears of the tool: {log}");
         assert_eq!(log.matches("fleetlayer-close-").count(), 1, "{log}");

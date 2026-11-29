@@ -27,8 +27,9 @@ Most releases need only the installer or a node's own update. These need more, o
   in the browser tool's arguments, agents' tabs open behind the tab you're in, and Chrome stays behind the app you're
   using. A hidden tab used to be useless to an agent (Chrome drops its clicks and keys), so the node's Chrome opener
   now starts a small bridge on each connection that turns on focus emulation for the session's tabs: clicks, typing
-  and screenshots work there. The node adds a `browser_focus` tool that brings a session's current tab to the front,
-  for when you asked to see or use it. Nothing in Playwright MCP or its extension is changed. To get it: add
+  and screenshots work there. The node adds a `browser_focus` tool that makes a session's current tab the one
+  showing in its window, for when you asked to see or use it; with `window: true` Chrome also comes in front of your
+  other apps (on a Mac). Nothing in Playwright MCP or its extension is changed. To get it: add
   `"--background"` to the tool's `args:` in node.yaml (the [browser guide](guides/browser.md)); the first connection
   after upgrading rewrites `~/.local/state/fleetlayer/open-chrome`.
 

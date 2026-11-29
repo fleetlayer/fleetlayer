@@ -32,12 +32,16 @@ renews while you use it.
 - **Your tabs open and work in the background.** The person keeps the tab they're in, and Chrome stays behind
   whatever app they're using. Everything works there: clicking, typing, snapshots, screenshots. You never need a tab
   in front to do your own work, and `browser_tabs` with `select` only changes which tab your calls go to.
-- **`browser_focus` puts your current tab in front of the person.** It takes the tab they were in off their screen, so
-  call it only when:
+- **`browser_focus` makes your current tab the one showing in its Chrome window** (and that window Chrome's front
+  one). Chrome stays behind the app they're using, and their keyboard stays where it was. It takes the tab they had
+  there off their screen, so call it only when:
   - they asked to see or use the tab ("open the form so I can fill it in", "show me", a sign-in, a 2FA prompt or a
     credential they have to create themselves), or
   - they're at their desk waiting on this tab. If you can't tell, `fleetlayer presence` says whether they're there;
     when they're away or asleep, leave the tab in the background and tell them where it is (your tab group's name).
+
+  Pass `window: true` only when they asked to see it right now ("bring it up", "show me now"): on a Mac it also puts
+  Chrome in front of the app they're using, which takes their keyboard away from what they were typing.
 
   Get the page ready first (navigate, fill in what you can), then call it once, and say in your reply what you put in
   front and what's left for them to do. If the tool isn't in your list, the sharing machine doesn't offer it: tell the

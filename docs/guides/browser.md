@@ -186,7 +186,11 @@ and passes their messages through unchanged, adding two of its own:
   tab then renders and takes clicks and keys like the one in front: clicking, typing, hovering, the clipboard,
   snapshots and screenshots all work while you stay in your own tab.
 - **`Page.bringToFront` when the agent calls `browser_focus`.** The node adds that tool to the browser's list. It
-  brings the session's current tab to the front and takes no arguments. Agents are told (in the tool's description and
+  makes the session's current tab the one showing in its Chrome window, and that window Chrome's front one. Chrome
+  itself stays where it is: behind the app you're using, if it was, with your keyboard still there. (If you're in
+  another Chrome window at that moment, the tab's window does come in front of it: Chrome has no call the extension
+  offers that switches a tab without that.) With `window: true` the bridge also brings Chrome in front of your other
+  apps (`open -b com.google.Chrome`, on a Mac), for when you asked to see the tab right now. Agents are told (in the tool's description and
   the `fleetlayer-browser` skill) to call it only when you asked to see or use the tab (to fill in a form, sign in,
   create a credential) or are at your desk waiting for it. To take it away from agents altogether, add it to
   `tools: deny:`; if you list the tools agents may use (`tools: allow:`), add it there to offer it. On a tool with
