@@ -661,6 +661,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(link::sync_approved(app.clone()));
             tokio::spawn(windows::run(app.clone()));
             tokio::spawn(status::prune_events(app.clone()));
+            tokio::spawn(status::resume_pending(app.clone()));
             tokio::spawn(watches::run(app.clone()));
             if !policy_files.is_empty() {
                 // Applied before the server answers, so it never decides with an older policy than the file's.

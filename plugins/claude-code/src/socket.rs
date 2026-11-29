@@ -31,6 +31,9 @@ pub struct Registration {
     pub peer_protocol: Option<u64>,
     #[serde(default)]
     pub messaging_socket_path: Option<String>,
+    /// When the process started, in milliseconds since the epoch.
+    #[serde(default)]
+    pub started_at: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -355,6 +358,7 @@ mod tests {
             name: None,
             peer_protocol: Some(0),
             messaging_socket_path: Some("/x".into()),
+            started_at: None,
         };
         assert!(matches!(send(home.path(), &reg, "x", "y").await, Err(SendError::NoChannel(_))));
     }

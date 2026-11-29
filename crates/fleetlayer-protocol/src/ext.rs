@@ -387,6 +387,10 @@ pub struct SessionMeta {
     /// plane reads it when the session starts working, for the `session.status` event's cause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
+    /// When the agent's process started, as its harness plugin knows it (Claude Code's registration). A start uses it
+    /// to tell the session it opened from one that was running before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<Timestamp>,
 }
 
 /// An event delivered to a plugin that subscribes to its channel: the event as published, never rendered as text.
@@ -545,7 +549,8 @@ impl SessionMeta {
             resume_command,
             deliverable,
             background,
-            turn
+            turn,
+            started_at
         );
         // A prompt cleared (`null`) is gone, not unknown.
         if let Some(p) = &update.prompt {

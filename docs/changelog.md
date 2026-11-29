@@ -37,10 +37,12 @@ Most releases need only the installer or a node's own update. These need more, o
   harness (Claude Code) could list a new session before the session manager (herdr) tied its pane to it; when the
   two records merged, the merged one lost the harness's channel, so messages to it were refused (`-32010` with typing
   off), and its parent got a false "has gone" notice. The merge now keeps both halves in any order;
-  `fleetlayer session start` finds the session through the harness and prints its ID; a first prompt typed in whose
-  turn doesn't start within 20 seconds gets one more Enter; harness plugins are read again every three minutes as a
-  backstop; and a session counts as gone only when its session manager says it ended or it stays missing from a
-  linked node's list for 30 seconds. Upgrade nodes and the control plane: either one alone fixes part of it.
+  `fleetlayer session start` finds the session through the harness when nothing else could be it and prints its ID,
+  and refuses a second start of a tab that's still starting; a first prompt left unsent in Claude Code's input line
+  (idle, no dialog, the line reading exactly as the prompt) gets one Enter after 20 seconds; harness plugins are read
+  again every three minutes as a backstop; and a session counts as gone only when its session manager says it ended
+  or it stays missing from a linked node's list for 30 seconds, checked again after a control plane restart. Upgrade
+  nodes, their Claude Code plugin and the control plane: each alone fixes part of it.
 
 ## v0.4.5 (29 November 2026)
 

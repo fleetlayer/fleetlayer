@@ -173,9 +173,30 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
+/// Tabs a start on this node is opening now, from its checks until its session is listed.
+static STARTING: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
+/// A tab held for one start: two starts of the same tab at once would each take the other's session for its own.
+struct Starting(String);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.lock().expect("starting").remove(&self.0);
+    }
+}
+
+fn claim_tab(tab: &str) -> Result<Starting, RpcError> {
+    if !STARTING.lock().expect("starting").insert(tab.to_string()) {
+        return Err(RpcError::refused(format!("a session is already starting in a tab named {tab}")));
+    }
+    Ok(Starting(tab.to_string()))
+}
+
 /// Start or resume a session on this node.
 pub async fn here(node: &Arc<Node>, spec: StartSpec) -> Result<SessionStarted, RpcError> {
     let plan = plan(node, &spec).await?;
+    // Held until the session is listed (or the start gives up): a second start of this tab is refused meanwhile.
+    let _starting = claim_tab(&plan.tab)?;
     let manager = manager(node).await?;
     let peer = manager.peer().await.ok_or_else(|| RpcError::refused(format!("{} isn't running", manager.name())))?;
     // Trusting the folder comes last before opening (the agent reads it as it starts), and is taken back if the
@@ -204,16 +225,16 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec) -> Result<SessionStarted, R
             });
         }
     };
-    let session_id = listed(node, &opened, &plan, &before, changes)
+    let session_id = listed(node, manager.name(), &opened, &plan, &before, opened_at, changes)
         .await
         .or(opened.session_id.clone())
         .filter(|id| !id.starts_with('@'));
     if let Some(e) = &opened.prompt_error {
         tracing::warn!(tab = %plan.tab, "the session started but its first prompt didn't go in: {e}");
-    } else if spec.prompt.is_some()
+    } else if let Some(prompt) = spec.prompt.clone()
         && let Some(id) = session_id.clone()
     {
-        tokio::spawn(make_sure_submitted(node.clone(), id, opened_at));
+        tokio::spawn(make_sure_submitted(node.clone(), id, opened_at, prompt));
     }
     Ok(SessionStarted {
         node: node.name.clone(),
@@ -472,9 +493,11 @@ async fn manager(node: &Node) -> Result<std::sync::Arc<crate::plugins::PluginHan
 /// joins to the pane's record so it has both the session manager and the harness's channel at once.
 async fn listed(
     node: &Node,
+    manager: &str,
     opened: &OpenedSession,
     plan: &Plan,
     before: &HashSet<String>,
+    opened_at: jiff::Timestamp,
     mut changes: tokio::sync::broadcast::Receiver<crate::sessions::Change>,
 ) -> Option<String> {
     let find = || async {
@@ -488,8 +511,9 @@ async fn listed(
             return at_address;
         }
         let all = node.registry.all().await;
-        if let Some(id) = harness_match(&all, plan, before) {
-            node.registry.join(&ext::unnamed_session_id(&opened.address), &id).await;
+        if let Some(id) = harness_match(&all, plan, before, opened_at)
+            && node.registry.join(manager, &ext::unnamed_session_id(&opened.address), &id).await
+        {
             return Some(id);
         }
         at_address
@@ -513,21 +537,30 @@ async fn listed(
     }
 }
 
-/// The one session a harness plugin listed since the start that has no session manager yet and runs this start's
-/// harness under its tab's name (Claude Code's `--name`) in its folder.
-fn harness_match(all: &[Session], plan: &Plan, before: &HashSet<String>) -> Option<String> {
-    let mut found = all.iter().filter(|s| {
-        s.running()
-            && !before.contains(&s.session_id)
-            && !s.session_id.starts_with('@')
-            && s.harness_plugin.is_some()
-            && s.manager.is_none()
-            && s.meta.harness.as_deref() == Some(plan.harness.as_str())
-            && (s.title.as_deref() == Some(plan.tab.as_str()) || s.tab() == Some(plan.tab.as_str()))
-            && s.cwd.as_deref().is_some_and(|c| same_dir(c, &plan.cwd))
-    });
-    let first = found.next()?;
-    found.next().is_none().then(|| first.session_id.clone())
+/// The session a harness plugin listed for this start before its session manager tied the pane to an ID: this
+/// start's harness under the tab's name (Claude Code's `--name`) in its folder, with no session manager yet. Nothing
+/// proves which pane an agent runs in, so only an unambiguous one: the only such session running, new since the
+/// start, and started (as its harness says) after the pane was asked for. Otherwise the start waits for the session
+/// manager to name the pane.
+fn harness_match(all: &[Session], plan: &Plan, before: &HashSet<String>, opened_at: jiff::Timestamp) -> Option<String> {
+    let alike: Vec<&Session> = all
+        .iter()
+        .filter(|s| {
+            s.running()
+                && !s.session_id.starts_with('@')
+                && s.harness_plugin.is_some()
+                && s.manager.is_none()
+                && s.meta.harness.as_deref() == Some(plan.harness.as_str())
+                && (s.title.as_deref() == Some(plan.tab.as_str()) || s.tab() == Some(plan.tab.as_str()))
+                && s.cwd.as_deref().is_some_and(|c| same_dir(c, &plan.cwd))
+        })
+        .collect();
+    match alike[..] {
+        [s] if !before.contains(&s.session_id) && s.meta.started_at.is_some_and(|t| t >= opened_at) => {
+            Some(s.session_id.clone())
+        }
+        _ => None,
+    }
 }
 
 fn same_dir(a: &str, b: &str) -> bool {
@@ -542,10 +575,30 @@ fn turn_started(s: &Session, since: jiff::Timestamp) -> bool {
         || s.meta.turn.as_ref().is_some_and(|t| t.at >= since)
 }
 
+/// Whether the start may press Enter for the first prompt it typed: only into a Claude Code session known to be idle,
+/// on no prompt or dialog, whose input line reads exactly as that prompt. Anything else (a startup dialog whose first
+/// option Enter would choose, someone's own typing, an empty line, a state nobody can read) is left alone.
+fn may_press_enter(s: &Session, input: Option<&str>, prompt: &str) -> bool {
+    s.running()
+        && s.meta.status == Some(fleetlayer_protocol::ext::Status::Idle)
+        && s.meta.blocked_prompt().is_none()
+        && s.meta.harness.as_deref() == Some("claude")
+        && input.is_some_and(|i| !i.trim().is_empty() && crate::act::reads_as(i, prompt))
+}
+
+/// The session and its input line as they are now, if Enter may be pressed for `prompt`.
+async fn ready_for_enter(node: &Node, id: &str, prompt: &str) -> Option<(Session, fleetlayer_plugin::Peer)> {
+    let s = node.registry.get(id).await?;
+    let peer = node.plugin(s.manager.as_deref()?)?.peer().await?;
+    let shown = crate::act::screen(&peer, s.manager_session_id(), true).await.ok()?;
+    let input = crate::act::input_line(&shown);
+    may_press_enter(&s, input.as_deref(), prompt).then_some((s, peer))
+}
+
 /// The first prompt was typed in: if the session shows no sign of its turn starting soon after, the key that submits
-/// it was lost (seen under heavy load, the text left in the agent's input box), so press Enter once. An empty input
-/// box ignores it.
-async fn make_sure_submitted(node: Arc<Node>, id: String, since: jiff::Timestamp) {
+/// it may have been lost (seen under heavy load: the text left in the agent's input box). Enter is pressed once, and
+/// only when [`may_press_enter`] holds, checked twice, the second time right before the key.
+async fn make_sure_submitted(node: Arc<Node>, id: String, since: jiff::Timestamp, prompt: String) {
     let mut changes = node.registry.subscribe();
     let started = async {
         loop {
@@ -560,17 +613,12 @@ async fn make_sure_submitted(node: Arc<Node>, id: String, since: jiff::Timestamp
     if tokio::time::timeout(SUBMITTED_WITHIN, started).await.is_ok() {
         return;
     }
-    let Some(s) = node.registry.get(&id).await.filter(Session::running) else { return };
-    if turn_started(&s, since) {
+    if ready_for_enter(&node, &id, &prompt).await.is_none() {
+        tracing::info!(session = %id, "the first prompt's turn didn't start, and its input line isn't safe to submit");
         return;
     }
-    let Some(peer) = (match s.manager.as_deref().and_then(|m| node.plugin(m)) {
-        Some(p) => p.peer().await,
-        None => None,
-    }) else {
-        return;
-    };
-    tracing::warn!(session = %id, "the first prompt was typed in but its turn didn't start; pressing Enter once");
+    let Some((s, peer)) = ready_for_enter(&node, &id, &prompt).await else { return };
+    tracing::warn!(session = %id, "the first prompt sits unsent in the input line; pressing Enter once");
     let keys = ext::SessionKeys {
         session_id: s.manager_session_id().to_string(),
         steps: vec![ext::KeyStep::Key("enter".into())],
@@ -654,10 +702,8 @@ mod tests {
         assert!(model_args("gemini", Some("x"), Some("high")).is_err());
     }
 
-    #[test]
-    fn a_start_finds_the_harnesss_new_session_before_the_pane_is_named() {
-        let plan = Plan { tab: "t".into(), cwd: "/w".into(), harness: "claude".into(), args: vec![] };
-        let claude = |id: &str, title: &str, cwd: &str| Session {
+    fn claude(id: &str, title: &str, cwd: &str, started_at: jiff::Timestamp) -> Session {
+        Session {
             session_id: id.into(),
             manager: None,
             harness_plugin: Some("claude-code".into()),
@@ -668,24 +714,77 @@ mod tests {
             meta: fleetlayer_protocol::ext::SessionMeta {
                 harness: Some("claude".into()),
                 deliverable: Some(true),
+                started_at: Some(started_at),
                 ..Default::default()
             },
             ended: None,
-        };
+            merged: false,
+        }
+    }
+
+    #[test]
+    fn a_start_finds_the_harnesss_new_session_only_when_nothing_else_could_be_it() {
+        let plan = Plan { tab: "t".into(), cwd: "/w".into(), harness: "claude".into(), args: vec![] };
+        let opened = jiff::Timestamp::now();
+        let after = opened + jiff::SignedDuration::from_secs(2);
+        let earlier = opened - jiff::SignedDuration::from_secs(2);
         let none = HashSet::new();
-        assert_eq!(harness_match(&[claude("s1", "t", "/w")], &plan, &none).as_deref(), Some("s1"));
-        assert_eq!(harness_match(&[claude("s1", "other", "/w")], &plan, &none), None, "another tab's name");
-        assert_eq!(harness_match(&[claude("s1", "t", "/elsewhere")], &plan, &none), None, "another folder");
-        let before: HashSet<String> = ["s1".to_string()].into();
-        assert_eq!(harness_match(&[claude("s1", "t", "/w")], &plan, &before), None, "listed before the start");
-        let mut managed = claude("s1", "t", "/w");
+        let m = |all: &[Session], before: &HashSet<String>| harness_match(all, &plan, before, opened);
+        assert_eq!(m(&[claude("s1", "t", "/w", after)], &none).as_deref(), Some("s1"));
+        assert_eq!(m(&[claude("s1", "other", "/w", after)], &none), None, "another tab's name");
+        assert_eq!(m(&[claude("s1", "t", "/elsewhere", after)], &none), None, "another folder");
+        let mut managed = claude("s1", "t", "/w", after);
         managed.manager = Some("herdr".into());
-        assert_eq!(harness_match(&[managed], &plan, &none), None, "already tied to a pane");
-        assert_eq!(
-            harness_match(&[claude("s1", "t", "/w"), claude("s2", "t", "/w")], &plan, &none),
-            None,
-            "two candidates: neither"
-        );
+        assert_eq!(m(&[managed], &none), None, "already tied to a pane");
+        // A person's own `claude --name t` in the same folder: running before the start, or started before the pane
+        // was asked for, or beside the start's own.
+        let before: HashSet<String> = ["s0".to_string()].into();
+        assert_eq!(m(&[claude("s0", "t", "/w", earlier)], &before), None, "listed before the start");
+        assert_eq!(m(&[claude("s0", "t", "/w", earlier), claude("s1", "t", "/w", after)], &before), None, "two");
+        assert_eq!(m(&[claude("s1", "t", "/w", earlier)], &none), None, "started before the pane");
+        assert_eq!(m(&[claude("s1", "t", "/w", after), claude("s2", "t", "/w", after)], &none), None, "two new");
+        let mut unknown = claude("s1", "t", "/w", after);
+        unknown.meta.started_at = None;
+        assert_eq!(m(&[unknown], &none), None, "a harness that doesn't say when it started");
+    }
+
+    #[test]
+    fn two_starts_of_one_tab_never_run_at_once() {
+        let first = claim_tab("concurrent").unwrap();
+        let e = claim_tab("concurrent").err().unwrap();
+        assert!(e.message.contains("already starting"), "{e:?}");
+        assert!(claim_tab("another").is_ok(), "other tabs aren't held");
+        drop(first);
+        assert!(claim_tab("concurrent").is_ok(), "free again once the first start is done");
+    }
+
+    #[test]
+    fn enter_goes_in_only_for_the_prompt_sitting_unsent() {
+        use fleetlayer_protocol::ext::{BlockedPrompt, Status};
+        let prompt = "Message from p (n) via Fleetlayer:\n\nReply ok.";
+        let mut s = claude("s1", "t", "/w", jiff::Timestamp::now());
+        s.meta.status = Some(Status::Idle);
+        let shown = "Message from p (n) via Fleetlayer: Reply ok.";
+        assert!(may_press_enter(&s, Some(shown), prompt));
+        assert!(!may_press_enter(&s, Some(""), prompt), "an empty line");
+        assert!(!may_press_enter(&s, Some("something else"), prompt), "someone's own typing");
+        assert!(!may_press_enter(&s, Some(&format!("{shown} and more")), prompt), "the prompt and more");
+        assert!(!may_press_enter(&s, None, prompt), "no input line: a dialog or a menu");
+        for status in [None, Some(Status::Unknown), Some(Status::Working), Some(Status::Blocked), Some(Status::Done)] {
+            let mut other = s.clone();
+            other.meta.status = status;
+            assert!(!may_press_enter(&other, Some(shown), prompt), "{status:?}");
+        }
+        let mut dialog = s.clone();
+        let p: BlockedPrompt = serde_json::from_value(
+            serde_json::json!({"id": "p1", "kind": "permission", "at": "2026-11-29T00:00:00Z", "source": "hook"}),
+        )
+        .unwrap();
+        dialog.meta.prompt = Some(Some(p));
+        assert!(!may_press_enter(&dialog, Some(shown), prompt), "a prompt or dialog showing");
+        let mut codex = s.clone();
+        codex.meta.harness = Some("codex".into());
+        assert!(!may_press_enter(&codex, Some(shown), prompt), "only Claude Code");
     }
 
     #[test]

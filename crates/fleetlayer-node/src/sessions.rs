@@ -29,6 +29,10 @@ pub struct Session {
     pub updated_at: Option<Timestamp>,
     pub meta: SessionMeta,
     pub ended: Option<Ended>,
+    /// Made from two records (a session manager's unnamed `@<pane>` and a harness's): a harness list that gives it
+    /// back a harness it lost is worth a warning.
+    #[serde(skip)]
+    pub merged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -143,6 +147,17 @@ fn merge_unnamed(to: &mut Session, mut from: Session, manager_id: Option<String>
     to.meta.harness = to.meta.harness.take().or(harness);
     to.meta.named = Some(true);
     to.ended = from.ended;
+    to.merged = true;
+}
+
+/// Whether two records say they run different agents (each names its harness, and they differ).
+fn other_agents(a: &Session, b: &Session) -> bool {
+    a.meta.harness.as_deref().is_some_and(|x| b.meta.harness.as_deref().is_some_and(|y| x != y))
+}
+
+/// Who an alias came from besides a harness plugin's own names: a session manager's rename, a start's join.
+fn manager_alias(owner: &str) -> bool {
+    owner.starts_with("renamed:") || owner.starts_with("start:")
 }
 
 fn meta_of(info: &SessionInfo) -> SessionMeta {
@@ -202,6 +217,7 @@ impl Registry {
                 None => {
                     from.manager_id = Some(std::mem::replace(&mut from.session_id, info.session_id.clone()));
                     from.meta.named = Some(true);
+                    from.merged = true;
                     sessions.insert(info.session_id.clone(), from);
                 }
             }
@@ -215,8 +231,18 @@ impl Registry {
         let mut repaired = vec![];
         let now = Timestamp::now();
         let mut sessions = self.sessions.write().await;
+        self.prune_aliases(&sessions);
         // For a manager's list: the ID it used for each entry, where an alias names it otherwise.
         let mut manager_ids: std::collections::HashMap<String, String> = Default::default();
+        if role == Role::Manager {
+            // A session the manager lists under its real ID needs no rename or join of its own any more.
+            let real: std::collections::HashSet<&str> =
+                list.iter().map(|i| i.session_id.as_str()).filter(|i| !i.starts_with('@')).collect();
+            self.aliases
+                .lock()
+                .expect("aliases")
+                .retain(|_, (to, owner)| !(manager_alias(owner) && real.contains(to.as_str())));
+        }
         match role {
             Role::Manager => list.iter_mut().for_each(|i| {
                 let named = self.named(&i.session_id);
@@ -239,8 +265,8 @@ impl Registry {
                 updated_at: None,
                 meta: SessionMeta::default(),
                 ended: None,
+                merged: false,
             });
-            let fresh = entry.manager.is_none() && entry.harness_plugin.is_none() && entry.ended.is_none();
             match role {
                 Role::Manager => {
                     entry.manager = Some(plugin.into());
@@ -283,10 +309,7 @@ impl Registry {
                     // The harness plugin knows this session (its transcript, its prompts) whether or not it has a
                     // channel into it; one without (`deliverable: false`) answers a delivery with NO_CHANNEL, and the
                     // node types the message in.
-                    if !fresh
-                        && (entry.harness_plugin.is_none()
-                            || (entry.meta.deliverable.is_none() && meta.deliverable.is_some()))
-                    {
+                    if entry.merged && entry.harness_plugin.is_none() {
                         repaired.push(info.session_id.clone());
                     }
                     entry.harness_plugin = Some(plugin.to_string());
@@ -297,6 +320,7 @@ impl Registry {
                         entry.meta.background = meta.background.clone();
                     }
                     take_turn(&mut entry.meta.turn, meta.turn.clone());
+                    entry.meta.started_at = meta.started_at.or(entry.meta.started_at);
                     if entry.manager.is_none() {
                         entry.cwd = info.cwd.or(entry.cwd.take());
                         entry.meta.harness = meta.harness.or(entry.meta.harness.take());
@@ -326,17 +350,21 @@ impl Registry {
         repaired
     }
 
-    /// Forget the names of sessions no longer running here, so a pane reused later isn't taken for them.
+    /// Forget the names of sessions that aren't running here (missing, or ended), so an agent started later in the
+    /// same pane isn't taken for them.
     fn prune_aliases(&self, sessions: &BTreeMap<String, Session>) {
         self.aliases
             .lock()
             .expect("aliases")
-            .retain(|_, (real, _)| sessions.get(real).is_none_or(|s| s.ended.is_none()));
+            .retain(|_, (real, _)| sessions.get(real).is_some_and(|s| s.ended.is_none()));
     }
 
-    /// A plugin stopped: forget what only it reported.
+    /// A plugin stopped: forget what only it reported, and the names it gave or that were given to its panes (a
+    /// restarted session manager may number its panes again).
     pub async fn plugin_gone(&self, plugin: &str) {
         let mut sessions = self.sessions.write().await;
+        let (renamed, start) = (format!("renamed:{plugin}"), format!("start:{plugin}"));
+        self.aliases.lock().expect("aliases").retain(|_, (_, o)| *o != plugin && *o != renamed && *o != start);
         sessions.retain(|_, s| {
             if s.manager.as_deref() == Some(plugin) {
                 s.manager = None;
@@ -370,6 +398,7 @@ impl Registry {
                     updated_at: None,
                     meta: SessionMeta::default(),
                     ended: None,
+                    merged: false,
                 })
             }
             None => return false,
@@ -429,6 +458,8 @@ impl Registry {
         let id = self.named(&e.session_id);
         let mut sessions = self.sessions.write().await;
         let Some(s) = sessions.get_mut(&id) else { return };
+        // Whatever starts in its pane next is another session.
+        self.aliases.lock().expect("aliases").retain(|_, (to, _)| *to != id);
         s.ended = Some(Ended { at: e.at, how: e.how.clone() });
         s.meta.running = Some(false);
         if let How::AgentExited { final_status: Some(st), .. } = &e.how {
@@ -439,18 +470,36 @@ impl Registry {
         self.emit(Change::Updated { session });
     }
 
-    /// Session manager `plugin` tied its unnamed session `from` (`@<pane>`) to the harness's ID `to`. When the harness
-    /// listed `to` already, the two records merge, keeping both halves (`merge_unnamed`); the session didn't go away,
-    /// so watchers hear it was renamed, not removed.
+    /// Session manager `plugin` says its session `from` is now `to`: an unnamed one (`@<pane>`) that got its harness's
+    /// ID, or a session that took a new ID in the same pane (Claude Code's `/clear`). When a harness plugin listed `to`
+    /// already, the two records merge, keeping both halves (`merge_unnamed`), unless they say they run different
+    /// agents. The session didn't go away, so watchers hear it was renamed, not removed.
     pub async fn renamed(&self, plugin: &str, from: &str, to: &str) {
         if from == to {
             return;
         }
         let mut sessions = self.sessions.write().await;
+        {
+            let mut aliases = self.aliases.lock().expect("aliases");
+            // Names that led to `from` lead to `to` now; a list the manager took before it knew the name still lands
+            // on the named session.
+            for v in aliases.values_mut() {
+                if v.0 == from {
+                    v.0 = to.to_string();
+                }
+            }
+            if from.starts_with('@') {
+                aliases.insert(from.into(), (to.into(), format!("renamed:{plugin}")));
+            }
+        }
         let Some(mut s) = sessions.remove(from) else { return };
-        // A list the manager took before it knew the name still lands on the named session.
-        if from.starts_with('@') {
-            self.aliases.lock().expect("aliases").insert(from.into(), (to.into(), format!("renamed:{plugin}")));
+        if let Some(other) = sessions.get(to)
+            && other_agents(&s, other)
+        {
+            tracing::warn!(from, to, "{plugin} renamed a session onto one that runs another agent; left as it was");
+            self.aliases.lock().expect("aliases").retain(|k, _| k != from);
+            sessions.insert(from.into(), s);
+            return;
         }
         let merged = match sessions.remove(to) {
             Some(mut harness) => {
@@ -471,16 +520,24 @@ impl Registry {
         self.emit(Change::Updated { session });
     }
 
-    /// The unnamed session `unnamed` (`@<pane>`) is the harness's session `id`, as the start that opened the pane
-    /// found out (the harness listed it under its own ID before the session manager tied the pane to it). The two
-    /// records merge now, and the manager's later lists by the unnamed ID land on `id` until it learns the name.
-    pub async fn join(&self, unnamed: &str, id: &str) {
+    /// The unnamed session `unnamed` (`@<pane>`) of session manager `manager` is the harness's session `id`, as the
+    /// start that opened the pane found out (the harness listed it under its own ID before the manager tied the pane
+    /// to it). The two records merge now, and the manager's later lists by the unnamed ID land on `id` until it lists
+    /// it by its real ID. Refused (false) when `id` has a session manager already or runs another agent.
+    pub async fn join(&self, manager: &str, unnamed: &str, id: &str) -> bool {
         if !unnamed.starts_with('@') || unnamed == id {
-            return;
+            return false;
         }
         let mut sessions = self.sessions.write().await;
-        let Some(mut to) = sessions.remove(id) else { return };
-        self.aliases.lock().expect("aliases").insert(unnamed.into(), (id.into(), "start".into()));
+        let Some(target) = sessions.get(id) else { return false };
+        if target.manager.is_some() || target.ended.is_some() {
+            return false;
+        }
+        if sessions.get(unnamed).is_some_and(|from| other_agents(from, target)) {
+            return false;
+        }
+        let mut to = sessions.remove(id).expect("checked");
+        self.aliases.lock().expect("aliases").insert(unnamed.into(), (id.into(), format!("start:{manager}")));
         let from = sessions.remove(unnamed);
         let moved = from.is_some();
         if let Some(from) = from {
@@ -493,6 +550,7 @@ impl Registry {
             self.emit(Change::Removed { session_id: unnamed.into(), renamed_to: Some(id.into()) });
         }
         self.emit(Change::Updated { session });
+        true
     }
 
     /// Running sessions matching a human address (`tab`) or a session ID.
@@ -780,7 +838,7 @@ mod tests {
         r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
         r.replace("herdr", Role::Manager, vec![pane()]).await;
         let mut rx = r.subscribe();
-        r.join("@w5:p70", "2a8e").await;
+        assert!(r.join("herdr", "@w5:p70", "2a8e").await);
         assert_eq!(renamed_change(&mut rx).as_deref(), Some("2a8e"));
         assert_both_halves(&r, Some("@w5:p70")).await;
         assert_eq!(r.get("2a8e").await.unwrap().manager_session_id(), "@w5:p70", "herdr is asked by the pane");
@@ -791,18 +849,26 @@ mod tests {
         // Joined before herdr listed the pane at all: its first list lands on the session.
         let r = Registry::default();
         r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
-        r.join("@w5:p70", "2a8e").await;
+        assert!(r.join("herdr", "@w5:p70", "2a8e").await);
         r.replace("herdr", Role::Manager, vec![pane()]).await;
         assert_both_halves(&r, Some("@w5:p70")).await;
     }
 
     #[tokio::test]
-    async fn a_relist_says_which_sessions_got_their_harness_back() {
+    async fn a_relist_says_which_merged_sessions_got_their_harness_back() {
         let r = Registry::default();
         assert!(r.replace("claude-code", Role::Harness, vec![claude_code()]).await.is_empty(), "new: nothing lacked");
         r.replace("herdr", Role::Manager, vec![pane_named()]).await;
-        assert!(r.replace("claude-code", Role::Harness, vec![claude_code()]).await.is_empty(), "nothing lost");
-        // A record that lost the harness's half (as an older node's merge did) gets it back, and says so.
+        assert!(r.replace("claude-code", Role::Harness, vec![claude_code()]).await.is_empty(), "an ordinary listing");
+        // A session the manager listed first gains its harness on the harness's first list: nothing to warn about.
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![pane_named()]).await;
+        assert!(r.replace("claude-code", Role::Harness, vec![claude_code()]).await.is_empty(), "first listing");
+        // A merged record that lost the harness's half (as an older node's merge did) gets it back, and says so.
+        let r = Registry::default();
+        r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
+        r.replace("herdr", Role::Manager, vec![pane()]).await;
+        r.renamed("herdr", "@w5:p70", "2a8e").await;
         {
             let mut sessions = r.sessions.write().await;
             let s = sessions.get_mut("2a8e").unwrap();
@@ -810,5 +876,76 @@ mod tests {
         }
         assert_eq!(r.replace("claude-code", Role::Harness, vec![claude_code()]).await, vec!["2a8e".to_string()]);
         assert_both_halves(&r, None).await;
+    }
+
+    /// Claude Code's registration for session `id`.
+    fn claude_code_as(id: &str) -> SessionInfo {
+        let mut i = claude_code();
+        i.session_id = id.into();
+        i
+    }
+
+    #[tokio::test]
+    async fn after_clear_a_new_agent_in_the_same_pane_is_its_own_session() {
+        let r = Registry::default();
+        r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
+        r.replace("herdr", Role::Manager, vec![pane()]).await;
+        r.renamed("herdr", "@w5:p70", "2a8e").await;
+        // `/clear`: the same pane takes a new ID, a real-to-real rename. The old ID's names follow it.
+        r.replace("claude-code", Role::Harness, vec![claude_code_as("b")]).await;
+        r.renamed("herdr", "2a8e", "b").await;
+        assert!(r.get("2a8e").await.is_none());
+        let b = r.get("b").await.unwrap();
+        assert_eq!((b.manager.as_deref(), b.harness_plugin.as_deref()), (Some("herdr"), Some("claude-code")));
+        r.replace("herdr", Role::Manager, vec![pane()]).await;
+        assert!(r.get("@w5:p70").await.is_none(), "a list taken before it knew the new name lands on b");
+        assert!(r.get("b").await.unwrap().manager.is_some());
+        // The agent exits; another starts in the same pane, unnamed: it isn't b, and b's end isn't its.
+        let e = SessionEnded { session_id: "b".into(), at: Timestamp::now(), how: How::TabClosed };
+        r.ended(&e).await;
+        r.replace("claude-code", Role::Harness, vec![]).await;
+        r.replace("herdr", Role::Manager, vec![pane()]).await;
+        let new = r.get("@w5:p70").await.expect("its own record");
+        assert!(new.running() && new.harness_plugin.is_none());
+        assert!(!r.get("b").await.unwrap().running());
+        // Once the manager lists a session under its real ID, the rename's name for it is dropped too.
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![pane()]).await;
+        r.renamed("herdr", "@w5:p70", "2a8e").await;
+        r.replace("herdr", Role::Manager, vec![pane_named()]).await;
+        assert!(r.aliases.lock().unwrap().is_empty(), "{:?}", r.aliases.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_restarted_session_manager_starts_with_no_names_for_its_panes() {
+        let r = Registry::default();
+        r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
+        r.replace("herdr", Role::Manager, vec![pane()]).await;
+        assert!(r.join("herdr", "@w5:p70", "2a8e").await);
+        r.plugin_gone("herdr").await;
+        // herdr numbers its panes again; w5:p70 now runs another agent, not yet named.
+        r.replace("herdr", Role::Manager, vec![info("@w5:p70", "other", json!({"address": "w5:p70", "named": false}))])
+            .await;
+        assert_eq!(r.get("@w5:p70").await.unwrap().tab(), Some("other"), "its own record");
+        let a = r.get("2a8e").await.unwrap();
+        assert_eq!((a.manager.as_deref(), a.harness_plugin.as_deref()), (None, Some("claude-code")));
+    }
+
+    #[tokio::test]
+    async fn a_rename_or_join_never_takes_another_agents_session() {
+        let r = Registry::default();
+        let gemini = info("g1", "gem", json!({"harness": "gemini", "address": "w9:p1"}));
+        r.replace("gemini", Role::Harness, vec![gemini]).await;
+        r.replace("herdr", Role::Manager, vec![pane()]).await;
+        r.renamed("herdr", "@w5:p70", "g1").await;
+        assert!(r.get("@w5:p70").await.is_some(), "left as it was");
+        assert_eq!(r.get("g1").await.unwrap().meta.harness.as_deref(), Some("gemini"));
+        assert!(!r.join("herdr", "@w5:p70", "g1").await);
+        // Nor a session that has a session manager already.
+        let r = Registry::default();
+        r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
+        r.replace("herdr", Role::Manager, vec![pane_named(), info("@w6:p1", "t2", json!({"address": "w6:p1"}))]).await;
+        assert!(!r.join("herdr", "@w6:p1", "2a8e").await);
+        assert!(r.get("@w6:p1").await.is_some());
     }
 }

@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use fleetlayer_protocol::ext::{Event, Turn, TurnCause};
 use serde_json::{Value, json};
+use sqlx::Row;
 use tokio::sync::mpsc;
 
 use crate::App;
@@ -66,6 +67,8 @@ pub struct Change {
     dropped: u32,
     /// A `gone` for a session missing from its node's list, checked after [`GONE_CONFIRM`]: still missing.
     confirmed: bool,
+    /// The record the node said this one was renamed or merged into (`link/session_gone` with `renamedTo`).
+    renamed_to: Option<String>,
 }
 
 /// A session's status for this channel: `gone` once it has ended or stopped running.
@@ -103,18 +106,78 @@ pub fn diff(old: &[Value], new: &[Value], full: bool) -> Vec<(Option<String>, St
 }
 
 /// Whether a session that went missing from its node's list (`old`, as last pushed) is listed again among `now`,
-/// running: by its ID, by its session manager's address (merged into the harness's record), or, for an unnamed
-/// session (`@<pane>`), by its tab.
-pub fn came_back(old: &Value, now: &[Value]) -> bool {
+/// running: under its own ID, under the ID its node said it was renamed or merged into (`renamed_to`), or, for an
+/// unnamed session (`@<pane>`), as a named session at the same address in the same tab (the harness's record it merged
+/// into). Another agent that later runs in the same pane, or in a tab of the same name, isn't it.
+pub fn came_back(old: &Value, now: &[Value], renamed_to: Option<&str>) -> bool {
     let id = old["sessionId"].as_str();
     let address = old["meta"]["address"].as_str().filter(|a| !a.is_empty());
     let tab = old["meta"]["tab"].as_str().filter(|t| !t.is_empty());
     let unnamed = id.is_some_and(|i| i.starts_with('@'));
     now.iter().filter(|s| status_of(s) != "gone").any(|s| {
-        s["sessionId"].as_str() == id
-            || (address.is_some() && s["meta"]["address"].as_str() == address)
-            || (unnamed && tab.is_some() && s["meta"]["tab"].as_str() == tab)
+        let sid = s["sessionId"].as_str();
+        sid == id
+            || (renamed_to.is_some() && sid == renamed_to)
+            || (unnamed
+                && sid.is_some_and(|i| !i.starts_with('@'))
+                && address.is_some()
+                && s["meta"]["address"].as_str() == address
+                && tab.is_some()
+                && s["meta"]["tab"].as_str() == tab)
     })
+}
+
+/// Keep a `gone` waiting to be confirmed, so a control plane that restarts meanwhile still checks it.
+async fn keep_pending(app: &App, c: &Change) {
+    let r = sqlx::query(
+        "INSERT OR REPLACE INTO pending_gone (tenant, node, session_id, previous, session, renamed_to, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&c.tenant)
+    .bind(&c.node)
+    .bind(&c.session_id)
+    .bind(&c.previous)
+    .bind(c.session.to_string())
+    .bind(&c.renamed_to)
+    .bind(db::now_ms())
+    .execute(&app.db)
+    .await;
+    if let Err(e) = r {
+        tracing::warn!(session = %c.session_id, "keeping a pending gone: {e}");
+    }
+}
+
+async fn forget_pending(app: &App, c: &Change) {
+    let _ = sqlx::query("DELETE FROM pending_gone WHERE tenant = ? AND node = ? AND session_id = ?")
+        .bind(&c.tenant)
+        .bind(&c.node)
+        .bind(&c.session_id)
+        .execute(&app.db)
+        .await;
+}
+
+/// On start: check again every `gone` a previous run of the control plane left waiting, once their nodes link.
+pub async fn resume_pending(app: Arc<App>) {
+    let rows = sqlx::query("SELECT tenant, node, session_id, previous, session, renamed_to FROM pending_gone")
+        .fetch_all(&app.db)
+        .await
+        .unwrap_or_default();
+    for r in rows {
+        let session: Value = serde_json::from_str(&r.get::<String, _>("session")).unwrap_or_default();
+        let c = Change {
+            tenant: r.get("tenant"),
+            node: r.get("node"),
+            session_id: r.get("session_id"),
+            previous: r.get("previous"),
+            status: "gone".into(),
+            session,
+            ready_at: tokio::time::Instant::now(),
+            dropped: 0,
+            confirmed: false,
+            renamed_to: r.get("renamed_to"),
+        };
+        tokio::spawn(confirm_gone(app.clone(), c, true));
+    }
 }
 
 /// The link a node is on now, if it's linked.
@@ -123,15 +186,16 @@ async fn link_of(app: &App, tenant: &str, node: &str) -> Option<u64> {
 }
 
 /// Wait for a missing session to come back; queue its `gone` again, confirmed, if it doesn't. The wait starts over
-/// while its node relinks or is offline (a restarted node lists its sessions a moment after it links).
-async fn confirm_gone(app: Arc<App>, mut c: Change) {
+/// while its node relinks or is offline (a restarted node lists its sessions a moment after it links). With
+/// `needs_link` (a `gone` a previous run left waiting), it's checked only on a node linked for a whole wait.
+async fn confirm_gone(app: Arc<App>, mut c: Change, needs_link: bool) {
     let wait = match app.links.gone_confirm_ms.load(std::sync::atomic::Ordering::Relaxed) {
         0 => GONE_CONFIRM,
         ms => Duration::from_millis(ms),
     };
     let started = tokio::time::Instant::now();
     let mut link = link_of(&app, &c.tenant, &c.node).await;
-    let offline_at_first = link.is_none();
+    let offline_at_first = link.is_none() && !needs_link;
     loop {
         tokio::time::sleep(wait).await;
         let now = link_of(&app, &c.tenant, &c.node).await;
@@ -142,7 +206,8 @@ async fn confirm_gone(app: Arc<App>, mut c: Change) {
         link = now;
     }
     let sessions = db::node_sessions(&app.db, &c.tenant, &c.node).await.unwrap_or_default();
-    if came_back(&c.session, &sessions) {
+    forget_pending(&app, &c).await;
+    if came_back(&c.session, &sessions, c.renamed_to.as_deref()) {
         tracing::debug!(node = %c.node, session = %c.session_id, "a session missing from its node's list came back");
         return;
     }
@@ -166,8 +231,32 @@ pub fn observe(app: &Arc<App>, tenant: &str, node: &str, old: &[Value], new: &[V
             ready_at: tokio::time::Instant::now() + wait,
             dropped: 0,
             confirmed: false,
+            renamed_to: None,
         };
         queue(app, c);
+    }
+}
+
+/// Node `node` dropped the record `old` because it was renamed or merged into `renamed_to`: the session is gone only
+/// if `renamed_to` doesn't show up running either, checked like any other missing session.
+pub fn observe_renamed(app: &Arc<App>, tenant: &str, node: &str, old: &[Value], renamed_to: &str) {
+    for (previous, status, session) in diff(old, &[], true) {
+        let session_id = session["sessionId"].as_str().unwrap_or_default().to_string();
+        queue(
+            app,
+            Change {
+                tenant: tenant.into(),
+                node: node.into(),
+                session_id,
+                previous,
+                status,
+                session,
+                ready_at: tokio::time::Instant::now(),
+                dropped: 0,
+                confirmed: false,
+                renamed_to: Some(renamed_to.into()),
+            },
+        );
     }
 }
 
@@ -292,7 +381,8 @@ async fn run(app: std::sync::Weak<App>, mut rx: mpsc::Receiver<Change>) {
         let Some(app) = app.upgrade() else { return };
         // Missing from its node's list rather than ended: nobody hears it's gone until that's confirmed.
         if c.status == "gone" && !c.confirmed && status_of(&c.session) != "gone" {
-            tokio::spawn(confirm_gone(app.clone(), c));
+            keep_pending(&app, &c).await;
+            tokio::spawn(confirm_gone(app.clone(), c, false));
             continue;
         }
         let key = (c.tenant.clone(), c.node.clone(), c.session_id.clone());
@@ -556,6 +646,7 @@ mod tests {
                 ready_at: tokio::time::Instant::now(),
                 dropped: 0,
                 confirmed: false,
+                renamed_to: None,
             });
         }
         observe(&app, db::DEFAULT_TENANT, "n", &[s("h", "blocked")], &[s("h", "idle")], true);
@@ -616,19 +707,121 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_session_comes_back_by_id_address_or_an_unnamed_ones_tab() {
+    fn a_missing_session_comes_back_only_as_itself() {
         let now = vec![pane("2a8e")];
-        assert!(came_back(&pane("2a8e"), &now), "by ID");
-        assert!(came_back(&pane("@w5:p70"), &now), "merged: the same pane's address");
+        assert!(came_back(&pane("2a8e"), &now, None), "by ID");
+        assert!(came_back(&pane("@w5:p70"), &now, None), "merged: named, at the same pane's address, in its tab");
+        assert!(came_back(&s("old", "idle"), &[s("new", "idle")], Some("new")), "renamed by its node");
+        assert!(!came_back(&s("old", "idle"), &[s("other", "idle")], Some("new")), "renamed, but not listed");
         let mut no_address = s("@w9:p1", "idle");
         no_address["meta"]["tab"] = json!("t");
-        assert!(came_back(&no_address, &now), "an unnamed session by its tab");
-        let mut named = s("other", "idle");
-        named["meta"]["tab"] = json!("t");
-        assert!(!came_back(&named, &now), "a named session isn't taken for another in the same tab");
+        assert!(!came_back(&no_address, &now, None), "not by a tab alone");
+        assert!(!came_back(&pane("2a8e"), &[pane("9f00")], None), "a new agent in the same pane isn't the dead one");
+        assert!(!came_back(&pane("@w5:p70"), &[pane("@w5:p70b")], None), "nor an unnamed one");
+        let mut elsewhere = pane("2a8e");
+        elsewhere["meta"]["tab"] = json!("other");
+        assert!(!came_back(&pane("@w5:p70"), &[elsewhere], None), "nor one in another tab");
         let mut ended = pane("2a8e");
         ended["ended"] = json!({"at": "2026-11-29T00:00:00Z"});
-        assert!(!came_back(&pane("@w5:p70"), &[ended]), "never by a session that ended");
+        assert!(!came_back(&pane("@w5:p70"), &[ended], None), "never by a session that ended");
+    }
+
+    #[tokio::test]
+    async fn a_renamed_record_is_gone_only_if_its_new_id_never_shows_up() {
+        let app = app().await;
+        push(&app, vec![s("a", "idle"), s("b", "idle")]).await;
+        // a was renamed to a2, which the node lists; b was "renamed" to b2, which never shows up.
+        for (id, to) in [("a", "a2"), ("b", "b2")] {
+            let old =
+                db::session_data(&app.db, db::DEFAULT_TENANT, "n", id).await.unwrap().into_iter().collect::<Vec<_>>();
+            db::remove_session(&app.db, db::DEFAULT_TENANT, "n", id).await.unwrap();
+            observe_renamed(&app, db::DEFAULT_TENANT, "n", &old, to);
+        }
+        db::upsert_session(&app.db, db::DEFAULT_TENANT, "n", &s("a2", "idle")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let gone: Vec<_> = all_events(&app)
+            .await
+            .into_iter()
+            .filter(|e| e["kind"] == json!("session.gone"))
+            .map(|e| e["body"]["sessionId"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(gone, vec!["b"]);
+    }
+
+    #[tokio::test]
+    async fn a_pending_gone_survives_a_control_plane_restart() {
+        let app = app().await;
+        app.links.gone_confirm_ms.store(60_000, std::sync::atomic::Ordering::Relaxed);
+        crate::parents::record(&app, db::DEFAULT_TENANT, "n", "c", None, "p@n", "start", None, false).await.unwrap();
+        let mut c = s("c1", "idle");
+        c["meta"]["tab"] = json!("c");
+        push(&app, vec![c]).await;
+        push(&app, vec![]).await;
+        // Kept in the database while it waits.
+        let mut pending = 0i64;
+        for _ in 0..20 {
+            pending = sqlx::query_scalar("SELECT COUNT(*) FROM pending_gone").fetch_one(&app.db).await.unwrap();
+            if pending == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(pending, 1);
+        // The control plane restarts before it's confirmed: a new run over the same database checks it again, once the
+        // node has been linked for a whole wait (here it never links, so it waits; a linked node is checked).
+        let again = Arc::new(App {
+            db: app.db.clone(),
+            links: Default::default(),
+            hook_limits: Default::default(),
+            admin_token_hash: None,
+            streams: Default::default(),
+            authz: Default::default(),
+            audit: crate::audit::Audit::new(None),
+        });
+        again.links.gone_confirm_ms.store(100, std::sync::atomic::Ordering::Relaxed);
+        drop(app);
+        resume_pending(again.clone()).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_gone").fetch_one(&again.db).await.unwrap();
+        assert_eq!(n, 1, "not confirmed while its node is offline");
+        // Its node links and stays linked: it's confirmed, and the parent hears.
+        struct Nothing;
+        #[async_trait::async_trait]
+        impl fleetlayer_plugin::Handler for Nothing {
+            async fn request(
+                &self,
+                _peer: &fleetlayer_plugin::Peer,
+                method: &str,
+                _p: Value,
+            ) -> Result<Value, fleetlayer_protocol::rpc::RpcError> {
+                Err(fleetlayer_protocol::rpc::RpcError::method_not_found(method))
+            }
+        }
+        let (a_tx, a_rx) = mpsc::channel(16);
+        let (b_tx, b_rx) = mpsc::channel(16);
+        let (control_side, _) = fleetlayer_plugin::connect_frames(a_rx, b_tx, Arc::new(Nothing));
+        let (_node_side, _) = fleetlayer_plugin::connect_frames(b_rx, a_tx, Arc::new(Nothing));
+        again
+            .links
+            .nodes
+            .lock()
+            .await
+            .insert((db::DEFAULT_TENANT.into(), "n".into()), crate::link::NodeConn { peer: control_side, conn: 7 });
+        let notified = || async {
+            sqlx::query_scalar::<_, Option<i64>>("SELECT notified_at FROM session_parents WHERE child_tab = 'c'")
+                .fetch_one(&again.db)
+                .await
+                .unwrap()
+        };
+        for _ in 0..50 {
+            if notified().await.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(notified().await.is_some(), "confirmed after the restart");
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_gone").fetch_one(&again.db).await.unwrap();
+        assert_eq!(n, 0);
     }
 
     #[tokio::test]

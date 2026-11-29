@@ -257,7 +257,7 @@ async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) 
 
 /// Whether the input box shows `typed` and nothing else, however it wrapped, or the placeholder Claude Code puts in
 /// place of a long paste (`[Pasted text #1 +3 lines]`) and nothing else: the box was empty just before.
-fn reads_as(input: &str, typed: &str) -> bool {
+pub(crate) fn reads_as(input: &str, typed: &str) -> bool {
     let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     // Only text long enough to be collapsed counts: a short command never shows as a paste.
     let long = typed.len() >= 200 || typed.lines().count() > 2;
@@ -391,7 +391,7 @@ fn gone() -> RpcError {
 
 /// A session's screen. `ansi` asks for it with its styles as escape sequences; a session manager that can't send
 /// them sends plain text, which every reader here takes too.
-async fn screen(peer: &fleetlayer_plugin::Peer, session_id: &str, ansi: bool) -> Result<String, RpcError> {
+pub(crate) async fn screen(peer: &fleetlayer_plugin::Peer, session_id: &str, ansi: bool) -> Result<String, RpcError> {
     let v: Value = peer
         .request_within(
             ext::method::SESSION_SCREEN,

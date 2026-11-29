@@ -1021,10 +1021,14 @@ impl Handler for FromNode {
                 Ok(s) => {
                     let old = db::session_data(db, tenant, node, &s.session_id).await.ok().flatten();
                     let r = db::remove_session(db, tenant, node, &s.session_id).await;
-                    // Renamed or merged into another record (`@<pane>` → its harness's ID): it hasn't gone.
-                    if r.is_ok() && s.renamed_to.is_none() {
+                    if r.is_ok() {
                         let old: Vec<Value> = old.into_iter().collect();
-                        crate::status::observe(&self.app, tenant, node, &old, &[], true);
+                        match &s.renamed_to {
+                            // Renamed or merged into another record (`@<pane>` → its harness's ID): gone only if that
+                            // record doesn't show up either.
+                            Some(to) => crate::status::observe_renamed(&self.app, tenant, node, &old, to),
+                            None => crate::status::observe(&self.app, tenant, node, &old, &[], true),
+                        }
                     }
                     r
                 }

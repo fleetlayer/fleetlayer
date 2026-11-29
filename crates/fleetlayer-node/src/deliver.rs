@@ -301,6 +301,7 @@ mod tests {
             updated_at: None,
             meta: Default::default(),
             ended: None,
+            merged: false,
         }
     }
 

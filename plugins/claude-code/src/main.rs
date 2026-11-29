@@ -137,6 +137,7 @@ impl Handler for Shared {
                             prompt: waiting.as_ref().and_then(|w| w.prompt.clone()).map(Some),
                             turn: waiting.as_ref().and_then(|w| w.turn.clone()),
                             background: waiting.and_then(|w| w.background),
+                            started_at: r.started_at.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok()),
                             ..Default::default()
                         };
                         SessionInfo {
