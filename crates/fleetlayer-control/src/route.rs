@@ -425,6 +425,9 @@ async fn act_as(
         })?;
     }
     let result = serve_act(app, tenant, caller, session, node, &action).await;
+    if result.as_ref().is_err_and(|e| e.code == fleetlayer_protocol::rpc::code::BUSY) {
+        crate::authz::act_unrate(app, caller, &target);
+    }
     if let Some(t) = typed {
         let reason = match &result {
             Ok(_) => format!("carried out: {t}"),
@@ -1335,6 +1338,21 @@ mod tests {
             }
             let e = act_session(&app, "default", "laptop", act("other", compact())).await.unwrap_err();
             assert!(e.message.contains("review@home was acted on 10 times"), "{}", e.message);
+            assert_eq!(e.code, fleetlayer_protocol::rpc::code::RATE_LIMITED);
+        }
+
+        /// A try the node refuses as busy did nothing, so it doesn't count: a caller waiting for the session to be
+        /// free isn't locked out by its own retries.
+        #[tokio::test]
+        async fn busy_refusals_dont_count_towards_the_rate_limit() {
+            let (app, _home) = fleet().await;
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            for _ in 0..crate::authz::ACTS_ON_A_SESSION_PER_MINUTE * 2 {
+                let fail = l::SessionAction::Command { command: "/fail".into() };
+                let e = act_session(&app, "default", "laptop", act("triage", fail)).await.unwrap_err();
+                assert_eq!(e.code, fleetlayer_protocol::rpc::code::BUSY, "{}", e.message);
+            }
+            act_session(&app, "default", "laptop", act("triage", compact())).await.unwrap();
         }
 
         /// A policy lets the runner and a service type a command, and each is audited with the command.

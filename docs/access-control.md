@@ -78,7 +78,8 @@ default, people may on sessions of nodes they own), is audited as them with the 
 and can't start with `/` or `!`. A send token, an agent or a node can't say anything. Whoever holds a delegate token
 can speak as any member with `attach` on a session, with no fresh passkey, so a service holding one runs under its
 own Unix user with the token out of agents' reach. Both routes are rate-limited: 20 a minute per caller, 10 a
-minute per session.
+minute per session, answered with 429 (`-32016`) past either; a try the node refuses as busy (409) did nothing and
+doesn't count.
 
 For the same reason, a node always sees, messages and drives its own sessions with no policy check: a message to a
 session on the same node is delivered straight to it, and so is `fleetlayer attach`. `message`, `read` and `attach`

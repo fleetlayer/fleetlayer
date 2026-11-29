@@ -38,8 +38,9 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
 - **Errors** use JSON-RPC error codes, plus ACP's: `-32601` for an unknown method, `-32002` for an unknown session.
   Fleetlayer adds `-32010` "not here" (the session isn't on this machine or isn't running) and `-32011` "refused"
   (the plugin understood the request and won't do it; the message says why, in a sentence a person can read),
-  `-32012` "busy", `-32013` "no channel", `-32014` "no such" (section 5) and `-32015` "prompt gone" (the blocked
-  prompt an answer was for isn't showing any more).
+  `-32012` "busy", `-32013` "no channel", `-32014` "no such" (section 5), `-32015` "prompt gone" (the blocked
+  prompt an answer was for isn't showing any more) and `-32016` "rate limited" (too many of that request in the last
+  minute; nothing was done).
 
 ## 2. Naming rules for extensions
 

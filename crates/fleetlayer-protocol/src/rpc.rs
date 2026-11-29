@@ -100,6 +100,8 @@ pub mod code {
     pub const NO_SUCH: i64 = -32014;
     /// The blocked prompt an answer was for isn't showing any more: answered already, or gone.
     pub const PROMPT_GONE: i64 = -32015;
+    /// Fleetlayer: too many requests of this kind in the last minute; try again later. Nothing was done.
+    pub const RATE_LIMITED: i64 = -32016;
     /// Fleetlayer: the other side went away before answering.
     pub const CLOSED: i64 = -32099;
 }

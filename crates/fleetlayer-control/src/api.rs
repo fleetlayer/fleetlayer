@@ -961,6 +961,7 @@ fn rpc_status(e: fleetlayer_protocol::rpc::RpcError) -> (StatusCode, String) {
         code::REFUSED => StatusCode::FORBIDDEN,
         code::NO_SUCH => StatusCode::NOT_FOUND,
         code::BUSY | code::PROMPT_GONE => StatusCode::CONFLICT,
+        code::RATE_LIMITED => StatusCode::TOO_MANY_REQUESTS,
         code::NOT_HERE => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::BAD_REQUEST,
     };

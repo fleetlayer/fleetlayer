@@ -1059,13 +1059,27 @@ pub fn act_rate(app: &App, caller: &str, target: &str) -> Result<(), RpcError> {
             } else {
                 format!("{target} was acted on {limit} times")
             };
-            return Err(RpcError::refused(format!("{what} in the last minute: wait a little")));
+            return Err(RpcError::new(
+                fleetlayer_protocol::rpc::code::RATE_LIMITED,
+                format!("{what} in the last minute: wait a little"),
+            ));
         }
     }
     for (key, _) in keys {
         all.entry(key).or_default().push_back(now);
     }
     Ok(())
+}
+
+/// Take back the latest count [`act_rate`] made for `caller` on `target`: the node refused the act as busy, so
+/// nothing was done, and a caller that waits for the session to be free isn't held up by its own tries.
+pub fn act_unrate(app: &App, caller: &str, target: &str) {
+    let mut all = app.authz.searches.lock().unwrap_or_else(|e| e.into_inner());
+    for key in [format!("act:{caller}"), format!("act-on:{target}")] {
+        if let Some(q) = all.get_mut(&key) {
+            q.pop_back();
+        }
+    }
 }
 
 /// Whether `who` sees session `target` in the fleet's list: version 2 tenants' `read` rules, and in a tenant without
