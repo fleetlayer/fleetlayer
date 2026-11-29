@@ -1,0 +1,276 @@
+import Foundation
+import Testing
+
+@testable import FleetlayerCore
+
+private func decode<T: Decodable>(_ json: String) throws -> T {
+    try JSONDecoder().decode(T.self, from: Data(json.utf8))
+}
+
+private func session(
+    _ name: String, on node: String = "server", order: Int? = nil, status: Status = .idle, at: String? = nil,
+    unread: Bool = false, muted: Bool = false, running: Bool = true
+) -> Session {
+    Session(
+        node: node, sessionId: "id-\(name)", tab: name, order: order, status: status, statusChangedAt: at,
+        running: running, mark: SessionMark(unread: unread, muted: muted))
+}
+
+private func item(_ id: String, _ kind: TimelineItem.Kind, _ text: String? = nil, tool: String? = nil, at: String? = nil, error: Bool? = nil)
+    -> TimelineItem
+{
+    TimelineItem(
+        id: ItemID(id)!, kind: kind, at: at, text: text,
+        tool: tool.map { TimelineItem.Tool(id: $0, name: kind == .tool ? "Bash" : nil) }, error: error)
+}
+
+private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: String? = "e1") -> TimelinePage {
+    TimelinePage(sessionId: "s", epoch: epoch, size: next, offset: offset, next: next, items: items)
+}
+
+@Suite struct Models {
+    @Test func theFleetIsReadAsTheControlPlaneSendsIt() throws {
+        let fleet: Fleet = try decode(
+            """
+            {"nodes": [{"name": "server", "machine": "server", "user": "sam", "version": "0.4.6", "createdAt": 1,
+                        "lastSeenAt": 2, "publicKey": null, "online": true}],
+             "sessions": [
+               {"node": "server", "sessionId": "45be65c7", "cwd": "/home/sam/app", "title": "planning",
+                "meta": {"harness": "claude", "tab": "planning", "order": 3, "status": "blocked",
+                         "statusChangedAt": "2026-11-29T01:02:03.250Z", "running": true, "prompt": {"id": "p1"}},
+                "summary": {"text": "Split the migration?"}, "mark": {"unread": false, "muted": true}},
+               {"node": "server", "sessionId": "9f1e", "meta": {"status": "resting", "prompt": null}, "ended": {"at": "x"}}
+             ]}
+            """)
+        let s = fleet.sessions[0]
+        #expect(fleet.nodes[0].online == true)
+        #expect(s.name == "planning" && s.address == "planning@server" && s.order == 3)
+        #expect(s.status == .blocked && s.hasPrompt && s.mark.muted && s.summary == "Split the migration?")
+        #expect(s.changedAt != nil)
+        let other = fleet.sessions[1]
+        #expect(other.status == .unknown && !other.hasPrompt && !other.running && other.address == "9f1e@server")
+        #expect(other.mark == SessionMark())
+    }
+
+    @Test func timesWithAndWithoutFractions() {
+        #expect(parseTime("2026-11-29T01:02:03Z") != nil)
+        #expect(parseTime("2026-11-29T01:02:03.123456Z") != nil)
+        #expect(parseTime("yesterday") == nil && parseTime(nil) == nil)
+    }
+
+    @Test func itemIDsSortByOffsetThenPlace() throws {
+        #expect(ItemID("90.2")! < ItemID("100.0")!)
+        #expect(ItemID("100.1")! < ItemID("100.10")!)
+        #expect(ItemID("x.1") == nil && ItemID("1") == nil && ItemID("1.-1") == nil)
+        let page: TimelinePage = try decode(
+            """
+            {"sessionId": "s", "epoch": "ab", "size": 900, "offset": 0, "next": 900, "items": [
+              {"id": "0.0", "kind": "user", "text": "fix it", "images": 1},
+              {"id": "40.1", "kind": "tool", "tool": {"id": "t1", "name": "Bash", "summary": "ls"}},
+              {"id": "80.0", "kind": "something new"}]}
+            """)
+        #expect(page.items.map(\.kind) == [.user, .tool, .other])
+        #expect(page.items[1].tool?.summary == "ls" && page.items[0].images == 1)
+    }
+}
+
+@Suite struct SessionLists {
+    let nodes = [
+        Node(name: "server", machine: "server"), Node(name: "server-triage", machine: "server"),
+        Node(name: "laptop", machine: nil),
+    ]
+    var sessions: [Session] {
+        [
+            session("deploy", order: 1, at: "2026-11-29T10:00:00Z"),
+            session("api", order: 0, at: "2026-11-29T12:00:00Z"),
+            session("Triage", on: "server-triage", order: 0, at: "2026-11-29T11:00:00Z"),
+            session("planning", on: "laptop", at: "2026-11-29T09:00:00Z"),
+            session("ci 10", on: "laptop", at: nil), session("ci 9", on: "laptop", at: nil),
+        ]
+    }
+
+    private func names(_ sections: [SessionSection]) -> [String] {
+        sections.map { "\($0.title ?? "-"): \($0.sessions.map(\.name).joined(separator: ", "))" }
+    }
+
+    @Test func groupedByMachineInTheManagersOrder() {
+        #expect(
+            names(arrange(sessions, nodes: nodes, grouping: .machine, order: .manager)) == [
+                "laptop: ci 9, ci 10, planning", "server: api, deploy, Triage",
+            ])
+    }
+
+    @Test func groupedByNode() {
+        #expect(
+            names(arrange(sessions, nodes: nodes, grouping: .node, order: .alphabetical)) == [
+                "laptop: ci 9, ci 10, planning", "server: api, deploy", "server-triage: Triage",
+            ])
+    }
+
+    @Test func oneListMostRecentFirstOrByName() {
+        #expect(
+            names(arrange(sessions, nodes: nodes, grouping: .none, order: .recent)) == [
+                "-: api, Triage, deploy, planning, ci 9, ci 10"
+            ])
+        #expect(
+            names(arrange(sessions, nodes: nodes, grouping: .none, order: .alphabetical)) == [
+                "-: api, ci 9, ci 10, deploy, planning, Triage"
+            ])
+        #expect(arrange([], nodes: nodes, grouping: .none, order: .recent).isEmpty)
+    }
+
+    @Test func aSessionsMark() {
+        let now = parseTime("2026-11-29T12:00:30Z")!
+        let just = "2026-11-29T12:00:00Z"
+        let old = "2026-11-29T11:00:00Z"
+        #expect(statusMark(session("a", status: .blocked, muted: true), now: now) == .needsYou)
+        #expect(statusMark(session("a", status: .working, muted: true), now: now) == .working)
+        #expect(statusMark(session("a", status: .done, at: just, unread: true, muted: true), now: now) == .mutedIdle)
+        #expect(statusMark(session("a", status: .done, at: just, unread: true), now: now) == .justFinished)
+        #expect(statusMark(session("a", status: .done, at: just, unread: true), now: now, justFinished: nil) == .unread)
+        #expect(statusMark(session("a", status: .done, at: old, unread: true), now: now) == .unread)
+        #expect(statusMark(session("a", status: .idle, at: just), now: now) == .read)
+        #expect(statusMark(session("a", status: .working, running: false), now: now) == .stopped)
+    }
+}
+
+@Suite struct Timelines {
+    @Test func pagesJoinForwardAndBackwardAndNothingNewChangesNothing() {
+        var t = Timeline()
+        #expect(t.apply(page([item("200.0", .user, "hi"), item("260.0", .assistant, "hello")], offset: 200, next: 300), for: .newest) == .appended(2))
+        #expect(t.next == 300 && t.oldest == 200 && t.hasOlder)
+        // Nothing new: the same items, and `next` still moves past records that gave none.
+        #expect(t.apply(page([], offset: 300, next: 340), for: .after(300)) == .unchanged)
+        #expect(t.next == 340)
+        #expect(t.apply(page([item("340.0", .tool, tool: "t1")], offset: 340, next: 400), for: .after(340)) == .appended(1))
+        // An answer to an older request is left out.
+        #expect(t.apply(page([item("300.0", .notice, "x")], offset: 300, next: 340), for: .after(300)) == .stale)
+        #expect(t.apply(page([item("0.0", .user, "first")], offset: 0, next: 200), for: .before(200)) == .prepended(1))
+        #expect(!t.hasOlder && t.items.map(\.id.description) == ["0.0", "200.0", "260.0", "340.0"])
+        // Opening the session again: the newest page overlaps what's held.
+        #expect(t.apply(page([item("340.0", .tool, tool: "t1"), item("400.0", .result, tool: "t1")], offset: 340, next: 460), for: .newest) == .appended(1))
+        #expect(t.items.count == 5 && t.next == 460 && t.oldest == 0)
+    }
+
+    @Test func aGapOrANewEpochDropsWhatWasHeld() {
+        var t = Timeline()
+        _ = t.apply(page([item("0.0", .user, "a")], offset: 0, next: 100), for: .newest)
+        // Long away: the newest page starts well after what's held.
+        #expect(t.apply(page([item("5000.0", .user, "b")], offset: 5000, next: 5100), for: .newest) == .reset)
+        #expect(t.items.map(\.id.description) == ["5000.0"] && t.oldest == 5000 && t.hasOlder)
+        // The transcript was replaced: nothing held means the same records any more.
+        #expect(t.apply(page([item("40.0", .user, "c")], offset: 40, next: 90, epoch: "e2"), for: .after(5100)) == .reset)
+        #expect(t.items.isEmpty && t.next == nil)
+        #expect(t.apply(page([item("0.0", .user, "c")], offset: 0, next: 90, epoch: "e2"), for: .newest) == .appended(1))
+        #expect(t.epoch == "e2")
+    }
+
+    let turn: [TimelineItem] = [
+        item("0.0", .user, "fix the export"),
+        item("10.0", .assistant, "Reproducing it first."),
+        item("20.0", .thought, "hmm", at: "2026-11-29T10:00:00Z"),
+        item("20.1", .tool, tool: "t1", at: "2026-11-29T10:00:00Z"),
+        item("30.0", .result, "ok", tool: "t1", at: "2026-11-29T10:00:40Z"),
+        item("40.0", .tool, tool: "t2", at: "2026-11-29T10:00:41Z"),
+        item("50.0", .result, "boom", tool: "t2", at: "2026-11-29T10:00:48Z", error: true),
+        item("60.0", .assistant, "Fixed."),
+        item("70.0", .notice, "Interrupted"),
+        item("80.0", .peer, "rebase first"),
+        item("90.0", .result, "late", tool: "t0"),
+        item("95.0", .assistant, "Rebasing."),
+    ]
+
+    private func shape(_ rows: [TimelineRow]) -> [String] {
+        rows.map { row in
+            switch row {
+            case .item(let i, let final): return "\(i.kind.rawValue)\(final ? "*" : "")"
+            case .fold(let f): return "fold \(f.toolCalls) \(f.seconds.map(String.init) ?? "-")s \(f.first)-\(f.last)"
+            case .tool(let t): return "tool \(t.call.tool?.id ?? "?") \(t.result == nil ? "running" : t.failed ? "failed" : "ok") \(t.seconds.map(String.init) ?? "-")s"
+            }
+        }
+    }
+
+    @Test func conversationIsWhatWasSaidAndEachTurnsLastAnswer() {
+        #expect(shape(rows(turn, mode: .conversation)) == ["user", "assistant*", "peer", "assistant*"])
+    }
+
+    @Test func narrationFoldsEachRunOfToolCalls() {
+        #expect(
+            shape(rows(turn, mode: .narration)) == [
+                "user", "assistant", "fold 2 48s 20.0-50.0", "assistant*", "notice", "peer", "assistant*",
+            ])
+    }
+
+    @Test func everythingJoinsEachCallWithItsResult() {
+        #expect(
+            shape(rows(turn, mode: .everything)) == [
+                "user", "assistant", "thought", "tool t1 ok 40s", "tool t2 failed 7s", "assistant*", "notice", "peer",
+                "result", "assistant*",
+            ])
+        let running = [item("0.0", .tool, tool: "t9")]
+        #expect(shape(rows(running, mode: .everything)) == ["tool t9 running -s"])
+        #expect(rows(running, mode: .narration).count == 1)
+    }
+}
+
+@Suite struct Outboxes {
+    private func message(_ id: String, to: String = "api@server", _ text: String = "hi") -> OutboxMessage {
+        OutboxMessage(id: id, to: to, text: text, createdAt: Date(timeIntervalSince1970: 0), ifStatusChangedAt: "2026-11-29T10:00:00Z")
+    }
+
+    @Test func messagesToOneSessionGoInOrder() {
+        var box = Outbox()
+        box.enqueue(message("m1"))
+        box.enqueue(message("m2"))
+        box.enqueue(message("m3", to: "ci@laptop"))
+        #expect(box.ready == ["api@server", "ci@laptop"])
+        #expect(box.next(for: "api@server")?.id == "m1")
+        box.sending("m1")
+        #expect(box.next(for: "api@server") == nil && box.ready == ["ci@laptop"])
+        box.record("m1", .tryLater)
+        #expect(box.next(for: "api@server")?.id == "m1")
+        box.sending("m1")
+        box.record("m1", .sent)
+        #expect(box.next(for: "api@server")?.id == "m2" && box.pending(for: "api@server").count == 1)
+    }
+
+    @Test func aStaleOrUnknownMessageWaitsForThePerson() {
+        var box = Outbox()
+        box.enqueue(message("m1"))
+        box.enqueue(message("m2"))
+        box.record("m1", .movedOn)
+        #expect(box.next(for: "api@server") == nil, "the one behind it waits too")
+        box.sendAnyway("m1", newID: "m1b")
+        #expect(box.next(for: "api@server")?.id == "m1" && box.next(for: "api@server")?.ifStatusChangedAt == nil)
+        box.sending("m1")
+        box.recover()
+        #expect(box.messages[0].state == .held(.outcomeUnknown))
+        box.sendAnyway("m1", newID: "m1b")
+        #expect(box.next(for: "api@server")?.id == "m1b", "never the ID that may have been typed")
+        box.record("m1b", .refused("not allowed"))
+        #expect(box.messages[0].state == .failed("not allowed"))
+        box.discard("m1b")
+        box.edit("m2", text: "changed")
+        #expect(box.next(for: "api@server")?.text == "changed")
+    }
+
+    @Test func theControlPlanesAnswers() {
+        let json = { (s: String) in Data(s.utf8) }
+        #expect(SendOutcome(status: 200, body: json(#"{"done":"typed"}"#)) == .sent)
+        #expect(SendOutcome(status: 409, body: json(#"{"error":"moved_on","statusChangedAt":null}"#)) == .movedOn)
+        #expect(SendOutcome(status: 409, body: json(#"{"error":"outcome_unknown"}"#)) == .outcomeUnknown)
+        #expect(SendOutcome(status: 409, body: json(#"{"code":-32012,"message":"working"}"#)) == .tryLater)
+        #expect(SendOutcome(status: 503, body: json("node laptop is offline")) == .tryLater)
+        #expect(SendOutcome(status: 429, body: json("")) == .tryLater)
+        #expect(SendOutcome(status: 500, body: json("")) == .outcomeUnknown)
+        #expect(SendOutcome(status: 403, body: json(#"{"code":-32011,"message":"sam may not attach"}"#)) == .refused("sam may not attach"))
+    }
+
+    @Test func theOutboxSurvivesBeingSaved() throws {
+        var box = Outbox()
+        box.enqueue(message("m1"))
+        box.record("m1", .movedOn)
+        let saved = try JSONEncoder().encode(box)
+        #expect(try JSONDecoder().decode(Outbox.self, from: saved) == box)
+    }
+}

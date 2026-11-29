@@ -55,7 +55,8 @@ into it.
 
 Rust builds, tests and clippy run on a build server, never on a laptop or the small agents VM. Use
 `scripts/on-dev check|clippy|test|build|fmt` (cargo arguments after the command), and `scripts/on-dev lock` after
-changing dependencies. The server's SSH host goes in `.dev-host` (gitignored) or `$FLEETLAYER_DEV_HOST`.
+changing dependencies. The mobile app's core Swift package (`apps/mobile/core`, no Apple UI) tests there too, in a
+container: `scripts/on-dev swift-test`. The server's SSH host goes in `.dev-host` (gitignored) or `$FLEETLAYER_DEV_HOST`.
 
 ## Guides
 

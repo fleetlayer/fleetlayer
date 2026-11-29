@@ -9,6 +9,8 @@
 #   scripts/on-dev lock     update Cargo.lock there (after changing dependencies) and copy it back
 #   plugins/matrix is a workspace of its own: pass --manifest-path plugins/matrix/Cargo.toml to check, clippy, test
 #   and build it (fmt, format and lock cover it already).
+#   scripts/on-dev swift-test [args]   the mobile app's core Swift package (apps/mobile/core): swift test, in the
+#       swift:6.2 container (the host needs Docker, not a Swift toolchain)
 #   scripts/on-dev sync     only copy the checkout there
 #   scripts/on-dev clean    delete this checkout's copy and target/ there
 #
@@ -25,13 +27,13 @@ hosts=${FLEETLAYER_DEV_HOST:-$(grep -v '^[[:space:]]*\(#\|$\)' "$dir/.dev-host" 
 [ -n "$hosts" ] || { echo "scripts/on-dev: set FLEETLAYER_DEV_HOST or write the build host to .dev-host" >&2; exit 2; }
 
 die() { echo "scripts/on-dev: $*" >&2; exit 1; }
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -gt 0 ] || usage
 cmd=$1; shift
 
 # Pick the host. A host whose heavy memory is '-' takes only light commands (fmt, check, clippy); heavy ones (build,
 # test, lock, sync, clean) go to the hosts that take them, picked the same way.
-case "$cmd" in fmt | format | check | clippy) class=light ;; *) class=heavy ;; esac
+case "$cmd" in fmt | format | check | clippy | swift-test) class=light ;; *) class=heavy ;; esac
 candidates=$(printf '%s\n' "$hosts" | awk -v class="$class" 'class == "light" || $3 != "-"')
 [ -n "$candidates" ] || die "no build host in .dev-host takes $class commands"
 count=$(printf '%s\n' "$candidates" | wc -l)
@@ -71,7 +73,7 @@ run() {
   local slot
   slot=$(slot_helper)
   # fmt, check and clippy don't link: they take a light slot (more run at once); build and test take a heavy one.
-  case "$cmd" in fmt | format | check | clippy) export FLEETLAYER_DEV_SLOT_CLASS=light ;; *) export FLEETLAYER_DEV_SLOT_CLASS=heavy ;; esac
+  case "$cmd" in fmt | format | check | clippy | swift-test) export FLEETLAYER_DEV_SLOT_CLASS=light ;; *) export FLEETLAYER_DEV_SLOT_CLASS=heavy ;; esac
   if [ -n "$slot" ]; then
     # Without a slot it doesn't build: unlimited builds are what the slots prevent. FLEETLAYER_DEV_SLOT=none skips it.
     slot_id=$(FLEETLAYER_LEASE_PID=$$ "$slot" acquire "fleetlayer on-dev $cmd ($(basename "$dir"))") || {
@@ -125,6 +127,7 @@ case $cmd in
     for m in plugins/matrix; do
       run cargo update -q --manifest-path "$m/Cargo.toml"; rsync -a "$host:$remote/$m/Cargo.lock" "$dir/$m/Cargo.lock"
     done ;;
+  swift-test) sync; run docker run --rm --memory 6g --cpus 8 -v "$remote/apps/mobile/core:/w" -w /w swift:6.2 swift test "$@" ;;
   clean) ssh "$host" "rm -rf '$remote'" ;;
   *) die "unknown command $cmd" ;;
 esac

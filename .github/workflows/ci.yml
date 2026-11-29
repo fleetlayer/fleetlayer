@@ -63,6 +63,16 @@ jobs:
       - run: cargo clippy --locked --all-targets --manifest-path plugins/matrix/Cargo.toml -- -D warnings
       - run: cargo test --locked --manifest-path plugins/matrix/Cargo.toml
 
+  # The mobile app's core (apps/mobile/core): a plain Swift package with no Apple UI, so it builds and tests on Linux.
+  mobile-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container: swift:6.2
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test
+        working-directory: apps/mobile/core
+
   # claude-auth-manager writes setup tokens into the macOS login keychain through /usr/bin/security, and
   # fleetlayer-cookies reads a browser's key from it. This runs their tests on macOS, and the real-keychain tests against
   # a throwaway keychain made the default (never a real login keychain).

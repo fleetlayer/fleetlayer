@@ -1,0 +1,91 @@
+import Foundation
+
+/// How the Sessions list is grouped. The person chooses; the choice is kept on the phone.
+public enum Grouping: String, Codable, Sendable, CaseIterable {
+    case machine, node, none
+}
+
+/// How sessions are ordered inside a group.
+public enum SessionOrder: String, Codable, Sendable, CaseIterable {
+    /// As the session manager shows them (herdr's tab order).
+    case manager
+    /// The latest status change first.
+    case recent
+    case alphabetical
+}
+
+/// A group of sessions under one heading (no heading when the list isn't grouped).
+public struct SessionSection: Equatable, Sendable, Identifiable {
+    public var title: String?
+    public var sessions: [Session]
+
+    public var id: String { title ?? "" }
+
+    public init(title: String?, sessions: [Session]) {
+        self.title = title
+        self.sessions = sessions
+    }
+}
+
+private func byName(_ a: String, _ b: String) -> ComparisonResult {
+    a.compare(b, options: [.caseInsensitive, .numeric])
+}
+
+/// The sessions arranged for the list. Groups come in name order, so the list keeps its shape as statuses change.
+public func arrange(
+    _ sessions: [Session], nodes: [Node], grouping: Grouping, order: SessionOrder
+) -> [SessionSection] {
+    let machines = Dictionary(nodes.map { ($0.name, $0.machine ?? $0.name) }, uniquingKeysWith: { a, _ in a })
+    func before(_ a: Session, _ b: Session) -> Bool {
+        switch order {
+        case .manager:
+            // A node's sessions stay together, in its manager's order; ones with no place come after, by name.
+            if a.node != b.node { return byName(a.node, b.node) == .orderedAscending }
+            let (x, y) = (a.order ?? Int.max, b.order ?? Int.max)
+            if x != y { return x < y }
+        case .recent:
+            let (x, y) = (a.changedAt ?? .distantPast, b.changedAt ?? .distantPast)
+            if x != y { return x > y }
+        case .alphabetical:
+            break
+        }
+        let names = byName(a.name, b.name)
+        return names == .orderedSame ? a.id < b.id : names == .orderedAscending
+    }
+    let sorted = sessions.sorted(by: before)
+    guard grouping != .none else { return sorted.isEmpty ? [] : [SessionSection(title: nil, sessions: sorted)] }
+    let groups = Dictionary(grouping: sorted) { s in
+        grouping == .node ? s.node : machines[s.node] ?? s.node
+    }
+    return groups.keys.sorted { byName($0, $1) == .orderedAscending }.map { SessionSection(title: $0, sessions: groups[$0] ?? []) }
+}
+
+/// The mark beside a session. The colours and the working mark's shape are the person's to set; these are the meanings.
+public enum StatusMark: String, Sendable, CaseIterable {
+    /// Waiting on a person: a permission prompt or a question.
+    case needsYou
+    case working
+    /// Finished within the last minute (when the person keeps that mark on).
+    case justFinished
+    case unread
+    case read
+    /// Muted and not working: no unread mark, no notification.
+    case mutedIdle
+    case stopped
+}
+
+/// A session's mark at `now`. `justFinished` is how long a finished session shows as just finished (nil: never).
+public func statusMark(_ s: Session, now: Date, justFinished: TimeInterval? = 60) -> StatusMark {
+    if !s.running { return .stopped }
+    switch s.status {
+    case .blocked: return .needsYou
+    case .working: return .working
+    case .idle, .done, .unknown: break
+    }
+    if s.mark.muted { return .mutedIdle }
+    guard s.mark.unread else { return .read }
+    if let window = justFinished, let at = s.changedAt, now.timeIntervalSince(at) < window, now >= at {
+        return .justFinished
+    }
+    return .unread
+}

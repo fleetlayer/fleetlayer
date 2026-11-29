@@ -1,0 +1,262 @@
+import Foundation
+
+/// A time as the control plane writes it (RFC 3339, with or without fractions of a second).
+public func parseTime(_ text: String?) -> Date? {
+    guard let text else { return nil }
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = f.date(from: text) { return d }
+    f.formatOptions = [.withInternetDateTime]
+    return f.date(from: text)
+}
+
+/// An agent's status, as its session manager reports it.
+public enum Status: String, Codable, Sendable {
+    case idle, done, working, blocked, unknown
+
+    public init(from decoder: Decoder) throws {
+        self = Status(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+/// What this person has marked on a session, as the control plane works it out.
+public struct SessionMark: Codable, Equatable, Sendable {
+    public var unread: Bool
+    public var muted: Bool
+
+    public init(unread: Bool = false, muted: Bool = false) {
+        self.unread = unread
+        self.muted = muted
+    }
+}
+
+/// One session in `GET /v1/fleet`, as this person may see it.
+public struct Session: Equatable, Sendable, Identifiable {
+    public var node: String
+    public var sessionId: String
+    public var title: String?
+    public var cwd: String?
+    public var harness: String?
+    public var tab: String?
+    /// Its place in its session manager's own list, when the manager gives one.
+    public var order: Int?
+    public var status: Status
+    public var statusChangedAt: String?
+    public var running: Bool
+    /// Whether it is waiting on a prompt the person can answer.
+    public var hasPrompt: Bool
+    /// The latest summary line, when the fleet makes them.
+    public var summary: String?
+    public var mark: SessionMark
+
+    public var id: String { "\(sessionId)@\(node)" }
+    /// The name a person knows it by: its tab, its title, or the start of its ID.
+    public var name: String { tab ?? title ?? String(sessionId.prefix(8)) }
+    /// How to address it: `<tab or ID>@<node>`.
+    public var address: String { "\(tab ?? sessionId)@\(node)" }
+    public var changedAt: Date? { parseTime(statusChangedAt) }
+
+    public init(
+        node: String, sessionId: String, title: String? = nil, cwd: String? = nil, harness: String? = nil,
+        tab: String? = nil, order: Int? = nil, status: Status = .unknown, statusChangedAt: String? = nil,
+        running: Bool = true, hasPrompt: Bool = false, summary: String? = nil, mark: SessionMark = .init()
+    ) {
+        self.node = node
+        self.sessionId = sessionId
+        self.title = title
+        self.cwd = cwd
+        self.harness = harness
+        self.tab = tab
+        self.order = order
+        self.status = status
+        self.statusChangedAt = statusChangedAt
+        self.running = running
+        self.hasPrompt = hasPrompt
+        self.summary = summary
+        self.mark = mark
+    }
+}
+
+extension Session: Decodable {
+    private enum Keys: String, CodingKey { case node, sessionId, title, cwd, meta, summary, mark, ended }
+    private enum MetaKeys: String, CodingKey {
+        case harness, tab, order, status, statusChangedAt, running, prompt
+    }
+    private enum SummaryKeys: String, CodingKey { case text, line, summary }
+
+    /// A value that is there and isn't `null`, whatever its shape.
+    private struct Anything: Decodable {
+        init(from decoder: Decoder) throws {}
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        node = try c.decode(String.self, forKey: .node)
+        sessionId = try c.decode(String.self, forKey: .sessionId)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
+        mark = try c.decodeIfPresent(SessionMark.self, forKey: .mark) ?? .init()
+        // A summary is a line of text, or an object holding one.
+        if let line = try? c.decodeIfPresent(String.self, forKey: .summary) {
+            summary = line
+        } else if let s = try? c.nestedContainer(keyedBy: SummaryKeys.self, forKey: .summary) {
+            summary = [SummaryKeys.text, .line, .summary].lazy.compactMap { try? s.decode(String.self, forKey: $0) }.first
+        } else {
+            summary = nil
+        }
+        let ended = (try? c.decodeIfPresent(Anything.self, forKey: .ended)) != nil
+        if let m = try? c.nestedContainer(keyedBy: MetaKeys.self, forKey: .meta) {
+            harness = try m.decodeIfPresent(String.self, forKey: .harness)
+            tab = try m.decodeIfPresent(String.self, forKey: .tab)
+            order = try m.decodeIfPresent(Int.self, forKey: .order)
+            status = try m.decodeIfPresent(Status.self, forKey: .status) ?? .unknown
+            statusChangedAt = try m.decodeIfPresent(String.self, forKey: .statusChangedAt)
+            running = (try m.decodeIfPresent(Bool.self, forKey: .running) ?? true) && !ended
+            hasPrompt = (try? m.decodeIfPresent(Anything.self, forKey: .prompt)) != nil
+        } else {
+            harness = nil
+            tab = nil
+            order = nil
+            status = .unknown
+            statusChangedAt = nil
+            running = !ended
+            hasPrompt = false
+        }
+    }
+}
+
+/// One machine's node in `GET /v1/fleet`.
+public struct Node: Codable, Equatable, Sendable, Identifiable {
+    public var name: String
+    public var machine: String?
+    public var user: String?
+    public var version: String?
+    public var online: Bool?
+
+    public var id: String { name }
+
+    public init(name: String, machine: String? = nil, user: String? = nil, version: String? = nil, online: Bool? = nil) {
+        self.name = name
+        self.machine = machine
+        self.user = user
+        self.version = version
+        self.online = online
+    }
+}
+
+/// `GET /v1/fleet` for a device: what this person may read.
+public struct Fleet: Decodable, Equatable, Sendable {
+    public var nodes: [Node]
+    public var sessions: [Session]
+
+    public init(nodes: [Node] = [], sessions: [Session] = []) {
+        self.nodes = nodes
+        self.sessions = sessions
+    }
+}
+
+/// A timeline item's ID: `<byte offset of its record>.<its place in the record>`. Items sort by it.
+public struct ItemID: Hashable, Comparable, Sendable, Codable, CustomStringConvertible {
+    public var offset: UInt64
+    public var index: Int
+
+    public init(offset: UInt64, index: Int) {
+        self.offset = offset
+        self.index = index
+    }
+
+    public init?(_ text: String) {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2, let offset = UInt64(parts[0]), let index = Int(parts[1]), index >= 0 else { return nil }
+        self.init(offset: offset, index: index)
+    }
+
+    public var description: String { "\(offset).\(index)" }
+
+    public static func < (a: ItemID, b: ItemID) -> Bool {
+        (a.offset, a.index) < (b.offset, b.index)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let text = try decoder.singleValueContainer().decode(String.self)
+        guard let id = ItemID(text) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "not an item ID: \(text)"))
+        }
+        self = id
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(description)
+    }
+}
+
+/// One item of a session's timeline (`GET /v1/sessions/timeline`).
+public struct TimelineItem: Codable, Equatable, Sendable, Identifiable {
+    public enum Kind: String, Codable, Sendable {
+        case user, peer, assistant, thought, tool, result, notice, other
+
+        public init(from decoder: Decoder) throws {
+            self = Kind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
+        }
+    }
+
+    public struct Tool: Codable, Equatable, Sendable {
+        public var id: String?
+        public var name: String?
+        public var summary: String?
+
+        public init(id: String? = nil, name: String? = nil, summary: String? = nil) {
+            self.id = id
+            self.name = name
+            self.summary = summary
+        }
+    }
+
+    public var id: ItemID
+    public var kind: Kind
+    public var at: String?
+    public var text: String?
+    /// The text's whole length in bytes, when it was cut.
+    public var cut: UInt64?
+    public var from: String?
+    public var tool: Tool?
+    public var error: Bool?
+    public var images: Int?
+
+    public var date: Date? { parseTime(at) }
+
+    public init(
+        id: ItemID, kind: Kind, at: String? = nil, text: String? = nil, cut: UInt64? = nil, from: String? = nil,
+        tool: Tool? = nil, error: Bool? = nil, images: Int? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.at = at
+        self.text = text
+        self.cut = cut
+        self.from = from
+        self.tool = tool
+        self.error = error
+        self.images = images
+    }
+}
+
+/// One answer of `GET /v1/sessions/timeline`.
+public struct TimelinePage: Decodable, Equatable, Sendable {
+    public var sessionId: String
+    public var epoch: String?
+    public var size: UInt64
+    public var offset: UInt64
+    public var next: UInt64
+    public var items: [TimelineItem]
+
+    public init(sessionId: String, epoch: String?, size: UInt64, offset: UInt64, next: UInt64, items: [TimelineItem]) {
+        self.sessionId = sessionId
+        self.epoch = epoch
+        self.size = size
+        self.offset = offset
+        self.next = next
+        self.items = items
+    }
+}
