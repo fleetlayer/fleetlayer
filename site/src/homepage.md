@@ -49,8 +49,8 @@ and everything on it works from the command line too. Screenshot: https://fleetl
 ## How it fits
 
 A node on each machine, or each Unix user, keeps one outbound connection to the control plane, so it works behind NAT
-with no ports to open. It attaches to herdr without taking it over: your apps and terminals keep working beside it.
-Plugins are separate processes in any language, speaking the Agent Client Protocol plus Fleetlayer's extensions.
+with no ports to open. It connects to herdr. Plugins are separate processes in any language, speaking the Agent Client
+Protocol plus Fleetlayer's extensions.
 
 The pieces: `fleetlayer-node` (one per machine or Unix user), plugins (herdr, Claude Code, summaries, Claude accounts,
 pages), `fleetlayer-control` (the control plane: machines, sessions, messages, webhooks, access rules; it holds no

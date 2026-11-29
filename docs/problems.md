@@ -102,8 +102,8 @@ Marked **(planned)** where it isn't built yet.
 
 20. **Background things stop working and nobody notices.** Every daemon, sync and scheduled job reports a heartbeat
     that fails when it stops doing its job, not only when it stops running.
-21. **Adopting a new tool means abandoning the ones you use.** Fleetlayer attaches to your session manager without
-    taking it over; your apps and terminals keep working beside it. Plugins are separate processes in any language,
+21. **Adopting a new tool means abandoning the ones you use.** Fleetlayer connects to the session manager you
+    already use, so you keep your apps and terminals. Plugins are separate processes in any language,
     speaking the Agent Client Protocol.
 21a. **Starting needs a server, or outgrowing a laptop means starting over.** Start with everything on your Mac and
     move any one piece (the control plane, sign-in, the Claude hub, pages) to a home server or a VPS when you outgrow

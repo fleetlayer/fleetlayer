@@ -6,9 +6,10 @@ into it.
 
 ## Rules that shape the design
 
-- **Never replace or hide a session manager.** An adapter attaches to herdr (or T3 Code, Cursor...) without taking
-  it over: no exclusive locks, no moving sessions somewhere only Fleetlayer reaches. The person's own apps and
-  terminals keep working alongside it.
+- **Fleetlayer is one more option, never the only one.** It connects to session managers (herdr, Rex, tmux, and later
+  T3 Code or Claude Code and Codex directly) through plugins. Whatever else the person uses to reach their agents
+  (herdr's apps, T3 Code's, their own terminals) can keep working too: Fleetlayer never forces its own app or its
+  hosted service on anyone.
 - **Plugins are separate processes.** Adapters and other plugins are executables the node starts and talks to over
   JSON-RPC on stdio (`docs/protocol.md`). Never compile a plugin into the node, never load dynamic libraries.
 - **The control plane holds no credentials.** Claude sign-ins and tokens, and any other secret, live only on machines

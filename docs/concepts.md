@@ -82,8 +82,7 @@ stops the piece, copies its folder sealed and checked, starts it there and point
 
 ## Rules that shape the design
 
-- **Fleetlayer works with your session manager.** It attaches to herdr, Rex or tmux, and later T3 Code and others,
-  without taking it over. Your own apps and terminals keep working beside it.
+- **Fleetlayer works with your session manager.** It connects to herdr, Rex or tmux, and later T3 Code and others.
 - **Plugins are separate processes.** Nothing is compiled into the node, so a plugin can't crash it, and you can write
   one in any language.
 - **Open protocols.** ACP for plugins, JSON-RPC over a WebSocket for the node's [link](link.md) to the control plane,
