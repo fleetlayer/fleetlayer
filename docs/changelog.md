@@ -23,6 +23,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The control plane says where its sign-in service is.** Set `signin: https://…` in `control.yaml` and
+  `GET /.well-known/fleetlayer` (no token) answers `{"signin": "…"}`, so a phone app asks for one address, the
+  control plane's. Without the setting the answer is `{}` and the app asks for the sign-in address as well.
+- **The iOS app's first sources** (`apps/mobile/ios`): signing in with a passkey or a device token, Sessions with
+  grouping and order, a session's conversation in three levels of detail, sending with an outbox, answering a
+  session's question, and a lock on the app. Built for the simulator only so far.
 - **The plugin protocol and SDK are under the Apache License 2.0:** the `fleetlayer-protocol` and `fleetlayer-plugin`
   crates and the protocol's specification (`docs/protocol.md`), so a plugin can use any licence. The rest of
   Fleetlayer stays FSL-1.1-ALv2.

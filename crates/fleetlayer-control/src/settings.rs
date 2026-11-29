@@ -11,6 +11,7 @@
 //! policy_files: [~/fleet/policy.yaml]    # optional, as --policy-file
 //! handoff_days: 30                       # optional: how long handoffs and their notes are kept
 //! event_days: 30                         # optional: how long events are kept (session.status: 7 at most)
+//! signin: https://signin.example.com     # optional: the sign-in service's address, told to apps that ask
 //! ```
 
 use std::net::SocketAddr;
@@ -42,6 +43,7 @@ struct File {
     policy_files: Vec<String>,
     handoff_days: Option<u32>,
     event_days: Option<u32>,
+    signin: Option<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -56,6 +58,8 @@ pub struct Settings {
     /// How long handoffs and their notes are kept, in days (30 when absent).
     pub handoff_days: Option<u32>,
     pub event_days: Option<u32>,
+    /// The sign-in service's address (its OpenID Connect issuer), which `/.well-known/fleetlayer` tells apps.
+    pub signin: Option<String>,
 }
 
 fn home() -> PathBuf {
@@ -97,6 +101,21 @@ impl Settings {
             s.path = expand(&s.path.display().to_string());
             policy.push(s);
         }
+        let signin = match f.signin.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(u) => {
+                let parsed: axum::http::Uri = u.parse().map_err(|e| anyhow::anyhow!("signin: {u}: {e}"))?;
+                anyhow::ensure!(
+                    matches!(parsed.scheme_str(), Some("https" | "http"))
+                        && parsed.authority().is_some_and(|a| !a.as_str().contains('@') && !a.host().is_empty())
+                        && parsed.query().is_none()
+                        && !u.contains(['#', '?'])
+                        && !u.chars().any(|c| c.is_whitespace() || c.is_control()),
+                    "signin: {u}: the sign-in service's address is an https:// URL and nothing else"
+                );
+                Some(u.trim_end_matches('/').to_string())
+            }
+        };
         Ok(Settings {
             db: f.db.as_deref().map(expand),
             listen: f.listen,
@@ -107,6 +126,7 @@ impl Settings {
             policy_files: policy,
             handoff_days: f.handoff_days,
             event_days: f.event_days,
+            signin,
         })
     }
 }
@@ -145,6 +165,19 @@ mod tests {
         assert_eq!(s.policy_files[0].tenant.as_deref(), Some("acme"));
         assert!(Settings::parse("").unwrap().db.is_none());
         assert!(Settings::parse("lisen: 1.2.3.4:1\n").is_err(), "a misspelt setting is refused");
+        assert_eq!(
+            Settings::parse("signin: https://signin.example.com/\n").unwrap().signin.as_deref(),
+            Some("https://signin.example.com")
+        );
+        for bad in [
+            "signin.example.com",
+            "javascript:alert(1)",
+            "https://a@signin.example.com",
+            "https://signin.example.com/?x=1",
+            "https://signin.example.com/#x",
+        ] {
+            assert!(Settings::parse(&format!("signin: \"{bad}\"\n")).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -588,6 +588,7 @@ async fn main() -> anyhow::Result<()> {
     let settings = settings::Settings::load(cli.config.as_deref(), cli.db.is_some())?;
     handoffs::keep_for(settings.handoff_days.unwrap_or(handoffs::DEFAULT_DAYS));
     status::keep_events_for(settings.event_days.unwrap_or(status::DEFAULT_EVENT_DAYS));
+    api::signin_is(settings.signin.clone());
     if cli.db.is_none() {
         cli.db = settings.db.clone();
     }
@@ -1484,6 +1485,7 @@ async fn serve(
 ) -> anyhow::Result<()> {
     let api = Router::new()
         .route("/healthz", get(api::healthz))
+        .route("/.well-known/fleetlayer", get(api::well_known))
         .route("/livez", get(api::livez))
         .route("/v1/move-proof", get(move_proof))
         .route("/v1/link", get(link::upgrade))

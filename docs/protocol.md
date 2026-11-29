@@ -390,6 +390,12 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
 Every other route refuses a device token like an unknown one (401). A device stops working when it's removed, and
 a person removed from the tenant loses theirs for good; signing out at the sign-in service doesn't remove devices.
 
+**Finding the sign-in service.** `GET /.well-known/fleetlayer` on the control plane, without a token, answers
+`{"signin": "https://signin.example.com"}`: the sign-in service's address, from `signin:` in `control.yaml`. An app
+that knows only the control plane's address reads it, then signs in there. The answer is an object so more can be
+added; `signin` is left out when the setting is absent, and is never worked out from the request. It may be cached for
+five minutes.
+
 **Resuming, as the person.** `POST /v1/sessions/resume` `{node, sessionId}` resumes a stopped session by its ID for the
 person a delegate or `speak` token names (a `speak` token says and resumes as a person and reads the fleet, nothing
 else) (a page's chat does it when the person presses Resume). It's checked as their `start` and

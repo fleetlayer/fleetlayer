@@ -1,3 +1,4 @@
+import AuthenticationServices
 import FleetlayerCore
 import SwiftUI
 
@@ -19,11 +20,14 @@ struct FleetlayerApp: App {
     }
 }
 
-/// First run: the fleet's address and a device token (from `fleetlayer-control device add`), until sign-in in the
-/// app is switched on for the fleet.
+/// First run: the fleet's address, then signing in at its sign-in service, or a device token from
+/// `fleetlayer-control device add` for a fleet that doesn't sign devices in yet.
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.webAuthenticationSession) private var web
     @State private var address = ""
+    @State private var signIn = ""
+    @State private var asksForService = false
     @State private var token = ""
     @State private var problem: String?
     @State private var working = false
@@ -31,30 +35,64 @@ struct ConnectView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Fleet") {
+                    field("fleet.example.com", $address)
+                }
                 Section {
-                    TextField("fleet.example.com", text: $address)
-                        .textContentType(.URL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("Device token", text: $token)
+                    if asksForService { field("signin.example.com", $signIn) }
+                    Button {
+                        act {
+                            var service = signIn
+                            if service.isEmpty {
+                                guard let found = await SignIn.service(of: address) else {
+                                    asksForService = true
+                                    return "This fleet doesn't say where its sign-in service is."
+                                }
+                                service = found
+                            }
+                            do throws(SignIn.Problem) {
+                                guard let token = try await SignIn.run(at: service, with: web) else { return nil }
+                                return await model.connect(address: address, token: token)
+                            } catch {
+                                return error.text
+                            }
+                        }
+                    } label: {
+                        if working { ProgressView() } else { Text("Sign in") }
+                    }
+                    .disabled(working || address.isEmpty)
+                } header: {
+                    if asksForService { Text("Sign-in service") }
                 } footer: {
                     if let problem { Text(problem).foregroundStyle(.red) }
                 }
                 Section {
-                    Button {
-                        working = true
-                        Task {
-                            problem = await model.connect(address: address, token: token)
-                            working = false
+                    DisclosureGroup("Device token") {
+                        SecureField("fld_…", text: $token)
+                        Button("Connect") {
+                            act { await model.connect(address: address, token: token) }
                         }
-                    } label: {
-                        if working { ProgressView() } else { Text("Connect") }
+                        .disabled(working || address.isEmpty || token.isEmpty)
                     }
-                    .disabled(working || address.isEmpty || token.isEmpty)
                 }
             }
             .navigationTitle("Fleetlayer")
+        }
+    }
+
+    private func field(_ prompt: String, _ text: Binding<String>) -> some View {
+        TextField(prompt, text: text)
+            .textContentType(.URL)
+            .keyboardType(.URL)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+    }
+
+    private func act(_ work: @escaping () async -> String?) {
+        working = true
+        Task {
+            problem = await work()
+            working = false
         }
     }
 }

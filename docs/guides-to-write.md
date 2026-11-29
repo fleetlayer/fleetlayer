@@ -1154,3 +1154,13 @@ managers, machines that sleep.
   without Apple's UI, and its tests run on Linux. The app locks itself with Face ID, Touch ID or the phone's
   passcode whenever it leaves the foreground; a phone with no passcode stays open. Written: `apps/mobile/ios`. Not
   tested: anything past the first launch (no fleet was connected), a real phone, and a build in CI.
+- **A phone app that asks for one address.** The app signs in at the sign-in service but talks to the control
+  plane, which are two addresses. The control plane now tells apps where its sign-in service is
+  (`/.well-known/fleetlayer`, from `signin:` in `control.yaml`), so the person types only the fleet's address;
+  the setting is read at start, so the control plane restarts to take it. To sign a phone in, three things have to
+  be in place: that setting, a `device: true` client in the sign-in service named as the app names itself (the iOS
+  app: `mobile`, returning to `ai.fleetlayer.mobile:/signin`), and a policy rule letting the person `sign_in` on
+  `service:mobile`. iOS gives an app the phone's generic name (`iPhone`) unless Apple grants an entitlement, so
+  that's the device's label. Written: `crates/fleetlayer-control/src/api.rs` (`well_known`),
+  `apps/mobile/ios/Fleetlayer/SignIn.swift`, `docs/plugins/signin.md`. Not tested: a sign-in from the app against a
+  real sign-in service.

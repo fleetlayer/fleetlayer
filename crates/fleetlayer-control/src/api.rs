@@ -918,6 +918,29 @@ const HEALTH_DB_STUCK: Duration = Duration::from_secs(60);
 /// How long `/healthz` waits for a database connection before it reports the database busy.
 const HEALTH_DB_WAIT: Duration = Duration::from_secs(2);
 
+static SIGNIN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// The sign-in service's address from `control.yaml` (`signin`), set once at start.
+pub fn signin_is(address: Option<String>) {
+    let _ = SIGNIN.set(address);
+}
+
+/// What `/.well-known/fleetlayer` says: where this control plane's sign-in service is, when its settings name one.
+/// Never guessed from the request, so a proxy or a made-up `Host` can't point an app somewhere else.
+fn plane(signin: Option<&str>) -> Value {
+    match signin {
+        Some(s) => json!({"signin": s}),
+        None => json!({}),
+    }
+}
+
+/// `GET /.well-known/fleetlayer`, without a token: `{signin?}`, so an app that knows only the control plane's
+/// address can find where to sign in. Nothing here is secret.
+pub async fn well_known() -> impl axum::response::IntoResponse {
+    let signin = SIGNIN.get().and_then(|s| s.as_deref());
+    ([(axum::http::header::CACHE_CONTROL, "public, max-age=300")], Json(plane(signin)))
+}
+
 /// `/healthz`: ok when the database answers, with the number of linked nodes.
 /// `{ok, linkedNodes, degraded: [reason]}`. 200 while the server can answer, so Kubernetes' probes don't restart it
 /// over a problem a restart won't fix; `ok` is false while something is degraded (an audit write failed within the
@@ -1257,6 +1280,12 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plane_says_where_to_sign_in_only_when_its_settings_do() {
+        assert_eq!(plane(Some("https://signin.example.com")), json!({"signin": "https://signin.example.com"}));
+        assert_eq!(plane(None), json!({}));
+    }
 
     async fn app() -> Arc<App> {
         Arc::new(App {

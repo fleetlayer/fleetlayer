@@ -260,6 +260,9 @@ clients:
   token request answers 503 `temporarily_unavailable` and the app starts again.
 - Signing out here doesn't remove the device: the person removes it from another device, or an admin does
   (`fleetlayer-control device remove <id>`).
+- The app needs only the control plane's address: set `signin: https://<this service's address>` in the control
+  plane's `control.yaml`, and the app reads it from `/.well-known/fleetlayer` there. Without the setting, the person
+  types this service's address into the app too.
 
 ## Services that can't sign people in themselves: forward-auth
 
