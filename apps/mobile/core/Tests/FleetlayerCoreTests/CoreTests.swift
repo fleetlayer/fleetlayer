@@ -349,3 +349,25 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(MarkColours.palette.count == 12 && Set(MarkColours.palette).count == 12)
     }
 }
+
+@Suite struct Sayables {
+    @Test func aMessageIsMadePlainAsTheControlPlaneDoes() {
+        #expect(Sayable.normal("  two things:\r\n\t1. rebase  \r\n2. push\n\n") == "two things:\n    1. rebase\n2. push")
+        #expect(Sayable.normal("\n\n hi \n") == "hi")
+    }
+
+    @Test func whatCantBeSaidHasAReason() {
+        #expect(Sayable.problem("yes, go ahead") == nil)
+        #expect(Sayable.problem("fine \u{2764}\u{FE0F} and a/b, what!\nsecond line") == nil)
+        #expect(Sayable.problem("  \n ") == .empty)
+        #expect(Sayable.problem("/clear") == .commandLine(1))
+        #expect(Sayable.problem("do this:\n  !rm -rf build") == .commandLine(2))
+        #expect(Sayable.problem("a\n\u{FEFF}/clear") == .commandLine(2), "behind a character that doesn't show")
+        #expect(Sayable.problem("a\n\u{FF0F}clear") == .commandLine(2))
+        #expect(Sayable.problem("a\u{1B}[201~") == .unsayableCharacter)
+        #expect(Sayable.problem("a \u{202E}b") == .unsayableCharacter)
+        #expect(Sayable.problem(String(repeating: "x", count: 7985)) == .tooLong, "the prefix counts")
+        #expect(Sayable.problem(String(repeating: "x", count: 7984)) == nil)
+        #expect(Sayable.problem(Array(repeating: "x", count: 201).joined(separator: "\n")) == .tooLong)
+    }
+}
