@@ -143,7 +143,11 @@ agent's model and thinking effort, on start and resume; left out, the agent's ow
 each); OpenCode, Cursor and Gemini take `--model` but refuse `--effort`. A resume that fails (the
 agent has no such session) closes the tab it opened and says the agent's own last line. It answers once the
 agent takes input and never takes focus from the person. The node adds the agent's permission flags from its own
-config: you can't pass any. Starting a session on another node asks the person first by default.
+config (`harnesses:` in its node.yaml): you can't pass any, so don't try to add or change them, and don't start the
+agent another way to get different ones. If a session you started runs in a mode you didn't expect (it asks for
+permissions nobody will see, or says "auto mode" where the person runs everything unattended), tell the person which
+node it was: that node's `harnesses:` is missing or wrong. Starting a session on another node asks the person first by
+default.
 
 **You'll hear when a session you start is done.** You're its parent: once it has finished its work (or its tab
 closes), you get one message from it, "review@server, the session you started, is done", with its last message and
