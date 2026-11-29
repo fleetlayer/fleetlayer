@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.7 (29 November 2026)
+
 - **What a person says in a Claude Code session can have several lines.** `POST /v1/sessions/say` takes up to 200
   lines: the first is typed and read back, the rest go in as one bracketed paste, and one Enter submits once the
   input box reads back right. No line may start with `/` or `!`, and text that reorders or hides itself
