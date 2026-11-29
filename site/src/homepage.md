@@ -174,7 +174,7 @@ it needs it.
 - Prompts sent to a session on a schedule: https://fleetlayer.ai/docs/plugins/scheduler/
 - Matrix rooms as channels agents hear and answer: https://fleetlayer.ai/docs/plugins/matrix/
 - Slack: alert channels your agents hear, and a bot that answers when mentioned: https://fleetlayer.ai/docs/plugins/slack/
-- Leases, so many agents can share a few build machines: https://fleetlayer.ai/docs/guides/shared-build-machines/
+- Leases, so many agents can share a few build machines, with queues that wait until one has room: https://fleetlayer.ai/docs/guides/shared-build-machines/
 - Notes, skills and instructions kept the same on every machine: https://fleetlayer.ai/docs/guides/sync/
 - Access rules, approvals and a tamper-evident audit log: https://fleetlayer.ai/docs/access-control/
 - Agents that read strangers' text, kept in a Unix user of their own: https://fleetlayer.ai/docs/guides/untrusted-input/
@@ -196,12 +196,14 @@ it needs it.
 Coming soon:
 
 - Fleetlayer's own phone app: every agent, every machine and your usage, built for patchy connections
-- Build queues that wait until a machine has room
 - Slack approval buttons
 - Paseo's agents in your fleet
 - SAML sign-in providers
 
 Expect breaking changes: what changed in each release is in the changelog, https://fleetlayer.ai/docs/changelog/
 
-Will it cost money? We might provide a hosted control plane and provision a VPS where you can run your remote agents
-and services, but we haven't decided on anything yet.
+Will it cost money? Fleetlayer is free to run on your own machines. We're also building a hosted Fleetlayer service
+with one-click setup: bring your own laptops and servers, and get cloud machines on demand when your agents, CI
+runners or build servers run out of room. It sets up what usually takes days: Slack bots, encrypted backups,
+tamper-proof audit logs, and end-to-end encrypted, signed messages. You can swap out any piece, or move the whole
+thing to your own machines at any time.
