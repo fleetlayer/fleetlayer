@@ -23,7 +23,7 @@ trap 'rm -rf "$tmp"' EXIT
 echo "Downloading $name..."
 curl -fsSL -o "$tmp/$name.tar.gz" "$base/$name.tar.gz"
 curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
-expected=$(grep "  $name.tar.gz\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
+expected=$(awk -v f="$name.tar.gz" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
 if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmp/$name.tar.gz" | cut -d' ' -f1)
 else actual=$(shasum -a 256 "$tmp/$name.tar.gz" | cut -d' ' -f1); fi
 [ -n "$expected" ] && [ "$actual" = "$expected" ] || { echo "fleetlayer: checksum mismatch for $name.tar.gz" >&2; exit 1; }

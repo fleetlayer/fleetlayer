@@ -150,7 +150,7 @@ async fn handle(
         Target::Foreign => {
             (axum::http::StatusCode::MISDIRECTED_REQUEST, "not a host this gateway serves\n").into_response()
         }
-        Target::Route(r) => match proxy::forward(&app.client, &r.url, peer, req).await {
+        Target::Route(r) => match proxy::forward(&app.client, &r.url, peer, app.reg.cfg.scheme(), req).await {
             Ok(resp) => resp,
             Err(e) => status::backend_down(&app, &r.name, &e),
         },

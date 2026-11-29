@@ -26,6 +26,14 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The plugin protocol and SDK are under the Apache License 2.0:** the `fleetlayer-protocol` and `fleetlayer-plugin`
   crates and the protocol's specification (`docs/protocol.md`), so a plugin can use any licence. The rest of
   Fleetlayer stays FSL-1.1-ALv2.
+- **The gateway** keeps a request's Host header when the client names it in `Connection`, so a service that serves
+  several hosts (pages' apps) still sees which one was asked for, and sends `X-Forwarded-Proto: https` with
+  `public_scheme: https` (it always said `http`).
+- **Secrets on disk:** two writes of the same file at once no longer share one temporary file, so neither can leave
+  the other's half-written copy; a value with `~` is quoted in env files, so a shell reading one doesn't expand it;
+  and the file of trusted bundle sources is locked while it changes, so a plugin and `fleetlayer secrets unpin` can't
+  lose each other's change.
+- **The installer** matches the release's checksum line exactly instead of as a pattern.
 
 ## v0.4.7 (29 November 2026)
 

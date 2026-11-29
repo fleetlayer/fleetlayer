@@ -197,6 +197,11 @@ impl Config {
         self.public_scheme.as_deref() == Some("https")
     }
 
+    /// The scheme people reach the gateway with: `https` behind a TLS proxy, else `http`.
+    pub fn scheme(&self) -> &'static str {
+        if self.https() { "https" } else { "http" }
+    }
+
     /// The address people use for a service: `http://pages.localhost:7680`, or `https://pages.example.com` behind a
     /// TLS proxy (`public_scheme: https`).
     pub fn address(&self, name: &str) -> String {

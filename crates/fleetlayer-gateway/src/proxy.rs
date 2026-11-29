@@ -57,11 +57,14 @@ fn upgrade_of(h: &HeaderMap) -> Option<HeaderValue> {
     if wants { h.get(header::UPGRADE).cloned() } else { None }
 }
 
-/// Forward one request to `backend` (`http://127.0.0.1:7670`).
+/// Forward one request to `backend` (`http://127.0.0.1:7670`). `proto` is the scheme people reach the gateway with
+/// (`X-Forwarded-Proto`). `X-Forwarded-For` gets the peer appended to whatever came in, so a reader takes the
+/// right-most address that isn't a proxy it trusts (as pages does), never the left-most.
 pub async fn forward(
     client: &HttpClient,
     backend: &str,
     peer: SocketAddr,
+    proto: &'static str,
     mut req: Request<Body>,
 ) -> Result<Response<Body>, String> {
     let base: Uri = backend.parse().map_err(|e| format!("bad backend address {backend}: {e}"))?;
@@ -75,6 +78,10 @@ pub async fn forward(
     let (mut head, body) = req.into_parts();
     let host = head.headers.get(header::HOST).cloned();
     strip_hop(&mut head.headers);
+    // A client naming Host in Connection mustn't take it away from a backend that serves several hosts.
+    if let Some(h) = &host {
+        head.headers.insert(header::HOST, h.clone());
+    }
     if let Some(u) = &upgrade {
         head.headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         head.headers.insert(header::UPGRADE, u.clone());
@@ -85,7 +92,7 @@ pub async fn forward(
         None => ip,
     };
     head.headers.insert("x-forwarded-for", HeaderValue::from_str(&xff).map_err(|e| e.to_string())?);
-    head.headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+    head.headers.insert("x-forwarded-proto", HeaderValue::from_static(proto));
     if let Some(h) = host {
         head.headers.insert("x-forwarded-host", h);
     }

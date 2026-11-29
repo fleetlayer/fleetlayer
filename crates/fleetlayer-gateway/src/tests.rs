@@ -114,6 +114,14 @@ async fn proxies_by_host_with_headers_and_streams() {
     let out = raw(gw, &get_req("recipes--personal.apps.localhost:7680", "/headers")).await;
     assert!(out.contains("host=recipes--personal.apps.localhost:7680"), "{out}");
 
+    // Naming Host in Connection doesn't take it away from the backend.
+    let out = raw(
+        gw,
+        "GET /headers HTTP/1.1\r\nHost: recipes--personal.apps.localhost:7680\r\nConnection: close, Host\r\n\r\n",
+    )
+    .await;
+    assert!(out.contains("host=recipes--personal.apps.localhost:7680"), "{out}");
+
     let out = raw(gw, &get_req("pages.localhost", "/stream")).await;
     assert!(out.contains("data: 0") && out.contains("data: 2"), "{out}");
 }
@@ -208,4 +216,14 @@ async fn health_checks_and_heartbeats_change_state() {
     assert!(out.contains("\"name\":\"hub\"") && out.contains("\"heartbeat\""), "{out}");
     // State survives a restart.
     assert!(dir.path().join("checks.json").exists());
+}
+
+#[tokio::test]
+async fn behind_a_tls_proxy_the_backend_hears_https() {
+    let b = backend().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (gw, _app) =
+        gateway(&format!("public_scheme: https\nservices:\n  hub: {{ url: 'http://{b}' }}\n"), dir.path()).await;
+    let out = raw(gw, &get_req("hub.localhost:7680", "/headers")).await;
+    assert!(out.contains("xfp=https"), "{out}");
 }

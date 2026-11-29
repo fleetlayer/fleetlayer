@@ -40,6 +40,21 @@ struct Entry {
     version: u64,
 }
 
+/// Holds the pin file for one read and write, across processes (each plugin that applies secrets, and `fleetlayer
+/// secrets unpin`), so no change is lost to another writer.
+fn lock(pin_file: &Path) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let held = |e: std::io::Error| format!("locking {}: {e}", pin_file.display());
+    if let Some(parent) = pin_file.parent().filter(|p| !p.as_os_str().is_empty() && !p.exists()) {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent).map_err(held)?;
+    }
+    let mut name = pin_file.as_os_str().to_owned();
+    name.push(".lock");
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(name).map_err(held)?;
+    f.lock().map_err(held)?;
+    Ok(f)
+}
+
 fn read(pin_file: &Path) -> BTreeMap<String, Entry> {
     let raw: BTreeMap<String, Value> =
         std::fs::read(pin_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -83,6 +98,7 @@ pub fn check(
             "{bundle} arrived without its sender's name (the node is older than this plugin): update fleetlayer-node"
         ));
     };
+    let _held = lock(pin_file)?;
     let mut pins = read(pin_file);
     let entry = pins.get(bundle).cloned().unwrap_or_default();
     if version < entry.version {
@@ -153,6 +169,7 @@ pub fn check(
 /// Forget `bundle`'s trusted source in `pin_file`, so the next sender is trusted from scratch (`fleetlayer secrets
 /// unpin`). Its newest version is kept, so a stale copy is still refused. Answers what it was pinned to.
 pub fn unpin(pin_file: &Path, bundle: &str) -> Result<Option<String>, String> {
+    let _held = lock(pin_file)?;
     let mut pins = read(pin_file);
     let Some(e) = pins.get_mut(bundle) else { return Ok(None) };
     let Some(was) = e.source.take() else { return Ok(None) };

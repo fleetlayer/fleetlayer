@@ -12,16 +12,25 @@ pub fn atomic(path: &Path, content: &str) -> std::io::Result<()> {
     if !parent.exists() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
     }
+    // A name of its own for each write, so two writers of the same file never share (or remove) one temporary file.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = parent.join(format!(
-        ".{}.fleetlayer-tmp",
-        path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+        ".{}.{}.{}.fleetlayer-tmp",
+        path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    f.write_all(content.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Write `path` unless something is there that this plugin didn't write (`ours` lists what it wrote before). The
@@ -49,9 +58,10 @@ pub fn remove_stale(before: &[PathBuf], now: &[PathBuf]) -> Vec<(PathBuf, String
     failed
 }
 
-/// A value as a shell and dotenv readers take it: bare when it's plain, else in single quotes.
+/// A value as a shell and dotenv readers take it: bare when it's plain, else in single quotes. `~` is never plain: a
+/// shell expands it at the start of an assignment's value and after a `:`.
 pub fn env_value(v: &str) -> String {
-    let plain = !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || "_-.%:/+=~@,".contains(c));
+    let plain = !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || "_-.%:/+=@,".contains(c));
     if plain { v.to_string() } else { format!("'{}'", v.replace('\'', r"'\''")) }
 }
 
@@ -64,6 +74,34 @@ pub fn env_var_ok(v: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tilde_is_quoted_so_a_shell_leaves_it_alone() {
+        assert_eq!(env_value("~abc"), "'~abc'");
+        assert_eq!(env_value("a:~b"), "'a:~b'");
+        assert_eq!(env_value("plain-value_1"), "plain-value_1");
+    }
+
+    #[test]
+    fn writers_of_the_same_file_at_once_never_mix() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("token");
+        let big = |c: char| c.to_string().repeat(200_000);
+        std::thread::scope(|s| {
+            for c in ['a', 'b', 'c', 'd'] {
+                let (p, v) = (&p, big(c));
+                s.spawn(move || {
+                    for _ in 0..20 {
+                        atomic(p, &v).unwrap();
+                    }
+                });
+            }
+        });
+        let got = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(got.len(), 200_000);
+        assert!(got.chars().all(|c| c == got.chars().next().unwrap()));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "no temporary files left");
+    }
 
     #[test]
     fn atomic_writes_are_private_and_replace_links_rather_than_follow_them() {
