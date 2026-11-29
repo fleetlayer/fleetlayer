@@ -217,9 +217,6 @@ pub struct SendRequest {
     /// `<tab>@<node>` a reply goes to, when the sender is a session that can be replied to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
-    /// Fleetlayer's own lines after the text and reply line (an outside-data warning), each a paragraph.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<String>,
     /// Why, in one line, when the sender gave a reason (`--why`): access rules can require one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
@@ -248,8 +245,12 @@ pub struct DeliverRequest {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<String>,
+    /// A message's sender says its text is outside data: the receiving node adds the line saying so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_data: bool,
+    /// The access policy says a message's sender reads untrusted input: the receiving node adds the line saying so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted_sender: bool,
 }
 
 /// A session asks for a tool on another node.

@@ -415,7 +415,6 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
         TargetResult { target: parent.clone(), ok: r.is_ok(), error: r.err().map(|e| e.message) }
     } else {
         let text = notice_text(&child, parent, what, last.as_deref(), summary.as_deref());
-        let notes = if untrusted { vec![crate::route::UNTRUSTED_AGENT.to_string()] } else { Vec::new() };
         let from = From {
             label: if untrusted {
                 format!("{tab} ({}) (reads untrusted input)", p.child_node)
@@ -435,7 +434,8 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
             from,
             text,
             reply_to: None,
-            notes,
+            outside_data: false,
+            untrusted_sender: untrusted,
         };
         let r = crate::route::deliver(app, tenant, parent, d).await;
         TargetResult { target: parent.clone(), ok: r.is_ok(), error: r.err().map(|e| e.message) }
