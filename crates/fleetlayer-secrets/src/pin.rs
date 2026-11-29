@@ -50,7 +50,8 @@ fn lock(pin_file: &Path) -> Result<std::fs::File, String> {
     }
     let mut name = pin_file.as_os_str().to_owned();
     name.push(".lock");
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(name).map_err(held)?;
+    let f =
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(name).map_err(held)?;
     f.lock().map_err(held)?;
     Ok(f)
 }
