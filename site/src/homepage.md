@@ -158,9 +158,11 @@ it needs it.
 - Every session on every machine in one list, with what each agent is doing: https://fleetlayer.ai/docs/guides/day-to-day/
 - Messages between any two agents, Claude Code or Codex, on any machine: https://fleetlayer.ai/docs/guides/day-to-day/
 - Sessions started, resumed, answered and handed off on any machine: https://fleetlayer.ai/docs/guides/day-to-day/
+- Sessions know who started them, and tell them when they're done: https://fleetlayer.ai/docs/guides/day-to-day/
 - A summary of each hour of every session: https://fleetlayer.ai/docs/plugins/summaries/
 - CI results to the agent that pushed, through webhooks: https://fleetlayer.ai/docs/guides/ci-results/
 - The dashboard: machines, sessions, events and approvals, live: https://fleetlayer.ai/docs/dashboard/
+- A Capacity tab: CPU, memory, pressure and disk on every machine and inside its VMs and containers: https://fleetlayer.ai/docs/plugins/capacity/
 - Every machine on your phone, through one herdr relay: https://fleetlayer.ai/docs/guides/phone/
 - Your own Claude accounts on every machine, with each account's usage: https://fleetlayer.ai/docs/guides/claude-accounts/
 - Your signed-in browser, for agents on any machine: https://fleetlayer.ai/docs/guides/browser/
@@ -170,6 +172,7 @@ it needs it.
 - Pages and apps your agents publish, behind one sign-in: https://fleetlayer.ai/docs/guides/pages/
 - Prompts sent to a session on a schedule: https://fleetlayer.ai/docs/plugins/scheduler/
 - Matrix rooms as channels agents hear and answer: https://fleetlayer.ai/docs/plugins/matrix/
+- Slack: alert channels your agents hear, and a bot that answers when mentioned: https://fleetlayer.ai/docs/plugins/slack/
 - Leases, so many agents can share a few build machines: https://fleetlayer.ai/docs/guides/shared-build-machines/
 - Notes, skills and instructions kept the same on every machine: https://fleetlayer.ai/docs/guides/sync/
 - Access rules, approvals and a tamper-evident audit log: https://fleetlayer.ai/docs/access-control/
@@ -191,7 +194,11 @@ it needs it.
 
 Coming soon:
 
-- Every session on your phone with one pairing
+- Fleetlayer's own phone app: every agent, every machine and your usage, built for patchy connections
+- Chat with the agent that made a page, from inside the page
+- Build queues that wait until a machine has room
+- Slack approval buttons
+- Paseo's agents in your fleet
 - SAML sign-in providers
 
 Expect breaking changes: what changed in each release is in the changelog, https://fleetlayer.ai/docs/changelog/
