@@ -25,8 +25,6 @@ pub struct Routed {
     pub items: Vec<Item>,
     /// A mention or DM from someone `from:` doesn't admit: (conversation, thread to answer in, user).
     pub turned_away: Option<(String, String, String)>,
-    /// A DM conversation the tool may answer in.
-    pub dm: Option<String>,
     /// The conversation and `ts` seen, for the position.
     pub seen: Option<(String, String)>,
 }
@@ -48,7 +46,80 @@ fn said(ev: &Value) -> bool {
 }
 
 fn item(conv: &str, ts: &str, target: Target, ev: &Value) -> Item {
-    Item { key: key(conv, ts), target, message: ev.clone(), since: Timestamp::now(), error: None }
+    Item { key: key(conv, ts), target, message: slim(ev), since: Timestamp::now(), error: None }
+}
+
+fn clipped(v: &Value, max: usize) -> Value {
+    match v.as_str() {
+        Some(s) => Value::String(crate::render::clip(s, max)),
+        None => Value::Null,
+    }
+}
+
+/// Only what the plugin reads of a message, each part capped, so the queues stay small whatever was posted.
+pub fn slim(ev: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for k in ["type", "subtype", "channel", "channel_type", "user", "bot_id", "username", "ts", "thread_ts"] {
+        if let Some(v) = ev[k].as_str() {
+            out.insert(k.into(), Value::String(crate::render::clip(v, 200)));
+        }
+    }
+    out.insert("text".into(), clipped(&ev["text"], 16_000));
+    if let Some(n) = ev["bot_profile"]["name"].as_str() {
+        out.insert("bot_profile".into(), serde_json::json!({"name": crate::render::clip(n, 200)}));
+    }
+    let attachments: Vec<Value> = ev["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(10)
+        .map(|a| {
+            let fields: Vec<Value> = a["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(20)
+                .map(|f| serde_json::json!({"title": clipped(&f["title"], 1_000), "value": clipped(&f["value"], 1_000)}))
+                .collect();
+            serde_json::json!({"pretext": clipped(&a["pretext"], 4_000), "title": clipped(&a["title"], 4_000),
+                               "text": clipped(&a["text"], 4_000), "fallback": clipped(&a["fallback"], 4_000), "fields": fields})
+        })
+        .collect();
+    if !attachments.is_empty() {
+        out.insert("attachments".into(), Value::Array(attachments));
+    }
+    let blocks: Vec<Value> = ev["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(20)
+        .map(|b| {
+            let fields: Vec<Value> = b["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(10)
+                .map(|f| serde_json::json!({"text": clipped(&f["text"], 2_000)}))
+                .collect();
+            serde_json::json!({"text": {"text": clipped(&b["text"]["text"], 4_000)}, "fields": fields})
+        })
+        .collect();
+    if !blocks.is_empty() {
+        out.insert("blocks".into(), Value::Array(blocks));
+    }
+    let files: Vec<Value> = ev["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(10)
+        .map(
+            |f| serde_json::json!({"name": clipped(if f["name"].is_string() { &f["name"] } else { &f["title"] }, 300)}),
+        )
+        .collect();
+    if !files.is_empty() {
+        out.insert("files".into(), Value::Array(files));
+    }
+    Value::Object(out)
 }
 
 /// The items for one Events API event (`payload.event`).
@@ -92,7 +163,6 @@ pub fn route(cfg: &Config, convs: &[Conversation], me: &Me, ev: &Value) -> Route
                 if cfg.admits(d.from, user) {
                     let target = Target::Session { session: d.session.clone(), route: "dm".into() };
                     out.items.push(item(conv_id, ts, target, ev));
-                    out.dm = Some(conv_id.into());
                 } else {
                     out.turned_away =
                         Some((conv_id.into(), ev["thread_ts"].as_str().unwrap_or(ts).into(), user.into()));
@@ -209,10 +279,9 @@ mod tests {
         let dm = json!({"type": "message", "channel_type": "im", "channel": "D0123ABCDE", "user": "U012ABCDEF", "text": "hi", "ts": "3.1"});
         let r = route(&c, &convs, &me(), &dm);
         assert_eq!(targets(&r), [Target::Session { session: "assistant@server".into(), route: "dm".into() }]);
-        assert_eq!(r.dm.as_deref(), Some("D0123ABCDE"));
         let stranger = json!({"type": "message", "channel_type": "im", "channel": "D0999ABCDE", "user": "U999ABCDEF", "text": "hi", "ts": "3.2"});
         let r = route(&c, &convs, &me(), &stranger);
-        assert!(r.items.is_empty() && r.dm.is_none());
+        assert!(r.items.is_empty());
         assert!(r.turned_away.is_some());
     }
 
@@ -242,5 +311,17 @@ mod tests {
         );
         assert_eq!(items[1].message["type"], "app_mention");
         assert_eq!(items[1].message["channel"], "C0OPEN0001");
+    }
+
+    #[test]
+    fn a_queued_message_keeps_only_what_the_plugin_reads() {
+        let big = "x".repeat(100_000);
+        let ev = json!({"type": "message", "channel": "C0ALERTS01", "ts": "1.1", "text": big, "user_profile": {"huge": big},
+                        "attachments": (0..50).map(|_| json!({"title": "t", "image_url": "u"})).collect::<Vec<_>>()});
+        let s = slim(&ev);
+        assert!(s.get("user_profile").is_none());
+        assert_eq!(s["attachments"].as_array().unwrap().len(), 10);
+        assert!(s["text"].as_str().unwrap().len() < 16_010);
+        assert!(serde_json::to_string(&s).unwrap().len() < 20_000);
     }
 }

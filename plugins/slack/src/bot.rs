@@ -44,6 +44,10 @@ pub const MAX_POST: usize = 16 * 1024;
 const NAME_TTL: Duration = Duration::from_secs(3600);
 /// At most one "I can't take this from you" answer per user per this long.
 const TURN_AWAY_EVERY: Duration = Duration::from_secs(3600);
+/// The most mentions and DMs one Slack user gets through to sessions per hour; past it they're told to wait.
+const SENDS_PER_USER_HOUR: usize = 20;
+/// Names remembered at most (users looked up, or tried).
+const NAMES_MAX: usize = 5_000;
 
 /// What the connection, the processors, the post socket and the status report share.
 pub struct Shared {
@@ -59,6 +63,8 @@ pub struct Shared {
     pub names: Mutex<Names>,
     name_fetched: Mutex<HashMap<String, Instant>>,
     turned_away: Mutex<HashMap<String, Instant>>,
+    /// Each user's recent messages that went to sessions, for the hourly limit.
+    recent_sends: Mutex<HashMap<String, Vec<Instant>>>,
     pub events: Mutex<Queue>,
     pub sends: Mutex<Queue>,
     pub position: Mutex<Position>,
@@ -90,6 +96,15 @@ pub struct Health {
     pub backfilled: u64,
 }
 
+/// Why a message from Slack didn't reach its session, for the answer in its thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Away {
+    /// `from:` doesn't admit its sender.
+    NotAdmitted,
+    /// Its sender is over the hourly limit.
+    TooMany,
+}
+
 fn short(t: Timestamp) -> String {
     t.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
@@ -116,6 +131,7 @@ impl Shared {
             names: Mutex::new(Names::default()),
             name_fetched: Mutex::new(HashMap::new()),
             turned_away: Mutex::new(HashMap::new()),
+            recent_sends: Mutex::new(HashMap::new()),
             events_ready: Notify::new(),
             sends_ready: Notify::new(),
             people,
@@ -225,16 +241,22 @@ impl Shared {
 
     /// A user's name, looked up once an hour at most.
     async fn learn_user(&self, user: &str) {
-        if user.is_empty() {
+        if !crate::config::user_id_ok(user) {
             return;
         }
         {
-            let fetched = self.name_fetched.lock().await;
+            let mut fetched = self.name_fetched.lock().await;
             if fetched.get(user).is_some_and(|t| t.elapsed() < NAME_TTL) {
                 return;
             }
+            if fetched.len() >= NAMES_MAX {
+                fetched.clear();
+                let mut n = self.names.lock().await;
+                let bot = n.bot_user.clone();
+                n.users.retain(|id, _| Some(id) == bot.as_ref());
+            }
+            fetched.insert(user.to_string(), Instant::now());
         }
-        self.name_fetched.lock().await.insert(user.to_string(), Instant::now());
         let Ok(bot) = self.bot_token().await else { return };
         match self.api.user_info(&bot, user).await {
             Ok(v) => {
@@ -245,21 +267,23 @@ impl Shared {
                     .find(|n| !n.trim().is_empty())
                     .map(str::to_string);
                 if let Some(n) = name {
-                    self.names.lock().await.users.insert(user.to_string(), n);
+                    self.names.lock().await.users.insert(user.to_string(), render::clean_name(&n));
                 }
             }
             Err(e) => tracing::info!(user, error = %e, "looking up a Slack user's name"),
         }
     }
 
-    /// Learn the names a message mentions (its sender and `<@U…>` in its text) before it's rendered.
+    /// Learn the names a message needs (its sender and the first two `<@U…>` in its text) before it's rendered. Each
+    /// lookup is quick or skipped (`users.info` waits 5 s at most), and each ID is tried once an hour at most, so a
+    /// message full of made-up mentions can't hold up the queue.
     async fn learn_names(&self, m: &Value) {
         let mut users = vec![];
         if let Some(u) = m["user"].as_str() {
             users.push(u.to_string());
         }
         let text = m["text"].as_str().unwrap_or_default();
-        for part in text.split("<@").skip(1) {
+        for part in text.split("<@").skip(1).take(2) {
             let id: String = part.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
             if !id.is_empty() && part[id.len()..].starts_with('>') {
                 users.push(id);
@@ -267,7 +291,8 @@ impl Shared {
         }
         users.sort();
         users.dedup();
-        for u in users.into_iter().take(10) {
+        users.truncate(3);
+        for u in users {
             self.learn_user(&u).await;
         }
     }
@@ -325,18 +350,48 @@ impl Shared {
         h.last_check = Some(Timestamp::now());
     }
 
-    /// Save what one Events API payload routes to, before it's acknowledged.
-    /// Answers whom to turn away: that's done after the envelope is acknowledged (Slack wants it within 3 s).
-    pub async fn take(&self, payload: &Value) -> Option<(String, String, String)> {
+    /// Save what one Events API payload routes to, before it's acknowledged. Answers whom to tell what (someone
+    /// turned away, someone over the hourly limit): that's done after the envelope is acknowledged (Slack wants it
+    /// within 3 s).
+    pub async fn take(&self, payload: &Value) -> Option<(String, String, String, Away)> {
         let ev = &payload["event"];
         let me = self.me.lock().await.clone();
-        let r = route::route(&self.cfg, &self.convs, &me, ev);
+        let mut r = route::route(&self.cfg, &self.convs, &me, ev);
         self.health.lock().await.received += 1;
-        self.save(r.items, r.seen, r.dm).await;
-        r.turned_away
+        let mut flooded = None;
+        let mut kept = vec![];
+        for i in r.items.drain(..) {
+            if matches!(i.target, Target::Session { .. }) && !self.within_limit(&i.message).await {
+                let conv = i.message["channel"].as_str().unwrap_or_default().to_string();
+                let ts = i.message["ts"].as_str().unwrap_or_default();
+                let thread = i.message["thread_ts"].as_str().unwrap_or(ts).to_string();
+                let user = i.message["user"].as_str().unwrap_or_default().to_string();
+                flooded = Some((conv, thread, user, Away::TooMany));
+                continue;
+            }
+            kept.push(i);
+        }
+        self.save(kept, r.seen).await;
+        flooded.or(r.turned_away.map(|(c, t, u)| (c, t, u, Away::NotAdmitted)))
     }
 
-    async fn save(&self, items: Vec<Item>, seen: Option<(String, String)>, dm: Option<String>) {
+    /// Whether this message's sender is still under the hourly limit of messages to sessions; counts it when so.
+    pub(crate) async fn within_limit(&self, m: &Value) -> bool {
+        let user = m["user"].as_str().unwrap_or_default().to_string();
+        let mut recent = self.recent_sends.lock().await;
+        if recent.len() > NAMES_MAX {
+            recent.retain(|_, v| v.iter().any(|t| t.elapsed() < Duration::from_secs(3600)));
+        }
+        let times = recent.entry(user).or_default();
+        times.retain(|t| t.elapsed() < Duration::from_secs(3600));
+        if times.len() >= SENDS_PER_USER_HOUR {
+            return false;
+        }
+        times.push(Instant::now());
+        true
+    }
+
+    async fn save(&self, items: Vec<Item>, seen: Option<(String, String)>) {
         let mut events = vec![];
         let mut sends = vec![];
         {
@@ -354,9 +409,6 @@ impl Shared {
             if let Some((conv, ts)) = seen {
                 p.saw(&conv, &ts);
             }
-            if let Some(d) = dm {
-                p.add_dm(&d);
-            }
             // The queues are saved before the position: a crash between them reads a message twice, never loses it.
             if !events.is_empty() {
                 self.events.lock().await.push(events);
@@ -370,18 +422,29 @@ impl Shared {
         }
     }
 
-    /// Tell someone `from:` doesn't admit, once an hour at most, that their message didn't reach an agent.
-    async fn turn_away(&self, conv: &str, thread: &str, user: &str) {
+    /// Tell someone, once an hour at most, that their message didn't reach an agent.
+    pub async fn turn_away(&self, conv: &str, thread: &str, user: &str, why: Away) {
         self.health.lock().await.turned_away += 1;
         {
             let mut t = self.turned_away.lock().await;
-            if t.get(user).is_some_and(|at| at.elapsed() < TURN_AWAY_EVERY) {
+            if t.len() > NAMES_MAX {
+                t.retain(|_, at| at.elapsed() < TURN_AWAY_EVERY);
+            }
+            let key = format!("{why:?}:{user}");
+            if t.get(&key).is_some_and(|at| at.elapsed() < TURN_AWAY_EVERY) {
                 return;
             }
-            t.insert(user.to_string(), Instant::now());
+            t.insert(key, Instant::now());
         }
-        let text = "I only take requests from people who are set up in Fleetlayer, so this didn't reach an agent. \
-                    Ask whoever runs Fleetlayer here to add you.";
+        let text = match why {
+            Away::NotAdmitted => {
+                "I only take requests from people who are set up in Fleetlayer, so this didn't reach an agent. \
+                 Ask whoever runs Fleetlayer here to add you."
+            }
+            Away::TooMany => {
+                "You've sent me a lot of requests in the last hour, so this one didn't reach an agent. Try again later."
+            }
+        };
         self.reply(conv, thread, text).await;
     }
 
@@ -437,7 +500,7 @@ impl Shared {
             let items = route::backfill(&self.cfg, c, &me, &messages);
             self.health.lock().await.backfilled += items.len() as u64;
             tracing::info!(conv = %c.id, messages = messages.len(), items = items.len(), "read back after a gap");
-            self.save(items, newest.map(|ts| (c.id.clone(), ts)), None).await;
+            self.save(items, newest.map(|ts| (c.id.clone(), ts))).await;
         }
         self.position.lock().await.save(&self.dir);
     }
@@ -459,12 +522,21 @@ pub async fn run(shared: Arc<Shared>) {
             }
         }
     }
+    // Socket Mode opens only once the bot knows who it is: before that it couldn't tell its own messages apart, and
+    // an agent answering in a channel it hears would hear itself.
+    loop {
+        shared.check_once().await;
+        if !shared.me.lock().await.user.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
     {
         let shared = shared.clone();
         tokio::spawn(async move {
             loop {
-                shared.check_once().await;
                 tokio::time::sleep(CHECK_EVERY).await;
+                shared.check_once().await;
             }
         });
     }
@@ -533,10 +605,10 @@ async fn connect_once(shared: &Arc<Shared>) -> Result<(), String> {
                     }
                     kind => {
                         if kind == "events_api"
-                            && let Some((conv, thread, user)) = shared.take(&env["payload"]).await
+                            && let Some((conv, thread, user, why)) = shared.take(&env["payload"]).await
                         {
                             let shared = shared.clone();
-                            tokio::spawn(async move { shared.turn_away(&conv, &thread, &user).await });
+                            tokio::spawn(async move { shared.turn_away(&conv, &thread, &user, why).await });
                         }
                         // Interactivity and slash commands aren't used yet: acknowledged so Slack doesn't retry.
                         if let Some(id) = env["envelope_id"].as_str() {
@@ -611,16 +683,20 @@ where
     }
 }
 
+/// The policy's answer about one message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum May {
+    Yes,
+    No(String),
+    /// An `ask:` rule: the person is asked; the sender tries again once it's approved.
+    Asked,
+}
+
 /// What the sends loop needs from the node: the policy's answer, and the message itself.
 #[async_trait::async_trait]
 pub trait Node: Send + Sync {
-    /// May `person:<handle>` message `service:slack/<route>` in `tenant`? `Ok(None)` allowed, `Ok(Some(why))` not.
-    async fn may(
-        &self,
-        tenant: &str,
-        person: &str,
-        route: &str,
-    ) -> Result<Option<String>, fleetlayer_protocol::rpc::RpcError>;
+    /// May `person:<handle>` message `service:slack/<route>` in `tenant`?
+    async fn may(&self, tenant: &str, person: &str, route: &str) -> Result<May, fleetlayer_protocol::rpc::RpcError>;
     async fn send(&self, to: &str, text: &str) -> Result<(), fleetlayer_protocol::rpc::RpcError>;
 }
 
@@ -647,8 +723,17 @@ pub async fn send_loop(shared: Arc<Shared>, node: Arc<dyn Node>) {
         // Asked each time it's tried, so a rule changed meanwhile applies.
         if let (Some(tenant), Some(person)) = (&shared.cfg.tenant, shared.people.get(user)) {
             match node.may(tenant, person, route).await {
-                Ok(None) => {}
-                Ok(Some(why)) => {
+                Ok(May::Yes) => {}
+                Ok(May::Asked) => {
+                    tracing::info!(person, route, "a Slack message to a session waits for approval");
+                    shared.sends.lock().await.pop();
+                    shared.health.lock().await.refused += 1;
+                    shared
+                        .reply(&conv, &thread, "This needs approval in Fleetlayer first. Ask again once it's approved.")
+                        .await;
+                    continue;
+                }
+                Ok(May::No(why)) => {
                     tracing::info!(person, route, why, "the policy refused a Slack message to a session");
                     shared.sends.lock().await.pop();
                     shared.health.lock().await.refused += 1;
@@ -680,6 +765,12 @@ pub async fn send_loop(shared: Arc<Shared>, node: Arc<dyn Node>) {
                 shared.sends.lock().await.pop();
                 shared.health.lock().await.sent += 1;
                 backoff = Duration::from_secs(2);
+                // Only a DM that got through may be answered by the tool.
+                if route == "dm" && conv.starts_with('D') {
+                    let mut p = shared.position.lock().await;
+                    p.add_dm(&conv);
+                    p.save(&shared.dir);
+                }
                 if let Ok(bot) = shared.bot_token().await {
                     let body = json!({"channel": conv, "timestamp": ts, "name": "eyes"});
                     if let Err(e) = shared.api.post(&bot, "reactions.add", &body).await {
@@ -699,10 +790,10 @@ pub async fn send_loop(shared: Arc<Shared>, node: Arc<dyn Node>) {
                     tracing::warn!(session, error = %e.message, "giving up on a Slack message to a session");
                     shared.sends.lock().await.pop();
                     shared.health.lock().await.given_up += 1;
+                    // The thread may hold strangers: the session's name and the node's error stay in the log.
                     let text = format!(
-                        "This didn't reach its agent ({session}) within {} minutes: {}. Ask again later.",
-                        SEND_GIVE_UP.as_secs() / 60,
-                        e.message
+                        "This didn't reach its agent within {} minutes. Ask again later.",
+                        SEND_GIVE_UP.as_secs() / 60
                     );
                     shared.reply(&conv, &thread, &text).await;
                     continue;
@@ -715,25 +806,36 @@ pub async fn send_loop(shared: Arc<Shared>, node: Arc<dyn Node>) {
     }
 }
 
-/// The conversation an agent names, and whether posting there is allowed: a configured channel by its Fleetlayer
-/// channel, its ID or its Slack name, or a DM conversation that wrote to the bot.
-pub async fn find(shared: &Shared, name: &str) -> Result<(String, bool), String> {
-    let name = name.trim().trim_start_matches('#');
-    let names = shared.names.lock().await;
-    if let Some(c) = shared.convs.iter().find(|c| {
-        c.id == name || c.channel.as_deref() == Some(name) || names.conversations.get(&c.id).is_some_and(|n| n == name)
-    }) {
+/// The conversation an agent names, by its ID only (a name can be changed by anyone in Slack, and a policy rule on
+/// `tool:slack/post/<channel>` must see the one name it can trust), and whether posting there is allowed: a
+/// configured channel, or a DM conversation whose message reached a session while `dms:` is on.
+pub async fn find(shared: &Shared, id: &str) -> Result<(String, bool), String> {
+    if let Some(c) = shared.convs.iter().find(|c| c.id == id) {
         return Ok((c.id.clone(), c.post));
     }
-    if name.starts_with('D') && shared.position.lock().await.dms.contains(name) {
-        return Ok((name.to_string(), true));
+    if shared.cfg.dms.is_some() && id.starts_with('D') && shared.position.lock().await.dms.contains(id) {
+        return Ok((id.to_string(), true));
     }
+    let names = shared.names.lock().await;
     let known: Vec<String> = shared
         .convs
         .iter()
-        .map(|c| c.channel.clone().or_else(|| names.conversations.get(&c.id).cloned()).unwrap_or_else(|| c.id.clone()))
+        .map(|c| match names.conversations.get(&c.id) {
+            Some(n) => format!("{} (#{n})", c.id),
+            None => c.id.clone(),
+        })
         .collect();
-    Err(format!("there's no Slack channel {name:?} here; the channels are {}", known.join(", ")))
+    Err(format!(
+        "there's no Slack conversation {id:?} here: give its ID, from the event or message (the channels are {})",
+        known.join(", ")
+    ))
+}
+
+/// An agent's text with Slack's broadcast mentions (`<!channel>`, `<!here>`, `<!everyone>`) made plain words, so
+/// text an agent was talked into can't notify a whole channel.
+pub fn no_broadcasts(text: &str) -> String {
+    let re = regex::Regex::new(r"<!(channel|here|everyone)(\|[^>]*)?>").expect("a regex");
+    re.replace_all(text, "@$1").into_owned()
 }
 
 impl Shared {
@@ -750,12 +852,12 @@ impl Shared {
             return Err(format!("the text is over {} KB", MAX_POST / 1024));
         }
         if let Some(t) = thread
-            && !t.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && !render::ts_ok(t)
         {
             return Err(format!("thread must be a message's ts (1700000000.000100), not {t:?}"));
         }
         let bot = self.bot_token().await?;
-        let v = self.api.post_message(&bot, &id, text, thread).await.map_err(|e| e.message)?;
+        let v = self.api.post_message(&bot, &id, &no_broadcasts(text), thread).await.map_err(|e| e.message)?;
         let ts = v["ts"].as_str().unwrap_or_default().to_string();
         let link = self.names.lock().await.link(&id, &ts, thread);
         Ok(json!({"channel": id, "ts": ts, "link": link}))

@@ -171,7 +171,23 @@ impl Api {
         self.get(bot, "conversations.replies", &[("channel", id), ("ts", ts), ("limit", limit.as_str())]).await
     }
 
+    /// A user's profile: quick or not at all (5 s, no waiting out a rate limit), since it's only for showing a name.
     pub async fn user_info(&self, bot: &str, user: &str) -> Result<Value, ApiError> {
-        self.get(bot, "users.info", &[("user", user)]).await
+        let mut url = Url::parse(&format!("{}users.info", self.base)).map_err(|e| ApiError::other(e.to_string()))?;
+        url.query_pairs_mut().append_pair("user", user);
+        let res = self
+            .http
+            .get(url)
+            .bearer_auth(bot)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|e| ApiError::other(format!("Slack's users.info: {e}")))?;
+        let v: Value = res.json().await.map_err(|e| ApiError::other(format!("Slack's users.info: {e}")))?;
+        if v["ok"].as_bool() == Some(true) {
+            Ok(v)
+        } else {
+            Err(ApiError::slack("users.info", v["error"].as_str().unwrap_or("an error with no code")))
+        }
     }
 }

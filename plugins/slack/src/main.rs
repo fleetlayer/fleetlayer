@@ -119,7 +119,7 @@ struct ViaNode(Peer);
 
 #[async_trait]
 impl bot::Node for ViaNode {
-    async fn may(&self, tenant: &str, person: &str, route: &str) -> Result<Option<String>, RpcError> {
+    async fn may(&self, tenant: &str, person: &str, route: &str) -> Result<bot::May, RpcError> {
         let req = AccessCheck {
             tenant: tenant.to_string(),
             who: format!("person:{person}"),
@@ -130,9 +130,9 @@ impl bot::Node for ViaNode {
         };
         let d: AccessDecision = self.0.request_within(ext::method::ACCESS_CHECK, &req, NODE_TIMEOUT).await?;
         Ok(match (d.allowed, &d.pending) {
-            (true, _) => None,
-            (false, Some(_)) => Some(format!("waiting for approval: {}", d.reason)),
-            (false, None) => Some(d.reason),
+            (true, _) => bot::May::Yes,
+            (false, Some(_)) => bot::May::Asked,
+            (false, None) => bot::May::No(d.reason),
         })
     }
 

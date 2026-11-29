@@ -170,7 +170,7 @@ fn person_ok(h: &str) -> bool {
     !h.is_empty() && h.len() <= 64 && h.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
-fn user_id_ok(u: &str) -> bool {
+pub fn user_id_ok(u: &str) -> bool {
     u.len() >= 9
         && u.len() <= 24
         && u.starts_with(['U', 'W'])

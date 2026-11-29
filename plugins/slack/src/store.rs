@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Items kept per queue at most; past this the oldest go, with an error.
-pub const QUEUE_MAX: usize = 5_000;
+pub const QUEUE_MAX: usize = 2_000;
 /// Keys of messages sent to sessions remembered, to drop a repeat.
 const SENT_MAX: usize = 5_000;
 /// DM conversations remembered.

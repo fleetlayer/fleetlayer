@@ -142,9 +142,9 @@ impl Node for FakeNode {
         tenant: &str,
         person: &str,
         route: &str,
-    ) -> Result<Option<String>, fleetlayer_protocol::rpc::RpcError> {
+    ) -> Result<bot::May, fleetlayer_protocol::rpc::RpcError> {
         self.asked.lock().unwrap().push((tenant.into(), person.into(), route.into()));
-        Ok(None)
+        Ok(bot::May::Yes)
     }
     async fn send(&self, to: &str, text: &str) -> Result<(), fleetlayer_protocol::rpc::RpcError> {
         self.sent.lock().unwrap().push((to.into(), text.into()));
@@ -216,9 +216,12 @@ async fn events_and_mentions_go_through_the_real_loop() {
     let (to, text) = node.sent.lock().unwrap()[0].clone();
     assert_eq!(to, "support@server");
     assert!(
-        text.starts_with("Sam (person:sam) mentioned the bot in #support on Slack:\n\nwhy is the nas full?"),
+        text.starts_with(
+            "A Slack message for you from person:sam (\"Sam\" in Slack) who mentioned the bot in #support."
+        ),
         "{text}"
     );
+    assert!(text.ends_with("Their message, quoted:\n\n> why is the nas full?"), "{text}");
     assert_eq!(*node.asked.lock().unwrap(), [("acme".to_string(), "sam".to_string(), "C0SUPPORT1".to_string())]);
     until("the eyes reaction", || {
         fake.calls.lock().unwrap().iter().any(|(m, b)| m == "reactions.add" && b["timestamp"] == "1700000000.000200")
@@ -233,8 +236,13 @@ async fn events_and_mentions_go_through_the_real_loop() {
         posted["link"],
         "https://acme.slack.com/archives/C0SUPPORT1/p1700000099000100?thread_ts=1700000000.000200&cid=C0SUPPORT1"
     );
-    assert!(shared.post("C0ELSEWHERE", "hi", None).await.unwrap_err().contains("no Slack channel"));
-    assert!(shared.post("support", "hi", Some("$(rm)")).await.unwrap_err().contains("thread must be"));
+    assert!(shared.post("C0ELSEWHERE", "hi", None).await.unwrap_err().contains("no Slack conversation"));
+    assert!(shared.post("support", "hi", None).await.unwrap_err().contains("give its ID"), "names aren't accepted");
+    assert!(shared.post("C0SUPPORT1", "hi", Some("$(rm)")).await.unwrap_err().contains("thread must be"));
+    shared.post("C0SUPPORT1", "<!channel> look <!here|here>", None).await.unwrap();
+    assert!(
+        fake.calls.lock().unwrap().iter().any(|(m, b)| m == "chat.postMessage" && b["text"] == "@channel look @here")
+    );
 
     // A channel the bot was removed from is a problem, once the next check sees it.
     *fake.in_alerts.lock().unwrap() = false;
@@ -271,5 +279,11 @@ async fn a_missing_token_and_a_dead_connection_are_problems() {
     }
     let p = shared.status().await.0.unwrap();
     assert!(p.starts_with("Slack's Socket Mode connection has been down since"), "{p}");
+    let m = json!({"user": "U012ABCDEF"});
+    for _ in 0..20 {
+        assert!(shared.within_limit(&m).await);
+    }
+    assert!(!shared.within_limit(&m).await, "the 21st message in an hour from one person waits");
+    assert!(shared.within_limit(&json!({"user": "U034ABCDEF"})).await, "others aren't held up");
     assert!(p.ends_with("nothing heard from Slack for 95s"), "{p}");
 }
