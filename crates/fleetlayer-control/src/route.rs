@@ -397,27 +397,17 @@ pub async fn act_as_service(
     act_as(app, tenant, &format!("service:{service}"), session, node, action, why).await
 }
 
-/// Where a person can say something from, as the text's prefix names it (`From the Work tab: …`).
-pub const SAY_FROM: &[&str] = &["the Work tab", "the dashboard", "the phone", "a page"];
-
-/// A signed-in person says `text` in a session (`POST /v1/sessions/say`, with a delegate token naming them): checked
-/// as their `attach` on it, typed in as their own input after `From <from>: `, and audited as them with the text. One
-/// line, not starting with `/` or `!`, from one of [`SAY_FROM`].
+/// A signed-in person says `text` in a session (`POST /v1/sessions/say`, with a delegate token naming them or from
+/// their own device): checked as their `attach` on it, typed in as their own input exactly as written, whichever app
+/// they wrote it in, and audited as them with the text. No line starts with `/` or `!`.
 pub async fn say_as_person(
     app: &App,
     tenant: &str,
     person: &str,
     to: &str,
     text: &str,
-    from: &str,
 ) -> Result<l::SessionActed, RpcError> {
-    if !SAY_FROM.contains(&from) {
-        return Err(RpcError::invalid_params(format!("from is one of: {}", SAY_FROM.join(", "))));
-    }
-    let prefix = format!("From {from}: ");
-    // Checked with its prefix, as the node will type it (and check it again).
-    let said = l::sayable(text).map_err(RpcError::invalid_params)?;
-    let text = l::sayable(&format!("{prefix}{said}")).map_err(RpcError::invalid_params)?;
+    let text = l::sayable(text).map_err(RpcError::invalid_params)?;
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
     let action = l::SessionAction::Say { text };
@@ -1504,19 +1494,16 @@ mod tests {
             let owner = crate::people::Owner::Person(ids[0].clone());
             crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
             crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
-            let e =
-                say_as_person(&app, "default", "person:dana", "review@home", "yes", "the Work tab").await.unwrap_err();
+            let e = say_as_person(&app, "default", "person:dana", "review@home", "yes").await.unwrap_err();
             assert!(e.message.contains("person:dana may not attach"), "{}", e.message);
             assert!(home.served.lock().await.is_empty());
             let done =
-                say_as_person(&app, "default", "person:nathan", "review@home", " Approved, go ahead ", "the Work tab")
-                    .await
-                    .unwrap();
+                say_as_person(&app, "default", "person:nathan", "review@home", " Approved, go ahead ").await.unwrap();
             assert_eq!(done.done, "said");
             let served = home.served.lock().await.clone();
             assert_eq!(
                 (served[0]["action"].as_str(), served[0]["text"].as_str()),
-                (Some("say"), Some("From the Work tab: Approved, go ahead"))
+                (Some("say"), Some("Approved, go ahead"))
             );
             assert_eq!(served[0]["caller"], "person:nathan");
             let log: Vec<(String, String, String)> = sqlx::query_as("SELECT subject, verb, reason FROM audit_log")
@@ -1526,22 +1513,15 @@ mod tests {
             assert!(
                 log.iter().any(|(s, v, r)| s == "person:nathan"
                     && v == "attach"
-                    && r == "carried out: say \"From the Work tab: Approved, go ahead\""),
+                    && r == "carried out: say \"Approved, go ahead\""),
                 "{log:?}"
             );
-            let e =
-                say_as_person(&app, "default", "person:nathan", "review@home", "  ", "the Work tab").await.unwrap_err();
+            let e = say_as_person(&app, "default", "person:nathan", "review@home", "  ").await.unwrap_err();
             assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS);
-            // One line only (a second would go in on its own, without the prefix), never a command or shell line,
-            // and only from a known place.
-            for (text, from) in [
-                ("yes\n/clear", "the Work tab"),
-                ("/clear", "the Work tab"),
-                ("!ls", "the Work tab"),
-                ("yes", "Nathan himself"),
-            ] {
-                let e = say_as_person(&app, "default", "person:nathan", "review@home", text, from).await.unwrap_err();
-                assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{text:?} from {from}");
+            // Never a command or shell line, on any line.
+            for text in ["yes\n/clear", "/clear", "!ls"] {
+                let e = say_as_person(&app, "default", "person:nathan", "review@home", text).await.unwrap_err();
+                assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{text:?}");
             }
             assert_eq!(home.served.lock().await.len(), 1);
         }

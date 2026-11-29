@@ -1117,9 +1117,9 @@ pub struct PostSay {
     /// `<tab>@<node>`.
     to: String,
     text: String,
-    /// Where the person said it, put before the text (`From the Work tab: …`): one of `route::SAY_FROM`. Default: the
-    /// dashboard.
+    /// Which app the person wrote it in. Accepted and ignored: what's said is typed exactly as written.
     #[serde(default)]
+    #[allow(dead_code)]
     from: Option<String>,
     /// From a device: the device's own ID for this message. A repeat with the same ID is never typed twice.
     #[serde(default, rename = "messageId")]
@@ -1156,10 +1156,6 @@ async fn moved_on(app: &App, to: &str, expected: &str) -> Result<(), (StatusCode
 pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): Json<PostSay>) -> ApiResult {
     // From their own device, the person is whoever the device belongs to.
     if let Some(device) = crate::devices::of(&app, &headers).await? {
-        // A device says where it is: never the dashboard's or a page's name.
-        if s.from.as_deref().is_some_and(|f| f != "the phone") {
-            return Err((StatusCode::BAD_REQUEST, "a device says things from the phone".into()));
-        }
         tracing::info!(person = %device.handle, device = %device.id, to = %s.to, "a person says something in a session");
         let id = s.message_id.as_deref();
         if let Some(id) = id {
@@ -1191,7 +1187,7 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): 
             }
             return Err(e);
         }
-        let done = crate::route::say_as_person(&app, DEFAULT_TENANT, &device.who(), &s.to, &s.text, "the phone").await;
+        let done = crate::route::say_as_person(&app, DEFAULT_TENANT, &device.who(), &s.to, &s.text).await;
         if let Some(id) = id
             && let Err(e) = crate::sends::finish(&app.db, DEFAULT_TENANT, &device.person, id, &done).await
         {
@@ -1218,9 +1214,8 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): 
     let Some(handle) = t.handles.get(person).cloned() else {
         return Err((StatusCode::FORBIDDEN, format!("{person} isn't a member of the tenant")));
     };
-    let from = s.from.as_deref().unwrap_or("the dashboard");
     tracing::info!(person = %handle, token = %name, to = %s.to, "a person says something in a session");
-    let done = crate::route::say_as_person(&app, &tenant, &format!("person:{handle}"), &s.to, &s.text, from)
+    let done = crate::route::say_as_person(&app, &tenant, &format!("person:{handle}"), &s.to, &s.text)
         .await
         .map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))

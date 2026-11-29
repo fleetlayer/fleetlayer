@@ -829,11 +829,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{e:?}");
-        // A device speaks from the phone, never under the dashboard's name.
-        let say: crate::api::PostSay =
-            serde_json::from_value(json!({"to": "api@laptop", "text": "hi", "from": "the dashboard"})).unwrap();
-        let e = crate::api::post_say(State(app.clone()), h.clone(), Json(say)).await.unwrap_err();
-        assert_eq!(e.0, StatusCode::BAD_REQUEST);
         // Someone else's session is refused as that person's.
         let say: crate::api::PostSay = serde_json::from_value(json!({"to": "invoices@billing", "text": "hi"})).unwrap();
         let e = crate::api::post_say(State(app.clone()), h.clone(), Json(say)).await.unwrap_err();

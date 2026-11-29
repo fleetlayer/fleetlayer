@@ -328,7 +328,7 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   answers them.
 - `GET /v1/readings` → readings from nodes they may read.
 - `POST /v1/sessions/say` and `POST /v1/sessions/resume`, as below, with no `Fleetlayer-Person` (a header naming
-  someone else is ignored); what's said arrives as `From the phone: …`, and any other `from` is refused. A say can
+  someone else is ignored); what's said arrives exactly as written. A say can
   carry two more fields, for a phone on a bad connection:
   - `messageId` (8 to 64 letters, digits, `-` or `_`; the app makes one per message): the message is typed at most
     once. A repeat with the same ID gets the first answer again with `repeat: true`; if the first try's outcome
