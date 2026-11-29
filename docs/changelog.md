@@ -23,6 +23,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Pages: a replaced image shows up without a manual reload.** A page's links to its own files carry a version from
+  each file's size and modification time (`img/a.jpg?v=…`), and a mock-up's frame one from its folder, so a screenshot
+  replaced under the same name gets a new URL and the live page shows it instead of the browser's cached copy.
+
+## v0.4.4 (29 November 2026)
+
 - **A Capacity tab, and a plugin that measures every machine.** `fleetlayer-capacity` looks at a machine every 15
   seconds: CPU, memory, swap, Linux pressure stall information (or macOS memory pressure), local disks, power, and
   each Proxmox VM, LXC container, Docker container, Kubernetes pod group and Unix user's slice inside it. It decides one
@@ -49,9 +55,6 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Rate limits on acting on sessions:** a try the node refuses as busy no longer counts, and past a limit the answer
   is 429 (`-32016`) instead of a 403 refusal.
 - **Pages:** a table's text wraps to fit the page, and the table scrolls sideways only when it can't fit even wrapped.
-- **Pages: a replaced image shows up without a manual reload.** A page's links to its own files carry a version from
-  each file's size and modification time (`img/a.jpg?v=…`), and a mock-up's frame one from its folder, so a screenshot
-  replaced under the same name gets a new URL and the live page shows it instead of the browser's cached copy.
 
 ## v0.4.3 (29 November 2026)
 
