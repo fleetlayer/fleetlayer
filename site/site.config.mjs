@@ -78,6 +78,7 @@ export const pages = [
   { file: "plugins/slack", group: "Plugins", label: "Slack", description: "Add a bot to your Slack: agents hear the channels you choose and answer people who mention it, in the thread." },
   { file: "plugins/leases", group: "Plugins", label: "Leases", description: "Take turns on shared machines and claim things for a while (a build slot, an approved mail filter), with leases that end when their holder dies." },
   { file: "plugins/capacity", group: "Plugins", label: "Capacity", description: "Measure each machine's CPU, memory, swap, pressure and disks, and the VMs and containers inside it, so nothing runs out of room." },
+  { file: "plugins/spend", group: "Plugins", label: "Spend", description: "Read each cloud and AI account's spend this month, tagged by purpose, from read-only billing keys on a node of its own." },
   { file: "plugins/presence", group: "Plugins", label: "Presence", description: "Know whether the person is at their desk, on their phone, away or asleep, so agents skip background work nobody will read." },
   { file: "plugins/herdr-fleet", group: "Plugins", label: "Every herdr as one", description: "Point any herdr client (the phone relay, a dashboard) at every herdr in your fleet as if it were one." },
   { file: "plugins/cookies", group: "Plugins", label: "Cookies", description: "Give command-line tools on other machines your browser's cookies for chosen sites, sealed in transit, and know what that exposes." },

@@ -23,6 +23,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **fleetlayer-spend reads the bills.** One plugin, on a billing node of its own, reads this month's spend and
+  forecast from AWS Cost Explorer, DigitalOcean, OpenAI and Anthropic, estimates Hetzner Cloud from its servers and
+  prices, and takes fixed amounts for bills with no API. Each account carries purpose tags (`agents`, `ci`,
+  `production`...); the Capacity tab's spend groups and filters by tag and compares each tag with its budget
+  ([`plugins/spend.md`](plugins/spend.md)).
 - **Spend this month on the Capacity tab.** Each `spend.month` reading (from a plugin that reads a bill: AI extra
   usage, a cloud or hosting account) shows with its budget and where the month is heading, with totals per category
   and currency, to people allowed to read the node the bills are read on. The reading's format is in

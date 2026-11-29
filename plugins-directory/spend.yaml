@@ -1,0 +1,31 @@
+name: spend
+summary: This month's spend and forecast for each cloud and AI account (AWS, DigitalOcean, OpenAI, Anthropic, Hetzner, fixed amounts), tagged by purpose, for the Capacity tab.
+kind: plugin
+roles: []
+ships_with_fleetlayer: true
+status: beta
+licence: FSL-1.1-ALv2
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/spend
+install: bundled
+command: fleetlayer-spend
+platforms: [linux, macos]
+min_fleetlayer: 0.4.5
+protocol: 1
+grants: [reading.publish]
+config: |
+  plugins:
+    - name: spend               # on a billing node of its own Unix user
+      command: fleetlayer-spend
+      grants: [reading.publish]
+      # accounts and budgets go in ~/.config/fleetlayer/spend.yaml
+security: >-
+  It holds read-only billing keys (an Anthropic or OpenAI admin key where those providers offer nothing narrower), so
+  run it under a Unix user of its own and let only admins read its node: its readings are money. It reads keys from
+  env files only its user can read, sends them only to the provider they belong to, and publishes sums only.
+docs: plugins/spend
+description: |
+  Reads month-to-date spend from AWS Cost Explorer, DigitalOcean's billing API, OpenAI's and Anthropic's cost
+  endpoints, estimates Hetzner Cloud from servers and prices, and takes fixed monthly amounts for bills with no API.
+  Each account carries purpose tags; the dashboard's Capacity tab groups and filters spend by tag and compares each
+  tag with its budget.

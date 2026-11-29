@@ -403,6 +403,9 @@ struct PageQuery {
     node: Option<String>,
     #[serde(default)]
     msg: Option<String>,
+    /// The Capacity tab's spend, for one tag only (`agents`, `ci`, `production`...).
+    #[serde(default)]
+    tag: Option<String>,
 }
 
 fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> String {
@@ -550,6 +553,11 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         here = format!("{path}?node={n}");
         refresh = format!("{path}?fragment=1&node={n}");
     }
+    if let Some(t) = q.tag.as_deref().filter(|_| which == Page::Capacity) {
+        let t: String = form_urlencoded::byte_serialize(t.as_bytes()).collect();
+        here = format!("{path}?tag={t}");
+        refresh = format!("{path}?fragment=1&tag={t}");
+    }
     let v = match viewer(&app, &headers, &here).await {
         Ok(v) => v,
         Err(r) => {
@@ -569,7 +577,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     let mut main = match which {
         Page::Overview => views::overview(&snap, &c),
         Page::Machines => views::machines(&snap, &c),
-        Page::Capacity => crate::capacity::page(&snap, &c),
+        Page::Capacity => crate::capacity::page(&snap, &c, q.tag.as_deref()),
         Page::Services => {
             let mine = app.services_for(&v, snap.services()).await;
             crate::services::page(&snap, &mine, &crate::services::Ctx { can_manage: powers.act, csrf: &v.csrf })

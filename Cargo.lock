@@ -2252,6 +2252,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetlayer-spend"
+version = "0.4.4"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "fleetlayer-plugin",
+ "fleetlayer-protocol",
+ "hex",
+ "hmac 0.13.0",
+ "jiff 1.0.3",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yaml_serde",
+]
+
+[[package]]
 name = "fleetlayer-summaries"
 version = "0.4.4"
 dependencies = [

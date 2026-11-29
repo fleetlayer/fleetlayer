@@ -151,7 +151,12 @@ account, keyed `<provider>/<account>`, from a node of its own that only the peop
 ```
 
 `category` is `ai` or `machines` (anything else counts as other); `spent` is this period so far, `forecast` where it's
-heading (optional), `budget` the period's limit (optional). Sums only: never invoices, card details or tokens.
+heading (optional), `budget` the period's limit (optional), `tags` its purposes (`agents`, `ci`, `production`...),
+`every` how often it's read, in seconds. A `spend.index` reading from the same node (`{accounts: [keys], budgets:
+[{tag, monthly, currency}]}`) says which accounts count now and each tag's budget. The Capacity tab filters spend by
+tag (`/capacity?tag=ci`), totals each tag against its budget (an account with several tags counts in each), skips
+figures from an earlier month, and marks a figure not read for twice its interval as possibly out of date.
+[`fleetlayer-spend`](plugins/spend.md) publishes all of it. Sums only: never invoices, card details or tokens.
 
 ## Who sees what
 

@@ -213,6 +213,12 @@ fn declared(command: &str, config: &Value) -> Declared {
             d.files.push(or(&config["settings"], "~/.config/fleetlayer/leases.yaml"));
             d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/leases"));
         }
+        // Its settings and when each account was last read; the credentials files are the 1Password plugin's to
+        // deliver again.
+        "fleetlayer-spend" => {
+            d.files.push(or(&config["settings"], "~/.config/fleetlayer/spend.yaml"));
+            d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/spend"));
+        }
         // Only the hourly history its forecasts come from.
         "fleetlayer-capacity" => d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/capacity")),
         "fleetlayer-presence" => {

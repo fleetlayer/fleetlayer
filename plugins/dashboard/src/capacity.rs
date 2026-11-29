@@ -25,6 +25,18 @@ fn iso_ms(s: &str) -> Option<i64> {
     s.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond())
 }
 
+/// The newest reading of `kind` from each node, by node.
+fn newest_per_node<'a>(s: &'a Snapshot, kind: &str) -> BTreeMap<&'a str, &'a Reading> {
+    let mut m: BTreeMap<&str, &Reading> = BTreeMap::new();
+    for r in s.readings.iter().filter(|r| r.kind == kind) {
+        let at = iso_ms(&r.at).unwrap_or(0);
+        if m.get(r.node.as_str()).is_none_or(|o| iso_ms(&o.at).unwrap_or(0) < at) {
+            m.insert(&r.node, r);
+        }
+    }
+    m
+}
+
 /// The newest reading of `kind` per key (several nodes can report the same account or machine).
 fn newest<'a>(s: &'a Snapshot, kind: &str) -> Vec<&'a Reading> {
     let mut m: BTreeMap<&str, &Reading> = BTreeMap::new();
@@ -92,7 +104,7 @@ fn state_word(state: &str) -> &'static str {
     }
 }
 
-pub fn page(s: &Snapshot, c: &Ctx) -> String {
+pub fn page(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
     let mut o = errors(s);
     let hosts = newest(s, "capacity.host");
     let accounts = newest(s, "claude.usage");
@@ -124,7 +136,7 @@ pub fn page(s: &Snapshot, c: &Ctx) -> String {
     o.push_str(&page_head("Capacity", &esc(&summary.join(" "))));
 
     o.push_str(&ai_section(s, &accounts, c));
-    o.push_str(&spend_section(s, c));
+    o.push_str(&spend_section(s, c, tag));
     o.push_str(&machines_section(s, &hosts, c));
     o.push_str(&queues_section(s, c));
 
@@ -162,13 +174,48 @@ fn resets(w: &Value, now: i64) -> Option<String> {
 /// Spend this month: each provider account's `spend.month` reading (AI extra usage, machines and hosting), with its
 /// budget and forecast, and totals per currency. Shown only to people who may read the node it comes from: the page's
 /// readings are already the viewer's.
-fn spend_section(s: &Snapshot, c: &Ctx) -> String {
-    let spend = newest(s, "spend.month");
-    if spend.is_empty() {
+fn spend_section(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
+    // Only this month's figures, and only accounts the newest index from their node still lists: readings are never
+    // deleted, so an account taken out (or renamed) would otherwise count for ever.
+    let indexes = newest_per_node(s, "spend.index");
+    let listed = |r: &Reading| match indexes.get(r.node.as_str()) {
+        Some(ix) => ix.data["accounts"].as_array().is_some_and(|a| a.iter().any(|k| k.as_str() == Some(&r.key))),
+        None => true,
+    };
+    let this_month = |r: &Reading| r.data["periodEnd"].as_str().and_then(iso_ms).is_none_or(|end| end > c.now);
+    let all: Vec<&Reading> = newest(s, "spend.month").into_iter().filter(|r| listed(r) && this_month(r)).collect();
+    let tags_of = |r: &Reading| -> Vec<String> {
+        r.data["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect()
+    };
+    let spend: Vec<&Reading> =
+        all.iter().copied().filter(|r| tag.is_none_or(|t| tags_of(r).iter().any(|x| x == t))).collect();
+    if all.is_empty() {
         return r#"<p class="hint">Spend on extra AI usage and on machines shows here once a provider plugin reads those bills (and only to people allowed to read them).</p>"#.into();
     }
     let mut o = String::from(r#"<section aria-labelledby="cap-spend">"#);
     o.push_str(&sec_head("cap-spend", "Spend this month", Some(spend.len()), None));
+    if spend.is_empty() {
+        let _ = write!(o, r#"<p class="hint">No account is tagged {}.</p>"#, esc(tag.unwrap_or("")));
+    }
+    // Filter by purpose: an account tagged with several counts in each.
+    let mut every_tag: Vec<String> = all.iter().flat_map(|r| tags_of(r)).collect();
+    every_tag.sort();
+    every_tag.dedup();
+    if !every_tag.is_empty() {
+        o.push_str(r#"<nav class="filters" aria-label="Spend by purpose">"#);
+        let _ =
+            write!(o, r#"<a href="/capacity"{}>All</a>"#, if tag.is_none() { r#" aria-current="page""# } else { "" });
+        for t in &every_tag {
+            let enc: String = form_urlencoded::byte_serialize(t.as_bytes()).collect();
+            let _ = write!(
+                o,
+                r#"<a href="/capacity?tag={enc}"{}>{}</a>"#,
+                if tag == Some(t.as_str()) { r#" aria-current="page""# } else { "" },
+                esc(t)
+            );
+        }
+        o.push_str("</nav>");
+    }
     // Totals per category and currency, spent and forecast.
     let mut totals: BTreeMap<(String, String), (f64, f64, Option<f64>)> = BTreeMap::new();
     o.push_str(r#"<div class="list">"#);
@@ -219,7 +266,14 @@ fn spend_section(s: &Snapshot, c: &Ctx) -> String {
             Some(b) if b > 0.0 && forecast.unwrap_or(spent) > b * 0.9 => "warn",
             _ => "",
         };
-        let at = iso_ms(&r.at).map(|t| ago(t, c.now)).unwrap_or_default();
+        let read = iso_ms(&r.at).unwrap_or(0);
+        let every_ms = d["every"].as_i64().unwrap_or(3600) * 1000;
+        // Not read for twice its interval and an hour: the figure may be out of date.
+        let at = if c.now - read > 2 * every_ms + 3_600_000 {
+            format!("read {}, may be out of date", ago(read, c.now))
+        } else {
+            ago(read, c.now)
+        };
         let _ = write!(
             o,
             r#"<div class="row">{}<div class="row-body"><p class="row-title">{} <span class="sub">{}</span></p><p class="row-sub">{}</p>{meter}</div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
@@ -247,6 +301,41 @@ fn spend_section(s: &Snapshot, c: &Ctx) -> String {
         })
         .collect();
     let _ = write!(o, r#"<p class="hint">{}.</p>"#, esc(&lines.join("; ")));
+    // Each purpose's month so far, against its budget (from the index).
+    let budgets: Vec<Value> =
+        indexes.values().flat_map(|ix| ix.data["budgets"].as_array().cloned().unwrap_or_default()).collect();
+    let mut by_tag: BTreeMap<(String, String), (f64, f64)> = BTreeMap::new();
+    for r in &spend {
+        let cur = r.data["currency"].as_str().unwrap_or("").to_string();
+        let spent = num(&r.data["spent"]).unwrap_or(0.0);
+        let forecast = num(&r.data["forecast"]).unwrap_or(spent);
+        for t in tags_of(r) {
+            let e = by_tag.entry((t, cur.clone())).or_insert((0.0, 0.0));
+            e.0 += spent;
+            e.1 += forecast;
+        }
+    }
+    if !by_tag.is_empty() {
+        let mut parts = vec![];
+        for ((t, cur), (spent, forecast)) in &by_tag {
+            let of_tag: Vec<&Value> = budgets.iter().filter(|b| b["tag"].as_str() == Some(t.as_str())).collect();
+            let b =
+                of_tag.iter().find(|b| b["currency"].as_str() == Some(cur.as_str())).and_then(|b| num(&b["monthly"]));
+            let over = b.is_some_and(|b| *forecast > b);
+            let mut p = format!("{t}: {} so far, on course for {}", money(*spent, cur), money(*forecast, cur));
+            if let Some(b) = b {
+                p.push_str(&format!(" of a {} budget{}", money(b, cur), if over { ", over" } else { "" }));
+            } else if let Some(other) = of_tag.first().and_then(|b| b["currency"].as_str()) {
+                p.push_str(&format!(" (its budget is in {other}, this spend in {cur})"));
+            }
+            parts.push(p);
+        }
+        let _ = write!(
+            o,
+            r#"<p class="hint">By purpose (an account with several counts in each): {}.</p>"#,
+            esc(&parts.join("; "))
+        );
+    }
     o + "</section>"
 }
 
@@ -705,7 +794,7 @@ mod tests {
     #[test]
     fn the_demo_reads_as_a_capacity_page() {
         let s = crate::demo::Demo::new().snapshot();
-        let o = page(&s, &ctx(now_ms()));
+        let o = page(&s, &ctx(now_ms()), None);
         assert!(o.contains("<h1>Capacity</h1>"), "{o}");
         assert!(o.contains("AI subscriptions") && o.contains("7 days"));
         assert!(o.contains("short of room: build"), "{o}");
@@ -720,6 +809,16 @@ mod tests {
             o.contains("Machines and hosting: 168.20 EUR so far, on course for 259.00 EUR against 250.00 EUR"),
             "{o}"
         );
+        assert!(
+            o.contains("By purpose")
+                && o.contains("ci: 168.20 EUR so far, on course for 259.00 EUR of a 200.00 EUR budget, over"),
+            "{o}"
+        );
+        let ci = page(&s, &ctx(now_ms()), Some("ci"));
+        assert!(ci.contains("Hetzner build server") && !ci.contains("Claude extra usage"), "{ci}");
+        assert!(ci.contains(r#"href="/capacity?tag=ci" aria-current="page""#), "{ci}");
+        assert!(!o.contains("An account taken out"), "an account the index no longer lists isn't counted");
+        assert!(page(&s, &ctx(now_ms()), Some("nope")).contains("No account is tagged nope"));
         assert!(o.contains("Not measured: "));
         assert!(!o.contains('\u{2014}'), "no em dashes");
         assert!(!o.contains("<script"));
@@ -744,7 +843,7 @@ mod tests {
             at: old.clone(),
             data: serde_json::json!({"sevenDay": {"pct": 97.0, "resetsAt": old}}),
         });
-        let o = page(&s, &ctx(now));
+        let o = page(&s, &ctx(now), None);
         assert!(o.contains("No figures since 10 min ago"), "{o}");
         assert!(!o.contains("Memory 99% used"));
         assert!(o.contains("1.0 of 1 accounts"), "{o}");
