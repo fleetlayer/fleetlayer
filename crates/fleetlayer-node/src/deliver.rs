@@ -104,13 +104,10 @@ pub async fn resolve(node: &Node, name: &str) -> Result<Session, RpcError> {
     }
 }
 
-/// The text a session sees for a message from another session or a plugin.
+/// A message as a prompt (a started session's first prompt, a handoff): with the line naming its sender, since a
+/// prompt reads like the person's own words otherwise.
 pub fn render_message(from: &From, text: &str, reply_to: Option<&str>) -> String {
-    let mut out = format!("Message from {} via Fleetlayer:\n\n{text}", from.label);
-    if let Some(to) = reply_to {
-        out.push_str(&format!("\n\nReply with: fleetlayer msg send --to \"{to}\" \"…\""));
-    }
-    out
+    ext::labelled(&from.label, &ext::message_body(text, reply_to, &[]))
 }
 
 /// How a message is marked for its recipient.
@@ -137,10 +134,7 @@ pub async fn send(
 ) -> Result<Delivered, RpcError> {
     let (name, target_node) = parse_address(to);
     let reply_to = caller.and_then(|c| c.tab().map(|t| format!("{t}@{}", node.name)));
-    let mut rendered = render_message(&from, text, reply_to.as_deref());
-    if marks.untrusted {
-        rendered = format!("{rendered}\n\n{OUTSIDE_DATA}");
-    }
+    let notes: Vec<String> = if marks.untrusted { vec![OUTSIDE_DATA.into()] } else { Vec::new() };
     if let Some(n) = target_node
         && n != node.name
     {
@@ -153,7 +147,9 @@ pub async fn send(
             to: to.into(),
             delivery_id: node.deliveries.new_id(&node.name),
             from,
-            text: rendered,
+            text: text.into(),
+            reply_to,
+            notes,
             justification: why,
             untrusted: marks.untrusted,
             subkind: marks.subkind,
@@ -169,7 +165,9 @@ pub async fn send(
                 to: name.into(),
                 delivery_id: node.deliveries.new_id(&node.name),
                 from,
-                text: rendered,
+                text: text.into(),
+                reply_to,
+                notes,
                 justification: why,
                 untrusted: marks.untrusted,
                 subkind: marks.subkind.clone(),
@@ -190,17 +188,32 @@ pub async fn send(
         }
         Err(e) => return Err(e),
     };
-    let d = Deliver {
+    let body = ext::message_body(text, reply_to.as_deref(), &notes);
+    let d = build(&session, node.deliveries.new_id(&node.name), DeliveryKind::Message, marks, from, body);
+    deliver(node, &session, &d).await
+}
+
+/// The delivery a session gets, its texts built for every route from the body after the sender line.
+pub fn build(
+    session: &Session,
+    delivery_id: String,
+    kind: DeliveryKind,
+    marks: Marks,
+    from: From,
+    body: String,
+) -> Deliver {
+    let (text, body) = ext::delivery_texts(kind, &from.label, body);
+    Deliver {
         session_id: session.session_id.clone(),
         address: session.meta.address.clone().unwrap_or_default(),
-        delivery_id: node.deliveries.new_id(&node.name),
-        kind: DeliveryKind::Message,
+        delivery_id,
+        kind,
         subkind: marks.subkind,
         untrusted: marks.untrusted,
         from,
-        text: rendered,
-    };
-    deliver(node, &session, &d).await
+        text,
+        body,
+    }
 }
 
 /// Put a rendered delivery in front of a session. Once it's in, it's the session's latest turn signal: whatever
@@ -286,9 +299,39 @@ mod tests {
         let from = From { label: "ci (laptop)".into(), ..Default::default() };
         assert_eq!(
             render_message(&from, "green", Some("ci@laptop")),
-            "Message from ci (laptop) via Fleetlayer:\n\ngreen\n\nReply with: fleetlayer msg send --to \"ci@laptop\" \"…\""
+            "Message from ci (laptop) via Fleetlayer:\n\ngreen\n\nReply with: fleetlayer msg send --to 'ci@laptop' \"…\""
         );
         assert_eq!(render_message(&from, "x", None), "Message from ci (laptop) via Fleetlayer:\n\nx");
+    }
+
+    fn session() -> Session {
+        Session {
+            session_id: "s1".into(),
+            manager: None,
+            harness_plugin: None,
+            manager_id: None,
+            cwd: None,
+            title: None,
+            updated_at: None,
+            meta: Default::default(),
+            ended: None,
+        }
+    }
+
+    #[test]
+    fn a_message_is_built_for_each_route() {
+        let from = From { label: "ci (laptop)".into(), ..Default::default() };
+        let body = ext::message_body("green", Some("ci@laptop"), &[OUTSIDE_DATA.into()]);
+        let marks = Marks { untrusted: true, subkind: None };
+        let d = build(&session(), "d1".into(), DeliveryKind::Message, marks, from.clone(), body);
+        let tail = format!("green\n\nReply with: fleetlayer msg send --to 'ci@laptop' \"…\"\n\n{OUTSIDE_DATA}");
+        // A channel that names the sender itself gets the body without the sender line: the sender appears once.
+        assert_eq!(d.body.as_deref(), Some(tail.as_str()));
+        // Typed into a terminal, the words are labelled so they can't pass for the person's.
+        assert_eq!(d.text, format!("Message from ci (laptop) via Fleetlayer:\n\n{tail}"));
+        let e =
+            build(&session(), "d2".into(), DeliveryKind::Event, Marks::default(), from, "Event on channel ci".into());
+        assert_eq!((e.text.as_str(), e.body), ("Event on channel ci", None), "an event is shown as it is");
     }
 
     #[tokio::test]

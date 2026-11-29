@@ -657,7 +657,10 @@ pub struct OpenedSession {
 
 // ------------------------------------------------------------ delivery
 
-/// `_fleetlayer.dev/session/deliver`: `text` is fully rendered by the node.
+/// `_fleetlayer.dev/session/deliver`, built by the node for each route. `text` is what a channel that doesn't name the
+/// sender shows (typed into a terminal, a shim's channel): for a message it starts with `Message from <label> via
+/// Fleetlayer:`, so the words can't pass for the person's. `body` is set for a message: the same text without that
+/// line, for a channel that names the sender itself (Claude Code's socket), which names it `<label> via Fleetlayer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Deliver {
@@ -671,6 +674,45 @@ pub struct Deliver {
     pub untrusted: bool,
     pub from: From,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+/// A message's text after its sender line: the sender's words, the line saying how to reply (when the sender can be
+/// replied to) and Fleetlayer's own notes (outside-data warnings), each a paragraph.
+pub fn message_body(text: &str, reply_to: Option<&str>, notes: &[String]) -> String {
+    let mut out = text.to_string();
+    if let Some(to) = reply_to {
+        out.push_str(&format!("\n\nReply with: fleetlayer msg send --to {} \"…\"", shell_quote(to)));
+    }
+    for n in notes {
+        out.push_str(&format!("\n\n{n}"));
+    }
+    out
+}
+
+/// `s` as one shell word, in single quotes: a name with `$(…)` or quotes in it stays a name.
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A message's body under the line naming its sender, for a route that doesn't name the sender itself.
+pub fn labelled(label: &str, body: &str) -> String {
+    format!("Message from {label} via Fleetlayer:\n\n{body}")
+}
+
+/// The name a channel that labels the sender itself shows for a message's sender.
+pub fn sender_name(label: &str) -> String {
+    format!("{label} via Fleetlayer")
+}
+
+/// `text` and `body` of a [`Deliver`] of `kind` from `label`: a message gets its sender line in `text`, and `body`
+/// without it; an event or a wake is shown as it is.
+pub fn delivery_texts(kind: DeliveryKind, label: &str, body: String) -> (String, Option<String>) {
+    match kind {
+        DeliveryKind::Message => (labelled(label, &body), Some(body)),
+        DeliveryKind::Event | DeliveryKind::Wake => (body, None),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

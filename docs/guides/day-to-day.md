@@ -128,7 +128,8 @@ fleetlayer msg send --to planning@laptop "the migration is done, rebase on main"
 ```
 
 `--to` takes `<tab>@<node>`, a bare `<tab>`, or a session ID. A bare tab name is looked up on this node first, then on
-the others, and a tab that's unique in the fleet wins. The message arrives in the session as a turn of its own:
+the others, and a tab that's unique in the fleet wins. The message arrives in the session as a turn of its own. Typed
+into a terminal, it looks like this:
 
 ```text
 Message from a shell on laptop via Fleetlayer:
@@ -146,8 +147,11 @@ Message from infra (server) via Fleetlayer:
 
 The database restart is done. Tests can run again.
 
-Reply with: fleetlayer msg send --to "infra@server" "…"
+Reply with: fleetlayer msg send --to 'infra@server' "…"
 ```
+
+A Claude Code session gets it through its own messaging channel instead, so the sender is named once, by that channel
+(`infra (server) via Fleetlayer`), and the text starts with the message itself.
 
 So when you set an agent to work, tell it which session to report to (`report to planning@laptop when the tests
 pass`), and it uses `fleetlayer msg send` like any other command. The receiver can answer straight back.

@@ -71,7 +71,8 @@ existed. An `at` already in the past when it's added never fires.
 
 ## What the session sees
 
-The plugin sends through its node like any other sender, as `plugin:scheduler@<node>`:
+The plugin sends through its node like any other sender, as `plugin:scheduler@<node>`. Typed into a terminal (a
+Claude Code session gets the same text without the first line, from `plugin scheduler (server) via Fleetlayer`):
 
 ```
 Message from plugin scheduler (server) via Fleetlayer:

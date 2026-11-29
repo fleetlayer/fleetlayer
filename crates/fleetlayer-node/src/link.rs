@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fleetlayer_plugin::{Handler, Peer, answer, params};
-use fleetlayer_protocol::ext::{self, Deliver};
+use fleetlayer_protocol::ext;
 use fleetlayer_protocol::link::{self as l, DeliverRequest, Hello, SessionGone, SessionPush, SessionsPush, Welcome};
 use fleetlayer_protocol::rpc::RpcError;
 use futures::{SinkExt, StreamExt};
@@ -383,16 +383,10 @@ impl Handler for FromControl {
             l::method::DELIVER => {
                 let r: DeliverRequest = params(p)?;
                 let session = crate::deliver::resolve(&self.node, &r.name).await?;
-                let d = Deliver {
-                    session_id: session.session_id.clone(),
-                    address: session.meta.address.clone().unwrap_or_default(),
-                    delivery_id: r.delivery_id,
-                    kind: r.kind,
-                    subkind: r.subkind,
-                    untrusted: r.untrusted,
-                    from: r.from,
-                    text: r.text,
-                };
+                // This node builds the texts for its routes: the line naming a message's sender is added here.
+                let body = ext::message_body(&r.text, r.reply_to.as_deref(), &r.notes);
+                let marks = crate::deliver::Marks { untrusted: r.untrusted, subkind: r.subkind };
+                let d = crate::deliver::build(&session, r.delivery_id, r.kind, marks, r.from, body);
                 answer(&crate::deliver::deliver(&self.node, &session, &d).await?)
             }
             l::method::EVENT_DELIVER => {

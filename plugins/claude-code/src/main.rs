@@ -164,7 +164,8 @@ impl Handler for Shared {
                         d.session_id
                     )));
                 }
-                match socket::send(&dir, &reg, &d.from.label, &d.text).await {
+                let (from_name, text) = socket::parts(&d);
+                match socket::send(&dir, &reg, &from_name, text).await {
                     Ok(()) => answer(&Delivered { via: Via::HarnessChannel }),
                     Err(socket::SendError::NoChannel(m)) => Err(RpcError::new(code::NO_CHANNEL, m)),
                     Err(socket::SendError::Gone(m)) => Err(RpcError::not_here(m)),

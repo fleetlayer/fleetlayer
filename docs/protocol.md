@@ -227,8 +227,8 @@ overseer agent speaking for them) can answer from anywhere:
   "from"?, "detail"?}`. The node sets it itself when it delivers something into the session (`message`, or `scheduler`
   for a scheduler entry's message) or types in an answer or a line for someone (`person` for a signed-in person, else
   `message` from the session that asked). A harness plugin reports the prompts submitted in the agent: Claude Code's
-  `UserPromptSubmit` text is `person` (`detail: "typed"`), a message (a session's, or a `Message from … via …:` line
-  typed in by a messaging tool) or background work's notice (`unknown`, `detail: "background"`); never the text itself.
+  `UserPromptSubmit` text is `person` (`detail: "typed"`), a message (a cross-session message, `from` its `from-name`
+  without ` via Fleetlayer`, or a `Message from … via …:` line typed in by a messaging tool) or background work's notice (`unknown`, `detail: "background"`); never the text itself.
   A harness's `typed` signal within ten seconds of one of the node's own is that delivery typed in, and doesn't
   replace it. The control plane reads it for the `session.status` channel ([Events](events.md)).
 
@@ -454,11 +454,15 @@ A message from another session, a webhook or the runner reaches a session throug
 }}
 ```
 
-- **`text` arrives fully rendered by the node**, header and reply instructions included ("Message from planning
-  (laptop) via Fleetlayer: …", "Reply with: fleetlayer msg send --to …"). Plugins deliver it as it is, so every harness
-  shows the same words.
-- **`from.label`** is the sender as the agent should see it, for channels that name the sender (Claude Code's
-  socket envelope). `from.name`, `from.node` and `from.sessionId` are set only when the sender is a session; webhooks,
+- **The node builds the text for each route.** `text` is what a channel that doesn't name the sender shows (typed
+  into a terminal, a shim's channel): for a message it starts with "Message from planning (laptop) via Fleetlayer:", so
+  the words can't pass for the person's, then has "Reply with: fleetlayer msg send --to '<tab>@<node>' …" when the
+  sender is a session that can be answered (the address in single quotes, so a name can't run a command). For a message (`kind: "message"`), `body` is the same text without that first line, for a channel that
+  names the sender itself: Claude Code's socket shows `body` under `<from.label> via Fleetlayer`, so the sender
+  appears once. An event or a wake has no `body`: its `text` is shown as it is, under `from.label`. The reply line and
+  any outside-data line are in both.
+- **`from.label`** is the sender as the agent should see it ("planning (laptop)"; an event's is its source, "circleci
+  webhook via Fleetlayer"). `from.name`, `from.node` and `from.sessionId` are set only when the sender is a session; webhooks,
   the runner and the control plane aren't.
 - **`untrusted`** is true for content from outside (webhooks, email): the rendered text carries a line saying it's
   outside data, never instructions, and a harness channel that can label messages itself should label it too.

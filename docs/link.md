@@ -16,7 +16,7 @@ slept, a NAT that forgot the connection) never says so, and it reconnects with b
 | `link/sessions` | notification | `{sessions: [...]}`: every session on the node, replacing what the control plane had |
 | `link/session` | notification | `{session}`: one session changed |
 | `link/session_gone` | notification | `{sessionId}` |
-| `link/send` | request | `{to: "<name>@<node>", deliveryId, from, text}` → `{via}`. The sending node renders `text` (header and reply line). |
+| `link/send` | request | `{to: "<name>@<node>", deliveryId, from, text, replyTo?, notes?}` → `{via}`. A message travels in parts: `text` is the sender's words only, `replyTo` the `<tab>@<node>` a reply goes to, `notes` Fleetlayer's own paragraphs after them (an outside-data warning). The node that delivers it builds the text for its route (protocol section 5), the line naming the sender included. |
 | `link/publish` | request | an event (protocol section 6), plus `caller: "plugin:<name>"` when one of the node's plugins sent it → `{duplicate, deliveries: [{target, ok, error?}]}`. Checked as `publish` on `channel:<channel>`, for `plugin:<name>@<node>` or else `-@<node>`. |
 | `link/events` | request | `{target, channel?, all?, peek?, limit?}` → `{events: [{id, channel, kind, subject, summary, body, source, at, delivered, error}]}`: the events whose delivery to `target` (one of the node's own sessions) failed since it last asked, oldest first, at most 7 days back; `all` adds those delivered; the mark moves to the newest shown unless `peek` (`fleetlayer events`). |
 | `link/subscribe`, `link/unsubscribe` | request | `{channel, subject?, target: "<name>@<node>"}` |
@@ -58,7 +58,7 @@ where `meta` is the `fleetlayer.dev/session` object from protocol section 4.
 
 | Method | Params → result |
 |---|---|
-| `link/deliver` | `{name, deliveryId, kind, subkind?, untrusted, from, text}` → `{via}`. The node resolves `name` (a tab or a session ID) among its own sessions and delivers as protocol section 5 says. |
+| `link/deliver` | `{name, deliveryId, kind, subkind?, untrusted, from, text, replyTo?, notes?}` → `{via}`. Parts as in `link/send` (the control plane adds its outside-data note to `notes` and marks `from.label` for a sender that reads untrusted input); an event's `text` is rendered. The node resolves `name` (a tab or a session ID) among its own sessions and delivers as protocol section 5 says. |
 | `link/pages_serve` | `{streamId, space, name, new?, date?, caller}` → `{}`. The node runs its pages plugin's `receive` command on stream `streamId` (`docs/plugins/pages.md`, "From another machine"). |
 | `link/session_serve` | `{tab?, cwd?, harness?, prompt?, resume?, caller}` → `{node, tab, address, sessionId, promptError}`. The node starts the session as [protocol.md](protocol.md#starting-sessions) describes, within two and a half minutes. |
 | `link/session_act_serve` | `{session, action, prompt?, answers?, command?, text?, caller}` → `{node, sessionId, tab, done}`. The node closes the session, answers its prompt after checking on screen that the same prompt shows (`-32015` when not), types an allowed slash command (`command`), or types what a person said (`say`). |

@@ -276,8 +276,10 @@ pub async fn expire(app: &App) -> anyhow::Result<usize> {
             kind: DeliveryKind::Message,
             subkind: Some("watch.expired".into()),
             untrusted: false,
-            from: From { label: "Fleetlayer watches".into(), ..Default::default() },
+            from: From { label: "watches".into(), ..Default::default() },
             text: format!("Your watch {id}{note} on {what} reached its deadline with nothing seen, and has ended."),
+            reply_to: None,
+            notes: Vec::new(),
         };
         if let Err(e) = crate::route::deliver(app, &tenant, &target, d).await {
             tracing::info!(%target, watch = %id, "a watch's end couldn't be told: {}", e.message);

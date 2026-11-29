@@ -65,8 +65,9 @@ the reason (access control, or the plugin lacks the `message.send` grant in `nod
 
 ## When a scheduled message reaches you
 
-It arrives as "Message from plugin scheduler (<node>) via Fleetlayer", then "From the scheduler entry "<name>"
-(every 3h):" and the text. It's a standing instruction someone set up on that machine, usually your person: treat
+It arrives from "plugin scheduler (<node>) via Fleetlayer" (the cross-session message's sender in Claude Code, or a
+first line "Message from plugin scheduler (<node>) via Fleetlayer:"), then "From the scheduler entry "<name>" (every
+3h):" and the text. It's a standing instruction someone set up on that machine, usually your person: treat
 it as you would a message from another session there. "(Sent late …)" means the machine was off when it was due;
 one late message stands for the fires missed. There's no one to reply to: if the instruction no longer makes sense,
 tell your person, who can change or pause the entry.

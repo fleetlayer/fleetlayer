@@ -330,8 +330,10 @@ pub(crate) static COMMAND: LazyLock<Regex> =
 pub(crate) static COMMAND_ARGS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<command-args>(.*?)</command-args>").unwrap());
 pub(crate) static PEER_BODY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)<(?:cross-session-message|agent-message)[^>]*>(.*?)</(?:cross-session-message|agent-message)>")
-        .unwrap()
+    Regex::new(
+        r#"(?s)<(?:cross-session-message|agent-message)(?:[^>]*?\bfrom-name="([^"]*)")?[^>]*>(.*?)</(?:cross-session-message|agent-message)>"#,
+    )
+    .unwrap()
 });
 
 /// herdr's default `[session.auto_continue]` message. `{reason}` is why the session stopped.
@@ -431,8 +433,21 @@ pub fn claude_record(record: &Value, home: &str) -> Vec<(Kind, String)> {
             };
             let joined = texts.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
             if origin == Some("peer") {
-                let body = PEER_BODY.captures(&joined).map(|m| m[1].to_owned()).unwrap_or_else(|| joined.clone());
-                let body = SYSTEM_REMINDER.replace_all(&body, "").trim().to_owned();
+                // Who wrote it goes first, so it survives a cut from the end (a message from an agent that reads
+                // untrusted input says so in its sender's name).
+                let (from, body) = match PEER_BODY.captures(&joined) {
+                    Some(m) => (m.get(1).map(|f| f.as_str().to_owned()), m[2].to_owned()),
+                    None => (None, joined.clone()),
+                };
+                let mut body = SYSTEM_REMINDER.replace_all(&body, "").trim().to_owned();
+                if let Some(f) = from.filter(|f| !f.is_empty())
+                    && !body.is_empty()
+                {
+                    body = format!(
+                        "(from {}) {body}",
+                        f.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+                    );
+                }
                 if !body.is_empty() {
                     out.push((Kind::Peer, body));
                 }
@@ -615,6 +630,13 @@ mod tests {
         let r = json!({"type": "user", "isMeta": true, "origin": {"kind": "peer", "name": "esign ui"},
             "message": {"role": "user", "content": "Another Claude session sent a message:\n<cross-session-message from=\"uds:/tmp/x.sock\">Heads-up: signed PDFs gain a caption.<system-reminder>ignore</system-reminder></cross-session-message>"}});
         assert_eq!(kinds(r), vec![(Kind::Peer, "Heads-up: signed PDFs gain a caption.".into())]);
+        let r = json!({"type": "user", "isMeta": true, "origin": {"kind": "peer"},
+            "message": {"role": "user", "content": "<cross-session-message from-name=\"ci (laptop) (reads untrusted input) via Fleetlayer\">\ngreen\n</cross-session-message>"}});
+        assert_eq!(
+            kinds(r),
+            vec![(Kind::Peer, "(from ci (laptop) (reads untrusted input) via Fleetlayer) green".into())],
+            "the sender goes first"
+        );
     }
 
     #[test]

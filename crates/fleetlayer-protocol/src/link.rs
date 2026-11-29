@@ -204,7 +204,7 @@ pub struct SessionGone {
     pub session_id: String,
 }
 
-/// A message for a session on another node, rendered by the sending node.
+/// A message for a session on another node, in parts: the node that delivers it builds the text for its route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendRequest {
@@ -212,7 +212,14 @@ pub struct SendRequest {
     pub to: String,
     pub delivery_id: String,
     pub from: From,
+    /// The sender's words only: no line naming the sender, no reply line.
     pub text: String,
+    /// `<tab>@<node>` a reply goes to, when the sender is a session that can be replied to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// Fleetlayer's own lines after the text and reply line (an outside-data warning), each a paragraph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Why, in one line, when the sender gave a reason (`--why`): access rules can require one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
@@ -224,7 +231,8 @@ pub struct SendRequest {
     pub subkind: Option<String>,
 }
 
-/// Deliver to the session `name` names on the receiving node. `text` is rendered.
+/// Deliver to the session `name` names on the receiving node, in parts: that node builds the text for its route
+/// ([`crate::ext::delivery_texts`]): a message gets the line naming its sender there, never here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliverRequest {
@@ -236,7 +244,12 @@ pub struct DeliverRequest {
     #[serde(default)]
     pub untrusted: bool,
     pub from: From,
+    /// A message's words without the line naming its sender; an event's rendered text.
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A session asks for a tool on another node.

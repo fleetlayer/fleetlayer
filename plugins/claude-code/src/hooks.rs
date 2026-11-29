@@ -241,7 +241,11 @@ pub fn turn_of(prompt: &str, at: Timestamp) -> Turn {
         return Turn { cause: TurnCause::Unknown, at, from: None, detail: Some("background".into()) };
     }
     if let Some(rest) = text.split_once("<cross-session-message").map(|(_, r)| r) {
-        let from = rest.split_once("from-name=\"").and_then(|(_, r)| r.split_once('"')).map(|(n, _)| n.to_string());
+        // Fleetlayer names a message's sender `<label> via Fleetlayer`; the turn is from the label.
+        let from = rest
+            .split_once("from-name=\"")
+            .and_then(|(_, r)| r.split_once('"'))
+            .map(|(n, _)| n.strip_suffix(" via Fleetlayer").unwrap_or(n).to_string());
         return Turn { cause: TurnCause::Message, at, from, detail: Some("message".into()) };
     }
     // "Message from <sender> via <tool>:" on its first line.
@@ -349,6 +353,8 @@ mod tests {
             now,
         );
         assert_eq!((t.cause, t.from.as_deref()), (TurnCause::Message, Some("ci (laptop)")));
+        let t = turn_of("<cross-session-message from-name=\"ci (laptop) via Fleetlayer\">\ngreen", now);
+        assert_eq!((t.cause, t.from.as_deref()), (TurnCause::Message, Some("ci (laptop)")), "Fleetlayer's suffix");
         let t = turn_of("Message from overseer (agents) via Quietdeck:\n\nlook at this", now);
         assert_eq!((t.cause, t.from.as_deref()), (TurnCause::Message, Some("overseer (agents)")));
         assert_eq!(turn_of("Message from me via email: hi", now).cause, TurnCause::Person, "not a header line");

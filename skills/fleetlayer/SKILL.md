@@ -79,7 +79,9 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
 ```
 
 - It fails at once if that session isn't running; nothing is queued. Do the work yourself, or try later.
-- A message you receive starts `Message from <sender> via Fleetlayer:` and ends with the exact command to reply.
+- A message you receive names its sender once, as `<sender> via Fleetlayer`: in a Claude Code session, the
+  cross-session message's `from-name`; typed into your terminal or as your first prompt, a first line `Message from
+  <sender> via Fleetlayer:`. From another session, it includes the exact command to reply.
   You may always answer a session that wrote to you in the last 24 hours.
 - Message another session only when the task needs it. Say who you are and what you need in the message itself:
   the receiver has none of your context.
