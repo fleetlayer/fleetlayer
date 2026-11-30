@@ -36,6 +36,8 @@ nonisolated enum Demo {
             ["id": "1000.0", "kind": "assistant", "text": "On it. Reading the current guide first.", "at": "2026-11-29T09:00:20Z"],
         ]
         nonisolated(unsafe) private static var docsQueue: [[String: Any]] = []
+        nonisolated(unsafe) private static var view: [String: Any] = ["groups": [Any](), "icons": [String: Any]()]
+        nonisolated(unsafe) private static var viewRev = 0
         nonisolated(unsafe) private static var rev = 1
         nonisolated(unsafe) private static var working = false
         private static let step: UInt64 = 1000
@@ -168,7 +170,14 @@ nonisolated enum Demo {
                 guard query["to"]?.hasPrefix("docs@") == true else { return (200, ["subagents": [Any]()]) }
                 let now = Self.time(Date())
                 return (200, ["subagents": [["agentId": "a1", "description": "Check the links", "kind": "general-purpose", "startedAt": now, "updatedAt": now]]])
-            case ("GET", "/v1/me/view"): return (200, ["rev": 0, "view": ["groups": [Any](), "icons": [String: Any]()]])
+            case ("GET", "/v1/me/view"): return Self.locked { (200, ["rev": Self.viewRev, "view": Self.view]) }
+            case ("PUT", "/v1/me/view"):
+                return Self.locked {
+                    Self.view = body["view"] as? [String: Any] ?? Self.view
+                    Self.viewRev += 1
+                    Self.rev += 1
+                    return (200, ["rev": Self.viewRev, "view": Self.view])
+                }
             case ("POST", "/v1/sessions/mark"): return (200, ["mark": ["unread": false, "muted": false]])
             default: return (404, ["error": "not_found", "message": "The demo fleet has no \(parts.path)."])
             }
@@ -225,6 +234,7 @@ nonisolated enum Demo {
                     ["name": "laptop", "machine": "laptop", "user": "sam", "version": "0.4.12", "online": false],
                 ],
                 "sessions": sessions,
+                "view": view, "viewRev": viewRev,
             ]
         }
 

@@ -109,3 +109,30 @@ The documentation site (site/) renders Mermaid diagrams to SVG at build time wit
 (https://github.com/kieler/elkjs, Eclipse Public License 2.0) and entities 4.5.0 (https://github.com/fb55/entities,
 BSD 2-Clause License). They're used unmodified, only to build the site; their source is available there. The site
 serves only the diagrams they draw, and no EPL code is copied into Fleetlayer's own files.
+
+The mobile app carries the filled set of Phosphor Icons as a font and a list of its names
+(apps/mobile/ios/Fleetlayer/Resources/Phosphor-Fill.ttf and PhosphorFill.json, from @phosphor-icons/web 2.1.2 and
+@phosphor-icons/core 2.1.1, https://github.com/phosphor-icons), unmodified apart from the list's shape. Phosphor Icons
+is under the MIT License:
+
+MIT License
+
+Copyright (c) 2020-2021 Phosphor Icons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

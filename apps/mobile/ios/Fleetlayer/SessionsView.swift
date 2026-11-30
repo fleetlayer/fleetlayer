@@ -159,6 +159,14 @@ struct SessionsView: View {
                                         Label("Move to group", systemImage: "folder")
                                     }
                                 }
+                            } preview: {
+                                // The row itself, drawn for the menu: the list's own cell isn't lifted, so its
+                                // background doesn't flash as the menu opens.
+                                SessionRow(session: session, now: now, showsNode: model.settings.grouping == .none)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                    .frame(width: 340, alignment: .leading)
+                                    .environment(model)
                             }
                             .swipeActions(edge: .leading) {
                                 // Read and unread are about a finished turn: a session that's working, or one
@@ -265,8 +273,14 @@ struct SessionsView: View {
             .toolbar(open.isEmpty ? .visible : .hidden, for: .tabBar)
             .sheet(item: $iconFor) { session in
                 let address = session.address
-                IconEditor(title: session.name, icon: model.view.icons[address]) { icon in
+                let rest = model.fleet.sessions.filter { $0.address != address }
+                IconEditor(title: session.name, icon: model.view.icons[address], others: rest.map(\.name)) { icon in
                     model.changeView { $0.icons[address] = icon }
+                } saveOthers: { part, icon in
+                    let to = rest.filter { $0.name.range(of: part, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+                    model.changeView { view in
+                        for session in to { view.icons[session.address] = icon }
+                    }
                 }
             }
             .sheet(isPresented: $choosingView) { ViewSheet().presentationDetents([.medium, .large]) }
@@ -290,11 +304,11 @@ struct SessionRow: View {
     var body: some View {
         let mark = statusMark(session, now: now, justFinished: model.settings.justFinished)
         let compact = model.settings.size == .compact
-        HStack(alignment: .firstTextBaseline, spacing: compact ? 10 : 12) {
+        let icon = model.view.icons[session.address]
+        // With an icon, the mark and the icon sit at the row's middle, the icon as tall as the row's two lines.
+        return HStack(alignment: icon == nil ? .firstTextBaseline : .center, spacing: compact ? 10 : 12) {
             MarkView(mark: mark, size: compact ? 9 : 10).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
-            if let icon = model.view.icons[session.address] {
-                IconSquare(icon: icon, size: compact ? 22 : 26).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 7 }
-            }
+            if let icon { IconSquare(icon: icon, size: compact ? 34 : 40) }
             VStack(alignment: .leading, spacing: compact ? 1 : 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(session.name)

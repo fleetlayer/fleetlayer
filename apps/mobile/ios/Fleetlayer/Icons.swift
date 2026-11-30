@@ -1,58 +1,128 @@
 import FleetlayerCore
 import SwiftUI
 
-/// A session's or a group's icon: a rounded square of its colour holding one or two characters.
+/// A session's or a group's icon: a rounded square of its colour holding an icon from the set, or one or two
+/// characters.
 struct IconSquare: View {
     let icon: SessionIcon
     var size: CGFloat = 26
 
     var body: some View {
         let fill = icon.colour.map { Color($0) }
+        let ink = fill == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(onColour)
         RoundedRectangle(cornerRadius: size * 0.26)
             .fill(fill.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.fill.secondary))
             .frame(width: size, height: size)
             .overlay {
-                Text(icon.text ?? "")
-                    .font(.system(size: size * 0.56, weight: .semibold, design: .rounded))
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
-                    .foregroundStyle(fill == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(onColour))
-                    .padding(size * 0.08)
+                if let name = icon.icon, let known = IconSet.icon(name), let font = IconSet.font {
+                    Text(known.glyph).font(.custom(font, fixedSize: size * 0.62)).foregroundStyle(ink)
+                } else {
+                    // A name this version doesn't carry shows its first letter.
+                    Text(icon.text ?? icon.icon.map { String($0.prefix(1)).uppercased() } ?? "")
+                        .font(.system(size: size * 0.56, weight: .semibold, design: .rounded))
+                        .minimumScaleFactor(0.5)
+                        .lineLimit(1)
+                        .foregroundStyle(ink)
+                        .padding(size * 0.08)
+                }
             }
             .accessibilityHidden(true)
     }
 
-    /// Dark text on a light square, light text on a dark one.
+    /// Dark on a light square, light on a dark one.
     private var onColour: Color {
         guard let c = icon.colour?.rgb else { return .primary }
         return 0.299 * c.red + 0.587 * c.green + 0.114 * c.blue > 0.6 ? .black.opacity(0.85) : .white
     }
 }
 
-/// Choosing an icon: what's in the square and the colour behind it.
+/// Choosing an icon: one from the set or a letter or emoji, and the colour behind it.
 struct IconEditor: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
     let icon: SessionIcon?
+    /// The names of the other things this icon could go on too (sessions), when there are any.
+    var others: [String] = []
     let save: (SessionIcon?) -> Void
+    /// Gives the icon to every other one whose name holds this.
+    var saveOthers: (String, SessionIcon) -> Void = { _, _ in }
     @State private var text = ""
+    @State private var name: String?
     @State private var colour: HexColour?
-    @FocusState private var typing: Bool
+    @State private var search = ""
+    @State private var spreading = false
+    @State private var contains = ""
+
+    private var chosen: SessionIcon? {
+        if let name { return SessionIcon(icon: name, colour: colour) }
+        let typed = text.trimmingCharacters(in: .whitespaces)
+        return typed.isEmpty ? nil : SessionIcon(text: typed, colour: colour)
+    }
+
+    private func matching(_ part: String) -> [String] {
+        let wanted = part.trimmingCharacters(in: .whitespaces)
+        guard !wanted.isEmpty else { return [] }
+        return others.filter { $0.range(of: wanted, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     HStack(spacing: 16) {
-                        IconSquare(icon: SessionIcon(text: text, colour: colour), size: 52)
-                        TextField("A letter, a symbol or an emoji", text: $text)
-                            .focused($typing)
+                        IconSquare(icon: chosen ?? SessionIcon(text: "", colour: colour), size: 52)
+                        TextField("Letter or emoji", text: $text)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
-                            // One or two characters, as a person counts them.
-                            .onChange(of: text) { if text.count > 2 { text = String(text.prefix(2)) } }
+                            // One or two characters, as a person counts them. Typing one puts the set's icon down.
+                            .onChange(of: text) {
+                                if text.count > 2 { text = String(text.prefix(2)) }
+                                if !text.isEmpty { name = nil }
+                            }
                     }
                     .padding(.vertical, 4)
+                }
+                Section {
+                    HStack(spacing: 7) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Search icons", text: $search)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        if !search.isEmpty {
+                            Button {
+                                search = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Clear text")
+                        }
+                    }
+                    let found = IconSet.search(search)
+                    if found.isEmpty {
+                        Text("No icons").foregroundStyle(.secondary)
+                    } else if let font = IconSet.font {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 6) {
+                            ForEach(found) { one in
+                                Button {
+                                    name = one.n
+                                    text = ""
+                                } label: {
+                                    Text(one.glyph).font(.custom(font, fixedSize: 24))
+                                        .frame(maxWidth: .infinity).aspectRatio(1, contentMode: .fit)
+                                        .background(
+                                            name == one.n ? AnyShapeStyle(Color.accentColor.opacity(0.22)) : AnyShapeStyle(.clear),
+                                            in: RoundedRectangle(cornerRadius: 9)
+                                        )
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(one.n.replacingOccurrences(of: "-", with: " "))
+                                .accessibilityAddTraits(name == one.n ? .isSelected : [])
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
                 }
                 Section {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 6), spacing: 14) {
@@ -65,6 +135,20 @@ struct IconEditor: View {
                         selection: Binding(get: { colour.map { Color($0) } ?? .gray }, set: { colour = HexColour($0) }),
                         supportsOpacity: false)
                 }
+                if !others.isEmpty {
+                    Section {
+                        Toggle("Apply to others", isOn: $spreading.animation())
+                        if spreading {
+                            TextField("Name contains", text: $contains)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                            let n = matching(contains).count
+                            if !contains.trimmingCharacters(in: .whitespaces).isEmpty {
+                                Text(n == 0 ? "No sessions" : "\(n) session\(n == 1 ? "" : "s")").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
                 if icon != nil {
                     Section {
                         Button("Remove icon", role: .destructive) {
@@ -74,25 +158,28 @@ struct IconEditor: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.immediately)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        save(SessionIcon(text: text.trimmingCharacters(in: .whitespaces), colour: colour))
+                        guard let chosen else { return }
+                        save(chosen)
+                        if spreading, !matching(contains).isEmpty { saveOthers(contains.trimmingCharacters(in: .whitespaces), chosen) }
                         dismiss()
                     }
-                    .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(chosen == nil)
                 }
             }
         }
         .onAppear {
             text = icon?.text ?? ""
+            name = icon?.icon
             colour = icon?.colour
-            typing = icon == nil
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
 
     private func swatch(_ value: HexColour?) -> some View {

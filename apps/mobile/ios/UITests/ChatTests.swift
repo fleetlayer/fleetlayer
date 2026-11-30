@@ -166,6 +166,33 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(field.value as? String, "Add a section on proxies")
     }
 
+    func testAnIconFromTheSetGoesOnEverySessionWhoseNameMatches() {
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["billing"].waitForExistence(timeout: 3))
+        app.staticTexts["billing"].press(forDuration: 1.0)
+        app.buttons["Icon"].tap()
+        let search = app.textFields["Search icons"]
+        XCTAssertTrue(search.waitForExistence(timeout: 3))
+        search.tap()
+        search.typeText("rocket")
+        let rocket = app.buttons["rocket"]
+        XCTAssertTrue(rocket.waitForExistence(timeout: 3), "searching the set for rocket found nothing")
+        rocket.tap()
+        app.swipeUp()
+        app.switches["Apply to others"].switches.firstMatch.tap()
+        let contains = app.textFields["Name contains"]
+        contains.tap()
+        contains.typeText("o")
+        XCTAssertTrue(text("sessions").waitForExistence(timeout: 2))
+        app.buttons["Save"].tap()
+        // billing has it, and so has every other session with an o in its name; planning has none.
+        func gap(_ name: String) -> CGFloat { app.staticTexts[name].frame.minX }
+        XCTAssertTrue(app.staticTexts["planning"].waitForExistence(timeout: 3))
+        sleep(1)
+        XCTAssertGreaterThan(gap("billing"), gap("planning") + 30, "billing's row has no icon")
+        XCTAssertGreaterThan(gap("docs"), gap("planning") + 30, "the icon didn't go on docs, whose name matches")
+    }
+
     func testATapInTheConversationPutsTheKeyboardAway() {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
