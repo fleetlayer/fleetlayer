@@ -15,9 +15,10 @@ nonisolated enum Outgoing {
         return (major, minor, patch) >= (0, 4, 15)
     }
 
-    private static var folder: URL {
+    /// Each fleet's pictures in a folder of their own: tidying one never touches another's.
+    private static func folder(_ scope: String = Files.scope) -> URL {
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("outgoing", isDirectory: true)
+            .appendingPathComponent(scope + "outgoing", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
@@ -27,27 +28,32 @@ nonisolated enum Outgoing {
         guard let small = shrink(data) else { return nil }
         let name = UUID().uuidString.lowercased() + ".jpg"
         do {
-            try small.write(to: folder.appendingPathComponent(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try small.write(to: folder().appendingPathComponent(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             return name
         } catch {
             return nil
         }
     }
 
-    static func read(_ name: String) -> Data? {
+    /// Everything kept for a fleet goes, when it's disconnected.
+    static func forget(scope: String) {
+        try? FileManager.default.removeItem(at: folder(scope))
+    }
+
+    static func read(_ name: String, scope: String = Files.scope) -> Data? {
         // Only a name this file gave out: never a path.
         guard !name.contains("/"), !name.hasPrefix(".") else { return nil }
-        return try? Data(contentsOf: folder.appendingPathComponent(name))
+        return try? Data(contentsOf: folder(scope).appendingPathComponent(name))
     }
 
     static func remove(_ name: String) {
         guard !name.contains("/"), !name.hasPrefix(".") else { return }
-        try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        try? FileManager.default.removeItem(at: folder().appendingPathComponent(name))
     }
 
     /// Removes pictures no message holds any more, once they're a day old (one being attached now is newer).
     static func tidy(keeping: Set<String>) {
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder(), includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         for url in files where !keeping.contains(url.lastPathComponent) {
             let changed = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
             if changed.timeIntervalSinceNow < -86400 { try? FileManager.default.removeItem(at: url) }

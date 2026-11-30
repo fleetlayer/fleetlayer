@@ -14,7 +14,15 @@ enum Link: Equatable {
 /// Everything the screens show, and the work behind it: following the fleet, sending the outbox.
 @Observable
 final class AppModel {
-    private(set) var connection: Connection?
+    /// Every fleet the phone is signed in to, and the one being shown.
+    private(set) var accounts: [Account] = []
+    private(set) var current: Account?
+    var connection: Connection? { current.map { Connection(address: $0.address, handle: $0.handle) } }
+    /// How many sessions wait on the person in each of the other fleets, by the fleet's ID.
+    private(set) var waiting: [String: Int] = [:]
+    @ObservationIgnored private var watching: [Task<Void, Never>] = []
+    /// True while one fleet's state is put away and another's brought out: nothing is saved meanwhile.
+    @ObservationIgnored private var quiet = false
     private(set) var fleet = Fleet()
     /// Sessions as the list shows them, worked out when the fleet or the view's settings change, not on every draw.
     private(set) var sections: [SessionSection] = []
@@ -34,9 +42,9 @@ final class AppModel {
     /// Messages sent from this phone that the sessions' timelines haven't all shown yet.
     private(set) var sent: [SentMessage] = [] {
         didSet {
-            guard sent != oldValue else { return }
-            let saved = sent
-            Task.detached(priority: .utility) { Files.save(saved, "sent") }
+            guard sent != oldValue, !quiet else { return }
+            let (saved, scope) = (sent, Files.scope)
+            Task.detached(priority: .utility) { Files.save(saved, "sent", scope: scope) }
         }
     }
     @ObservationIgnored private var conversations: [String: Conversation] = [:]
@@ -62,14 +70,14 @@ final class AppModel {
     var edits: [String: String] = [:]
     var drafts: [String: String] = [:] {
         didSet {
-            guard drafts != oldValue else { return }
+            guard drafts != oldValue, !quiet else { return }
             savingDrafts?.cancel()
-            let saved = drafts
+            let (saved, scope) = (drafts, Files.scope)
             // Once typing pauses, and one save at a time so an older one can't land last.
             savingDrafts = Task {
                 try? await Task.sleep(for: .milliseconds(400))
                 guard !Task.isCancelled else { return }
-                await Task.detached(priority: .utility) { Files.save(saved, "drafts") }.value
+                await Task.detached(priority: .utility) { Files.save(saved, "drafts", scope: scope) }.value
             }
         }
     }
@@ -79,23 +87,33 @@ final class AppModel {
 
     init() {
         settings = Files.load(ViewSettings.self, "settings") ?? ViewSettings()
-        drafts = Files.load([String: String].self, "drafts") ?? [:]
         // Leaving the app mid-word: saved at once, not after the pause.
         NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.connection != nil else { return }
+                guard let self, self.current != nil else { return }
                 self.savingDrafts?.cancel()
                 Files.save(self.drafts, "drafts")
             }
         }
         if Demo.on {
-            start(Connection(address: Demo.address, handle: "sam"), token: "demo")
-        } else if let saved = Files.load(Connection.self, "connection"), let token = Keychain.token(for: saved.address) {
-            start(saved, token: token)
+            accounts = [Account(id: "", address: Demo.address, handle: "sam")]
+            if Demo.two { accounts.append(Account(id: "work", address: Demo.second, handle: "sam")) }
+        } else if let saved = Files.load([Account].self, "accounts") {
+            accounts = saved
+        } else if let first = Files.load(Connection.self, "connection", scope: "") {
+            // From before the app knew about several fleets: the one it had becomes the first.
+            accounts = [Account(id: "", address: first.address, handle: first.handle)]
+            Files.save(accounts, "accounts")
+        }
+        let last = UserDefaults.standard.string(forKey: Place.fleet)
+        if let account = accounts.first(where: { $0.id == last }) ?? accounts.first, let token = token(of: account) {
+            enter(account, token: token)
         }
     }
+
+    private func token(of account: Account) -> String? { Demo.on ? "demo" : Keychain.token(for: account.tokenName) }
 
     /// Checks an address and a device token, and keeps them when the control plane knows the device.
     func connect(address: String, token: String) async -> String? {
@@ -105,10 +123,17 @@ final class AppModel {
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let me = try await Client(Network(address: url, token: token)).me()
-            let connection = Connection(address: url, handle: me.person.handle)
-            Keychain.set(token, for: url)
-            Files.save(connection, "connection")
-            start(connection, token: token)
+            // Signing in again to a fleet that's here already replaces its token.
+            let account =
+                accounts.first { $0.address == url && $0.handle == me.person.handle }
+                ?? Account(id: accounts.isEmpty ? "" : String(UUID().uuidString.lowercased().prefix(8)), address: url, handle: me.person.handle)
+            Keychain.set(token, for: account.tokenName)
+            if !accounts.contains(account) {
+                accounts.append(account)
+                Files.save(accounts, "accounts")
+            }
+            leave()
+            enter(account, token: token)
             return nil
         } catch {
             switch error {
@@ -119,36 +144,107 @@ final class AppModel {
         }
     }
 
+    /// Shows another of the fleets the phone is signed in to.
+    func show(_ account: Account) {
+        guard account != current, let token = token(of: account) else { return }
+        leave()
+        enter(account, token: token)
+    }
+
+    /// Signs out of the fleet being shown and forgets what the phone kept of it. Another fleet, if there is one,
+    /// is shown in its place.
     func disconnect() {
+        guard let account = current else { return }
+        leave()
+        Keychain.set(nil, for: account.tokenName)
+        let scope = account.scope
+        for name in ["connection", "outbox", "sent", "say-tries", "drafts"] { Files.remove(name, scope: scope) }
+        Files.removeAll(prefix: "t-", scope: scope)
+        Outgoing.forget(scope: scope)
+        ImageShelf.forget()
+        Place.forget()
+        accounts.removeAll { $0.id == account.id }
+        Files.save(accounts, "accounts")
+        if let next = accounts.first, let token = token(of: next) { enter(next, token: token) }
+    }
+
+    /// Puts the shown fleet's state away: what's typed is saved, its requests stop, and nothing of it stays on screen.
+    private func leave() {
         following?.cancel()
         sending?.cancel()
-        if let connection { Keychain.set(nil, for: connection.address) }
-        Files.remove("connection")
-        Files.remove("outbox")
-        Files.remove("sent")
-        Files.remove("say-tries")
-        Place.forget()
-        ImageShelf.forget()
+        sending = nil
+        prefetching?.cancel()
+        prefetching = nil
+        savingView?.cancel()
         savingDrafts?.cancel()
-        drafts = [:]
-        savingDrafts?.cancel()
-        Files.remove("drafts")
-        Files.removeAll(prefix: "t-")
+        for task in watching { task.cancel() }
+        watching = []
+        if current != nil { Files.save(drafts, "drafts") }
+        quiet = true
+        defer { quiet = false }
+        // The conversation that was open belongs to the fleet being left.
+        UserDefaults.standard.removeObject(forKey: Place.sessions)
         conversations = [:]
+        lastEntries = nil
+        subagents = [:]
+        edits = [:]
+        drafts = [:]
         sent = []
-        (connection, client, sender, fleet, loaded, outbox) = (nil, nil, nil, Fleet(), false, Outbox())
+        pendingView = nil
+        viewProblem = nil
+        (current, client, sender, fleet, loaded, outbox, sections) = (nil, nil, nil, Fleet(), false, Outbox(), [])
+    }
+
+    /// Brings a fleet's state out and starts following it.
+    private func enter(_ account: Account, token: String) {
+        Files.scope = account.scope
+        UserDefaults.standard.set(account.id, forKey: Place.fleet)
+        quiet = true
+        drafts = Files.load([String: String].self, "drafts") ?? [:]
+        current = account
+        quiet = false
+        start(Connection(address: account.address, handle: account.handle), token: token)
+        watchOthers()
+    }
+
+    /// Follows the other fleets just enough to say how many of their sessions wait on the person.
+    private func watchOthers() {
+        for task in watching { task.cancel() }
+        waiting = waiting.filter { id, _ in accounts.contains { $0.id == id } && id != current?.id }
+        watching = accounts.filter { $0.id != current?.id }.compactMap { account -> Task<Void, Never>? in
+            guard let token = token(of: account) else { return nil }
+            let client = Client(Network(address: account.address, token: token))
+            return Task { [weak self] in
+                var (held, backoff) = (Fleet(), Backoff())
+                while !Task.isCancelled {
+                    do throws(APIError) {
+                        if let next = try await client.fleet(after: held) {
+                            held = next
+                            let count = next.sessions.count { statusMark($0, now: .now, justFinished: nil) == .needsYou }
+                            guard !Task.isCancelled, let self else { return }
+                            if self.waiting[account.id] != count { self.waiting[account.id] = count }
+                        }
+                        backoff.succeeded()
+                    } catch {
+                        if Task.isCancelled || error == .signedOut { return }
+                        try? await Task.sleep(for: .seconds(backoff.next(jitter: .random(in: 0...1))))
+                    }
+                }
+            }
+        }
     }
 
     private func start(_ connection: Connection, token: String) {
         let client = Client(Network(address: connection.address, token: token))
-        self.connection = connection
         self.client = client
+        // The sender outlives a change of fleet by a moment: it keeps writing under the fleet it was made for.
+        let scope = Files.scope
         let saved = Files.load(Outbox.self, "outbox") ?? Outbox()
-        let sender = Sender(client, outbox: saved) { Files.save($0, "outbox") }
+        let sender = Sender(client, outbox: saved) { Files.save($0, "outbox", scope: scope) }
         self.sender = sender
         // What each try at sending was answered, kept on the phone for finding a delivery problem.
-        Task { await sender.report { Files.save($0, "say-tries") } }
-        Task { await sender.pictures { Outgoing.read($0) } }
+        Task { await sender.report { Files.save($0, "say-tries", scope: scope) } }
+        Task { await sender.pictures { Outgoing.read($0, scope: scope) } }
         outbox = saved
         sent = Files.load([SentMessage].self, "sent") ?? []
         link = .connecting
@@ -163,6 +259,8 @@ final class AppModel {
         while !Task.isCancelled {
             do {
                 if let next = try await (loaded ? client.fleet(after: fleet) : client.fleet()) {
+                    // An answer that came as the fleet shown was changed belongs to the one left.
+                    guard !Task.isCancelled else { return }
                     take(next)
                     loaded = true
                     prefetch()
@@ -383,10 +481,14 @@ final class AppModel {
             var backoff = SayBackoff()
             while !Task.isCancelled {
                 let again = await sender.drain()
-                outbox = await sender.outbox
+                let now = await sender.outbox
+                // Stopped because another fleet is shown now: its outbox is the one on screen.
+                guard !Task.isCancelled else { return }
+                outbox = now
                 if !again { break }
                 try? await Task.sleep(for: .seconds(backoff.next()))
             }
+            guard !Task.isCancelled else { return }
             sending = nil
             // Something queued while the last pass was finishing.
             if await !sender.outbox.ready.isEmpty, !Task.isCancelled { send() }
@@ -490,8 +592,8 @@ extension AppModel {
     }
 
     private func keep(_ session: Session, _ agent: String?, _ conversation: Conversation) {
-        let (name, newest) = (file(session, agent), conversation.timeline.newest(250))
-        Task.detached(priority: .utility) { Files.save(newest, name) }
+        let (name, newest, scope) = (file(session, agent), conversation.timeline.newest(250), Files.scope)
+        Task.detached(priority: .utility) { Files.save(newest, name, scope: scope) }
     }
 
     /// The newest page of the sessions most likely to be opened, fetched before they are: the ones waiting on the

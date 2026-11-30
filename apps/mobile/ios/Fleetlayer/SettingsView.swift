@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @State private var adding = false
 
     var body: some View {
         @Bindable var model = model
@@ -27,12 +28,48 @@ struct SettingsView: View {
                     Toggle("Show conversation details", isOn: $model.settings.debug)
                 }
                 Section {
+                    // One fleet needs no list of them.
+                    if model.accounts.count > 1 {
+                        ForEach(model.accounts) { account in
+                            Button {
+                                model.show(account)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(account.host).foregroundStyle(.primary)
+                                        Text(account.handle).font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if let n = model.waiting[account.id], n > 0 {
+                                        MarkView(mark: .needsYou, size: 9)
+                                        Text("\(n)").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                                    }
+                                    if account == model.current {
+                                        Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(account == model.current ? .isSelected : [])
+                        }
+                    }
+                    Button("Add a fleet") { adding = true }
+                } header: {
+                    if model.accounts.count > 1 { Text("Fleets") }
+                }
+                Section {
                     Button("Disconnect", role: .destructive) { model.disconnect() }
                 } footer: {
                     if let c = model.connection { Text("\(c.handle) · \(c.address.host() ?? "")") }
                 }
             }
             .topTitle("Settings")
+            .sheet(isPresented: $adding) {
+                ConnectView(adding: true)
+            }
+            // Signed in to the new one: it's the fleet shown now.
+            .onChange(of: model.current?.id) { adding = false }
         }
     }
 }

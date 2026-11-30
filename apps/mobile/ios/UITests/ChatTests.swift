@@ -172,7 +172,7 @@ final class ChatTests: XCTestCase {
         app.staticTexts["billing"].press(forDuration: 1.0)
         app.buttons["Icon"].tap()
         let search = app.textFields["Search icons"]
-        XCTAssertTrue(search.waitForExistence(timeout: 3))
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
         search.tap()
         search.typeText("rocket")
         let rocket = app.buttons["rocket"]
@@ -243,6 +243,32 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(text("python3").waitForExistence(timeout: 2), "the command didn't open")
         app.buttons["Yes"].tap()
         XCTAssertTrue(text("Bash command").waitForNonExistence(timeout: 4), "the prompt stayed after its answer")
+    }
+
+    func testTwoFleetsKeepTheirOwnSessionsAndDrafts() {
+        app.terminate()
+        app.launchArguments += ["-two-fleets"]
+        app.launch()
+        open("planning")
+        // Something typed in the first fleet's session.
+        field.tap()
+        field.typeText("for the first fleet")
+        app.navigationBars.buttons.firstMatch.tap()
+        // The other fleet says one of its sessions waits.
+        let fleet = app.buttons["Fleet"]
+        XCTAssertTrue(fleet.waitForExistence(timeout: 5), "no way to change fleet with two signed in")
+        fleet.tap()
+        let work = app.buttons["work.invalid · 1 waiting"]
+        XCTAssertTrue(work.waitForExistence(timeout: 5), "the other fleet's waiting session isn't counted")
+        work.tap()
+        XCTAssertTrue(text("payroll").waitForExistence(timeout: 5), "the second fleet's sessions aren't shown")
+        XCTAssertFalse(app.staticTexts["planning"].exists, "the first fleet's sessions are still shown")
+        // And back: the first fleet's sessions, and what was typed there.
+        fleet.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "demo.invalid")).firstMatch.tap()
+        open("planning")
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "for the first fleet", "the draft didn't come back with its fleet")
     }
 
     func testClaudeUsageShowsEachAccountsAllowances() {

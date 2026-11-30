@@ -8,23 +8,38 @@ struct Connection: Codable, Equatable {
     var handle: String
 }
 
+/// One fleet the phone is signed in to. Each keeps its own outbox, drafts and saved conversations, under its own
+/// file names, so several can be signed in at once.
+struct Account: Codable, Equatable, Identifiable {
+    /// Empty for the first fleet ever connected: its files are the ones the app wrote before it knew about several.
+    var id: String
+    var address: URL
+    var handle: String
+
+    /// What this fleet's file names start with.
+    var scope: String { id.isEmpty ? "" : "f\(id)-" }
+    /// The name its device token is kept under in the Keychain.
+    var tokenName: String { id.isEmpty ? address.absoluteString : "\(address.absoluteString)#\(id)" }
+    var host: String { address.host() ?? address.absoluteString }
+}
+
 enum Keychain {
     private static let service = "ai.fleetlayer.mobile.device-token"
 
-    static func token(for address: URL) -> String? {
+    static func token(for name: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-            kSecAttrAccount as String: address.absoluteString, kSecReturnData as String: true,
+            kSecAttrAccount as String: name, kSecReturnData as String: true,
         ]
         var out: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    static func set(_ token: String?, for address: URL) {
+    static func set(_ token: String?, for name: String) {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-            kSecAttrAccount as String: address.absoluteString,
+            kSecAttrAccount as String: name,
         ]
         SecItemDelete(base as CFDictionary)
         guard let token else { return }
@@ -39,6 +54,12 @@ enum Keychain {
 /// Small things kept as JSON files in the app's own folder: the connection, view settings, the outbox, the last
 /// fleet seen (so the list shows at once, before the network answers).
 enum Files {
+    /// What the current fleet's file names start with. Set on the main thread when the fleet shown changes; work
+    /// that outlives a change (a sender's saves) takes its scope when it starts.
+    nonisolated(unsafe) static var scope = ""
+    /// Files that belong to the phone, not to one fleet.
+    nonisolated private static let shared: Set<String> = ["settings", "accounts"]
+
     private static var folder: URL {
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -46,7 +67,8 @@ enum Files {
     }
 
     /// Remove every file whose name starts with `prefix` (a fleet's cached conversations, on disconnect).
-    nonisolated static func removeAll(prefix: String) {
+    nonisolated static func removeAll(prefix: String, scope: String = Files.scope) {
+        let prefix = scope + prefix
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         where url.lastPathComponent.hasPrefix(prefix) {
@@ -54,24 +76,24 @@ enum Files {
         }
     }
 
-    nonisolated static func load<V: Decodable>(_ type: V.Type, _ name: String) -> V? {
-        guard let data = try? Data(contentsOf: path(name)) else { return nil }
+    nonisolated static func load<V: Decodable>(_ type: V.Type, _ name: String, scope: String = Files.scope) -> V? {
+        guard let data = try? Data(contentsOf: path(name, scope)) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
     }
 
-    nonisolated static func save(_ value: some Encodable, _ name: String) {
+    nonisolated static func save(_ value: some Encodable, _ name: String, scope: String = Files.scope) {
         guard let data = try? JSONEncoder().encode(value) else { return }
-        try? data.write(to: path(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try? data.write(to: path(name, scope), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    nonisolated static func remove(_ name: String) {
-        try? FileManager.default.removeItem(at: path(name))
+    nonisolated static func remove(_ name: String, scope: String = Files.scope) {
+        try? FileManager.default.removeItem(at: path(name, scope))
     }
 
-    nonisolated private static func path(_ name: String) -> URL {
+    nonisolated private static func path(_ name: String, _ scope: String) -> URL {
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url.appendingPathComponent(name + ".json")
+        return url.appendingPathComponent((shared.contains(name) ? "" : scope) + name + ".json")
     }
 }
 

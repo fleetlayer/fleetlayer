@@ -16,6 +16,7 @@ struct SessionsView: View {
     /// bar: that one sits under a large title, and leaving it slides the whole page down and snaps it back.
     private var top: some View {
         HStack(spacing: 10) {
+            if model.accounts.count > 1, !searchOn, search.isEmpty { fleets }
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search", text: $search)
@@ -56,6 +57,32 @@ struct SessionsView: View {
         .padding(.top, Measure.titleTop)
         .padding(.bottom, Measure.titleBottom)
         .background(Color(.systemGroupedBackground))
+    }
+
+    /// Which fleet is shown, with the others a tap away: only when the phone is signed in to several.
+    private var fleets: some View {
+        let others = model.waiting.values.reduce(0, +)
+        return Menu {
+            Picker("Fleet", selection: Binding(get: { model.current?.id ?? "" }, set: { id in
+                if let account = model.accounts.first(where: { $0.id == id }) { model.show(account) }
+            })) {
+                ForEach(model.accounts) { account in
+                    let n = model.waiting[account.id] ?? 0
+                    Text(n > 0 ? "\(account.host) · \(n) waiting" : account.host).tag(account.id)
+                }
+            }
+        } label: {
+            Text((model.current?.host.first).map { String($0).uppercased() } ?? "F")
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 40, height: 40)
+                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(alignment: .topTrailing) {
+                    // Something waits on the person in a fleet that isn't the one shown.
+                    if others > 0 { MarkView(mark: .needsYou, size: 9).offset(x: 3, y: -3) }
+                }
+        }
+        .accessibilityLabel("Fleet")
+        .accessibilityValue(model.current?.host ?? "")
     }
 
     /// The section a dragged session is held over.

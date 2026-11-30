@@ -12,6 +12,9 @@ nonisolated enum Demo {
     }()
 
     static let address = URL(string: "https://demo.invalid")!
+    /// A second made-up fleet, signed in as well when the app is launched with `-two-fleets`.
+    static let second = URL(string: "https://work.invalid")!
+    static let two: Bool = on && ProcessInfo.processInfo.arguments.contains("-two-fleets")
 }
 
 #if DEBUG
@@ -45,7 +48,7 @@ nonisolated enum Demo {
         private static let step: UInt64 = 1000
         private var stopped = false
 
-        override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == Demo.address.host() }
+        override class func canInit(with request: URLRequest) -> Bool { [Demo.address.host(), Demo.second.host()].contains(request.url?.host()) }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func stopLoading() { stopped = true }
 
@@ -88,6 +91,14 @@ nonisolated enum Demo {
             switch (request.httpMethod ?? "GET", parts.path) {
             case ("GET", "/v1/me"):
                 return (200, ["person": ["id": "p1", "handle": "sam"], "tenant": "t1", "device": ["id": "d1", "label": "Simulator"]])
+            case ("GET", "/v1/fleet") where url.host() == Demo.second.host():
+                // The second fleet never changes: a wait is held open, as the control plane does.
+                if query["unless"] == "w1" {
+                    let until = Date().addingTimeInterval(Double(query["wait"] ?? "") ?? 50)
+                    while !stopped, Date() < until { Thread.sleep(forTimeInterval: 0.05) }
+                    return (200, ["unchanged": true])
+                }
+                return (200, Self.work())
             case ("GET", "/v1/fleet"):
                 if let unless = query["unless"] {
                     // Held open until something changes, as the control plane does.
@@ -230,6 +241,22 @@ nonisolated enum Demo {
             }
             let slice = items[Int(from / step)..<Int(to / step)]
             return ["sessionId": id, "epoch": "a", "size": size, "offset": from, "next": to, "items": Array(slice)]
+        }
+
+        /// The second fleet: one machine, two sessions, one of them waiting on the person.
+        private static func work() -> [String: Any] {
+            func session(_ tab: String, _ status: String, _ order: Int) -> [String: Any] {
+                [
+                    "node": "office", "sessionId": "\(tab)-1", "cwd": "/home/sam/\(tab)", "title": tab,
+                    "meta": ["harness": "claude", "tab": tab, "order": order, "status": status, "running": true],
+                    "mark": ["unread": false, "muted": false],
+                ]
+            }
+            return [
+                "etag": "w1",
+                "nodes": [["name": "office", "machine": "office", "user": "sam", "version": "0.4.15", "online": true]],
+                "sessions": [session("payroll", "blocked", 1), session("website", "idle", 2)],
+            ]
         }
 
         private static func fleet() -> [String: Any] {

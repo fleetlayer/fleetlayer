@@ -50,6 +50,8 @@ struct FleetlayerApp: App {
 enum Place {
     static let tab = "place.tab"
     static let sessions = "place.sessions"
+    /// The fleet that was being shown, by its ID.
+    static let fleet = "place.fleet"
 
     /// False while the app is on screen. `settled` turns true once a launch has run for ten seconds.
     static let closed = "place.closed"
@@ -70,7 +72,7 @@ enum Place {
     }
 
     static func forget() {
-        for key in [tab, sessions, settled, "place.fleet"] { UserDefaults.standard.removeObject(forKey: key) }
+        for key in [tab, sessions, settled, fleet] { UserDefaults.standard.removeObject(forKey: key) }
     }
 
     /// A stack's path kept as the one session it shows.
@@ -83,6 +85,9 @@ enum Place {
 /// `fleetlayer-control device add` for a fleet that doesn't sign devices in yet.
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    /// Shown over the app to sign in to one more fleet, not as the app's first screen.
+    var adding = false
     @Environment(\.webAuthenticationSession) private var web
     @State private var address = ""
     @State private var signIn = ""
@@ -151,7 +156,13 @@ struct ConnectView: View {
                     }
                 }
             }
-            .navigationTitle("Fleetlayer")
+            .navigationTitle(adding ? "Add a fleet" : "Fleetlayer")
+            .navigationBarTitleDisplayMode(adding ? .inline : .automatic)
+            .toolbar {
+                if adding {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                }
+            }
         }
     }
 

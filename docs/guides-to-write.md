@@ -1354,6 +1354,13 @@ managers, machines that sleep.
 - **One set of layout measures for an app's screens.** Each new screen placed its title and sized its rows by its own
   numbers, so titles sat at different heights and two lists had different row heights. Solved with one file of rules
   and measures that every tab's title and every list row reads. Lives in `apps/mobile/ios/Fleetlayer/Design.swift`.
+- **A phone app signed in to several fleets.** State kept per fleet in files with one fixed name each (the outbox,
+  drafts, saved conversations) is overwritten or sent to the wrong fleet the moment a second one is added. Solved by
+  giving each fleet a prefix for its file names (the first fleet keeps none, so nothing moves on upgrade), a Keychain
+  entry of its own, and its own folder of pending pictures; work that outlives a switch (the sender's saves) takes its
+  prefix when it starts, and a request that answers after the switch is dropped. The other fleets are followed only
+  enough to count the sessions waiting on the person. Lives in `apps/mobile/ios/Fleetlayer/Storage.swift` (`Account`,
+  `Files.scope`) and `AppModel.swift` (`leave`, `enter`, `watchOthers`).
 
 ## Retrying a queued request without queueing it twice
 
