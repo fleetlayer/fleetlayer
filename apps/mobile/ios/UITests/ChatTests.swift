@@ -64,8 +64,8 @@ final class ChatTests: XCTestCase {
 
     func testATapAnywhereInOrJustUnderTheMessageBoxStartsTyping() {
         let keyboard = app.keyboards.firstMatch
-        // The box's left padding, its lower edge, and the strip under it (the field's frame takes the strip in).
-        for (dx, dy) in [(0.5, 0.97), (0.02, 0.4), (0.5, 0.8), (0.5, 0.5), (0.5, 0.5)] {
+        // The box's lower edge, its left padding, and the strip just under it.
+        for (dx, dy) in [(0.5, 0.97), (0.02, 0.4), (0.5, 1.12)] {
             field.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: dy)).tap()
             XCTAssertTrue(keyboard.waitForExistence(timeout: 3), "a tap at \(dx), \(dy) of the box didn't start typing")
             // On a message's words, where there's nothing to press.
@@ -84,6 +84,21 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(grown.width, one.width, accuracy: 1, "the box changed width as the words were typed")
         XCTAssertGreaterThan(grown.height, one.height + 10, "the box didn't grow a line: the words ran out of it")
         XCTAssertLessThan(grown.maxX, app.buttons["Send"].frame.minX, "the box runs under the Send button")
+    }
+
+    func testTheMessageBoxGrowsWithItsLinesAndThenScrollsInsideItself() {
+        field.tap()
+        let one = field.frame
+        field.typeText("first\n\n")
+        let three = field.frame
+        XCTAssertGreaterThan(three.height, one.height + 30, "two returns didn't make room for the cursor's line")
+        field.typeText("a\nb\nc\nd\ne\nf\ng\nh\nlast line")
+        let full = field.frame
+        // Six lines at most, and all of it above the keyboard with the Send button still beside it.
+        XCTAssertLessThan(full.height, one.height * 7, "the box kept growing past six lines")
+        XCTAssertLessThanOrEqual(full.maxY, app.keyboards.firstMatch.frame.minY, "the box reaches under the keyboard")
+        XCTAssertEqual(full.maxY, three.maxY, accuracy: 1, "the box's lower edge moved as it grew")
+        XCTAssertTrue(app.buttons["Send"].isHittable)
     }
 
     func testATapInTheConversationPutsTheKeyboardAway() {
