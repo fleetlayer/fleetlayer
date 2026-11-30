@@ -211,6 +211,9 @@ static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
 /// answered together.
 pub fn clean(home: &Path) -> Result<usize, String> {
     let root = root(home);
+    if std::fs::symlink_metadata(&root).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{} is a symbolic link, so nothing in it was removed", root.display()));
+    }
     let Ok(sessions) = std::fs::read_dir(&root) else { return Ok(0) };
     let cutoff = SystemTime::now() - Duration::from_secs(KEEP_DAYS * 86_400);
     let (mut removed, mut failed) = (0, vec![]);
@@ -414,6 +417,12 @@ mod tests {
         assert_eq!(clean(d.path()).unwrap(), 1);
         assert!(precious.exists(), "nothing a link points to is removed");
         assert!(!stale.exists());
+        // The inbox itself a link: refused.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(other.path().join(".local/state/fleetlayer")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), other.path().join(".local/state/fleetlayer/inbox")).unwrap();
+        assert!(clean(other.path()).is_err());
+        assert!(precious.exists());
     }
 
     /// A link planted where a picture or its temporary file would go is never written through.

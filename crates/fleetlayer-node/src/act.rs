@@ -864,7 +864,10 @@ async fn type_in(
                 )),
             ));
         }
-        if !input_line(&again).as_deref().is_some_and(read) {
+        // The same text and the very pills read back before, by number.
+        let pills = progress.pills();
+        let same = |l: &str| read(l) && (n == 0 || split_pills(l, n).is_some_and(|(_, seen, _)| seen == pills));
+        if !input_line(&again).as_deref().is_some_and(same) {
             return stop(format!("{name}'s screen changed while the text went in"), "screen_changed").await;
         }
     }
