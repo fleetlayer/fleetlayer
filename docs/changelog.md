@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.20 (1 December 2026)
+
 - **Resuming a session needs only the right to start it.** It was also checked as reading the session, so a card
   runner that may start sessions but read none (Quietdeck's, carrying out a resume the person approved) was refused.
   Resuming shows the caller nothing, and a done notice carries the session's words only to a parent that may read it.
