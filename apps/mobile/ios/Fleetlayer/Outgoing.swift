@@ -6,9 +6,8 @@ import UniformTypeIdentifiers
 
 /// Pictures picked for a message: made small enough to send, and kept on the phone until the message is delivered.
 nonisolated enum Outgoing {
-    /// Whether the message box offers pictures. Off until nodes that take them are released: a say with pictures is
-    /// refused by every node before that.
-    static let offered = Demo.on
+    /// Pictures can go with a message: every node from 0.4.14 takes them, and an older one is refused with the reason.
+    static let offered = true
 
     private static var folder: URL {
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
