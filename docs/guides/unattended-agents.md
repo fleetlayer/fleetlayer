@@ -74,7 +74,9 @@ by reading the Claude Code binary. It takes effect only when all of these hold:
 - The session runs in bypass mode (`--dangerously-skip-permissions`, or `defaultMode: bypassPermissions`).
 - The session isn't a child session (Claude Code marks those with `CLAUDE_CODE_CHILD_SESSION`).
 - No `ask` or `deny` permission rule touches removals.
-- No `PermissionRequest` hook is configured.
+- No `PermissionRequest` hook is configured. Fleetlayer installs none: its Claude Code plugin sees permission prompts
+  through the `Notification` hook and the screen instead (before 2 December 2026 it installed one, which quietly
+  switched this off; upgrading takes it out). Check your own hooks in `~/.claude/settings.json`.
 - No managed settings are in force.
 
 When one of them fails, Claude Code logs that the variable "has no effect" and keeps asking.

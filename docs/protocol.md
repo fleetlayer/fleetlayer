@@ -306,8 +306,12 @@ overseer agent speaking for them) can answer from anywhere:
 - `kind` is `question` (with `questions`; `other` is the option number for free text), `permission` (with `tool`:
   `{name, input}`) or `plan` (with `plan`, the text). For `permission` and `plan` the node reads the menu's `options`
   off the session's screen once it draws (`optionsFrom: "screen"`), since the agent's own report doesn't list them.
+  A `permission` prompt also carries `askedBy` when a subagent asks ("the general-purpose agent", "the fork agent")
+  and `warning` when the dialog shows one ("Claude Code can't be sure it read this command the way the shell will…"),
+  both read off the screen.
 - `id` stays the same while the prompt shows and is new for every prompt. `source` is `hook` when the agent's own
-  hooks said so; `screen` would mark a prompt only read off the terminal.
+  hooks said so, `screen` for a permission prompt read off the terminal (its `id` starts `screen-`, a hash of what the
+  dialog says).
 - In a `session/update`, `"prompt": null` clears it and an absent `prompt` leaves it as it was. The harness's
   `session/list` is the whole truth: a session it lists with no prompt has none.
 - The prompt is visible to everyone who may read the session (the control plane keeps it with the session): a
@@ -325,20 +329,39 @@ overseer agent speaking for them) can answer from anywhere:
 
 Claude Code's plugin gets these from hooks it installs in `~/.claude/settings.json` (every other key and hook kept,
 the file replaced in one rename, through a symbolic link to the file it names, put back if something rewrites the
-file; `hooks: false` in its config takes them out): `PreToolUse` for `AskUserQuestion` and `ExitPlanMode`, `PermissionRequest`, then `PostToolUse`,
-`PostToolUseFailure`, `PermissionDenied`, `UserPromptSubmit`, `Stop` (with its `background_tasks`) and `SessionEnd`
-to clear. Each runs the plugin's own binary by a path that doesn't depend on the session's PATH (`"$HOME"/'.local/bin/fleetlayer-claude-code' hook` under the home folder, so a settings file shared between machines works on each; the absolute path elsewhere), asynchronously: it passes the event to the plugin's socket and exits
+file; `hooks: false` in its config takes them out): `PreToolUse` for every tool (a question or a plan from
+`AskUserQuestion` and `ExitPlanMode`; every other call is kept as started and not finished), `Notification` for
+`permission_prompt`, then `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `UserPromptSubmit`, `Stop` (with its
+`background_tasks`) and `SessionEnd` to clear. Never a `PermissionRequest` hook: Claude Code switches
+`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` off in any session where one is configured, and nothing Fleetlayer
+installs may switch off an option the person enabled (an upgrade takes out the hook older versions installed). Each runs the plugin's own binary by a path that doesn't depend on the session's PATH (`"$HOME"/'.local/bin/fleetlayer-claude-code' hook` under the home folder, so a settings file shared between machines works on each; the absolute path elsewhere), asynchronously: it passes the event to the plugin's socket and exits
 0 with no output, so it never holds Claude up or changes what it does.
+
+**Permission prompts** are seen two ways, in every permission mode (default, auto, plan, and bypass where a dangerous
+removal still asks):
+
+- **The screen, at once.** When a Claude Code session shows as blocked and no hook gave a prompt, its node reads the
+  dialog off the screen every 2 seconds: the tool (`Bash command`), who asks (`· from the general-purpose agent`),
+  the command, the warning and the menu, as a prompt with `source: "screen"`. That covers the seconds before Claude
+  Code's notification, a subagent or fork agent asking after the main agent stopped, and a session whose notification
+  hooks are off (`CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS=1`). It goes when two reads in a row no longer
+  show that dialog; a plugin's clear doesn't take it.
+- **The hook, after 6 seconds.** Claude Code's `Notification` (`permission_prompt`, "Claude needs your permission to
+  use Bash") comes once a dialog has shown for 6 seconds and names only the tool. The prompt is about the one call of
+  that tool started (`PreToolUse`) and not finished, so it knows that call's `tool_use_id` and, for a subagent's, its
+  `agent_id`. With several such calls (parallel calls of one tool) it can't tell which, and only the screen clears it.
+  A hook prompt for the same tool as the screen's prompt is that same dialog: it keeps the screen prompt's `id`, so an
+  answer on its way still lands, and the screen adds `askedBy` and `warning` to a hook's prompt. A session without a
+  screen the node can read gets the hook's prompt alone, 6 seconds late, and none with the notification hooks off.
 
 No hook reports a prompt dismissed with Esc, so the plugin also watches the transcript for the result of the prompt's
 tool call (answered, or rejected with "The user doesn't want to proceed with this tool use") and clears the prompt
-then. `PermissionRequest` names no tool call (no `tool_use_id`, Claude Code 2.1.332), so a permission prompt is
-matched to the latest call of that tool with that very input in the transcript, never one that a hook said finished, or whose result was in,
-before the prompt showed (an earlier identical call), and taken only while that same prompt shows. Only the prompt's own call
-clears it: by its id once matched, else the same agent, tool and input, never another subagent's call of the same
-tool. A subagent's prompt (the hook carries
-its `agent_id`) is followed in the subagent's own transcript, `<session>/subagents/agent-<agent_id>.jsonl`, where its
-call and result are written.
+then. Only the prompt's own call clears it, never another subagent's call of the same tool. `UserPromptSubmit` and
+`Stop` clear the main agent's prompt, never a subagent's: a background or fork agent can still be asking after the main
+agent's turn ended. A subagent's prompt is followed in the subagent's own transcript,
+`<session>/subagents/agent-<agent_id>.jsonl`, where its call and result are written. A session started before the
+plugin stopped installing `PermissionRequest` keeps that hook until it restarts: its prompts are matched to their call
+by tool and input in the transcript, as before.
 
 **Answering.** `fleetlayer session answer <session> --prompt <id> --pick N …` asks its node with
 `node/session_answer` `{to, prompt, answers, why?}` (a plugin: `_fleetlayer.dev/session/answer`, grant
@@ -346,7 +369,7 @@ call and result are written.
 another node it goes through the control plane (`link/session_answer` → `link/session_act_serve`), checked as
 `answer` on `<session>@<node>`, asked by default, and written to the audit log with what was picked. The session's
 node then reads the screen, and refuses with `-32015` unless that same prompt shows (an answered or replaced prompt
-is never answered again), and types the answer through its session manager: `_fleetlayer.dev/session/keys`
+is never answered again; a prompt read off the screen only while the dialog there still reads to its `id`), and types the answer through its session manager: `_fleetlayer.dev/session/keys`
 `{sessionId, steps: [{key: "2"} | {text: "…"}]}`, with `_fleetlayer.dev/session/screen` `{sessionId, lines, ansi?}` →
 `{text, ansi?}` to read it (a manager announces both with `keys: true`). With `ansi: true` a manager that can sends
 the screen with its styles as escape sequences and answers `ansi: true` (herdr's `--format ansi`, tmux's

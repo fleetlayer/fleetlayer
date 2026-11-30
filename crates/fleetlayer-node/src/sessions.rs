@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use fleetlayer_protocol::acp::{SessionInfo, SessionInfoUpdate};
-use fleetlayer_protocol::ext::{self, How, SessionEnded, SessionMeta, Status, Turn, TurnCause, meta_key};
+use fleetlayer_protocol::ext::{
+    self, BlockedPrompt, How, PromptKind, SessionEnded, SessionMeta, Status, Turn, TurnCause, meta_key,
+};
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use tokio::sync::{RwLock, broadcast};
@@ -531,6 +533,9 @@ impl Registry {
             s.declared = Some(c);
         }
         let incoming = meta.turn.take();
+        if let Some(p) = meta.prompt.as_mut() {
+            *p = over_screen_prompt(s.meta.blocked_prompt(), p.take());
+        }
         s.meta.merge(&meta);
         take_turn(&mut s.meta.turn, incoming);
         if u.title.is_some() {
@@ -649,6 +654,33 @@ impl Registry {
         if s.meta.turn == before {
             return;
         }
+        let session = Box::new(s.clone());
+        drop(sessions);
+        self.emit(Change::Updated { session });
+    }
+
+    /// The permission prompt read off session `session_id`'s screen (`act::screen_prompts`), or none now: set only
+    /// while no hook gave one, and cleared only when it's still the screen's own.
+    pub async fn set_screen_prompt(&self, session_id: &str, prompt: Option<BlockedPrompt>) {
+        let mut sessions = self.sessions.write().await;
+        let Some(s) = sessions.get_mut(session_id) else { return };
+        let now = s.meta.blocked_prompt();
+        // What the prompt becomes: Some(Some(p)) shows p, Some(None) clears it, None leaves it.
+        let next: Option<Option<BlockedPrompt>> = match (prompt, now) {
+            (Some(new), None) => Some(Some(new)),
+            (Some(new), Some(old)) if old.source == "screen" => (old.id != new.id).then_some(Some(new)),
+            // A hook's permission prompt: the screen adds who asks and the warning, which the hook doesn't say.
+            (Some(new), Some(old)) if old.kind == PromptKind::Permission => {
+                let mut p = old.clone();
+                p.asked_by = p.asked_by.or(new.asked_by);
+                p.warning = p.warning.or(new.warning);
+                (p != *old).then_some(Some(p))
+            }
+            (None, Some(old)) if old.source == "screen" => Some(None),
+            _ => None,
+        };
+        let Some(next) = next else { return };
+        s.meta.prompt = Some(next);
         let session = Box::new(s.clone());
         drop(sessions);
         self.emit(Change::Updated { session });
@@ -791,6 +823,35 @@ impl Registry {
             .find(|s| s.running() && s.meta.address.as_deref() == Some(address))
             .cloned()
             .map(|s| self.finish(s))
+    }
+}
+
+/// A harness plugin's prompt update, against the prompt the session shows now. A permission prompt read off the
+/// screen is the screen's: a plugin's clear doesn't take it (the screen reading does, when the dialog goes), and a
+/// hook's permission prompt for the same tool is that same dialog, so it keeps the screen's id (an answer on its way
+/// still lands) and what the screen read (its menu, who asks, its warning).
+fn over_screen_prompt(now: Option<&BlockedPrompt>, incoming: Option<BlockedPrompt>) -> Option<BlockedPrompt> {
+    let Some(old) = now.filter(|p| p.source == "screen") else { return incoming };
+    match incoming {
+        None => Some(old.clone()),
+        Some(mut new) => {
+            let same_tool = new.kind == PromptKind::Permission
+                && new.tool.as_ref().is_none_or(|t| old.tool.as_ref().is_some_and(|o| o.name == t.name));
+            if same_tool {
+                new.id = old.id.clone();
+                new.at = old.at;
+                if new.options.is_empty() {
+                    new.options = old.options.clone();
+                    new.options_from = old.options_from.clone();
+                }
+                new.asked_by = new.asked_by.or_else(|| old.asked_by.clone());
+                new.warning = new.warning.or_else(|| old.warning.clone());
+                if new.tool.as_ref().is_none_or(|t| t.input.is_null()) {
+                    new.tool = old.tool.clone();
+                }
+            }
+            Some(new)
+        }
     }
 }
 

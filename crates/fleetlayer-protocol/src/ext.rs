@@ -720,6 +720,14 @@ pub struct BlockedPrompt {
     pub options: Vec<PromptOption>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options_from: Option<String>,
+    /// For `permission`: who asks, when it isn't the session's main agent ("the general-purpose agent", "the fork
+    /// agent"), as the dialog names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<String>,
+    /// For `permission`: the dialog's warning, when it shows one ("Claude Code can't be sure it read this command the
+    /// way the shell will…").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

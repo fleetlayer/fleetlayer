@@ -241,7 +241,14 @@ managers, machines that sleep.
   - The switch: `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` lifts those prompts (found by reading the
     binary; no public docs). It works only in bypass mode (`--dangerously-skip-permissions` or `defaultMode:
     bypassPermissions`), outside child sessions (`CLAUDE_CODE_CHILD_SESSION`), with no `ask` or `deny` rules touching
-    removals, no `PermissionRequest` hook and no managed settings; otherwise it logs that it "has no effect". Set it in
+    removals, no `PermissionRequest` hook and no managed settings; otherwise it logs that it "has no effect" (in its
+    debug log only: nothing on screen or in `/status` says so). Any tool that installs a PermissionRequest hook to
+    watch prompts switches it off for every session on the machine: Fleetlayer's Claude Code plugin did from 27
+    November to 1 December 2026, and sessions sat for hours on dangerous-rm prompts. To watch permission prompts
+    without it: `Notification` with matcher `permission_prompt` (fires once a dialog has shown for 6 seconds,
+    "Claude needs your permission to use <Tool>", no `tool_use_id`; `CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS`
+    turns it off), the unfinished `PreToolUse` call of that tool for its id, and the dialog on screen (title, `· from
+    the <agent>` for a subagent, the command between dashed rules, the warning, the menu). Set it in
     the real environment where `claude` starts (the session manager's service unit), not settings.json's `env` (the
     binary drops it from children's environment), check with `/proc/<pid>/environ`, and restart each session.
   - The guard that makes that safe: a `PreToolUse` hook on Bash (exit 2, the reason on stderr) refuses any `rm` or
@@ -845,7 +852,8 @@ managers, machines that sleep.
   fleet should show a check on that reading. Where it lives: `docs/protocol.md` (section 10),
   `docs/plugins/summaries.md` ("Watching it").
 - **Answering Claude Code's prompts from somewhere else.** Learn that a session is blocked from Claude Code's hooks
-  (`PreToolUse` for `AskUserQuestion` and `ExitPlanMode`, `PermissionRequest`), not the screen; run them `async` with
+  (`PreToolUse` for `AskUserQuestion` and `ExitPlanMode`; for permission prompts `Notification` with
+  `permission_prompt` plus the unfinished `PreToolUse` call, and the screen; never `PermissionRequest`, see below); run them `async` with
   no output so they can't change what Claude does; and clear on `PostToolUse`, `UserPromptSubmit` and `Stop`. The
   permission dialog's options aren't in any hook and change between versions ("Yes, and switch to auto mode" is one),
   so read them off the screen and check the screen again before typing: a late answer must never land on the next

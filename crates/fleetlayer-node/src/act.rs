@@ -1955,6 +1955,10 @@ async fn answer(
     if !showing(&prompt, &shown, &menu) {
         return Err(gone());
     }
+    // A prompt read off the screen is answered only in that same dialog, never in another that replaced it.
+    if prompt.id.starts_with(SCREEN_ID) && read_dialog(&shown).is_none_or(|d| d.id != prompt.id) {
+        return Err(gone());
+    }
     let steps = keys_for(&prompt, &menu, answers)?;
     let req = ext::SessionKeys { session_id: session.manager_session_id().to_string(), steps };
     peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &req, Duration::from_secs(20)).await?;
@@ -2118,6 +2122,215 @@ pub fn parse_menu(screen: &str) -> Vec<PromptOption> {
     }
     found.into_iter().map(|(n, label)| PromptOption { n, label, description: None }).collect()
 }
+
+/// The start of the id of a prompt read off the screen: the rest is a hash of what the dialog says.
+const SCREEN_ID: &str = "screen-";
+
+/// A permission dialog as Claude Code draws it, read off its screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dialog {
+    /// `screen-<hash>` of what it says: the same dialog reads to the same id, another dialog to another.
+    pub id: String,
+    /// The tool, as the prompt names it: `Bash` for "Bash command", else the dialog's title.
+    pub tool: String,
+    /// Who asks, when it isn't the main agent ("the general-purpose agent", "the fork agent").
+    pub asked_by: Option<String>,
+    /// The line saying what the call does ("Create empty probe file").
+    pub description: Option<String>,
+    /// The command or input it shows between its dashed rules.
+    pub command: Option<String>,
+    /// Anything between the command and the question ("Claude Code can't be sure it read this command…").
+    pub warning: Option<String>,
+    pub options: Vec<PromptOption>,
+}
+
+/// The permission dialog on a Claude Code screen, if one shows: a full-width rule, its title (`Bash command`,
+/// `· from the general-purpose agent` when a subagent asks), a tip, a line on what the call does, the command between
+/// dashed rules, maybe a warning, then "Do you want to …?" and the menu.
+///
+/// ```text
+/// ──────────────────────────────────────────────
+///  Bash command · from the general-purpose agent
+///  Tip: auto mode handles these prompts for you — choose "switch to auto mode" below
+///  Create empty probe file
+/// ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+///  touch sub-probe.txt
+/// ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+///  Do you want to proceed?
+///  ❯ 1. Yes
+///    …
+/// ```
+pub fn read_dialog(screen: &str) -> Option<Dialog> {
+    let options = parse_menu(screen);
+    if options.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = screen.lines().collect();
+    let first = format!("{}. {}", options[0].n, options[0].label);
+    let menu_at =
+        lines.iter().rposition(|l| l.trim_start().trim_start_matches('❯').trim_start().starts_with(&first))?;
+    let question_at = (0..menu_at).rev().find(|i| !lines[*i].trim().is_empty())?;
+    if !lines[question_at].trim().starts_with("Do you want to") {
+        return None;
+    }
+    let full = |l: &str, c: char| l.trim().chars().count() >= 8 && l.trim().chars().all(|x| x == c);
+    let top = (0..question_at).rev().find(|i| full(lines[*i], '─'))?;
+    let body: Vec<&str> = lines[top + 1..question_at].iter().map(|l| l.trim()).collect();
+    let mut body = body.into_iter().filter(|l| !l.is_empty()).peekable();
+    let title = body.next()?;
+    let (title, asked_by) = match title.split_once(" · from ") {
+        Some((t, who)) => (t.trim(), Some(who.trim().to_string())),
+        None => (title, None),
+    };
+    let (mut about, mut command, mut warning) = (vec![], vec![], vec![]);
+    let mut part = 0; // 0: before the command, 1: the command, 2: after it
+    for l in body {
+        if full(l, '╌') {
+            part += 1;
+            continue;
+        }
+        let l = l.trim_start_matches('│').trim();
+        match part {
+            0 if l.starts_with("Tip:") => {}
+            0 => about.push(l),
+            1 => command.push(l),
+            _ => warning.push(l),
+        }
+    }
+    let joined = |v: Vec<&str>, sep: &str| (!v.is_empty()).then(|| v.join(sep));
+    let (description, command, warning) = (joined(about, " "), joined(command, "\n"), joined(warning, " "));
+    let tool = match title {
+        "Bash command" => "Bash".to_string(),
+        t => t.to_string(),
+    };
+    let id = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (title, &asked_by, &description, &command, &warning, lines[question_at].trim()).hash(&mut h);
+        format!("{SCREEN_ID}{:016x}", h.finish())
+    };
+    Some(Dialog { id, tool, asked_by, description, command, warning, options })
+}
+
+impl Dialog {
+    /// The prompt it is, as a session's `meta.prompt`.
+    pub fn prompt(&self, at: jiff::Timestamp) -> BlockedPrompt {
+        let mut input = serde_json::Map::new();
+        if let Some(c) = &self.command {
+            input.insert(if self.tool == "Bash" { "command" } else { "input" }.into(), json!(c));
+        }
+        if let Some(d) = &self.description {
+            input.insert("description".into(), json!(d));
+        }
+        BlockedPrompt {
+            id: self.id.clone(),
+            kind: PromptKind::Permission,
+            at,
+            source: "screen".into(),
+            questions: vec![],
+            tool: Some(ext::PromptTool { name: self.tool.clone(), input: Value::Object(input) }),
+            plan: None,
+            options: self.options.clone(),
+            options_from: Some("screen".into()),
+            asked_by: self.asked_by.clone(),
+            warning: self.warning.clone(),
+        }
+    }
+}
+
+/// How often a blocked Claude Code session's screen is read for a permission dialog no hook reported.
+const SCREEN_PROMPT_EVERY: Duration = Duration::from_secs(2);
+
+/// Permission prompts no hook reported, read off the screen: a session Claude Code shows blocked, with no prompt from
+/// its hooks, gets the dialog on its screen as its prompt at once. That covers the seconds before Claude Code's
+/// notification (sent after 6), a subagent or fork agent asking after the main agent stopped, and a session whose
+/// notification hooks are off (`CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS`). A hook's prompt gets who asks
+/// and the warning from the screen. A screen prompt goes when two reads in a row no longer show its dialog.
+pub async fn screen_prompts(node: std::sync::Arc<Node>) {
+    let mut missed: std::collections::HashMap<String, u32> = Default::default();
+    loop {
+        tokio::time::sleep(SCREEN_PROMPT_EVERY).await;
+        for session in node.registry.all().await {
+            let claude = session.meta.harness.as_deref().is_none_or(|h| h == "claude");
+            let now = session.meta.blocked_prompt();
+            let from_screen = now.is_some_and(|p| p.source == "screen");
+            let blocked = session.meta.status == Some(ext::Status::Blocked);
+            let unenriched = now.is_some_and(|p| p.kind == PromptKind::Permission && p.asked_by.is_none());
+            if !claude || !session.running() || !(from_screen || (blocked && (now.is_none() || unenriched))) {
+                missed.remove(&session.session_id);
+                continue;
+            }
+            let Some(manager) = session.manager.as_deref().and_then(|m| node.plugin(m)) else { continue };
+            let Some(peer) = manager.peer().await else { continue };
+            let Ok(text) = screen(&peer, session.manager_session_id(), false).await else { continue };
+            match read_dialog(&text) {
+                Some(d) => {
+                    missed.remove(&session.session_id);
+                    node.registry.set_screen_prompt(&session.session_id, Some(d.prompt(jiff::Timestamp::now()))).await;
+                }
+                None if from_screen => {
+                    let n = missed.entry(session.session_id.clone()).or_default();
+                    *n += 1;
+                    if *n >= 2 {
+                        missed.remove(&session.session_id);
+                        node.registry.set_screen_prompt(&session.session_id, None).await;
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// Permission dialogs as Claude Code 2.1.332 draws them (read off real sessions; paths shortened).
+#[cfg(test)]
+pub(crate) const BASH_DIALOG: &str = "● Creating empty probe file
+  ⎿  $ touch probe-file.txt
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Tip: auto mode handles these prompts for you — choose \"switch to auto mode\" below
+
+ Create empty probe file
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch probe-file.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /home/sam/code/demo from this
+      project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ Esc to cancel · Tab to amend
+────────────────────────────────────────────────────────────────────────────────
+";
+
+#[cfg(test)]
+pub(crate) const SUBAGENT_DIALOG: &str = "● Agent(Run touch sub-probe.txt)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+✻ Waiting for 1 background agent to finish
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command · from the general-purpose agent
+ Tip: auto mode handles these prompts for you — choose \"switch to auto mode\" below
+
+ Create empty probe file
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch sub-probe.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Claude Code can't be sure it read this command the way the shell will, so it
+ can't rule out a dangerous removal.
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /home/sam/code/demo from this
+      project
+   3. No
+
+ Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agents
+────────────────────────────────────────────────────────────────────────────────
+";
 
 /// Fill in the options of permission and plan prompts from the screen, since the hook doesn't say them.
 pub async fn fill_menus(node: std::sync::Arc<Node>) {
@@ -2376,6 +2589,8 @@ mod tests {
             plan: None,
             options: vec![],
             options_from: None,
+            asked_by: None,
+            warning: None,
         }
     }
 
@@ -2392,6 +2607,46 @@ mod tests {
                 KeyStep::Paste(t) => format!("paste:{t}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_permission_dialog_is_read_off_the_screen() {
+        let d = read_dialog(BASH_DIALOG).unwrap();
+        assert_eq!((d.tool.as_str(), d.asked_by.as_deref()), ("Bash", None));
+        assert_eq!(
+            (d.description.as_deref(), d.command.as_deref()),
+            (Some("Create empty probe file"), Some("touch probe-file.txt"))
+        );
+        assert_eq!((d.warning.as_deref(), d.options.len(), d.options[3].label.as_str()), (None, 4, "No"));
+        let s = read_dialog(SUBAGENT_DIALOG).unwrap();
+        assert_eq!(s.asked_by.as_deref(), Some("the general-purpose agent"));
+        assert_eq!(
+            s.warning.as_deref(),
+            Some(
+                "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal."
+            )
+        );
+        let p = s.prompt(jiff::Timestamp::now());
+        assert_eq!(
+            (p.source.as_str(), p.options_from.as_deref(), p.kind),
+            ("screen", Some("screen"), PromptKind::Permission)
+        );
+        assert_eq!(
+            p.tool.unwrap().input,
+            json!({"command": "touch sub-probe.txt", "description": "Create empty probe file"})
+        );
+        // The same dialog reads to the same id, whatever is drawn above it; another dialog to another.
+        assert!(d.id.starts_with(SCREEN_ID) && d.id != s.id);
+        let scrolled = format!("● Something else said above\n\n{BASH_DIALOG}");
+        assert_eq!(read_dialog(&scrolled).unwrap().id, d.id);
+        assert_ne!(
+            read_dialog(&BASH_DIALOG.replace("touch probe-file.txt\n╌", "touch other.txt\n╌")).unwrap().id,
+            d.id
+        );
+        // No dialog: a plain screen, a question form, the input box.
+        assert_eq!(read_dialog("❯ \n────\n  ⏸ manual mode on"), None);
+        let question = "────────────────\n ☐ Colour\n\nWhich colour?\n\n❯ 1. Red\n  2. Blue\n  3. Type something.\n";
+        assert_eq!(read_dialog(question), None);
     }
 
     #[test]
@@ -2701,6 +2956,62 @@ mod live_tests {
             setup(Status::Working, None, &[working("❯ "), working("❯ From the phone: also the footer")]).await;
         say_into(&node, &peer, &s, "From the phone: also the footer", None, true, soon(), &[]).await.unwrap();
         assert_eq!(keys(&fake), ["text:From the phone: also the footer", "key:enter"]);
+    }
+
+    /// A prompt read off the screen is answered only while that same dialog shows: another dialog that took its
+    /// place gets no key.
+    #[tokio::test]
+    async fn a_screen_prompt_is_answered_only_in_its_own_dialog() {
+        let d = read_dialog(SUBAGENT_DIALOG).unwrap();
+        let (node, fake, peer, _) = setup(Status::Blocked, None, &[BASH_DIALOG.to_string()]).await;
+        node.registry.set_screen_prompt("s1", Some(d.prompt(jiff::Timestamp::now()))).await;
+        let s = node.registry.get("s1").await.unwrap();
+        let pick = [PromptAnswer { pick: Some(1), ..Default::default() }];
+        let e = answer(&peer, &s, &d.id, &pick).await.unwrap_err();
+        assert_eq!(e.code, code::PROMPT_GONE);
+        assert!(keys(&fake).is_empty());
+
+        let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
+        node.registry.set_screen_prompt("s1", Some(d.prompt(jiff::Timestamp::now()))).await;
+        let s = node.registry.get("s1").await.unwrap();
+        answer(&peer, &s, &d.id, &pick).await.unwrap();
+        assert_eq!(keys(&fake), ["key:1"]);
+    }
+
+    /// The screen's prompt and a hook's: a plugin's clear doesn't take the screen's, a hook's prompt for the same
+    /// tool keeps the screen's id and what it read, and the screen adds who asks to a hook's prompt.
+    #[tokio::test]
+    async fn screen_and_hook_prompts_merge() {
+        let d = read_dialog(SUBAGENT_DIALOG).unwrap();
+        let (node, _, _, _) = setup(Status::Blocked, None, &[]).await;
+        node.registry.set_screen_prompt("s1", Some(d.prompt(jiff::Timestamp::now()))).await;
+        set(&node, SessionMeta { prompt: Some(None), ..Default::default() }).await;
+        let now = || async { node.registry.get("s1").await.unwrap().meta.blocked_prompt().cloned() };
+        assert_eq!(now().await.unwrap().id, d.id, "a plugin's clear leaves the screen's prompt");
+        let mut hook = d.prompt(jiff::Timestamp::now());
+        (hook.id, hook.source, hook.options, hook.asked_by, hook.warning) =
+            ("toolu_1".into(), "hook".into(), vec![], None, None);
+        set(&node, SessionMeta { prompt: Some(Some(hook.clone())), ..Default::default() }).await;
+        let p = now().await.unwrap();
+        assert_eq!((p.id.as_str(), p.source.as_str(), p.options.len()), (d.id.as_str(), "hook", 3));
+        assert_eq!(p.asked_by.as_deref(), Some("the general-purpose agent"));
+        // Now the hook's: its clear takes it, and the screen loop's prompt doesn't replace a hook's.
+        set(&node, SessionMeta { prompt: Some(None), ..Default::default() }).await;
+        assert_eq!(now().await, None);
+        set(&node, SessionMeta { prompt: Some(Some(hook.clone())), ..Default::default() }).await;
+        node.registry
+            .set_screen_prompt("s1", Some(read_dialog(BASH_DIALOG).unwrap().prompt(jiff::Timestamp::now())))
+            .await;
+        let p = now().await.unwrap();
+        assert_eq!(
+            (p.id.as_str(), p.asked_by.as_deref()),
+            ("toolu_1", None),
+            "a hook's prompt stays, with nothing new to add"
+        );
+        node.registry.set_screen_prompt("s1", Some(d.prompt(jiff::Timestamp::now()))).await;
+        assert_eq!(now().await.unwrap().asked_by.as_deref(), Some("the general-purpose agent"), "who asks, added");
+        node.registry.set_screen_prompt("s1", None).await;
+        assert!(now().await.is_some(), "the screen loop never clears a hook's prompt");
     }
 
     #[tokio::test]
