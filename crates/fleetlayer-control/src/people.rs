@@ -304,6 +304,16 @@ pub async fn member_role(db: &Db, tenant: &str, handle: &str, role: &str, by: &s
             .fetch_optional(db)
             .await?;
     let Some(old) = old else { anyhow::bail!("no member with the handle {handle} here") };
+    // Someone who never signs in keeps the automation role: never an admin, and never counted as one.
+    let signs: Option<i64> = sqlx::query_scalar(
+        "SELECT p.sign_in FROM members m JOIN people p ON p.id = m.person WHERE m.tenant = ? AND m.handle = ? AND
+         m.removed_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(handle)
+    .fetch_optional(db)
+    .await?;
+    anyhow::ensure!(signs != Some(0), "{handle} never signs in: their role is automation and can't be changed");
     // One statement, so two admins demoting each other at once can't leave none: the second finds no other admin.
     let n = sqlx::query(
         "UPDATE members SET role = ?1 WHERE tenant = ?2 AND handle = ?3 AND removed_at IS NULL
@@ -1257,6 +1267,10 @@ mod tests {
         // Not twice, not a bad handle.
         assert!(person_add(&db, t, "sayrig", None, "admin").await.is_err());
         assert!(person_add(&db, t, "Say Rig", None, "admin").await.is_err());
+        // Their role can't be changed.
+        assert!(
+            member_role(&db, t, "sayrig", "admin", "admin").await.unwrap_err().to_string().contains("never signs in")
+        );
         // No invite can give them a passkey.
         let i = NewInvite { handle: "sayrig", role: "member", teams: &[], person: Some(&id) };
         assert!(invite(&db, t, i, "admin").await.unwrap_err().to_string().contains("never signs in"));

@@ -707,7 +707,9 @@ async fn type_in(
     // The box holds exactly our text now. Whatever stops the say from here takes it back out first (while it still
     // reads as ours and no prompt shows), so a say that didn't go in never leaves text that blocks the next one.
     let stop = |what_happened: String, reason: &'static str| async move {
-        let cleared = take_back(node, peer, session, text, true).await;
+        // A pill counts as ours only when this say typed it just now: an adopted leftover is checked letter for
+        // letter, so a paste the person made in the meantime is never deleted.
+        let cleared = take_back(node, peer, session, text, !adopt).await;
         if cleared {
             progress.set(Typed::TakenBack);
         }

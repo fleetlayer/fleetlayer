@@ -93,8 +93,9 @@ or menu shows, or (in Claude Code) someone is typing.
 
 People who never sign in, for test rigs and automations: `fleetlayer-control person add <handle> [--name <text>]`
 adds a member with no way to sign in at all (no invite, passkey or sign-in device can give them one), role
-`automation`, in no team: no role or team rule and no default for people or admins applies to them, only rules that
-name `person:<handle>`. Only a device token an admin issues (`fleetlayer-control device add <handle> --label <what
+`automation`, in no team: no role rule and no default for people or admins applies to them, and their role can't be
+changed. What does apply: rules that name `person:<handle>`, rules for everyone (`who: "*"`), and a team's rules if
+an admin adds them to that team by hand, so keep those in mind. Only a device token an admin issues (`fleetlayer-control device add <handle> --label <what
 it's for>`) acts as them; keep it where no agent can read it (another Unix user). `person list` marks them. Use one
 for a rig that speaks in its own sessions, never a delegate or speak token, which can name any member.
 
