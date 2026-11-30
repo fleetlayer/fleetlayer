@@ -370,13 +370,22 @@ async fn follow_queues(plugin: Arc<Plugin>, peer: Peer) {
             let mut f = follower.take().unwrap_or_default();
             // Each prompt's tool call, watched for its result: how a question dismissed with Esc (which no hook
             // reports) leaves the session's prompt.
-            let watch = plugin.tracker.lock().expect("tracker").watched();
-            let (f, (changed, answered)) = tokio::task::spawn_blocking(move || {
-                let out = f.poll_watching(&running, |id| socket::transcript(&dir, id), &watch);
+            let (watch, unmatched, agents) = {
+                let t = plugin.tracker.lock().expect("tracker");
+                (t.watched(), t.unmatched(), t.agents())
+            };
+            let (f, (changed, mut answered, matched)) = tokio::task::spawn_blocking(move || {
+                let out = f.poll_watching(&running, |id| socket::transcript(&dir, id), &watch, &unmatched, &agents);
                 (f, out)
             })
             .await
             .unwrap_or_default();
+            // A permission prompt matched to its tool call: watched from now on, or gone already when its result is in.
+            for (session, call, done) in matched {
+                if plugin.tracker.lock().expect("tracker").matched(&session, &call) && done {
+                    answered.push((session, call));
+                }
+            }
             for (session, call) in answered {
                 if !plugin.tracker.lock().expect("tracker").answered(&session, &call) {
                     continue;

@@ -1242,6 +1242,15 @@ managers, machines that sleep.
   `plugins/claude-code/src/queue.rs` (the queue from the transcript), `docs/protocol.md` ("Stop and send now",
   "Queued messages"), `docs/harnesses.md`. The guide to write: using Stop, queued messages and Send now from the
   phone and pages, and what each harness supports.
+- **Prompts dismissed with Esc** (found 1 Dec 2026, Claude Code 2.1.332): no hook reports the dismissal; the
+  transcript gets a `tool_result` for the prompt's call ("The user doesn't want to proceed with this tool use",
+  `is_error`). `PreToolUse` carries `tool_use_id`, `PermissionRequest` doesn't (its keys: `session_id`,
+  `transcript_path`, `tool_name`, `tool_input`, `permission_suggestions`, `prompt_id`...), so a permission prompt is
+  tied to its call through the transcript's `tool_use` block with the same tool and input. A subagent's tool calls fire
+  the session's hooks with `agent_id` and `agent_type` added, and the call and result are in
+  `<session>/subagents/agent-<agent_id>.jsonl`. To get a real permission prompt in a session that bypasses
+  permissions, an `ask` rule in the folder's `.claude/settings.local.json` (`"permissions": {"ask": ["Bash(touch:*)"]}`)
+  still asks. Lives in `plugins/claude-code/src/hooks.rs` and `queue.rs`.
 - **Editing one queued message** (found 1 Dec 2026): Up with messages queued puts all of them back in the input box,
   one line each, and writes a `popAll` line per message (with its text); nothing takes out just one. Claude Code's own
   queued items might be taken too (not seen yet), so don't try while any wait. The messages stay in the box when the

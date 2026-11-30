@@ -140,6 +140,12 @@ pub struct Waiting {
     /// The tool call the prompt is about (`toolu_…`), when the hook named one: its result in the transcript means the
     /// prompt is gone, however it went (answered, or dismissed with Esc, which no hook reports).
     pub tool_use: Option<String>,
+    /// A permission prompt's tool and input, while its call isn't known: the hook doesn't name it (Claude Code 2.1.332
+    /// sends PermissionRequest without `tool_use_id`), so the transcript follower finds the call by them.
+    pub call: Option<(String, Value)>,
+    /// The subagent whose tool call the prompt is about (`agent_id`), when a subagent asked: its call and result are in
+    /// its own transcript, which the follower then reads too.
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -159,6 +165,36 @@ impl Tracker {
             .filter(|(_, w)| w.prompt.is_some())
             .filter_map(|(s, w)| Some((s.clone(), w.tool_use.clone()?)))
             .collect()
+    }
+
+    /// Each session whose prompt came from a subagent: its `agent_id`.
+    pub fn agents(&self) -> HashMap<String, String> {
+        self.sessions
+            .iter()
+            .filter(|(_, w)| w.prompt.is_some())
+            .filter_map(|(s, w)| Some((s.clone(), w.agent.clone()?)))
+            .collect()
+    }
+
+    /// Each session's permission prompt whose tool call isn't known yet: its tool and input.
+    pub fn unmatched(&self) -> crate::queue::Unmatched {
+        self.sessions
+            .iter()
+            .filter(|(_, w)| w.prompt.is_some() && w.tool_use.is_none())
+            .filter_map(|(s, w)| Some((s.clone(), w.call.clone()?)))
+            .collect()
+    }
+
+    /// The transcript follower found the tool call session `session`'s permission prompt is about: from now on its
+    /// result clears the prompt, as for a question. True when it was taken.
+    pub fn matched(&mut self, session: &str, tool_use: &str) -> bool {
+        let Some(w) = self.sessions.get_mut(session) else { return false };
+        if w.prompt.is_none() || w.tool_use.is_some() || w.call.is_none() {
+            return false;
+        }
+        w.tool_use = Some(tool_use.to_string());
+        w.call = None;
+        true
     }
 
     /// The tool call `tool_use` of session `session` has its result in the transcript: its prompt is gone. True when
@@ -227,6 +263,7 @@ impl Tracker {
                         options_from: None,
                     });
                     w.tool_use = tool_use.map(str::to_string);
+                    w.call = tool_use.is_none().then(|| (tool.to_string(), v["tool_input"].clone()));
                 }
             }
             "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
@@ -252,8 +289,15 @@ impl Tracker {
             }
             _ => {}
         }
+        if w.prompt != before.prompt && w.prompt.is_some() {
+            w.agent = v["agent_id"].as_str().map(str::to_string);
+        }
         if w.prompt.is_none() {
             w.tool_use = None;
+            w.agent = None;
+        }
+        if w.prompt.as_ref().is_none_or(|p| p.kind != PromptKind::Permission) {
+            w.call = None;
         }
         if w == before {
             return None;
@@ -556,5 +600,28 @@ mod tests {
         assert_eq!(c["truncated"], true);
         assert!(c.to_string().len() <= TOOL_INPUT_MAX);
         assert_eq!(capped(&json!({"command": "ls"})), json!({"command": "ls"}));
+    }
+
+    /// A permission prompt's hook names no tool call (Claude Code 2.1.332): it keeps the tool and input for the
+    /// follower to match, then is watched by that call, and its result (dismissed with Esc) clears it. A subagent's
+    /// prompt keeps its `agent_id`.
+    #[test]
+    fn a_permission_prompt_without_its_call_is_matched_then_cleared_by_the_result() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        let input = json!({"command": "touch sub.txt", "description": "d"});
+        let ask = json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+            "tool_input": input, "agent_id": "a1", "agent_type": "general-purpose"});
+        assert_eq!(t.event(&ask, now).as_deref(), Some("s"));
+        assert!(t.watched().is_empty(), "no call to watch yet");
+        assert_eq!(t.unmatched().get("s"), Some(&("Bash".to_string(), input.clone())));
+        assert_eq!(t.agents().get("s").map(String::as_str), Some("a1"));
+        assert!(t.matched("s", "toolu_9"));
+        assert!(!t.matched("s", "toolu_8"), "once");
+        assert!(t.unmatched().is_empty());
+        assert_eq!(t.watched().get("s").map(String::as_str), Some("toolu_9"));
+        assert!(t.answered("s", "toolu_9"));
+        assert!(t.get("s").unwrap().prompt.is_none());
+        assert!(t.agents().is_empty());
     }
 }

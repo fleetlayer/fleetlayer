@@ -23,6 +23,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fix: a permission prompt dismissed with Esc no longer blocks every message, nor does a subagent's question.**
+  Claude Code's permission hook names no tool call, so v0.4.15's fix didn't reach permission prompts: one dismissed
+  with Esc stayed the session's prompt, and every say waited on it. The Claude Code plugin now matches the prompt to
+  its tool call in the transcript by tool and input, and clears it when that call gets its result. A prompt a subagent
+  raises is followed in the subagent's own transcript.
+
 ## v0.4.18 (1 December 2026)
 
 - **Fix: a message to a session that was just started no longer bounces.** Right after `fleetlayer session start`

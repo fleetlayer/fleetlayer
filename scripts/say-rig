@@ -15,6 +15,9 @@ none twice, none lost, in the order sent. Scenarios:
   typing      someone's own text in the input box: refused in plain words, never touched; then cleared and sent
   long        a long, multi-line message (Claude Code shows it as a pasted-text pill)
   prompt      a question form (AskUserQuestion) showing: refused, nothing typed into the form
+  permission  a permission prompt showing (the rig's folder asks before `touch`): refused; then dismissed with Esc,
+              and the next message goes in (the prompt doesn't stick)
+  subagent    the same for a permission prompt a subagent raises
   repeat      one messageId sent twice at once, again after it went in, and again a minute later (a phone retrying
               late): typed once, every repeat answered from the first try
   edit        1, 2 and 3 messages queued while it works, one taken back out to edit (`POST /v1/sessions/withdraw`):
@@ -75,7 +78,10 @@ class Rig:
 
     def start(self):
         cwd = os.path.expanduser(f"~/.cache/fleetlayer-say-rig/{self.tab}")
-        os.makedirs(cwd, exist_ok=True)
+        os.makedirs(os.path.join(cwd, ".claude"), exist_ok=True)
+        # `touch` asks for permission here even though the session bypasses permissions: the permission scenarios.
+        with open(os.path.join(cwd, ".claude", "settings.local.json"), "w") as f:
+            json.dump({"permissions": {"ask": ["Bash(touch:*)"]}}, f)
         prompt = (
             "You are a test session for Fleetlayer's message delivery. Reply to every message with the single word "
             "OK and nothing else, unless a message asks you to run a command or use a tool: then do exactly that."
@@ -247,6 +253,24 @@ class Rig:
         time.sleep(2)
         self.say("after the form was dismissed", "prompt")
 
+    def permission(self, scenario="permission", ask=None):
+        self.wait_idle(60)
+        self.say(ask or "Run exactly this Bash command: touch rig.txt", scenario)
+        time.sleep(10)
+        status, v = self.say("while the permission prompt shows", scenario, retry_for=0, expect_refusal="prompt")
+        if status == 200:
+            print(f"  {scenario}: a say went in while a permission prompt showed", file=sys.stderr)
+        sh("herdr", "agent", "send-keys", self.pane(), "esc", check=False)
+        time.sleep(3)
+        # Dismissed: the next message goes in (it waited on the dismissed prompt for good before the fix).
+        status, v = self.say("after the permission prompt was dismissed", scenario, retry_for=30)
+        if status != 200:
+            print(f"  {scenario}: after Esc the say still answered {status} {v}", file=sys.stderr)
+
+    def subagent(self):
+        self.permission("subagent", "Use the Agent tool (general-purpose) with this task for the subagent: run exactly "
+                                    "this Bash command: touch sub.txt. Wait for it.")
+
     def repeat(self):
         import threading
         self.wait_idle(60)
@@ -363,7 +387,8 @@ def main():
     p.add_argument("--keep", action="store_true")
     p.add_argument("--focus", action="store_true", help="run the focused scenario (moves herdr's focus)")
     a = p.parse_args()
-    names = ["idle", "working", "turn-end", "focused", "typing", "long", "prompt", "repeat", "edit", "edit-end"]
+    names = ["idle", "working", "turn-end", "focused", "typing", "long", "prompt", "permission", "subagent", "repeat",
+             "edit", "edit-end"]
     chosen = names if a.scenario == "all" else a.scenario.split(",")
     rig = Rig(a)
     try:
