@@ -23,6 +23,15 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.17 (1 December 2026)
+
+- **Fix: answering a long question from the phone works.** A question wrapped over several terminal lines wasn't recognised
+  on screen, so every answer was refused as "the prompt is gone". A question now counts as showing only as the form:
+  a numbered menu with its cursor, the question just above it and the first option in it (stricter than before, which
+  matched the question anywhere on the screen). Tested against screens read from Claude Code.
+- **`scripts/on-dev test` builds every binary first,** so the end-to-end tests never meet an old node or control plane;
+  they also say so at once when a binary is older than its sources.
+
 ## v0.4.16 (1 December 2026)
 
 - **Edit a message that's waiting in a working session's queue.** `POST /v1/sessions/withdraw` with a queued
