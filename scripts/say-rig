@@ -263,7 +263,7 @@ class Rig:
         data = v.get("data") or {}
         reason = data.get("reason") or v.get("error")
         # Handed back, or waiting in the box: not queued, so they never arrive. Unknown ones can go either way.
-        for key in ("others", "left", "returned"):
+        for key in ("others", "left", "inBox"):
             for h in (v.get(key) or []) + (data.get(key) or []):
                 self.withdrawn.add(ids.get(h.get("messageId"), "?"))
         for h in (v.get("unknown") or []) + (data.get("unknown") or []):
@@ -279,8 +279,8 @@ class Rig:
                     self.outcomes.append((marker, f"{key} after the edit", json.dumps(v[key])))
         else:
             self.outcomes.append((marker, f"withdraw {status}", f"{v.get('done') or ''} {reason or ''}".strip()))
-            if data.get("returned"):
-                self.outcomes.append((marker, "handed back", json.dumps(data["returned"])))
+            if data.get("inBox"):
+                self.outcomes.append((marker, "left in the input line", json.dumps(data["inBox"])))
         return status, v
 
     def queue_and_edit(self, n, take, scenario, sleep=25, edit_after=2):

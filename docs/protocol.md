@@ -331,7 +331,8 @@ the queue, for the person to change and send again as a new message: `{done: "un
 queued messages out only all together (Up puts them all back in the input box), so the node empties the box and types
 the others back in, in their order, each with Enter. Only the transcript is trusted to say the queue came out (a
 `popAll` run after the press): when Claude took the queue first, Up recalls the last prompt instead, which can read
-exactly like it, and that is put back with Down. The node does this only when nothing can be lost or land under
+exactly like it, and that is put back with Down (the run is asked for once more after the Down, in case it was
+late). The node does this only when nothing can be lost or land under
 someone else's name, and otherwise answers 409 with nothing changed and `data.reason`: `read` (Claude Code took it in
 already), `not_only_yours` (something in the queue isn't a say of this person's: one typed in the terminal, another
 person's, or Claude Code's own item, such as a task's notification), `has_pictures`, `unchecked` (a queued message with
@@ -341,10 +342,13 @@ matches a say only if it was queued within 30 seconds of it, so a terminal "ok" 
 
 What becomes of the others is in the answer, each as `{messageId, text}`: `others` weren't typed back in (the person
 sends them again), `left` were typed back but a prompt stopped them before Enter (they wait in the box, and a withdraw
-or a retry of the same ID finds them), `unknown` had Enter pressed with no answer. Once the queue has come out, every
-refusal carries `data.returned`: all the person's messages that came out, which are in the input box and not queued
-any more (`queue_in_box`, or `prompt` when one showed). The control plane records each of these on its ID, so none is
-sent twice. 409 `unknown` when the node no longer knows the message (it restarted since): it may still be queued.
+or a retry of the same ID finds them), `unknown` had Enter pressed with no answer. Once the queue has come out, a
+refusal (`queue_in_box`, or `prompt` when one showed) carries `data.inBox`: all the person's messages that came out.
+They're in the input box, not queued, and stay there for the terminal to send or clear: the app shows them as in its
+input line, with no resend. The node remembers the box's text as its leftover under the edited message's ID, so
+withdrawing that message takes them all out. The control plane records each of these on its ID (`in_box`, never sent
+again), so none is sent twice. 409 `unknown` when the node no longer knows the message (it restarted since): it may
+still be queued.
 
 **Pictures with what's said (from v0.4.15).** `POST /v1/sessions/say` takes `images: [{mediaType, data}]` (`data`
 is the image's bytes as base64): at most 4, each a PNG or a JPEG of at most 5 MB, 8 MB together, from the

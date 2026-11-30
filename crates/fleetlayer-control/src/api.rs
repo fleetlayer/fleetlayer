@@ -1225,6 +1225,8 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
             Begin::Gone(state) => {
                 let message = if state == "withdrawn" {
                     "you withdrew this message: it isn't sent again".to_string()
+                } else if state == "in_box" {
+                    format!("this message is in {}'s input line, not queued: send or clear it there", s.to)
                 } else {
                     format!(
                         "this message waited in {}'s input line too long, or was sent or cleared there: send it \
@@ -1351,8 +1353,8 @@ pub struct PostWithdraw {
 /// back in after it. The node refuses with nothing changed (409, `data.reason`) when it can't do that safely: `read`
 /// (Claude Code took it in), `not_only_yours`, `has_pictures`, `unchecked`, `too_many`, `typing`, `prompt`,
 /// `queue_changed`; `queue_in_box` when the messages came out into the input line and stayed there. A refusal after the
-/// queue came out carries `data.returned` (every message of theirs that came out). 409 `unknown` when the node no
-/// longer knows the message (it restarted).
+/// queue came out carries `data.inBox` (every message of theirs that came out: in the input box, not queued, recorded
+/// as `in_box` and never sent again). 409 `unknown` when the node no longer knows the message (it restarted).
 pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json(w): Json<PostWithdraw>) -> ApiResult {
     let device = crate::devices::of(&app, &headers)
         .await?
@@ -1401,8 +1403,8 @@ pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json
                 }
                 // The node doesn't know it (it restarted since): it may still be queued.
                 Ok(_) => Ok(json!({"done": "unknown"})),
-                // Refused, perhaps after the queue came out: what the node handed back is never sent under its ID
-                // again, and what it left in the box or may have queued is recorded as such.
+                // Refused, perhaps after the queue came out: what's in the input box, left there or may have been
+                // queued again is recorded as such on its ID, so none is sent twice.
                 Err(e) => {
                     if let Some(d) = e.data.as_ref() {
                         crate::sends::mark_handed(&app2.db, tenant, &person, d).await.map_err(internal)?;

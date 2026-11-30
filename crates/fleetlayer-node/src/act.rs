@@ -651,8 +651,9 @@ fn device_id(id: &str) -> String {
 ///
 /// After Up, only the transcript says the queue came out (a `popAll` run after the press): the box alone can't, since
 /// when Claude took the queue first, Up recalls the last prompt from history, which can be the very same text. With no
-/// such run, whatever Up recalled is put back with Down and nothing more is pressed. Once the queue is out, every
-/// refusal hands back all of the person's messages that came out (`data.returned`), never leaving one nowhere.
+/// such run, whatever Up recalled is put back with Down and nothing more is pressed (the run is asked for once more
+/// after it, in case it was late). Once the queue is out, a refusal names every message of the person's that came out
+/// (`data.inBox`): they stay in the box, recorded as its leftover, and are never handed back to be sent twice.
 async fn unqueue(
     node: &Node,
     peer: &fleetlayer_plugin::Peer,
@@ -774,24 +775,56 @@ async fn unqueue(
             break;
         }
     }
-    let Some(popped) = popped else {
-        // Nothing came out of the queue: Up recalled history (Claude took the queue first), or did nothing.
-        let shown = screen(peer, session.manager_session_id(), true).await?;
-        return match input_line(&shown).filter(|_| !menu_showing(&shown)).as_deref() {
-            Some("") => refuse("queue_changed", format!("{name}'s queue changed, so nothing was taken out")),
-            Some(_) => {
-                press("down").await?;
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                let after = screen(peer, session.manager_session_id(), true).await?;
-                let what = if input_line(&after).as_deref() == Some("") {
-                    "nothing was taken out"
-                } else {
-                    "nothing was taken out, but its input line holds text now: look at the session"
-                };
-                refuse("queue_changed", format!("{name}'s queue changed under this, so {what}"))
+    let mine_all = mine.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
+    // Whether the transcript said the queue came out; without it, only a box that Down left reading exactly the queued
+    // messages is taken for them (refused below, with them in the box).
+    let (popped, confirmed) = match popped {
+        Some(p) => (p, true),
+        None => {
+            // No run yet: Up recalled history (Claude took the queue first), did nothing, or the run is late.
+            let shown = screen(peer, session.manager_session_id(), true).await?;
+            match input_line(&shown).filter(|_| !menu_showing(&shown)).as_deref() {
+                Some("") => {
+                    return refuse("queue_changed", format!("{name}'s queue changed, so nothing was taken out"));
+                }
+                None => {
+                    return refuse("prompt", format!("a prompt or menu showed in {name}, so nothing more was pressed"));
+                }
+                Some(_) => {
+                    press("down").await?;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let late =
+                        queue_report(harness, &now).await.ok().and_then(|r| r.popped).filter(|p| p.at >= pressed_at);
+                    match late {
+                        // The run came late: the box held the queue. The read before the backspaces decides the rest.
+                        Some(p) => (p.texts, true),
+                        None => {
+                            let after = screen(peer, session.manager_session_id(), true).await?;
+                            match input_line(&after).as_deref() {
+                                Some("") => {
+                                    return refuse(
+                                        "queue_changed",
+                                        format!("{name}'s queue changed under this, so nothing was taken out"),
+                                    );
+                                }
+                                Some(l) if wrapped_eq(l, &mine_all) => {
+                                    (mine.iter().map(|(_, t)| t.clone()).collect(), false)
+                                }
+                                _ => {
+                                    return refuse(
+                                        "queue_changed",
+                                        format!(
+                                            "{name}'s queue changed under this, so nothing was taken out, but its \
+                                             input line holds text now: look at the session"
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            None => refuse("prompt", format!("a prompt or menu showed in {name}, so nothing more was pressed")),
-        };
+        }
     };
     // Which of the person's messages came out, in the box's order; anything else that came out is someone else's.
     let mut used = vec![false; mine.len()];
@@ -809,12 +842,18 @@ async fn unqueue(
     let handed = |idx: &[usize]| -> Vec<l::HandedBack> {
         idx.iter().map(|&i| l::HandedBack { message_id: device_id(&mine[i].0), text: mine[i].1.clone() }).collect()
     };
-    // From here every refusal hands back what came out of the queue: still in the box, not queued any more.
+    let all = popped.join("\n");
+    // From here a refusal leaves what came out where it is, in the box and not queued (`data.inBox`): never handed
+    // back to be sent again beside it. One leftover record holds the box's text, under the edited message's ID (or the
+    // first's), so a withdraw of it takes them all out and a later say isn't blocked for good.
     let in_box = |reason: &str, message: String| {
         let mut e = why(reason, busy(message));
         if let Some(d) = e.data.as_mut() {
-            d["returned"] = json!(handed(&out));
-            d["inBox"] = json!(true);
+            d["inBox"] = json!(handed(&out));
+        }
+        let key = out.iter().find(|&&i| i == at).or(out.first()).map(|&i| mine[i].0.clone());
+        if key.is_some() {
+            node.says.set_left(sid, key.as_deref(), &all, 0, &[]);
         }
         Err(e)
     };
@@ -825,7 +864,9 @@ async fn unqueue(
     if foreign {
         return in_box("queue_in_box", format!("{still} (Claude Code took out more than your messages)"));
     }
-    let all = popped.join("\n");
+    if !confirmed {
+        return in_box("queue_in_box", format!("{still} (Claude Code didn't confirm they came out of its queue)"));
+    }
     let shown = screen(peer, session.manager_session_id(), true).await?;
     if menu_showing(&shown) || no_prompt_now(node, sid, name).await.is_err() {
         return in_box("prompt", format!("{still} (a prompt showed)"));
@@ -2198,6 +2239,8 @@ mod live_tests {
         node: Arc<Node>,
         /// What it answers as the harness plugin's queue, in turn (the last one stays).
         reports: Mutex<VecDeque<ext::QueueReport>>,
+        /// What it answers once Down is pressed (a run that came late).
+        report_on_down: Mutex<Option<ext::QueueReport>>,
     }
 
     #[async_trait]
@@ -2221,6 +2264,11 @@ mod live_tests {
                     let mut failed = false;
                     for step in k.steps {
                         let change = self.on_key.lock().unwrap().as_ref().and_then(|f| f(&step));
+                        if matches!(&step, ext::KeyStep::Key(k) if k == "down")
+                            && let Some(r) = self.report_on_down.lock().unwrap().take()
+                        {
+                            *self.reports.lock().unwrap() = VecDeque::from([r]);
+                        }
                         failed |= matches!(step, ext::KeyStep::Text(_))
                             && self.fail_text.load(std::sync::atomic::Ordering::Relaxed);
                         failed |= matches!(&step, ext::KeyStep::Key(k) if k == "enter")
@@ -2293,6 +2341,7 @@ mod live_tests {
             fail_enter: Default::default(),
             node: node.clone(),
             reports: Mutex::default(),
+            report_on_down: Mutex::default(),
         });
         let (a, b) = tokio::io::duplex(1 << 16);
         let (ar, aw) = tokio::io::split(a);
@@ -2933,10 +2982,10 @@ mod live_tests {
         l::HandedBack { message_id: id.into(), text: text.into() }
     }
 
-    fn returned(e: &RpcError) -> Vec<String> {
+    fn in_box(e: &RpcError) -> Vec<String> {
         e.data
             .as_ref()
-            .and_then(|d| d["returned"].as_array().cloned())
+            .and_then(|d| d["inBox"].as_array().cloned())
             .unwrap_or_default()
             .iter()
             .map(|h| h["messageId"].as_str().unwrap_or_default().to_string())
@@ -3053,7 +3102,8 @@ mod live_tests {
         let e = unqueue(&node, &peer, Some(&peer), &s, "person:nathan/m-1", ME, soon()).await.unwrap_err();
         assert_eq!(data(&e, "reason"), "queue_changed");
         assert_eq!(keys(&fake), ["key:up", "key:down"]);
-        assert!(returned(&e).is_empty(), "nothing came out of the queue, so nothing is handed back");
+        assert!(in_box(&e).is_empty(), "nothing came out of the queue");
+        assert_eq!(node.says.left("s1"), None);
         // An earlier Up's popAll run (before this press) doesn't count either.
         let mut old = report(&[], 0, Some(&t));
         old.popped.as_mut().unwrap().at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(60);
@@ -3064,29 +3114,64 @@ mod live_tests {
     }
 
     /// Out of the queue but the box then reads otherwise (someone typed in that moment): nothing is backspaced, and
-    /// every message that came out goes back to the person.
+    /// the messages that came out stay in the box, named and remembered as its leftover (never handed back to be sent
+    /// a second time).
     #[tokio::test]
-    async fn an_edit_whose_box_changes_before_the_backspaces_hands_everything_back() {
+    async fn an_edit_whose_box_changes_before_the_backspaces_leaves_them_named_in_the_box() {
         let texts = ["look at the footer", "and the header"];
         let screens = [hinted(), popped(&["look at the footer", "and the header x"])];
         let reports = vec![report(&texts, 0, None), report(&[], 0, Some(&texts))];
         let (node, fake, peer, s) = queued_setup(&texts, &[ME, ME], &screens, reports).await;
         let e = unqueue(&node, &peer, Some(&peer), &s, "person:nathan/m-2", ME, soon()).await.unwrap_err();
         assert_eq!(data(&e, "reason"), "queue_in_box");
-        assert_eq!(returned(&e), ["m-1", "m-2"]);
+        assert_eq!(in_box(&e), ["m-1", "m-2"]);
         assert_eq!(keys(&fake), ["key:up"]);
+        let left = node.says.left("s1").unwrap();
+        assert_eq!(
+            (left.id.as_deref(), left.text.as_str()),
+            (Some("person:nathan/m-2"), "look at the footer\nand the header")
+        );
     }
 
-    /// The backspaces don't empty the box: refused, everything handed back.
+    /// The backspaces don't empty the box: refused, and what came out is named as in the box.
     #[tokio::test]
-    async fn an_edit_whose_backspaces_leave_text_hands_everything_back() {
+    async fn an_edit_whose_backspaces_leave_text_names_them_in_the_box() {
         let t = ["look at the footer"];
         let screens = [hinted(), popped(&t), working("❯ look")];
         let reports = vec![report(&t, 0, None), report(&[], 0, Some(&t))];
         let (node, _fake, peer, s) = queued_setup(&t, &[ME], &screens, reports).await;
         let e = unqueue(&node, &peer, Some(&peer), &s, "person:nathan/m-1", ME, soon()).await.unwrap_err();
         assert_eq!(data(&e, "reason"), "queue_in_box");
-        assert_eq!(returned(&e), ["m-1"]);
+        assert_eq!(in_box(&e), ["m-1"]);
+    }
+
+    /// A popAll run later than the wait: Down, then the run is asked for once more, and it's there. The box (as Down
+    /// left it) is read before anything is taken out, so the edit goes on, or the messages stay named as in the box.
+    #[tokio::test]
+    async fn an_edit_whose_popall_run_comes_late_still_finds_the_messages() {
+        let t = ["look at the footer"];
+        let screens = [hinted(), popped(&t), popped(&t), working("❯ ")];
+        let reports = vec![report(&t, 0, None), report(&[], 0, None)];
+        let (node, fake, peer, s) = queued_setup(&t, &[ME], &screens, reports).await;
+        *fake.report_on_down.lock().unwrap() = Some(report(&[], 0, Some(&t)));
+        let u = unqueue(&node, &peer, Some(&peer), &s, "person:nathan/m-1", ME, soon()).await.unwrap().unwrap();
+        assert_eq!(u.text, "look at the footer");
+        assert_eq!(keys(&fake), ["key:up".to_string(), "key:down".into(), back(18)]);
+    }
+
+    /// No run even after Down, but Down left the box reading exactly the queued messages (not history, which Down
+    /// would have put back): they're named as in the box and remembered, nothing more pressed.
+    #[tokio::test]
+    async fn an_edit_whose_box_holds_the_queue_with_no_run_leaves_them_named_in_the_box() {
+        let t = ["look at the footer", "and the header"];
+        let screens = [hinted(), popped(&t), popped(&t)];
+        let reports = vec![report(&t, 0, None), report(&[], 0, None)];
+        let (node, fake, peer, s) = queued_setup(&t, &[ME, ME], &screens, reports).await;
+        let e = unqueue(&node, &peer, Some(&peer), &s, "person:nathan/m-1", ME, soon()).await.unwrap_err();
+        assert_eq!(data(&e, "reason"), "queue_in_box");
+        assert_eq!(in_box(&e), ["m-1", "m-2"]);
+        assert_eq!(keys(&fake), ["key:up", "key:down"]);
+        assert_eq!(node.says.left("s1").unwrap().id.as_deref(), Some("person:nathan/m-1"));
     }
 
     /// The turn ends while the messages are out of the queue: the first typed back starts a turn of its own (an idle

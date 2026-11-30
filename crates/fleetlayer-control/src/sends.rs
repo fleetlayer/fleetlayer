@@ -96,7 +96,7 @@ pub async fn begin(db: &Db, tenant: &str, person: &str, id: &str, target: &str) 
                 > 0;
             if took { Begin::Send } else { Box::pin(begin(db, tenant, person, id, target)).await? }
         }
-        ("gone" | "withdrawn", _) => Begin::Gone(state),
+        ("gone" | "withdrawn" | "in_box", _) => Begin::Gone(state),
         // Still on its way (a repeat that crossed the first): its outcome, once it has one.
         ("sending" | "sending_left", _) => match wait_in_flight(db, tenant, person, id).await? {
             true => Box::pin(begin(db, tenant, person, id, target)).await?,
@@ -209,11 +209,12 @@ pub async fn mark_from_sent(db: &Db, tenant: &str, person: &str, id: &str, to: &
     set_state_from(db, tenant, person, id, "sent", to).await
 }
 
-/// What an edit of a queued message did with the person's other messages, from the node's answer or refusal data:
-/// `returned` and `others` were handed back (`withdrawn`: never sent under their ID again), `left` were typed back
-/// and left in the box (`left`: a withdraw or a retry finds them), `unknown` had Enter pressed with no answer.
+/// What an edit of a queued message did with the person's messages, from the node's answer or refusal data: `others`
+/// were handed back (`withdrawn`: never sent under their ID again), `left` were typed back and left in the box
+/// (`left`: a withdraw or a retry finds them), `unknown` had Enter pressed with no answer, and `inBox` came out of the
+/// queue into the input box and stayed there (`in_box`: not sent again; they're the terminal's to send or clear).
 pub async fn mark_handed(db: &Db, tenant: &str, person: &str, d: &serde_json::Value) -> anyhow::Result<()> {
-    for (key, to) in [("returned", "withdrawn"), ("others", "withdrawn"), ("left", "left"), ("unknown", "unknown")] {
+    for (key, to) in [("others", "withdrawn"), ("left", "left"), ("unknown", "unknown"), ("inBox", "in_box")] {
         for h in d[key].as_array().into_iter().flatten() {
             if let Some(id) = h["messageId"].as_str().filter(|id| valid_id(id)) {
                 mark_from_sent(db, tenant, person, id, to).await?;
@@ -421,12 +422,16 @@ mod tests {
             assert_eq!(begin(&db, t, "p1", id, "api@laptop").await.unwrap(), Begin::Send);
             finish(&db, t, "p1", id, &Ok(json!({"done": "queued"}))).await.unwrap();
         }
+        assert_eq!(begin(&db, t, "p1", "message-12", "api@laptop").await.unwrap(), Begin::Send);
+        finish(&db, t, "p1", "message-12", &Ok(json!({"done": "queued"}))).await.unwrap();
         let d = json!({"others": [{"messageId": "message-9", "text": "a"}], "left": [{"messageId": "message-10", "text": "b"}],
-                       "unknown": [{"messageId": "message-11", "text": "c"}]});
+                       "unknown": [{"messageId": "message-11", "text": "c"}], "inBox": [{"messageId": "message-12", "text": "d"}]});
         mark_handed(&db, t, "p1", &d).await.unwrap();
         assert_eq!(state(&db, t, "p1", "message-9").await.unwrap().unwrap().1, "withdrawn");
         assert_eq!(state(&db, t, "p1", "message-10").await.unwrap().unwrap().1, "left");
         assert_eq!(state(&db, t, "p1", "message-11").await.unwrap().unwrap().1, "unknown");
+        assert_eq!(state(&db, t, "p1", "message-12").await.unwrap().unwrap().1, "in_box");
+        assert_eq!(begin(&db, t, "p1", "message-12", "api@laptop").await.unwrap(), Begin::Gone("in_box".into()));
         // A withdraw never turns a delivered message into a withdrawn one.
         assert!(!mark(&db, t, "p1", "message-7", "api@laptop", "withdrawn").await.unwrap());
         // Withdrawn by the person.
