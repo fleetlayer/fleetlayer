@@ -23,6 +23,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Pages:** a page that names no session (and wasn't pushed by one) says so in its problems box, where chat is on:
+  nobody can chat about it until it names the session that made it.
+
 - **What a person says arrives exactly as written.** The control plane no longer puts `From the Work tab:`, `From
   the phone:` or the like before it: it's the person's message, whichever app they wrote it in. `from` in
   `POST /v1/sessions/say` is accepted and ignored.

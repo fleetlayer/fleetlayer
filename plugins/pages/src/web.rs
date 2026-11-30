@@ -1019,10 +1019,17 @@ async fn chat_context(
 ) -> String {
     let (Some(chat), Some(person)) = (&app.chat, &v.person) else { return String::new() };
     let Some(s) = chat.claimed(space, folder, &r.front) else {
-        if r.front.session.is_some() {
-            r.problems
-                .push(render::Problem::new("The frontmatter's session isn't <tab>@<node>, so this page has no chat."));
-        }
+        let problem = match (r.front.session.is_some(), r.kind) {
+            (true, _) => "The frontmatter's session isn't <tab>@<node>, so this page has no chat.",
+            (false, render::Kind::Html) => {
+                "Nobody can chat about this page: name the session that made it, with <meta name=\"fleetlayer-session\" content=\"<tab>@<node>\">."
+            }
+            (false, render::Kind::Markdown) => {
+                "Nobody can chat about this page: name the session that made it, with session: <tab>@<node> in the frontmatter."
+            }
+            (false, render::Kind::Empty) => return String::new(),
+        };
+        r.problems.push(render::Problem::new(problem));
         return String::new();
     };
     match chat.believed(&app.auth, cfg, space, folder, &s).await {
