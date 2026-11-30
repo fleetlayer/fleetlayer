@@ -45,21 +45,26 @@ enum Place {
     static let tab = "place.tab"
     static let sessions = "place.sessions"
 
-    /// False while the app is on screen: still false at the next launch means it didn't close by itself (a crash,
-    /// or iOS ending it for memory), and the session that was open isn't opened again, in case it was the cause.
+    /// False while the app is on screen. `settled` turns true once a launch has run for ten seconds.
     static let closed = "place.closed"
+    static let settled = "place.settled"
 
-    /// Call once at launch, before anything is drawn.
+    /// Call once at launch, before anything is drawn. A launch that ended within seconds without closing by itself
+    /// (a crash on opening the session, or iOS ending it for memory as it drew) doesn't open that session again.
+    /// One that had been running for a while and was ended from outside (a new version installed over it, the
+    /// phone restarting) does.
     static func launch() {
         let defaults = UserDefaults.standard
-        if defaults.object(forKey: closed) != nil, !defaults.bool(forKey: closed) {
+        if defaults.object(forKey: closed) != nil, !defaults.bool(forKey: closed), !defaults.bool(forKey: settled) {
             defaults.removeObject(forKey: sessions)
         }
         defaults.set(false, forKey: closed)
+        defaults.set(false, forKey: settled)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { defaults.set(true, forKey: settled) }
     }
 
     static func forget() {
-        for key in [tab, sessions, "place.fleet"] { UserDefaults.standard.removeObject(forKey: key) }
+        for key in [tab, sessions, settled, "place.fleet"] { UserDefaults.standard.removeObject(forKey: key) }
     }
 
     /// A stack's path kept as the one session it shows.
