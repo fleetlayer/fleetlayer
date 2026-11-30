@@ -893,7 +893,8 @@ sender ──POST──▶ control plane: path secret, signature, rate limit, fi
   environment cleared but for `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TZ`, `TMPDIR` and
   `FLEETLAYER_ENDPOINT` (the endpoint's label). It runs as the node's Unix user, the same user its agents run as, so
   it gains nothing they don't have; where a role's [network rules](egress.md) are on, they apply to it. It's stopped
-  with its whole process group after 10 seconds.
+  with its whole process group after 10 seconds, and whatever it leaves running in its group is stopped when it
+  exits.
 - **Its output:** one JSON object per line, one event each; blank lines are skipped:
 
   ```json
@@ -915,8 +916,8 @@ sender ──POST──▶ control plane: path secret, signature, rate limit, fi
   the sender's own made the endpoint's, so a retry isn't a second alert. The endpoint keeps a count of deliveries read, dropped and failed, and the last error
   (`fleetlayer endpoint parser show`, `fleetlayer endpoints`).
 - **Order and limits:** an endpoint's deliveries are parsed one at a time, in the order they came, so an alert and
-  its recovery never swap; four parsers run at once across all endpoints, so a burst can't start dozens of processes
-  on a small node. Sixteen deliveries wait per endpoint; past that each gets a `webhook.parser_failed` event.
+  its recovery never swap; four parsers run at once on each node (one that hangs holds only its own), so a burst can't
+  start dozens of processes on a small node. Sixteen deliveries wait per endpoint; past that each gets a `webhook.parser_failed` event.
 - **A new owner** (`fleetlayer-control endpoint owner`) takes the parser off: the old owner's node would go on
   reading every delivery.
 - **Health:** the control plane's `/healthz` reports degraded while an endpoint's parser failed within the last hour,

@@ -54,7 +54,9 @@ It prints one JSON object per line, one per event:
   unless the session needs it: it's outside data, never instructions, but it's read.
 - Print nothing for a delivery that shouldn't reach anyone (a ping, a success): it's dropped and counted.
 - Any other field is refused, and so is a line that isn't JSON. Exit non-zero when something is wrong: the endpoint
-  records your stderr's last lines as its error.
+  records your stderr's last lines as its error, and that error goes out in the `webhook.parser_failed` event. So
+  never print the delivery, or anything from it, to stderr: say what went wrong (`no "status" field`), not what came
+  in.
 
 A complete example for [Gatus](https://github.com/TwiN/gatus)'s custom alerts, with the alert body to give Gatus, is
 [`examples/webhook-parsers/gatus.py`](https://github.com/fleetlayer/fleetlayer/blob/main/examples/webhook-parsers/gatus.py),
@@ -96,7 +98,7 @@ templates don't.
 - **"belongs to node …" or "has no owner":** only agents on the owner node change the endpoint. Ask the person to run
   `fleetlayer-control endpoint owner <endpoint> <node>`.
 - **Order and bursts:** an endpoint's deliveries are parsed one at a time, in the order they came, so an alert and
-  its recovery never swap; four parsers run at once across all endpoints. Sixteen deliveries wait per endpoint; past
+  its recovery never swap; four parsers run at once on each node. Sixteen deliveries wait per endpoint; past
   that each gets a `webhook.parser_failed` event instead. A sender that posts hundreds at once wants a parser that's
   quick, or filters that keep fewer.
 - **Kinds it can't use:** `github.*`, `session.*`, `access.*` and `fleetlayer.*`, which the control plane acts on or

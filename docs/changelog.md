@@ -37,7 +37,7 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Agents write parsers for any other sender.** A program in any language that reads a delivery on stdin and prints
   its events: `fleetlayer endpoint parser test` runs it on a sample, `set` attaches it, `show` says what it read,
   dropped and failed on. It runs on the node of the agent that attached it, never in the control plane; the sender gets
-  its answer first, each endpoint's deliveries are parsed in order, four parsers run at once, and a delivery a parser
+  its answer first, each endpoint's deliveries are parsed in order, four parsers run at once per node, and a delivery a parser
   fails on becomes a `webhook.parser_failed` event saying why, with nothing from the delivery. The control plane's `/healthz` reports a parser that failed within the hour or dropped every
   delivery for a day. ([Write a parser](guides/webhook-parsers.md))
 - **Endpoints have an owner.** Only agents on an endpoint's owner node (`fleetlayer-control endpoint add --owner`,

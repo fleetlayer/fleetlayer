@@ -37,7 +37,8 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// Copy `src` in beside endpoint `id`'s parser, executable by this user only, without replacing it yet: answers the
-/// staged file, which [`commit`] makes the parser and [`discard`] removes.
+/// staged file (a name of its own, so two `set`s at once never swap files), which [`commit`] makes the parser and
+/// [`discard`] removes.
 pub fn stage(home: &Path, id: &str, src: &Path) -> anyhow::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     anyhow::ensure!(valid_id(id), "{id:?} isn't an endpoint ID");
@@ -47,26 +48,25 @@ pub fn stage(home: &Path, id: &str, src: &Path) -> anyhow::Result<PathBuf> {
     let d = dir(home, id);
     std::fs::create_dir_all(&d)?;
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
-    let staged = d.join(format!(".{FILE}.staged"));
+    let unique = format!("{}-{}", std::process::id(), jiff::Timestamp::now().as_nanosecond());
+    let staged = d.join(format!(".{FILE}.staged-{unique}"));
     std::fs::copy(src, &staged)?;
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700))?;
     Ok(staged)
 }
 
-/// Make the staged file endpoint `id`'s parser (one rename: a delivery sees the old one or the new one).
-pub fn commit(home: &Path, id: &str) -> anyhow::Result<PathBuf> {
-    let d = dir(home, id);
-    let to = d.join(FILE);
-    std::fs::rename(d.join(format!(".{FILE}.staged")), &to)?;
+/// Make a staged file endpoint `id`'s parser (one rename: a delivery sees the old one or the new one).
+pub fn commit(home: &Path, id: &str, staged: &Path) -> anyhow::Result<PathBuf> {
+    let to = dir(home, id).join(FILE);
+    std::fs::rename(staged, &to)?;
     Ok(to)
 }
 
 /// Remove a staged file the control plane refused; the parser that was there stays.
-pub fn discard(home: &Path, id: &str) {
-    let d = dir(home, id);
-    let _ = std::fs::remove_file(d.join(format!(".{FILE}.staged")));
-    // A folder made only for the refused one goes too.
-    let _ = std::fs::remove_dir(&d);
+pub fn discard(home: &Path, id: &str, staged: &Path) {
+    let _ = std::fs::remove_file(staged);
+    // A folder made only for the refused one goes too (it isn't removed while it holds anything).
+    let _ = std::fs::remove_dir(dir(home, id));
 }
 
 /// Remove endpoint `id`'s parser folder; false when there was none.
@@ -150,13 +150,53 @@ pub async fn run(
             }
             buf
         };
-        // When it exits, whatever it left running goes too: that closes the pipes a helper held open.
-        let waiter = async {
-            let st = child.wait().await;
+        let io = async { tokio::join!(write, read_out, read_err) };
+        tokio::pin!(io);
+        // When it exits, whatever it left running in its group goes too, which closes the pipes a helper held open.
+        // The group is killed while its ID is still certainly the parser's: on Linux before the parser is reaped
+        // (its process stays a zombie until then, so its ID can't be reused); elsewhere only while a pipe is still
+        // held open, by a process of the group that is still alive.
+        #[cfg(target_os = "linux")]
+        let (status, ((), out, err)) = {
+            let exited = exited_unreaped(pid);
+            tokio::pin!(exited);
+            let mut done = None;
+            tokio::select! {
+                _ = &mut exited => {}
+                r = &mut io => {
+                    done = Some(r);
+                    (&mut exited).await;
+                }
+            }
             kill_group();
-            st
+            let r = match done {
+                Some(r) => r,
+                None => io.await,
+            };
+            (child.wait().await, r)
         };
-        let ((), out, err, status) = tokio::join!(write, read_out, read_err, waiter);
+        #[cfg(not(target_os = "linux"))]
+        let (status, ((), out, err)) = {
+            let first = tokio::select! {
+                st = child.wait() => Ok(st),
+                r = &mut io => Err(r),
+            };
+            let (status, done) = match first {
+                Ok(st) => (st, None),
+                Err(r) => (child.wait().await, Some(r)),
+            };
+            let r = match done {
+                Some(r) => r,
+                None => match tokio::time::timeout(Duration::from_millis(200), &mut io).await {
+                    Ok(r) => r,
+                    Err(_) => {
+                        kill_group();
+                        io.await
+                    }
+                },
+            };
+            (status, r)
+        };
         Ok::<_, String>((status.map_err(|e| e.to_string())?, out, err))
     };
     let (status, out, err) = match tokio::time::timeout(timeout, work).await {
@@ -180,6 +220,17 @@ pub async fn run(
         return Err(if tail.is_empty() { how } else { format!("{how}: {tail}") });
     }
     parse_output(&out)
+}
+
+/// When process `pid` has exited, without reaping it: its ID stays its own (a zombie's) until `wait` reaps it.
+#[cfg(target_os = "linux")]
+async fn exited_unreaped(pid: Option<u32>) {
+    use nix::sys::wait::{Id, WaitPidFlag, waitid};
+    let Some(pid) = pid else { return };
+    let _ = tokio::task::spawn_blocking(move || {
+        waitid(Id::Pid(nix::unistd::Pid::from_raw(pid as i32)), WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT)
+    })
+    .await;
 }
 
 /// The events in a parser's output: one JSON object per non-empty line.
@@ -271,16 +322,17 @@ pub async fn local(node: &Node, peer: &fleetlayer_plugin::Peer, caller: &str, p:
         Some("set") => {
             let file = p["file"].as_str().ok_or_else(|| RpcError::invalid_params("file"))?;
             // Staged first: the live parser is replaced only once the control plane agrees.
-            stage(&node.home, &id, Path::new(file)).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            let staged =
+                stage(&node.home, &id, Path::new(file)).map_err(|e| RpcError::invalid_params(e.to_string()))?;
             match peer.request::<_, Value>(method::ENDPOINT_CONFIG, &config(Some(json!({"parser": node.name})))).await {
                 Ok(mut v) => {
-                    let to = commit(&node.home, &id).map_err(|e| RpcError::internal(e.to_string()))?;
+                    let to = commit(&node.home, &id, &staged).map_err(|e| RpcError::internal(e.to_string()))?;
                     tracing::info!(endpoint = %endpoint, %caller, "a webhook parser was attached here");
                     v["installed"] = json!(to);
                     Ok(v)
                 }
                 Err(e) => {
-                    discard(&node.home, &id);
+                    discard(&node.home, &id, &staged);
                     Err(e)
                 }
             }
@@ -434,8 +486,8 @@ echo "{\"summary\":\"from $FLEETLAYER_ENDPOINT in $(basename "$PWD")\",\"body\":
         let home = tempfile::tempdir().unwrap();
         let src = home.path().join("p.py");
         std::fs::write(&src, "print()").unwrap();
-        stage(home.path(), "abc123", &src).unwrap();
-        let to = commit(home.path(), "abc123").unwrap();
+        let staged = stage(home.path(), "abc123", &src).unwrap();
+        let to = commit(home.path(), "abc123", &staged).unwrap();
         assert_eq!(to, home.path().join(".local/state/fleetlayer/parsers/abc123/parser"));
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o700);
@@ -443,10 +495,14 @@ echo "{\"summary\":\"from $FLEETLAYER_ENDPOINT in $(basename "$PWD")\",\"body\":
         // A refused replacement leaves the live parser as it was.
         let newer = home.path().join("new.py");
         std::fs::write(&newer, "print('new')").unwrap();
-        stage(home.path(), "abc123", &newer).unwrap();
-        discard(home.path(), "abc123");
+        // Two at once each get their own staged file.
+        let a = stage(home.path(), "abc123", &newer).unwrap();
+        let b = stage(home.path(), "abc123", &src).unwrap();
+        assert_ne!(a, b);
+        discard(home.path(), "abc123", &a);
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "print()");
-        assert!(!to.with_file_name(".parser.staged").exists());
+        assert!(!a.exists() && b.exists());
+        commit(home.path(), "abc123", &b).unwrap();
         assert!(remove(home.path(), "abc123").unwrap());
         assert!(!remove(home.path(), "abc123").unwrap());
     }

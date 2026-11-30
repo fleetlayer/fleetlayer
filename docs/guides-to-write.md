@@ -733,7 +733,7 @@ managers, machines that sleep.
   `crates/fleetlayer-node/src/parsers.rs`). Design reasons: the parser runs on a node, never in the control plane (it's
   agent code; the node is the trust boundary), reached by a request (`link/parse`) rather than a hidden channel, so raw
   payloads are never stored in the event log; the sender is answered before parsing (GitHub gives up after 10 s);
-  one at a time per endpoint, in order (an alert and its recovery mustn't swap), four at once across endpoints so a
+  one at a time per endpoint, in order (an alert and its recovery mustn't swap), four at once per node so a
   burst can't fork dozens of processes on a small node; a failure becomes a fixed `webhook.parser_failed` event with
   nothing from the delivery (the generic reader's summary is the delivery's own text); kinds the control plane acts on
   (`github.workflow_run` ends commit subscriptions) are refused from parsers; a new owner takes the parser off; only the endpoint's owner node may attach one, since a parser sees raw

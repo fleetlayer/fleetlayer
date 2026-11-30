@@ -31,7 +31,7 @@ use crate::readers::{self, Reader, header};
 const MAX_BODY: usize = 256 * 1024;
 /// Events from one endpoint in a minute before the rest are dropped (a sender in a loop).
 const PER_MINUTE: usize = 120;
-/// Parsers running at once across every endpoint, and the deliveries one endpoint keeps waiting; past that the
+/// Parsers running at once on one node, and the deliveries one endpoint keeps waiting; past that the
 /// generic reader stands in, so a burst can't start dozens of processes on a small node. Each endpoint's deliveries are
 /// parsed one at a time, in the order they came: an alert and its recovery mustn't swap.
 const PARSERS_AT_ONCE: usize = 4;
@@ -47,8 +47,8 @@ pub struct Limits {
     commits: Mutex<()>,
     /// Each endpoint's line of deliveries for its parser, read by one task in order.
     parse_queues: std::sync::Mutex<HashMap<String, tokio::sync::mpsc::Sender<Box<ParseJob>>>>,
-    /// Parsers running now, across every endpoint.
-    parsing: std::sync::OnceLock<tokio::sync::Semaphore>,
+    /// Parsers running now, per node: a node that hangs holds only its own slots, never other nodes' endpoints'.
+    parsing: std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Semaphore>>>,
 }
 
 /// One delivery for an endpoint's parser.
@@ -64,8 +64,13 @@ struct ParseJob {
 }
 
 impl Limits {
-    fn parsing(&self) -> &tokio::sync::Semaphore {
-        self.parsing.get_or_init(|| tokio::sync::Semaphore::new(PARSERS_AT_ONCE))
+    fn parsing(&self, tenant: &str, node: &str) -> Arc<tokio::sync::Semaphore> {
+        self.parsing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((tenant.to_string(), node.to_string()))
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(PARSERS_AT_ONCE)))
+            .clone()
     }
 
     /// Put a delivery in its endpoint's line, started the first time; given back when the line is full.
@@ -246,7 +251,8 @@ fn parse_request(
 
 /// Ask the node that holds an endpoint's parser to read one delivery: its events, or why it couldn't.
 async fn run_parser(job: &ParseJob) -> Result<Vec<fleetlayer_protocol::link::ParsedEvent>, String> {
-    let _running = job.app.hook_limits.parsing().acquire().await.map_err(|e| e.to_string())?;
+    let slots = job.app.hook_limits.parsing(&job.tenant, &job.node);
+    let _running = slots.acquire().await.map_err(|e| e.to_string())?;
     let node = &job.node;
     let peer = job.app.links.peer(&job.tenant, node).await.ok_or_else(|| format!("its node {node} isn't linked"))?;
     let r: fleetlayer_protocol::link::ParseResult = peer
@@ -1558,6 +1564,17 @@ mod tests {
         sh.insert("sentry-hook-resource", "event_alert".parse().unwrap());
         let e = read(&endpoint(Default::default(), false), &sh, &q, &fixture("sentry-event-alert.json"));
         assert!(e[0].dedupe_key.as_deref().unwrap().starts_with("ep1:sentry:1117540176:"), "{:?}", e[0].dedupe_key);
+    }
+
+    #[test]
+    fn parse_slots_are_per_node() {
+        // A node that hangs holds four slots of its own; another node's endpoints keep theirs.
+        let l = Limits::default();
+        let hung = l.parsing("default", "hung");
+        let _held: Vec<_> = (0..PARSERS_AT_ONCE).map(|_| hung.try_acquire().unwrap()).collect();
+        assert!(l.parsing("default", "hung").try_acquire().is_err());
+        assert!(l.parsing("default", "other").try_acquire().is_ok());
+        assert!(l.parsing("another-tenant", "hung").try_acquire().is_ok(), "node names are per tenant");
     }
 
     #[test]
