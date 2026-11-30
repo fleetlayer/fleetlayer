@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.15 (30 November 2026)
+
 - **Fix: a question dismissed with Esc no longer blocks every message.** Claude Code tells no hook when a question,
   a plan or a permission prompt is dismissed with Esc, so the session kept it as its prompt and every say waited on
   it. The Claude Code plugin now watches the transcript for the prompt's tool call to get its result (answered or
