@@ -758,6 +758,50 @@ private struct ToolDetail: View {
     }
 }
 
+/// The tool call a permission prompt asks about: what it is on one line, and what it would run on a tap.
+private struct ToolAsked: View {
+    let tool: BlockedPrompt.Tool
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                open.toggle()
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: tool.command != nil ? "terminal" : "wrench.and.screwdriver")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tool.title).font(.subheadline.weight(.semibold))
+                        if let line = tool.description ?? tool.detail?.split(separator: "\n").first.map(String.init) {
+                            Text(line).font(.footnote).foregroundStyle(.secondary).lineLimit(open ? nil : 1)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    if tool.detail != nil {
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(tool.detail == nil)
+            .accessibilityHint(open ? "Hides the command" : "Shows the command")
+            if open, let detail = tool.detail {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(detail).font(.caption.monospaced()).textSelection(.enabled)
+                        .fixedSize(horizontal: true, vertical: true)
+                        .padding(10)
+                }
+                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityIdentifier("command")
+            }
+        }
+    }
+}
+
 /// What a blocked session is asking, with its options as buttons.
 private struct PromptView: View {
     @Environment(AppModel.self) private var model
@@ -778,8 +822,14 @@ private struct PromptView: View {
                     Text("Answer this one in its terminal.").font(.caption).foregroundStyle(.secondary)
                 }
             case .permission:
-                Text("Wants to run \(prompt.tool?.name ?? "a tool")").font(.subheadline.weight(.semibold))
+                if let tool = prompt.tool {
+                    ToolAsked(tool: tool)
+                } else {
+                    Text("Tool call").font(.subheadline.weight(.semibold))
+                }
                 options(prompt.options)
+                // The node reads the choices off the session's screen a moment after the prompt shows.
+                if prompt.options.isEmpty { Text("Answer this one in its terminal.").font(.caption).foregroundStyle(.secondary) }
             case .plan:
                 Text("Plan to approve").font(.subheadline.weight(.semibold))
                 if let plan = prompt.plan { Text(plan).font(.footnote).lineLimit(12) }

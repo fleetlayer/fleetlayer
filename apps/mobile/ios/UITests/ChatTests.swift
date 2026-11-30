@@ -231,6 +231,20 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(app.buttons["Add a picture"].exists, "pictures are offered for a node that would refuse them")
     }
 
+    func testAPermissionPromptShowsItsCommandAndTakesAnAnswer() {
+        app.navigationBars.buttons.firstMatch.tap()
+        let row = text("deploy")
+        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(text("Bash command").waitForExistence(timeout: 4))
+        XCTAssertTrue(text("Make the guide's example").exists, "what the command is for isn't shown")
+        XCTAssertFalse(text("python3").exists, "the whole command shows before it's asked for")
+        text("Bash command").tap()
+        XCTAssertTrue(text("python3").waitForExistence(timeout: 2), "the command didn't open")
+        app.buttons["Yes"].tap()
+        XCTAssertTrue(text("Bash command").waitForNonExistence(timeout: 4), "the prompt stayed after its answer")
+    }
+
     func testClaudeUsageShowsEachAccountsAllowances() {
         app.navigationBars.buttons.firstMatch.tap()
         app.tabBars.buttons["Usage"].tap()

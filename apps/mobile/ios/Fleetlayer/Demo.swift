@@ -40,6 +40,8 @@ nonisolated enum Demo {
         nonisolated(unsafe) private static var viewRev = 0
         nonisolated(unsafe) private static var rev = 1
         nonisolated(unsafe) private static var working = false
+        /// Whether the session that asks for permission still does.
+        nonisolated(unsafe) private static var asking = true
         private static let step: UInt64 = 1000
         private var stopped = false
 
@@ -157,6 +159,13 @@ nonisolated enum Demo {
                     Self.rev += 1
                     return (200, ["done": "unqueued", "text": text])
                 }
+            case ("POST", "/v1/sessions/answer"):
+                return Self.locked {
+                    guard Self.asking else { return (409, ["error": "conflict", "message": "That prompt is gone."]) }
+                    Self.asking = false
+                    Self.rev += 1
+                    return (200, ["done": "answered"])
+                }
             case ("POST", "/v1/sessions/send-now"):
                 return Self.locked {
                     guard !Self.docsQueue.isEmpty else { return (409, ["error": "conflict", "message": "Nothing is queued."]) }
@@ -240,6 +249,23 @@ nonisolated enum Demo {
             for (i, name) in names.enumerated() {
                 sessions.append(session(i % 2 == 0 ? "server" : "studio", name, ["done", "idle", "working"][i % 3], i + 2, Double(i) * 900, unread: i % 4 == 0))
             }
+            // One that stopped to ask whether it may run a command.
+            var deploy = session("server", "deploy", asking ? "blocked" : "working", names.count + 2, 30)
+            if asking, var meta = deploy["meta"] as? [String: Any] {
+                meta["prompt"] = [
+                    "id": "ask-1", "kind": "permission", "source": "hook", "optionsFrom": "screen",
+                    "tool": [
+                        "name": "Bash",
+                        "input": [
+                            "command": "cd site/content && python3 - <<'EOF'\np = 'guide.md'\ns = open(p).read()\nopen(p, 'w').write(s.replace('$HOME', '$$HOME'))\nEOF\ngrep -n HOME guide.md | head",
+                            "description": "Make the guide's example read its variables at run time",
+                        ],
+                    ],
+                    "options": [["n": 1, "label": "Yes"], ["n": 2, "label": "No"]],
+                ]
+                deploy["meta"] = meta
+            }
+            sessions.append(deploy)
             return [
                 "etag": "e\(rev)",
                 "nodes": [

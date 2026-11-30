@@ -75,6 +75,24 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
 }
 
 @Suite struct WhatAMessageSays {
+    @Test func aPermissionPromptSaysWhatItWouldRun() throws {
+        let json = """
+            {"id":"p1","kind":"permission","tool":{"name":"Bash","input":{"command":"cd docs && make\\nls","description":"Build the docs"}},
+             "options":[{"n":1,"label":"Yes"},{"n":2,"label":"No"}]}
+            """
+        let prompt = try JSONDecoder().decode(BlockedPrompt.self, from: Data(json.utf8))
+        #expect(prompt.tool?.title == "Bash command")
+        #expect(prompt.tool?.description == "Build the docs")
+        #expect(prompt.tool?.detail == "cd docs && make\nls")
+        #expect(prompt.options.map(\.label) == ["Yes", "No"])
+        // A file's call is named by its file; an input too long to send comes as its start; none at all still reads.
+        let edit = try JSONDecoder().decode(BlockedPrompt.Tool.self, from: Data(#"{"name":"Edit","input":{"file_path":"/home/sam/notes.md"}}"#.utf8))
+        #expect(edit.title == "Edit notes.md")
+        let long = try JSONDecoder().decode(BlockedPrompt.Tool.self, from: Data(#"{"name":"Bash","input":{"truncated":true,"preview":"{\"command\":\"echo"}}"#.utf8))
+        #expect(long.detail == #"{"command":"echo"#)
+        #expect(try JSONDecoder().decode(BlockedPrompt.Tool.self, from: Data(#"{"name":"WebFetch"}"#.utf8)).title == "WebFetch")
+    }
+
     @Test func theLineANodeTypesForPicturesIsLeftOut() {
         #expect(spoken("Testing sending a picture\nPicture (kept for 30 days):[Image #12]") == "Testing sending a picture")
         #expect(spoken("Two\nPictures (kept for 30 days):[Image #3] [Image #4]") == "Two")

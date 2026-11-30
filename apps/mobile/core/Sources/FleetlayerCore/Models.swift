@@ -175,8 +175,50 @@ public struct BlockedPrompt: Decodable, Equatable, Sendable, Identifiable {
         /// The option that takes free text, when there is one.
         public var other: Int?
     }
+    /// The tool call a permission prompt asks about: its name, and what of its input a person reads to decide.
     public struct Tool: Decodable, Equatable, Sendable {
         public var name: String
+        /// A shell command, whole, as the harness would run it.
+        public var command: String?
+        /// The harness's own line about what the call is for.
+        public var description: String?
+        /// The file a call reads or changes.
+        public var file: String?
+        /// The start of an input too long to send whole.
+        public var preview: String?
+
+        private enum Keys: String, CodingKey { case name, input }
+        private enum Input: String, CodingKey { case command, description, filePath = "file_path", path, preview }
+
+        public init(name: String, command: String? = nil, description: String? = nil, file: String? = nil) {
+            self.name = name
+            self.command = command
+            self.description = description
+            self.file = file
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+            guard let input = try? c.nestedContainer(keyedBy: Input.self, forKey: .input) else { return }
+            let text = { (key: Input) in (try? input.decodeIfPresent(String.self, forKey: key)) ?? nil }
+            command = text(.command)
+            description = text(.description)
+            file = text(.filePath) ?? text(.path)
+            preview = text(.preview)
+        }
+
+        /// What the call is, in a few words: "Bash command", "Edit notes.md", else the tool's name.
+        public var title: String {
+            if name == "Bash" || (name.isEmpty && command != nil) { return "Bash command" }
+            if let file, !file.isEmpty {
+                return "\(name) \(file.split(separator: "/").last.map(String.init) ?? file)"
+            }
+            return name.isEmpty ? "Tool call" : name
+        }
+
+        /// What it would run or change, to read before answering.
+        public var detail: String? { [command, file, preview].lazy.compactMap { $0 }.first { !$0.isEmpty } }
     }
 
     public var id: String
