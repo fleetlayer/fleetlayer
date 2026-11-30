@@ -1134,6 +1134,10 @@ pub enum SessionAction {
     /// running work carries on in the background. Only while it works with a message queued, no prompt or menu
     /// showing and nothing typed. The same verbs as [`SessionAction::Interrupt`].
     SendNow,
+    /// Take back what a say left in its input box (typed, not submitted), for the person who gave that message up.
+    /// Only from the control plane, for a signed-in person (`POST /v1/sessions/withdraw`), checked as their `attach`.
+    /// `done`: `withdrawn`, `gone` (not there any more) or `nothing`.
+    Withdraw,
 }
 
 /// The longest text a person says in a session.
@@ -1179,6 +1183,7 @@ impl SessionAction {
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",
             SessionAction::Interrupt | SessionAction::SendNow => "interrupt",
+            SessionAction::Withdraw => "attach",
         }
     }
 

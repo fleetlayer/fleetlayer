@@ -1178,6 +1178,19 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): 
                 Begin::Other => {
                     return Err((StatusCode::BAD_REQUEST, "this messageId was used for another session".into()));
                 }
+                Begin::Gone(state) => {
+                    let message = if state == "withdrawn" {
+                        "you withdrew this message: it isn't sent again".to_string()
+                    } else {
+                        format!(
+                            "this message waited in {}'s input line too long, or was sent or cleared there: send it \
+                             again if it still applies",
+                            s.to
+                        )
+                    };
+                    let body = json!({"error": "left_gone", "message": message});
+                    return Err((StatusCode::CONFLICT, body.to_string()));
+                }
             }
         }
         if let Some(expected) = s.if_status_changed_at.as_deref()
@@ -1188,16 +1201,30 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): 
             }
             return Err(e);
         }
-        let done = crate::route::say_as_person(&app, DEFAULT_TENANT, &device.who(), &s.to, &s.text).await;
-        if let Some(id) = id
-            && let Err(e) = crate::sends::finish(&app.db, DEFAULT_TENANT, &device.person, id, &done).await
-        {
-            tracing::error!("recording how message {id} went: {e}");
-        }
+        // In a task of its own: a phone that hangs up mid-say (a network change, the app sent to the background)
+        // drops this request, but the say carries on at the node, so its outcome is still recorded and a repeat of
+        // the same ID gets it.
+        let (app2, who, to, text) = (app.clone(), device.who(), s.to.clone(), s.text.clone());
+        let (person, id2) = (device.person.clone(), id.map(str::to_string));
+        let task = tokio::spawn(async move {
+            let done = crate::route::say_as_person(&app2, DEFAULT_TENANT, &who, &to, &text).await;
+            if let Some(id) = id2
+                && let Err(e) = crate::sends::finish(&app2.db, DEFAULT_TENANT, &person, &id, &done).await
+            {
+                tracing::error!("recording how message {id} went: {e}");
+            }
+            done
+        });
+        let done = task.await.map_err(|e| internal(e.into()))?;
         return Ok(Json(serde_json::to_value(done.map_err(rpc_status)?).unwrap_or_default()));
     }
     let (tenant, who) = acting_person(&app, &headers, "says something in a session", &s.to).await?;
-    let done = crate::route::say_as_person(&app, &tenant, &who, &s.to, &s.text).await.map_err(rpc_status)?;
+    // As above: the outcome is recorded (the audit's "carried out" or "failed") even if the caller hangs up.
+    let app2 = app.clone();
+    let done = tokio::spawn(async move { crate::route::say_as_person(&app2, &tenant, &who, &s.to, &s.text).await })
+        .await
+        .map_err(|e| internal(e.into()))?
+        .map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
 
@@ -1268,6 +1295,57 @@ pub async fn post_send_now(State(app): State<Arc<App>>, headers: HeaderMap, Json
     let (tenant, who) = acting_person(&app, &headers, "sends queued messages now", &i.to).await?;
     let done = crate::route::send_now_as_person(&app, &tenant, &who, &i.to).await.map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct PostWithdraw {
+    /// `<tab>@<node>`.
+    to: String,
+    #[serde(rename = "messageId")]
+    message_id: String,
+}
+
+/// `POST /v1/sessions/withdraw` `{to, messageId}`: the person gives up a message of theirs that a say typed into the
+/// session's input box and didn't submit (`left`, or its outcome unknown): the node takes its text back out, and the
+/// ID is never sent again. From the person's own device. `{done}`: `withdrawn`, `gone` (not in the box any more) or
+/// `nothing` (nothing of it was typed). 409 `delivered` when it went in, `in_flight` while a try is on its way.
+pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json(w): Json<PostWithdraw>) -> ApiResult {
+    let device = crate::devices::of(&app, &headers)
+        .await?
+        .ok_or((StatusCode::UNAUTHORIZED, "a device token is needed".to_string()))?;
+    if !crate::sends::valid_id(&w.message_id) {
+        return Err((StatusCode::BAD_REQUEST, "messageId is 8 to 64 letters, digits, - or _".into()));
+    }
+    let tenant = DEFAULT_TENANT;
+    let known = crate::sends::state(&app.db, tenant, &device.person, &w.message_id).await.map_err(internal)?;
+    let conflict = |error: &str, message: &str| {
+        Err((StatusCode::CONFLICT, json!({"error": error, "message": message}).to_string()))
+    };
+    match known.as_ref().map(|(target, state)| (target.as_str(), state.as_str())) {
+        Some((target, _)) if target != w.to => {
+            return Err((StatusCode::BAD_REQUEST, "this messageId was for another session".into()));
+        }
+        Some((_, "sent")) => return conflict("delivered", "it was delivered already"),
+        Some((_, "sending")) => return conflict("in_flight", "a try of it is on its way: wait for its answer"),
+        Some((_, "withdrawn")) => return Ok(Json(json!({"done": "withdrawn"}))),
+        _ => {}
+    }
+    tracing::info!(person = %device.handle, device = %device.id, to = %w.to, "a person withdraws a message");
+    // Nothing of it was typed (never remembered, or freed by a refusal): only remembered as given up. In a task of
+    // its own, so a phone that hangs up still has it recorded.
+    let (app2, who, person) = (app.clone(), device.who(), device.person.clone());
+    let task = tokio::spawn(async move {
+        let done = match known {
+            None => "nothing".to_string(),
+            Some(_) => crate::route::withdraw_as_person(&app2, tenant, &who, &w.to).await?.done,
+        };
+        crate::sends::mark(&app2.db, tenant, &person, &w.message_id, &w.to, "withdrawn")
+            .await
+            .map_err(|e| fleetlayer_protocol::rpc::RpcError::internal(e.to_string()))?;
+        Ok::<_, fleetlayer_protocol::rpc::RpcError>(done)
+    });
+    let done = task.await.map_err(|e| internal(e.into()))?.map_err(rpc_status)?;
+    Ok(Json(json!({"done": done})))
 }
 
 #[derive(Debug, serde::Deserialize)]

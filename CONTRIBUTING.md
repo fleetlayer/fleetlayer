@@ -16,6 +16,16 @@ both.
 - **No GPL or AGPL code,** not even a snippet. Apache 2.0 and MIT code can be borrowed with its notice kept and an
   entry in [NOTICE](NOTICE).
 
+## Changing how a person's message reaches a session
+
+Typing a person's words into a live agent's terminal is the most fragile path in Fleetlayer: a prompt can draw, a
+turn can end, someone can be typing, all in the moment between two keys. Unit tests (`act::live_tests` in
+`fleetlayer-node`) cover each case against a scripted screen; before changing this path, also run `scripts/say-rig`
+on a machine with a node, herdr and Claude Code. It starts a disposable session, sends messages the way the phone
+does at the worst moments (two messages just as a turn ends, during a long step, behind a person's draft, while a
+question form shows, with the tab focused) and fails if any message is lost, arrives twice or out of order. Its
+header says how to set up the person and token it speaks as.
+
 ## Add your plugin to the directory
 
 A plugin of your own needs no fork of Fleetlayer and no change here: it's a separate program the node starts. To list

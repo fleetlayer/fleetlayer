@@ -240,6 +240,11 @@ pub struct Control {
     token: String,
 }
 
+/// An error answer's reason word (`data.reason`, from the node), if it has one.
+fn error_reason(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body).ok().and_then(|v| v["data"]["reason"].as_str().map(str::to_string))
+}
+
 /// An error answer's message: a JSON-RPC error's `message`, or the text.
 fn error_text(body: &str) -> String {
     serde_json::from_str::<Value>(body)
@@ -286,6 +291,11 @@ impl Control {
     }
 
     async fn post(&self, path: &str, person: &str, body: &Value) -> Result<Value, (u16, String)> {
+        self.post_raw(path, person, body).await.map_err(|(status, body)| (status, error_text(&body)))
+    }
+
+    /// [`Control::post`], with an error's whole body.
+    async fn post_raw(&self, path: &str, person: &str, body: &Value) -> Result<Value, (u16, String)> {
         let res = self
             .http
             .post(format!("{}{path}", self.url))
@@ -300,17 +310,19 @@ impl Control {
         if (200..300).contains(&status) {
             Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
         } else {
-            Err((status, error_text(&text)))
+            Err((status, text))
         }
     }
 
     /// Says `text` in session `to` as the person `sub`, from a page.
     pub async fn say(&self, sub: &str, to: &str, text: &str) -> Said {
-        match self.post("/v1/sessions/say", sub, &json!({"to": to, "text": text, "from": "a page"})).await {
+        match self.post_raw("/v1/sessions/say", sub, &json!({"to": to, "text": text, "from": "a page"})).await {
             Ok(_) => Said::Sent,
             Err((0, e)) => Said::Later(e),
-            Err((409 | 429 | 503 | 500..=599, e)) => Said::Later(e),
-            Err((_, e)) => Said::Refused(e),
+            // It waited in the session's input line too long and was taken out: the person decides, not a retry.
+            Err((409, body)) if error_reason(&body).as_deref() == Some("left_gone") => Said::Refused(error_text(&body)),
+            Err((409 | 429 | 503 | 500..=599, body)) => Said::Later(error_text(&body)),
+            Err((_, body)) => Said::Refused(error_text(&body)),
         }
     }
 

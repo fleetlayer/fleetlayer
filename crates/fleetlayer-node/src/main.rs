@@ -19,6 +19,7 @@ mod me;
 mod pages;
 mod plugins;
 mod readings;
+mod says;
 mod secrets;
 mod service;
 mod sessions;
@@ -119,6 +120,8 @@ pub struct Node {
     pub skills: skills::Report,
     /// Role windows: hooks from `windows:` in node.yaml, and the open windows (`crate::window`).
     pub windows: window::Windows,
+    /// What says left in input boxes, and how says have gone (`says.rs`).
+    pub says: says::Says,
 }
 
 #[cfg(test)]
@@ -155,6 +158,7 @@ impl Node {
             secrets: secrets::Secrets::new(home.into()),
             skills: Default::default(),
             windows: window::Windows::new(vec![]),
+            says: says::Says::new(home.join(".local/state/fleetlayer")),
         })
     }
 }
@@ -272,6 +276,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         secrets: secrets::Secrets::new(config::home()),
         skills: skills::at_start(cfg.skills, &config::home(), env!("CARGO_PKG_VERSION")),
         windows: window::Windows::new(cfg.windows.clone()),
+        says: says::Says::new(config::home().join(".local/state/fleetlayer")),
     });
     tracing::info!(node = %node.name, machine = %node.machine, plugins = node.plugins.len(), "fleetlayer-node starting");
     for p in &node.plugins {

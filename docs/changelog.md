@@ -23,6 +23,15 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **What a person says is delivered once, in order, or they're told why.** A say that leaves its text in a session's
+  input box (a prompt showed before Enter) is finished by the next try within two minutes (Enter only), taken back
+  after that, and never left to block the next message; text that isn't Fleetlayer's is never touched, and the
+  refusal says plainly to send or clear it in the terminal. Every refusal says how far it got (`data.typed`) and why
+  (`data.reason`); the control plane keeps each message's state (`left`, `gone`, `withdrawn`), a repeat that crosses
+  a try still on its way gets that try's answer, and `POST /v1/sessions/withdraw` gives up a message that was left.
+  The node reports `says.outcomes` per session and a health problem when says keep failing. Apps no longer send
+  `ifStatusChangedAt` with a say: a working session queues it, so the phone's "the chat has moved on" question is
+  asked less.
 - **The mark's blue is `#3c8ee0`**, in place of v0.4.12's `#7eb9e2`: the site, the dashboard, the sign-in pages, the
   favicons and the iOS app icon. Its shape is unchanged.
 - **An agent can show the person an image.** A line of an agent's message that is only a Markdown image with an

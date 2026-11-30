@@ -335,7 +335,21 @@ offers `esc to interrupt`. When a prompt shows while it types, nothing more is p
 goes in is the ordinary idle case: Enter goes once the box, read again, still holds exactly the text. A say that
 stops before Enter for any other reason takes its own text back out (one backspace per character, or one for Claude Code's
 `[Pasted text #1 +3 lines]` pill, only while the box holds exactly what the say put there and no prompt or menu
-shows), so it never leaves text that blocks the next say. This is the person speaking: an agent
+shows), so it never leaves text that blocks the next say.
+
+What a say can't take back (a prompt showed before Enter, the box read something else) the node remembers, per
+session, in its state folder (mode 0600, removed once resolved, never logged). The next say of the same text within
+two minutes presses only Enter, after every check; an older one is taken back and refused as `left_gone`, so the
+person decides rather than a message going in long after it was written. While it's fresh, a different message is
+refused as `earlier_left` (messages go in order). Text in the box that no say left is never touched: the refusal
+says "There's unsent text in review's input line that Fleetlayer didn't put there: send or clear it in its
+terminal". Every refusal says how far it got and why, in its error's `data`: `typed` is `none`, `taken_back`,
+`left` (in the box, finished by the next try) or `unknown` (Enter was sent and didn't answer), and `reason` one of
+`working`, `prompt`, `menu`, `typing`, `earlier_left`, `left_gone`, `digit_while_working`, `state_unknown`,
+`screen_changed`, `deadline`, `paste_failed`, `harness`. The node counts each say's outcome per session (the
+`says.outcomes` reading: `said`, `queued`, `left`, `takenBack`, `gone`, `refused`, with `failingSince` and
+`lastReason`), and says to a session that keep failing for over two minutes, for a reason nobody is expected to wait
+out (not `working` or `prompt`), are a problem on the node's health. This is the person speaking: an agent
 treats it as an instruction from them (an approval, a decision), which is why only a person can do it. It takes a
 delegate token acting for a signed-in person (`Fleetlayer-Person`, as the dashboard sends), is checked as that
 person's `attach` on the session, and is audited as them with the exact text. No node, plugin, agent or service can
@@ -372,11 +386,19 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   - `messageId` (8 to 64 letters, digits, `-` or `_`; the app makes one per message): the message is typed at most
     once. A repeat with the same ID gets the first answer again with `repeat: true`; if the first try's outcome
     isn't known (no answer came back from the node), 409 `{"error": "outcome_unknown"}` and nothing is typed. A
-    refusal that typed nothing (the session is working, the node is offline) leaves the ID free to try again. IDs
-    are the person's, on all their devices, and remembered for a week.
+    repeat that arrives while the first try is still on its way waits for its outcome (up to 40 s). A refusal that
+    typed nothing or took its text back (`data.typed` `none` or `taken_back`) leaves the ID free to try again; one
+    that left its text in the box (`left`) keeps it for the next try, which the node finishes with Enter; a message
+    that waited too long (`left_gone`) or that the person withdrew answers 409 `{"error": "left_gone"}` from then on,
+    and the person decides (send it again as a new message, or drop it). IDs are the person's, on all their devices,
+    and remembered for a week.
   - `ifStatusChangedAt` (the session's `statusChangedAt` as the app last saw it): said only if the session hasn't
-    changed status since, else 409 `{"error": "moved_on", "statusChangedAt": …}`: the person wrote it before the
-    session took another turn, and decides again.
+    changed status since, else 409 `{"error": "moved_on", "statusChangedAt": …}`. Apps leave it out now: a session
+    that works queues what's said, as Claude Code does what the person types ahead.
+- `POST /v1/sessions/withdraw` `{to, messageId}` gives up a message of theirs that a say typed and left in the box:
+  the node takes its text back out (only while the box holds exactly that text), and the ID is never sent again.
+  `{done}`: `withdrawn`, `gone` (not in the box any more: sent or cleared in the terminal) or `nothing`; 409
+  `delivered` or `in_flight`. Checked as the person's `attach` and audited.
 - `POST /v1/sessions/interrupt` `{to}` stops the session's turn (the Stop button) and `POST /v1/sessions/send-now`
   `{to}` has it read its queued messages now (Send now), as above: checked as the person's `attach`, rate-limited
   like a say and audited as them. 200 with `{node, sessionId, tab, done}`; 409 (a `-32012` error) when it can't be

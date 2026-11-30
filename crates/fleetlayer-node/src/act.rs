@@ -33,7 +33,7 @@ pub async fn act(
     why: Option<String>,
     caller: String,
 ) -> Result<SessionActed, RpcError> {
-    if matches!(action, SessionAction::Say { .. }) {
+    if matches!(action, SessionAction::Say { .. } | SessionAction::Withdraw) {
         return Err(RpcError::refused(
             "only a signed-in person can say something in a session, through the control plane: nothing on a node can",
         ));
@@ -53,7 +53,7 @@ pub async fn act(
                 SessionAction::Command { .. } => l::method::SESSION_COMMAND,
                 SessionAction::Interrupt => l::method::SESSION_INTERRUPT,
                 SessionAction::SendNow => l::method::SESSION_SEND_NOW,
-                SessionAction::Say { .. } => unreachable!("refused above"),
+                SessionAction::Say { .. } | SessionAction::Withdraw => unreachable!("refused above"),
             };
             let req = SessionActRequest { node: t.into(), session: name.into(), action, caller, justification: why };
             peer.request_within(method, &req, Duration::from_secs(40)).await.map_err(|e| {
@@ -104,7 +104,7 @@ pub(crate) async fn here(
     // What's typed in starts the session's next turn, for whoever asked: noted first, so the harness seeing it as
     // typed doesn't make it a person's.
     let detail = match &action {
-        SessionAction::Close | SessionAction::Interrupt | SessionAction::SendNow => None,
+        SessionAction::Close | SessionAction::Interrupt | SessionAction::SendNow | SessionAction::Withdraw => None,
         SessionAction::Answer { .. } => Some("answered"),
         SessionAction::Command { .. } => Some("command"),
         SessionAction::Say { .. } => Some("typed"),
@@ -140,7 +140,8 @@ pub(crate) async fn here(
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
-            type_in(node, &peer, &session, &command, false, deadline).await?;
+            let progress = Progress::default();
+            type_in(node, &peer, &session, &command, false, deadline, false, &progress).await?;
             tracing::info!(
                 session = %session.session_id, tab = ?session.tab(), %caller, %command, "typed a slash command"
             );
@@ -167,10 +168,37 @@ pub(crate) async fn here(
             // Claude Code queues what's typed while it works, as it does for the person typing ahead.
             let queues = session.meta.harness.as_deref().unwrap_or("claude") == "claude";
             let working = session.meta.status == Some(ext::Status::Working);
-            type_in(node, &peer, &session, &text, queues, deadline).await?;
+            let r = say_into(node, &peer, &session, &text, queues, deadline).await;
+            // Counted for the `says.outcomes` reading and the node's health: never the text.
+            let (outcome, reason) = match &r {
+                Ok(()) => (if working { "queued" } else { "said" }, None),
+                Err(e) => {
+                    let d = e.data.as_ref();
+                    let reason = d.and_then(|d| d["reason"].as_str()).map(str::to_string);
+                    let outcome = match (d.and_then(|d| d["typed"].as_str()), reason.as_deref()) {
+                        (_, Some("left_gone")) => "gone",
+                        (Some("left" | "unknown"), _) => "left",
+                        (Some("taken_back"), _) => "taken_back",
+                        _ => "refused",
+                    };
+                    (outcome, reason)
+                }
+            };
+            let reading = node.says.record(&session.session_id, session.tab(), outcome, reason.as_deref());
+            crate::readings::publish(node, &json!({"readings": [reading]})).await;
+            tracing::info!(
+                session = %session.session_id, tab = ?session.tab(), %caller, working, outcome, reason = ?reason,
+                "a person's say"
+            );
+            r?;
             node.registry.note_said(&session.session_id, &crate::plugins::queued_text(node, &text, false), caller);
-            tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, working, "typed what a person said");
             if working { "queued" } else { "said" }
+        }
+        // Only from the control plane, for the person whose message it was.
+        SessionAction::Withdraw => {
+            let done = withdraw(node, &peer, &session).await?;
+            tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, done, "withdrew a say");
+            done
         }
     };
     Ok(SessionActed {
@@ -242,6 +270,157 @@ fn in_time(deadline: std::time::Instant, name: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// How far a say got, for its outcome (`data.typed` on a refusal): nothing typed, its text in the input box, the text
+/// taken back out, or Enter sent (the key may or may not have landed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Typed {
+    Nothing = 0,
+    InBox = 1,
+    TakenBack = 2,
+    EnterSent = 3,
+}
+
+/// A say's [`Typed`], set as it goes (shared with the closures that stop it).
+#[derive(Default)]
+pub(crate) struct Progress(std::sync::atomic::AtomicU8);
+
+impl Progress {
+    fn set(&self, t: Typed) {
+        self.0.store(t as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn get(&self) -> Typed {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Typed::InBox,
+            2 => Typed::TakenBack,
+            3 => Typed::EnterSent,
+            _ => Typed::Nothing,
+        }
+    }
+}
+
+impl Typed {
+    fn word(self) -> &'static str {
+        match self {
+            Typed::Nothing => "none",
+            Typed::InBox => "left",
+            Typed::TakenBack => "taken_back",
+            Typed::EnterSent => "unknown",
+        }
+    }
+}
+
+/// `e` with the one word an app can act on (`data.reason`): `working`, `prompt`, `menu`, `typing`, `earlier_left`,
+/// `left_gone`, `digit_while_working`, `state_unknown`, `screen_changed`, `deadline`...
+fn why(reason: &str, mut e: RpcError) -> RpcError {
+    let mut data = e.data.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    data["reason"] = json!(reason);
+    e.data = Some(data);
+    e
+}
+
+/// Say `text` in a session, finishing or taking back what an earlier say left in its input box first
+/// (`says.rs`), and answer with how far it got on a refusal (`data.typed`: `none`, `taken_back`, `left` with the
+/// text kept for the next try, or `unknown` when Enter was sent but didn't answer).
+///
+/// What an earlier say left there: the same text again within two minutes is finished (Enter only, after every
+/// guard); older, it's taken back, and the same text is refused as `left_gone` so the person decides; while it's
+/// fresh, a different message is refused as `earlier_left` (messages go in order: the earlier one is retried or
+/// withdrawn first).
+async fn say_into(
+    node: &Node,
+    peer: &fleetlayer_plugin::Peer,
+    session: &Session,
+    text: &str,
+    while_working: bool,
+    deadline: std::time::Instant,
+) -> Result<(), RpcError> {
+    let name = session.tab().unwrap_or(&session.session_id);
+    let id = &session.session_id;
+    let typed = |word: &str, mut e: RpcError| {
+        let mut data = e.data.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
+        data["typed"] = json!(word);
+        e.data = Some(data);
+        e
+    };
+    let mut adopt = false;
+    if let Some(l) = node.says.left(id) {
+        let shown = screen(peer, session.manager_session_id(), true).await.map_err(|e| typed("none", e))?;
+        match input_line(&shown) {
+            // Gone from the box (sent or cleared in the terminal): nothing of ours is left.
+            Some(t) if t.is_empty() => node.says.clear_left(id),
+            Some(t) if !menu_showing(&shown) && backspaces_for(&t, &l.text).is_some() => {
+                if l.fresh(jiff::Timestamp::now()) {
+                    if l.text != text {
+                        return Err(typed(
+                            "none",
+                            why(
+                                "earlier_left",
+                                busy(format!(
+                                    "An earlier message is waiting in {name}'s input line and goes first; withdraw \
+                                     it to send this one"
+                                )),
+                            ),
+                        ));
+                    }
+                    adopt = true;
+                } else {
+                    let cleared = take_back(node, peer, session, &l.text).await;
+                    if cleared {
+                        node.says.clear_left(id);
+                    }
+                    if l.text == text || !cleared {
+                        let what = if cleared { "was taken out" } else { "is still there: clear it in its terminal" };
+                        return Err(typed(
+                            if cleared { "taken_back" } else { "left" },
+                            why(
+                                "left_gone",
+                                busy(format!(
+                                    "A message waited in {name}'s input line for over two minutes without going in, \
+                                     and {what}: send it again if it still applies"
+                                )),
+                            ),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let progress = Progress::default();
+    let r = type_in(node, peer, session, text, while_working, deadline, adopt, &progress).await;
+    match (&r, progress.get()) {
+        (Ok(()), _) | (Err(_), Typed::TakenBack) => node.says.clear_left(id),
+        (Err(_), Typed::InBox | Typed::EnterSent) => node.says.set_left(id, text),
+        (Err(_), Typed::Nothing) => {}
+    }
+    r.map_err(|e| typed(progress.get().word(), e))
+}
+
+/// Take back what a say left in a session's input box, for the person who gave that message up. `withdrawn` when it
+/// came out, `gone` when it isn't there any more (sent or cleared in the terminal), `nothing` when no say left
+/// anything there.
+async fn withdraw(node: &Node, peer: &fleetlayer_plugin::Peer, session: &Session) -> Result<&'static str, RpcError> {
+    let name = session.tab().unwrap_or(&session.session_id);
+    let id = &session.session_id;
+    let Some(l) = node.says.left(id) else { return Ok("nothing") };
+    if take_back(node, peer, session, &l.text).await {
+        node.says.clear_left(id);
+        return Ok("withdrawn");
+    }
+    let shown = screen(peer, session.manager_session_id(), true).await?;
+    match input_line(&shown) {
+        Some(t) if backspaces_for(&t, &l.text).is_some() => Err(why(
+            "prompt",
+            busy(format!("{name} is showing a prompt or menu, so its text couldn't be taken out yet: try again")),
+        )),
+        _ => {
+            node.says.clear_left(id);
+            Ok("gone")
+        }
+    }
+}
+
 /// Type `text` into an idle session with an empty input line (or a working one, with `while_working`: the agent
 /// queues it), and press Enter once the line reads back as it. Text of several lines goes in as one bracketed paste:
 /// its newlines stay in the input box.
@@ -253,6 +432,7 @@ fn in_time(deadline: std::time::Instant, name: &str) -> Result<(), RpcError> {
 /// footer no longer offers "esc to interrupt" (the turn may have ended while the text went in), the screen is read
 /// once more and Enter goes only if the box still holds exactly the text. What's left is the moment between the last
 /// read and Enter. A say that stops before Enter for another reason takes its own text back out ([`take_back`]).
+#[allow(clippy::too_many_arguments)]
 async fn type_in(
     node: &Node,
     peer: &fleetlayer_plugin::Peer,
@@ -260,42 +440,57 @@ async fn type_in(
     text: &str,
     while_working: bool,
     deadline: std::time::Instant,
+    adopt: bool,
+    progress: &Progress,
 ) -> Result<(), RpcError> {
     let name = session.tab().unwrap_or(&session.session_id);
     let working = session.meta.status == Some(ext::Status::Working);
     let harness = session.meta.harness.as_deref().unwrap_or("claude");
     // Busy, not refused: it goes once the session is idle (a page's chat and the phone try again then).
-    if working && while_working && text.trim_start().starts_with(|c: char| c.is_ascii_digit()) {
-        return Err(busy(format!(
-            "{name} is working, and a message starting with a digit could pick an option of a prompt that shows in \
-             the same moment, so it goes once it's idle"
-        )));
+    if working && while_working && !adopt && text.trim_start().starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(why(
+            "digit_while_working",
+            busy(format!(
+                "{name} is working, and a message starting with a digit could pick an option of a prompt that shows \
+                 in the same moment, so it goes once it's idle"
+            )),
+        ));
     }
     match session.meta.status {
         Some(ext::Status::Idle | ext::Status::Done) => {}
         Some(ext::Status::Working) if while_working => {}
-        Some(ext::Status::Working) => return Err(busy(format!("{name} is working: try when it's idle"))),
-        Some(ext::Status::Blocked) => {
-            return Err(busy(format!("{name} is waiting on a prompt: answer it first")));
+        Some(ext::Status::Working) => {
+            return Err(why("working", busy(format!("{name} is working, so it goes once it's idle"))));
         }
-        _ => return Err(busy(format!("{name}'s state isn't known, so nothing was typed"))),
+        Some(ext::Status::Blocked) => {
+            return Err(why("prompt", busy(format!("{name} is waiting on a prompt: answer it first"))));
+        }
+        _ => return Err(why("state_unknown", busy(format!("{name}'s state isn't known, so nothing was typed")))),
     }
     if session.meta.blocked_prompt().is_some() {
-        return Err(busy(format!("{name} is waiting on a prompt: answer it first")));
+        return Err(why("prompt", busy(format!("{name} is waiting on a prompt: answer it first"))));
     }
     // With its styles, so the grey suggestion Claude Code draws on an empty prompt isn't read as someone's typing.
-    let shown = screen(peer, session.manager_session_id(), true).await?;
-    if menu_showing(&shown) {
-        return Err(busy(format!("{name} is showing a menu, so nothing was typed")));
+    let initial = screen(peer, session.manager_session_id(), true).await?;
+    if menu_showing(&initial) {
+        return Err(why("menu", busy(format!("{name} is showing a menu, so nothing was typed"))));
     }
-    match input_line(&shown) {
+    match input_line(&initial) {
+        // Text this say left there before, being finished (`say_into` checked it's exactly ours).
+        Some(_) if adopt => {}
         Some(t) if t.is_empty() => {}
         Some(_) => {
-            return Err(busy(format!(
-                "someone is typing in {name} (its input line isn't empty), so nothing was typed"
-            )));
+            return Err(why(
+                "typing",
+                busy(format!(
+                    "There's unsent text in {name}'s input line that Fleetlayer didn't put there: send or clear it \
+                     in its terminal"
+                )),
+            ));
         }
-        None => return Err(busy(format!("{name} isn't showing an empty prompt, so nothing was typed"))),
+        None => {
+            return Err(why("state_unknown", busy(format!("{name} isn't showing its prompt, so nothing was typed"))));
+        }
     }
     let keys = |steps| ext::SessionKeys { session_id: session.manager_session_id().to_string(), steps };
     // Several lines: the first is typed alone (no newline, so it can't submit anything) and the rest pasted after
@@ -309,29 +504,39 @@ async fn type_in(
     if rest.is_some() {
         let harness = session.meta.harness.as_deref().unwrap_or("claude");
         if harness != "claude" {
-            return Err(RpcError::refused(format!(
-                "{name} runs {harness}: only one line can be said there, so nothing was typed"
-            )));
+            return Err(why(
+                "harness",
+                RpcError::refused(format!(
+                    "{name} runs {harness}: only one line can be said there, so nothing was typed"
+                )),
+            ));
         }
     }
     let read = |l: &str| match &rest {
         Some(rest) => pasted_reads_as(l, first, rest),
         None => reads_as(l, text),
     };
-    in_time(deadline, name)?;
-    no_prompt_now(node, &session.session_id, name).await?;
-    peer.request_within::<_, Value>(
-        ext::method::SESSION_KEYS,
-        &keys(vec![KeyStep::Text(first.to_string())]),
-        Duration::from_secs(10),
-    )
-    .await?;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let mut shown = screen(peer, session.manager_session_id(), true).await?;
-    let mut line = input_line(&shown);
+    in_time(deadline, name).map_err(|e| why("deadline", e))?;
+    no_prompt_now(node, &session.session_id, name).await.map_err(|e| why("prompt", e))?;
+    let (mut shown, mut line) = (initial.clone(), input_line(&initial));
+    if adopt {
+        progress.set(Typed::InBox);
+    } else {
+        peer.request_within::<_, Value>(
+            ext::method::SESSION_KEYS,
+            &keys(vec![KeyStep::Text(first.to_string())]),
+            Duration::from_secs(10),
+        )
+        .await?;
+        progress.set(Typed::InBox);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        shown = screen(peer, session.manager_session_id(), true).await?;
+        line = input_line(&shown);
+    }
     let mut paste_failed = None;
     // The first line has to be there letter for letter: a placeholder in its place isn't proof of anything.
     if let Some(rest) = &rest
+        && !adopt
         && line.as_deref().is_some_and(|l| squashed(l) == squashed(first))
     {
         let pasted = peer
@@ -350,10 +555,13 @@ async fn type_in(
     }
     // A prompt drew while typing: nothing more is pressed, not even backspaces, which would go to its menu.
     if menu_showing(&shown) || (line.is_none() && working) {
-        return Err(busy(format!(
-            "a prompt or menu showed in {name} while typing, so Enter wasn't pressed and nothing else was: look at \
-             the session"
-        )));
+        return Err(why(
+            "prompt",
+            busy(format!(
+                "a prompt or menu showed in {name} while typing, so Enter wasn't pressed and nothing else was: look \
+                 at the session"
+            )),
+        ));
     }
     // Read again right before Enter: only a line that is exactly what was typed is submitted. A grey suggestion can
     // still be drawn after it (Claude Code clears it only once the first key lands), and isn't part of the line.
@@ -380,27 +588,39 @@ async fn type_in(
                 .await
                 .is_ok();
         }
+        if cleared {
+            progress.set(Typed::TakenBack);
+        }
         let what = if cleared { "it was taken out again" } else { "it's still there, beside theirs" };
         if let Some(e) = paste_failed {
-            return Err(RpcError::new(
-                e.code,
-                format!(
-                    "{}: only the first line went into {name}'s input line, Enter wasn't pressed and {what}",
-                    e.message
+            return Err(why(
+                "paste_failed",
+                RpcError::new(
+                    e.code,
+                    format!(
+                        "{}: only the first line went into {name}'s input line, Enter wasn't pressed and {what}",
+                        e.message
+                    ),
                 ),
             ));
         }
-        return Err(RpcError::refused(format!(
-            "the text went into {name}'s input line, but the line then read something else (someone may have \
-             started typing there): Enter wasn't pressed and {what}, so look at the session"
-        )));
+        return Err(why(
+            "typing",
+            RpcError::refused(format!(
+                "the text went into {name}'s input line, but the line then read something else (someone may have \
+                 started typing there): Enter wasn't pressed and {what}, so look at the session"
+            )),
+        ));
     }
     // The box holds exactly our text now. Whatever stops the say from here takes it back out first (while it still
     // reads as ours and no prompt shows), so a say that didn't go in never leaves text that blocks the next one.
-    let stop = |why: String| async move {
+    let stop = |what_happened: String, reason: &'static str| async move {
         let cleared = take_back(node, peer, session, text).await;
+        if cleared {
+            progress.set(Typed::TakenBack);
+        }
         let what = if cleared { "it was taken out again" } else { "it's still in the input box: look at the session" };
-        Err(busy(format!("{why}, so Enter wasn't pressed and {what}")))
+        Err(why(reason, busy(format!("{what_happened}, so Enter wasn't pressed and {what}"))))
     };
     // Working (when it began, or now: a turn may have started while the text went in): it has to still offer to be
     // interrupted below its box (no prompt took over). When it doesn't, the turn may have ended while the text went
@@ -412,29 +632,36 @@ async fn type_in(
         tokio::time::sleep(Duration::from_millis(300)).await;
         let again = screen(peer, session.manager_session_id(), true).await?;
         if menu_showing(&again) {
-            return Err(busy(format!(
-                "a prompt or menu showed in {name} while typing, so Enter wasn't pressed and nothing else was: look \
-                 at the session"
-            )));
+            return Err(why(
+                "prompt",
+                busy(format!(
+                    "a prompt or menu showed in {name} while typing, so Enter wasn't pressed and nothing else was: \
+                     look at the session"
+                )),
+            ));
         }
         if !input_line(&again).as_deref().is_some_and(read) {
-            return stop(format!("{name}'s screen changed while the text went in")).await;
+            return stop(format!("{name}'s screen changed while the text went in"), "screen_changed").await;
         }
     }
     if let Err(e) = no_prompt_now(node, &session.session_id, name).await {
-        // A prompt shows: nothing more is pressed, so the text stays where it is.
-        return Err(RpcError::new(
-            e.code,
-            format!(
-                "{}. What was typed is still in its input box: once the prompt is answered, clear it there (or send \
-                 it with Enter), since later says wait for an empty input line",
-                e.message
+        // A prompt shows: nothing more is pressed, so the text stays where it is (a try within two minutes of it
+        // finishes it, a later one takes it back).
+        return Err(why(
+            "prompt",
+            RpcError::new(
+                e.code,
+                format!(
+                    "{}. What was typed is still in its input box: it goes in once the prompt is answered",
+                    e.message
+                ),
             ),
         ));
     }
     if std::time::Instant::now() > deadline {
-        return stop(format!("this took too long in {name}")).await;
+        return stop(format!("this took too long in {name}"), "deadline").await;
     }
+    progress.set(Typed::EnterSent);
     peer.request_within::<_, Value>(
         ext::method::SESSION_KEYS,
         &keys(vec![KeyStep::Key("enter".into())]),
@@ -1507,7 +1734,7 @@ mod live_tests {
     async fn a_say_while_it_works_is_typed_and_submitted_for_claude_code_to_queue() {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), working("❯ From the phone: also the footer")]).await;
-        type_in(&node, &peer, &s, "From the phone: also the footer", true, soon()).await.unwrap();
+        say_into(&node, &peer, &s, "From the phone: also the footer", true, soon()).await.unwrap();
         assert_eq!(keys(&fake), ["text:From the phone: also the footer", "key:enter"]);
     }
 
@@ -1515,13 +1742,13 @@ mod live_tests {
     async fn a_say_while_it_works_never_answers_a_prompt_that_shows_meanwhile() {
         // A digit would pick an option: not now (it goes once it's idle), before any key.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
-        let e = type_in(&node, &peer, &s, "2 more things: the footer", true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "2 more things: the footer", true, soon()).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert!(keys(&fake).is_empty());
 
         // A permission dialog draws while the text goes in: no Enter, and no backspaces into its menu.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), DIALOG.to_string()]).await;
-        let e = type_in(&node, &peer, &s, "and the footer", true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "and the footer", true, soon()).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert_eq!(keys(&fake), ["text:and the footer"]);
 
@@ -1531,7 +1758,7 @@ mod live_tests {
             matches!(k, ext::KeyStep::Text(_))
                 .then(|| SessionMeta { status: Some(Status::Blocked), ..Default::default() })
         }));
-        let e = type_in(&node, &peer, &s, "and the footer", true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "and the footer", true, soon()).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert_eq!(keys(&fake), ["text:and the footer"]);
 
@@ -1549,14 +1776,14 @@ mod live_tests {
             ],
         )
         .await;
-        let e = type_in(&node, &peer, &s, "and the footer", true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "and the footer", true, soon()).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert!(e.message.contains("taken out again"), "{}", e.message);
         assert_eq!(keys(&fake), ["text:and the footer".to_string(), back(14)]);
 
         // A command is never typed while it works.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
-        assert_eq!(type_in(&node, &peer, &s, "/compact", false, soon()).await.unwrap_err().code, code::BUSY);
+        assert_eq!(say_into(&node, &peer, &s, "/compact", false, soon()).await.unwrap_err().code, code::BUSY);
         assert!(keys(&fake).is_empty());
     }
 
@@ -1594,7 +1821,7 @@ mod live_tests {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), idle("❯ look at the footer"), idle("❯ look at the footer")])
                 .await;
-        type_in(&node, &peer, &s, "look at the footer", true, soon()).await.unwrap();
+        say_into(&node, &peer, &s, "look at the footer", true, soon()).await.unwrap();
         assert_eq!(keys(&fake), ["text:look at the footer", "key:enter"]);
     }
 
@@ -1607,7 +1834,7 @@ mod live_tests {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), typed.clone(), typed, working("❯ ")]).await;
         let late = std::time::Instant::now() + Duration::from_millis(300);
-        let e = type_in(&node, &peer, &s, "the footer", true, late).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "the footer", true, late).await.unwrap_err();
         assert!(e.message.contains("taken out again"), "{}", e.message);
         assert_eq!(keys(&fake), ["text:the footer".to_string(), back(10)]);
 
@@ -1618,7 +1845,7 @@ mod live_tests {
             &[working("❯ "), screen_with("❯ the footer", ""), screen_with("❯ the footer and more", "")],
         )
         .await;
-        let e = type_in(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err();
         assert!(e.message.contains("still in the input box"), "{}", e.message);
         assert_eq!(keys(&fake), ["text:the footer"]);
     }
@@ -1650,7 +1877,7 @@ mod live_tests {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), pill.clone(), pill, working("❯ ")]).await;
         let late = std::time::Instant::now() + Duration::from_millis(300);
-        let e = type_in(&node, &peer, &s, long, true, late).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, long, true, late).await.unwrap_err();
         assert!(e.message.contains("taken out again"), "{}", e.message);
         assert_eq!(keys(&fake), [format!("text:{long}"), back(1)]);
     }
@@ -1663,7 +1890,7 @@ mod live_tests {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), idle("❯ the footer"), format!("{}{DIALOG}", idle("❯ "))])
                 .await;
-        assert_eq!(type_in(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err().code, code::BUSY);
+        assert_eq!(say_into(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err().code, code::BUSY);
         assert_eq!(keys(&fake), ["text:the footer"]);
         // The registry turns blocked as the text goes in; the screen still reads back.
         let (node, fake, peer, s) =
@@ -1672,16 +1899,111 @@ mod live_tests {
             matches!(k, ext::KeyStep::Text(_))
                 .then(|| SessionMeta { status: Some(Status::Blocked), ..Default::default() })
         }));
-        let e = type_in(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err();
         assert!(e.message.contains("still in its input box"), "{}", e.message);
         assert_eq!(keys(&fake), ["text:the footer"]);
+    }
+
+    fn data(e: &RpcError, key: &str) -> String {
+        e.data.as_ref().and_then(|d| d[key].as_str()).unwrap_or_default().to_string()
+    }
+
+    /// Text a say left (a prompt showed before Enter) is finished by the next try of the same text: Enter only.
+    #[tokio::test]
+    async fn a_retry_finishes_what_its_say_left_in_the_box() {
+        let typed = working("❯ Hello?");
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), typed.clone()]).await;
+        *fake.on_key.lock().unwrap() = Some(Box::new(|k| {
+            matches!(k, ext::KeyStep::Text(_))
+                .then(|| SessionMeta { status: Some(Status::Blocked), ..Default::default() })
+        }));
+        let e = say_into(&node, &peer, &s, "Hello?", true, soon()).await.unwrap_err();
+        assert_eq!((data(&e, "typed"), data(&e, "reason")), ("left".into(), "prompt".into()));
+        assert_eq!(node.says.left("s1").unwrap().text, "Hello?");
+        // The prompt answered, the same message again: nothing typed twice, only Enter.
+        *fake.on_key.lock().unwrap() = None;
+        set(&node, SessionMeta { status: Some(Status::Working), prompt: Some(None), ..Default::default() }).await;
+        let s = node.registry.get("s1").await.unwrap();
+        say_into(&node, &peer, &s, "Hello?", true, soon()).await.unwrap();
+        assert_eq!(keys(&fake), ["text:Hello?", "key:enter"]);
+        assert_eq!(node.says.left("s1"), None);
+    }
+
+    #[tokio::test]
+    async fn what_a_say_left_too_long_ago_is_taken_back_and_the_person_decides() {
+        let mins = jiff::SignedDuration::from_mins(3);
+        // The same message: taken back, gone.
+        let (node, fake, peer, s) =
+            setup(Status::Working, None, &[working("❯ Hello?"), working("❯ Hello?"), working("❯ ")]).await;
+        node.says.set_left_ago("s1", "Hello?", mins);
+        let e = say_into(&node, &peer, &s, "Hello?", true, soon()).await.unwrap_err();
+        assert_eq!((data(&e, "typed"), data(&e, "reason")), ("taken_back".into(), "left_gone".into()));
+        assert_eq!(keys(&fake), [back(6)]);
+        assert_eq!(node.says.left("s1"), None);
+
+        // Another message: the old text comes out, then the new one goes in.
+        let (node, fake, peer, s) = setup(
+            Status::Idle,
+            None,
+            &[
+                screen_with("❯ Hello?", ""),
+                screen_with("❯ Hello?", ""),
+                screen_with("❯ ", ""),
+                screen_with("❯ ", ""),
+                screen_with("❯ the footer", ""),
+            ],
+        )
+        .await;
+        node.says.set_left_ago("s1", "Hello?", mins);
+        say_into(&node, &peer, &s, "the footer", true, soon()).await.unwrap();
+        assert_eq!(keys(&fake), [back(6), "text:the footer".into(), "key:enter".into()]);
+    }
+
+    #[tokio::test]
+    async fn a_fresh_leftover_goes_first_and_text_that_isnt_ours_is_never_touched() {
+        // An earlier message waits in the box: a different one is refused, nothing pressed.
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ Hello?")]).await;
+        node.says.set_left("s1", "Hello?");
+        let e = say_into(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err();
+        assert_eq!((data(&e, "typed"), data(&e, "reason")), ("none".into(), "earlier_left".into()));
+        assert!(keys(&fake).is_empty());
+
+        // Someone's own text: refused in plain words, never touched, even when it starts like ours.
+        let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ Hello? and more", "")]).await;
+        node.says.set_left("s1", "Hello?");
+        let e = say_into(&node, &peer, &s, "Hello?", true, soon()).await.unwrap_err();
+        assert_eq!((data(&e, "typed"), data(&e, "reason")), ("none".into(), "typing".into()));
+        assert!(e.message.contains("send or clear it in its terminal"), "{}", e.message);
+        assert!(keys(&fake).is_empty());
+
+        // The box is empty now (sent or cleared in the terminal): forgotten, and the say goes as usual.
+        let (node, fake, peer, s) =
+            setup(Status::Idle, None, &[screen_with("❯ ", ""), screen_with("❯ ", ""), screen_with("❯ Hi", "")]).await;
+        node.says.set_left("s1", "Hello?");
+        say_into(&node, &peer, &s, "Hi", true, soon()).await.unwrap();
+        assert_eq!(node.says.left("s1"), None);
+        assert_eq!(keys(&fake), ["text:Hi", "key:enter"]);
+    }
+
+    #[tokio::test]
+    async fn withdrawing_takes_back_only_what_a_say_left() {
+        let (node, fake, peer, s) =
+            setup(Status::Idle, None, &[screen_with("❯ Hello?", ""), screen_with("❯ ", "")]).await;
+        assert_eq!(withdraw(&node, &peer, &s).await.unwrap(), "nothing");
+        node.says.set_left("s1", "Hello?");
+        assert_eq!(withdraw(&node, &peer, &s).await.unwrap(), "withdrawn");
+        assert_eq!(keys(&fake), [back(6)]);
+        // Not in the box any more.
+        node.says.set_left("s1", "Hello?");
+        assert_eq!(withdraw(&node, &peer, &s).await.unwrap(), "gone");
+        assert_eq!(node.says.left("s1"), None);
     }
 
     #[tokio::test]
     async fn past_its_deadline_a_say_presses_nothing_more() {
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ ", "")]).await;
         let gone = std::time::Instant::now() - Duration::from_secs(1);
-        assert_eq!(type_in(&node, &peer, &s, "the footer", true, gone).await.unwrap_err().code, code::BUSY);
+        assert_eq!(say_into(&node, &peer, &s, "the footer", true, gone).await.unwrap_err().code, code::BUSY);
         assert!(keys(&fake).is_empty());
     }
 

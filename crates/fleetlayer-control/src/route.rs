@@ -394,7 +394,7 @@ pub async fn act_as_service(
     action: l::SessionAction,
     why: Option<&str>,
 ) -> Result<l::SessionActed, RpcError> {
-    if matches!(action, l::SessionAction::Say { .. }) {
+    if matches!(action, l::SessionAction::Say { .. } | l::SessionAction::Withdraw) {
         return Err(RpcError::refused(
             "only a signed-in person can say something in a session (POST /v1/sessions/say)",
         ));
@@ -437,6 +437,14 @@ pub async fn send_now_as_person(app: &App, tenant: &str, person: &str, to: &str)
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
     act_as(app, tenant, person, session, node, l::SessionAction::SendNow, None, true).await
+}
+
+/// A person takes back what their say left in a session's input box (`POST /v1/sessions/withdraw`): checked as their
+/// `attach` on it, and audited as them.
+pub async fn withdraw_as_person(app: &App, tenant: &str, person: &str, to: &str) -> Result<l::SessionActed, RpcError> {
+    let (session, node) =
+        split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
+    act_as(app, tenant, person, session, node, l::SessionAction::Withdraw, None, true).await
 }
 
 /// A person answers a session's blocked prompt from their own device (`POST /v1/sessions/answer`): checked as their
@@ -495,6 +503,7 @@ async fn act_as(
         l::SessionAction::Say { text } => Some(format!("say {}", serde_json::to_string(text).unwrap_or_default())),
         l::SessionAction::Interrupt => Some("press Esc to interrupt it".to_string()),
         l::SessionAction::SendNow => Some("press send now".to_string()),
+        l::SessionAction::Withdraw => Some("take back what a say left in its input box".to_string()),
     };
     // What's about to be typed is on record before the node types it, so a node that fails halfway leaves a trace.
     let record = |reason: String| crate::audit::Entry {

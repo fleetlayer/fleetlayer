@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""say-rig: drive a real Claude Code session through the moments a person's message can go wrong, and check that
+every message lands exactly once, in order.
+
+It starts a disposable session on this machine's node (`fleetlayer session start`, so it isn't stuck at the trust
+screen), sends messages to it the way the phone does (`POST /v1/sessions/say` with a messageId, retrying the same ID
+as the app's contract says), and reads the session's transcript to count each message: every one must arrive once,
+none twice, none lost, in the order sent. Scenarios:
+
+  idle        several messages 1 to 4 s apart while it's idle
+  working     messages while it runs a long foreground step (Claude Code queues them)
+  turn-end    two messages 1 to 4 s apart, timed for the moment a short turn ends (both of 30 Nov 2026's failures)
+  focused     turn-end again with the session's tab focused in herdr (the person looking at it)
+  typing      someone's own text in the input box: refused in plain words, never touched; then cleared and sent
+  long        a long, multi-line message (Claude Code shows it as a pasted-text pill)
+  prompt      a question form (AskUserQuestion) showing: refused, nothing typed into the form
+
+Setup (once): a person of its own for the rig, with `attach` on the rig's sessions only, and a device token for it.
+A device token acts as that one person and nobody else (a `speak` or delegate token could speak as anyone it names):
+
+  fleetlayer-control device add sayrig --label say-rig        # on the control plane's machine; keep it 0600
+  # policy:  allow: [{ who: "person:sayrig", can: attach, to: ["say-rig-*@<node>"] }]
+
+  scripts/say-rig --control https://control.example --token-file ~/.config/fleetlayer/say-rig-token \
+                  --node agents [--scenario turn-end] [--rounds 5] [--model haiku]
+
+Use a small model: every scenario is a few short turns. The session is closed at the end (--keep keeps it). Exits 1
+when any message was lost or arrived twice, 2 on a setup error.
+"""
+
+import argparse
+import glob
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+BACKOFF = [2, 5, 10, 30, 60]
+
+
+def sh(*args, check=True):
+    r = subprocess.run(args, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise SystemExit(f"say-rig: {' '.join(args)} failed: {r.stderr.strip() or r.stdout.strip()}")
+    return r.stdout
+
+
+class Rig:
+    def __init__(self, a):
+        self.a = a
+        self.token = open(os.path.expanduser(a.token_file)).read().strip()
+        self.tab = f"say-rig-{uuid.uuid4().hex[:6]}"
+        self.to = f"{self.tab}@{a.node}"
+        self.sent = []  # (marker, scenario) in the order the rig sent them, delivered or not
+        self.outcomes = []  # (marker, outcome, detail)
+        self.session_id = None
+
+    # ------------------------------------------------------------ the session
+
+    def start(self):
+        cwd = os.path.expanduser(f"~/.cache/fleetlayer-say-rig/{self.tab}")
+        os.makedirs(cwd, exist_ok=True)
+        prompt = (
+            "You are a test session for Fleetlayer's message delivery. Reply to every message with the single word "
+            "OK and nothing else, unless a message asks you to run a command or use a tool: then do exactly that."
+        )
+        out = sh("fleetlayer", "session", "start", "--tab", self.tab, "--cwd", cwd, "--model", self.a.model,
+                 "--prompt", prompt, "--no-notify", "--json")
+        self.session_id = json.loads(out).get("sessionId")
+        self.wait_idle(120)
+
+    def close(self):
+        if not self.a.keep:
+            sh("fleetlayer", "session", "close", self.to, check=False)
+
+    def status(self):
+        for s in json.loads(sh("fleetlayer", "sessions", "--json")).get("sessions", []):
+            m = s.get("meta", {})
+            if m.get("tab") == self.tab and m.get("running", True):
+                self.session_id = s.get("sessionId") or self.session_id
+                return m.get("status")
+        return None
+
+    def wait_idle(self, limit):
+        end = time.time() + limit
+        while time.time() < end:
+            if self.status() in ("idle", "done"):
+                return True
+            time.sleep(1)
+        return False
+
+    def transcript_prompts(self):
+        """Every prompt the session took, as text: user turns and queued messages Claude took in mid-turn."""
+        files = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{self.session_id}.jsonl"))
+        texts = []
+        for f in files:
+            for line in open(f, errors="replace"):
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if d.get("type") == "user":
+                    c = d.get("message", {}).get("content")
+                    if isinstance(c, str):
+                        texts.append(c)
+                    elif isinstance(c, list):
+                        texts += [b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text"]
+                elif d.get("type") == "attachment" and d.get("attachment", {}).get("type") == "queued_command":
+                    p = d["attachment"].get("prompt")
+                    texts.append(p if isinstance(p, str) else json.dumps(p))
+        return texts
+
+    # ------------------------------------------------------------ saying, as the phone does
+
+    def post(self, path, body):
+        req = urllib.request.Request(
+            self.a.control.rstrip("/") + path,
+            data=json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=75) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, {"message": raw.decode(errors="replace")}
+
+    def say(self, text, scenario, retry_for=90, expect_refusal=None):
+        """Say `text` under one messageId, retrying it as the app does. Answers the last answer."""
+        marker = f"[rig {uuid.uuid4().hex[:8]}]"
+        mid = str(uuid.uuid4())
+        self.sent.append((marker, scenario))
+        body = {"to": self.to, "text": f"{marker} {text}", "messageId": mid}
+        end, i = time.time() + retry_for, 0
+        while True:
+            status, v = self.post("/v1/sessions/say", body)
+            data = v.get("data") or {}
+            if status == 200:
+                self.outcomes.append((marker, v.get("done"), ""))
+                return status, v
+            if expect_refusal and data.get("reason") == expect_refusal:
+                self.outcomes.append((marker, "refused as expected", expect_refusal))
+                self.sent.pop()
+                return status, v
+            if status == 409 and v.get("error") in ("left_gone", "outcome_unknown") or status in (400, 403):
+                self.outcomes.append((marker, f"stopped {status}", v.get("error") or v.get("message")))
+                return status, v
+            if time.time() > end:
+                self.outcomes.append((marker, "gave up", f"{data.get('typed')}/{data.get('reason')}"))
+                return status, v
+            time.sleep(BACKOFF[min(i, len(BACKOFF) - 1)])
+            i += 1
+
+    def say_later(self, delay, text, scenario):
+        """Say it on a thread after `delay` seconds (two messages close together)."""
+        import threading
+        t = threading.Thread(target=lambda: (time.sleep(delay), self.say(text, scenario)))
+        t.start()
+        return t
+
+    # ------------------------------------------------------------ scenarios
+
+    def idle(self):
+        for _ in range(3):
+            self.say("idle message", "idle")
+            time.sleep(random.uniform(1, 4))
+
+    def working(self):
+        self.say("Run exactly this in the foreground and wait for it: python3 -c \"import time; time.sleep(20)\". "
+                 "Then reply OK.", "working")
+        time.sleep(4)
+        for _ in range(2):
+            self.say("while it works", "working")
+            time.sleep(random.uniform(1, 4))
+
+    def turn_end(self, scenario="turn-end"):
+        self.wait_idle(60)
+        self.say("Reply OK.", scenario)
+        # A turn of one word ends in a few seconds: two messages land right around it.
+        first = random.uniform(1, 4)
+        threads = [self.say_later(first, "just as it ends", scenario),
+                   self.say_later(first + random.uniform(1, 4), "right after", scenario)]
+        for t in threads:
+            t.join()
+
+    def focused(self):
+        sh("herdr", "tab", "focus", self.tab, check=False)
+        self.turn_end("focused")
+
+    def typing(self):
+        self.wait_idle(60)
+        pane = self.pane()
+        sh("herdr", "pane", "send-text", pane, "a draft the person is writing")
+        time.sleep(0.5)
+        status, v = self.say("behind a draft", "typing", retry_for=0, expect_refusal="typing")
+        if status == 200:
+            print("  typing: a say went in over someone's draft", file=sys.stderr)
+        sh("herdr", "agent", "send-keys", pane, *(["backspace"] * 30))
+        time.sleep(0.5)
+        self.say("after the draft was cleared", "typing")
+
+    def long(self):
+        self.wait_idle(60)
+        lines = "\n".join(f"line {n}: " + "word " * 12 for n in range(8))
+        self.say(f"a long message\n{lines}", "long")
+
+    def prompt(self):
+        self.wait_idle(60)
+        self.say("Use the AskUserQuestion tool once to ask me to pick red or blue, then wait.", "prompt")
+        time.sleep(8)
+        status, v = self.say("while the form shows", "prompt", retry_for=0, expect_refusal="prompt")
+        if status == 200:
+            print("  prompt: a say went in while a question form showed", file=sys.stderr)
+        sh("herdr", "agent", "send-keys", self.pane(), "esc", check=False)
+        time.sleep(2)
+        self.say("after the form was dismissed", "prompt")
+
+    def pane(self):
+        for a in json.loads(sh("herdr", "agent", "list"))["result"]["agents"]:
+            if a.get("tab_label") == self.tab:
+                return a["pane_id"]
+        raise SystemExit(f"say-rig: no herdr pane for {self.tab}")
+
+    # ------------------------------------------------------------ the check
+
+    def check(self):
+        self.wait_idle(180)
+        time.sleep(3)
+        prompts = self.transcript_prompts()
+        bad = 0
+        order = []
+        for marker, scenario in self.sent:
+            n = sum(p.count(marker) for p in prompts)
+            if n != 1:
+                bad += 1
+                print(f"  {scenario}: {marker} arrived {n} times", file=sys.stderr)
+            else:
+                order.append(next(i for i, p in enumerate(prompts) if marker in p))
+        if order != sorted(order):
+            bad += 1
+            print("  messages arrived out of order", file=sys.stderr)
+        for marker, outcome, detail in self.outcomes:
+            print(f"  {marker} {outcome} {detail}")
+        return bad
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--control", required=True)
+    p.add_argument("--token-file", required=True)
+    p.add_argument("--node", required=True, help="this machine's node name")
+    p.add_argument("--scenario", default="all")
+    p.add_argument("--rounds", type=int, default=1)
+    p.add_argument("--model", default="haiku")
+    p.add_argument("--keep", action="store_true")
+    a = p.parse_args()
+    names = ["idle", "working", "turn-end", "focused", "typing", "long", "prompt"]
+    chosen = names if a.scenario == "all" else a.scenario.split(",")
+    rig = Rig(a)
+    rig.start()
+    try:
+        for r in range(a.rounds):
+            for name in chosen:
+                print(f"round {r + 1}: {name}")
+                getattr(rig, name.replace("-", "_"))()
+        bad = rig.check()
+    finally:
+        rig.close()
+    print(f"{len(rig.sent)} messages, {bad} problems")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

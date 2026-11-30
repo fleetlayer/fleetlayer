@@ -160,7 +160,7 @@ send now, asked for each press by default), `close` (close one), `answer` (answe
 session is blocked on: a question, a plan, or a permission prompt, which approves what it asks), `command` (type an
 allowlisted slash command such as `/compact` into an idle session, asked for each command `for: once` by default),
 and `attach` (type into a session's terminal;
-watching it is `read`; for a person, also saying something in a session through `POST /v1/sessions/say`, and its
+watching it is `read`; for a person, also saying something in a session through `POST /v1/sessions/say`, withdrawing a message of theirs a say left in its input box, and its
 Stop and Send now buttons, `POST /v1/sessions/interrupt` and `/send-now`), and `connect` (reach an internet host, `host:<name>[:<port>]`, asked by
 the [egress plugin](egress.md) for a role's node: `-@<node>`). Give an overseer that answers for the person `answer` by name, never
 through a broad rule: `allow: [{ who: "plugin:runner@<node>", can: answer }]` with `answer` denied to everyone else.
