@@ -115,6 +115,21 @@ in line. Other options: `--ttl 30m`, `--idle 1h`, `--payload '{"account":"work",
 `--pid <pid>`, and `--at <node>` for the authority (default `$FLEETLAYER_LEASES`, else the one `leases` tool this
 session may use).
 
+While it waits, `acquire --wait` says once which request is in line ("In line as lease #14"). With `--json`, that's a
+first line on standard output, as soon as the request is in line, before the final one:
+
+```sh
+fleetlayer --json lease acquire build-server --reason "release build" --wait
+{"id":14,"kind":"build-server","phase":"waiting","position":2}
+{"id":14,"kind":"build-server","phase":"held","holder":"-@worker",...}
+```
+
+A program that can't call `lease list` (its node may not) follows that request with `fleetlayer lease wait 14` and
+withdraws it with `fleetlayer lease release 14`. A request that starts at once prints only the final line; with
+`--or`, the first line is the first kind's request, with the others under `or`. If the request is lost (the
+authority's grace ran out while it couldn't be reached) and a new one takes its place, a new first line gives the new
+ID. Ctrl-C, or a kill (SIGTERM, SIGHUP), while `acquire` waits withdraws the request at once.
+
 ```sh
 fleetlayer lease list          # every kind: who holds, who waits, who's asking, and what ended lately
 fleetlayer lease show 14       # one lease, or how it ended
@@ -143,8 +158,13 @@ of its sessions). On the authority's machine, `fleetlayer-leases release <id>` e
 | A session (`acquire` run by an agent) | The session, by its `<tab>@<node>` | The session stops running (after 2 minutes unseen), its node goes offline (after 5 minutes), or a held lease's session stays idle or waits on the person for the idle limit |
 | A script, or `--pid` | A process on the caller's machine | The process exits: a keeper (`fleetlayer lease keep`, started in the background by `acquire`) watches it, holds a connection to the authority while it lives, and releases the lease when it exits. If the keeper itself goes away, the lease ends 2 minutes later |
 
-If the authority restarts while a caller waits with `--wait`, that waiting lease leaves the queue (nobody waits for it
-any more), and `fleetlayer lease acquire --wait` asks again by itself for up to ten minutes. A keeper cut off from the
+If the connection drops while a caller waits with `--wait` (the authority, its node or the control plane
+restarting), `fleetlayer lease acquire --wait` asks again by itself for up to ten minutes. Each `acquire` carries a
+request key it keeps across those tries, and the authority answers a try with the same key (from the same holder, for
+the same kind) with the same request: still in its place in line, or held if it started meanwhile. A request in line
+with nobody waiting on it leaves the line after a minute (a caller that was killed doesn't hold the line up), and it
+survives a restart of the authority for that minute too. A request without a key (another client) from a session
+leaves the line as soon as its caller stops waiting, and one from a script after the minute. A keeper cut off from the
 authority longer than its grace takes a new lease for the same process when it can reach it again.
 
 Every lease also ends at its TTL. A session-tied lease suits work done in the agent's own turns. For a long build in

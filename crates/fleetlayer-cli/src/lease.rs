@@ -16,10 +16,16 @@ use tokio::io::Lines;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
+/// The `_meta` key of the authority's progress notifications that says where each request a call waits on stands
+/// (the leases plugin's `serve.rs`).
+const LEASES_META: &str = "fleetlayer.dev/leases";
+
 #[derive(Subcommand)]
 pub enum LeaseCommand {
     /// Take a lease: `fleetlayer lease acquire build-server --reason "cargo test" --wait`. Prints its ID once it's
-    /// held (or asking, for a kind the person approves). Release it when you're done.
+    /// held (or asking, for a kind the person approves). Release it when you're done. With --wait --json, a first
+    /// line gives the request's ID as soon as it's in line (`lease wait <id>` follows it, `lease release <id>`
+    /// withdraws it).
     Acquire {
         /// The kind of lease (`fleetlayer lease list` shows them).
         kind: String,
@@ -113,20 +119,50 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             // that's the fallback the authority uses then too.
             let tie = if in_session && pid.is_none() { "session" } else { "process" };
             let pid = pid.unwrap_or_else(std::os::unix::process::parent_id);
+            // One key for this request, kept across the retries below: the authority answers a retry with the same
+            // request (in its place in line, or held if it started meanwhile) instead of queueing another.
             let args = json!({"kind": kind, "reason": reason, "payload": payload, "wait": wait, "ttl": ttl,
-                "idle": idle, "tie": tie, "pid": pid, "or": or});
-            // A wait cut off by the authority, its node or the control plane restarting asks again (its place in line
-            // is gone with the connection) for up to ten minutes, rather than leaving the script to go without.
-            let deadline = std::time::Instant::now() + Duration::from_secs(600);
-            let mut backoff = Duration::from_secs(2);
-            let v = loop {
-                match call(socket, &target, "acquire", args.clone(), true).await {
-                    Err(e) if wait && transient(&e) && std::time::Instant::now() < deadline => {
-                        eprintln!("{e}; asking again in {}s", backoff.as_secs());
-                        tokio::time::sleep(backoff).await;
-                        backoff = (backoff * 2).min(Duration::from_secs(30));
+                "idle": idle, "tie": tie, "pid": pid, "or": or, "requestKey": request_key()});
+            let mut in_line = InLine { as_json, said: None };
+            // The ID of the request in line (once the authority said it), so a Ctrl-C or a kill withdraws it.
+            let waiting = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
+            let w = waiting.clone();
+            // A wait cut off by the authority, its node or the control plane restarting asks again for up to ten
+            // minutes, rather than leaving the script to go without. The authority keeps the request in line for a
+            // minute with nobody waiting on it, so the pauses between tries stay well under that.
+            let asking = async {
+                let deadline = std::time::Instant::now() + Duration::from_secs(600);
+                let mut backoff = Duration::from_secs(2);
+                loop {
+                    let r = call_following(socket, &target, "acquire", args.clone(), |leases| {
+                        if let Some(id) = in_line.heard(leases) {
+                            *w.lock().unwrap() = Some(id);
+                        }
+                    })
+                    .await;
+                    match r {
+                        Err(e) if wait && transient(&e) && std::time::Instant::now() < deadline => {
+                            eprintln!("{e}; asking again in {}s", backoff.as_secs());
+                            tokio::time::sleep(backoff).await;
+                            backoff = (backoff * 2).min(Duration::from_secs(15));
+                        }
+                        other => break other,
                     }
-                    other => break other?,
+                }
+            };
+            let v = tokio::select! {
+                r = asking => r?,
+                code = stopped() => {
+                    // Stopped while in line (Ctrl-C, a timeout's kill): the request leaves the line now, rather than
+                    // after the authority's grace.
+                    let id = *waiting.lock().unwrap();
+                    if let Some(id) = id {
+                        let release = call(socket, &target, "release", json!({"id": id}), false);
+                        if tokio::time::timeout(Duration::from_secs(5), release).await.is_ok_and(|r| r.is_ok()) {
+                            eprintln!("Stopped waiting: withdrew lease #{id}.");
+                        }
+                    }
+                    std::process::exit(code);
                 }
             };
             let lease = &v["lease"];
@@ -180,6 +216,64 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             let target = target(socket, &at).await?;
             keep(socket, &target, id, pid).await
         }
+    }
+}
+
+/// A fresh key for one `acquire`: this process, and a nonce from the time.
+fn request_key() -> String {
+    use sha2::Digest;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let seed = format!("{}:{}:{:p}", std::process::id(), now.as_nanos(), &now);
+    let nonce = hex::encode(sha2::Sha256::digest(seed.as_bytes()));
+    format!("{}-{}", std::process::id(), &nonce[..12])
+}
+
+/// Resolves with the exit code when this process is told to stop (Ctrl-C, SIGTERM, SIGHUP).
+async fn stopped() -> i32 {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut term), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup())) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => 130,
+        _ = term.recv() => 143,
+        _ = hup.recv() => 129,
+    }
+}
+
+/// Telling the caller, once, which request of theirs is in line: a JSON line on stdout with `--json` (so a script can
+/// follow it with `lease wait <id>` and withdraw it with `lease release <id>`), else a line on stderr.
+struct InLine {
+    as_json: bool,
+    /// The ID last told.
+    said: Option<u64>,
+}
+
+impl InLine {
+    /// Hear where the requests stand (`[{id, kind, phase, position}]`, from a progress notification); the first
+    /// one's ID. Says it when it's new: the first time, and again only if the request was lost and another took its
+    /// place.
+    fn heard(&mut self, leases: &Value) -> Option<u64> {
+        let all = leases.as_array()?;
+        let first = all.first()?;
+        let id = first["id"].as_u64()?;
+        if self.said == Some(id) {
+            return Some(id);
+        }
+        self.said = Some(id);
+        if self.as_json {
+            let mut line = first.clone();
+            if all.len() > 1 {
+                line["or"] = Value::Array(all[1..].to_vec());
+            }
+            println!("{line}");
+        } else {
+            let others: Vec<String> =
+                all[1..].iter().filter_map(|l| l["id"].as_u64()).map(|i| format!("#{i}")).collect();
+            let also = if others.is_empty() { String::new() } else { format!(" (and {})", others.join(", ")) };
+            eprintln!("In line as lease #{id}{also}: `fleetlayer lease release {id}` withdraws it.");
+        }
+        Some(id)
     }
 }
 
@@ -308,7 +402,7 @@ async fn open_once(socket: &Path, (tool, node): &(String, String), client: &str)
         "initialize",
         json!({"protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": client, "version": env!("CARGO_PKG_VERSION")}}),
-        |_| {},
+        |_: &Value| {},
     )
     .await?;
     conn.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await?;
@@ -322,12 +416,12 @@ impl Conn {
         Ok(())
     }
 
-    /// One request; progress notifications go to `on_progress` while it waits.
+    /// One request; progress notifications' params go to `on_progress` while it waits.
     async fn request(
         &mut self,
         method: &str,
         params: Value,
-        mut on_progress: impl FnMut(&str),
+        mut on_progress: impl FnMut(&Value),
     ) -> anyhow::Result<Value> {
         let id = self.next;
         self.next += 1;
@@ -335,9 +429,7 @@ impl Conn {
         while let Some(line) = self.lines.next_line().await? {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
             if v["method"] == "notifications/progress" {
-                if let Some(m) = v["params"]["message"].as_str() {
-                    on_progress(m);
-                }
+                on_progress(&v["params"]);
                 continue;
             }
             // A request from the server (a ping): answer it.
@@ -358,12 +450,24 @@ impl Conn {
         anyhow::bail!("the {} went away (its node or the control plane may be restarting)", self.authority)
     }
 
-    /// One tool call; its JSON answer, or its error text as an error.
-    async fn call(&mut self, name: &str, args: Value, progress: bool) -> anyhow::Result<Value> {
+    /// One tool call; its JSON answer, or its error text as an error. With `progress`, its progress messages go to
+    /// stderr and where its requests stand (the `fleetlayer.dev/leases` meta) to `on_leases`.
+    async fn call(
+        &mut self,
+        name: &str,
+        args: Value,
+        progress: bool,
+        mut on_leases: impl FnMut(&Value),
+    ) -> anyhow::Result<Value> {
         let r = self
-            .request("tools/call", json!({"name": name, "arguments": args, "_meta": {"progressToken": 1}}), |m| {
+            .request("tools/call", json!({"name": name, "arguments": args, "_meta": {"progressToken": 1}}), |p| {
                 if progress {
-                    eprintln!("{m}");
+                    if let Some(m) = p["message"].as_str() {
+                        eprintln!("{m}");
+                    }
+                    if let Some(l) = p["_meta"].get(LEASES_META) {
+                        on_leases(l);
+                    }
                 }
             })
             .await?;
@@ -388,7 +492,7 @@ pub(crate) async fn call_tool(
     args: Value,
 ) -> anyhow::Result<Value> {
     let mut conn = open_as(socket, target, client).await?;
-    conn.call(name, args, false).await
+    conn.call(name, args, false, |_| {}).await
 }
 
 async fn call(
@@ -399,7 +503,19 @@ async fn call(
     progress: bool,
 ) -> anyhow::Result<Value> {
     let mut conn = open(socket, target).await?;
-    conn.call(name, args, progress).await
+    conn.call(name, args, progress, |_| {}).await
+}
+
+/// [`call`] with progress, where `on_leases` hears where the call's requests stand.
+async fn call_following(
+    socket: &Path,
+    target: &(String, String),
+    name: &str,
+    args: Value,
+    on_leases: impl FnMut(&Value),
+) -> anyhow::Result<Value> {
+    let mut conn = open(socket, target).await?;
+    conn.call(name, args, true, on_leases).await
 }
 
 /// Start the keeper detached, in a process group of its own (so a Ctrl-C to the script's group doesn't stop it
@@ -460,7 +576,7 @@ async fn keep(socket: &Path, target: &(String, String), mut id: u64, pid: u32) -
         let holding = id;
         let held = async move {
             let mut conn = open(socket, target).await?;
-            conn.call("hold", json!({"id": holding}), false).await
+            conn.call("hold", json!({"id": holding}), false, |_| {}).await
         };
         tokio::pin!(held);
         let mut tick = tokio::time::interval(Duration::from_secs(2));
@@ -599,5 +715,25 @@ mod tests {
         assert!(t("leases@agents: HTTP error: 502 Bad Gateway"));
         assert!(!t("leases@agents: refused by the access policy"));
         assert!(!t("leases@agents: HTTP error: 404 Not Found"));
+    }
+
+    #[test]
+    fn the_request_in_line_is_told_once_until_another_takes_its_place() {
+        let mut said = InLine { as_json: true, said: None };
+        let at = |id: u64, pos: u64| json!([{"id": id, "kind": "talira-landing", "phase": "waiting", "position": pos}]);
+        assert_eq!(said.heard(&at(1498, 2)), Some(1498));
+        assert_eq!(said.said, Some(1498));
+        // The same request after a retry (it moved up the line): known already.
+        assert_eq!(said.heard(&at(1498, 1)), Some(1498));
+        // Lost (the authority's grace ran out) and asked for again: the new ID.
+        assert_eq!(said.heard(&at(1502, 3)), Some(1502));
+        assert_eq!(said.heard(&json!(null)), None);
+    }
+
+    #[test]
+    fn each_acquire_has_its_own_request_key() {
+        let (a, b) = (request_key(), request_key());
+        assert_ne!(a, b);
+        assert!(a.starts_with(&format!("{}-", std::process::id())), "{a}");
     }
 }

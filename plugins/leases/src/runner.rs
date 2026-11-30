@@ -4,7 +4,8 @@
 //!
 //! The socket (`<state_dir>/leases.sock`, mode 0600) takes one JSON request per connection:
 //! `{"op": "acquire"|"release"|"list"|"show"|"hold"|"wait", "caller": "<tab>@<node>"|null, "args": {...}}` and answers
-//! with progress lines `{"progress": "…"}` and then one `{"result": …}` or `{"error": "…"}`. `caller` null is the
+//! with progress lines `{"progress": "…", "leases": [{"id", "kind", "phase", "position"}]}` (where the requests a wait
+//! waits on stand) and then one `{"result": …}` or `{"error": "…"}`. `caller` null is the
 //! authority's own admin (`fleetlayer-leases release` on its machine). A connection that keeps a lease (`hold`, a
 //! `wait`) keeps it until it closes.
 
@@ -687,14 +688,14 @@ impl Authority {
             while r.read(&mut sink).await.is_ok_and(|n| n > 0) {}
             let _ = closed_tx.send(true);
         });
-        let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<Progress>();
         let me = self.clone();
         let work = tokio::spawn(async move { me.handle(&line, progress_tx, closed).await });
         tokio::pin!(work);
         let answer = loop {
             tokio::select! {
-                Some(p) = progress_rx.recv() => {
-                    let l = json!({"progress": p}).to_string() + "\n";
+                Some((p, leases)) = progress_rx.recv() => {
+                    let l = json!({"progress": p, "leases": leases}).to_string() + "\n";
                     if w.write_all(l.as_bytes()).await.is_err() {
                         // Still let the work notice the close and clean up.
                     }
@@ -712,7 +713,7 @@ impl Authority {
     async fn handle(
         self: Arc<Self>,
         line: &str,
-        progress: tokio::sync::mpsc::UnboundedSender<String>,
+        progress: tokio::sync::mpsc::UnboundedSender<Progress>,
         closed: watch::Receiver<bool>,
     ) -> Result<Value, String> {
         #[derive(Deserialize)]
@@ -768,7 +769,7 @@ impl Authority {
         self: &Arc<Self>,
         caller: &str,
         args: &Value,
-        progress: tokio::sync::mpsc::UnboundedSender<String>,
+        progress: tokio::sync::mpsc::UnboundedSender<Progress>,
         closed: watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let dur = |k: &str| -> Result<Option<SignedDuration>, String> {
@@ -797,6 +798,7 @@ impl Authority {
             ttl: dur("ttl")?,
             idle: dur("idle")?,
             wait,
+            request_key: args["requestKey"].as_str().map(str::to_string),
         };
         if !alternatives.is_empty() {
             return self.acquire_any(req, alternatives, progress, closed).await;
@@ -827,7 +829,7 @@ impl Authority {
     async fn wait_for(
         self: &Arc<Self>,
         id: u64,
-        progress: tokio::sync::mpsc::UnboundedSender<String>,
+        progress: tokio::sync::mpsc::UnboundedSender<Progress>,
         closed: watch::Receiver<bool>,
     ) -> Result<Value, String> {
         {
@@ -847,7 +849,7 @@ impl Authority {
         self: &Arc<Self>,
         ids: &[u64],
         own: &HashSet<u64>,
-        progress: tokio::sync::mpsc::UnboundedSender<String>,
+        progress: tokio::sync::mpsc::UnboundedSender<Progress>,
         mut closed: watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let settings = self.settings.lock().await.clone();
@@ -906,7 +908,12 @@ impl Authority {
                     format!("waiting for whichever starts first: {}", lines.join(" | "))
                 };
                 if now != said {
-                    let _ = progress.send(now.clone());
+                    // Where each request stands, for a caller that follows it by its ID (`acquire --wait --json`).
+                    let leases: Vec<Value> = live
+                        .iter()
+                        .map(|l| json!({"id": l.id, "kind": l.kind, "phase": l.phase, "position": engine.position(l.id)}))
+                        .collect();
+                    let _ = progress.send((now.clone(), leases));
                     said = now;
                 }
             }
@@ -916,9 +923,11 @@ impl Authority {
                     let mut engine = self.engine.lock().await;
                     let now = Timestamp::now();
                     for id in ids {
-                        // A place this --or call made in a queue goes now: the caller never got its ID, so nobody
-                        // could release it if it started.
-                        let changes = if own.contains(id) && engine.get(*id).is_some_and(|l| l.phase == Phase::Waiting) {
+                        // A place this --or call made in a queue goes now, unless its caller may come back for it
+                        // (a request key): otherwise nobody could release it if it started.
+                        let changes = if own.contains(id)
+                            && engine.get(*id).is_some_and(|l| l.phase == Phase::Waiting && l.request_key.is_none())
+                        {
                             engine.withdraw(&settings, *id, "the caller stopped waiting", now)
                         } else {
                             engine.detach(&settings, *id, now)
@@ -937,7 +946,7 @@ impl Authority {
         self: &Arc<Self>,
         req: Request,
         alternatives: Vec<String>,
-        progress: tokio::sync::mpsc::UnboundedSender<String>,
+        progress: tokio::sync::mpsc::UnboundedSender<Progress>,
         closed: watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let settings = self.settings.lock().await.clone();
@@ -968,7 +977,10 @@ impl Authority {
                     Ok((id, changes)) => {
                         self.changed(&mut engine, changes).await;
                         ids.push(id);
-                        if id >= next {
+                        // Made by this call, or by this caller's earlier try at the same request.
+                        let same_request = req.request_key.is_some()
+                            && engine.get(id).is_some_and(|l| l.request_key == req.request_key);
+                        if id >= next || same_request {
                             own.insert(id);
                         }
                         if engine.get(id).is_some_and(|l| l.phase == Phase::Held) {
@@ -1121,6 +1133,9 @@ pub fn decided(d: &AccessDecision) -> Decided {
     }
     Decided::Refused
 }
+
+/// A progress line: what to say, and where each request the call waits on stands.
+pub type Progress = (String, Vec<Value>);
 
 /// Resolves when the caller's connection closes (the watch's guard isn't held across awaits: it isn't `Send`).
 async fn hung_up(closed: &mut watch::Receiver<bool>) {

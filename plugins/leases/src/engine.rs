@@ -8,6 +8,10 @@
 //!   session stays idle (or blocked on the person) past the lease's idle limit;
 //! - tied to a **process** (a script outside a session): no connection keeps it (the CLI's keeper, which watches the
 //!   process, or a waiting `--wait`) for [`PROCESS_GRACE`].
+//!
+//! A lease waiting in line only while its caller waits (`bound`) leaves the line when nobody has waited on it for
+//! [`WAIT_GRACE`] (at once, for a session's request without a request key). An acquire carries a request key the CLI
+//! keeps across its own retries: asking again with the same key gets the same lease, still in its place in line.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -20,6 +24,12 @@ use crate::settings::{Kind, Settings, payload_key};
 /// How long a process-tied lease outlives its last connection: a keeper reconnecting after a network blip, or after
 /// the authority restarted, keeps its lease.
 pub const PROCESS_GRACE: SignedDuration = SignedDuration::from_mins(2);
+/// How long a request waiting in line stays there with nobody waiting on it: long enough for the CLI to come back
+/// after its connection dropped (asking again with the same request key), short enough that a caller that was
+/// killed doesn't hold up the line for long.
+pub const WAIT_GRACE: SignedDuration = SignedDuration::from_secs(60);
+/// The longest request key an acquire may carry.
+const MAX_REQUEST_KEY: usize = 100;
 /// How long a session-tied lease outlives its session not being listed (a restart, a session manager hiccup).
 pub const SESSION_GRACE: SignedDuration = SignedDuration::from_mins(2);
 /// How long a session-tied lease outlives its node being offline.
@@ -113,10 +123,14 @@ pub struct Lease {
     /// lease whose caller stopped waiting leaves the queue.
     #[serde(default)]
     pub bound: bool,
+    /// The key its caller's acquire carried (the CLI's, kept across its retries): an acquire from the same holder
+    /// with the same key and kind gets this lease instead of a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_key: Option<String>,
     /// Live connections keeping it: a `--wait` caller, a keeper. Not saved: none survive a restart.
     #[serde(skip)]
     pub attached: u32,
-    /// A process-tied lease with no connection since.
+    /// A process-tied lease, or a keyed request waiting in line, with no connection since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detached_since: Option<Timestamp>,
     /// The channel its start and end events go to, fixed when it starts (the kind's `events:` then).
@@ -236,6 +250,8 @@ pub struct Request {
     pub ttl: Option<SignedDuration>,
     pub idle: Option<SignedDuration>,
     pub wait: bool,
+    /// The caller's key for this request, the same across its retries.
+    pub request_key: Option<String>,
 }
 
 /// Why a request wasn't taken.
@@ -313,9 +329,19 @@ impl Engine {
             state.epoch = new_epoch(now);
         }
         // A waiting lease that only waited while its caller did lost its caller with the restart: it leaves the
-        // queue, or it would take a slot nobody waits for. The caller asks again.
-        let orphans: Vec<u64> =
-            state.leases.values().filter(|l| l.bound && l.phase == Phase::Waiting).map(|l| l.id).collect();
+        // queue, or it would take a slot nobody waits for. One with a request key keeps its place for the wait grace:
+        // its caller asks again with the same key and gets it back.
+        for l in state.leases.values_mut() {
+            if l.bound && l.phase == Phase::Waiting && l.request_key.is_some() {
+                l.detached_since = Some(now);
+            }
+        }
+        let orphans: Vec<u64> = state
+            .leases
+            .values()
+            .filter(|l| l.bound && l.phase == Phase::Waiting && l.request_key.is_none())
+            .map(|l| l.id)
+            .collect();
         for id in orphans {
             if let Some(lease) = state.leases.remove(&id) {
                 state.ended.push_back(Ended {
@@ -436,6 +462,22 @@ impl Engine {
             }
             (None, _) => Tie::Session,
         };
+        let request_key = match req.request_key.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(k) if k.chars().count() > MAX_REQUEST_KEY || k.chars().any(char::is_control) => {
+                return Err(invalid(format!("a request key is one line of at most {MAX_REQUEST_KEY} characters")));
+            }
+            Some(k) => Some(k.to_string()),
+        };
+        // Asking again with the same request key (the caller's retry after its connection dropped) gets the same
+        // lease, in its place in line or held if it started meanwhile.
+        if let Some(rk) = &request_key
+            && let Some(l) = self.state.leases.values().find(|l| {
+                l.holder == req.holder && l.kind == kind.name && l.request_key.as_deref() == Some(rk.as_str())
+            })
+        {
+            return Ok((l.id, vec![]));
+        }
         // Asking twice for the same claim gets the lease you have.
         if key.is_some()
             && let Some(l) = self
@@ -471,6 +513,7 @@ impl Engine {
             ttl_secs: ttl.as_secs(),
             idle_secs: idle.as_secs(),
             approval: None,
+            request_key,
             bound: req.wait && !kind.approval,
             attached: 0,
             missing_since: None,
@@ -632,7 +675,8 @@ impl Engine {
         if l.attached > 0 {
             return vec![];
         }
-        if matches!(l.tie, Tie::Process { .. }) {
+        // A process-tied lease, or a keyed request in line, keeps its place for a grace: its caller may come back.
+        if matches!(l.tie, Tie::Process { .. }) || (l.phase == Phase::Waiting && l.request_key.is_some()) {
             l.detached_since = Some(now);
             return vec![];
         }
@@ -659,6 +703,16 @@ impl Engine {
             }
             if l.phase == Phase::Asking && l.requested_at + ASK_LIMIT <= now {
                 ending.push((l.id, EndReason::NotApproved));
+                continue;
+            }
+            // In line only while its caller waits, and nobody has waited on it for the grace: the caller was killed
+            // (or gave up), and its place mustn't hold up the line or take a slot nobody uses.
+            if l.phase == Phase::Waiting
+                && l.bound
+                && l.attached == 0
+                && l.detached_since.is_some_and(|d| d + WAIT_GRACE <= now)
+            {
+                ending.push((l.id, EndReason::Cancelled));
                 continue;
             }
             match l.tie {

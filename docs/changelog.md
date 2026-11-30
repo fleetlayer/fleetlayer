@@ -28,6 +28,17 @@ Most releases need only the installer or a node's own update. These need more, o
   with Esc stayed the session's prompt, and every say waited on it. The Claude Code plugin now matches the prompt to
   its tool call in the transcript by tool and input, and clears it when that call gets its result. A prompt a subagent
   raises is followed in the subagent's own transcript.
+- **Fix: a retried `lease acquire --wait` keeps its one place in line.** After the authority's node went offline for
+  a moment, the CLI's own retry queued a second request beside the first (#1498 and #1499 from one acquire). Each
+  `acquire` now carries a request key it keeps across its retries, and the authority answers a retry with the same
+  request, still in its place (or held, if it started meanwhile).
+- **Fix: a waiter whose caller was killed leaves the line within a minute** (it was two), and at once when the
+  caller is stopped with Ctrl-C or a kill (SIGTERM, SIGHUP): `acquire` withdraws its request before it exits. A
+  probe that killed `acquire --wait` three times had left three waiters.
+- **`lease acquire --wait --json` prints the request's ID as soon as it's in line,** one JSON line before the final
+  one, so a program that may not call `lease list` can follow it with `lease wait <id>` and withdraw it with
+  `lease release <id>`. Without `--json`, it says "In line as lease #N" once.
+- The authority keeps a keyed request in line through its own restart, for a minute, so its caller's retry finds it.
 
 ## v0.4.18 (1 December 2026)
 

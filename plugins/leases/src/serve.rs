@@ -3,7 +3,7 @@
 //! recorded for the connection (never anything the caller says), and the authority's progress lines become MCP
 //! progress notifications. The connection closing ends what it kept (a wait, a hold).
 //!
-//! Tools: `acquire {kind, reason, payload?, wait?, ttl?, idle?, tie?, pid?}`, `release {id}`, `list {kind?, all?}`,
+//! Tools: `acquire {kind, reason, payload?, wait?, ttl?, idle?, tie?, pid?, requestKey?}`, `release {id}`, `list {kind?, all?}`,
 //! `show {id}`, `wait {id}` and `hold {id}`.
 
 use std::path::{Path, PathBuf};
@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
+/// The `_meta` key of an acquire's or wait's progress notifications that says where each request it waits on stands.
+pub const LEASES_META: &str = "fleetlayer.dev/leases";
+
 /// Send one request to the authority's socket; `on_progress` gets each progress line. The answer's `result`, or its
 /// `error` as an error.
 pub async fn ask(
@@ -21,6 +24,18 @@ pub async fn ask(
     caller: Option<&str>,
     args: Value,
     mut on_progress: impl FnMut(&str),
+) -> anyhow::Result<Value> {
+    ask_with(socket, op, caller, args, |p, _| on_progress(p)).await
+}
+
+/// [`ask`], with where each request a wait waits on stands (`[{id, kind, phase, position}]`) beside each progress
+/// line.
+pub async fn ask_with(
+    socket: &Path,
+    op: &str,
+    caller: Option<&str>,
+    args: Value,
+    mut on_progress: impl FnMut(&str, &Value),
 ) -> anyhow::Result<Value> {
     let stream = tokio::net::UnixStream::connect(socket).await.map_err(|e| {
         anyhow::anyhow!("can't reach the leases authority at {} ({e}): is its plugin running here?", socket.display())
@@ -34,7 +49,7 @@ pub async fn ask(
     while let Some(line) = lines.next_line().await? {
         let v: Value = serde_json::from_str(&line)?;
         if let Some(p) = v["progress"].as_str() {
-            on_progress(p);
+            on_progress(p, &v["leases"]);
             continue;
         }
         if let Some(e) = v["error"].as_str() {
@@ -61,7 +76,8 @@ fn tools() -> Value {
                 "ttl": {"type": "string", "description": "Its limit: 30m, 2h (at most the kind's max_ttl)."},
                 "idle": {"type": "string", "description": "A session holder idle this long loses it."},
                 "tie": {"type": "string", "enum": ["session", "process"]},
-                "pid": {"type": "integer", "description": "The process it's tied to, on the caller's machine."}
+                "pid": {"type": "integer", "description": "The process it's tied to, on the caller's machine."},
+                "requestKey": {"type": "string", "description": "A key the caller keeps across its own retries of this request: asking again with it gets the same lease, still in its place in line."}
             }, "required": ["kind", "reason"]}
         },
         {"name": "release", "description": "End a lease of yours.", "inputSchema": id},
@@ -124,11 +140,13 @@ pub async fn run(socket: PathBuf, caller: String) -> anyhow::Result<()> {
                     let mut n = 0u64;
                     let progress_tx = tx.clone();
                     let out = if ["acquire", "release", "list", "show", "wait", "hold"].contains(&name.as_str()) {
-                        ask(&socket, &name, Some(&caller), args, |p| {
+                        ask_with(&socket, &name, Some(&caller), args, |p, leases| {
                             n += 1;
                             if !token.is_null() {
+                                // Where the requests stand rides in `_meta`, for a caller that follows one by its ID.
                                 let note = json!({"jsonrpc": "2.0", "method": "notifications/progress",
-                                    "params": {"progressToken": token, "progress": n, "message": p}});
+                                    "params": {"progressToken": token, "progress": n, "message": p,
+                                        "_meta": {LEASES_META: leases}}});
                                 let _ = progress_tx.send(note.to_string());
                             }
                         })

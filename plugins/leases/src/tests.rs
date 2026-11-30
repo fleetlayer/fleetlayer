@@ -1101,3 +1101,141 @@ fn approval_waits_and_withdrawn_twins_dont_count_and_old_state_files_load() {
     let old: State = serde_json::from_value(json!({"epoch": "x", "nextId": 3, "leases": {}})).unwrap();
     assert!(old.waits.is_empty());
 }
+
+fn script_wait(pid: u32, key: Option<&str>) -> Request {
+    let mut r = build("-@worker", true);
+    r.fallback_pid = Some(pid);
+    r.request_key = key.map(str::to_string);
+    r
+}
+
+#[test]
+fn a_retry_with_the_same_request_key_keeps_its_place_in_line() {
+    let s = s();
+    let mut e = Engine::new(State::default(), t0());
+    e.acquire(&s, build("a@laptop", false), t0()).unwrap();
+    e.acquire(&s, build("b@laptop", false), t0()).unwrap();
+    let (c, _) = e.acquire(&s, script_wait(7, Some("901-abc")), t0()).unwrap();
+    e.attach(c);
+    // The CLI's connection drops (the authority's node went offline for a moment), and someone else joins the line.
+    e.detach(&s, c, t0() + SignedDuration::from_secs(10));
+    let (d, _) = e.acquire(&s, script_wait(8, Some("902-def")), t0() + SignedDuration::from_secs(12)).unwrap();
+    assert!(ended(&e.tick(&s, None, t0() + SignedDuration::from_secs(40))).is_empty());
+    // The CLI asks again with the same key: the same request, still first in line.
+    let (again, changes) =
+        e.acquire(&s, script_wait(7, Some("901-abc")), t0() + SignedDuration::from_secs(45)).unwrap();
+    assert_eq!(again, c);
+    assert!(changes.is_empty());
+    assert_eq!((e.position(c), e.position(d)), (Some(1), Some(2)));
+    assert_eq!(e.state.leases.len(), 4, "no second request in line");
+    // A different key from the same holder is a different request.
+    let (other, _) = e.acquire(&s, script_wait(7, Some("903-ghi")), t0() + SignedDuration::from_secs(46)).unwrap();
+    assert_ne!(other, c);
+}
+
+#[test]
+fn a_waiter_nobody_waits_on_leaves_the_line_after_the_wait_grace() {
+    // Talira's probe: one process ran `acquire --wait` three times and each run was killed, leaving three waiters.
+    let s = s();
+    let mut e = Engine::new(State::default(), t0());
+    e.acquire(&s, build("a@laptop", false), t0()).unwrap();
+    let (held, _) = e.acquire(&s, build("b@laptop", false), t0()).unwrap();
+    let mut probes = vec![];
+    for (i, key) in [None, Some("1-a"), Some("1-b")].into_iter().enumerate() {
+        let at = t0() + SignedDuration::from_secs(i as i64);
+        let (id, _) = e.acquire(&s, script_wait(4242, key), at).unwrap();
+        e.attach(id);
+        e.detach(&s, id, at + SignedDuration::from_secs(5));
+        probes.push(id);
+    }
+    assert!(ended(&e.tick(&s, None, t0() + SignedDuration::from_secs(60))).is_empty(), "within the grace");
+    let gone = ended(&e.tick(&s, None, t0() + SignedDuration::from_secs(70)));
+    assert_eq!(gone, probes.iter().map(|id| (*id, EndReason::Cancelled)).collect::<Vec<_>>());
+    // Nobody is left in line to take the slot that comes free.
+    e.release(&s, held, None, t0() + mins(2)).unwrap();
+    assert!(e.state.leases.values().all(|l| l.phase == Phase::Held));
+    assert_eq!(e.state.leases.len(), 1);
+}
+
+#[test]
+fn a_keyed_session_request_keeps_its_place_while_its_caller_reconnects() {
+    let s = s();
+    let mut e = Engine::new(State::default(), t0());
+    e.acquire(&s, build("a@laptop", false), t0()).unwrap();
+    e.acquire(&s, build("b@laptop", false), t0()).unwrap();
+    let mut r = build("c@laptop", true);
+    r.request_key = Some("77-k".into());
+    let (c, _) = e.acquire(&s, r.clone(), t0()).unwrap();
+    e.attach(c);
+    assert!(e.detach(&s, c, t0()).is_empty(), "kept for the grace");
+    let (again, _) = e.acquire(&s, r, t0() + SignedDuration::from_secs(20)).unwrap();
+    assert_eq!(again, c);
+    e.attach(c);
+    assert!(ended(&e.tick(&s, None, t0() + mins(5))).is_empty(), "waited on again");
+    // Without a key, a session's request leaves the line as soon as its caller stops waiting (as before).
+    let (d, _) = e.acquire(&s, build("d@laptop", true), t0() + mins(5)).unwrap();
+    e.attach(d);
+    assert_eq!(ended(&e.detach(&s, d, t0() + mins(5))), vec![(d, EndReason::Cancelled)]);
+}
+
+#[test]
+fn a_keyed_waiter_survives_a_restart_of_the_authority_for_the_grace() {
+    let s = s();
+    let mut e = Engine::new(State::default(), t0());
+    e.acquire(&s, build("a@laptop", false), t0()).unwrap();
+    e.acquire(&s, build("b@laptop", false), t0()).unwrap();
+    let (c, _) = e.acquire(&s, script_wait(7, Some("901-abc")), t0()).unwrap();
+    let (d, _) = e.acquire(&s, script_wait(8, None), t0()).unwrap();
+    e.attach(c);
+    e.attach(d);
+    let saved = serde_json::to_string(&e.state).unwrap();
+    let mut e = Engine::new(serde_json::from_str(&saved).unwrap(), t0() + mins(1));
+    assert!(e.get(d).is_none(), "no key: its caller can't find it again");
+    let (again, _) =
+        e.acquire(&s, script_wait(7, Some("901-abc")), t0() + mins(1) + SignedDuration::from_secs(20)).unwrap();
+    assert_eq!((again, e.position(c)), (c, Some(1)));
+}
+
+#[tokio::test]
+async fn a_cli_retry_after_its_connection_was_lost_rejoins_its_own_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    *fake.fleet.lock().unwrap() = json!({"nodes": [], "sessions": []});
+    let a = authority(dir.path(), fake.clone()).await;
+    let sock = a.paths.socket();
+    let args = json!({"kind": "build-server", "reason": "cargo test for leases"});
+    let first = crate::serve::ask(&sock, "acquire", Some("a@laptop"), args.clone(), |_| {}).await.unwrap();
+    crate::serve::ask(&sock, "acquire", Some("b@laptop"), args.clone(), |_| {}).await.unwrap();
+    let mut w = args.clone();
+    w["wait"] = json!(true);
+    w["tie"] = json!("process");
+    w["pid"] = json!(4242);
+    w["requestKey"] = json!("5150-0a1b2c3d4e5f");
+    // The first try hears its request's ID beside the progress line, and is then cut off.
+    let heard = Arc::new(StdMutex::new(vec![]));
+    let (sock2, w2, h2) = (sock.clone(), w.clone(), heard.clone());
+    let waiter = tokio::spawn(async move {
+        crate::serve::ask_with(&sock2, "acquire", Some("-@worker"), w2, |_, l| h2.lock().unwrap().push(l.clone())).await
+    });
+    eventually(|| !heard.lock().unwrap().is_empty()).await;
+    let in_line = heard.lock().unwrap()[0].clone();
+    assert_eq!(in_line[0]["phase"], "waiting");
+    assert_eq!(in_line[0]["position"], 1);
+    let id = in_line[0]["id"].as_u64().unwrap();
+    waiter.abort();
+    let _ = waiter.await;
+    eventually(|| a.engine.try_lock().is_ok_and(|e| e.get(id).is_some_and(|l| l.attached == 0))).await;
+    // The retry, with the same key: the same request, and it gets the slot when one comes free.
+    let heard = Arc::new(StdMutex::new(vec![]));
+    let (sock2, h2) = (sock.clone(), heard.clone());
+    let retry = tokio::spawn(async move {
+        crate::serve::ask_with(&sock2, "acquire", Some("-@worker"), w, |_, l| h2.lock().unwrap().push(l.clone())).await
+    });
+    eventually(|| !heard.lock().unwrap().is_empty()).await;
+    assert_eq!(heard.lock().unwrap()[0][0]["id"], id);
+    assert_eq!(a.engine.lock().await.state.leases.len(), 3, "one request in line, not two");
+    let held = first["lease"]["id"].as_u64().unwrap();
+    crate::serve::ask(&sock, "release", Some("a@laptop"), json!({"id": held}), |_| {}).await.unwrap();
+    let got = retry.await.unwrap().unwrap();
+    assert_eq!((got["lease"]["id"].as_u64(), got["lease"]["phase"].as_str()), (Some(id), Some("held")));
+}

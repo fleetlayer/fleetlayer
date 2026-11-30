@@ -21,7 +21,12 @@ fleetlayer lease release "$id"
 ```
 
 - `--wait` waits your turn, first come first served, and says where you are in line. Without it, `acquire` fails at
-  once when every slot is taken and names who holds them.
+  once when every slot is taken and names who holds them. If the authority can't be reached for a moment, `--wait`
+  asks again by itself and gets its own request back, still in its place: don't start a second `acquire` beside it.
+  Ctrl-C while it waits withdraws the request.
+- To follow a request from another process: `fleetlayer --json lease acquire … --wait` prints a first JSON line as
+  soon as it's in line (`{"id":14,"phase":"waiting","position":2,…}`), then the held lease. `fleetlayer lease wait 14`
+  waits for it elsewhere, and `fleetlayer lease release 14` withdraws it.
 - Always release, even when the work failed. A lease you forget ends at its TTL (2h by default), and the plugin
   reports it as a problem.
 - Your lease is tied to your session: it ends if your session stops, or if you stay idle (or wait on the person)

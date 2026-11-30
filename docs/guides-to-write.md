@@ -1267,3 +1267,17 @@ managers, machines that sleep.
   `URLProtocol` (launch argument `-demo`: no control plane, no sign-in, saved state cleared) and XCUITest tests that
   drive the conversation in the simulator. Lives in `apps/mobile/ios/Fleetlayer/Demo.swift` and
   `apps/mobile/ios/UITests/`; run with `xcodebuild … -destination "id=<simulator>" test`.
+
+## Retrying a queued request without queueing it twice
+
+- **What:** a client that waits in a queue over a connection (here `fleetlayer lease acquire --wait`) retries when the
+  connection drops. If the server keeps the dropped request for a grace (so the client can come back), every retry
+  adds a second request beside the first, and a client that was killed leaves its request holding up the line. Seen
+  as two or three waiters from one process after a node restart, and from a probe that killed its waits.
+- **How it was solved:** the client makes one request key per request (its pid and a nonce) and sends it on every try;
+  the server answers a try with the same key (same holder, same kind) with the existing request. A request nobody waits
+  on leaves the line after a short grace (a minute, longer than the client's longest pause between tries), and the
+  client withdraws its request on Ctrl-C or SIGTERM. The request's ID goes to the client as soon as it's in line, so
+  another process can follow or withdraw it by ID.
+- **Where it lives:** `plugins/leases/src/engine.rs` (`request_key`, `WAIT_GRACE`), `crates/fleetlayer-cli/src/lease.rs`,
+  `docs/plugins/leases.md`.
