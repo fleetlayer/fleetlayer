@@ -348,6 +348,9 @@ pub struct Decided {
     pub because: Vec<String>,
     /// Audit rules that would have refused it.
     pub audit_would_deny: Vec<String>,
+    /// A `deny` rule refused it (not an `only` list or no rule allowing it): what refuses under every name a session
+    /// goes by (`authz::check_names`).
+    pub deny_rule: bool,
 }
 
 /// A compiled policy, ready to decide.
@@ -956,7 +959,7 @@ impl Compiled {
         if let Some(s) = scope
             && let Some(r) = self.refused_up_front(s, who, target)
         {
-            return Ok(Decided { allowed: false, because: vec![r], audit_would_deny: vec![] });
+            return Ok(Decided { allowed: false, because: vec![r], audit_would_deny: vec![], deny_rule: false });
         }
         let person = who.starts_with("person:");
         let principal = uid("Agent", who);
@@ -1012,6 +1015,7 @@ impl Compiled {
             anyhow::bail!("deciding: {e}");
         }
         let allowed = resp.decision() == Decision::Allow;
+        let deny_rule = !allowed && resp.diagnostics().reason().any(|id| id.to_string().starts_with("deny["));
         let mut because: Vec<String> = resp.diagnostics().reason().map(|id| self.describe(id)).collect();
         because.sort();
         if because.is_empty() && !allowed {
@@ -1034,7 +1038,7 @@ impl Compiled {
                 audit_would_deny.sort();
             }
         }
-        Ok(Decided { allowed, because, audit_would_deny })
+        Ok(Decided { allowed, because, audit_would_deny, deny_rule })
     }
 
     fn describe(&self, id: &PolicyId) -> String {

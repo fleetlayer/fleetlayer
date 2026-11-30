@@ -393,6 +393,18 @@ pub async fn recorded_tabs(db: &Db, tenant: &str, node: &str, id: &str) -> anyho
     .await?)
 }
 
+/// The sessions on `node` that went by the tab name `tab` at some point, most recently seen first.
+pub async fn sessions_named(db: &Db, tenant: &str, node: &str, tab: &str) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT session_id FROM session_names WHERE tenant = ? AND node = ? AND tab = ? ORDER BY seen_at DESC",
+    )
+    .bind(tenant)
+    .bind(node)
+    .bind(tab)
+    .fetch_all(db)
+    .await?)
+}
+
 pub async fn upsert_session(db: &Db, tenant: &str, node: &str, s: &serde_json::Value) -> anyhow::Result<()> {
     let Some(id) = s.get("sessionId").and_then(|v| v.as_str()) else { return Ok(()) };
     remember_name(db, tenant, node, id, s).await?;

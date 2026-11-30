@@ -29,6 +29,11 @@ Most releases need only the installer or a node's own update. These need more, o
   `POST /v1/sessions/say` takes up to 4 pictures (`images: [{mediaType, data}]`, PNG, JPEG, GIF or WebP by their first
   bytes, 5 MB each and 8 MB together), and its text may then be empty. Nothing is sent to a node that would drop them.
 
+- **Fix: an `only` list or an allow rule by tab name works for a session.** A session was checked under its session ID
+  too, and a refusal there refused, so a rule written for its tab name (`to: say-rig-*@agents`) could never pass for
+  a person or agent with nothing else allowed. Now `deny` rules hold under every name a session goes by, and allows
+  and `only` lists are decided under its tab name.
+
 ## v0.4.13 (30 November 2026)
 
 - **What a person says is delivered once, in order, or they're told why.** A say that leaves its text in a session's

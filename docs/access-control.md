@@ -47,9 +47,13 @@ agents they limit can't change.
 | What someone owns | `owned-by:person:<handle>`, `owned-by:team:<name>`; `owner` in `to` | `owned-by:team:support` |
 | An agent from outside this tenant | `outside` | |
 
-A session also answers to its session ID (`<id>@<node>`), and a caller may name it either way. Its rules hold under
-both names: a request is checked against the rules for its tab name and for its ID, and a refusal under either
-refuses. Approvals and reasons are asked once, under the tab name.
+A session also answers to its session ID (`<id>@<node>`) and to every tab name it has had, and a caller may name it
+any of those ways. A `deny` rule holds under all of them: written for its ID or an old tab name, it still refuses.
+Allow rules and `only` lists are decided under the tab name it has now, the name people write rules for, so a
+session's ID that no rule names is never a reason to refuse. A session named by a tab it used to have is decided under
+the tab it has now. Its node sets its tab names, so an agent you don't trust to rename its tab belongs on a node of its
+own. A resume is decided as a start of the session it resumes, under that session's names, as well as of the tab it's
+given. Approvals and reasons are asked once, under the tab name.
 
 `*` matches any run of characters. A node is one machine, or one Unix user on a shared machine: the node is the trust
 boundary, because every process of that user can claim to be any of its sessions. Give an agent you trust less its

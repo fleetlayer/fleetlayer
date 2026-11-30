@@ -16,7 +16,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::App;
 use crate::db::{Db, now_ms};
-use crate::directory::Fleet;
+use crate::directory::{Fleet, Tenant};
 use crate::policy::{Compiled, Scope};
 
 /// Every link method a node can call, and the verb it needs (None: needs none, it only concerns the node itself).
@@ -187,6 +187,9 @@ struct Say {
     slug: String,
     allowed: bool,
     because: String,
+    /// Refused by a rule that holds under every name a session goes by: a `deny` rule, a role window that's off, or
+    /// a version 1 rule. Not an `only` list or no rule allowing it: those are decided under the session's tab name.
+    deny_rule: bool,
     /// The policy that decided, for its `justify:` and `ask:` rules; None for version 1 rules.
     policy: Option<Arc<Compiled>>,
 }
@@ -240,8 +243,11 @@ pub async fn check_why(
 }
 
 /// Decide `who` doing `verb` to a session that goes by `names` (its canonical name first, as [`session_names`] answers):
-/// every other name's rules are checked first (a refusal of any refuses, audited), then the request is decided,
-/// approved and audited once, under its canonical name, with `call` binding an approval to what's done and showing it.
+/// every other name's `deny` rules are checked first (a deny under any name refuses, audited: a rule written for a
+/// session's ID or an old tab name still holds), then the request is decided, approved and audited once, under its
+/// canonical name, with `call` binding an approval to what's done and showing it. Allow rules and `only` lists are
+/// written for the names people use, its tab name, so another name that no rule allows (its session ID) is never a
+/// reason to refuse.
 /// Whether it's a reply (the target messaged `who` within the reply window) is looked up under the canonical name too,
 /// so a reply addressed to a session's ID passes when the session wrote under its tab name.
 pub async fn check_names(
@@ -256,20 +262,45 @@ pub async fn check_names(
     let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
     let canonical = names.first().map(String::as_str).unwrap_or_default();
     let reply = crate::acl::replying(&app.db, home, who, canonical).await.map_err(RpcError::internal)?;
-    // Membership is recorded under a session's tab name, so its other names are decided in the canonical name's
-    // tenants as well as their own.
-    let mut alias_deciders: Vec<String> = fleet.deciders(who, canonical).iter().map(|t| t.id.clone()).collect();
-    for alias in names.iter().skip(1) {
-        for t in fleet.deciders(who, alias) {
-            if !alias_deciders.contains(&t.id) {
-                alias_deciders.push(t.id.clone());
+    deny_under_names(app, &fleet, home, who, verb, names, reply).await?;
+    // Decided in every tenant that decides any of its names: one that knows the session only by an old tab still
+    // decides (its default, its only lists), not just its deny rules.
+    let deciders = name_deciders(&fleet, who, names);
+    decide_in(app, &fleet, &deciders, Some(home), (who, verb, canonical), why, reply, call).await
+}
+
+/// The tenants that decide `who` doing something to a session that goes by `names`: those of its canonical name, then
+/// those of its other names (membership is recorded under a session's tab name).
+fn name_deciders(fleet: &Fleet, who: &str, names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for n in names {
+        for t in fleet.deciders(who, n) {
+            if !out.contains(&t.id) {
+                out.push(t.id.clone());
             }
         }
     }
+    out
+}
+
+/// Refuse, audited, when a rule that holds under every name a session goes by refuses `who` doing `verb` to it under
+/// one of its other names (`names` after the first): a `deny` rule, a role window that's off, a version 1 rule. Allow
+/// rules and only lists are left to the decision under its canonical name.
+async fn deny_under_names(
+    app: &App,
+    fleet: &Fleet,
+    home: &str,
+    who: &str,
+    verb: &str,
+    names: &[String],
+    reply: bool,
+) -> Result<(), RpcError> {
+    let canonical = names.first().map(String::as_str).unwrap_or_default();
+    let deciders = name_deciders(fleet, who, names);
     for alias in names.iter().skip(1) {
-        for tenant in alias_deciders.clone() {
-            let Some((say, _)) = say_in(app, &fleet, &tenant, (who, verb, alias), reply).await? else { continue };
-            if !say.allowed {
+        for tenant in &deciders {
+            let Some((say, _)) = say_in(app, fleet, tenant, (who, verb, alias), reply).await? else { continue };
+            if !say.allowed && say.deny_rule {
                 let e = crate::audit::Entry {
                     decision: "denied".into(),
                     subject: who.into(),
@@ -277,7 +308,7 @@ pub async fn check_names(
                     target: canonical.into(),
                     reason: format!("as {alias}: {}", say.because),
                 };
-                app.audit.record(&app.db, &tenant, e).await.map_err(|err| {
+                app.audit.record(&app.db, tenant, e).await.map_err(|err| {
                     tracing::error!("the audit log can't be written, so refusing {who} {verb} {canonical}: {err}");
                     RpcError::refused("the control plane's audit log can't be written now, so nothing is allowed")
                 })?;
@@ -290,8 +321,50 @@ pub async fn check_names(
             }
         }
     }
-    let deciders: Vec<String> = fleet.deciders(who, canonical).iter().map(|t| t.id.clone()).collect();
-    decide_in(app, &fleet, &deciders, Some(home), (who, verb, canonical), why, reply, call).await
+    Ok(())
+}
+
+/// [`deny_under_names`] for the session `target`, without asking anything: what [`crate::route::check_bound`] and
+/// other callers that decide the canonical name themselves check first.
+pub async fn check_other_names(app: &App, home: &str, who: &str, verb: &str, names: &[String]) -> Result<(), RpcError> {
+    let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
+    let canonical = names.first().map(String::as_str).unwrap_or_default();
+    let reply = crate::acl::replying(&app.db, home, who, canonical).await.map_err(RpcError::internal)?;
+    deny_under_names(app, &fleet, home, who, verb, names, reply).await
+}
+
+/// Whether `who` may `verb` (`read` or `message`) a session that goes by `names` (canonical first), quietly: nothing
+/// asked, recorded or published. No deny rule refuses it under any of its names, and it's allowed under its canonical
+/// name, as [`may_read`] decides one name for reading.
+pub async fn may_names(app: &App, _home: &str, who: &str, verb: &str, names: &[String], reply: bool) -> bool {
+    let Some(canonical) = names.first() else { return false };
+    let Ok(fleet) = app.authz.fleet(&app.db).await else { return false };
+    // The canonical name, decided in every tenant that decides any of its names (one that knows the session only by an
+    // old tab still decides), as `check_names` does.
+    let deciders = name_deciders(&fleet, who, names);
+    if deciders.is_empty() {
+        return false;
+    }
+    for id in &deciders {
+        let Some(tenant) = fleet.tenant(id) else { return false };
+        let allowed = match verb {
+            "message" => message_allowed_in(app, &fleet, tenant, who, canonical, reply).await,
+            _ => read_allowed_in(app, &fleet, tenant, who, canonical).await,
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    for alias in names.iter().skip(1) {
+        for tenant in &deciders {
+            match say_in(app, &fleet, tenant, (who, verb, alias), reply).await {
+                Ok(Some((say, _))) if !say.allowed && say.deny_rule => return false,
+                Err(_) => return false,
+                _ => {}
+            }
+        }
+    }
+    true
 }
 
 /// Every name the session `target` (`<name>@<node>`) goes by, its canonical one first: `<tab>@<node>` when it has a
@@ -309,10 +382,12 @@ pub async fn session_names(app: &App, tenant: &str, target: &str) -> Vec<String>
     let Ok(sessions) = crate::db::node_sessions(&app.db, tenant, node).await else { return only() };
     let mut tabs: Vec<String> = vec![];
     let mut ids: Vec<String> = vec![];
+    // A name that is one session's ID and another's tab is the session with that ID.
+    let by_id = sessions.iter().any(|s| s["sessionId"].as_str() == Some(name));
     for s in &sessions {
         let id = s["sessionId"].as_str().unwrap_or_default();
         let tab = s["meta"]["tab"].as_str().filter(|t| !t.is_empty());
-        if id == name || tab == Some(name) {
+        if id == name || (!by_id && tab == Some(name)) {
             if let Some(t) = tab
                 && !tabs.iter().any(|x| x == t)
             {
@@ -323,7 +398,23 @@ pub async fn session_names(app: &App, tenant: &str, target: &str) -> Vec<String>
             }
         }
     }
-    // An ended session, or one that has had other tabs: every tab name it went by is recorded.
+    // A tab name no session has now: the sessions that had it, so their ID and current tab are checked too (a deny
+    // written for those still holds), and the decision is made under the name each goes by now.
+    if ids.is_empty() {
+        for id in crate::db::sessions_named(&app.db, tenant, node, name).await.unwrap_or_default() {
+            if !ids.contains(&id) {
+                // The tab it goes by now comes first: the name rules are written for.
+                let now = sessions.iter().find(|s| s["sessionId"].as_str() == Some(id.as_str()));
+                if let Some(t) = now.and_then(|s| s["meta"]["tab"].as_str()).filter(|t| !t.is_empty())
+                    && !tabs.iter().any(|x| x == t)
+                {
+                    tabs.push(t.to_string());
+                }
+                ids.push(id);
+            }
+        }
+    }
+    // An ended session, or one that has had other tabs: every tab name it went by is recorded, newest first.
     for id in ids.clone().iter().chain(std::iter::once(&name.to_string())) {
         for t in crate::db::recorded_tabs(&app.db, tenant, node, id).await.unwrap_or_default() {
             if !tabs.contains(&t) {
@@ -743,8 +834,14 @@ async fn say_in(
     };
     if let Some(p) = compiled {
         if let Some(because) = window_off(app, id, &p, who, target).await? {
-            let say =
-                Say { tenant: id.to_string(), slug: tenant.slug.clone(), allowed: false, because, policy: Some(p) };
+            let say = Say {
+                tenant: id.to_string(),
+                slug: tenant.slug.clone(),
+                allowed: false,
+                because,
+                deny_rule: true,
+                policy: Some(p),
+            };
             return Ok(Some((say, vec![])));
         }
         let d = p.decide_in(Some(scope), who, verb, target, reply).map_err(RpcError::internal)?;
@@ -753,8 +850,14 @@ async fn say_in(
         for (role, wid, ends) in crate::windows::open_for(&app.db, id, &p, who).await.map_err(RpcError::internal)? {
             because.push_str(&format!("; in {role}'s window {wid} (until {})", crate::windows::when(ends)));
         }
-        let say =
-            Say { tenant: id.to_string(), slug: tenant.slug.clone(), allowed: d.allowed, because, policy: Some(p) };
+        let say = Say {
+            tenant: id.to_string(),
+            slug: tenant.slug.clone(),
+            allowed: d.allowed,
+            because,
+            deny_rule: d.deny_rule,
+            policy: Some(p),
+        };
         return Ok(Some((say, d.audit_would_deny)));
     }
     // Version 1: membership, then rules on messages, tools (tool:…) and sync (sync:…); else allowed.
@@ -766,7 +869,9 @@ async fn say_in(
             (ok, "a version 1 rule".to_string())
         }
     };
-    Ok(Some((Say { tenant: id.to_string(), slug: tenant.slug.clone(), allowed: ok, because, policy: None }, vec![])))
+    let say =
+        Say { tenant: id.to_string(), slug: tenant.slug.clone(), allowed: ok, because, deny_rule: !ok, policy: None };
+    Ok(Some((say, vec![])))
 }
 
 /// What the person would decide on a request, without asking: nothing recorded, published or filed.
@@ -1151,33 +1256,20 @@ pub async fn may_see(app: &App, _home: &str, who: &str, target: &str) -> bool {
     true
 }
 
-/// Whether `who` may message `target` without asking anyone, decided quietly (nothing filed, nothing audited here): a
-/// rule that asks counts as no. `reply`: `target` messaged `who` within the reply window. For a notice nobody waits
-/// on (a child telling its parent it's done), never worth an approval request.
-pub async fn may_message(app: &App, _home: &str, who: &str, target: &str, reply: bool) -> bool {
-    let Ok(fleet) = app.authz.fleet(&app.db).await else { return false };
-    let deciders = fleet.deciders(who, target);
-    if deciders.is_empty() {
-        return false;
-    }
-    for tenant in deciders {
-        let scope = Scope { fleet: &fleet, tenant };
-        let allowed = match app.authz.policy(&app.db, &tenant.id).await {
-            Ok(Some(p)) => {
-                matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None))
-                    && p.decide_in(Some(scope), who, "message", target, reply).is_ok_and(|d| d.allowed)
-            }
-            Ok(None) => {
-                builtin().refused_up_front(scope, who, target).is_none()
-                    && (reply || crate::acl::allowed(&app.db, &tenant.id, who, target).await.unwrap_or(false))
-            }
-            Err(_) => false,
-        };
-        if !allowed {
-            return false;
+/// Whether `who` may message `target` in one tenant, quietly (nothing asked, recorded or published).
+async fn message_allowed_in(app: &App, fleet: &Fleet, tenant: &Tenant, who: &str, target: &str, reply: bool) -> bool {
+    let scope = Scope { fleet, tenant };
+    match app.authz.policy(&app.db, &tenant.id).await {
+        Ok(Some(p)) => {
+            matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None))
+                && p.decide_in(Some(scope), who, "message", target, reply).is_ok_and(|d| d.allowed)
         }
+        Ok(None) => {
+            builtin().refused_up_front(scope, who, target).is_none()
+                && (reply || crate::acl::allowed(&app.db, &tenant.id, who, target).await.unwrap_or(false))
+        }
+        Err(_) => false,
     }
-    true
 }
 
 /// Whether `who` may read `target`, for filtering lists (no audit entry or event per filtered item): every tenant
@@ -1189,25 +1281,29 @@ pub async fn may_read(app: &App, _home: &str, who: &str, target: &str) -> bool {
         return false;
     }
     for tenant in deciders {
-        let scope = Scope { fleet: &fleet, tenant };
-        let allowed = match app.authz.policy(&app.db, &tenant.id).await {
-            Ok(Some(p)) => {
-                matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None))
-                    && p.decide_in(Some(scope), who, "read", target, false).is_ok_and(|d| d.allowed)
-            }
-            // Version 1 rules decide agents as they always have; a person is decided by the built-in policy's whole
-            // rules (people read what they own), never by membership alone.
-            Ok(None) if who.starts_with("person:") => {
-                builtin().decide_in(Some(scope), who, "read", target, false).is_ok_and(|d| d.allowed)
-            }
-            Ok(None) => builtin().refused_up_front(scope, who, target).is_none(),
-            Err(_) => false,
-        };
-        if !allowed {
+        if !read_allowed_in(app, &fleet, tenant, who, target).await {
             return false;
         }
     }
     true
+}
+
+/// [`may_read`] in one tenant.
+async fn read_allowed_in(app: &App, fleet: &Fleet, tenant: &Tenant, who: &str, target: &str) -> bool {
+    let scope = Scope { fleet, tenant };
+    match app.authz.policy(&app.db, &tenant.id).await {
+        Ok(Some(p)) => {
+            matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None))
+                && p.decide_in(Some(scope), who, "read", target, false).is_ok_and(|d| d.allowed)
+        }
+        // Version 1 rules decide agents as they always have; a person is decided by the built-in policy's whole
+        // rules (people read what they own), never by membership alone.
+        Ok(None) if who.starts_with("person:") => {
+            builtin().decide_in(Some(scope), who, "read", target, false).is_ok_and(|d| d.allowed)
+        }
+        Ok(None) => builtin().refused_up_front(scope, who, target).is_none(),
+        Err(_) => false,
+    }
 }
 
 #[cfg(test)]
@@ -1295,6 +1391,36 @@ mod tests {
         let e = check(&app, "default", "recipes@laptop", "message", "a1@laptop").await;
         assert!(e.is_err(), "home's a1@laptop was reached through acme's tab name");
         check(&app, "default", "recipes@laptop", "message", "zzz@laptop").await.unwrap();
+    }
+
+    /// A tenant that admitted a session only by a tab it used to have still decides it under the tab it has now: its
+    /// default: deny keeps protecting the session from another tenant's agents (not just its deny rules).
+    #[tokio::test]
+    async fn a_tenant_that_knows_a_session_by_an_old_tab_still_decides_it() {
+        let (app, acme) = example().await;
+        // home's laptop runs s1, admitted to Acme as "old@laptop"; it has since been renamed "fresh".
+        people::agent_admit(&app.db, &acme, "old@laptop", "admin").await.unwrap();
+        for tab in ["old", "fresh"] {
+            let s = serde_json::json!({"sessionId": "s1", "manager": "herdr", "meta": {"tab": tab, "running": true}});
+            crate::db::replace_sessions(&app.db, "default", "laptop", &[s]).await.unwrap();
+        }
+        store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        store(&app.db, &acme, "version: 2\ndefault: deny\nask: []\n").await.unwrap();
+        let names = session_names(&app, "default", "fresh@laptop").await;
+        assert!(names.contains(&"old@laptop".to_string()), "{names:?}");
+        let e = check(&app, "default", "recipes@laptop", "message", "fresh@laptop").await.unwrap_err();
+        assert!(e.message.contains("recipes@laptop may not message"), "{}", e.message);
+        // The quiet path too (status events, watches, the phone's fleet view, search hits, parent notices).
+        assert!(!may_names(&app, "default", "recipes@laptop", "message", &names, false).await);
+        assert!(!may_names(&app, "default", "recipes@laptop", "read", &names, false).await);
+        // A session Acme never knew stays home's alone.
+        let other =
+            serde_json::json!({"sessionId": "s2", "manager": "herdr", "meta": {"tab": "notes", "running": true}});
+        let s1 = serde_json::json!({"sessionId": "s1", "manager": "herdr", "meta": {"tab": "fresh", "running": true}});
+        crate::db::replace_sessions(&app.db, "default", "laptop", &[s1, other]).await.unwrap();
+        check(&app, "default", "recipes@laptop", "message", "notes@laptop").await.unwrap();
+        let notes = session_names(&app, "default", "notes@laptop").await;
+        assert!(may_names(&app, "default", "recipes@laptop", "message", &notes, false).await);
     }
 
     /// A reply is recognised under the session's canonical name: a session that wrote as its tab can be answered by its

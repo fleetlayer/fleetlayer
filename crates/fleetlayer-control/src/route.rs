@@ -315,23 +315,27 @@ async fn check_start(
     t: &l::SessionStart,
 ) -> Result<Vec<String>, RpcError> {
     let why = t.justification.as_deref();
-    let mut names = crate::authz::session_names(app, tenant, target).await;
+    let names = crate::authz::session_names(app, tenant, target).await;
+    let (hash, detail) = start_spec(t);
+    let call = || crate::authz::CallContext { args_hash: &hash, detail: Some(&detail), audit: Some(&detail) };
+    let mut to_spend = vec![];
+    // A resume is decided as a start of the session it resumes, under that session's own names, as well as of the tab
+    // it's given: a new tab name never takes it outside what the caller may start.
     if let Some(id) = &t.spec.resume {
         let resumed = format!("{id}@{}", t.node);
         crate::authz::check_why(app, tenant, caller, "read", &resumed, why).await?;
-        for n in crate::authz::session_names(app, tenant, &resumed).await {
-            if !names.contains(&n) {
-                names.push(n);
-            }
+        let resumed_names = crate::authz::session_names(app, tenant, &resumed).await;
+        let out = crate::authz::check_names(app, tenant, caller, "start", &resumed_names, Some(call()), why).await?;
+        if let Some(e) = out.refusal {
+            return Err(e);
         }
+        to_spend.extend(out.to_spend);
     }
-    let (hash, detail) = start_spec(t);
-    let call = crate::authz::CallContext { args_hash: &hash, detail: Some(&detail), audit: Some(&detail) };
-    let out = crate::authz::check_names(app, tenant, caller, "start", &names, Some(call), why).await?;
+    let out = crate::authz::check_names(app, tenant, caller, "start", &names, Some(call()), why).await?;
     if let Some(e) = out.refusal {
         return Err(e);
     }
-    let mut to_spend = out.to_spend;
+    to_spend.extend(out.to_spend);
     to_spend.sort();
     to_spend.dedup();
     Ok(to_spend)
@@ -610,13 +614,10 @@ async fn check_bound(
     detail: &str,
     why: Option<&str>,
 ) -> Result<(), RpcError> {
-    // Rules written for the session's other names (its ID, its tab) refuse it too.
+    // A deny written for one of the session's other names (its ID, a tab it had) refuses it too; the rest is decided
+    // under its canonical name.
     let names = crate::authz::session_names(app, tenant, target).await;
-    for alias in names.iter().skip(1) {
-        if matches!(crate::authz::dry(app, tenant, caller, verb, alias).await, crate::authz::Dry::Denied) {
-            crate::authz::check_why(app, tenant, caller, verb, alias, why).await?;
-        }
-    }
+    crate::authz::check_other_names(app, tenant, caller, verb, &names).await?;
     let canonical = names.first().map(String::as_str).unwrap_or(target);
     let call = crate::authz::CallContext { args_hash: bound, detail: Some(detail), audit: Some(detail) };
     let out = crate::authz::check_call(app, tenant, caller, verb, canonical, call, why).await?;
@@ -725,12 +726,12 @@ pub async fn read_transcript_as_person(
             code::NO_SUCH => RpcError::new(code::NO_SUCH, format!("no session {target}")),
             _ => e,
         })?;
-    // The session the node read may go by names the request didn't: the person must be allowed every one of them.
+    // The session the node read may go by names the request didn't: no deny under any of them, and allowed under the
+    // one it goes by now.
     let read = format!("{}@{node}", chunk.session_id);
-    for name in crate::authz::session_names(app, tenant, &read).await {
-        if name != target && !crate::authz::may_read(app, tenant, person, &name).await {
-            return Err(RpcError::refused(format!("{person} may not read {target}")));
-        }
+    let names = crate::authz::session_names(app, tenant, &read).await;
+    if !crate::authz::may_names(app, tenant, person, "read", &names, false).await {
+        return Err(RpcError::refused(format!("{person} may not read {target}")));
     }
     // A node from before timelines ignores the request for one and sends the transcript's own lines.
     if timeline && chunk.format != l::TRANSCRIPT_TIMELINE {
@@ -777,18 +778,14 @@ pub async fn search_transcripts(
             Some(a) => *a,
             None => {
                 let mut names = crate::authz::session_names(app, tenant, &format!("{}@{}", h.session_id, s.node)).await;
-                if let Some(t) = &h.tab {
-                    names.push(format!("{t}@{}", s.node));
+                if let Some(t) = h.tab.as_ref().map(|t| format!("{t}@{}", s.node))
+                    && !names.contains(&t)
+                {
+                    names.push(t);
                 }
-                let mut all = true;
-                for n in &names {
-                    if !crate::authz::may_read(app, tenant, &caller, n).await {
-                        all = false;
-                        break;
-                    }
-                }
-                decided.insert(key, all);
-                all
+                let ok = crate::authz::may_names(app, tenant, &caller, "read", &names, false).await;
+                decided.insert(key, ok);
+                ok
             }
         };
         if allowed {
@@ -1020,20 +1017,15 @@ pub async fn may_read_session(
     session_id: Option<&str>,
     node: &str,
 ) -> bool {
-    let mut names = vec![about.to_string()];
-    if let Some(id) = session_id
-        && !node.is_empty()
-    {
-        names.extend(crate::authz::session_names(app, tenant, &format!("{id}@{node}")).await);
+    // The session's own names, the one it goes by now first, then the name the event used.
+    let mut names = match session_id.filter(|_| !node.is_empty()) {
+        Some(id) => crate::authz::session_names(app, tenant, &format!("{id}@{node}")).await,
+        None => vec![],
+    };
+    if !names.iter().any(|n| n == about) {
+        names.push(about.to_string());
     }
-    names.sort();
-    names.dedup();
-    for n in &names {
-        if !crate::authz::may_read(app, tenant, who, n).await {
-            return false;
-        }
-    }
-    true
+    crate::authz::may_names(app, tenant, who, "read", &names, false).await
 }
 
 /// Deliver stored event `id` to one target, as outside data: a session gets it as text, a plugin
@@ -1302,6 +1294,55 @@ mod tests {
             );
         }
 
+        /// Allow rules and only lists are written for a session's tab name: its session ID, which no rule names, never
+        /// refuses on its own. A deny under any of its names (its ID, a tab it used to have) still refuses. Shapes
+        /// modelled on real policies: a person allowed one prefix of sessions with nothing else, an agent's only list
+        /// of who it may message, a group's only list of what it may read.
+        #[tokio::test]
+        async fn a_session_is_allowed_by_its_tab_name_and_denied_under_any_name() {
+            let (app, _home) = fleet().await;
+            // id-r ran as "old" before it was renamed "say-rig-1".
+            let old = json!({"sessionId": "id-r", "meta": {"tab": "old", "status": "idle"}, "ended": null});
+            crate::db::replace_sessions(&app.db, "default", "home", &[old]).await.unwrap();
+            let s = json!({"sessionId": "id-r", "meta": {"tab": "say-rig-1", "status": "idle"}, "ended": null});
+            crate::db::replace_sessions(&app.db, "default", "home", &[s]).await.unwrap();
+            let names = crate::authz::session_names(&app, "default", "say-rig-1@home").await;
+            assert!(names.contains(&"id-r@home".to_string()), "{names:?}");
+            let check = |who: &'static str, verb: &'static str, to: &'static str| {
+                let app = app.clone();
+                async move { crate::authz::check_why(&app, "default", who, verb, to, None).await }
+            };
+            // An allow by tab with nothing else: the ID name allows nothing, and doesn't refuse.
+            let allow = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"triage@laptop\", can: message, to: [\"say-rig-*@home\"] }\n";
+            crate::authz::store(&app.db, "default", allow).await.unwrap();
+            check("triage@laptop", "message", "say-rig-1@home").await.unwrap();
+            assert!(check("triage@laptop", "message", "other@home").await.is_err());
+            // An only list of who an agent may message, by tab name.
+            let only = "version: 2\ndefault: allow\nask: []\nonly:\n  - { who: \"talira@laptop\", can: message, to: [\"say-rig-*@home\"] }\n";
+            crate::authz::store(&app.db, "default", only).await.unwrap();
+            check("talira@laptop", "message", "say-rig-1@home").await.unwrap();
+            assert!(check("talira@laptop", "message", "other@home").await.is_err(), "the only list still holds");
+            // A group's only list of what it may read.
+            let group = "version: 2\ndefault: allow\nask: []\ngroups:\n  restricted: [\"worker@laptop\"]\nonly:\n  - { who: group:restricted, can: read, to: [\"say-rig-*@home\"] }\n";
+            crate::authz::store(&app.db, "default", group).await.unwrap();
+            check("worker@laptop", "read", "say-rig-1@home").await.unwrap();
+            assert!(check("worker@laptop", "read", "other@home").await.is_err());
+            // Named by the tab it used to have: its ID and current tab come along, and the decision is made under the
+            // name it goes by now.
+            let names = crate::authz::session_names(&app, "default", "old@home").await;
+            assert_eq!(names.first().map(String::as_str), Some("say-rig-1@home"), "{names:?}");
+            assert!(names.contains(&"id-r@home".to_string()), "{names:?}");
+            // A deny written for the session's ID, or for the tab it used to have, still refuses.
+            for to in ["id-r@home", "old@home"] {
+                let deny = format!(
+                    "version: 2\ndefault: allow\nask: []\ndeny:\n  - {{ who: \"triage@laptop\", can: message, to: [\"{to}\"] }}\n"
+                );
+                crate::authz::store(&app.db, "default", &deny).await.unwrap();
+                let e = check("triage@laptop", "message", "say-rig-1@home").await.unwrap_err();
+                assert!(e.message.contains("deny[0]"), "{to}: {}", e.message);
+            }
+        }
+
         #[tokio::test]
         async fn a_status_event_reaches_only_those_who_may_read_the_session_under_every_name() {
             let (app, _home) = fleet().await;
@@ -1402,6 +1443,64 @@ mod tests {
             let e = start_session(&app, "default", "laptop", r).await.unwrap_err();
             assert!(e.message.contains("private@home") || e.message.contains("id-private"), "{}", e.message);
             assert!(home.served.lock().await.is_empty());
+        }
+
+        /// A new tab name never takes a resume outside what the caller may start: the resumed session is decided as a
+        /// start under its own names too, with an only list and with default: deny plus an allow by tab.
+        #[tokio::test]
+        async fn a_resume_under_an_allowed_tab_name_is_still_a_start_of_the_session_it_resumes() {
+            let (app, home) = fleet().await;
+            let s = json!({"sessionId": "id-prod", "meta": {"tab": "prod", "running": false}, "ended": null});
+            crate::db::replace_sessions(&app.db, "default", "home", &[s]).await.unwrap();
+            for policy in [
+                "version: 2\ndefault: allow\nask: []\nonly:\n  - { who: \"planning@laptop\", can: start, to: [\"scratch-*@home\"] }\n",
+                "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"planning@laptop\", can: [start, read], to: [\"scratch-*@home\"] }\n  - { who: \"planning@laptop\", can: read, to: [\"prod@home\"] }\n",
+            ] {
+                crate::authz::store(&app.db, "default", policy).await.unwrap();
+                let mut r = req("planning", "scratch-1");
+                r.spec.resume = Some("id-prod".into());
+                let e = start_session(&app, "default", "laptop", r).await.unwrap_err();
+                assert!(e.message.contains("prod@home"), "{policy}: {}", e.message);
+                // A start of a new scratch tab is fine.
+                start_session(&app, "default", "laptop", req("planning", "scratch-2")).await.unwrap();
+            }
+            assert_eq!(home.served.lock().await.len(), 2, "only the two fresh starts reached the node");
+        }
+
+        /// Acting on a renamed session (check_bound: a command, an interrupt) is decided under the tab it has now, and a
+        /// deny for the tab it had still refuses.
+        #[tokio::test]
+        async fn acting_on_a_renamed_session_is_decided_under_its_tab_now() {
+            let (app, _home) = fleet().await;
+            let old = json!({"sessionId": "id-r", "meta": {"tab": "old", "status": "idle"}, "ended": null});
+            crate::db::replace_sessions(&app.db, "default", "home", &[old]).await.unwrap();
+            let s = json!({"sessionId": "id-r", "meta": {"tab": "review", "status": "idle"}, "ended": null});
+            crate::db::replace_sessions(&app.db, "default", "home", &[s]).await.unwrap();
+            let allow = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"planning@laptop\", can: interrupt, to: [\"review@home\"] }\n";
+            crate::authz::store(&app.db, "default", allow).await.unwrap();
+            act_session(&app, "default", "laptop", act("planning", l::SessionAction::Interrupt)).await.unwrap();
+            let deny = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"planning@laptop\", can: interrupt, to: [\"old@home\"] }\n";
+            crate::authz::store(&app.db, "default", deny).await.unwrap();
+            let e =
+                act_session(&app, "default", "laptop", act("planning", l::SessionAction::Interrupt)).await.unwrap_err();
+            assert!(e.message.contains("deny[0]"), "{}", e.message);
+        }
+
+        /// Reading a session's events (status events, watches, the phone's fleet view) follows the same rule: allowed
+        /// by its tab name, refused by a deny under any of its names.
+        #[tokio::test]
+        async fn reading_a_session_is_allowed_by_its_tab_and_denied_under_any_name() {
+            let (app, _home) = fleet().await;
+            let s = json!({"sessionId": "id-r", "meta": {"tab": "review", "status": "idle"}, "ended": null});
+            crate::db::replace_sessions(&app.db, "default", "home", &[s]).await.unwrap();
+            let allow = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"watcher@laptop\", can: read, to: [\"review@home\"] }\n";
+            crate::authz::store(&app.db, "default", allow).await.unwrap();
+            assert!(may_read_session(&app, "default", "watcher@laptop", "review@home", Some("id-r"), "home").await);
+            assert!(may_read_session(&app, "default", "watcher@laptop", "id-r@home", Some("id-r"), "home").await);
+            assert!(!may_read_session(&app, "default", "other@laptop", "review@home", Some("id-r"), "home").await);
+            let deny = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"watcher@laptop\", can: read, to: [\"id-r@home\"] }\n";
+            crate::authz::store(&app.db, "default", deny).await.unwrap();
+            assert!(!may_read_session(&app, "default", "watcher@laptop", "review@home", Some("id-r"), "home").await);
         }
 
         #[tokio::test]

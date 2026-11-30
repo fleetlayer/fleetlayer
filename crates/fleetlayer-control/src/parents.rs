@@ -351,12 +351,8 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
     // A message from the child, as the policy decides one, quietly: a rule that asks drops it (nobody waits on an
     // approval for a notice), and so does one that refuses.
     let reply = crate::acl::replying(&app.db, tenant, &child, parent).await.unwrap_or(false);
-    let mut allowed = true;
-    for name in crate::authz::session_names(app, tenant, parent).await {
-        if !crate::authz::may_message(app, tenant, &child, &name, reply).await {
-            allowed = false;
-        }
-    }
+    let names = crate::authz::session_names(app, tenant, parent).await;
+    let allowed = crate::authz::may_names(app, tenant, &child, "message", &names, reply).await;
     let audit = |decision: &str, reason: String| crate::audit::Entry {
         decision: decision.into(),
         subject: child.clone(),
