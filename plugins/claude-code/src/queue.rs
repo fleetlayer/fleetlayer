@@ -116,6 +116,18 @@ fn claude_codes_own(text: &str) -> bool {
     OWN.contains(&tag.as_str()) || PREFIXES.iter().any(|p| tag.starts_with(p))
 }
 
+/// Whether a transcript line is a user record carrying the result of tool call `call`.
+fn result_of(line: &[u8], call: &str) -> bool {
+    let Ok(v) = serde_json::from_slice::<Value>(line) else { return false };
+    v.get("type").and_then(Value::as_str) == Some("user")
+        && v.pointer("/message/content").and_then(Value::as_array).is_some_and(|blocks| {
+            blocks.iter().any(|b| {
+                b.get("type").and_then(Value::as_str) == Some("tool_result")
+                    && b.get("tool_use_id").and_then(Value::as_str) == Some(call)
+            })
+        })
+}
+
 /// A queue line's `content`: text, or a list of blocks whose text parts are joined.
 fn content_text(v: &Value) -> Option<String> {
     match v {
@@ -283,6 +295,7 @@ fn read_new(path: &PathBuf, f: &mut Followed) -> std::io::Result<()> {
         if let Some(call) = &f.watch
             && has(b"\"tool_result\"")
             && has(format!("\"tool_use_id\":\"{call}\"").as_bytes())
+            && result_of(&line, call)
         {
             f.answered = true;
         }
@@ -412,6 +425,20 @@ mod tests {
         file.flush().unwrap();
         assert_eq!(f.poll_watching(&running, find, &watch).1, [("s".to_string(), "toolu_1".to_string())]);
         assert!(f.poll_watching(&running, find, &watch).1.is_empty(), "once");
+        // Text that merely mentions the call (an assistant quoting it) isn't its result.
+        let f2 = &mut Follower::default();
+        let path2 = d.path().join("t.jsonl");
+        std::fs::write(
+            &path2,
+            format!(
+                "{}\n",
+                json!({"type": "assistant", "message": {"content": [{"type": "text",
+            "text": "{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\"}"}]}})
+            ),
+        )
+        .unwrap();
+        let find2 = |_: &str| Some(path2.clone());
+        assert!(f2.poll_watching(&running, find2, &watch).1.is_empty());
         // Another call's result isn't it.
         let other = std::collections::HashMap::from([("s".to_string(), "toolu_2".to_string())]);
         writeln!(
