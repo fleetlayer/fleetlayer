@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.14 (30 November 2026)
+
 - **The mark in the site, docs, dashboard and sign-in headers** has the app icon's padding (the grid inset on its tile, rounded corners).
 
 - **Pictures with what a person says (control plane and protocol; the node's side is still to come).**
