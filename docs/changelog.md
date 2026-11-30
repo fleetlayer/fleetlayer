@@ -23,6 +23,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The mark's blue is `#3c8ee0`**, in place of v0.4.12's `#7eb9e2`: the site, the dashboard, the sign-in pages, the
+  favicons and the iOS app icon. Its shape is unchanged.
+
 ## v0.4.12 (30 November 2026)
 
 - **Fix: a say that didn't go in no longer blocks the next one.** When a session's turn ended while a say was being
