@@ -852,39 +852,52 @@ pub struct ImageQuery {
     offset: Option<u64>,
 }
 
-/// The most image bytes one device is sent a minute: a conversation full of images can't be used to keep a node
-/// reading.
+/// The most image bytes one person's devices are sent a minute: a conversation full of images can't be used to keep
+/// a node reading. A call that fails still costs [`IMAGE_MISS_COST`].
 const IMAGE_BYTES_A_MINUTE: u64 = 64 << 20;
+const IMAGE_MISS_COST: u64 = 64 << 10;
 
-/// Counts `bytes` against a device's allowance for this minute. False when it's used up.
-fn image_allowance(device: &str, bytes: u64, now_ms: i64) -> bool {
+fn image_used() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, (i64, u64)>> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     static USED: OnceLock<Mutex<HashMap<String, (i64, u64)>>> = OnceLock::new();
-    let mut used = USED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    USED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Sets aside `bytes` of a person's allowance for this minute, before the node is asked. False when they don't fit.
+fn image_reserve(person: &str, bytes: u64, now_ms: i64) -> bool {
+    let mut used = image_used();
     let minute = now_ms.div_euclid(60_000);
     used.retain(|_, (m, _)| *m == minute);
-    let entry = used.entry(device.to_string()).or_insert((minute, 0));
-    if entry.1 >= IMAGE_BYTES_A_MINUTE {
+    let entry = used.entry(person.to_string()).or_insert((minute, 0));
+    if entry.1 + bytes > IMAGE_BYTES_A_MINUTE {
         return false;
     }
     entry.1 += bytes;
     true
 }
 
+/// Gives back the part of what a call set aside that it didn't use.
+fn image_refund(person: &str, bytes: u64) {
+    if let Some(entry) = image_used().get_mut(person) {
+        entry.1 = entry.1.saturating_sub(bytes);
+    }
+}
+
 /// `GET /v1/sessions/image?to=<tab>@<node>&at=<offset>&path=<path>[&agentId=…][&offset=N]`: an image an assistant's
 /// message shows on a line of its own (`![caption](path)`), a piece at a time. `{sessionId, type, size, offset, next,
 /// data}` with `data` in base64; read on while `next < size`. Checked as the person's `read`, as the timeline is.
 /// 404 when no message at `at` shows that path or it isn't an image the node will show; 409 when the session's node
-/// is too old; 429 past the device's allowance for the minute.
+/// is too old; 429 past the person's allowance for the minute.
 pub async fn get_image(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<ImageQuery>) -> ApiResult {
     use fleetlayer_protocol::link as l;
     let d = needed(&app, &headers).await?;
     if l::image_line(&format!("![]({})", q.path)).is_none() {
         return Err((StatusCode::BAD_REQUEST, "path is absolute or under ~/".to_string()));
     }
-    // Asked for before the node reads anything.
-    if !image_allowance(&d.id, 0, now_ms()) {
+    // A whole piece is set aside before the node reads anything; what isn't used comes back.
+    let who = d.who();
+    if !image_reserve(&who, l::IMAGE_CHUNK_MAX, now_ms()) {
         return Err((StatusCode::TOO_MANY_REQUESTS, "too many images this minute: try again shortly".to_string()));
     }
     let range = l::TranscriptRange {
@@ -893,34 +906,51 @@ pub async fn get_image(State(app): State<Arc<App>>, headers: HeaderMap, Query(q)
         agent_id: q.agent_id,
         ..Default::default()
     };
-    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
-        .await
-        .map_err(crate::api::rpc_status)?;
-    image_answer(&d.id, &q.to, &chunk)
+    let answer = match crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range).await {
+        Ok(chunk) => image_answer(&q.to, q.offset.unwrap_or(0), &chunk),
+        Err(e) => Err(match crate::api::rpc_status(e) {
+            // The same words whatever is or isn't there.
+            (StatusCode::NOT_FOUND, _) => (StatusCode::NOT_FOUND, format!("{} shows no such image", q.to)),
+            other => other,
+        }),
+    };
+    let cost = match &answer {
+        Ok((bytes, _)) => (*bytes).max(IMAGE_MISS_COST),
+        Err(_) => IMAGE_MISS_COST,
+    };
+    image_refund(&who, l::IMAGE_CHUNK_MAX.saturating_sub(cost));
+    answer.map(|(_, json)| json)
 }
 
-/// A node's answer about an image as the device gets it. 409 for a node that answered with something else.
-fn image_answer(device: &str, to: &str, chunk: &fleetlayer_protocol::link::TranscriptChunk) -> ApiResult {
+/// A node's answer about an image as the device gets it, with how many bytes it carries. 409 for a node that
+/// answered with something else; a first piece whose bytes aren't the type it claims is refused.
+fn image_answer(
+    to: &str,
+    asked: u64,
+    chunk: &fleetlayer_protocol::link::TranscriptChunk,
+) -> Result<(u64, Json<Value>), (StatusCode, String)> {
     use base64::Engine;
-    let Some(kind) = chunk.format.strip_prefix(fleetlayer_protocol::link::TRANSCRIPT_IMAGE) else {
+    use fleetlayer_protocol::link as l;
+    let Some(kind) = chunk.format.strip_prefix(l::TRANSCRIPT_IMAGE) else {
         return Err((StatusCode::CONFLICT, format!("{to}'s node is too old to show images: update it")));
     };
-    if !["png", "jpeg", "gif", "webp"].contains(&kind) {
-        return Err((StatusCode::BAD_GATEWAY, format!("{to}'s node sent an image of a type that isn't shown")));
-    }
+    let bad = |why: &str| (StatusCode::BAD_GATEWAY, format!("{to}'s node sent {why}"));
     let bytes = base64::engine::general_purpose::STANDARD.decode(&chunk.data).map_err(internal)?;
-    if bytes.len() as u64 > fleetlayer_protocol::link::IMAGE_CHUNK_MAX {
-        return Err((StatusCode::BAD_GATEWAY, format!("{to}'s node sent more of an image than was asked for")));
+    if bytes.len() as u64 > l::IMAGE_CHUNK_MAX || chunk.size > l::IMAGE_MAX || chunk.offset != asked.min(chunk.size) {
+        return Err(bad("a piece of an image that wasn't asked for"));
     }
-    image_allowance(device, bytes.len() as u64, now_ms());
-    Ok(Json(json!({
+    if !["png", "jpeg", "gif", "webp"].contains(&kind) || (chunk.offset == 0 && l::image_type(&bytes) != Some(kind)) {
+        return Err(bad("an image of a type that isn't shown"));
+    }
+    let json = json!({
         "sessionId": chunk.session_id,
         "type": kind,
         "size": chunk.size,
         "offset": chunk.offset,
         "next": chunk.next,
         "data": chunk.data,
-    })))
+    });
+    Ok((bytes.len() as u64, Json(json)))
 }
 
 #[cfg(test)]
@@ -1245,35 +1275,49 @@ mod tests {
     }
 
     #[test]
-    fn an_image_is_passed_on_only_as_an_image_and_within_a_devices_allowance() {
+    fn an_image_is_passed_on_only_as_an_image_and_within_a_persons_allowance() {
         use base64::Engine;
-        let chunk = |format: &str, bytes: &[u8]| fleetlayer_protocol::link::TranscriptChunk {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2];
+        let chunk = |format: &str, offset: u64, bytes: &[u8]| fleetlayer_protocol::link::TranscriptChunk {
             session_id: "s1".into(),
             format: format.into(),
             size: 5000,
-            offset: 0,
-            next: bytes.len() as u64,
+            offset,
+            next: offset + bytes.len() as u64,
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
             cut: 0,
             skipped: 0,
             epoch: None,
         };
-        let Json(v) = image_answer("dev-a", "api@laptop", &chunk("fleetlayer-image/png", &[1, 2, 3])).unwrap();
-        assert_eq!((v["type"].as_str(), v["size"].as_u64(), v["next"].as_u64()), (Some("png"), Some(5000), Some(3)));
-        // A node from before images answers with its transcript: none of it is passed on.
-        let old = image_answer("dev-a", "api@laptop", &chunk("claude-jsonl", b"{\"type\":\"user\"}")).unwrap_err();
-        assert!(old.0 == StatusCode::CONFLICT && !old.1.contains("user"), "{}", old.1);
+        let (bytes, Json(v)) = image_answer("api@laptop", 0, &chunk("fleetlayer-image/png", 0, &png)).unwrap();
         assert_eq!(
-            image_answer("dev-a", "api@laptop", &chunk("fleetlayer-image/svg", b"<svg/>")).unwrap_err().0,
-            StatusCode::BAD_GATEWAY
+            (bytes, v["type"].as_str(), v["size"].as_u64(), v["next"].as_u64()),
+            (10, Some("png"), Some(5000), Some(10))
         );
-        // One device's minute runs out; another's, and the next minute, don't.
+        // A later piece has no first bytes to check.
+        assert!(image_answer("api@laptop", 10, &chunk("fleetlayer-image/png", 10, &[1, 2, 3])).is_ok());
+        // A node from before images answers with its transcript: none of it is passed on.
+        let old = image_answer("api@laptop", 0, &chunk("claude-jsonl", 0, b"{\"type\":\"user\"}")).unwrap_err();
+        assert!(old.0 == StatusCode::CONFLICT && !old.1.contains("user"), "{}", old.1);
+        // Not a type that's shown, bytes that aren't the type claimed, a piece from somewhere else.
+        for (format, asked, offset, bytes) in [
+            ("fleetlayer-image/svg", 0, 0, &b"<svg/>"[..]),
+            ("fleetlayer-image/png", 0, 0, &b"II*\0 a TIFF"[..]),
+            ("fleetlayer-image/jpeg", 0, 0, &png[..]),
+            ("fleetlayer-image/png", 0, 10, &png[..]),
+        ] {
+            let e = image_answer("api@laptop", asked, &chunk(format, offset, bytes)).unwrap_err();
+            assert_eq!(e.0, StatusCode::BAD_GATEWAY, "{format} {offset}");
+        }
+        // One person's minute runs out, whichever device asks; another's, and the next minute, don't. What a call
+        // didn't use comes back.
         let minute = 7 * 60_000;
-        assert!(image_allowance("dev-b", IMAGE_BYTES_A_MINUTE - 1, minute));
-        assert!(image_allowance("dev-b", 10, minute + 5));
-        assert!(!image_allowance("dev-b", 0, minute + 9));
-        assert!(image_allowance("dev-c", 0, minute + 9));
-        assert!(image_allowance("dev-b", 0, minute + 60_000));
+        assert!(image_reserve("person:b", IMAGE_BYTES_A_MINUTE - 10, minute));
+        assert!(!image_reserve("person:b", 11, minute + 5));
+        assert!(image_reserve("person:c", 11, minute + 5));
+        image_refund("person:b", 100);
+        assert!(image_reserve("person:b", 11, minute + 9));
+        assert!(image_reserve("person:b", IMAGE_BYTES_A_MINUTE, minute + 60_000));
     }
 
     #[test]

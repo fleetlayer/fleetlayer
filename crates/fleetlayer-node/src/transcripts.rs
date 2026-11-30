@@ -154,15 +154,19 @@ async fn image_here(
         // The record, redacted as a reader sees it: the path asked for must be one a reader was shown.
         let one =
             TranscriptRange { offset: Some(image.at), lines: Some(1), timeline: Some(true), ..Default::default() };
+        // As written, too: redaction can turn one path into another, and that one was never shown by the agent.
+        let mut written = vec![];
         let record = read_range(Path::new(&transcript), &one, &mut |at: u64, line: &[u8]| {
             let text = String::from_utf8_lossy(line);
+            written.extend(timeline_line(cx, None, at, &text, line.len() as u64));
             let (out, _) = scrubber.scrub(&text);
             timeline_line(cx, None, at, &out, line.len() as u64)
         })
         .map_err(|e| format!("reading {who}'s transcript: {e}"))?;
-        if record.offset != image.at || !shows_image(&record.data, &image.path) {
+        if record.offset != image.at || !shows_image(&record.data, &image.path) || !shows_image(&written, &image.path) {
             return Err(format!("no message at {} in {who} shows {}", image.at, image.path));
         }
+        tracing::info!(session = %who, path = %image.path, "an image is read by a device");
         read_image(&image.path, &home, range.offset.unwrap_or(0), range.max)
     })
     .await
@@ -185,8 +189,7 @@ async fn image_here(
 /// Whether one of these timeline items (one a line) is an assistant's message with a line that shows `path`.
 fn shows_image(items: &[u8], path: &str) -> bool {
     items.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Value>(l).ok()).any(|item| {
-        item["kind"] == "assistant"
-            && item["text"].as_str().is_some_and(|t| t.lines().any(|line| l::image_line(line) == Some(path)))
+        item["kind"] == "assistant" && item["text"].as_str().is_some_and(|t| l::image_lines(t).contains(&path))
     })
 }
 
@@ -209,15 +212,19 @@ fn read_image(path: &str, home: &str, offset: u64, max: Option<u64>) -> Result<I
         return Err(format!("{path} isn't an absolute path"));
     }
     let gone = |e: std::io::Error| format!("{path} can't be opened: {e}");
+    // Looked at before it's opened: opening a device or a pipe can do something by itself. Never through a link put
+    // where the file was, and never waiting (a pipe swapped in after the look opens at once and is turned away).
+    use std::os::unix::fs::MetadataExt;
+    let before = std::fs::symlink_metadata(&full).map_err(gone)?;
+    if !before.is_file() {
+        return Err(format!("{path} isn't a file"));
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
-    // Never through a link put where the file was, and a pipe opens at once (and is then turned away) where a
-    // blocking open would wait for a writer for ever.
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
     let mut file = options.open(&full).map_err(gone)?;
     let meta = file.metadata().map_err(gone)?;
-    if !meta.is_file() {
+    if !meta.is_file() || (meta.dev(), meta.ino()) != (before.dev(), before.ino()) {
         return Err(format!("{path} isn't a file"));
     }
     let size = meta.len();
@@ -400,6 +407,10 @@ pub async fn read(
     caller: String,
     why: Option<String>,
 ) -> Result<TranscriptChunk, RpcError> {
+    // Images are for a person's own device, counted by the control plane: not through an agent's or a plugin's read.
+    if range.image.is_some() {
+        return Err(RpcError::invalid_params("an image is read by a person's device, not through a transcript read"));
+    }
     let (name, target) = crate::deliver::parse_address(to);
     match target {
         None => read_here(node, name, &range).await,
@@ -1205,21 +1216,17 @@ fn excerpt(
 mod tests {
     use super::*;
 
+    /// The lines the phone app's own parser is tested with: both sides draw and serve the same images.
     #[test]
     fn an_image_line_is_only_the_image_with_an_absolute_path() {
-        assert_eq!(l::image_line("![the page](/tmp/shot one.png)"), Some("/tmp/shot one.png"));
-        assert_eq!(l::image_line("  ![](~/shots/a.jpg)  "), Some("~/shots/a.jpg"));
-        for not in [
-            "see ![x](/tmp/a.png)",
-            "![x](/tmp/a.png) and more",
-            "![x](a.png)",
-            "![x](https://example.com/a.png)",
-            "![x](/tmp/a.png)(/etc/passwd)",
-            "![x](/tmp/a\u{202e}.png)",
-            "[x](/tmp/a.png)",
-            "![x](/tmp/a.png",
-        ] {
-            assert_eq!(l::image_line(not), None, "{not}");
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../../apps/mobile/core/Tests/FleetlayerCoreTests/image-lines.json"))
+                .unwrap();
+        assert!(cases.len() > 10);
+        for case in cases {
+            let text = case["text"].as_str().unwrap();
+            let paths: Vec<&str> = case["paths"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+            assert_eq!(l::image_lines(text), paths, "{text:?}");
         }
         assert_eq!(l::image_type(b"\x89PNG\r\n\x1a\n\0\0"), Some("png"));
         assert_eq!(l::image_type(b"\xff\xd8\xff\xe0"), Some("jpeg"));

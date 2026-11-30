@@ -94,7 +94,8 @@ image with an absolute path (or one under `~/`):
 ![The settings page after the change](/home/me/project/shots/settings.png)
 ```
 
-- The line holds nothing else: an image inside a sentence, a relative path or a web address stays text.
+- The line holds nothing else: an image inside a sentence, in a code block, with a relative path or a web address
+  stays text.
 - PNG, JPEG, GIF or WebP, up to 20 MiB, a plain file (not a link to one). No SVG: render it to PNG first.
 - The file is read from your machine when they look, so leave it where it is. In a terminal the line is just text.
 - Nothing is redacted from an image: never show one with a secret in it.

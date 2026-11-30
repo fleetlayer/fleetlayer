@@ -1,19 +1,61 @@
+import CryptoKit
 import FleetlayerCore
+import ImageIO
 import SwiftUI
 import UIKit
 
-/// Images the chat has read, kept while the app runs: a row drawn again doesn't read its image again.
+/// Images the chat has read. Their bytes are kept on the phone (the cache folder, which iOS may empty), so an image
+/// is fetched from the fleet once; small pictures made from them are kept while the app runs.
 @MainActor
 final class ImageShelf {
     static let shared = ImageShelf()
     private let kept = NSCache<NSString, UIImage>()
 
-    private init() { kept.totalCostLimit = 96 << 20 }
+    private init() { kept.totalCostLimit = 64 << 20 }
 
     func image(_ key: String) -> UIImage? { kept.object(forKey: key as NSString) }
 
     func keep(_ image: UIImage, _ key: String) {
         kept.setObject(image, forKey: key as NSString, cost: Int(image.size.width * image.size.height * image.scale * image.scale * 4))
+    }
+
+    nonisolated static func file(_ key: String) -> URL {
+        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("images")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return folder.appendingPathComponent(name)
+    }
+
+    nonisolated static func forget() {
+        try? FileManager.default.removeItem(at: file("").deletingLastPathComponent())
+    }
+}
+
+/// Drawing an image's bytes safely: only a PNG, JPEG, GIF or WebP by its first bytes and by what the decoder itself
+/// says it is, never more pixels than a phone can hold, and never the whole bitmap when a smaller one will do.
+enum SafeImage {
+    /// The most pixels an image may say it has: past this it isn't decoded at all.
+    nonisolated static let pixelsMax = 80_000_000
+    nonisolated private static let kinds: [String: String] = [
+        "png": "public.png", "jpeg": "public.jpeg", "gif": "com.compuserve.gif", "webp": "org.webmproject.webp",
+    ]
+
+    nonisolated static func draw(_ data: Data, side: Int) -> UIImage? {
+        guard let kind = imageType(of: data), let uti = kinds[kind] else { return nil }
+        // The decoder is told the one kind to try, and must agree that's what it found.
+        let options = [kCGImageSourceTypeIdentifierHint: uti, kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options),
+            CGImageSourceGetType(source) as String? == uti,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int,
+            let height = properties[kCGImagePropertyPixelHeight] as? Int,
+            width > 0, height > 0, width <= 30_000, height <= 30_000, width * height <= pixelsMax
+        else { return nil }
+        let small = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: side, kCGImageSourceShouldCacheImmediately: true,
+        ] as CFDictionary
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, small).map { UIImage(cgImage: $0) }
     }
 }
 
@@ -28,6 +70,8 @@ struct ChatImage: View {
     @State private var image: UIImage?
     @State private var failed = false
     @State private var open = false
+    @State private var bytes: Data?
+    @State private var large: UIImage?
 
     private var key: String { "\(session.address)|\(agent ?? "")|\(item.offset)|\(shown.path)" }
 
@@ -35,7 +79,10 @@ struct ChatImage: View {
         VStack(alignment: .leading, spacing: 5) {
             Group {
                 if let image {
-                    Button { open = true } label: {
+                    Button {
+                        large = nil
+                        open = true
+                    } label: {
                         Image(uiImage: image).resizable().scaledToFit()
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
@@ -64,7 +111,14 @@ struct ChatImage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: key) { await load() }
         .fullScreenCover(isPresented: $open) {
-            if let image { ImageLook(image: image, caption: shown.caption) }
+            if let image {
+                // The chat's small picture at once, a sharper one for zooming when it's ready.
+                ImageLook(image: large ?? image, caption: shown.caption)
+                    .task {
+                        guard large == nil, let bytes else { return }
+                        large = await Task.detached(priority: .userInitiated) { SafeImage.draw(bytes, side: 4096) }.value
+                    }
+            }
         }
     }
 
@@ -74,14 +128,21 @@ struct ChatImage: View {
             return
         }
         failed = false
-        guard let data = await model.image(session, shown, in: item, agent: agent),
-            let decoded = await Task.detached(priority: .userInitiated, operation: { UIImage(data: data)?.preparingForDisplay() }).value
+        let key = key
+        let file = ImageShelf.file(key)
+        var data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: file) }.value
+        if data == nil {
+            data = await model.image(session, shown, in: item, agent: agent)
+            if let data { Task.detached(priority: .utility) { try? data.write(to: file, options: .atomic) } }
+        }
+        guard let data, let drawn = await Task.detached(priority: .userInitiated, operation: { SafeImage.draw(data, side: 1600) }).value
         else {
             failed = true
             return
         }
-        ImageShelf.shared.keep(decoded, key)
-        image = decoded
+        bytes = data
+        ImageShelf.shared.keep(drawn, key)
+        image = drawn
     }
 }
 

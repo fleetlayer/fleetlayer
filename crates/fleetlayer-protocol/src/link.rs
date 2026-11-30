@@ -1311,6 +1311,21 @@ pub fn image_line(line: &str) -> Option<&str> {
     ok.then_some(path)
 }
 
+/// The paths of the images a message shows, in order: its lines that are [`image_line`]s, outside code fences
+/// (a fence is a line that starts with three backticks, after any spaces). The app draws exactly these.
+pub fn image_lines(text: &str) -> Vec<&str> {
+    let mut fenced = false;
+    let mut paths = vec![];
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced && let Some(path) = image_line(line) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
 /// An image's type by its first bytes: `png`, `jpeg`, `gif` or `webp`. Nothing else is an image here (never SVG,
 /// which is a program a viewer runs).
 pub fn image_type(head: &[u8]) -> Option<&'static str> {

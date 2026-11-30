@@ -60,12 +60,13 @@ struct SessionView: View {
                     jump += 1
                 } label: {
                     Image(systemName: "chevron.down").font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Color(.label))
                         .frame(width: 38, height: 38)
                         .background(.regularMaterial, in: Circle())
                         .overlay(Circle().strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
                 }
+                .buttonStyle(.plain)
                 .padding(.trailing, 12)
                 .padding(.bottom, 10)
                 .transition(.opacity.combined(with: .scale(scale: 0.8)))

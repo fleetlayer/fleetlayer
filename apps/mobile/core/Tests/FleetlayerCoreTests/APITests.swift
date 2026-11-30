@@ -260,8 +260,22 @@ private final class Line: @unchecked Sendable {
 }
 
 @Suite struct ImagesInAMessage {
+    static let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2])
+    let shown = ShownImage(caption: "", path: "/tmp/a.png")
+
+    /// Pieces of four bytes of `whole`, as a fleet that says the image is `type` and `size(offset)` long.
+    fileprivate static func fleet(_ whole: Data, type: String = "png", size: @escaping @Sendable (Int) -> Int) -> Client<Scripted> {
+        Client(Scripted { request in
+            let query = Dictionary(uniqueKeysWithValues: request.query.map { ($0.name, $0.value ?? "") })
+            #expect(request.path == "v1/sessions/image" && query["at"] == "4096" && query["path"] == "/tmp/a.png")
+            let from = Int(query["offset"] ?? "0")!
+            let piece = Data(whole[from..<min(from + 4, whole.count)])
+            return (200, #"{"sessionId":"s","type":"\#(type)","size":\#(size(from)),"offset":\#(from),"next":\#(from + piece.count),"data":"\#(piece.base64EncodedString())"}"#)
+        })
+    }
+
     @Test func anImageIsALineOfItsOwnWithAnAbsolutePath() {
-        let text = "Here it is:\n\n![the page](/tmp/shot one.png)\n\nand ![x](/tmp/b.png) inline\n```\n![in code](/tmp/c.png)\n```\n![](~/shots/d.jpg)"
+        let text = "Here it is:\r\n\r\n![the page](/tmp/shot one.png)\r\n\nand ![x](/tmp/b.png) inline\n```\n![in code](/tmp/c.png)\n```\n![](~/shots/d.jpg)"
         #expect(ShownImage.parts(of: text) == [
             .text("Here it is:"),
             .image(ShownImage(caption: "the page", path: "/tmp/shot one.png")),
@@ -269,28 +283,51 @@ private final class Line: @unchecked Sendable {
             .image(ShownImage(caption: "", path: "~/shots/d.jpg")),
         ])
         #expect(ShownImage.parts(of: "plain") == [.text("plain")])
-        for not in ["![x](a.png)", "![x](https://example.com/a.png)", "![x](/tmp/a.png)(/etc/passwd)", "[x](/tmp/a.png)"] {
-            #expect(ShownImage(line: not) == nil, "\(not)")
+    }
+
+    /// The lines the node's own rule is tested with: the app draws exactly the images a node serves.
+    @Test func theAppAndTheNodeAgreeOnWhichLinesAreImages() throws {
+        struct Case: Decodable {
+            var text: String
+            var paths: [String]
+        }
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("image-lines.json")
+        let cases = try JSONDecoder().decode([Case].self, from: Data(contentsOf: file))
+        #expect(cases.count > 10)
+        for c in cases {
+            let paths = ShownImage.parts(of: c.text).compactMap { part -> String? in
+                if case .image(let image) = part { image.path } else { nil }
+            }
+            #expect(paths == c.paths, "\(c.text.debugDescription)")
         }
     }
 
     @Test func anImageIsReadInPiecesUntilItsWhole() async throws {
-        let whole = Data((0..<10).map { UInt8($0) })
-        let client = Client(Scripted { request in
-            let query = Dictionary(uniqueKeysWithValues: (request.query).map { ($0.name, $0.value ?? "") })
-            #expect(request.path == "v1/sessions/image" && query["at"] == "4096" && query["path"] == "/tmp/a.png")
-            let from = Int(query["offset"] ?? "0")!
-            let piece = whole[from..<min(from + 4, whole.count)]
-            return (200, #"{"sessionId":"s","type":"png","size":10,"offset":\#(from),"next":\#(from + piece.count),"data":"\#(Data(piece).base64EncodedString())"}"#)
-        })
-        let image = try await client.image("api@laptop", ShownImage(caption: "", path: "/tmp/a.png"), in: ItemID(offset: 4096, index: 0))
-        #expect(image == LoadedImage(type: "png", data: whole))
+        let image = try await Self.fleet(Self.png) { _ in 10 }.image("api@laptop", shown, in: ItemID(offset: 4096, index: 0))
+        #expect(image == LoadedImage(type: "png", data: Self.png))
     }
 
-    @Test func anImageThatNeverArrivesIsGivenUpOn() async {
-        let client = Client(Scripted { _ in (200, #"{"sessionId":"s","type":"png","size":10,"offset":0,"next":0,"data":""}"#) })
-        await #expect(throws: APIError.unreadable) {
-            _ = try await client.image("api@laptop", ShownImage(caption: "", path: "/tmp/a.png"), in: ItemID(offset: 0, index: 0))
+    @Test func onlyAnImageThatIsWhatItSaysIsKept() async {
+        let tiff = Data([0x49, 0x49, 0x2A, 0x00, 1, 2, 3, 4, 5, 6])
+        let item = ItemID(offset: 4096, index: 0)
+        // Other bytes under a type the app shows, a type it doesn't, a length that changes, more than it said.
+        for client in [
+            Self.fleet(tiff) { _ in 10 }, Self.fleet(Self.png, type: "tiff") { _ in 10 },
+            Self.fleet(Self.png) { $0 == 0 ? 10 : 9 }, Self.fleet(Self.png) { _ in 6 },
+        ] {
+            await #expect(throws: APIError.unreadable) { _ = try await client.image("api@laptop", shown, in: item) }
         }
+    }
+
+    @Test func anImageThatNeverArrivesOrIsRefusedPartWayIsGivenUpOn() async {
+        let item = ItemID(offset: 0, index: 0)
+        let empty = Client(Scripted { _ in (200, #"{"sessionId":"s","type":"png","size":10,"offset":0,"next":0,"data":""}"#) })
+        await #expect(throws: APIError.unreadable) { _ = try await empty.image("api@laptop", shown, in: item) }
+        let limited = Client(Scripted { request in
+            request.query.contains { $0.name == "offset" }
+                ? (429, "too many images this minute")
+                : (200, #"{"sessionId":"s","type":"png","size":10,"offset":0,"next":4,"data":"\#(Self.png.prefix(4).base64EncodedString())"}"#)
+        })
+        await #expect(throws: APIError.self) { _ = try await limited.image("api@laptop", shown, in: item) }
     }
 }

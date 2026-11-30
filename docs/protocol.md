@@ -434,7 +434,7 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   characters of a description the node wants); 409 when the session's node is too old.
 - `GET /v1/sessions/image?to=…&at=<offset>&path=<path>[&agentId=…][&offset=N]` → `{sessionId, type, size, offset,
   next, data}`: an image an agent shows. A line of an assistant's message that is only a Markdown image with an
-  absolute path (or one under `~/`), `![caption](/path/to/shot.png)`, is an image to a client: it reads the file
+  absolute path (or one under `~/`), `![caption](/path/to/shot.png)`, outside a code fence, is an image to a client: it reads the file
   with the offset of the item's record as `at` and the path as the line gives it, a piece at a time (`data` is
   base64, at most 1 MiB; read on from `next` while it's less than `size`). Checked as the person's `read`, like the
   timeline, and carried the same way (`transcript.serve` with `image: {at, path}`; the answer's `format` is
@@ -442,7 +442,9 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   shows; only a plain file (never through a link at the end of the path, a pipe or a device), at most 20 MiB, and
   only PNG, JPEG, GIF or WebP by its first bytes (`type`), never SVG. Redaction can't read pixels: an image goes
   out as it is. 404 when nothing there shows that path or it isn't such an image; 409 when the session's node is
-  too old; 429 past 64 MiB of images a minute for one device.
+  too old; 429 past 64 MiB of images a minute for one person (a call that fails counts as 64 KiB). Only a person's
+  device reads images: `image` in an agent's or a plugin's transcript read is refused. The path must be in the
+  message as the agent wrote it and as redaction left it; the node logs each path it serves.
 - `GET /v1/me/view` → `{rev, view: {icons, groups}}`: how the person likes their fleet shown, the same on all their
   devices and theirs alone (nobody else reads it; it changes nothing about what they may see). `icons` maps
   `<tab or session ID>@<node>` to an icon: `{text}` (one or two characters) or `{icon}` (a name from the set the

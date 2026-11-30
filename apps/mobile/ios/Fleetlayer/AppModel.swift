@@ -125,6 +125,7 @@ final class AppModel {
         Files.remove("sent")
         Files.remove("say-tries")
         Place.forget()
+        ImageShelf.forget()
         savingDrafts?.cancel()
         drafts = [:]
         savingDrafts?.cancel()

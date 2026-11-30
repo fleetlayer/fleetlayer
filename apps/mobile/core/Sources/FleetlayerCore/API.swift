@@ -294,17 +294,21 @@ public struct Client<T: Transport>: Sendable {
         _ to: String, _ image: ShownImage, in item: ItemID, agentId: String? = nil
     ) async throws(APIError) -> LoadedImage {
         var data = Data()
-        var type = ""
+        var size: Int?
         while true {
             let piece = try await get(ImagePiece.self, .image(to, image, in: item, agentId: agentId, offset: data.count))
+            // One image from start to end: the same length and type in every piece, each where the last one ended.
             guard let bytes = Data(base64Encoded: piece.data), piece.offset == data.count, piece.size <= imageMax,
-                type.isEmpty || type == piece.type
+                size == nil || size == piece.size, !bytes.isEmpty, data.count + bytes.count <= piece.size
             else { throw .unreadable }
-            type = piece.type
+            size = piece.size
             data.append(bytes)
-            if data.count >= piece.size { return LoadedImage(type: type, data: data) }
-            // A piece that brings nothing would never end.
-            if bytes.isEmpty || data.count > imageMax { throw .unreadable }
+            // Only what its first bytes say it is, and only a kind the app shows: checked as soon as they're here.
+            let whole = data.count == piece.size
+            if (data.count >= 12 || whole), data.count - bytes.count < 12 || whole {
+                guard imageType(of: data) == piece.type else { throw .unreadable }
+            }
+            if whole { return LoadedImage(type: piece.type, data: data) }
         }
     }
 

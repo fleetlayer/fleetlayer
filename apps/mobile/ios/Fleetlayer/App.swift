@@ -9,6 +9,8 @@ struct FleetlayerApp: App {
     /// Where the person was, so the app opens there again.
     @AppStorage(Place.tab) private var tab = 1
 
+    init() { Place.launch() }
+
     var body: some Scene {
         WindowGroup {
             Locked(enabled: model.connection != nil) {
@@ -23,6 +25,12 @@ struct FleetlayerApp: App {
                 }
             }
             .environment(model)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                UserDefaults.standard.set(true, forKey: Place.closed)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                UserDefaults.standard.set(false, forKey: Place.closed)
+            }
             .transaction { if model.settings.still { $0.animation = nil } }
             .onChange(of: model.settings.still, initial: true) { _, still in UIView.setAnimationsEnabled(!still) }
         }
@@ -33,6 +41,19 @@ struct FleetlayerApp: App {
 enum Place {
     static let tab = "place.tab"
     static let sessions = "place.sessions"
+
+    /// False while the app is on screen: still false at the next launch means it didn't close by itself (a crash,
+    /// or iOS ending it for memory), and the session that was open isn't opened again, in case it was the cause.
+    static let closed = "place.closed"
+
+    /// Call once at launch, before anything is drawn.
+    static func launch() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: closed) != nil, !defaults.bool(forKey: closed) {
+            defaults.removeObject(forKey: sessions)
+        }
+        defaults.set(false, forKey: closed)
+    }
 
     static func forget() {
         for key in [tab, sessions, "place.fleet"] { UserDefaults.standard.removeObject(forKey: key) }

@@ -598,6 +598,9 @@ pub async fn read_transcript(
     from_node: &str,
     r: l::TranscriptRead,
 ) -> Result<l::TranscriptChunk, RpcError> {
+    if r.range.image.is_some() {
+        return Err(RpcError::invalid_params("an image is read by a person's device, not through a transcript read"));
+    }
     let caller = format!("{}@{from_node}", r.caller);
     let target = format!("{}@{}", r.session, r.node);
     crate::authz::check_why(app, tenant, &caller, "read", &target, r.justification.as_deref()).await?;
@@ -634,7 +637,10 @@ pub async fn read_transcript_as_person(
         return Err(RpcError::invalid_params(format!("{to} isn't a session's tab or ID")));
     }
     let target = format!("{session}@{node}");
-    crate::authz::read_rate(app, person)?;
+    // An image's pieces are counted by their bytes, by the route that serves them.
+    if range.image.is_none() {
+        crate::authz::read_rate(app, person)?;
+    }
     crate::authz::check_why(app, tenant, person, "read", &target, None).await?;
     let server =
         app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
