@@ -83,6 +83,11 @@ class Rig:
         out = sh("fleetlayer", "session", "start", "--tab", self.tab, "--cwd", cwd, "--model", self.a.model,
                  "--prompt", prompt, "--no-notify", "--json")
         self.session_id = json.loads(out).get("sessionId")
+        # A started session reads as idle while its first prompt still waits in the box to go in: wait for its
+        # first turn to start and end, so the first say doesn't find that prompt there.
+        end = time.time() + 30
+        while time.time() < end and self.status() != "working":
+            time.sleep(0.5)
         self.wait_idle(120)
 
     def close(self):
@@ -170,6 +175,8 @@ class Rig:
             if time.time() > end:
                 self.outcomes.append((marker, "gave up", f"{data.get('typed')}/{data.get('reason')}"))
                 return status, v
+            print(f"  {marker} try {i + 1}: {status} {data.get('reason') or v.get('error') or ''} {v.get('message', '')[:120]}",
+                  file=sys.stderr)
             time.sleep(BACKOFF[min(i, len(BACKOFF) - 1)])
             i += 1
 
@@ -301,7 +308,10 @@ class Rig:
         return self.withdraw(marker, mid, scenario, {m: k for k, m in queued})
 
     def edit(self):
-        for n, take in ((1, 0), (2, 0), (3, 1)):
+        for i, (n, take) in enumerate(((1, 0), (2, 0), (3, 1))):
+            # The control plane allows 10 acts on a session a minute (refused tries count too): one case a minute.
+            if i:
+                time.sleep(60)
             status, v = self.queue_and_edit(n, take, "edit")
             if v.get("done") != "unqueued":
                 print(f"  edit: {n} queued, the withdraw answered {status} {v}", file=sys.stderr)

@@ -937,6 +937,15 @@ async fn unqueue(
                 node.says.clear_left(sid);
                 let shown = crate::plugins::queued_text(node, typed, false);
                 node.registry.note_said(sid, &shown, typed, caller, Some(key));
+                // Claude Code takes a moment to clear the box after Enter: read straight away, the next one would find
+                // this text still there and take it for someone's (seen on 1 Dec 2026).
+                for _ in 0..10 {
+                    let shown = screen(peer, session.manager_session_id(), true).await?;
+                    if input_line(&shown).is_none_or(|l| l.is_empty()) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
             }
             (Err(e), typed_how) => {
                 tracing::warn!(session = %sid, error = %e.message, "a queued message couldn't be put back after an edit");
@@ -3084,8 +3093,12 @@ mod live_tests {
             working("❯ "),
             working("❯ "),
             working("❯ look at the footer"),
+            // Right after Enter the box still shows it for a moment: the next one waits until it's empty.
+            working("❯ look at the footer"),
+            working("❯ "),
             working("❯ "),
             working("❯ then ship it"),
+            working("❯ "),
         ];
         let reports = vec![report(&texts, 0, None), report(&[], 0, Some(&texts))];
         let (node, fake, peer, s) = queued_setup(&texts, &[ME, ME, ME], &screens, reports).await;
@@ -3268,7 +3281,9 @@ mod live_tests {
             idle("❯ "),
             idle("❯ and the header"),
             working("❯ "),
+            working("❯ "),
             working("❯ then ship it"),
+            working("❯ "),
         ];
         let reports = vec![report(&texts, 0, None), report(&[], 0, Some(&texts))];
         let (node, fake, peer, s) = queued_setup(&texts, &[ME, ME, ME], &screens, reports).await;
@@ -3338,8 +3353,14 @@ mod live_tests {
     #[tokio::test]
     async fn an_edit_whose_message_was_read_just_before_up_puts_the_rest_back() {
         let texts = ["look at the footer", "and the header"];
-        let screens =
-            [hinted(), popped(&["and the header"]), working("❯ "), working("❯ "), working("❯ and the header")];
+        let screens = [
+            hinted(),
+            popped(&["and the header"]),
+            working("❯ "),
+            working("❯ "),
+            working("❯ and the header"),
+            working("❯ "),
+        ];
         let reports = vec![report(&texts, 0, None), report(&[], 0, Some(&["and the header"]))];
         let (node, fake, peer, s) = queued_setup(&texts, &[ME, ME], &screens, reports).await;
         let e = unqueue(&node, &peer, Some(&peer), &s, "person:nathan/m-1", ME, soon()).await.unwrap_err();
