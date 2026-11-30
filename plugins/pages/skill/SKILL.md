@@ -77,6 +77,14 @@ attributes, nothing from other sites; its own files by relative path; a `<title>
 Edit the files in the folder. The link stays the same and an open page shows the change by itself. A new round that
 should be kept beside the old one gets a new folder (a new date or name).
 
+## Sharing a page outside the fleet
+
+Pages are private to the people who may read the space. A person can share one page with anyone through a link (the
+**Share** button in the page's bar); you can't, and no setting lets an agent do it. When a page should be seen by
+someone outside (a client, a public bug report), make it fit for that first: nothing private in it or in any file in
+its folder, since the link shows the page live, with its images, PDFs and text files. Then ask your person to share it,
+giving the page's link. Never put a share link in a page, a commit or a public place yourself, even one they gave you.
+
 ## With no file sync
 
 On a machine without the vault (a cloud VM with a Fleetlayer node), `fleetlayer me` lists the spaces you can push to.

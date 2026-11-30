@@ -543,4 +543,155 @@
     }
     try { if (sessionStorage.getItem(`chat:${page}`) === "open") openChat(false); } catch (_) { /* private mode */ }
   }
+
+  // ---------------------------------------------------------------- sharing a page with a link
+
+  const sharePage = document.body.dataset.share;
+  if (sharePage) startShare(sharePage);
+
+  function startShare(page) {
+    const token = document.body.dataset.shareToken;
+    const api = `/_/share/${page.split("/").map(encodeURIComponent).join("/")}`;
+    const svg = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+    const icons = {
+      share: '<path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M16 6l-4-4-4 4M12 2v13"/>',
+      globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+      x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    };
+
+    const button = el("button", "btn btn-ghost btn-sm share-toggle");
+    button.type = "button";
+    button.setAttribute("aria-haspopup", "dialog");
+    const end = document.querySelector(".appbar-end");
+    end?.insertBefore(button, end.querySelector("form"));
+    const paint = (shared) => {
+      button.classList.toggle("is-shared", shared);
+      button.innerHTML = `${svg(shared ? icons.globe : icons.share)}<span class="live-label">${shared ? "Shared" : "Share"}</span>`;
+      button.setAttribute("aria-label", shared ? "Shared with anyone who has the link" : "Share this page");
+    };
+    paint(document.body.dataset.shared === "1");
+
+    const title = document.title.replace(/ · Pages$/, "");
+    const pane = el("dialog", "share-pane");
+    pane.setAttribute("aria-labelledby", "share-title");
+    pane.innerHTML = `
+      <div class="share-head"><h2 id="share-title"></h2>
+      <button class="btn btn-ghost icon-btn share-close" type="button" aria-label="Close">${svg(icons.x)}</button></div>
+      <section class="share-section">
+        <label class="switch-row"><span class="switch-text"><b>Anyone with the link</b><span class="hint">can see this page without signing in</span></span>
+        <input class="switch" type="checkbox" role="switch"></label>
+        <label class="share-expiry"><span>Link expires</span><select class="input input-sm">
+          <option value="">Never</option><option value="1">In a day</option><option value="7">In a week</option><option value="30">In 30 days</option>
+        </select></label>
+        <div class="share-on" hidden>
+          <div class="link-row"><input class="input mono share-url" readonly aria-label="The link"><button class="btn btn-primary share-copy" type="button">Copy</button></div>
+          <p class="hint share-gone" hidden>The link is shown only when it's made. A new link replaces it.</p>
+          <p class="hint share-meta"></p>
+          <div class="share-actions"><button class="btn btn-sm share-new" type="button">New link</button></div>
+        </div>
+        <p class="hint share-denied" hidden>Only someone who may change this page can share it.</p>
+        <p class="field-error share-error" role="alert" hidden></p>
+      </section>`;
+    document.body.append(pane);
+    pane.querySelector("#share-title").textContent = `Share “${title}”`;
+    const q = (s) => pane.querySelector(s);
+    const sw = q(".switch");
+    const expiry = q(".share-expiry");
+    const days = q(".share-expiry select");
+    const on = q(".share-on");
+    const urlBox = q(".share-url");
+    const copy = q(".share-copy");
+    const gone = q(".share-gone");
+    const meta = q(".share-meta");
+    const denied = q(".share-denied");
+    const error = q(".share-error");
+    let state = { shared: document.body.dataset.shared === "1", canShare: false };
+    let url = null;
+    let busy = false;
+
+    const day = (iso) => new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+    function render() {
+      sw.checked = !!state.shared;
+      sw.disabled = busy || !state.canShare && !(state.shared && state.mine);
+      expiry.hidden = !!state.shared || !state.canShare;
+      days.disabled = busy || !state.canShare;
+      on.hidden = !state.shared;
+      denied.hidden = state.canShare || !!state.error;
+      const link = state.shared && url;
+      urlBox.closest(".link-row").hidden = !link;
+      gone.hidden = !state.shared || !!link;
+      if (link) urlBox.value = url;
+      if (state.shared) {
+        const by = state.mine ? "Shared by you" : state.by ? `Shared by ${state.by.replace(/^person:/, "")}` : "Shared";
+        const at = state.at ? ` on ${day(state.at)}` : "";
+        meta.textContent = `${by}${at}. ${state.expires ? `Expires ${day(state.expires)}.` : "Doesn't expire."} It shows the page as it changes.`;
+      }
+      q(".share-new").disabled = busy || !state.canShare;
+      paint(!!state.shared);
+    }
+    function fail(msg) {
+      error.textContent = msg;
+      error.hidden = !msg;
+    }
+    async function call(path, body) {
+      busy = true;
+      render();
+      fail("");
+      try {
+        const res = await fetch(`${api}${path}`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json", "x-pages-share": token },
+          body: JSON.stringify(body || {}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "That didn't work. Try again.");
+        state = { ...state, ...data };
+        if (!data.shared) { state = { shared: false, canShare: state.canShare }; url = null; }
+        if (data.url) url = data.url;
+      } catch (e) {
+        fail(e.message);
+      } finally {
+        busy = false;
+        render();
+      }
+    }
+    async function load() {
+      try {
+        const res = await fetch(api, { credentials: "same-origin", cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Sharing can't be checked right now.");
+        state = { mine: false, ...data };
+        fail(data.error || "");
+      } catch (e) {
+        fail(e.message);
+      }
+      render();
+    }
+
+    sw.addEventListener("change", () => {
+      if (sw.checked) call("", days.value ? { days: Number(days.value) } : {});
+      else call("/unshare");
+    });
+    q(".share-new").addEventListener("click", () => {
+      if (!confirm("Make a new link? The current one stops working.")) return;
+      // The same length of time as the link it replaces.
+      const d = state.expires && state.at ? Math.ceil((Date.parse(state.expires) - Date.parse(state.at)) / 86400000) : 0;
+      call("", d > 0 ? { days: Math.min(d, state.maxDays || 365) } : {});
+    });
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(urlBox.value); } catch (_) { urlBox.select(); document.execCommand("copy"); }
+      copy.textContent = "Copied";
+      setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+    });
+    urlBox.addEventListener("focus", () => urlBox.select());
+    q(".share-close").addEventListener("click", () => pane.close());
+    pane.addEventListener("click", (e) => { if (e.target === pane) pane.close(); });
+    button.addEventListener("click", () => {
+      fail("");
+      render();
+      pane.showModal();
+      load();
+    });
+  }
 })();

@@ -23,6 +23,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Share a page with a link.** A Share button in a page's bar makes an unguessable link that anyone can open without
+  signing in, for that one page and nothing else, with an optional expiry; turning it off stops the link at once. Shared
+  pages are served by a listener of their own (`public:` in the pages plugin's config), which you put on the internet
+  through a tunnel, with no scripts, no sign-in and `noindex`. Only a person signed in through Fleetlayer shares, as a
+  `write` on the page, recorded in the audit log; agents can't. Links are kept hashed in the pages service's state
+  folder. [Sharing a page with a link](plugins/pages.md#sharing-a-page-with-a-link)
+
 - **Shared browser: agents' tabs no longer vanish on forms.** Chrome takes the debugger away from a tab when another
   extension puts a frame in it, and 1Password's menu on a name or email field was one: the agent was told its tab had
   closed while the tab stayed open. The browser bridge now keeps password managers' menus out of agents' tabs

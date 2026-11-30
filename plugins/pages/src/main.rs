@@ -17,6 +17,8 @@
 mod apps;
 mod auth;
 mod chat;
+mod public;
+mod share;
 use fleetlayer_oidc as oidc;
 mod receive;
 mod render;
@@ -68,9 +70,22 @@ struct Config {
     /// (`docs/plugins/pages.md`, "Chat"). No chat when absent.
     #[serde(default)]
     control: Option<chat::ControlConfig>,
-    /// Where the service keeps its state (page chats). Default: `~/.local/state/fleetlayer/pages`.
+    /// Where the service keeps its state (page chats, shared pages). Default: `~/.local/state/fleetlayer/pages`.
     #[serde(default)]
     state_dir: Option<PathBuf>,
+    /// The public listener for pages a person shares with a link (`docs/plugins/pages.md`, "Sharing a page"). No
+    /// sharing when absent.
+    #[serde(default)]
+    public: Option<Public>,
+}
+
+/// Where shared pages are served to anyone with the link: its own port, which a tunnel or proxy puts on the internet.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Public {
+    listen: SocketAddr,
+    /// The address people open (`https://share.example.com`): the links start with it.
+    base_url: String,
 }
 
 /// The sign-in service, and this site's client there.
@@ -106,11 +121,15 @@ fn expand(home: &Path, p: &Path) -> PathBuf {
     }
 }
 
-fn build(
-    mut cfg: Config,
-    home: &Path,
-    peer: Option<&Peer>,
-) -> anyhow::Result<(Arc<web::App>, SocketAddr, Option<Heartbeat>)> {
+/// What `build` gives `run`.
+struct Built {
+    app: Arc<web::App>,
+    listen: SocketAddr,
+    public: Option<SocketAddr>,
+    heartbeat: Option<Heartbeat>,
+}
+
+fn build(mut cfg: Config, home: &Path, peer: Option<&Peer>) -> anyhow::Result<Built> {
     anyhow::ensure!(!cfg.spaces.is_empty(), "no spaces configured");
     for (name, s) in cfg.spaces.iter_mut() {
         anyhow::ensure!(
@@ -160,14 +179,39 @@ fn build(
         None => None,
     };
     let checker = peer.map(|p| auth::Checker::Node(p.clone()));
+    let state = cfg.state_dir.as_ref().map_or_else(|| home.join(".local/state/fleetlayer/pages"), |d| expand(home, d));
+    let shares = match &cfg.public {
+        Some(p) => {
+            anyhow::ensure!(
+                cfg.signin.is_some() && peer.is_some(),
+                "public: needs signin, under a node: only a person signed in through Fleetlayer shares a page"
+            );
+            let b = p.base_url.trim_end_matches('/');
+            let local = b.strip_prefix("http://").map(|h| h.split(['/', ':']).next().unwrap_or_default());
+            anyhow::ensure!(
+                b.starts_with("https://")
+                    || local.is_some_and(|h| h == "localhost" || h.ends_with(".localhost") || h == "127.0.0.1"),
+                "public.base_url must be https:// (plain http only on localhost)"
+            );
+            anyhow::ensure!(
+                b.split_once("://").is_some_and(|(_, h)| !h.is_empty() && !h.contains('/')),
+                "public.base_url is the site's address only (https://share.example.com), with no path"
+            );
+            anyhow::ensure!(
+                cfg.base_url.as_deref().map(|x| x.trim_end_matches('/')) != Some(b),
+                "public.base_url must be its own address, not the pages site's"
+            );
+            anyhow::ensure!(p.listen != cfg.listen, "public.listen must be a port of its own, not listen's");
+            Some(Arc::new(share::Shares::open(&state, b)?))
+        }
+        None => None,
+    };
     let chat = match &cfg.control {
         Some(ctl) => {
             anyhow::ensure!(
                 peer.is_some() && cfg.signin.is_some(),
                 "chat (control:) needs pages to run under a node, with signin: it speaks as the signed-in person"
             );
-            let state =
-                cfg.state_dir.as_ref().map_or_else(|| home.join(".local/state/fleetlayer/pages"), |d| expand(home, d));
             Some(Arc::new(chat::Chat::new(chat::Control::new(ctl, home)?, &state)?))
         }
         None => None,
@@ -182,9 +226,10 @@ fn build(
         apps_domain: cfg.apps_domain.map(|d| d.trim_matches('.').to_ascii_lowercase()),
         broker: apps::Broker::default(),
         chat,
+        shares,
     };
     let heartbeat = cfg.heartbeat.map(|h| Heartbeat { token_file: expand(home, &h.token_file), ..h });
-    Ok((Arc::new(app), cfg.listen, heartbeat))
+    Ok(Built { app: Arc::new(app), listen: cfg.listen, public: cfg.public.map(|p| p.listen), heartbeat })
 }
 
 async fn beat(hb: &Heartbeat, problems: &[String]) {
@@ -212,15 +257,22 @@ fn loopback_if_any(a: SocketAddr) -> SocketAddr {
 
 /// The web service and its heartbeat, until the web service stops. Under a node, it tells the node where it listens
 /// once bound (`listen` may use port 0), and which hosts it serves, so a gateway can route to it.
-async fn run(
-    app: Arc<web::App>,
-    listen: SocketAddr,
-    heartbeat: Option<Heartbeat>,
-    peer: Option<Peer>,
-) -> anyhow::Result<()> {
+async fn run(built: Built, peer: Option<Peer>) -> anyhow::Result<()> {
+    let Built { app, listen, public, heartbeat } = built;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     let bound = loopback_if_any(listener.local_addr()?);
     tracing::info!(%bound, "pages listening");
+    // Shared pages, on a port of their own. Never announced to the node: no gateway routes to it.
+    let public = match public {
+        Some(a) => {
+            let l = tokio::net::TcpListener::bind(a)
+                .await
+                .map_err(|e| anyhow::anyhow!("binding the public listener {a}: {e}"))?;
+            tracing::info!(bound = %l.local_addr()?, "shared pages listening");
+            Some(l)
+        }
+        None => None,
+    };
     if let Some(peer) = peer {
         let hosts = app.apps_host_pattern().into_iter().collect();
         peer.notify(
@@ -267,7 +319,13 @@ async fn run(
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
     });
-    web::serve(app, listener).await
+    match public {
+        Some(l) => {
+            tokio::try_join!(web::serve(app.clone(), listener), public::serve(app, l))?;
+            Ok(())
+        }
+        None => web::serve(app, listener).await,
+    }
 }
 
 #[derive(Default)]
@@ -288,15 +346,15 @@ impl Handler for Shared {
                     .map_err(RpcError::invalid_params)?
                     .ok_or_else(|| RpcError::refused("fleetlayer-pages runs under a Fleetlayer node"))?;
                 let cfg: Config = serde_json::from_value(node.config.clone()).map_err(RpcError::invalid_params)?;
-                let (app, listen, heartbeat) =
+                let built =
                     build(cfg, Path::new(&node.home), Some(peer)).map_err(|e| RpcError::refused(e.to_string()))?;
                 let mut started = self.0.started.lock().await;
                 if !*started {
                     *started = true;
-                    *self.0.app.lock().await = Some(app.clone());
+                    *self.0.app.lock().await = Some(built.app.clone());
                     let peer = peer.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = run(app, listen, heartbeat, Some(peer)).await {
+                        if let Err(e) = run(built, Some(peer)).await {
                             // Exiting makes the node restart the plugin, with backoff, and report it.
                             tracing::error!("the web service stopped: {e}");
                             std::process::exit(1);
@@ -456,8 +514,7 @@ async fn main() {
             let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
             let result = async {
                 let cfg: Config = serde_json::from_slice(&std::fs::read(path)?)?;
-                let (app, listen, heartbeat) = build(cfg, &home, None)?;
-                run(app, listen, heartbeat, None).await
+                run(build(cfg, &home, None)?, None).await
             }
             .await;
             if let Err(e) = result {

@@ -23,6 +23,7 @@ use crate::apps;
 use crate::auth::{self, Access, Auth, Viewer};
 use crate::chat;
 use crate::render::{self, Kind, Rendered};
+use crate::share;
 use crate::space::{self, Cache, SpaceConfig, Summary};
 
 pub struct App {
@@ -38,6 +39,8 @@ pub struct App {
     pub broker: apps::Broker,
     /// Chat with a page's agent, when `control:` is set.
     pub chat: Option<Arc<chat::Chat>>,
+    /// Pages shared with anyone who has the link, when `public:` is set (`share.rs`, `public.rs`).
+    pub shares: Option<Arc<share::Shares>>,
 }
 
 type Ctx = State<Arc<App>>;
@@ -59,6 +62,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/chat/{space}/{folder}", get(chat_get).post(chat_post))
         .route("/_/chat/{space}/{folder}/resume", post(chat_resume))
         .route("/_/chat/{space}/{folder}/events", get(chat_events))
+        .route("/_/share/{space}/{folder}", get(share_get).post(share_post))
+        .route("/_/share/{space}/{folder}/unshare", post(share_unshare))
         .route("/", get(spaces_page))
         .route("/{space}", get(add_slash))
         .route("/{space}/", get(space_page))
@@ -153,7 +158,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
     ("icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
 ];
 
-async fn asset(UrlPath(name): UrlPath<String>) -> Response {
+pub(crate) async fn asset(UrlPath(name): UrlPath<String>) -> Response {
     match ASSETS.iter().find(|(n, _, _)| *n == name) {
         Some((_, kind, body)) => {
             ([(header::CONTENT_TYPE, *kind), (header::CACHE_CONTROL, "no-cache")], *body).into_response()
@@ -671,7 +676,7 @@ fn url_seg(s: &str) -> String {
     o
 }
 
-fn space_list_html(name: &str, cfg: &SpaceConfig, pages: &[Summary]) -> String {
+fn space_list_html(name: &str, cfg: &SpaceConfig, pages: &[Summary], shares: Option<&share::Shares>) -> String {
     if pages.is_empty() {
         return format!(
             r#"<div class="empty"><h2>No pages yet</h2><p>A page is a folder here with an <code>index.md</code> or <code>index.html</code> in it. It shows up as soon as it's saved.</p><p class="empty-path mono">{}/&lt;date&gt;-&lt;name&gt;/index.md</p></div>"#,
@@ -701,8 +706,13 @@ fn space_list_html(name: &str, cfg: &SpaceConfig, pages: &[Summary]) -> String {
             String::new()
         };
         let kind = if p.kind == Kind::Html { r#"<span class="badge">Mock-up</span>"# } else { "" };
+        let shared = if shares.is_some_and(|s| s.for_page(name, &p.folder).is_some()) {
+            r#"<span class="badge badge-shared" title="Anyone with the link can see this page">Shared</span>"#
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            r#"<li><a class="row" href="/{s}/{f}/"><span class="row-title">{t}</span>{summary}<span class="row-meta"><span class="mono row-folder">{fe}</span>{kind}{badge}</span></a></li>"#,
+            r#"<li><a class="row" href="/{s}/{f}/"><span class="row-title">{t}</span>{summary}<span class="row-meta"><span class="mono row-folder">{fe}</span>{kind}{shared}{badge}</span></a></li>"#,
             s = url_seg(name),
             f = url_seg(&p.folder),
             t = esc(&p.title),
@@ -734,7 +744,7 @@ async fn space_page(
         list.push_str(r#"<h2 class="section-label">Pages</h2>"#);
     }
     if !(pages.is_empty() && !app_list.is_empty()) {
-        list.push_str(&space_list_html(&name, cfg, &pages));
+        list.push_str(&space_list_html(&name, cfg, &pages, app.shares.as_deref()));
     }
     if q.fragment.is_some() {
         return Html(list).into_response();
@@ -909,7 +919,7 @@ fn problems_html(r: &Rendered) -> String {
 
 /// A page's HTML inside `#content`. `version` changes whenever any file in the page's folder does: a mock-up's frame
 /// loads `index.html?v=<version>`, so a live refresh opens it as a new document that fetches its files again.
-fn page_content(space: &str, folder: &str, r: &Rendered, date: &str, version: &str) -> String {
+pub(crate) fn page_content(space: &str, folder: &str, r: &Rendered, date: &str, version: &str) -> String {
     let title = r.title.clone().unwrap_or_else(|| folder.to_string());
     let summary = r.summary.as_deref().map_or(String::new(), |s| format!(r#"<p class="lead">{}</p>"#, esc(s)));
     let meta = format!(
@@ -959,7 +969,8 @@ async fn page_view(
         return not_found("There's no page by that name in this space.");
     }
     let mut r = render::page(&cfg.dir, Path::new(&folder));
-    let chat_attrs = chat_context(&app, &v, &headers, &name, &folder, cfg, &mut r).await;
+    let mut chat_attrs = chat_context(&app, &v, &headers, &name, &folder, cfg, &mut r).await;
+    chat_attrs.push_str(&share_attrs(&app, &v, &headers, &name, &folder));
     let date = space::folder_date(&folder).map(str::to_string).unwrap_or_else(|| {
         space::day(
             std::fs::metadata(cfg.dir.join(&folder))
@@ -1072,9 +1083,14 @@ fn chat_token(sid: &str) -> String {
 
 /// A chat request's origin and token are this site's own.
 fn same_site_request(app: &App, headers: &HeaderMap) -> bool {
+    same_site_with(app, headers, "x-pages-chat", chat_token)
+}
+
+/// A request's origin is this site's own, and header `name` carries `token(<session ID>)`.
+fn same_site_with(app: &App, headers: &HeaderMap, name: &str, token: fn(&str) -> String) -> bool {
     let Some(sid) = auth::session_id(headers) else { return false };
-    let token_ok = headers.get("x-pages-chat").and_then(|v| v.to_str().ok()).is_some_and(|t| {
-        let want = chat_token(&sid);
+    let token_ok = headers.get(name).and_then(|v| v.to_str().ok()).is_some_and(|t| {
+        let want = token(&sid);
         t.len() == want.len() && t.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
     });
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
@@ -1352,6 +1368,207 @@ pub async fn agent_chat(
     }
 }
 
+// ------------------------------------------------------------ sharing
+
+/// The Share button's attributes on `<body>`: for a person signed in through Fleetlayer, where sharing is set up.
+/// Whether they may share is asked when they open the pane, so a page view costs no access check.
+fn share_attrs(app: &App, v: &Viewer, headers: &HeaderMap, space: &str, folder: &str) -> String {
+    let (Some(shares), Some(_)) = (&app.shares, &v.person) else { return String::new() };
+    let Some(sid) = auth::session_id(headers) else { return String::new() };
+    format!(
+        r#" data-share="{}/{}" data-share-token="{}"{}"#,
+        esc(space),
+        esc(folder),
+        share_token(&sid),
+        if shares.for_page(space, folder).is_some() { r#" data-shared="1""# } else { "" }
+    )
+}
+
+/// The token the Share pane sends with its requests (see `chat_token`).
+fn share_token(sid: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(&Sha256::digest(format!("fleetlayer-pages-share:{sid}").as_bytes())[..16])
+}
+
+fn who(p: &auth::Person) -> String {
+    p.handle.as_ref().map_or_else(|| p.sub.clone(), |h| format!("person:{h}"))
+}
+
+/// Whether the person may share the page: `write` on it. Only a person reaches this (an agent never signs in to
+/// pages), and `peek` only looks; otherwise the decision, with `why`, goes in the control plane's audit log.
+async fn may_share(
+    app: &App,
+    p: &auth::Person,
+    space: &str,
+    folder: &str,
+    why: Option<String>,
+) -> Result<fleetlayer_protocol::link::AccessDecision, String> {
+    app.auth
+        .ask(fleetlayer_protocol::link::AccessCheck {
+            tenant: p.tenant.clone(),
+            who: p.sub.clone(),
+            can: "write".into(),
+            to: format!("page:{space}/{folder}"),
+            peek: why.is_none(),
+            why,
+        })
+        .await
+}
+
+/// The sharing store and the person, once they may read the page; a POST must also come from the page itself.
+#[allow(clippy::result_large_err)]
+async fn share_gate(
+    app: &App,
+    headers: &HeaderMap,
+    space: &str,
+    folder: &str,
+    posting: bool,
+) -> Result<(Arc<share::Shares>, auth::Person), Response> {
+    let Some(shares) = app.shares.clone() else {
+        return Err(json_error(StatusCode::NOT_FOUND, "sharing isn't set up here"));
+    };
+    let Some(v) = app.auth.viewer(headers).await else {
+        return Err(json_error(StatusCode::UNAUTHORIZED, "sign in again"));
+    };
+    let Some(person) = v.person.clone() else {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "sharing needs you signed in as yourself, not with the login key",
+        ));
+    };
+    if posting && !same_site_with(app, headers, "x-pages-share", share_token) {
+        return Err(json_error(StatusCode::FORBIDDEN, "this request didn't come from the page"));
+    }
+    if !app.spaces.contains_key(space) || !space::valid_folder(folder) {
+        return Err(json_error(StatusCode::NOT_FOUND, "no such page"));
+    }
+    match app.auth.may(&v, &format!("page:{space}/{folder}")).await {
+        Access::Yes => {}
+        Access::No => return Err(json_error(StatusCode::NOT_FOUND, "no such page")),
+        Access::CantTell(_) => {
+            return Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "your access can't be checked right now"));
+        }
+    }
+    if !app.spaces[space].dir.join(folder).is_dir() {
+        return Err(json_error(StatusCode::NOT_FOUND, "no such page"));
+    }
+    Ok((shares, person))
+}
+
+fn share_json(s: Option<&share::Share>) -> serde_json::Value {
+    let ts = |t: i64| jiff::Timestamp::from_second(t).ok().map(|t| t.to_string());
+    match s {
+        Some(s) => serde_json::json!({
+            "shared": true,
+            "by": s.by,
+            "at": ts(s.at),
+            "expires": s.expires.and_then(ts),
+        }),
+        None => serde_json::json!({ "shared": false }),
+    }
+}
+
+async fn share_get(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+) -> Response {
+    let (shares, person) = match share_gate(&app, &headers, &space, &folder, false).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    let current = shares.for_page(&space, &folder);
+    let mut out = share_json(current.as_ref());
+    out["mine"] = serde_json::json!(current.is_some_and(|s| s.by == who(&person)));
+    match may_share(&app, &person, &space, &folder, None).await {
+        Ok(d) => out["canShare"] = serde_json::json!(d.allowed),
+        Err(e) => {
+            tracing::warn!(who = %person.sub, "checking whether they may share {space}/{folder}: {e}");
+            out["canShare"] = serde_json::json!(false);
+            out["error"] = serde_json::json!("Your access can't be checked right now.");
+        }
+    }
+    out["maxDays"] = serde_json::json!(share::MAX_DAYS);
+    axum::Json(out).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShareIn {
+    /// Days until the link stops working; never when absent.
+    #[serde(default)]
+    days: Option<u32>,
+}
+
+async fn share_post(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+    axum::Json(m): axum::Json<ShareIn>,
+) -> Response {
+    let (shares, person) = match share_gate(&app, &headers, &space, &folder, true).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    if m.days.is_some_and(|d| d == 0 || d > share::MAX_DAYS) {
+        return json_error(StatusCode::BAD_REQUEST, &format!("an expiry is 1 to {} days", share::MAX_DAYS));
+    }
+    let why = format!("Share {space}/{folder} with anyone who has the link");
+    match may_share(&app, &person, &space, &folder, Some(why)).await {
+        Ok(d) if d.allowed => {}
+        Ok(d) if d.pending.is_some() => return json_error(StatusCode::FORBIDDEN, &d.reason),
+        Ok(_) => return json_error(StatusCode::FORBIDDEN, "Only someone who may change this page can share it."),
+        Err(e) => {
+            tracing::warn!(who = %person.sub, "checking whether they may share {space}/{folder}: {e}");
+            return json_error(StatusCode::SERVICE_UNAVAILABLE, "Your access can't be checked right now.");
+        }
+    }
+    match shares.create(&space, &folder, &who(&person), m.days) {
+        Ok((s, url)) => {
+            let mut out = share_json(Some(&s));
+            out["url"] = serde_json::json!(url);
+            out["canShare"] = serde_json::json!(true);
+            axum::Json(out).into_response()
+        }
+        Err(e) => {
+            tracing::error!("sharing {space}/{folder}: {e:#}");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "The share couldn't be saved.")
+        }
+    }
+}
+
+/// Stops the page's link: for whoever shared it, or anyone who may share it now.
+async fn share_unshare(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+) -> Response {
+    let (shares, person) = match share_gate(&app, &headers, &space, &folder, true).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    let Some(current) = shares.for_page(&space, &folder) else {
+        return axum::Json(share_json(None)).into_response();
+    };
+    if current.by != who(&person) {
+        let why = format!("Stop sharing {space}/{folder} with anyone who has the link");
+        match may_share(&app, &person, &space, &folder, Some(why)).await {
+            Ok(d) if d.allowed => {}
+            Ok(_) => {
+                return json_error(StatusCode::FORBIDDEN, "Only someone who may change this page can stop sharing it.");
+            }
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "Your access can't be checked right now."),
+        }
+    }
+    match shares.revoke(&space, &folder, &who(&person)) {
+        Ok(_) => axum::Json(share_json(None)).into_response(),
+        Err(e) => {
+            tracing::error!("unsharing {space}/{folder}: {e:#}");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "The change couldn't be saved, so the link still works.")
+        }
+    }
+}
+
 // ------------------------------------------------------------ files
 
 pub(crate) fn content_type(path: &Path) -> &'static str {
@@ -1472,7 +1689,7 @@ pub(crate) fn watch(dir: std::path::PathBuf, every: Duration) -> impl Stream<Ite
 
 #[cfg(test)]
 #[allow(clippy::cloned_ref_to_slice_refs)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
@@ -1516,6 +1733,7 @@ mod tests {
             apps_domain: None,
             broker: apps::Broker::default(),
             chat: None,
+            shares: None,
         };
         (Arc::new(app), d)
     }
@@ -1708,6 +1926,7 @@ mod tests {
             apps_domain: Some("apps.test".into()),
             broker: apps::Broker::default(),
             chat: None,
+            shares: None,
         };
         (Arc::new(app), d)
     }
@@ -1965,6 +2184,7 @@ mod tests {
             apps_domain: None,
             broker: apps::Broker::default(),
             chat: None,
+            shares: None,
         };
         (Arc::new(app), d, f)
     }
@@ -2170,6 +2390,7 @@ mod tests {
             apps_domain: None,
             broker: apps::Broker::default(),
             chat: Some(chat),
+            shares: None,
         };
         (Arc::new(app), d, seen)
     }
@@ -2354,5 +2575,135 @@ mod tests {
         let alice = person(&app, "p_1").await;
         let b = body(get(&app, "/personal/2026-11-27-qa/", Some(&alice)).await).await;
         assert!(!b.contains("data-chat=") && b.contains("review@agents, which its chat may not speak to"), "{b}");
+    }
+
+    // ------------------------------------------------------------ sharing
+
+    /// The test site with sharing on: alice (`p_1`) may write the QA page, bob (`p_2`) only reads.
+    pub(crate) fn app_with_shares() -> (Arc<App>, tempfile::TempDir) {
+        let (base, d) = app();
+        let checker = auth::Checker::Fixed(Box::new(|q: &str| {
+            Ok(match q {
+                "p_1 write page:personal/2026-11-27-qa" | "p_1 write page:personal/2026-11-26-mock" => true,
+                q if q.contains(" write ") => false,
+                q => q.starts_with("page:personal"),
+            })
+        }));
+        let shares = share::Shares::open(&d.path().join(".state"), "https://share.example.com").unwrap();
+        let app = App {
+            spaces: base.spaces.clone(),
+            auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, Some(checker)).unwrap(),
+            trusted_proxies: vec![],
+            login_hint: None,
+            cache: Cache::default(),
+            base_url: Some("https://pages.example".into()),
+            apps_domain: None,
+            broker: apps::Broker::default(),
+            chat: None,
+            shares: Some(Arc::new(shares)),
+        };
+        (Arc::new(app), d)
+    }
+
+    async fn share_req(app: &Arc<App>, path: &str, sid: &str, token: Option<&str>, body: &str) -> Response {
+        let mut req = Request::post(path)
+            .header(header::COOKIE, format!("{}={sid}", auth::COOKIE))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ORIGIN, "https://pages.example");
+        if let Some(t) = token {
+            req = req.header("x-pages-share", t);
+        }
+        let mut req = req.body(Body::from(body.to_string())).unwrap();
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))));
+        router(app.clone()).oneshot(req).await.unwrap()
+    }
+
+    async fn json(r: Response) -> serde_json::Value {
+        serde_json::from_str(&body(r).await).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_person_who_may_change_a_page_shares_it_and_stops_sharing_it() {
+        let (app, _d) = app_with_shares();
+        let alice = person(&app, "p_1").await;
+        let page = body(get(&app, "/personal/2026-11-27-qa/", Some(&alice)).await).await;
+        let tok = share_token(&alice);
+        assert!(page.contains(&format!(r#"data-share="personal/2026-11-27-qa" data-share-token="{tok}""#)), "{page}");
+        assert!(!page.contains("data-shared"));
+        let st = json(get(&app, "/_/share/personal/2026-11-27-qa", Some(&alice)).await).await;
+        assert_eq!(st["shared"], false);
+        assert_eq!(st["canShare"], true);
+
+        let r = share_req(&app, "/_/share/personal/2026-11-27-qa", &alice, Some(&tok), r#"{"days":7}"#).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let made = json(r).await;
+        let url = made["url"].as_str().unwrap().to_string();
+        assert!(url.starts_with("https://share.example.com/s/"), "{url}");
+        assert_eq!(made["by"], "person:alice");
+        assert!(made["expires"].is_string());
+        // The link isn't shown again: only its hash is kept.
+        let st = json(get(&app, "/_/share/personal/2026-11-27-qa", Some(&alice)).await).await;
+        assert_eq!(st["shared"], true);
+        assert!(st.get("url").is_none());
+        let page = body(get(&app, "/personal/2026-11-27-qa/", Some(&alice)).await).await;
+        assert!(page.contains(r#"data-shared="1""#));
+        let list = body(get(&app, "/personal/", Some(&alice)).await).await;
+        assert!(list.contains("badge-shared"), "{list}");
+
+        let token = url.trim_end_matches('/').rsplit('/').next().unwrap();
+        assert!(app.shares.as_ref().unwrap().find(token).is_some());
+        let r = share_req(&app, "/_/share/personal/2026-11-27-qa/unshare", &alice, Some(&tok), "").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(app.shares.as_ref().unwrap().find(token).is_none());
+    }
+
+    #[tokio::test]
+    async fn sharing_is_refused_to_readers_the_login_key_and_requests_from_elsewhere() {
+        let (app, _d) = app_with_shares();
+        let bob = person(&app, "p_2").await;
+        let bob_tok = share_token(&bob);
+        let st = json(get(&app, "/_/share/personal/2026-11-27-qa", Some(&bob)).await).await;
+        assert_eq!(st["canShare"], false);
+        let r = share_req(&app, "/_/share/personal/2026-11-27-qa", &bob, Some(&bob_tok), "{}").await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+        let key = signed_in(&app).await;
+        let page = body(get(&app, "/personal/2026-11-27-qa/", Some(&key)).await).await;
+        assert!(!page.contains("data-share"), "no Share button for the login key");
+        let r = share_req(&app, "/_/share/personal/2026-11-27-qa", &key, Some(&share_token(&key)), "{}").await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+        let alice = person(&app, "p_1").await;
+        // No token, someone else's token, or another origin.
+        assert_eq!(
+            share_req(&app, "/_/share/personal/2026-11-27-qa", &alice, None, "{}").await.status(),
+            StatusCode::FORBIDDEN
+        );
+        let r = share_req(&app, "/_/share/personal/2026-11-27-qa", &alice, Some(&bob_tok), "{}").await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let r = share_req(&app, "/_/share/personal/2026-11-27-qa", &alice, Some(&chat_token(&alice)), "{}").await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "the chat's token isn't the share's");
+        let mut req = Request::post("/_/share/personal/2026-11-27-qa")
+            .header(header::COOKIE, format!("{}={alice}", auth::COOKIE))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ORIGIN, "https://evil.example")
+            .header("x-pages-share", share_token(&alice))
+            .body(Body::from("{}"))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))));
+        assert_eq!(router(app.clone()).oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+        // A page that isn't there, an expiry out of range.
+        let tok = share_token(&alice);
+        let r = share_req(&app, "/_/share/personal/2026-11-01-gone", &alice, Some(&tok), "{}").await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = share_req(&app, "/_/share/personal/2026-11-27-qa", &alice, Some(&tok), r#"{"days":0}"#).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert!(app.shares.as_ref().unwrap().for_page("personal", "2026-11-27-qa").is_none());
+
+        // Bob can't stop alice's share either.
+        share_req(&app, "/_/share/personal/2026-11-27-qa", &alice, Some(&tok), "{}").await;
+        let r = share_req(&app, "/_/share/personal/2026-11-27-qa/unshare", &bob, Some(&bob_tok), "").await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert!(app.shares.as_ref().unwrap().for_page("personal", "2026-11-27-qa").is_some());
     }
 }

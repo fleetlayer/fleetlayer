@@ -506,6 +506,20 @@ managers, machines that sleep.
   dropped by Python's `MozillaCookieJar` unless it's loaded with `ignore_discard`. The plugin writes plain lines.
   Where it lives: `docs/plugins/cookies.md` (formats).
 
+## Putting one page on the internet: a separate listener behind a tunnel
+
+- **What:** people want to show one page to someone outside the fleet (a client, a public bug report) without opening
+  the private site to the internet or giving them an account.
+- **How it was solved:** the pages service has a second listener (`public: {listen, base_url}`) that serves only pages
+  a person shared, by an unguessable link (`/s/<token>/`, kept hashed), with no sign-in, no scripts, `noindex`, and the
+  same 404 for everything else. Only that port goes on the internet: a Cloudflare tunnel (`cloudflared`) with one public
+  hostname pointing at `http://127.0.0.1:<port>`, and nothing pointing at the private `listen`. Responses are
+  `Cache-Control: private, no-store` so the CDN keeps no copy once a page is unshared, and rate limiting stays with the
+  tunnel. An uptime check hits `https://<public host>/healthz` from outside, so a tunnel that's down alerts. The guide
+  to write: setting up the tunnel and its public hostname, the uptime check, and why the private site's hostname never
+  goes through it.
+- **Where it lives:** `docs/plugins/pages.md`, "Sharing a page with a link".
+
 ## Pushing pages to a service that only reads its folders
 
 - **What:** a pages service set up to read its spaces through a read-only view (a read-only bind mount, so the web

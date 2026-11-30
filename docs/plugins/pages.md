@@ -203,6 +203,68 @@ plugins:
 > refuses a token file others can read. Chat needs sign-in through Fleetlayer (`signin:`), so `fleetlayer up`'s laptop
 > setup, which uses the login key, has none.
 
+## Sharing a page with a link
+
+Every page is private to the people the policy lets read it. To show one page to someone else (a client, a friend, a
+public bug report), share it: anyone with its link can see that page, and nothing else.
+
+- **The Share button** in a page's bar opens the pane. Turn on **Anyone with the link**, optionally pick when the link
+  expires (a day, a week, 30 days), and copy the link. The space's list marks shared pages **Shared**.
+- **The link is shown once**, when it's made: only a hash of it is kept. To copy it again, make a **New link**, which
+  replaces the old one (that stops working).
+- **Turning it off** stops the link at once. An expired link stops by itself.
+- **It's the live page**, not a copy: an agent's change to the page shows on the link too. Share a page whose folder
+  you're happy for anyone with the link to see as it changes; make a dated copy for a fixed version.
+- **Only a person shares**, signed in through Fleetlayer. Sharing is a `write` on `page:<space>/<folder>`, so by default
+  the person who owns the space (a team's members only read theirs unless a rule lets them write). Agents never sign
+  in to pages, so no policy can let one make a page public: an agent that wants a page shared prepares it and asks you,
+  with its folder. The decision is in the control plane's audit log with the reason ("Share personal/… with anyone who
+  has the link"), and the pages service appends every share and unshare to `shares.log` in its state folder. Whoever
+  shared a page can always stop sharing it.
+
+### What the link shows
+
+The shared page lives on a listener of its own (`public:`, below), on its own address, which you put on the internet
+through a tunnel or proxy. It serves only shared pages:
+
+- `/s/<token>/`: the page, rendered like in the app but without the bar, its problems box or chat. A mock-up's
+  `index.html` is served as it is, sandboxed.
+- `/s/<token>/<file>`: the page's own files of the kinds a page shows (images, CSS, fonts, PDF, video, plain text, a
+  mock-up's other HTML files), checked inside the page's folder, symbolic links included. Never `index.md` itself,
+  hidden (`.`) or private (`_`) files, scripts, JSON or other data, and nothing from another folder. Links to other
+  pages in the space don't work there.
+- `/healthz`: `ok`, or 503 with no details when a space's folder or the shares file can't be read.
+
+Everything else answers the same 404, whether the token never existed, expired or was revoked. No sign-in, no space or
+page lists, no apps, no chat, no directory listing, no cookies, and no redirect into the private app. Every answer
+carries `Content-Security-Policy` without scripts (`script-src 'none'`, sandboxed for files and mock-ups),
+`X-Robots-Tag: noindex` (and `<meta name="robots" content="noindex">` in the page), `Referrer-Policy: no-referrer`
+and `Cache-Control: private, no-store`, so a CDN in front keeps no copy of a page once it's unshared.
+
+Tokens are 32 random bytes in base64url (256 bits). Rate limiting is the tunnel's or proxy's job; each request reads
+one page's files and nothing more.
+
+### Turning it on
+
+```yaml
+plugins:
+  - name: pages
+    command: fleetlayer-pages
+    grants: [access.check]
+    config:
+      # … as below, with signin set
+      public:
+        listen: 127.0.0.1:7671                    # its own port: what the tunnel or proxy points at
+        base_url: https://share.example.com       # the address people open; links are <base_url>/s/<token>/
+      state_dir: ~/.local/state/fleetlayer/pages  # the default: shares.json and shares.log live here
+```
+
+`public.base_url` is its own address, never the private site's, and `public.listen` its own port. Point only that
+port at the internet, never `listen`. With Cloudflare: a tunnel (`cloudflared`) with one public hostname,
+`share.example.com`, to `http://127.0.0.1:7671`, and an uptime check on `https://share.example.com/healthz` from
+outside. Sharing needs `signin:` (only a person signed in through Fleetlayer shares), so `fleetlayer up`'s laptop
+setup, which uses the login key, has no Share button.
+
 ## Running it
 
 A Fleetlayer plugin with its own role, run like the Claude sign-in hub: by a node on an always-on machine, under a Unix
@@ -251,7 +313,9 @@ and routes `pages` on this machine's gateway to it ([Moving a piece](../guides/m
 - **Settings** are the plugin's section of the node's config: nothing about the machine is assumed. The addresses
   (`base_url`, `apps_domain`) and folders are settings; the move rewrites the folders for the other machine's home
   and `listen` for its address.
-- **State:** the login file, and with chat the state folder (its history and push records) and the token file. Sessions are
+- **State:** the login file, and with chat or sharing the state folder (chat history, push records, shared pages'
+  links) and the token file. Shared links keep working after the move; `public.listen` is left as it is, so set it
+  for the new machine and point the tunnel at it. Sessions are
   kept in memory, so moving signs everyone out once.
 - **The vault folders move with the share**, not with the service: a space folder the other machine already has
   (mounted or synced, with its `.fleetlayer-space` marker) is left alone; one it hasn't is copied.
@@ -357,6 +421,9 @@ and the state is tied to the browser that started the sign-in by a cookie. The I
   limits on where styles, images and fonts come from), so an SVG or an HTML file opened directly can't run anything.
   Paths are checked inside the space's folder, symbolic links included.
 - Markdown is rendered with raw HTML turned into text and links limited to safe schemes.
+- Shared pages are served only by the public listener, with no sign-in and no scripts ([Sharing a page with a
+  link](#sharing-a-page-with-a-link)); the private site never answers a share link. Share requests, like chat requests,
+  are JSON only and need the page's own origin and a token derived from the sign-in cookie.
 - Chat requests are JSON only, and need the page's own origin (exactly `base_url`'s) and a token derived from the
   sign-in cookie, sent in a header. The cookie's SameSite=Strict isn't enough on its own: apps live on a sibling
   subdomain, the same "site" to a browser, and run scripts.
@@ -366,7 +433,8 @@ and the state is tied to the browser that started the sign-in by a cookie. The I
 Each space's folder holds a `.fleetlayer-space` file, made when the space is set up. A share that has dropped looks
 like an empty folder, so the marker is what tells the two apart. `GET /healthz` answers 200 while every space's
 folder and marker can be read, else 503 with the spaces that can't. The heartbeat is pushed every minute,
-`success=false` with the reasons in the same case.
+`success=false` with the reasons in the same case. With sharing on, the public listener's `GET /healthz` answers the
+same way without the reasons; check it from outside, through the tunnel, so a tunnel that's down alerts too.
 
 ## For agents: the AGENTS.md snippet
 

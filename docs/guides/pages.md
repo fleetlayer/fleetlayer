@@ -113,6 +113,22 @@ On the server it sits behind your HTTPS proxy, never on the internet:
 The vault folders move with the share, not with the service: the server mounts or syncs the same folders, with their
 markers.
 
+## 5. Share a page outside the fleet (optional)
+
+To let someone without an account see one page, give pages a second, public listener and put only that one on the
+internet, through a tunnel such as Cloudflare's:
+
+```yaml
+      public:
+        listen: 127.0.0.1:7671
+        base_url: https://share.example.com
+```
+
+Point the tunnel's public hostname at `http://127.0.0.1:7671` (never at the private `listen`), and an uptime check at
+`https://share.example.com/healthz`. Then a person signed in through Fleetlayer gets a **Share** button on each page:
+anyone with the link it makes sees that page and nothing else, until it's turned off or expires. Agents can't share;
+they ask you. Details: [Sharing a page with a link](../plugins/pages.md#sharing-a-page-with-a-link).
+
 ## When it doesn't work
 
 - **An open page stops updating when another machine writes to it.** Filesystem events (inotify) only see changes made

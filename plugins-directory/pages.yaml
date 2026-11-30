@@ -29,16 +29,21 @@ config: |
         control:                 # optional: chat with a page's agent from the page
           url: https://control.example
           token_file: /etc/fleetlayer-pages/speak-token   # fleetlayer-control token add pages-chat --scope speak
+        public:                  # optional: pages a person shares with a link, on a port of its own
+          listen: 127.0.0.1:7671
+          base_url: https://share.example.com
 security: >-
   Serves the files in its spaces' folders behind a sign-in: whoever has the login key reads every space, and with
   Fleetlayer's sign-in each person reads only what the access policy gives them. Pages run no scripts. Apps
   (interactive pages) run agents' JavaScript, each on a subdomain of its own with a strict content policy; an app from
   an untrusted space can't reach other sites and opens behind a notice. Page chat holds a speak token that types
   into sessions as the signed-in person (checked as their attach on the session) and does nothing else, so the service
-  runs under a Unix user of its own.
+  runs under a Unix user of its own. With `public:`, a second listener serves only the pages a person shared, by
+  unguessable links kept hashed, with no sign-in, no scripts and noindex; agents can't share.
 docs: plugins/pages
 description: |
   A page is a folder with `index.md` and its images, written by any agent; there's no publish step. The same plugin
   hosts apps. `fleetlayer up` starts it on a laptop with one space. With `control:` set, each page has a chat with the
-  agent that made it: select text, ask for a change, and the answer comes back beside the page.
+  agent that made it: select text, ask for a change, and the answer comes back beside the page. With `public:` set, a
+  person can share one page with anyone through a link, from the page's Share button.
   To run it on another machine later, `fleetlayer move pages <machine>` moves it with its keys and data.

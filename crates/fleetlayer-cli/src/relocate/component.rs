@@ -189,11 +189,11 @@ fn declared(command: &str, config: &Value) -> Declared {
         "fleetlayer-pages" => {
             d.files.extend(strs(&config["login_file"]));
             d.files.extend(strs(&config["signin"]["secret_file"]));
-            // Page chats: their history and the delegate token they speak with.
-            if !config["control"].is_null() {
+            // Page chats (their history and the delegate token they speak with) and shared pages' links.
+            if !config["control"].is_null() || !config["public"].is_null() {
                 d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/pages"));
-                d.files.extend(strs(&config["control"]["token_file"]));
             }
+            d.files.extend(strs(&config["control"]["token_file"]));
             for s in config["spaces"].as_object().into_iter().flat_map(|o| o.values()) {
                 d.content.extend(strs(&s["dir"]));
                 d.content.extend(strs(&s["apps"]));
@@ -400,6 +400,12 @@ pub fn inspect_plugin(here: &Here, name: &str, announced: &[Value]) -> anyhow::R
             "Agents here write pages into the space folders; once pages runs elsewhere they use `fleetlayer pages push`, or the folders are shared with the new machine."
                 .into(),
         );
+        if block.contains("public:") {
+            i.notes.push(
+                "Shared pages' links keep working, but the public listener (public.listen) is left as it is: set it for the new machine and point your tunnel or proxy at it."
+                    .into(),
+            );
+        }
     }
     if name == "signin" {
         i.notes.push(
