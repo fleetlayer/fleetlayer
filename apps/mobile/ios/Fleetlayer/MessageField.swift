@@ -87,11 +87,12 @@ struct MessageField: UIViewRepresentable {
             if parent.text != view.text { parent.text = view.text }
             // Its height follows the words (a new line, a line gone): asked for again now.
             box?.invalidateIntrinsicContentSize()
-            // The cursor's line is in view once the box has its new height.
-            DispatchQueue.main.async { [weak view] in
-                guard let view, let range = view.selectedTextRange else { return }
-                view.scrollRectToVisible(view.caretRect(for: range.end), animated: false)
-            }
+            // Once the box has its new height, the words sit where they should in it.
+            DispatchQueue.main.async { [weak box] in box?.settle() }
+        }
+
+        func textViewDidChangeSelection(_ view: UITextView) {
+            DispatchQueue.main.async { [weak box] in box?.settle() }
         }
     }
 }
@@ -112,6 +113,31 @@ final class MessageBox: UIView {
         super.layoutSubviews()
         let frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - MessageField.under))
         if text.frame != frame { text.frame = frame }
+        settle()
+    }
+
+    /// Put the words where they belong in the box. A text view scrolls itself to its cursor before the box has grown
+    /// for the new line (a return, a correction taken), and is then left scrolled part of a line down: the words sit
+    /// low, the cursor's line is cut, and the space under the last line is gone.
+    func settle() {
+        guard text.bounds.height > 0, !text.isTracking, !text.isDecelerating else { return }
+        text.layoutIfNeeded()
+        let most = max(0, text.contentSize.height - text.bounds.height)
+        var y = min(max(0, text.contentOffset.y), most)
+        if most < 1 {
+            // Everything fits: nothing is scrolled.
+            y = 0
+        } else if let range = text.selectedTextRange {
+            // The cursor's line is whole, with the box's own space above or under it.
+            let caret = text.caretRect(for: range.end)
+            if caret.minY.isFinite, caret.maxY.isFinite {
+                let (top, bottom) = (caret.minY - MessageField.inset.top, caret.maxY + MessageField.inset.bottom)
+                if bottom > y + text.bounds.height { y = bottom - text.bounds.height }
+                if top < y { y = top }
+                y = min(max(0, y), most)
+            }
+        }
+        if abs(text.contentOffset.y - y) > 0.5 { text.setContentOffset(CGPoint(x: 0, y: y), animated: false) }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
