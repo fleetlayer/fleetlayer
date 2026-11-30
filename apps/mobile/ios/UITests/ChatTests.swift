@@ -226,7 +226,9 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(app.buttons["Add a picture"].waitForExistence(timeout: 3))
         app.navigationBars.buttons.firstMatch.tap()
         // On studio, whose node is 0.4.13.
-        text("search").tap()
+        let row = text("search")
+        for _ in 0..<4 where !(row.exists && row.isHittable) { app.swipeUp() }
+        row.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["Add a picture"].exists, "pictures are offered for a node that would refuse them")
     }
