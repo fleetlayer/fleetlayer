@@ -95,8 +95,10 @@ struct SessionsView: View {
                 .accessibilityElement(children: .combine)
             }
         }
-        .padding(.vertical, 9)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+        // As far from the first heading under it as from the search box above it: the list's own space before a
+        // heading is taken back.
+        .padding(.top, 9)
+        .padding(.bottom, -5)
     }
 
     var body: some View {
@@ -129,6 +131,7 @@ struct SessionsView: View {
                             NavigationLink(value: session.id) {
                                 SessionRow(session: session, now: now, showsNode: model.settings.grouping == .none)
                             }
+                            .listRowInsets(model.settings.size == .compact ? EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16) : nil)
                             .draggable(session.address)
                             .dropDestination(for: String.self) { dropped, _ in drop(dropped, on: section) }
                             .contextMenu {
@@ -240,6 +243,8 @@ struct SessionsView: View {
                 }
             }
             .contentMargins(.top, 4, for: .scrollContent)
+            .environment(\.defaultMinListRowHeight, model.settings.size == .compact ? 36 : 44)
+            .listSectionSpacing(model.settings.size == .compact ? .compact : .default)
             .scrollDismissesKeyboard(.immediately)
             .safeAreaInset(edge: .top, spacing: 0) { top }
             .toolbar(.hidden, for: .navigationBar)
@@ -282,15 +287,16 @@ struct SessionRow: View {
 
     var body: some View {
         let mark = statusMark(session, now: now, justFinished: model.settings.justFinished)
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            MarkView(mark: mark).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+        let compact = model.settings.size == .compact
+        HStack(alignment: .firstTextBaseline, spacing: compact ? 10 : 12) {
+            MarkView(mark: mark, size: compact ? 9 : 10).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
             if let icon = model.view.icons[session.address] {
-                IconSquare(icon: icon, size: 26).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 7 }
+                IconSquare(icon: icon, size: compact ? 22 : 26).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 7 }
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: compact ? 1 : 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(session.name)
-                        .font(.body.weight(mark == .unread || mark == .needsYou || mark == .justFinished ? .semibold : .regular))
+                        .font((compact ? Font.callout : .body).weight(mark == .unread || mark == .needsYou || mark == .justFinished ? .semibold : .regular))
                         .lineLimit(1)
                     if session.mark.muted {
                         Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(.tertiary)
@@ -302,14 +308,14 @@ struct SessionRow: View {
                     }
                 }
                 if let line = session.summary ?? (showsNode ? nil : session.cwd.map { homeAsTilde($0, user: model.user(of: session)) }) {
-                    Text(line).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    Text(line).font(compact ? .footnote : .subheadline).foregroundStyle(.secondary).lineLimit(compact ? 1 : 2)
                 }
                 if showsNode {
                     Text(session.node).font(.caption).foregroundStyle(.tertiary)
                 }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, compact ? 0 : 2)
     }
 }
 

@@ -38,6 +38,7 @@ struct FleetlayerApp: App {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 UserDefaults.standard.set(false, forKey: Place.closed)
             }
+            .preferredColorScheme(model.settings.theme == .system ? nil : model.settings.theme == .dark ? .dark : .light)
             .transaction { if model.settings.still { $0.animation = nil } }
             .onChange(of: model.settings.still, initial: true) { _, still in UIView.setAnimationsEnabled(!still) }
         }

@@ -10,6 +10,15 @@ struct SettingsView: View {
             Form {
                 Section {
                     NavigationLink("Status marks") { MarkSettings() }
+                    Picker("Theme", selection: $model.settings.theme) {
+                        Text("System").tag(Theme.system)
+                        Text("Light").tag(Theme.light)
+                        Text("Dark").tag(Theme.dark)
+                    }
+                    Picker("Interface size", selection: $model.settings.size) {
+                        Text("Regular").tag(RowSize.regular)
+                        Text("Compact").tag(RowSize.compact)
+                    }
                     Toggle("Expand tool calls", isOn: $model.settings.expandTools)
                     Toggle("Disable all animations", isOn: $model.settings.still)
                 }

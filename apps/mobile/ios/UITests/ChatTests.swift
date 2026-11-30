@@ -136,6 +136,20 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(app.keyboards.firstMatch.exists)
     }
 
+    func testCompactSizeFitsMoreSessionsOnTheScreen() {
+        app.navigationBars.buttons.firstMatch.tap()
+        func gap() -> CGFloat { app.staticTexts["docs"].frame.minY - app.staticTexts["billing"].frame.minY }
+        XCTAssertTrue(app.staticTexts["billing"].waitForExistence(timeout: 3))
+        let regular = gap()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Interface size")).firstMatch.tap()
+        app.buttons["Compact"].tap()
+        app.tabBars.buttons["Sessions"].tap()
+        XCTAssertTrue(app.staticTexts["billing"].waitForExistence(timeout: 3))
+        // Regular shows ten rows where compact shows about thirteen.
+        XCTAssertLessThan(gap(), regular * 0.8, "compact rows are \(gap()) apart, regular \(regular)")
+    }
+
     func testATapInTheConversationPutsTheKeyboardAway() {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))

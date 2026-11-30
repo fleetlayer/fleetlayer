@@ -12,6 +12,11 @@ public struct ViewSettings: Codable, Equatable, Sendable {
     /// The colours the person changed; the rest are the defaults.
     public var colours = MarkColours()
 
+    /// How much room each session's row takes.
+    public var size: RowSize = .regular
+    /// Light, dark, or whatever the phone is set to.
+    public var theme: Theme = .system
+
     /// Whether a run of tool calls starts open, one call a line.
     public var expandTools = false
     /// Nothing moves: no pulse, no sheen, no sliding rows or screens. Apart from the system's Reduce Motion, which only
@@ -23,7 +28,7 @@ public struct ViewSettings: Codable, Equatable, Sendable {
     public var debug = false
 
     private enum CodingKeys: String, CodingKey {
-        case grouping, order, justFinished, working, colours, expandTools, still, collapsed, debug
+        case grouping, order, justFinished, working, colours, expandTools, still, collapsed, debug, size, theme
     }
 
     public init() {}
@@ -41,6 +46,8 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         still = read(.still, false)
         collapsed = read(.collapsed, [])
         debug = read(.debug, false)
+        size = read(.size, .regular)
+        theme = read(.theme, .system)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -53,6 +60,8 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         try c.encode(still, forKey: .still)
         try c.encode(collapsed.sorted(), forKey: .collapsed)
         try c.encode(debug, forKey: .debug)
+        try c.encode(size, forKey: .size)
+        try c.encode(theme, forKey: .theme)
         // Written even when nil: a missing key means the default, a minute.
         if let justFinished {
             try c.encode(justFinished, forKey: .justFinished)
@@ -60,6 +69,15 @@ public struct ViewSettings: Codable, Equatable, Sendable {
             try c.encodeNil(forKey: .justFinished)
         }
     }
+}
+
+/// How much room each session's row takes: compact fits about a third more on a screen.
+public enum RowSize: String, Codable, Sendable, CaseIterable {
+    case regular, compact
+}
+
+public enum Theme: String, Codable, Sendable, CaseIterable {
+    case system, light, dark
 }
 
 /// How a working session's mark is drawn. Never a spinner: that means loading or reconnecting, not an agent at work.
