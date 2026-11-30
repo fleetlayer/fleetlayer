@@ -130,19 +130,69 @@ pub struct Person {
     /// How many tenants they're a member of.
     pub tenants: i64,
     pub email: Option<String>,
+    /// False for someone who never signs in (`person add`): only a device token an admin issues acts as them.
+    pub sign_in: bool,
 }
 
 pub async fn people(db: &Db) -> anyhow::Result<Vec<Person>> {
     let rows = sqlx::query(
         "SELECT p.id, p.display_name, (SELECT COUNT(*) FROM members m WHERE m.person = p.id AND m.removed_at IS NULL),
-         p.email FROM people p ORDER BY p.created_at",
+         p.email, p.sign_in FROM people p ORDER BY p.created_at",
     )
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|r| Person { id: r.get(0), display_name: r.get(1), tenants: r.get(2), email: r.get(3) })
+        .map(|r| Person {
+            id: r.get(0),
+            display_name: r.get(1),
+            tenants: r.get(2),
+            email: r.get(3),
+            sign_in: r.get::<i64, _>(4) != 0,
+        })
         .collect())
+}
+
+/// Add someone who never signs in: a member of `tenant` as `handle` (role member, in its everyone team) with no way
+/// to sign in at all, so only a device token an admin issues (`device add`) acts as them. For a test rig or an
+/// automation that needs to act as a person with exactly the rights the policy gives that person. Answers their ID.
+pub async fn person_add(db: &Db, tenant: &str, handle: &str, name: Option<&str>, by: &str) -> anyhow::Result<String> {
+    ensure_slug("handle", handle)?;
+    anyhow::ensure!(!handle_taken(db, tenant, handle).await?, "the handle {handle} is taken here");
+    let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(handle);
+    anyhow::ensure!(name.chars().count() <= 100, "a display name is 1 to 100 characters");
+    let person = format!("p_{}", random_id(20));
+    let mut tx = db.begin().await?;
+    sqlx::query("INSERT INTO people (id, display_name, created_at, sign_in) VALUES (?, ?, ?, 0)")
+        .bind(&person)
+        .bind(name)
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO members (tenant, person, handle, role, added_at) VALUES (?, ?, ?, 'member', ?)")
+        .bind(tenant)
+        .bind(&person)
+        .bind(handle)
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| anyhow::anyhow!("the handle {handle} is taken: {e}"))?;
+    sqlx::query("INSERT OR IGNORE INTO team_members (tenant, team, person, role) VALUES (?, ?, ?, 'member')")
+        .bind(tenant)
+        .bind(EVERYONE)
+        .bind(&person)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    log(db, tenant, by, "person.add", &format!("person:{handle}"), "never signs in: acted as only by a device token")
+        .await?;
+    Ok(person)
+}
+
+/// Whether a person may sign in (false for one added with [`person_add`]).
+async fn signs_in(db: &Db, id: &str) -> anyhow::Result<bool> {
+    let row = sqlx::query("SELECT sign_in FROM people WHERE id = ?").bind(id).fetch_optional(db).await?;
+    Ok(row.is_none_or(|r| r.get::<i64, _>(0) != 0))
 }
 
 /// Set (or with `None`, clear) a person's email address. Services that ask for it treat it as verified, so it's an
@@ -677,6 +727,8 @@ pub async fn invite(db: &Db, tenant: &str, i: NewInvite<'_>, by: &str) -> anyhow
     let recovering = match i.person {
         Some(p) => {
             anyhow::ensure!(person_exists(db, p).await?, "no person {p}");
+            // An invite for them would let whoever redeems it attach a passkey and sign in as them.
+            anyhow::ensure!(signs_in(db, p).await?, "{p} never signs in (added with person add): no invite for them");
             let current =
                 sqlx::query("SELECT handle FROM members WHERE tenant = ? AND person = ? AND removed_at IS NULL")
                     .bind(tenant)
@@ -1191,6 +1243,28 @@ pub async fn apply(db: &Db, tenant: &str, action: &str, c: &Change, by: &str) ->
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn someone_who_never_signs_in_is_a_member_with_no_way_to_sign_in() {
+        let db = crate::db::open_memory().await.unwrap();
+        let t = crate::db::DEFAULT_TENANT;
+        let id = person_add(&db, t, "sayrig", Some("Say rig"), "admin").await.unwrap();
+        let p = people(&db).await.unwrap().into_iter().find(|p| p.id == id).unwrap();
+        assert_eq!((p.display_name.as_str(), p.sign_in, p.tenants), ("Say rig", false, 1));
+        assert!(members(&db, t).await.unwrap().iter().any(|m| m.handle == "sayrig" && m.role == "member"));
+        // Not twice, not a bad handle.
+        assert!(person_add(&db, t, "sayrig", None, "admin").await.is_err());
+        assert!(person_add(&db, t, "Say Rig", None, "admin").await.is_err());
+        // No invite can give them a passkey.
+        let i = NewInvite { handle: "sayrig", role: "member", teams: &[], person: Some(&id) };
+        assert!(invite(&db, t, i, "admin").await.unwrap_err().to_string().contains("never signs in"));
+        // A device token is how they act.
+        assert!(crate::devices::add(&db, t, &id, "say-rig", "admin").await.is_ok());
+        let log: Vec<(String, String)> =
+            sqlx::query_as("SELECT verb, target FROM audit_outbox").fetch_all(&db).await.unwrap_or_default();
+        assert!(log.iter().any(|(v, t)| v == "person.add" && t == "person:sayrig"), "{log:?}");
+    }
+
     use super::*;
     use crate::db::open_memory;
 

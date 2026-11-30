@@ -434,6 +434,15 @@ enum TenantCommand {
 #[derive(Subcommand)]
 enum PersonCommand {
     List,
+    /// Add someone who never signs in, for a test rig or an automation: a member (role member) with no way to sign
+    /// in at all, acted as only through a device token you issue (`device add <handle>`), with the rights the access
+    /// policy gives that person.
+    Add {
+        handle: String,
+        /// Their display name. Default: the handle.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Remove a person from every tenant and take their own nodes offline (team and tenant nodes stay).
     Remove {
         id: String,
@@ -737,13 +746,23 @@ async fn main() -> anyhow::Result<()> {
             PersonCommand::List => {
                 for p in people::people(&db).await? {
                     println!(
-                        "{:<24} {:<30} {} tenants{}",
+                        "{:<24} {:<30} {} tenants{}{}",
                         p.id,
                         p.display_name,
                         p.tenants,
-                        p.email.map(|e| format!(", {e}")).unwrap_or_default()
+                        p.email.map(|e| format!(", {e}")).unwrap_or_default(),
+                        if p.sign_in { "" } else { ", never signs in (device tokens only)" }
                     );
                 }
+                Ok(())
+            }
+            PersonCommand::Add { handle, name } => {
+                let tenant = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
+                let id = people::person_add(&db, &tenant.id, &handle, name.as_deref(), &cli.actor).await?;
+                println!(
+                    "Added {handle} ({id}), who never signs in. Give them a device token with `fleetlayer-control \
+                     device add {handle} --label <what it's for>`, and rights in the access policy as person:{handle}."
+                );
                 Ok(())
             }
             PersonCommand::Email { id, address, clear } => {
