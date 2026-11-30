@@ -1407,6 +1407,10 @@ pub struct SessionActed {
     /// whose outcome is the same `done` (`withdrawn` or `gone`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<String>,
+    /// Something the person should know about what was done: a closed session that a subscription starts again when
+    /// an event comes, and how to stop that. Show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// One of a person's messages handed back to them: the ID their device gave it, and its text.

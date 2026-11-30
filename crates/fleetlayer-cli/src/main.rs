@@ -515,6 +515,16 @@ struct SubscribeArgs {
     /// `<tab>@<node>`. Default: the session this runs in.
     #[arg(long)]
     target: Option<String>,
+    /// Start the session when an event comes and it isn't running (closed, or its machine restarted): resume its
+    /// newest session, or start one in --cwd, with the event as its first prompt. At most once in ten minutes.
+    #[arg(long, conflicts_with = "commit")]
+    start: bool,
+    /// With --start: the folder to start it in, and the only folder a resumed session may have worked in.
+    #[arg(long, requires = "start")]
+    cwd: Option<PathBuf>,
+    /// With --start: claude (the default) or codex, for a fresh start.
+    #[arg(long, requires = "start")]
+    harness: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -1939,12 +1949,25 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 Some(rev) => Some(commit_subject(rev)?),
                 None => a.subject.clone(),
             };
-            let args = json!({"channel": a.channel, "subject": subject, "target": a.target, "caller": caller()});
+            let start = if a.start {
+                let cwd = a.cwd.as_deref().map(absolute_path).transpose()?;
+                json!({"cwd": cwd, "harness": a.harness})
+            } else {
+                Value::Null
+            };
+            let args = json!({"channel": a.channel, "subject": subject, "target": a.target, "caller": caller(),
+                "start": start});
             let v: Value = peer.request(method, &args).await?;
             if cli.json {
                 println!("{v}");
             } else if subscribing && !v["commit"].is_null() {
                 print!("{}", commit_report(&a.channel, &v["commit"]));
+            } else if subscribing && a.start {
+                println!(
+                    "Subscribed to {}. An event that comes while the session isn't running starts it (at most once in \
+                     ten minutes); closing it doesn't stop that, unsubscribing does.",
+                    a.channel
+                );
             } else if subscribing {
                 println!("Subscribed to {}.", a.channel);
             } else {
@@ -1970,6 +1993,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     None => s["channel"].as_str().unwrap_or("?").to_string(),
                 };
                 println!("{on:<40} {}", s["target"].as_str().unwrap_or("?"));
+                let w = &s["start"];
+                if !w.is_null() {
+                    let mut line = String::from("    starts its session");
+                    if let Some(c) = w["cwd"].as_str() {
+                        line.push_str(&format!(" (in {c})"));
+                    }
+                    if let Some(n) = w["starts"].as_i64() {
+                        line.push_str(&format!(", started it {n} time{}", if n == 1 { "" } else { "s" }));
+                    }
+                    if let Some(e) = w["lastStartError"].as_str() {
+                        line.push_str(&format!("; the last start failed: {e}"));
+                    }
+                    println!("{line}");
+                }
             }
         }
         Command::Watch(a) => {
@@ -2376,6 +2413,36 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let req = json!({"to": to, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/session_close", &req, std::time::Duration::from_secs(60)).await?;
             print_acted(&v, cli.json);
+            // A subscription that starts it brings it back with the next event: say so, with how to stop that.
+            if !cli.json && v["done"].as_str() == Some("closed") {
+                let target = format!(
+                    "{}@{}",
+                    v["tab"].as_str().or(v["sessionId"].as_str()).unwrap_or_default(),
+                    v["node"].as_str().unwrap_or_default()
+                );
+                let subs: Value = peer.request("node/subscriptions", &json!({})).await.unwrap_or_default();
+                let undo: Vec<String> = subs["subscriptions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| s["target"].as_str() == Some(target.as_str()) && !s["start"].is_null())
+                    .map(|s| match s["subject"].as_str() {
+                        Some(subj) => format!(
+                            "fleetlayer unsubscribe {} --subject {subj} --target {target}",
+                            s["channel"].as_str().unwrap_or("?")
+                        ),
+                        None => {
+                            format!("fleetlayer unsubscribe {} --target {target}", s["channel"].as_str().unwrap_or("?"))
+                        }
+                    })
+                    .collect();
+                if !undo.is_empty() {
+                    println!(
+                        "It has a subscription that starts it again when an event comes: {} to stop that.",
+                        undo.join("; ")
+                    );
+                }
+            }
         }
         Command::Session { command } => {
             let req = match command {

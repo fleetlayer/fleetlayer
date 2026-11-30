@@ -234,6 +234,7 @@ pub(crate) async fn here(
                     left: vec![],
                     unknown: vec![],
                     with,
+                    note: None,
                 });
             }
             let done = match done {
@@ -258,6 +259,7 @@ pub(crate) async fn here(
                                 left: u.left,
                                 unknown: u.unknown,
                                 with: vec![],
+                                note: None,
                             });
                         }
                         None => "nothing",
@@ -279,6 +281,7 @@ pub(crate) async fn here(
         left: vec![],
         unknown: vec![],
         with: vec![],
+        note: None,
     })
 }
 

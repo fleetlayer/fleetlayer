@@ -599,8 +599,14 @@ async fn act_as(
         })?;
     }
     let press = matches!(action, l::SessionAction::Interrupt | l::SessionAction::SendNow);
+    let closing = matches!(action, l::SessionAction::Close);
     // Moved, not copied: a say's pictures are megabytes.
-    let result = serve_act(app, tenant, caller, session, node, action).await;
+    let mut result = serve_act(app, tenant, caller, session, node, action).await;
+    // Closing a session doesn't end the subscriptions that start it: whoever closed it is told, with how to stop them.
+    if closing && let Ok(acted) = &mut result {
+        let name = acted.tab.clone().unwrap_or_else(|| session.to_string());
+        acted.note = crate::starts::close_note(app, tenant, &format!("{name}@{node}")).await;
+    }
     // A refusal that typed nothing doesn't count against a say or a command, so a person can try again; a refused
     // press does, so a loop of them stays under the limit (each writes audit rows).
     if !press && result.as_ref().is_err_and(|e| e.code == fleetlayer_protocol::rpc::code::BUSY) {
@@ -1015,7 +1021,17 @@ pub async fn publish_matching(
         deliveries.push(deliver_event_with(app, tenant, id, &e, source, f.target.clone(), Some(&line)).await);
     }
     for target in targets {
-        deliveries.push(deliver_event(app, tenant, id, &e, source, target).await);
+        let mut r = deliver_event(app, tenant, id, &e, source, target).await;
+        // A session that isn't running, with a subscription that starts it: started, the event its first prompt.
+        if !r.ok
+            && let Some(note) = crate::starts::after_missed(app, tenant, &e, source, &subjects, &r.target).await
+        {
+            r.error = Some(match r.error.take() {
+                Some(err) => format!("{err}; {note}"),
+                None => note,
+            });
+        }
+        deliveries.push(r);
     }
     if deliveries.is_empty() {
         tracing::info!(channel = %e.channel, "an event reached no session: nobody subscribes and the channel has no fallback");
@@ -1276,7 +1292,12 @@ mod tests {
         async fn a_plugin_subscriber_gets_the_event_itself_and_catches_up_on_what_it_missed() {
             let (app, home) = fleet().await;
             for target in ["plugin:runner@home", "plugin:down@home"] {
-                let s = crate::db::Subscription { channel: "rooms".into(), subject: None, target: target.into() };
+                let s = crate::db::Subscription {
+                    channel: "rooms".into(),
+                    subject: None,
+                    target: target.into(),
+                    start: None,
+                };
                 crate::db::subscribe(&app.db, "default", &s).await.unwrap();
             }
             let e = Event {
@@ -1366,8 +1387,12 @@ mod tests {
             let s = json!({"sessionId": "id-r", "meta": {"tab": "review", "status": "idle"}, "ended": null});
             crate::db::replace_sessions(&app.db, "default", "home", &[s]).await.unwrap();
             for target in ["watcher@home", "other@home"] {
-                let sub =
-                    crate::db::Subscription { channel: "session.status".into(), subject: None, target: target.into() };
+                let sub = crate::db::Subscription {
+                    channel: "session.status".into(),
+                    subject: None,
+                    target: target.into(),
+                    start: None,
+                };
                 crate::db::subscribe(&app.db, "default", &sub).await.unwrap();
             }
             // A rule on the session-ID form, not the tab the event is about.

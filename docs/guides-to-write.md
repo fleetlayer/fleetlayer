@@ -728,6 +728,14 @@ managers, machines that sleep.
   (`v1=…,v2=…`): check only v1, its latest, to avoid a downgrade. A sender nobody built a reader for gets per-endpoint
   filters and templates (`fleetlayer endpoint config`). Not done: `--commit` subscriptions for CircleCI (`<repo>@<sha>`
   with its runs tracked) are GitHub's only. Written: `docs/guides/monitoring.md` (Sentry, CircleCI), `docs/events.md`.
+- **A session that owns errors doesn't have to stay open.** A "sentry errors" session used to need to be running, or
+  its events waited unread. Solved with `fleetlayer subscribe … --start` (`crates/fleetlayer-control/src/starts.rs`,
+  `docs/events.md`). Design reasons: the start is the session's own node's (`-@<node>`: only a node subscribes its own
+  sessions), through the ordinary start path, so the policy, approvals and audit apply; it starts only a session that
+  isn't running on a linked node (never a busy or blocked one); once in ten minutes, the rest read with `fleetlayer
+  events`; a resume only of a session that worked in the subscription's folder, since tab names get reused. Footguns:
+  closing the session doesn't stop it (close says so); a `--start` subscription without a subject on a busy channel
+  brings the session back every ten minutes; Fleetlayer's default approvals ask before each start.
 - **A webhook sender nobody wrote a reader for.** Every new sender used to need a Fleetlayer release. Solved with
   agent-written parsers (`docs/guides/webhook-parsers.md`, `docs/protocol.md` "Webhook parsers",
   `crates/fleetlayer-node/src/parsers.rs`). Design reasons: the parser runs on a node, never in the control plane (it's

@@ -30,6 +30,7 @@ mod route;
 mod sends;
 mod settings;
 mod signin;
+mod starts;
 mod status;
 mod stepup;
 mod streams;
@@ -150,6 +151,16 @@ enum Command {
         target: String,
         #[arg(long)]
         subject: Option<String>,
+        /// Start the session when an event comes and it isn't running: resume its newest session, or start one in
+        /// --cwd. At most once in ten minutes.
+        #[arg(long)]
+        start: bool,
+        /// The folder to start it in (absolute), and the only folder a resumed session may have worked in.
+        #[arg(long, requires = "start")]
+        cwd: Option<String>,
+        /// claude (the default) or codex, for a fresh start.
+        #[arg(long, requires = "start")]
+        harness: Option<String>,
     },
     Unsubscribe {
         channel: String,
@@ -750,6 +761,7 @@ async fn main() -> anyhow::Result<()> {
                 tracing::warn!("no --audit-key-file: the audit log is chained with plain SHA-256, not an HMAC");
             }
             tokio::spawn(audit::run(app.clone(), audit_anchor_dir));
+            tokio::spawn(starts::run(app.clone()));
             tokio::spawn(link::sync_approved(app.clone()));
             tokio::spawn(windows::run(app.clone()));
             tokio::spawn(status::prune_events(app.clone()));
@@ -1085,13 +1097,16 @@ async fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Subscribe { channel, target, subject } => {
+        Command::Subscribe { channel, target, subject, start, cwd, harness } => {
             anyhow::ensure!(route::split_target(&target).is_some(), "{target} isn't <tab>@<node>");
-            db::subscribe(&db, t, &Subscription { channel, subject, target }).await
+            let start = start.then(|| db::StartWith { cwd, harness, ..Default::default() });
+            let s = Subscription { channel, subject, target, start };
+            starts::check(&s).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            db::subscribe(&db, t, &s).await
         }
         Command::Unsubscribe { channel, target, subject } => {
             anyhow::ensure!(
-                db::unsubscribe(&db, t, &Subscription { channel, subject, target }).await?,
+                db::unsubscribe(&db, t, &Subscription { channel, subject, target, start: None }).await?,
                 "no such subscription"
             );
             Ok(())

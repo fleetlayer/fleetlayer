@@ -368,14 +368,16 @@ async fn remember_name<'e>(
 ) -> anyhow::Result<()> {
     let Some(tab) = s["meta"]["tab"].as_str().filter(|t| !t.is_empty()) else { return Ok(()) };
     sqlx::query(
-        "INSERT INTO session_names (tenant, node, session_id, tab, seen_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (tenant, node, session_id, tab) DO UPDATE SET seen_at = excluded.seen_at",
+        "INSERT INTO session_names (tenant, node, session_id, tab, seen_at, cwd) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (tenant, node, session_id, tab) DO UPDATE SET seen_at = excluded.seen_at,
+         cwd = COALESCE(excluded.cwd, session_names.cwd)",
     )
     .bind(tenant)
     .bind(node)
     .bind(id)
     .bind(tab)
     .bind(now_ms())
+    .bind(s["cwd"].as_str().filter(|c| !c.is_empty()))
     .execute(exec)
     .await?;
     Ok(())
@@ -394,6 +396,24 @@ pub async fn recorded_tabs(db: &Db, tenant: &str, node: &str, id: &str) -> anyho
 }
 
 /// The sessions on `node` that went by the tab name `tab` at some point, most recently seen first.
+/// [`sessions_named`], with the folder each worked in when it's known: `(session ID, cwd)`, most recently seen first.
+pub async fn sessions_named_in(
+    db: &Db,
+    tenant: &str,
+    node: &str,
+    tab: &str,
+) -> anyhow::Result<Vec<(String, Option<String>)>> {
+    let rows = sqlx::query(
+        "SELECT session_id, cwd FROM session_names WHERE tenant = ? AND node = ? AND tab = ? ORDER BY seen_at DESC",
+    )
+    .bind(tenant)
+    .bind(node)
+    .bind(tab)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+}
+
 pub async fn sessions_named(db: &Db, tenant: &str, node: &str, tab: &str) -> anyhow::Result<Vec<String>> {
     Ok(sqlx::query_scalar(
         "SELECT session_id FROM session_names WHERE tenant = ? AND node = ? AND tab = ? ORDER BY seen_at DESC",
@@ -494,20 +514,172 @@ pub struct Subscription {
     pub channel: String,
     pub subject: Option<String>,
     pub target: String,
+    /// It starts its session when an event comes and the session isn't running (`starts.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<StartWith>,
 }
 
+/// How a subscription starts its session, and its record of doing so.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartWith {
+    /// The folder for a fresh start, and the only folder a resumed session may have worked in. None: resume the tab's
+    /// newest session wherever it worked, and never start fresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// `claude` (the default) or `codex`, for a fresh start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// Filled in when listed, never taken from a request.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub starts: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_start_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_start_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_start_error_at: Option<i64>,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// Subscribe, or change how an existing subscription starts its session. A subscription with no subject is a single
+/// row too (SQLite's UNIQUE lets two NULLs past, so it's looked up first).
 pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Result<()> {
+    let (start, cwd, harness) = match &s.start {
+        Some(w) => (true, w.cwd.as_deref(), w.harness.as_deref()),
+        None => (false, None, None),
+    };
+    let updated = sqlx::query(
+        "UPDATE subscriptions SET start = ?, start_cwd = ?, start_harness = ?
+         WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?",
+    )
+    .bind(start)
+    .bind(cwd)
+    .bind(harness)
+    .bind(tenant)
+    .bind(&s.channel)
+    .bind(&s.subject)
+    .bind(&s.target)
+    .execute(db)
+    .await?;
+    if updated.rows_affected() > 0 {
+        return Ok(());
+    }
     sqlx::query(
-        "INSERT OR IGNORE INTO subscriptions (tenant, channel, subject, target, created_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO subscriptions (tenant, channel, subject, target, created_at, start, start_cwd,
+         start_harness) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&s.channel)
     .bind(&s.subject)
     .bind(&s.target)
     .bind(now_ms())
+    .bind(start)
+    .bind(cwd)
+    .bind(harness)
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// A subscription that starts its session, from its row.
+fn start_with(r: &sqlx::sqlite::SqliteRow) -> Option<StartWith> {
+    let on: bool = r.get("start");
+    on.then(|| StartWith {
+        cwd: r.get("start_cwd"),
+        harness: r.get("start_harness"),
+        starts: r.get("starts"),
+        last_start_at: r.get("last_start_at"),
+        last_start_error: r.get("last_start_error"),
+        last_start_error_at: r.get("last_start_error_at"),
+    })
+}
+
+/// The subscriptions of `target` on `channel` matching `subjects` (or the whole channel) that start their session:
+/// `(row id, how)`, the oldest first.
+pub async fn start_subscriptions(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    subjects: &[&str],
+    target: &str,
+) -> anyhow::Result<Vec<(i64, StartWith)>> {
+    let rows = sqlx::query(
+        "SELECT id, subject, start, start_cwd, start_harness, starts, last_start_at, last_start_error,
+         last_start_error_at FROM subscriptions WHERE tenant = ? AND channel = ? AND target = ? AND start = 1
+         ORDER BY id",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(target)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .filter(|r| r.get::<Option<String>, _>("subject").is_none_or(|s| subjects.contains(&s.as_str())))
+        .filter_map(|r| Some((r.get("id"), start_with(r)?)))
+        .collect())
+}
+
+/// Every subscription of `target` that starts it: for the note a close gives.
+pub async fn starting(db: &Db, tenant: &str, target: &str) -> anyhow::Result<Vec<Subscription>> {
+    Ok(subscriptions(db, tenant).await?.into_iter().filter(|s| s.target == target && s.start.is_some()).collect())
+}
+
+/// Take subscription `id`'s start slot: true when it last started its session over `every_ms` ago (or never), and
+/// now owns this start. One statement, so two events at once never both start it.
+pub async fn claim_start(db: &Db, id: i64, every_ms: i64) -> anyhow::Result<bool> {
+    let now = now_ms();
+    let r = sqlx::query(
+        "UPDATE subscriptions SET last_start_at = ?, starts = starts + 1
+         WHERE id = ? AND start = 1 AND (last_start_at IS NULL OR last_start_at <= ?)",
+    )
+    .bind(now)
+    .bind(id)
+    .bind(now - every_ms)
+    .execute(db)
+    .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// How subscription `id`'s start went: an error is kept with its time; a success clears the last one.
+pub async fn start_ended(db: &Db, id: i64, error: Option<&str>) -> anyhow::Result<()> {
+    sqlx::query("UPDATE subscriptions SET last_start_error = ?, last_start_error_at = ? WHERE id = ?")
+        .bind(error.map(|e| e.chars().take(1000).collect::<String>()))
+        .bind(error.map(|_| now_ms()))
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Subscriptions whose last start failed since `since`, every tenant: `(tenant, subscription)`.
+pub async fn failed_starts(db: &Db, since: i64) -> anyhow::Result<Vec<(String, Subscription)>> {
+    let rows = sqlx::query(
+        "SELECT tenant, channel, subject, target, start, start_cwd, start_harness, starts, last_start_at,
+         last_start_error, last_start_error_at FROM subscriptions
+         WHERE start = 1 AND last_start_error IS NOT NULL AND last_start_error_at >= ?",
+    )
+    .bind(since)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                r.get("tenant"),
+                Subscription {
+                    channel: r.get("channel"),
+                    subject: r.get("subject"),
+                    target: r.get("target"),
+                    start: start_with(r),
+                },
+            )
+        })
+        .collect())
 }
 
 pub async fn unsubscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Result<bool> {
@@ -522,12 +694,22 @@ pub async fn unsubscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Res
 }
 
 pub async fn subscriptions(db: &Db, tenant: &str) -> anyhow::Result<Vec<Subscription>> {
-    let rows =
-        sqlx::query("SELECT channel, subject, target FROM subscriptions WHERE tenant = ? ORDER BY channel, target")
-            .bind(tenant)
-            .fetch_all(db)
-            .await?;
-    Ok(rows.into_iter().map(|r| Subscription { channel: r.get(0), subject: r.get(1), target: r.get(2) }).collect())
+    let rows = sqlx::query(
+        "SELECT channel, subject, target, start, start_cwd, start_harness, starts, last_start_at, last_start_error,
+         last_start_error_at FROM subscriptions WHERE tenant = ? ORDER BY channel, target",
+    )
+    .bind(tenant)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| Subscription {
+            channel: r.get("channel"),
+            subject: r.get("subject"),
+            target: r.get("target"),
+            start: start_with(r),
+        })
+        .collect())
 }
 
 /// The targets an event on `channel` goes to when it matches any of `subjects` (a GitHub workflow run matches its
@@ -1228,6 +1410,7 @@ mod tests {
             channel: "ci".into(),
             subject: subject.map(str::to_string),
             target: target.into(),
+            start: None,
         };
         subscribe(&db, DEFAULT_TENANT, &sub(None, "sre@server")).await.unwrap();
         subscribe(&db, DEFAULT_TENANT, &sub(Some("repo@fix"), "fix@laptop")).await.unwrap();

@@ -91,7 +91,7 @@ SQLite in WAL mode needs its `-shm` file writable even to read.
   `deploy/examples/policy.yaml`, or version 1 rules, `deploy/examples/acl.yaml`), printing what changed; running it
   again changes nothing. For a version 2 policy, prefer `FLEETLAYER_CONTROL_POLICY_FILE` (below).
   `acl explain|show|list|check` for inspection.
-- `subscribe <channel> <tab>@<node> [--subject s]`, `unsubscribe …`, `fallback <channel> <tab>@<node>|--none`.
+- `subscribe <channel> <tab>@<node> [--subject s] [--start [--cwd <dir>] [--harness claude|codex]]`, `unsubscribe …`, `fallback <channel> <tab>@<node>|--none`.
 
 ### The access policy
 

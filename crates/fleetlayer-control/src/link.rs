@@ -60,6 +60,8 @@ pub struct Links {
     /// How long a session missing from its node's list waits before it counts as gone, in milliseconds; 0 is
     /// [`crate::status::GONE_CONFIRM`]. Set shorter by tests.
     pub gone_confirm_ms: AtomicU64,
+    /// Starts that subscriptions asked for, made one at a time by `starts::run`.
+    pub starts: crate::starts::Queue,
 }
 
 /// Resolves once `closing` turns true (without holding its value across an await, which isn't `Send`).
@@ -590,8 +592,13 @@ impl Handler for FromNode {
                 answer(&out)
             }
             l::method::SUBSCRIBE => {
-                let s: Subscription = params(p)?;
+                let mut s: Subscription = params(p)?;
                 self.own(&s.target)?;
+                crate::starts::check(&s)?;
+                // A start's record is the control plane's own, never taken from a request.
+                if let Some(w) = &mut s.start {
+                    *w = crate::db::StartWith { cwd: w.cwd.take(), harness: w.harness.take(), ..Default::default() };
+                }
                 crate::authz::check(app, tenant, &s.target, "subscribe", &format!("channel:{}", s.channel)).await?;
                 crate::hooks::subscribe(app, tenant, &s).await
             }

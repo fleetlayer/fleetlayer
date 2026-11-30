@@ -1406,6 +1406,7 @@ mod tests {
                 channel: "ci".into(),
                 subject: Some(format!("fleetlayer/fleetlayer@{SHA}")),
                 target: target.into(),
+                start: None,
             }
         }
 
@@ -1486,6 +1487,7 @@ mod tests {
                 channel: "ci".into(),
                 subject: Some("fleetlayer/fleetlayer@main".into()),
                 target: "watcher@laptop".into(),
+                start: None,
             };
             subscribe(&app, "default", &branch).await.unwrap();
             subscribe(&app, "default", &sub("pusher@laptop")).await.unwrap();

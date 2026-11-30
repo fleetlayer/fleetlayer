@@ -11,6 +11,40 @@ as data ([Plugin protocol](protocol.md#receiving-events-plugins-as-subscribers))
 copying a room into another app. The [CI results guide](guides/ci-results.md) shows the whole path for one kind
 of event.
 
+## Subscriptions that start their session
+
+A session that owns something (a project's errors, a branch's CI) doesn't have to be running when an event for it
+comes. Subscribe with `--start`, and an event that can't be delivered because the session isn't running starts it,
+with the event as its first prompt:
+
+```sh
+fleetlayer subscribe errors --subject talira --start --cwd ~/code/talira    # in the session that owns the project
+fleetlayer subscriptions                                                     # "starts its session", with its record
+```
+
+- **When:** only when the session isn't running (it was closed, or its machine restarted) and its node is linked.
+  A session that's working, or waiting on its person, keeps the event as missed, as always; so does one whose node
+  is offline.
+- **Which session:** the newest session that had the tab, resumed, keeping its tab. With `--cwd`, only one that worked
+  in that folder (tab names get reused for unrelated work); with none, or one its harness can't resume any more, a new
+  session starts in `--cwd` with that node's usual arguments for the harness (`--harness claude|codex`). Without
+  `--cwd`, the tab's newest session wherever it worked, and nothing starts when there isn't one.
+- **How often:** at most once in ten minutes per subscription. Events in between are kept as missed, and the first
+  prompt tells the session to read them with `fleetlayer events`. A `--start` subscription without `--subject` on a busy
+  channel can bring a session back every ten minutes: give it a subject.
+- **Who decides:** it's a start by the session's own node (`-@<node>`), since only a session's node can subscribe it,
+  through the ordinary start path: limits, the access policy's `start`, approvals and the audit log. Fleetlayer's
+  default approvals ask the person before each start (held 10 minutes); a fleet with `ask: []` never asks.
+- **What it reads first:** a line saying Fleetlayer started it because an event arrived for its subscription, how to
+  catch up and how to unsubscribe, then the event as outside data.
+- **Who started it:** `fleetlayer fleet` shows `-@<node>` by way of `subscription`, and nobody gets done notices
+  (`fleetlayer watch --session` for a session that wants to know).
+- **Closing it doesn't stop it.** The next event brings it back: `fleetlayer session close` says so, with the command
+  that stops it (`fleetlayer unsubscribe … --target <tab>@<node>`), and so does the deck's close. Subscribing again
+  without `--start` keeps the subscription but turns starting off.
+- **When it can't:** the subscription keeps its last error (`fleetlayer subscriptions`), the event's delivery result says
+  so, and the control plane's `/healthz` reports degraded while a subscription's last start failed within the hour.
+
 ## Watches: tell me once
 
 A watch is a subscription that fires once. The session that sets it gets the first event that matches, with a line

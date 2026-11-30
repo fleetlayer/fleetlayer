@@ -23,6 +23,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Subscriptions that start their session.** `fleetlayer subscribe <channel> --subject <s> --start [--cwd <folder>]`:
+  an event that comes while the session isn't running (closed, or its machine restarted) starts it, resuming its
+  newest session in that folder or starting a fresh one, with the event as its first prompt. At most once in ten
+  minutes; events in between wait in `fleetlayer events`. It's a start by the session's own node under the access
+  policy, recorded as started by `-@<node>` (subscription) with no done notices. `fleetlayer session close` says when a
+  subscription will start the session again, and `fleetlayer subscriptions` and `/healthz` show starts that fail.
+  ([Events](events.md#subscriptions-that-start-their-session))
+
 ## v0.4.20 (1 December 2026)
 
 - **Resuming a session needs only the right to start it.** It was also checked as reading the session, so a card

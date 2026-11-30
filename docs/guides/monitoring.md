@@ -256,6 +256,16 @@ fleetlayer subscribe errors --subject api            # in the session that owns 
 fleetlayer-control fallback errors errors@server     # a session for projects nobody owns
 ```
 
+The session that owns a project needn't stay open for its errors. Subscribe it with `--start` and an error that
+comes while it's closed starts it, resuming its last session in that folder, with the error as its first prompt
+(at most once in ten minutes):
+
+```sh
+fleetlayer subscribe errors --subject api --start --cwd ~/code/api
+```
+
+Closing the session doesn't end that; unsubscribing does ([Events](../events.md#subscriptions-that-start-their-session)).
+
 **CircleCI** workflows and jobs failing reach the session that watches the branch, with the same subject as GitHub's:
 `<owner/repo>@<branch>`.
 

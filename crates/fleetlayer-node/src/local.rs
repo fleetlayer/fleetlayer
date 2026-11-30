@@ -109,6 +109,9 @@ struct SubscribeArgs {
     /// `<tab>@<node>`; the calling session when absent.
     target: Option<String>,
     caller: Option<Caller>,
+    /// `{cwd?, harness?}`: the subscription starts its session (`fleetlayer subscribe --start`).
+    #[serde(default)]
+    start: Option<Value>,
 }
 
 impl Local {
@@ -214,7 +217,8 @@ impl Local {
                             }
                         };
                         let m = if method == "node/subscribe" { l::method::SUBSCRIBE } else { l::method::UNSUBSCRIBE };
-                        (m, json!({"channel": s.channel, "subject": s.subject, "target": target}))
+                        let start = if method == "node/subscribe" { s.start.filter(|v| !v.is_null()) } else { None };
+                        (m, json!({"channel": s.channel, "subject": s.subject, "target": target, "start": start}))
                     }
                 };
                 peer.request::<_, Value>(m, &p).await
