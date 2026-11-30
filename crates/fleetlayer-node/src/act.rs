@@ -766,7 +766,14 @@ async fn unqueue(
         );
     }
     let pictures =
-        |t: &str| t.lines().any(|l| l.starts_with("Picture (kept for ") || l.starts_with("Pictures (kept for "));
+        // `Picture:` / `Pictures:` since 63d6f17; the older `Picture (kept for N days):` may still wait in a queue.
+        |t: &str| {
+            t.lines().any(|l| {
+                matches!(l.trim_end(), "Picture:" | "Pictures:")
+                    || l.starts_with("Picture (kept for ")
+                    || l.starts_with("Pictures (kept for ")
+            })
+        };
     if mine.iter().any(|(_, t)| pictures(t)) {
         return refuse("has_pictures", format!("a queued message in {name} has pictures, so nothing was taken out"));
     }
