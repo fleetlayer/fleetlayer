@@ -88,7 +88,9 @@ final class AppModel {
                 Files.save(self.drafts, "drafts")
             }
         }
-        if let saved = Files.load(Connection.self, "connection"), let token = Keychain.token(for: saved.address) {
+        if Demo.on {
+            start(Connection(address: Demo.address, handle: "sam"), token: "demo")
+        } else if let saved = Files.load(Connection.self, "connection"), let token = Keychain.token(for: saved.address) {
             start(saved, token: token)
         }
     }
@@ -539,9 +541,20 @@ extension AppModel {
             ahead.append(ChatEntry(id: own.map { "sent-\($0.id)" } ?? "queued-\(n)-\(line.at ?? "")", kind: .queued(text, last: n == lines.count - 1)))
         }
         lines = []
+        var early: [ChatEntry] = []
         for message in mine where !shown.contains(message.id) && !queuedMine.contains(message.id) {
             // Sent and not in the timeline yet; one that never turns up there stops being shown after a while.
             guard waiting[message.id] != nil || message.at.timeIntervalSinceNow > -600 else { continue }
+            // Said to a working session: it will wait in the session's queue, so it's drawn as waiting from the
+            // start, not as delivered and then as waiting once the fleet says so.
+            let state = waiting[message.id]?.state
+            let onItsWay = state == nil || state == .sending || state == .queued
+            if session.status == .working, onItsWay, outbox.stoppedAhead(of: message.id) == 0,
+                message.at.timeIntervalSinceNow > -8
+            {
+                early.append(ChatEntry(id: "sent-\(message.id)", kind: .queued(message.text, last: false)))
+                continue
+            }
             out.append(ChatEntry(id: "sent-\(message.id)", kind: .mine(message, waiting[message.id]?.state)))
         }
         let known = Set(mine.map(\.id))
@@ -551,7 +564,7 @@ extension AppModel {
         }
         if let prompt = session.prompt { out.append(ChatEntry(id: "prompt-\(prompt.id)", kind: .prompt(prompt))) }
         if session.status == .working { out.append(ChatEntry(id: "working", kind: .working)) }
-        return out + ahead
+        return out + ahead + early
     }
 
     /// Forget sent messages the timelines have had for a while, and ones that were discarded.

@@ -5,18 +5,22 @@ import SwiftUI
 
 @main
 struct FleetlayerApp: App {
-    @State private var model = AppModel()
+    @State private var model: AppModel
     /// Where the person was, so the app opens there again.
     @AppStorage(Place.tab) private var tab = 1
 
     init() {
+        #if DEBUG
+            if Demo.on { Demo.reset() }
+        #endif
+        _model = State(initialValue: AppModel())
         Place.launch()
         Perf.watch()
     }
 
     var body: some Scene {
         WindowGroup {
-            Locked(enabled: model.connection != nil) {
+            Locked(enabled: model.connection != nil && !Demo.on) {
                 if model.connection == nil {
                     ConnectView()
                 } else {

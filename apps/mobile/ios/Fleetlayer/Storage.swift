@@ -85,6 +85,9 @@ struct Network: Transport {
         // Longer than the longest wait the app asks the control plane for (50 seconds).
         config.timeoutIntervalForRequest = 75
         config.waitsForConnectivity = false
+        #if DEBUG
+            if Demo.on { config.protocolClasses = [DemoServer.self] }
+        #endif
         return URLSession(configuration: config)
     }()
 

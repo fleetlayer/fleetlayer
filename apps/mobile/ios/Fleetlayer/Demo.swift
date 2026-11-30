@@ -1,0 +1,196 @@
+import Foundation
+
+/// A made-up fleet for the simulator and the UI tests, served inside the app: launch a debug build with `-demo`.
+/// No control plane, no sign-in, no lock; what the app had saved is cleared first, so every launch starts the same.
+nonisolated enum Demo {
+    static let on: Bool = {
+        #if DEBUG
+            ProcessInfo.processInfo.arguments.contains("-demo")
+        #else
+            false
+        #endif
+    }()
+
+    static let address = URL(string: "https://demo.invalid")!
+}
+
+#if DEBUG
+    extension Demo {
+        /// Everything the last launch saved goes.
+        static func reset() {
+            let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+                try? FileManager.default.removeItem(at: url)
+            }
+            if let bundle = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: bundle) }
+        }
+    }
+
+    /// The control plane's answers, made up. Every item of the conversation counts as 1,000 bytes of transcript.
+    nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var items: [[String: Any]] = DemoServer.history()
+        nonisolated(unsafe) private static var rev = 1
+        nonisolated(unsafe) private static var working = false
+        private static let step: UInt64 = 1000
+        private var stopped = false
+
+        override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == Demo.address.host() }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() { stopped = true }
+
+        override func startLoading() {
+            let request = self.request
+            let body = Self.body(of: request)
+            DispatchQueue.global().async {
+                let (status, json) = self.answer(request, body)
+                guard !self.stopped, let url = request.url else { return }
+                let data = (try? JSONSerialization.data(withJSONObject: json)) ?? Data()
+                let response = HTTPURLResponse(
+                    url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                self.client?.urlProtocol(self, didLoad: data)
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+
+        private static func body(of request: URLRequest) -> [String: Any] {
+            var data = request.httpBody ?? Data()
+            if data.isEmpty, let stream = request.httpBodyStream {
+                stream.open()
+                var buffer = [UInt8](repeating: 0, count: 65536)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buffer, maxLength: buffer.count)
+                    if n <= 0 { break }
+                    data.append(buffer, count: n)
+                }
+                stream.close()
+            }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        }
+
+        private func answer(_ request: URLRequest, _ body: [String: Any]) -> (Int, [String: Any]) {
+            guard let url = request.url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                return (400, [:])
+            }
+            var query: [String: String] = [:]
+            for item in parts.queryItems ?? [] { query[item.name] = item.value }
+            switch (request.httpMethod ?? "GET", parts.path) {
+            case ("GET", "/v1/me"):
+                return (200, ["person": ["id": "p1", "handle": "sam"], "tenant": "t1", "device": ["id": "d1", "label": "Simulator"]])
+            case ("GET", "/v1/fleet"):
+                if let unless = query["unless"] {
+                    // Held open until something changes, as the control plane does.
+                    let until = Date().addingTimeInterval(Double(query["wait"] ?? "") ?? 50)
+                    while !stopped, Date() < until, Self.locked({ "e\(Self.rev)" }) == unless {
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+                    if Self.locked({ "e\(Self.rev)" }) == unless { return (200, ["unchanged": true]) }
+                }
+                return (200, Self.locked { Self.fleet() })
+            case ("GET", "/v1/sessions/timeline"):
+                guard query["to"]?.hasPrefix("planning@") == true, query["agentId"] == nil else {
+                    return (200, ["sessionId": "other", "epoch": "a", "size": 0, "offset": 0, "next": 0, "items": [Any]()])
+                }
+                return (200, Self.locked { Self.page(query) })
+            case ("POST", "/v1/sessions/say"):
+                guard let text = body["text"] as? String else { return (400, ["error": "bad_request", "message": "no text"]) }
+                Self.locked {
+                    Self.add("user", text)
+                    Self.working = true
+                    Self.rev += 1
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) {
+                    Self.locked {
+                        Self.add("assistant", "Done. You said: \(text)")
+                        Self.working = false
+                        Self.rev += 1
+                    }
+                }
+                return (200, ["delivered": true])
+            case ("GET", "/v1/sessions/subagents"): return (200, ["subagents": [Any]()])
+            case ("GET", "/v1/me/view"): return (200, ["rev": 0, "view": ["groups": [Any](), "icons": [String: Any]()]])
+            case ("POST", "/v1/sessions/mark"): return (200, ["mark": ["unread": false, "muted": false]])
+            default: return (404, ["error": "not_found", "message": "The demo fleet has no \(parts.path)."])
+            }
+        }
+
+        private static func locked<V>(_ work: () -> V) -> V {
+            lock.lock()
+            defer { lock.unlock() }
+            return work()
+        }
+
+        private static func add(_ kind: String, _ text: String) {
+            items.append(["id": "\(UInt64(items.count) * step).0", "kind": kind, "text": text, "at": time(Date())])
+        }
+
+        private static func time(_ date: Date) -> String { date.formatted(.iso8601) }
+
+        private static func page(_ query: [String: String]) -> [String: Any] {
+            let size = UInt64(items.count) * step
+            let tail = UInt64(query["tail"] ?? "") ?? 2 << 20
+            var from: UInt64 = size > tail ? size - tail : 0
+            var to = size
+            if let after = UInt64(query["after"] ?? "") { from = min(after, size) }
+            if let before = UInt64(query["before"] ?? "") {
+                to = min(before, size)
+                from = to > tail ? to - tail : 0
+            }
+            let slice = items[Int(from / step)..<Int(to / step)]
+            return ["sessionId": "planning-1", "epoch": "a", "size": size, "offset": from, "next": to, "items": Array(slice)]
+        }
+
+        private static func fleet() -> [String: Any] {
+            func session(_ node: String, _ tab: String, _ status: String, _ order: Int, _ ago: Double, unread: Bool = false) -> [String: Any] {
+                [
+                    "node": node, "sessionId": "\(tab)-1", "cwd": "/home/sam/\(tab)", "title": tab,
+                    "meta": [
+                        "harness": "claude", "tab": tab, "order": order, "status": status, "running": true,
+                        "statusChangedAt": time(Date(timeIntervalSince1970: 1_795_946_400 - ago)),
+                    ],
+                    "mark": ["unread": unread, "muted": false],
+                ]
+            }
+            var sessions = [session("server", "planning", working ? "working" : "idle", 1, 60)]
+            let names = ["billing", "search", "docs", "release", "onboarding", "api", "mobile", "infra", "support", "design"]
+            for (i, name) in names.enumerated() {
+                sessions.append(session(i % 2 == 0 ? "server" : "studio", name, ["done", "idle", "working"][i % 3], i + 2, Double(i) * 900, unread: i % 4 == 0))
+            }
+            return [
+                "etag": "e\(rev)",
+                "nodes": [
+                    ["name": "server", "machine": "server", "user": "sam", "version": "0.4.13", "online": true],
+                    ["name": "studio", "machine": "studio", "user": "sam", "version": "0.4.13", "online": true],
+                    ["name": "laptop", "machine": "laptop", "user": "sam", "version": "0.4.12", "online": false],
+                ],
+                "sessions": sessions,
+            ]
+        }
+
+        /// A long conversation with the kinds of rows a real one has: short asks, long answers, lists, code, tools.
+        private static func history() -> [[String: Any]] {
+            let asks = ["Can you check why the build is slow?", "Ship it.", "What changed in the last release?", "Try again with the cache off", "ok"]
+            let answers = [
+                "The build spends most of its time linking. I moved the link step to the fast linker and it now takes **41 seconds**, down from 3 minutes.",
+                "Three things changed:\n\n- The list keeps its place when older messages load.\n- Images are shown in the conversation.\n- A queued message can be sent now.\n\nNothing else is different.",
+                "Here's the command I ran:\n\n```sh\ncargo build --release --timings\n```\n\nThe report is in `target/cargo-timings`. The slowest crate is the parser, which rebuilds whenever the grammar file changes, and that happens on every run because a build script touches it. I've stopped the script touching the file when nothing in it changed, and the second build is now a no-op as it should be.",
+                "Done.",
+                "I looked at four places this could come from and ruled out three. The remaining one is the retry loop: when the first request times out it starts a second while the first is still open, and both answers are applied. That explains the doubled rows you saw.\n\nI've made the second request wait for the first to end. A test now covers it.",
+            ]
+            var out: [[String: Any]] = []
+            let start = Date(timeIntervalSince1970: 1_795_946_400 - 600 * 240)
+            for i in 0..<600 {
+                let at = time(start.addingTimeInterval(Double(i) * 240))
+                let id = "\(UInt64(i) * step).0"
+                switch i % 4 {
+                case 0: out.append(["id": id, "kind": "user", "text": "\(asks[(i / 4) % asks.count]) (\(i / 4 + 1))", "at": at])
+                case 1: out.append(["id": id, "kind": "tool", "at": at, "tool": ["id": "t\(i)", "name": "Bash", "summary": "cargo build --release"]])
+                case 2: out.append(["id": id, "kind": "result", "at": at, "tool": ["id": "t\(i - 1)"], "text": "Finished in 41.2s"])
+                default: out.append(["id": id, "kind": "assistant", "text": "\(answers[(i / 4) % answers.count])\n\nAnswer \(i / 4 + 1).", "at": at])
+                }
+            }
+            return out
+        }
+    }
+#endif
