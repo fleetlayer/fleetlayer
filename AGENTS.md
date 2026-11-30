@@ -55,7 +55,9 @@ hostnames, tokens, private repo names, customer data or anything from Nathan's p
 Rust builds, tests and clippy run on a build server, never on a laptop or the small agents VM. Use
 `scripts/on-dev check|clippy|test|build|fmt` (cargo arguments after the command), and `scripts/on-dev lock` after
 changing dependencies. The mobile app's core Swift package (`apps/mobile/core`, no Apple UI) tests there too, in a
-container: `scripts/on-dev swift-test`. The server's SSH host goes in `.dev-host` (gitignored) or `$FLEETLAYER_DEV_HOST`.
+container: `scripts/on-dev swift-test`. The server's SSH host goes in `.dev-host` (gitignored) or `$FLEETLAYER_DEV_HOST`. The CLI's end-to-end tests start the real
+binaries, so run `scripts/on-dev build --workspace --bins` before `scripts/on-dev test` (which always tests the whole
+workspace), or they fail with "isn't built next to fleetlayer"; `--exclude fleetlayer-cli` skips them for a quick run.
 
 ## Guides
 
