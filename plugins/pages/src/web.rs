@@ -186,7 +186,9 @@ impl App {
 
     /// What's wrong with the spaces' folders, for `/healthz` and the heartbeat.
     pub fn problems(&self) -> Vec<String> {
-        self.spaces.iter().filter_map(|(n, c)| space::check(n, c).err()).collect()
+        let mut problems: Vec<String> = self.spaces.iter().filter_map(|(n, c)| space::check(n, c).err()).collect();
+        problems.extend(self.chat.as_ref().and_then(|c| c.fleet_problem()));
+        problems
     }
 }
 
@@ -2705,5 +2707,18 @@ pub(crate) mod tests {
         let r = share_req(&app, "/_/share/personal/2026-11-27-qa/unshare", &bob, Some(&bob_tok), "").await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         assert!(app.shares.as_ref().unwrap().for_page("personal", "2026-11-27-qa").is_some());
+    /// A fleet the chat can't read for two minutes is a problem on `/healthz`, and a read that works clears it.
+    #[tokio::test]
+    async fn a_fleet_the_chat_cant_read_shows_on_healthz() {
+        let (app, _d, _seen) = chat_app_with("---\nsession: review@agents\n---\n# T\n\nS.\n", false, vec![]).await;
+        let chat = app.chat.clone().unwrap();
+        assert!(app.problems().is_empty());
+        chat.fleet_failed_for_test("403 Forbidden: no", Duration::from_secs(30));
+        assert!(app.problems().is_empty(), "a short failure isn't a problem yet");
+        chat.fleet_failed_for_test("403 Forbidden: no", Duration::from_secs(180));
+        let p = app.problems();
+        assert!(p.len() == 1 && p[0].contains("can't read the fleet") && p[0].contains("403"), "{p:?}");
+        chat.read_fleet().await;
+        assert!(app.problems().is_empty(), "{:?}", app.problems());
     }
 }

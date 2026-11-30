@@ -29,7 +29,8 @@ Most releases need only the installer or a node's own update. These need more, o
   through a tunnel, with no scripts, no sign-in and `noindex`. Only a person signed in through Fleetlayer shares, as a
   `write` on the page, recorded in the audit log; agents can't. Links are kept hashed in the pages service's state
   folder. [Sharing a page with a link](plugins/pages.md#sharing-a-page-with-a-link)
-
+- **Pages:** when page chats can't read the fleet from the control plane for two minutes, `/healthz` and the heartbeat
+  say so, with the reason. Until now every session's chat just showed it as offline.
 - **Shared browser: agents' tabs no longer vanish on forms.** Chrome takes the debugger away from a tab when another
   extension puts a frame in it, and 1Password's menu on a name or email field was one: the agent was told its tab had
   closed while the tab stayed open. The browser bridge now keeps password managers' menus out of agents' tabs

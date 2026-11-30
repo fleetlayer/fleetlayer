@@ -437,7 +437,12 @@ pub struct Chat {
     pub updates: tokio::sync::broadcast::Sender<String>,
     kick: tokio::sync::Notify,
     last_fleet: std::sync::Mutex<Option<Instant>>,
+    /// Why reading the fleet failed, and since when; cleared by a read that works.
+    fleet_error: std::sync::Mutex<Option<(String, Instant)>>,
 }
+
+/// How long the fleet may stay unreadable before the service reports it as a problem.
+const FLEET_PROBLEM_AFTER: Duration = Duration::from_secs(120);
 
 impl Chat {
     pub fn new(control: Control, state: &Path) -> anyhow::Result<Chat> {
@@ -464,6 +469,7 @@ impl Chat {
             updates: tokio::sync::broadcast::channel(256).0,
             kick: Default::default(),
             last_fleet: Default::default(),
+            fleet_error: Default::default(),
         };
         chat.rebuild_waiting();
         Ok(chat)
@@ -615,6 +621,21 @@ impl Chat {
         .await
     }
 
+    /// A problem for `/healthz` and the heartbeat while the fleet has been unreadable for a while: chats then show
+    /// every session as offline, though messages still go through.
+    pub fn fleet_problem(&self) -> Option<String> {
+        let err = self.fleet_error.lock().unwrap_or_else(|e| e.into_inner());
+        err.as_ref()
+            .filter(|(_, since)| since.elapsed() >= FLEET_PROBLEM_AFTER)
+            .map(|(e, _)| format!("page chats can't read the fleet from the control plane: {e}"))
+    }
+
+    #[cfg(test)]
+    pub fn fleet_failed_for_test(&self, e: &str, ago: Duration) {
+        let since = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
+        *self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()) = Some((e.to_string(), since));
+    }
+
     pub fn seen(&self, address: &str) -> Option<Seen> {
         self.statuses.lock().unwrap_or_else(|e| e.into_inner()).get(address).cloned()
     }
@@ -671,9 +692,15 @@ impl Chat {
     pub async fn read_fleet(&self) {
         *self.last_fleet.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let v = match self.control.fleet().await {
-            Ok(v) => v,
+            Ok(v) => {
+                *self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                v
+            }
             Err(e) => {
                 tracing::warn!("reading the fleet for page chats: {e}");
+                let mut err = self.fleet_error.lock().unwrap_or_else(|e| e.into_inner());
+                let since = err.as_ref().map_or_else(Instant::now, |(_, t)| *t);
+                *err = Some((e, since));
                 return;
             }
         };
