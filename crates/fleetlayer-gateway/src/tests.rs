@@ -152,8 +152,16 @@ async fn upgrades_pass_through() {
 #[tokio::test]
 async fn status_page_unknown_hosts_and_down_backends() {
     let dir = tempfile::tempdir().unwrap();
-    // A port nothing listens on.
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    // A backend that hangs up on every connection without answering. The port stays bound for the
+    // whole test: a port freed by dropping its listener can be taken by a test running in parallel,
+    // and then the gateway proxies to that test's server instead of finding nothing there.
+    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead = dead_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((conn, _)) = dead_listener.accept().await {
+            drop(conn);
+        }
+    });
     let (gw, _app) =
         gateway(&format!("services:\n  gone: {{ url: 'http://{dead}', health: /healthz }}\n"), dir.path()).await;
 
