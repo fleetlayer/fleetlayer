@@ -455,6 +455,8 @@ private struct Composer: View {
                 Button {
                     let text = draft
                     draft = ""
+                    // Now, not when the view next hears of the change: a redraw in between must not bring it back.
+                    model.drafts[key] = nil
                     model.say(text, to: session)
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
@@ -466,7 +468,7 @@ private struct Composer: View {
         }
         .padding(.vertical, 8)
         // Typed but not sent: the session's own, kept by the model so it's still here after leaving or a restart.
-        .onAppear { draft = model.drafts[key] ?? "" }
+        .onAppear { if draft.isEmpty { draft = model.drafts[key] ?? "" } }
         .onChange(of: draft) { model.drafts[key] = draft.isEmpty ? nil : draft }
     }
 
@@ -488,8 +490,35 @@ private struct MineView: View {
     let state: OutboxMessage.State?
 
     var body: some View {
+        // Several messages waiting on a session that moved on are asked about once, under the last of them.
+        let pending = model.outbox.pending(for: message.to)
+        let movedOn = pending.contains { $0.state == .held(.movedOn) }
+        let last = pending.last?.id == message.id
         VStack(alignment: .trailing, spacing: 5) {
             Bubble(text: message.text)
+            if movedOn {
+                if last {
+                    let to = message.to
+                    let ids = pending.map(\.id)
+                    Text("The session moved on since you wrote \(ids.count == 1 ? "this" : "these")")
+                        .font(.caption).foregroundStyle(.orange)
+                    HStack(spacing: 10) {
+                        Button(ids.count == 1 ? "Discard" : "Discard all", role: .destructive) {
+                            for id in ids { model.discard(id) }
+                        }
+                        Button(ids.count == 1 ? "Send anyway" : "Send all") { model.change { $0.sendAllAnyway(to: to) } }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            } else {
+                status
+            }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        Group {
             switch state {
             case nil: EmptyView()
             case .queued, .sending:

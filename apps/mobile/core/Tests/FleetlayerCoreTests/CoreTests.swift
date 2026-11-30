@@ -491,3 +491,32 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(t.hasOlder && t.items.last?.text == "699")
     }
 }
+
+@Suite struct SeveralWaitingOnASessionThatMovedOn {
+    @Test func sendingThemAnywayReleasesEveryOneInOrder() {
+        var box = Outbox()
+        for id in ["m1", "m2", "m3"] {
+            box.enqueue(OutboxMessage(id: id, to: "api@laptop", text: id, createdAt: .now, ifStatusChangedAt: "t1"))
+        }
+        box.enqueue(OutboxMessage(id: "o1", to: "web@laptop", text: "o1", createdAt: .now, ifStatusChangedAt: "t9"))
+        box.sending("m1")
+        box.record("m1", .movedOn)
+        // Held, the first keeps the others behind it.
+        #expect(box.next(for: "api@laptop") == nil)
+        box.sendAllAnyway(to: "api@laptop")
+        #expect(box.pending(for: "api@laptop").map(\.ifStatusChangedAt) == [nil, nil, nil])
+        #expect(box.next(for: "api@laptop")?.id == "m1")
+        // Another session's message keeps its condition.
+        #expect(box.pending(for: "web@laptop").first?.ifStatusChangedAt == "t9")
+    }
+
+    @Test func aMessageThatArrivesDoesntHoldTheOnesWrittenBehindIt() {
+        var box = Outbox()
+        for id in ["m1", "m2"] {
+            box.enqueue(OutboxMessage(id: id, to: "api@laptop", text: id, createdAt: .now, ifStatusChangedAt: "t1"))
+        }
+        box.sending("m1")
+        box.record("m1", .sent)
+        #expect(box.pending(for: "api@laptop").map(\.ifStatusChangedAt) == [nil])
+    }
+}

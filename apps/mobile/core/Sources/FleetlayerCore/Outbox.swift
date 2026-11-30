@@ -124,7 +124,12 @@ public struct Outbox: Codable, Equatable, Sendable {
 
     public mutating func record(_ id: String, _ outcome: SendOutcome) {
         switch outcome {
-        case .sent: messages.removeAll { $0.id == id }
+        case .sent:
+            // Its arrival is what moves the session on next: the ones written behind it aren't held for that.
+            if let to = messages.first(where: { $0.id == id })?.to {
+                for i in messages.indices where messages[i].to == to { messages[i].ifStatusChangedAt = nil }
+            }
+            messages.removeAll { $0.id == id }
         case .movedOn: update(id) { $0.state = .held(.movedOn) }
         case .outcomeUnknown: update(id) { $0.state = .held(.outcomeUnknown) }
         case .tryLater(let why):
@@ -155,6 +160,19 @@ public struct Outbox: Codable, Equatable, Sendable {
             m.unanswered = false
             m.ifStatusChangedAt = nil
             m.state = .queued
+        }
+    }
+
+    /// The person says to send everything waiting for `to` although the session moved on: each goes without that
+    /// condition, in order. Ones that failed or whose outcome isn't known stay for their own answer.
+    public mutating func sendAllAnyway(to: String) {
+        for i in messages.indices where messages[i].to == to {
+            switch messages[i].state {
+            case .held(.movedOn), .queued:
+                messages[i].ifStatusChangedAt = nil
+                messages[i].state = .queued
+            default: break
+            }
         }
     }
 
