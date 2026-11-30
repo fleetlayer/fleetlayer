@@ -29,11 +29,15 @@ pub fn bin_dir(bins: &[&str]) -> PathBuf {
     dir
 }
 
-/// The newest change of any file under `dir`.
+/// The newest change under `dir`, leaving out test-only files (`tests.rs`, `tests/`): cargo doesn't relink a binary
+/// when only those change, so counting them would call a fresh binary old (after switching branches, say).
 fn newest(dir: &Path) -> SystemTime {
     let mut t = SystemTime::UNIX_EPOCH;
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
+        if matches!(p.file_name().and_then(|n| n.to_str()), Some("tests.rs" | "tests")) {
+            continue;
+        }
         let m = if p.is_dir() { newest(&p) } else { e.metadata().and_then(|m| m.modified()).unwrap_or(t) };
         t = t.max(m);
     }
