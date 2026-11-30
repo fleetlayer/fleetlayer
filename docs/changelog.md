@@ -23,6 +23,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Capacity on macOS:** memory pressure `warn` makes a Mac busy, not strained: it's ordinary on a Mac in daily use, and
+  it kept build queues that admit only busy machines from ever using a laptop. `critical` still counts.
+
 - **Share a page with a link.** A Share button in a page's bar makes an unguessable link that anyone can open without
   signing in, for that one page and nothing else, with an optional expiry; turning it off stops the link at once. Shared
   pages are served by a listener of their own (`public:` in the pages plugin's config), which you put on the internet

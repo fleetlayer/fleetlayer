@@ -30,8 +30,8 @@ It decides one **state** for the machine and for each thing inside it, with the 
 | State | When (defaults) |
 |---|---|
 | `critical` | everything stalled on memory 10% of the last 10 s, memory available under 5%, on Linux swap over 80% used while memory is under pressure, a disk under 3% free (or under 2 GB and 10%), or macOS memory pressure critical |
-| `strained` | tasks waited on memory 10% of the last 10 s, memory available under 12%, a disk under 8% free (or under 10 GB and 15%), tasks waited for a CPU 60% of the last 10 s, macOS memory pressure warn, or on macOS swap over 1× RAM |
-| `busy` | CPU over 80% busy, tasks waited for a CPU 25% of the last 10 s (or, without PSI, a load over 1.5 per CPU), tasks waited on the disk 30% of the last 10 s, or on macOS swap over half of RAM |
+| `strained` | tasks waited on memory 10% of the last 10 s, memory available under 12%, a disk under 8% free (or under 10 GB and 15%), tasks waited for a CPU 60% of the last 10 s, or on macOS swap over 1× RAM |
+| `busy` | CPU over 80% busy, tasks waited for a CPU 25% of the last 10 s (or, without PSI, a load over 1.5 per CPU), tasks waited on the disk 30% of the last 10 s, on macOS memory pressure warn (everyday use on a Mac), or on macOS swap over half of RAM |
 | `ok` | none of these |
 
 Swap is judged differently on a Mac. macOS creates swap files as it needs them and deletes them when it's done, so its

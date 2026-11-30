@@ -141,9 +141,11 @@ pub fn judge(h: &mut Host, t: &Thresholds) {
                 v.add(Level::Busy, words);
             }
         }
+        // `warn` is ordinary on a Mac in daily use (its owner, 30 Nov 2026: "i use my laptop like this all the time,
+        // nothing breaks"), so it only makes the machine busy; `critical` is the real shortage.
         match h.mac_pressure.as_deref() {
             Some("critical") => v.add(Level::Critical, "macOS memory pressure is critical".into()),
-            Some("warn") => v.add(Level::Strained, "macOS memory pressure is high".into()),
+            Some("warn") => v.add(Level::Busy, "macOS memory pressure is elevated".into()),
             _ => {}
         }
     } else if h.swap_total > 0 && mem_pressure.is_some_and(|p| p.some10 >= 1.0) {
@@ -299,8 +301,8 @@ mod tests {
 
         h = mac("warn");
         judge(&mut h, &t);
-        assert_eq!(h.state, "strained");
-        assert_eq!(h.reasons[0], "macOS memory pressure is high");
+        assert_eq!(h.state, "busy", "warn is everyday use on a Mac, not a shortage");
+        assert!(h.reasons.iter().any(|r| r == "macOS memory pressure is elevated"), "{:?}", h.reasons);
 
         // A little swap, nearly all of its small total: fine.
         h = mac("normal");
