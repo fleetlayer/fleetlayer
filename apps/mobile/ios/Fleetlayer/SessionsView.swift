@@ -4,6 +4,7 @@ import SwiftUI
 struct SessionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
+    @AppStorage(Place.sessions) private var open = ""
     @State private var choosingView = false
     @State private var iconFor: Session?
     @State private var now = Date.now
@@ -25,7 +26,7 @@ struct SessionsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: Place.path($open)) {
             List {
                 if model.link == .waiting || model.link == .signedOut {
                     Label(

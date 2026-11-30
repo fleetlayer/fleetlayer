@@ -6,6 +6,8 @@ import SwiftUI
 @main
 struct FleetlayerApp: App {
     @State private var model = AppModel()
+    /// Where the person was, so the app opens there again.
+    @AppStorage(Place.tab) private var tab = 0
 
     var body: some Scene {
         WindowGroup {
@@ -13,11 +15,11 @@ struct FleetlayerApp: App {
                 if model.connection == nil {
                     ConnectView()
                 } else {
-                    TabView {
-                        OverviewView().tabItem { Label("Fleet", systemImage: "square.grid.2x2") }
-                        SessionsView().tabItem { Label("Sessions", systemImage: "bubble.left.and.text.bubble.right") }
-                        MachinesView().tabItem { Label("Machines", systemImage: "desktopcomputer") }
-                        SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
+                    TabView(selection: $tab) {
+                        OverviewView().tabItem { Label("Fleet", systemImage: "square.grid.2x2") }.tag(0)
+                        SessionsView().tabItem { Label("Sessions", systemImage: "bubble.left.and.text.bubble.right") }.tag(1)
+                        MachinesView().tabItem { Label("Machines", systemImage: "desktopcomputer") }.tag(2)
+                        SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
                     }
                 }
             }
@@ -25,6 +27,22 @@ struct FleetlayerApp: App {
             .transaction { if model.settings.still { $0.animation = nil } }
             .onChange(of: model.settings.still, initial: true) { _, still in UIView.setAnimationsEnabled(!still) }
         }
+    }
+}
+
+/// Where the person was when the app last closed: the tab, and the session open in each list.
+enum Place {
+    static let tab = "place.tab"
+    static let fleet = "place.fleet"
+    static let sessions = "place.sessions"
+
+    static func forget() {
+        for key in [tab, fleet, sessions] { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
+    /// A stack's path kept as the one session it shows.
+    static func path(_ open: Binding<String>) -> Binding<[String]> {
+        Binding(get: { open.wrappedValue.isEmpty ? [] : [open.wrappedValue] }, set: { open.wrappedValue = $0.last ?? "" })
     }
 }
 

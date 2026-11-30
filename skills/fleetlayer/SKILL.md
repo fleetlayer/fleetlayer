@@ -85,6 +85,20 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
 - Message another session only when the task needs it. Say who you are and what you need in the message itself:
   the receiver has none of your context.
 
+## Show the person an image (after v0.4.12)
+
+A person reading your session in Fleetlayer's phone app sees an image when a line of your message is only a Markdown
+image with an absolute path (or one under `~/`):
+
+```
+![The settings page after the change](/home/me/project/shots/settings.png)
+```
+
+- The line holds nothing else: an image inside a sentence, a relative path or a web address stays text.
+- PNG, JPEG, GIF or WebP, up to 20 MiB, a plain file (not a link to one). No SVG: render it to PNG first.
+- The file is read from your machine when they look, so leave it where it is. In a terminal the line is just text.
+- Nothing is redacted from an image: never show one with a secret in it.
+
 ## Channels: alerts, CI results and chat rooms
 
 Events (a CI result, a monitor's alert, a message in a Matrix room) arrive on named channels, and reach the sessions

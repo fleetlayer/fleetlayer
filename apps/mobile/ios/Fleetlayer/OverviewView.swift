@@ -5,6 +5,7 @@ import SwiftUI
 struct OverviewView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
+    @AppStorage(Place.fleet) private var open = ""
     @State private var now = Date.now
 
     var body: some View {
@@ -15,7 +16,7 @@ struct OverviewView: View {
         let finished = marks.filter { $0.1 == .unread || $0.1 == .justFinished }.map(\.0)
             .sorted { ($0.changedAt ?? .distantPast) > ($1.changedAt ?? .distantPast) }
         let offline = model.fleet.nodes.filter { $0.online == false }
-        NavigationStack {
+        NavigationStack(path: Place.path($open)) {
             List {
                 Section {
                     HStack(spacing: 10) {

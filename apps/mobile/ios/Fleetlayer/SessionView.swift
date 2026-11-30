@@ -29,7 +29,7 @@ struct SessionView: View {
         let user = model.user(of: session)
         let agents = model.subagents[session.id] ?? []
         return ChatList(entries: entries, animated: !model.settings.still, away: $away, jump: jump, nearTop: { Task { await model.older(session, agent: agent) } }) { entry in
-            EntryView(entry: entry, session: session, user: user, conversation: conversation, look: { looking = $0 })
+            EntryView(entry: entry, session: session, agent: agent, user: user, conversation: conversation, look: { looking = $0 })
                 .environment(model)
         }
         .id(agent ?? "")
@@ -252,6 +252,7 @@ private struct EntryView: View {
     @Environment(AppModel.self) private var model
     let entry: ChatEntry
     let session: Session
+    let agent: String?
     let user: String?
     let conversation: Conversation
     let look: (ToolRow) -> Void
@@ -271,7 +272,7 @@ private struct EntryView: View {
     @ViewBuilder
     private func line(_ row: TimelineRow) -> some View {
         switch row {
-        case .item(let item, _): ItemView(item: item, user: user)
+        case .item(let item, _): ItemView(item: item, user: user, session: session, agent: agent)
         case .fold(let fold):
             Button {
                 if conversation.open.contains(row.id) { conversation.open.remove(row.id) } else { conversation.open.insert(row.id) }
@@ -344,15 +345,27 @@ private struct Bubble: View {
 private struct ItemView: View {
     let item: TimelineItem
     let user: String?
+    let session: Session
+    let agent: String?
 
     var body: some View {
         switch item.kind {
         case .user: Bubble(text: spoken(item.text ?? ""))
         case .peer: Bubble(text: item.text ?? "", from: item.from, quiet: true)
         case .assistant:
-            Text(markdown(item.text ?? ""))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            let parts = ShownImage.parts(of: item.text ?? "")
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                    switch part {
+                    case .text(let text):
+                        Text(markdown(text))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    case .image(let shown):
+                        ChatImage(session: session, agent: agent, item: item.id, shown: shown)
+                    }
+                }
+            }
         case .thought:
             Text(item.text ?? "").font(.footnote).italic().foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)

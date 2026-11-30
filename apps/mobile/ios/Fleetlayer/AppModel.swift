@@ -124,6 +124,7 @@ final class AppModel {
         Files.remove("outbox")
         Files.remove("sent")
         Files.remove("say-tries")
+        Place.forget()
         savingDrafts?.cancel()
         drafts = [:]
         savingDrafts?.cancel()
@@ -440,6 +441,11 @@ extension AppModel {
             }
             prefetching = nil
         }
+    }
+
+    func image(_ session: Session, _ image: ShownImage, in item: ItemID, agent: String? = nil) async -> Data? {
+        guard let client else { return nil }
+        return try? await client.image(session.address, image, in: item, agentId: agent).data
     }
 
     func record(_ session: Session, of item: ItemID, agent: String? = nil) async -> String? {

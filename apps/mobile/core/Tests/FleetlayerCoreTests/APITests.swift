@@ -258,3 +258,39 @@ private final class Line: @unchecked Sendable {
         await #expect(throws: APIError.self) { try await withdrawn(400, "another session's message") }
     }
 }
+
+@Suite struct ImagesInAMessage {
+    @Test func anImageIsALineOfItsOwnWithAnAbsolutePath() {
+        let text = "Here it is:\n\n![the page](/tmp/shot one.png)\n\nand ![x](/tmp/b.png) inline\n```\n![in code](/tmp/c.png)\n```\n![](~/shots/d.jpg)"
+        #expect(ShownImage.parts(of: text) == [
+            .text("Here it is:"),
+            .image(ShownImage(caption: "the page", path: "/tmp/shot one.png")),
+            .text("and ![x](/tmp/b.png) inline\n```\n![in code](/tmp/c.png)\n```"),
+            .image(ShownImage(caption: "", path: "~/shots/d.jpg")),
+        ])
+        #expect(ShownImage.parts(of: "plain") == [.text("plain")])
+        for not in ["![x](a.png)", "![x](https://example.com/a.png)", "![x](/tmp/a.png)(/etc/passwd)", "[x](/tmp/a.png)"] {
+            #expect(ShownImage(line: not) == nil, "\(not)")
+        }
+    }
+
+    @Test func anImageIsReadInPiecesUntilItsWhole() async throws {
+        let whole = Data((0..<10).map { UInt8($0) })
+        let client = Client(Scripted { request in
+            let query = Dictionary(uniqueKeysWithValues: (request.query).map { ($0.name, $0.value ?? "") })
+            #expect(request.path == "v1/sessions/image" && query["at"] == "4096" && query["path"] == "/tmp/a.png")
+            let from = Int(query["offset"] ?? "0")!
+            let piece = whole[from..<min(from + 4, whole.count)]
+            return (200, #"{"sessionId":"s","type":"png","size":10,"offset":\#(from),"next":\#(from + piece.count),"data":"\#(Data(piece).base64EncodedString())"}"#)
+        })
+        let image = try await client.image("api@laptop", ShownImage(caption: "", path: "/tmp/a.png"), in: ItemID(offset: 4096, index: 0))
+        #expect(image == LoadedImage(type: "png", data: whole))
+    }
+
+    @Test func anImageThatNeverArrivesIsGivenUpOn() async {
+        let client = Client(Scripted { _ in (200, #"{"sessionId":"s","type":"png","size":10,"offset":0,"next":0,"data":""}"#) })
+        await #expect(throws: APIError.unreadable) {
+            _ = try await client.image("api@laptop", ShownImage(caption: "", path: "/tmp/a.png"), in: ItemID(offset: 0, index: 0))
+        }
+    }
+}

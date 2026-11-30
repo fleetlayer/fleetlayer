@@ -25,6 +25,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 - **The mark's blue is `#3c8ee0`**, in place of v0.4.12's `#7eb9e2`: the site, the dashboard, the sign-in pages, the
   favicons and the iOS app icon. Its shape is unchanged.
+- **An agent can show the person an image.** A line of an agent's message that is only a Markdown image with an
+  absolute path, `![caption](/path/to/shot.png)`, is drawn as the image in the iOS app's chat (tap it to zoom).
+  Devices read it with `GET /v1/sessions/image`: only a path the message shows, only PNG, JPEG, GIF or WebP up to
+  20 MiB, under the same `read` check as the conversation. Nodes and the control plane both need this release.
+- **The iOS app opens where you left it:** the same tab, and the session you were in.
 
 ## v0.4.12 (30 November 2026)
 

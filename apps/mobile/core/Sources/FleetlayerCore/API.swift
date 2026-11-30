@@ -87,6 +87,18 @@ extension APIRequest {
         return APIRequest(path: "v1/sessions/record", query: query)
     }
 
+    public static func image(
+        _ to: String, _ image: ShownImage, in item: ItemID, agentId: String? = nil, offset: Int = 0
+    ) -> APIRequest {
+        var query = [
+            URLQueryItem(name: "to", value: to), URLQueryItem(name: "at", value: String(item.offset)),
+            URLQueryItem(name: "path", value: image.path),
+        ]
+        if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
+        if offset > 0 { query.append(URLQueryItem(name: "offset", value: String(offset))) }
+        return APIRequest(path: "v1/sessions/image", query: query)
+    }
+
     /// Sends a message from the outbox. Its ID means it's typed at most once however often this is sent.
     public static func say(_ message: OutboxMessage) -> APIRequest {
         struct Body: Encodable {
@@ -275,6 +287,25 @@ public struct Client<T: Transport>: Sendable {
 
     public func record(_ to: String, of item: ItemID, agentId: String? = nil) async throws(APIError) -> Data {
         try await raw(.record(to, of: item, agentId: agentId))
+    }
+
+    /// An image a message shows, read a piece at a time.
+    public func image(
+        _ to: String, _ image: ShownImage, in item: ItemID, agentId: String? = nil
+    ) async throws(APIError) -> LoadedImage {
+        var data = Data()
+        var type = ""
+        while true {
+            let piece = try await get(ImagePiece.self, .image(to, image, in: item, agentId: agentId, offset: data.count))
+            guard let bytes = Data(base64Encoded: piece.data), piece.offset == data.count, piece.size <= imageMax,
+                type.isEmpty || type == piece.type
+            else { throw .unreadable }
+            type = piece.type
+            data.append(bytes)
+            if data.count >= piece.size { return LoadedImage(type: type, data: data) }
+            // A piece that brings nothing would never end.
+            if bytes.isEmpty || data.count > imageMax { throw .unreadable }
+        }
     }
 
     /// One try at sending an outbox message. Never throws: every way it can go is an outcome the outbox records.

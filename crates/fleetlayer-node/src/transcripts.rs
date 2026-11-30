@@ -28,6 +28,16 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
     if range.subagents == Some(true) {
         return subagents_here(node, name).await;
     }
+    if let Some(image) = &range.image {
+        return image_here(node, name, range, image).await;
+    }
+    let (session_id, path, format) = transcript_of(node, name, range).await?;
+    read_transcript(node, name, range, session_id, path, format).await
+}
+
+/// Where a session's transcript (or one of its subagents') is, as its harness plugin says: `(session ID, path,
+/// format)`.
+async fn transcript_of(node: &Node, name: &str, range: &TranscriptRange) -> Result<(String, String, String), RpcError> {
     let ask = |id: &str| json!({"sessionId": id, "agentId": range.agent_id});
     let (session_id, v): (String, Value) = match crate::deliver::resolve(node, name).await {
         Ok(session) => {
@@ -64,7 +74,17 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
         }
     };
     let path = v["path"].as_str().ok_or_else(|| RpcError::internal("the harness plugin named no transcript path"))?;
-    let format = v["format"].as_str().unwrap_or("jsonl").to_string();
+    Ok((session_id, path.to_string(), v["format"].as_str().unwrap_or("jsonl").to_string()))
+}
+
+async fn read_transcript(
+    node: &Node,
+    name: &str,
+    range: &TranscriptRange,
+    session_id: String,
+    path: String,
+    format: String,
+) -> Result<TranscriptChunk, RpcError> {
     let timeline = range.timeline == Some(true);
     if timeline && !fleetlayer_timeline::reads(&format) {
         return Err(RpcError::refused(format!("{name}'s transcript ({format}) can't be read as a timeline yet")));
@@ -72,7 +92,7 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
     if let Some(k) = range.kinds.iter().flatten().find(|k| !KINDS.contains(&k.as_str())) {
         return Err(RpcError::invalid_params(format!("{k} isn't a kind of timeline item: {}", KINDS.join(", "))));
     }
-    let (path, range2, format2) = (path.to_string(), range.clone(), format.clone());
+    let (range2, format2) = (range.clone(), format.clone());
     // Each line is redacted whole before it's cut or turned into items, so neither leaves half a secret behind.
     let scrubber = node.secrets.scrubber();
     let (read, hits, epoch) = tokio::task::spawn_blocking(move || {
@@ -108,6 +128,111 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
         skipped: read.skipped,
         epoch,
     })
+}
+
+/// An image one of this node's sessions' transcripts shows: its bytes from `range.offset`, at most
+/// [`l::IMAGE_CHUNK_MAX`] a read. Only a path that an assistant message in the record at `image.at` shows on a line
+/// of its own, only a plain file (never through a link at the end of the path, never a pipe or a device), only PNG,
+/// JPEG, GIF or WebP by its first bytes, and no longer than [`l::IMAGE_MAX`]. Redaction can't read pixels: an image
+/// goes out as it is.
+async fn image_here(
+    node: &Node,
+    name: &str,
+    range: &TranscriptRange,
+    image: &l::ImageAsk,
+) -> Result<TranscriptChunk, RpcError> {
+    let (session_id, transcript, format) = transcript_of(node, name, range).await?;
+    if !fleetlayer_timeline::reads(&format) {
+        return Err(RpcError::refused(format!("{name}'s transcript ({format}) can't be read for images yet")));
+    }
+    let scrubber = node.secrets.scrubber();
+    let (image, range) = (image.clone(), range.clone());
+    let who = name.to_string();
+    let read = tokio::task::spawn_blocking(move || {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let cx = fleetlayer_timeline::Context { format: &format, home: &home, subagent: range.agent_id.is_some() };
+        // The record, redacted as a reader sees it: the path asked for must be one a reader was shown.
+        let one =
+            TranscriptRange { offset: Some(image.at), lines: Some(1), timeline: Some(true), ..Default::default() };
+        let record = read_range(Path::new(&transcript), &one, &mut |at: u64, line: &[u8]| {
+            let text = String::from_utf8_lossy(line);
+            let (out, _) = scrubber.scrub(&text);
+            timeline_line(cx, None, at, &out, line.len() as u64)
+        })
+        .map_err(|e| format!("reading {who}'s transcript: {e}"))?;
+        if record.offset != image.at || !shows_image(&record.data, &image.path) {
+            return Err(format!("no message at {} in {who} shows {}", image.at, image.path));
+        }
+        read_image(&image.path, &home, range.offset.unwrap_or(0), range.max)
+    })
+    .await
+    .map_err(|e| RpcError::internal(e.to_string()))?
+    // Nothing there to show, whatever the reason: not a refusal of the reader.
+    .map_err(|why| RpcError::new(fleetlayer_protocol::rpc::code::NO_SUCH, why))?;
+    Ok(TranscriptChunk {
+        session_id,
+        format: format!("{}{}", l::TRANSCRIPT_IMAGE, read.kind),
+        size: read.size,
+        offset: read.offset,
+        next: read.offset + read.data.len() as u64,
+        data: base64::engine::general_purpose::STANDARD.encode(read.data),
+        cut: 0,
+        skipped: 0,
+        epoch: None,
+    })
+}
+
+/// Whether one of these timeline items (one a line) is an assistant's message with a line that shows `path`.
+fn shows_image(items: &[u8], path: &str) -> bool {
+    items.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Value>(l).ok()).any(|item| {
+        item["kind"] == "assistant"
+            && item["text"].as_str().is_some_and(|t| t.lines().any(|line| l::image_line(line) == Some(path)))
+    })
+}
+
+#[derive(Debug)]
+struct ImageRead {
+    kind: &'static str,
+    size: u64,
+    offset: u64,
+    data: Vec<u8>,
+}
+
+/// Part of the image file at `path` (absolute, or under `~/` of `home`).
+fn read_image(path: &str, home: &str, offset: u64, max: Option<u64>) -> Result<ImageRead, String> {
+    use std::io::{Read, Seek};
+    let full = match path.strip_prefix("~/") {
+        Some(rest) if !home.is_empty() => Path::new(home).join(rest),
+        _ => std::path::PathBuf::from(path),
+    };
+    if !full.is_absolute() || full.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(format!("{path} isn't an absolute path"));
+    }
+    let gone = |e: std::io::Error| format!("{path} can't be opened: {e}");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // Never through a link put where the file was, and a pipe opens at once (and is then turned away) where a
+    // blocking open would wait for a writer for ever.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    let mut file = options.open(&full).map_err(gone)?;
+    let meta = file.metadata().map_err(gone)?;
+    if !meta.is_file() {
+        return Err(format!("{path} isn't a file"));
+    }
+    let size = meta.len();
+    if size > l::IMAGE_MAX {
+        return Err(format!("{path} is too big to show ({})", human(size)));
+    }
+    let mut head = [0u8; 16];
+    let n = (&mut file).take(16).read(&mut head).map_err(gone)?;
+    let kind = l::image_type(&head[..n]).ok_or_else(|| format!("{path} isn't a PNG, JPEG, GIF or WebP image"))?;
+    let offset = offset.min(size);
+    file.seek(std::io::SeekFrom::Start(offset)).map_err(gone)?;
+    let want = max.unwrap_or(l::IMAGE_CHUNK_MAX).clamp(1, l::IMAGE_CHUNK_MAX);
+    let mut data = vec![];
+    file.take(want.min(size - offset)).read_to_end(&mut data).map_err(gone)?;
+    Ok(ImageRead { kind, size, offset, data })
 }
 
 /// One of this node's sessions' subagents, one a line, as its harness plugin lists them: none when the plugin doesn't
@@ -1079,6 +1204,83 @@ fn excerpt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_line_is_only_the_image_with_an_absolute_path() {
+        assert_eq!(l::image_line("![the page](/tmp/shot one.png)"), Some("/tmp/shot one.png"));
+        assert_eq!(l::image_line("  ![](~/shots/a.jpg)  "), Some("~/shots/a.jpg"));
+        for not in [
+            "see ![x](/tmp/a.png)",
+            "![x](/tmp/a.png) and more",
+            "![x](a.png)",
+            "![x](https://example.com/a.png)",
+            "![x](/tmp/a.png)(/etc/passwd)",
+            "![x](/tmp/a\u{202e}.png)",
+            "[x](/tmp/a.png)",
+            "![x](/tmp/a.png",
+        ] {
+            assert_eq!(l::image_line(not), None, "{not}");
+        }
+        assert_eq!(l::image_type(b"\x89PNG\r\n\x1a\n\0\0"), Some("png"));
+        assert_eq!(l::image_type(b"\xff\xd8\xff\xe0"), Some("jpeg"));
+        assert_eq!(l::image_type(b"GIF89a.."), Some("gif"));
+        assert_eq!(l::image_type(b"RIFF\x10\0\0\0WEBPVP8 "), Some("webp"));
+        assert_eq!(l::image_type(b"<svg xmlns"), None);
+        assert_eq!(l::image_type(b"RIFF\x10\0\0\0WAVE"), None);
+        assert_eq!(l::image_type(b""), None);
+    }
+
+    #[test]
+    fn an_image_is_read_only_when_a_message_shows_it_and_only_as_an_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let png: Vec<u8> = [&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..], &[7u8; 5000]].concat();
+        let shot = dir.path().join("shot one.png");
+        std::fs::write(&shot, &png).unwrap();
+        let path = shot.to_str().unwrap();
+        // Only an assistant's line that is the image and nothing else.
+        let items =
+            |kind: &str, text: &str| format!("{}\n", json!({"id": "10.0", "kind": kind, "text": text})).into_bytes();
+        assert!(shows_image(&items("assistant", &format!("Here it is:\n\n![the page]({path})\n\nDone.")), path));
+        assert!(!shows_image(&items("assistant", &format!("see ![the page]({path}) there")), path));
+        assert!(!shows_image(&items("assistant", &format!("the file is {path}")), path));
+        assert!(!shows_image(&items("user", &format!("![x]({path})")), path));
+        assert!(!shows_image(&items("result", &format!("![x]({path})")), path));
+        assert!(!shows_image(&items("assistant", &format!("![x]({path})")), "/etc/passwd"));
+        // Read in pieces.
+        let first = read_image(path, "", 0, Some(4096)).unwrap();
+        assert_eq!((first.kind, first.size, first.offset, first.data.len()), ("png", 5008, 0, 4096));
+        let rest = read_image(path, "", 4096, None).unwrap();
+        assert_eq!([first.data, rest.data].concat(), png);
+        assert!(read_image(path, "", 9999, None).unwrap().data.is_empty());
+        // Under the session's user's home.
+        let home = dir.path().to_str().unwrap();
+        assert_eq!(read_image("~/shot one.png", home, 0, None).unwrap().size, 5008);
+        // Not an image by its bytes, whatever its name; never SVG.
+        std::fs::write(dir.path().join("notes.png"), "token = abc").unwrap();
+        assert!(
+            read_image(dir.path().join("notes.png").to_str().unwrap(), "", 0, None)
+                .unwrap_err()
+                .contains("isn't a PNG")
+        );
+        std::fs::write(dir.path().join("a.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        assert!(read_image(dir.path().join("a.svg").to_str().unwrap(), "", 0, None).is_err());
+        // Not relative, not climbing, not too big.
+        assert!(read_image("shot one.png", "", 0, None).is_err());
+        assert!(read_image(&format!("{home}/x/../shot one.png"), "", 0, None).is_err());
+        let big = std::fs::File::create(dir.path().join("big.png")).unwrap();
+        big.set_len(l::IMAGE_MAX + 1).unwrap();
+        assert!(read_image(dir.path().join("big.png").to_str().unwrap(), "", 0, None).unwrap_err().contains("too big"));
+        // Never through a link, a pipe or a folder.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&shot, dir.path().join("link.png")).unwrap();
+            assert!(read_image(dir.path().join("link.png").to_str().unwrap(), "", 0, None).is_err());
+            let fifo = dir.path().join("pipe.png");
+            assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+            assert!(read_image(fifo.to_str().unwrap(), "", 0, None).is_err());
+            assert!(read_image(home, "", 0, None).is_err());
+        }
+    }
 
     #[test]
     fn subagents_leave_the_node_redacted_whole_then_cut() {

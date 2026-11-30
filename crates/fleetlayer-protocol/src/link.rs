@@ -1269,6 +1269,58 @@ pub struct TranscriptRange {
     /// No transcript: the session's subagents instead ([`TRANSCRIPT_SUBAGENTS`]). Nothing else in the range applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<bool>,
+    /// No transcript: an image the transcript shows instead ([`TRANSCRIPT_IMAGE`]). `offset` and `max` are then
+    /// bytes of the image; `agent_id` says whose transcript names it. Nothing else in the range applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageAsk>,
+}
+
+/// An image a transcript shows: an assistant message in the record at `at` has a line that is only
+/// `![caption](path)`. The node reads that record itself and refuses a path it doesn't name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageAsk {
+    /// The record's byte offset: the part of the item's `id` before the dot.
+    pub at: u64,
+    /// The path as the line gives it: absolute, or under `~/`.
+    pub path: String,
+}
+
+/// The start of the `format` of a chunk read with `image`, followed by the image's type as its first bytes say
+/// (`fleetlayer-image/png`, `/jpeg`, `/gif`, `/webp`): `data` is the image's bytes from `offset`, `size` its whole
+/// length and `next` where the following read starts. A node that doesn't know `image` answers with the transcript
+/// in its own format.
+pub const TRANSCRIPT_IMAGE: &str = "fleetlayer-image/";
+
+/// The most of an image one read returns, and the longest image shown at all.
+pub const IMAGE_CHUNK_MAX: u64 = 1 << 20;
+pub const IMAGE_MAX: u64 = 20 << 20;
+
+/// The image line a message shows, when `line` is one: `![caption](path)` and nothing else, the path absolute or
+/// under `~/`. Returns the path.
+pub fn image_line(line: &str) -> Option<&str> {
+    let rest = line.trim().strip_prefix("![")?;
+    let (caption, rest) = rest.split_once("](")?;
+    let path = rest.strip_suffix(')')?;
+    let plain = |s: &str| !s.chars().any(|c| c.is_control() || crate::plain::is_hidden(c));
+    let ok = plain(caption)
+        && !caption.contains(['[', ']'])
+        && plain(path)
+        && (path.starts_with('/') || path.starts_with("~/"))
+        && !path.contains([')', '('])
+        && path.len() <= 4096;
+    ok.then_some(path)
+}
+
+/// An image's type by its first bytes: `png`, `jpeg`, `gif` or `webp`. Nothing else is an image here (never SVG,
+/// which is a program a viewer runs).
+pub fn image_type(head: &[u8]) -> Option<&'static str> {
+    match head {
+        [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] => Some("png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("jpeg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
+        _ => None,
+    }
 }
 
 /// The `format` of a chunk read with `subagents`: `data` is one subagent a line (`crate::ext::Subagent`), in no
