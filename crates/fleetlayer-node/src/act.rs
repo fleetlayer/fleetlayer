@@ -247,10 +247,12 @@ fn in_time(deadline: std::time::Instant, name: &str) -> Result<(), RpcError> {
 /// its newlines stay in the input box.
 ///
 /// While it works a prompt can show at any moment, and keys meant for the input box would answer it (Enter picks the
-/// highlighted option, a digit picks that option). So, while it works: text starting with a digit is refused; the
-/// session's state is read again from the registry right before the first key and right before Enter, and a prompt
-/// there stops it; and the last read of the screen must show no menu and still offer "esc to interrupt" below the
-/// input box. What's left is the moment between that last read and Enter.
+/// highlighted option, a digit picks that option). So, while it works: text starting with a digit waits until it's
+/// idle; the session's state is read again from the registry right before the first key and right before Enter, and a
+/// prompt there stops it; once the text is in, a menu on screen stops it with nothing more pressed; and when the
+/// footer no longer offers "esc to interrupt" (the turn may have ended while the text went in), the screen is read
+/// once more and Enter goes only if the box still holds exactly the text. What's left is the moment between the last
+/// read and Enter. A say that stops before Enter for another reason takes its own text back out ([`take_back`]).
 async fn type_in(
     node: &Node,
     peer: &fleetlayer_plugin::Peer,
@@ -420,8 +422,15 @@ async fn type_in(
         }
     }
     if let Err(e) = no_prompt_now(node, &session.session_id, name).await {
-        // A prompt shows: nothing more is pressed, the text stays where it is.
-        return Err(RpcError::new(e.code, format!("{} (what was typed is still in its input box)", e.message)));
+        // A prompt shows: nothing more is pressed, so the text stays where it is.
+        return Err(RpcError::new(
+            e.code,
+            format!(
+                "{}. What was typed is still in its input box: once the prompt is answered, clear it there (or send \
+                 it with Enter), since later says wait for an empty input line",
+                e.message
+            ),
+        ));
     }
     if std::time::Instant::now() > deadline {
         return stop(format!("this took too long in {name}")).await;
@@ -435,22 +444,66 @@ async fn type_in(
     Ok(())
 }
 
-/// Take `text` back out of the session's input box: one backspace per character, only while the box reads as exactly
-/// that text (not a paste's placeholder, not someone's typing beside it), no menu shows and no prompt waits. True when
-/// it went.
+/// Take `text` back out of the session's input box, only while the box holds just what this say put there, no menu
+/// shows and no prompt waits. The box can show it as the text itself (one backspace per character), as Claude Code's
+/// pill for a paste (`[Pasted text #1 +3 lines]`: one backspace takes a whole pill, seen on Claude Code 2.1.332), or
+/// as the first line followed by the pill for the rest. True when the box then reads empty.
 async fn take_back(node: &Node, peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) -> bool {
     let name = session.tab().unwrap_or(&session.session_id);
     let Ok(shown) = screen(peer, session.manager_session_id(), true).await else { return false };
-    let exact = input_line(&shown).is_some_and(|l| squashed(&l) == squashed(text));
-    let Some(n) = backspaces(text).filter(|n| *n <= 2000) else { return false };
-    if !exact || menu_showing(&shown) || no_prompt_now(node, &session.session_id, name).await.is_err() {
+    let Some(line) = input_line(&shown) else { return false };
+    if menu_showing(&shown) || no_prompt_now(node, &session.session_id, name).await.is_err() {
         return false;
     }
+    let Some(n) = backspaces_for(&line, text).filter(|n| *n <= 2000) else { return false };
     let back = ext::SessionKeys {
         session_id: session.manager_session_id().to_string(),
         steps: vec![KeyStep::Key(vec!["backspace"; n].join(" "))],
     };
-    peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &back, Duration::from_secs(10)).await.is_ok()
+    if peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &back, Duration::from_secs(10)).await.is_err() {
+        return false;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let Ok(after) = screen(peer, session.manager_session_id(), true).await else { return false };
+    input_line(&after).is_some_and(|l| l.is_empty())
+}
+
+/// How many backspaces empty an input box that reads `line` (as [`input_line`] gives it) when it holds exactly what
+/// typing `text` put there, or None when it holds anything else.
+pub(crate) fn backspaces_for(line: &str, text: &str) -> Option<usize> {
+    if wrapped_eq(line, text) {
+        return backspaces(text);
+    }
+    let pill = |p: &str| pasted_placeholder(p.trim());
+    match text.split_once('\n') {
+        // One long line, collapsed into a pill: one backspace.
+        None => (pill(line) && reads_as(line, text)).then_some(1),
+        // The first line typed, the rest pasted as a pill after it: one for the pill, one per character before it.
+        Some((first, rest)) => {
+            let at = line.rfind("[Pasted text #")?;
+            let (head, tail) = line.split_at(at);
+            (pill(tail) && wrapped_eq(head, first) && pasted_reads_as(line, first, &format!("\n{rest}")))
+                .then(|| backspaces(first).map(|n| n + 1))
+                .flatten()
+        }
+    }
+}
+
+/// Whether an input box that reads `line` (its screen lines trimmed and joined with `\n`) shows exactly `text`: every
+/// character the same, spaces included, except where the box wrapped or `text` has a line break, where any run of
+/// spaces and line breaks in `text` may stand for one break on screen.
+pub(crate) fn wrapped_eq(line: &str, text: &str) -> bool {
+    let mut rest = text;
+    for (i, part) in line.split('\n').enumerate() {
+        if i > 0 {
+            rest = rest.trim_start_matches([' ', '\n']);
+        }
+        match rest.strip_prefix(part) {
+            Some(r) => rest = r,
+            None => return false,
+        }
+    }
+    rest.is_empty()
 }
 
 /// Refuse when the session, as the registry knows it now (not as it was when the act began), waits on a prompt.
@@ -1492,6 +1545,7 @@ mod live_tests {
                 screen_with("❯ and the footer", ""),
                 screen_with("❯ and the footer!", ""),
                 screen_with("❯ and the footer", ""),
+                screen_with("❯ ", ""),
             ],
         )
         .await;
@@ -1550,7 +1604,8 @@ mod live_tests {
     async fn a_say_that_stops_before_enter_takes_its_text_back() {
         // Past its deadline once the text is in: taken back.
         let typed = working("❯ the footer");
-        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), typed.clone(), typed]).await;
+        let (node, fake, peer, s) =
+            setup(Status::Working, None, &[working("❯ "), typed.clone(), typed, working("❯ ")]).await;
         let late = std::time::Instant::now() + Duration::from_millis(300);
         let e = type_in(&node, &peer, &s, "the footer", true, late).await.unwrap_err();
         assert!(e.message.contains("taken out again"), "{}", e.message);
@@ -1565,6 +1620,60 @@ mod live_tests {
         .await;
         let e = type_in(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err();
         assert!(e.message.contains("still in the input box"), "{}", e.message);
+        assert_eq!(keys(&fake), ["text:the footer"]);
+    }
+
+    #[test]
+    fn what_a_say_left_in_the_box_is_known_exactly() {
+        // Its own text, however the box wrapped it.
+        assert_eq!(backspaces_for("look at the\nfooter", "look at the footer"), Some(18));
+        // Not someone's text beside it, nor spaces that differ inside it.
+        assert_eq!(backspaces_for("look at the footer!", "look at the footer"), None);
+        assert_eq!(backspaces_for("look at thefooter", "look at the footer"), None);
+        assert_eq!(backspaces_for("look  at the footer", "look at the footer"), None);
+        // A long line collapsed into a pill: one backspace takes it.
+        let long = "word ".repeat(60);
+        assert_eq!(backspaces_for("[Pasted text #1]", long.trim()), Some(1));
+        assert_eq!(backspaces_for("[Pasted text #1] and more", long.trim()), None);
+        // The first line typed, the rest a pill: the pill, then the first line.
+        let text = "From the phone: two things\n1. rebase\n2. push\n3. tag";
+        assert_eq!(backspaces_for("From the phone: two things[Pasted text #2 +3 lines]", text), Some(27));
+        assert_eq!(backspaces_for("From the phone: two things[Pasted text #2 +9 lines]", text), None, "not our paste");
+        assert_eq!(backspaces_for("[Pasted text #2 +3 lines]", text), None, "the first line is gone");
+    }
+
+    #[tokio::test]
+    async fn a_long_say_that_stops_before_enter_takes_its_pill_back() {
+        let long = "word ".repeat(60);
+        let long = long.trim();
+        let pill = working("❯ [Pasted text #1]");
+        let (node, fake, peer, s) =
+            setup(Status::Working, None, &[working("❯ "), pill.clone(), pill, working("❯ ")]).await;
+        let late = std::time::Instant::now() + Duration::from_millis(300);
+        let e = type_in(&node, &peer, &s, long, true, late).await.unwrap_err();
+        assert!(e.message.contains("taken out again"), "{}", e.message);
+        assert_eq!(keys(&fake), [format!("text:{long}"), back(1)]);
+    }
+
+    /// The footer loses its hint, and then a prompt takes over: no Enter, and no backspaces into it.
+    #[tokio::test]
+    async fn hint_gone_then_a_prompt_presses_nothing_more() {
+        let idle = |input: &str| screen_with(input, "");
+        // The re-read shows a menu.
+        let (node, fake, peer, s) =
+            setup(Status::Working, None, &[working("❯ "), idle("❯ the footer"), format!("{}{DIALOG}", idle("❯ "))])
+                .await;
+        assert_eq!(type_in(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err().code, code::BUSY);
+        assert_eq!(keys(&fake), ["text:the footer"]);
+        // The registry turns blocked as the text goes in; the screen still reads back.
+        let (node, fake, peer, s) =
+            setup(Status::Working, None, &[working("❯ "), idle("❯ the footer"), idle("❯ the footer")]).await;
+        *fake.on_key.lock().unwrap() = Some(Box::new(|k| {
+            matches!(k, ext::KeyStep::Text(_))
+                .then(|| SessionMeta { status: Some(Status::Blocked), ..Default::default() })
+        }));
+        let e = type_in(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err();
+        assert!(e.message.contains("still in its input box"), "{}", e.message);
         assert_eq!(keys(&fake), ["text:the footer"]);
     }
 

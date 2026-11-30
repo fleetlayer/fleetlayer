@@ -333,8 +333,9 @@ digit (a digit picks a prompt's option), reads the session's state again right b
 before Enter, and presses Enter only when the box reads back as the text with no menu on screen and the footer still
 offers `esc to interrupt`. When a prompt shows while it types, nothing more is pressed, not even backspaces. A turn that ends while the text
 goes in is the ordinary idle case: Enter goes once the box, read again, still holds exactly the text. A say that
-stops before Enter for any other reason takes its own text back out (one backspace per character, only while the box
-reads as exactly that text and no prompt or menu shows), so it never leaves text that blocks the next say. This is the person speaking: an agent
+stops before Enter for any other reason takes its own text back out (one backspace per character, or one for Claude Code's
+`[Pasted text #1 +3 lines]` pill, only while the box holds exactly what the say put there and no prompt or menu
+shows), so it never leaves text that blocks the next say. This is the person speaking: an agent
 treats it as an instruction from them (an approval, a decision), which is why only a person can do it. It takes a
 delegate token acting for a signed-in person (`Fleetlayer-Person`, as the dashboard sends), is checked as that
 person's `attach` on the session, and is audited as them with the exact text. No node, plugin, agent or service can
