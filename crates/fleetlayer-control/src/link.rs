@@ -803,14 +803,24 @@ impl Handler for FromNode {
                 let c: l::ToolCall = params(p)?;
                 answer(&command_call(app, tenant, &self.node, c).await?)
             }
-            l::method::SESSION_CLOSE | l::method::SESSION_ANSWER | l::method::SESSION_COMMAND => {
+            l::method::SESSION_CLOSE
+            | l::method::SESSION_ANSWER
+            | l::method::SESSION_COMMAND
+            | l::method::SESSION_INTERRUPT
+            | l::method::SESSION_SEND_NOW => {
                 let r: l::SessionActRequest = params(p)?;
                 let expect = match method {
                     l::method::SESSION_CLOSE => "close",
                     l::method::SESSION_COMMAND => "command",
+                    l::method::SESSION_INTERRUPT | l::method::SESSION_SEND_NOW => "start",
                     _ => "answer",
                 };
-                if r.action.verb() != expect {
+                let carries = match method {
+                    l::method::SESSION_INTERRUPT => matches!(r.action, l::SessionAction::Interrupt),
+                    l::method::SESSION_SEND_NOW => matches!(r.action, l::SessionAction::SendNow),
+                    _ => !matches!(r.action, l::SessionAction::Interrupt | l::SessionAction::SendNow),
+                };
+                if r.action.verb() != expect || !carries {
                     return Err(RpcError::invalid_params(format!("{method} carries action {expect}")));
                 }
                 answer(&crate::route::act_session(app, tenant, &self.node, r).await?)

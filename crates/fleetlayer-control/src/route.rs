@@ -414,6 +414,24 @@ pub async fn say_as_person(
     act_as(app, tenant, person, session, node, action, None).await
 }
 
+/// A signed-in person stops a session's turn, as their Esc in it would (`POST /v1/sessions/interrupt`): checked as
+/// their `attach` on it, rate-limited and audited as them. The node presses Esc only while the session is working,
+/// with no prompt or menu showing and nothing typed, and answers once it's idle (`stopped`) or after a few seconds
+/// (`interrupted`), so a message the person has waiting can be said straight after.
+pub async fn interrupt_as_person(app: &App, tenant: &str, person: &str, to: &str) -> Result<l::SessionActed, RpcError> {
+    let (session, node) =
+        split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
+    act_as(app, tenant, person, session, node, l::SessionAction::Interrupt, None).await
+}
+
+/// A signed-in person has a working session read its queued messages now (`POST /v1/sessions/send-now`), as Claude
+/// Code's send-now key: checked as their `attach`, rate-limited and audited as them.
+pub async fn send_now_as_person(app: &App, tenant: &str, person: &str, to: &str) -> Result<l::SessionActed, RpcError> {
+    let (session, node) =
+        split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
+    act_as(app, tenant, person, session, node, l::SessionAction::SendNow, None).await
+}
+
 /// A person answers a session's blocked prompt from their own device (`POST /v1/sessions/answer`): checked as their
 /// `answer` on it, and audited as them with what they picked.
 pub async fn answer_as_person(
@@ -439,7 +457,7 @@ async fn act_as(
     why: Option<&str>,
 ) -> Result<l::SessionActed, RpcError> {
     let target = format!("{session}@{node}");
-    let verb = action.verb();
+    let verb = action.verb_for(caller);
     crate::authz::act_rate(app, caller, &target)?;
     match &action {
         // An approval for a command holds for that command only (`for: once` by default): the person sees which.
@@ -453,6 +471,8 @@ async fn act_as(
         }
         l::SessionAction::Command { command } => Some(format!("type {command}")),
         l::SessionAction::Say { text } => Some(format!("say {}", serde_json::to_string(text).unwrap_or_default())),
+        l::SessionAction::Interrupt => Some("press Esc to interrupt it".to_string()),
+        l::SessionAction::SendNow => Some("press send now".to_string()),
     };
     // What's about to be typed is on record before the node types it, so a node that fails halfway leaves a trace.
     let record = |reason: String| crate::audit::Entry {
@@ -524,7 +544,11 @@ async fn serve_act(
     node: &str,
     action: &l::SessionAction,
 ) -> Result<l::SessionActed, RpcError> {
-    let verb = action.verb();
+    let verb = match action {
+        l::SessionAction::Interrupt => "interrupt",
+        l::SessionAction::SendNow => "send now in",
+        _ => action.verb(),
+    };
     let server =
         app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
     let serve = l::SessionActServe { session: session.into(), action: action.clone(), caller: caller.into() };
@@ -1040,6 +1064,8 @@ mod tests {
                         Some("close") => "closed",
                         Some("command") => "typed",
                         Some("say") => "said",
+                        Some("interrupt") => "stopped",
+                        Some("send_now") => "sent_now",
                         _ => "answered",
                     };
                     return Ok(json!({"node": "home", "sessionId": "s1", "tab": p["session"], "done": done}));
@@ -1531,6 +1557,49 @@ mod tests {
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{text:?}");
             }
             assert_eq!(home.served.lock().await.len(), 1);
+        }
+
+        /// A person's interrupt is their `attach` on the session, and audited as them; an agent's is its `start`.
+        #[tokio::test]
+        async fn a_persons_interrupt_is_their_attach_and_an_agents_its_start() {
+            let (app, home) = fleet().await;
+            let mut ids = vec![];
+            for handle in ["nathan", "dana"] {
+                let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+                let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+                let who = crate::people::Redeemer::New { display_name: handle };
+                ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+            }
+            let owner = crate::people::Owner::Person(ids[0].clone());
+            crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"triage@*\", can: start }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            let e = interrupt_as_person(&app, "default", "person:dana", "review@home").await.unwrap_err();
+            assert!(e.message.contains("person:dana may not attach"), "{}", e.message);
+            let e =
+                act_session(&app, "default", "laptop", act("triage", l::SessionAction::Interrupt)).await.unwrap_err();
+            assert!(e.message.contains("deny[0]"), "{}", e.message);
+            assert!(home.served.lock().await.is_empty());
+
+            let done = interrupt_as_person(&app, "default", "person:nathan", "review@home").await.unwrap();
+            assert_eq!(done.done, "stopped");
+            let done =
+                act_session(&app, "default", "laptop", act("planning", l::SessionAction::Interrupt)).await.unwrap();
+            assert_eq!(done.done, "stopped");
+            let served = home.served.lock().await.clone();
+            assert_eq!(
+                (served[0]["action"].as_str(), served[0]["caller"].as_str()),
+                (Some("interrupt"), Some("person:nathan"))
+            );
+            assert_eq!(served[1]["caller"], "planning@laptop");
+            let log: Vec<(String, String, String)> = sqlx::query_as("SELECT subject, verb, reason FROM audit_log")
+                .fetch_all(&app.db)
+                .await
+                .unwrap_or_default();
+            let carried = |who: &str, verb: &str| {
+                log.iter().any(|(s, v, r)| s == who && v == verb && r == "carried out: press Esc to interrupt it")
+            };
+            assert!(carried("person:nathan", "attach") && carried("planning@laptop", "start"), "{log:?}");
         }
 
         fn handoff(caller: &str, from: &str, id: &str) -> l::SessionHandoff {

@@ -28,6 +28,22 @@ agent's own integration). Answering a blocked prompt from elsewhere (`fleetlayer
 Code today; for the others you see what it waits on and answer in the terminal, or from anywhere with `fleetlayer
 attach`.
 
+### Typing ahead, Stop and Send now
+
+Each agent handles a message that arrives while it works in its own way, and Fleetlayer uses what each has. Stop
+(`fleetlayer session interrupt`, the Stop button) presses the agent's own interrupt key, only while it shows that key
+on screen. A say while the agent works goes in only where the agent queues it; elsewhere it waits until the agent is
+idle. Send now presses Claude Code's send-now key.
+
+| Harness | Message while it works | Stop | Send now | Queued messages shown |
+|---|---|---|---|---|
+| **Claude Code** | queued, taken in at the next tool result or the turn's end | Esc (`esc to interrupt`); what's queued is read at once | `ctrl+x ctrl+s` (also `ctrl+enter`): running work goes to the background | yes, from its transcript (`meta.queued`) |
+| **Codex** | waits until idle (in its terminal, Enter steers it after the next tool call, Tab queues to the turn's end) | Esc (`esc to interrupt`); with a steer pending, Esc sends it at once | no key: Stop does it | not yet (its screen lists them) |
+| **pi** | its own API steers it (messages from sessions); a person's waits until idle | Esc (`esc to interrupt`); queued messages go back to its editor | none | not yet (its RPC mode has `queue_update`) |
+| **OpenCode** | its own API (messages from sessions); a person's waits until idle | Esc twice (`esc interrupt`); queued prompts stay parked | none (Enter on an empty prompt steers the first queued one) | not yet (its `session.inbox.*` events) |
+| **Gemini CLI** | waits until idle (in its terminal, Enter queues) | Esc (`esc to cancel`); the queue is kept and sent when idle | none | not yet |
+| **Cursor, oh-my-pi** | waits until idle | Esc, where its screen offers it | none | no |
+
 Any agent that can run a shell command can also use Fleetlayer itself, whatever its harness: `fleetlayer msg send`,
 `fleetlayer mcp browser@laptop`, `fleetlayer secrets run`, pages. The table is about what Fleetlayer can see and do *to*
 a session.

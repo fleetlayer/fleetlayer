@@ -23,5 +23,7 @@ security: >-
   hold such messages for approval unless crossSessionInbound is set to accept (see the unattended agents guide).
 description: |
   The harness plugin for Claude Code. A message arrives in the session as a turn of its own, labelled with who sent
-  it and how to reply, with nothing typed into the terminal. It also points the node at each session's transcript.
+  it and how to reply, with nothing typed into the terminal. It also points the node at each session's transcript,
+  and follows the messages a session has queued while it works (typed ahead in its terminal or said through
+  Fleetlayer), so the fleet and the phone show them.
   Use it beside a session manager plugin such as herdr.

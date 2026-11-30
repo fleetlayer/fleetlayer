@@ -295,8 +295,35 @@ minute, and a session is acted on at most 10 times a minute. On the session's ow
 for messages and attach: any agent on a node can `/clear` a sibling session, so an agent you trust less belongs on a
 node of its own.
 
+**Stop and send now.** `fleetlayer session interrupt <session>` (`node/session_interrupt` `{to, why?}`; across nodes
+`link/session_interrupt`, verb `start`) stops the session's turn the way the person's Esc does, and `fleetlayer session
+send-now <session>` (`node/session_send_now`; across nodes `link/session_send_now`, verb `start`) has it read the
+messages it has queued now, the way Claude Code's send-now key does (`ctrl+x ctrl+s`, also `ctrl+enter`): what it's
+running carries on in the background. For a person they're `POST /v1/sessions/interrupt` and `POST
+/v1/sessions/send-now` `{to}`, below, checked as their `attach`. Both act only while the session is working, and are
+refused with `-32012` while it's idle, blocked on a prompt, showing a menu or dialog (Esc there would answer it:
+that's `answer`'s job), or someone is typing in it. Before the key goes in, the node reads the screen: it must show
+the harness's own hint near its bottom (`esc to interrupt`; Gemini CLI's `esc to cancel`; OpenCode's `esc interrupt`,
+which takes Esc twice), no numbered menu, and for Claude Code an empty input box. Send now is for Claude Code only (no
+other harness has such a key; stop instead), and needs a message in its queue (`meta.queued`, below). An interrupt
+answers once the session reads as anything but working, or after five seconds: `done` is `stopped` (it's idle: say
+what's waiting now) or `interrupted` (still working, usually on a message it had queued, which Claude Code reads at
+once on Esc). Send now answers `sent_now` once the queue is empty, else `pressed`. A session manager that can't read
+screens but takes ACP's `session/cancel` gets that for an interrupt, on the session's state alone.
+
+**Queued messages.** What the person types while Claude Code works, in its terminal or said through Fleetlayer, waits
+in Claude Code's own queue until it can take it in (at the next tool result, or when the turn ends). The harness
+plugin follows the queue in the transcript (`queue-operation` lines: `enqueue` with the text, then `dequeue` or
+`remove`) and reports it on the session as `meta.queued`: `[{text, at, from?}]`, oldest first, `[]` when empty,
+absent when the harness doesn't say. `from` is `person:<handle>` when the node typed it for someone; a message typed
+in the terminal has none. Claude Code's own queued items (a task's notification, another session's message) hold
+their place but aren't shown. When Claude takes a message in, it leaves the queue and shows in the timeline as the
+person's turn.
+
 **Saying something, as the person.** `POST /v1/sessions/say` types text into a session and submits it, as the
-person's own input, with the same idle and empty-input checks as a command. This is the person speaking: an agent
+person's own input, with the same empty-input checks as a command: while it's idle, or, in Claude Code, while it
+works, where Claude Code queues it (`done` is then `queued`, and it shows in `meta.queued`). Anywhere else a say
+while it works is refused with `-32012` and tried again later. This is the person speaking: an agent
 treats it as an instruction from them (an approval, a decision), which is why only a person can do it. It takes a
 delegate token acting for a signed-in person (`Fleetlayer-Person`, as the dashboard sends), is checked as that
 person's `attach` on the session, and is audited as them with the exact text. No node, plugin, agent or service can
@@ -338,6 +365,10 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   - `ifStatusChangedAt` (the session's `statusChangedAt` as the app last saw it): said only if the session hasn't
     changed status since, else 409 `{"error": "moved_on", "statusChangedAt": …}`: the person wrote it before the
     session took another turn, and decides again.
+- `POST /v1/sessions/interrupt` `{to}` stops the session's turn (the Stop button) and `POST /v1/sessions/send-now`
+  `{to}` has it read its queued messages now (Send now), as above: checked as the person's `attach`, rate-limited
+  like a say and audited as them. 200 with `{node, sessionId, tab, done}`; 409 (a `-32012` error) when it can't be
+  done now; 403 when it isn't allowed, or send-now for a harness without the key.
 - `POST /v1/sessions/answer` `{to, prompt, answers}` answers a session's blocked prompt, checked as the person's
   `answer` on it and audited with what they picked; 409 when the prompt is gone.
 - `POST /v1/sessions/mark` `{node, sessionId, read?, muted?}` → `{mark}`. `read: true` marks it read and `read:

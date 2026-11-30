@@ -13,6 +13,7 @@
 //! `~/.claude/settings.json`, or Claude Code holds every message for the person's approval in the tab.
 
 mod hooks;
+mod queue;
 mod socket;
 mod trust;
 
@@ -51,6 +52,8 @@ struct Plugin {
     /// What each session is blocked on, from the hooks.
     tracker: std::sync::Mutex<hooks::Tracker>,
     hooks_started: Mutex<bool>,
+    /// Each running session's queued messages, from its transcript.
+    queues: std::sync::Mutex<queue::Follower>,
 }
 
 impl Plugin {
@@ -126,6 +129,7 @@ impl Handler for Shared {
                 if !*watching {
                     *watching = true;
                     tokio::spawn(watch(plugin.clone(), peer.clone()));
+                    tokio::spawn(follow_queues(plugin.clone(), peer.clone()));
                 }
                 let sessions = regs
                     .into_iter()
@@ -138,6 +142,7 @@ impl Handler for Shared {
                             turn: waiting.as_ref().and_then(|w| w.turn.clone()),
                             background: waiting.and_then(|w| w.background),
                             started_at: r.started_at.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok()),
+                            queued: plugin.queues.lock().expect("queues").get(&r.session_id),
                             ..Default::default()
                         };
                         SessionInfo {
@@ -336,6 +341,38 @@ async fn watch(plugin: Arc<Plugin>, peer: Peer) {
             last = Some(now);
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Follow each running session's transcript for its queued messages, every second, and say when they change.
+async fn follow_queues(plugin: Arc<Plugin>, peer: Peer) {
+    while !peer.is_closed() {
+        if let (Ok(regs), Ok(dir)) = (plugin.deliverable().await, plugin.dir().await) {
+            let running: Vec<_> = regs
+                .into_iter()
+                .map(|r| (r.session_id, r.started_at.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())))
+                .collect();
+            let p = plugin.clone();
+            let changed = tokio::task::spawn_blocking(move || {
+                p.queues.lock().expect("queues").poll(&running, |id| socket::transcript(&dir, id))
+            })
+            .await
+            .unwrap_or_default();
+            for (session, queued) in changed {
+                let meta = SessionMeta { queued: Some(queued), ..Default::default() };
+                let n = SessionNotification {
+                    session_id: session,
+                    update: SessionUpdate::Info(SessionInfoUpdate {
+                        session_update: SessionInfoTag::SessionInfoUpdate,
+                        title: None,
+                        updated_at: None,
+                        meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
+                    }),
+                };
+                peer.notify(acp::method::SESSION_UPDATE, &n);
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 

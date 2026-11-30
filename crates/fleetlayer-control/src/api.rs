@@ -1089,8 +1089,9 @@ pub struct PostSessionAct {
     why: Option<String>,
 }
 
-/// `POST /v1/sessions/act` `{to, action: "close" | "answer" | "command", …, why?}`: a service closes a session,
-/// answers its blocked prompt (`prompt`, `answers`) or types an allowlisted slash command into it (`command`), as
+/// `POST /v1/sessions/act` `{to, action: "close" | "answer" | "command" | "interrupt", …, why?}`: a service closes a
+/// session, answers its blocked prompt (`prompt`, `answers`), interrupts it (checked as `start`, like an agent's) or
+/// types an allowlisted slash command into it (`command`), as
 /// `service:<token name>`. Needs a `send` token; the access policy decides (`close`, `answer`, `command`, asked by
 /// default), and what's typed is audited. Answers the node's `SessionActed`. Never `say`: see `POST /v1/sessions/say`.
 pub async fn post_session_act(
@@ -1218,6 +1219,75 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): 
     let done = crate::route::say_as_person(&app, &tenant, &format!("person:{handle}"), &s.to, &s.text)
         .await
         .map_err(rpc_status)?;
+    Ok(Json(serde_json::to_value(done).unwrap_or_default()))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct PostInterrupt {
+    /// `<tab>@<node>`.
+    to: String,
+}
+
+/// The person a `POST /v1/sessions/interrupt` or `send-now` acts for: the device's owner, or the person a delegate
+/// token names in `Fleetlayer-Person`. `(tenant, person:<handle>)`.
+async fn acting_person(
+    app: &App,
+    headers: &HeaderMap,
+    what: &str,
+    to: &str,
+) -> Result<(String, String), (StatusCode, String)> {
+    if let Some(device) = crate::devices::of(app, headers).await? {
+        tracing::info!(person = %device.handle, device = %device.id, %to, "a person {what}");
+        return Ok((DEFAULT_TENANT.to_string(), device.who()));
+    }
+    let token = bearer(headers).ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
+    let (tenant, scope, name) = db::token_info(&app.db, token)
+        .await
+        .map_err(internal)?
+        .ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
+    if !matches!(scope.as_str(), "delegate" | "speak") || tenant != DEFAULT_TENANT {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "only a person does this here: a delegate token acting for them is needed".into(),
+        ));
+    }
+    let Some(person) = headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) else {
+        return Err((StatusCode::FORBIDDEN, "a delegate token acts for a person: send Fleetlayer-Person".into()));
+    };
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    let t = fleet.tenant(DEFAULT_TENANT).ok_or((StatusCode::NOT_FOUND, "no tenant".to_string()))?;
+    let Some(handle) = t.handles.get(person).cloned() else {
+        return Err((StatusCode::FORBIDDEN, format!("{person} isn't a member of the tenant")));
+    };
+    tracing::info!(person = %handle, token = %name, %to, "a person {what}");
+    Ok((tenant, format!("person:{handle}")))
+}
+
+/// `POST /v1/sessions/interrupt` `{to}`: a signed-in person stops a session's turn, as pressing Esc in it would (the
+/// Stop button beside Send). From their own device, or a delegate token naming them in `Fleetlayer-Person`; checked as
+/// that person's `attach` on the session, rate-limited and audited as them. Answers the node's `SessionActed` with
+/// `done` `stopped` (it's idle now: say what's waiting) or `interrupted` (Esc went in, and it still reads as working
+/// a few seconds later, usually on a message queued in it). Refused with 409 while it's idle, waits on a prompt or
+/// shows a menu (Esc would answer it), or someone is typing in it.
+pub async fn post_interrupt(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(i): Json<PostInterrupt>,
+) -> ApiResult {
+    let (tenant, who) = acting_person(&app, &headers, "interrupts a session", &i.to).await?;
+    let done = crate::route::interrupt_as_person(&app, &tenant, &who, &i.to).await.map_err(rpc_status)?;
+    Ok(Json(serde_json::to_value(done).unwrap_or_default()))
+}
+
+/// `POST /v1/sessions/send-now` `{to}`: a signed-in person has a working session read the messages it queued now
+/// (the Send now button), as Claude Code's send-now key does: what it's running carries on in the background. The same
+/// sign-in, check (`attach`), rate limit and audit as an interrupt. Answers `SessionActed` with `done` `sent_now` (its
+/// queue emptied) or `pressed` (the key went in; the queue hadn't emptied a few seconds later). 409 while it isn't
+/// working, has nothing queued, shows a prompt or menu, or someone is typing in it; 403 for a harness without such a
+/// key.
+pub async fn post_send_now(State(app): State<Arc<App>>, headers: HeaderMap, Json(i): Json<PostInterrupt>) -> ApiResult {
+    let (tenant, who) = acting_person(&app, &headers, "sends queued messages now", &i.to).await?;
+    let done = crate::route::send_now_as_person(&app, &tenant, &who, &i.to).await.map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
 

@@ -1500,6 +1500,8 @@ async fn serve(
         .route("/v1/sessions/{id}/catchup", axum::routing::post(api::post_catchup))
         .route("/v1/sessions/act", axum::routing::post(api::post_session_act))
         .route("/v1/sessions/say", axum::routing::post(api::post_say))
+        .route("/v1/sessions/interrupt", axum::routing::post(api::post_interrupt))
+        .route("/v1/sessions/send-now", axum::routing::post(api::post_send_now))
         .route("/v1/sessions/resume", axum::routing::post(api::post_resume))
         .route("/v1/sessions/answer", axum::routing::post(devices::post_answer))
         .route("/v1/sessions/mark", axum::routing::post(devices::post_mark))

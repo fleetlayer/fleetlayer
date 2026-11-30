@@ -196,6 +196,17 @@ fleetlayer session command review@server /compact
 It's refused while the session is working, waits on a prompt, or someone is typing in it: try again once it's idle,
 don't loop. `/clear` throws the session's context away, so use it only when the person asked.
 
+Stopping a session's turn (its Esc) or making it read its queued messages now (Claude Code's send-now key) cuts into
+someone else's work: do it only when the person asked you to, never on your own, and never to your own session.
+
+```sh
+fleetlayer session interrupt review@server   # its Esc: only while it works, never at a prompt, menu or while someone types
+fleetlayer session send-now review@server    # Claude Code: it reads what's queued now (meta.queued), running work goes to the background
+```
+
+`meta.queued` in `fleetlayer sessions --json` lists the person's messages a Claude Code session has queued while it
+works (`text`, `at`, `from` when sent through Fleetlayer); they're taken in at its next step without anyone acting.
+
 Answering a permission prompt approves what it asks. A prompt that's no longer showing is refused (`-32015`); look
 again rather than retrying. These ask the person first on another node by default.
 

@@ -90,12 +90,28 @@ pub struct Registry {
     /// ID, then the harness's ID and the plugin that said so. A harness whose agent the manager doesn't recognise (Gemini
     /// CLI in herdr) knows its pane from the agent's environment, so the two reports join up.
     aliases: std::sync::Mutex<std::collections::HashMap<String, (String, String)>>,
+    /// What the node typed into sessions for people lately (session ID, the text without spaces, who, when), so a
+    /// message the agent queued can say who sent it.
+    said: std::sync::Mutex<std::collections::VecDeque<(String, String, String, Timestamp)>>,
 }
 
 impl Default for Registry {
     fn default() -> Self {
-        Registry { sessions: RwLock::default(), changes: broadcast::channel(1024).0, aliases: Default::default() }
+        Registry {
+            sessions: RwLock::default(),
+            changes: broadcast::channel(1024).0,
+            aliases: Default::default(),
+            said: Default::default(),
+        }
     }
+}
+
+/// How long, and how many of, the node's says are remembered for labelling queued messages.
+const SAID_KEEP: SignedDuration = SignedDuration::from_hours(6);
+const SAID_MOST: usize = 500;
+
+fn squash(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// A typed prompt this soon after a delivery or an act of the node's is that delivery typed in, not a person.
@@ -130,17 +146,19 @@ fn merge_unnamed(to: &mut Session, mut from: Session, manager_id: Option<String>
     to.cwd = from.cwd.take().or(to.cwd.take());
     to.title = from.title.take().or(to.title.take());
     to.updated_at = from.updated_at.or(to.updated_at);
-    let (prompt, background, deliverable, turn, harness) = (
+    let (prompt, background, deliverable, turn, harness, queued) = (
         to.meta.prompt.take(),
         to.meta.background.take(),
         to.meta.deliverable,
         to.meta.turn.take(),
         to.meta.harness.take(),
+        to.meta.queued.take(),
     );
     to.meta = from.meta;
     take_turn(&mut to.meta.turn, turn);
     if to.harness_plugin.is_some() {
         (to.meta.prompt, to.meta.background, to.meta.deliverable) = (prompt, background, deliverable);
+        to.meta.queued = queued;
     } else {
         to.meta.deliverable = to.meta.deliverable.or(deliverable);
     }
@@ -404,6 +422,9 @@ impl Registry {
             None => return false,
         };
         let mut meta = meta;
+        if let Some(q) = meta.queued.as_mut() {
+            self.label_queued(session_id, q);
+        }
         let incoming = meta.turn.take();
         s.meta.merge(&meta);
         take_turn(&mut s.meta.turn, incoming);
@@ -417,6 +438,27 @@ impl Registry {
         drop(sessions);
         self.emit(Change::Updated { session });
         true
+    }
+
+    /// The node typed `text` into session `session_id` for `from` (`person:<handle>`): if the agent queues it, the
+    /// queued message names them.
+    pub fn note_said(&self, session_id: &str, text: &str, from: &str) {
+        let mut said = self.said.lock().expect("said");
+        let now = Timestamp::now();
+        said.retain(|(_, _, _, at)| now.duration_since(*at) < SAID_KEEP);
+        said.push_back((session_id.into(), squash(text), from.into(), now));
+        while said.len() > SAID_MOST {
+            said.pop_front();
+        }
+    }
+
+    /// Name who sent each queued message the node typed (the latest say of the same text into the session).
+    fn label_queued(&self, session_id: &str, queued: &mut [ext::QueuedMessage]) {
+        let said = self.said.lock().expect("said");
+        for q in queued.iter_mut().filter(|q| q.from.is_none()) {
+            let text = squash(&q.text);
+            q.from = said.iter().rev().find(|(s, t, _, _)| s == session_id && *t == text).map(|(_, _, f, _)| f.clone());
+        }
     }
 
     /// Something the node did that starts a turn in session `session_id`: a delivery, an act typed in for someone.
@@ -570,6 +612,20 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn a_queued_message_the_node_typed_names_who_said_it() {
+        let r = Registry::default();
+        r.note_said("s1", "From the phone: look at\nthe login page", "person:nathan");
+        r.note_said("s2", "elsewhere", "person:dana");
+        let q = |text: &str| ext::QueuedMessage { text: text.into(), at: Timestamp::now(), from: None };
+        let mut queued = vec![q("From the phone: look at the login page"), q("typed in the terminal"), q("elsewhere")];
+        r.label_queued("s1", &mut queued);
+        assert_eq!(queued[0].from.as_deref(), Some("person:nathan"));
+        assert_eq!(queued[1].from, None);
+        assert_eq!(queued[2].from, None, "said into another session");
+    }
+
     use super::*;
     use fleetlayer_protocol::acp::SessionInfoTag;
     use serde_json::json;

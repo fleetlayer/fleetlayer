@@ -7,6 +7,10 @@
 //! and only after reading the screen shows that same prompt: a prompt that's been answered or replaced is refused
 //! with `-32015`, so a late click never answers the wrong question.
 //!
+//! An interrupt is the person's Esc: pressed once, only while the session is working, and never while a prompt, menu
+//! or dialog shows (Esc there answers it, which is `answer`'s job) or someone is typing in it. It answers once the
+//! session reads as idle (or after a few seconds), so a message waiting for it can go straight away.
+//!
 //! A slash command is typed only when its node's `session_commands:` allows it, the session is idle (not working,
 //! not blocked on a prompt), and its input line reads empty, so it never lands in the middle of what the person is
 //! typing. Enter goes only once the input line reads back as the command alone.
@@ -47,6 +51,8 @@ pub async fn act(
                 SessionAction::Close => l::method::SESSION_CLOSE,
                 SessionAction::Answer { .. } => l::method::SESSION_ANSWER,
                 SessionAction::Command { .. } => l::method::SESSION_COMMAND,
+                SessionAction::Interrupt => l::method::SESSION_INTERRUPT,
+                SessionAction::SendNow => l::method::SESSION_SEND_NOW,
                 SessionAction::Say { .. } => unreachable!("refused above"),
             };
             let req = SessionActRequest { node: t.into(), session: name.into(), action, caller, justification: why };
@@ -88,7 +94,7 @@ pub(crate) async fn here(
     // What's typed in starts the session's next turn, for whoever asked: noted first, so the harness seeing it as
     // typed doesn't make it a person's.
     let detail = match &action {
-        SessionAction::Close => None,
+        SessionAction::Close | SessionAction::Interrupt | SessionAction::SendNow => None,
         SessionAction::Answer { .. } => Some("answered"),
         SessionAction::Command { .. } => Some("command"),
         SessionAction::Say { .. } => Some("typed"),
@@ -124,11 +130,23 @@ pub(crate) async fn here(
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
-            type_in(&peer, &session, &command).await?;
+            type_in(&peer, &session, &command, false).await?;
             tracing::info!(
                 session = %session.session_id, tab = ?session.tab(), %caller, %command, "typed a slash command"
             );
             "typed"
+        }
+        SessionAction::Interrupt => {
+            let roles = plugin.roles().await.session_manager.unwrap_or_default();
+            let stopped = interrupt(node, &peer, &roles, &session).await?;
+            tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, stopped, "interrupted a session");
+            if stopped { "stopped" } else { "interrupted" }
+        }
+        SessionAction::SendNow => {
+            let roles = plugin.roles().await.session_manager.unwrap_or_default();
+            let taken = send_now(node, &peer, &roles, &session).await?;
+            tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, taken, "pressed send now");
+            if taken { "sent_now" } else { "pressed" }
         }
         // Only from the control plane, for a signed-in person (`act` refuses it from anything on this node).
         SessionAction::Say { text } => {
@@ -136,9 +154,13 @@ pub(crate) async fn here(
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
-            type_in(&peer, &session, &text).await?;
-            tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, "typed what a person said");
-            "said"
+            // Claude Code queues what's typed while it works, as it does for the person typing ahead.
+            let queues = session.meta.harness.as_deref().unwrap_or("claude") == "claude";
+            node.registry.note_said(&session.session_id, &text, caller);
+            let working = session.meta.status == Some(ext::Status::Working);
+            type_in(&peer, &session, &text, queues).await?;
+            tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, working, "typed what a person said");
+            if working { "queued" } else { "said" }
         }
     };
     Ok(SessionActed {
@@ -185,12 +207,19 @@ fn busy(message: String) -> RpcError {
     RpcError::new(code::BUSY, message)
 }
 
-/// Type `text` into an idle session with an empty input line, and press Enter once the line reads back as it. Text
-/// of several lines goes in as one bracketed paste: its newlines stay in the input box.
-async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) -> Result<(), RpcError> {
+/// Type `text` into an idle session with an empty input line (or a working one, with `while_working`: the agent
+/// queues it), and press Enter once the line reads back as it. Text of several lines goes in as one bracketed paste:
+/// its newlines stay in the input box.
+async fn type_in(
+    peer: &fleetlayer_plugin::Peer,
+    session: &Session,
+    text: &str,
+    while_working: bool,
+) -> Result<(), RpcError> {
     let name = session.tab().unwrap_or(&session.session_id);
     match session.meta.status {
         Some(ext::Status::Idle | ext::Status::Done) => {}
+        Some(ext::Status::Working) if while_working => {}
         Some(ext::Status::Working) => return Err(busy(format!("{name} is working: try when it's idle"))),
         Some(ext::Status::Blocked) => {
             return Err(busy(format!("{name} is waiting on a prompt: answer it first")));
@@ -306,6 +335,169 @@ async fn type_in(peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) 
         Duration::from_secs(10),
     )
     .await?;
+    Ok(())
+}
+
+/// How long an interrupt waits for the session to read as idle before it answers.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// Press a working session's interrupt key once, and wait up to [`STOP_WAIT`] for it to read as anything but working.
+/// True when it did. With a session manager that reads screens and presses keys, Esc goes only once the screen shows
+/// the session offering it ("esc to interrupt"), no menu, and (Claude Code) an empty input line. A manager that can't
+/// read screens but takes ACP's `session/cancel` gets that, on the session's state alone.
+async fn interrupt(
+    node: &Node,
+    peer: &fleetlayer_plugin::Peer,
+    roles: &ext::SessionManagerRole,
+    session: &Session,
+) -> Result<bool, RpcError> {
+    let name = session.tab().unwrap_or(&session.session_id);
+    let at_prompt = || busy(format!("{name} is waiting on a prompt: Esc would answer it, so nothing was pressed"));
+    match session.meta.status {
+        Some(ext::Status::Working) => {}
+        Some(ext::Status::Idle | ext::Status::Done) => {
+            return Err(busy(format!("{name} isn't working, so there's nothing to stop")));
+        }
+        Some(ext::Status::Blocked) => return Err(at_prompt()),
+        _ => return Err(busy(format!("{name}'s state isn't known, so nothing was pressed"))),
+    }
+    if session.meta.blocked_prompt().is_some() {
+        return Err(at_prompt());
+    }
+    let mut changes = node.registry.subscribe();
+    if roles.keys {
+        let shown = screen(peer, session.manager_session_id(), true).await?;
+        stoppable(&shown, session.meta.harness.as_deref().unwrap_or("claude"))
+            .map_err(|why| busy(format!("{name} {why}")))?;
+        let esc = ext::SessionKeys {
+            session_id: session.manager_session_id().to_string(),
+            steps: interrupt_keys(session.meta.harness.as_deref().unwrap_or("claude")).1,
+        };
+        peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &esc, Duration::from_secs(10)).await?;
+    } else if roles.interrupt {
+        let r = json!({"sessionId": session.manager_session_id()});
+        if !peer.notify(fleetlayer_protocol::acp::method::SESSION_CANCEL, &r) {
+            return Err(RpcError::refused(format!("{name}'s session manager didn't take the interrupt")));
+        }
+    } else {
+        return Err(RpcError::refused(format!("{name}'s session manager can't interrupt its sessions")));
+    }
+    let id = session.session_id.clone();
+    let not_working = |s: &Session| s.meta.status != Some(ext::Status::Working);
+    if node.registry.get(&id).await.is_some_and(|s| not_working(&s)) {
+        return Ok(true);
+    }
+    let wait = async {
+        loop {
+            match changes.recv().await {
+                Ok(Change::Updated { session }) if session.session_id == id && not_working(&session) => return true,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
+                _ => {}
+            }
+        }
+    };
+    Ok(tokio::time::timeout(STOP_WAIT, wait).await.unwrap_or(false))
+}
+
+/// Press Claude Code's send-now key in a working session with a person's message queued, and wait up to
+/// [`STOP_WAIT`] for its queue to empty. True when it did. The same screen guards as an interrupt: Claude Code sends
+/// what's in its input box with the same key, so it has to be empty.
+async fn send_now(
+    node: &Node,
+    peer: &fleetlayer_plugin::Peer,
+    roles: &ext::SessionManagerRole,
+    session: &Session,
+) -> Result<bool, RpcError> {
+    let name = session.tab().unwrap_or(&session.session_id);
+    let harness = session.meta.harness.as_deref().unwrap_or("claude");
+    if harness != "claude" {
+        return Err(RpcError::refused(format!(
+            "{name} runs {harness}, which has no send-now key Fleetlayer knows: stop it instead (fleetlayer session \
+             interrupt), and what's queued goes once it's idle"
+        )));
+    }
+    if !roles.keys {
+        return Err(RpcError::refused(format!("{name}'s session manager can't type into its sessions")));
+    }
+    match session.meta.status {
+        Some(ext::Status::Working) => {}
+        Some(ext::Status::Blocked) => {
+            return Err(busy(format!("{name} is waiting on a prompt: answer it first, so nothing was pressed")));
+        }
+        _ => return Err(busy(format!("{name} isn't working, so there's nothing to send now"))),
+    }
+    if session.meta.blocked_prompt().is_some() {
+        return Err(busy(format!("{name} is waiting on a prompt: answer it first, so nothing was pressed")));
+    }
+    let shown = screen(peer, session.manager_session_id(), true).await?;
+    stoppable(&shown, harness).map_err(|why| busy(format!("{name} {why}")))?;
+    // What the harness reports, or (a plugin that doesn't follow the queue) Claude Code's own hint beside a queued
+    // message.
+    let queued = match &session.meta.queued {
+        Some(q) => !q.is_empty(),
+        None => shown.to_lowercase().contains("to send now"),
+    };
+    if !queued {
+        return Err(busy(format!("{name} has no message queued, so there's nothing to send now")));
+    }
+    let mut changes = node.registry.subscribe();
+    let keys = ext::SessionKeys {
+        session_id: session.manager_session_id().to_string(),
+        steps: vec![KeyStep::Key("ctrl+x ctrl+s".into())],
+    };
+    peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &keys, Duration::from_secs(10)).await?;
+    let id = session.session_id.clone();
+    let taken = |s: &Session| s.meta.queued.as_ref().is_some_and(Vec::is_empty);
+    if node.registry.get(&id).await.is_some_and(|s| taken(&s)) {
+        return Ok(true);
+    }
+    let wait = async {
+        loop {
+            match changes.recv().await {
+                Ok(Change::Updated { session }) if session.session_id == id && taken(&session) => return true,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
+                _ => {}
+            }
+        }
+    };
+    Ok(tokio::time::timeout(STOP_WAIT, wait).await.unwrap_or(false))
+}
+
+/// What a harness shows while Esc would stop its turn, and the keys that do: one Esc, or two for OpenCode (its first
+/// press asks for a second). From each harness's own source (Claude Code 2.1, Codex, Gemini CLI 0.73, OpenCode 2.4,
+/// pi 1.7, 30 Nov 2026).
+fn interrupt_keys(harness: &str) -> (&'static [&'static str], Vec<KeyStep>) {
+    let esc = || KeyStep::Key("esc".into());
+    match harness {
+        "gemini" => (&["esc to cancel"], vec![esc()]),
+        "opencode" => (&["esc interrupt", "esc again to interrupt"], vec![esc(), esc()]),
+        _ => (&["esc to interrupt"], vec![esc()]),
+    }
+}
+
+/// Why Esc mustn't be pressed on this screen, if it mustn't: it has to offer "esc to interrupt" near its bottom (the
+/// agent is working, and Esc stops it), show no numbered menu (Esc would answer it), and for Claude Code show its input
+/// box empty (someone typing there would have their turn cut short under them).
+pub(crate) fn stoppable(shown: &str, harness: &str) -> Result<(), String> {
+    if menu_showing(shown) {
+        return Err("is showing a menu or dialog: Esc would answer it, so nothing was pressed".into());
+    }
+    let plain = styled_lines(shown).iter().map(|l| l.iter().map(|c| c.ch).collect::<String>()).collect::<Vec<_>>();
+    let (hints, _) = interrupt_keys(harness);
+    let bottom: Vec<String> =
+        plain.iter().rev().filter(|l| !l.trim().is_empty()).take(30).map(|l| l.to_lowercase()).collect();
+    if !bottom.iter().any(|l| hints.iter().any(|h| l.contains(h))) {
+        return Err(format!("doesn't show \"{}\" now, so nothing was pressed", hints[0]));
+    }
+    if harness == "claude" {
+        match input_line(shown) {
+            Some(t) if t.is_empty() => {}
+            Some(_) => {
+                return Err("has text in its input line (someone is typing there), so nothing was pressed".into());
+            }
+            None => return Err("isn't showing its input box, so nothing was pressed".into()),
+        }
+    }
     Ok(())
 }
 
@@ -725,6 +917,47 @@ mod tests {
         let multi = "❯ 1. [✔] Small\n         Small size\n  2. [ ] Medium\n";
         assert_eq!(labels(&parse_menu(multi)), ["Small", "Medium"]);
         assert!(parse_menu("❯ \n idle prompt\n").is_empty());
+    }
+
+    /// A Claude Code screen as herdr reads it while working (seen on 30 Nov 2026): the hint is in the footer.
+    fn working(input: &str) -> String {
+        let rule = "─".repeat(60);
+        format!(
+            "● Reading act.rs\n✻ Onioning… (3m 40s · ↓ 18.4k tokens)\n  ⎿  Tip: Use /btw to ask a side question\n\n\
+             {rule} fleetlayer stop ─\n{input}\n{rule}\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt\n"
+        )
+    }
+
+    #[test]
+    fn esc_is_pressed_only_on_a_working_screen_with_nothing_typed_and_no_menu() {
+        assert_eq!(stoppable(&working("❯\u{a0}"), "claude"), Ok(()));
+        // A grey suggestion isn't someone typing.
+        assert_eq!(stoppable(&working("❯ \u{1b}[2mpush it\u{1b}[0m"), "claude"), Ok(()));
+        let typing = stoppable(&working("❯ wait, also"), "claude").unwrap_err();
+        assert!(typing.contains("someone is typing"), "{typing}");
+        // A permission dialog: Esc would answer it.
+        let dialog = format!("{}\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel\n", working("❯ "));
+        assert!(stoppable(&dialog, "claude").unwrap_err().contains("menu"));
+        // Idle: no hint, so nothing to stop (the words further up, in the conversation, don't count).
+        let idle = format!("say \"esc to interrupt\" here\n{}", working("❯ ").replace(" · esc to interrupt", ""));
+        let idle = format!("{idle}{}", "\nline".repeat(40));
+        assert!(stoppable(&idle, "claude").unwrap_err().contains("esc to interrupt"));
+        // No input box at all (another mode): left alone.
+        assert!(stoppable(&working("! ls"), "claude").unwrap_err().contains("input box"));
+        // A message queued: drawn above the spinner, with a dim hint in the empty box (seen on 30 Nov 2026).
+        let rule = "─".repeat(60);
+        let queued = format!(
+            "  ⎿  $ python3 -c \"import time; time.sleep(100)\"\n❯ second queued message: reply MANGO\n  ⎿  Queued · ctrl+enter to \
+             send now\n✢ Infusing… (15s · ↓ 120 tokens)\n{rule} e2e ─\n❯\u{a0}\u{1b}[0m\u{1b}[2mPress up to edit queued \
+             messages\u{1b}[0m\n{rule}\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt\n"
+        );
+        assert_eq!(stoppable(&queued, "claude"), Ok(()));
+        // Codex: the hint is enough, its input box isn't read. Each harness has its own hint.
+        assert_eq!(stoppable("• Working (3s • esc to interrupt)\n› \n", "codex"), Ok(()));
+        assert_eq!(stoppable("⠋ Thinking (esc to cancel, 12s)\n> \n", "gemini"), Ok(()));
+        assert!(stoppable("⠋ Thinking (esc to cancel, 12s)\n> \n", "pi").is_err());
+        assert_eq!(stoppable("working · esc interrupt\n", "opencode"), Ok(()));
+        assert_eq!(interrupt_keys("opencode").1.len(), 2);
     }
 
     #[test]

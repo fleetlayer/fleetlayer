@@ -129,7 +129,11 @@ it changes. The **Chat** button in the bar opens and closes the sidebar, with a 
 seen. With the sidebar open, a selection shows as "Quoted text: …" above the box and goes with your next message.
 
 The sidebar shows the agent as **Idle**, **Working**, **Needs you in its terminal** (it's waiting on a question there)
-or **Offline**. A message sent while it works says "Sends when it's idle" and goes the moment it's idle. Offline shows
+or **Offline**. A message sent while it works goes straight in: Claude Code queues it and takes it in at its next step,
+as it does what you type ahead in its terminal. An agent that doesn't queue, or one waiting on a question, gets it
+when it's free ("Waiting to send" until then). While it works, a **Stop** button sits beside Send: it stops the
+agent's turn as Esc in its terminal would (checked as your `attach` on the session), and a message waiting for it
+goes the moment it's idle. Offline shows
 when it stopped and a **Resume** button, which starts the same session again with its conversation. Resume uses the
 session ID the fleet last showed at that address, never one a page names; a session the pages service never saw
 running can't be resumed from the page.

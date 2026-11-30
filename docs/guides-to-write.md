@@ -1205,3 +1205,26 @@ managers, machines that sleep.
   detach with its reason and each closed tab, and the node explains only what those notes show. Not covered: fields
   in another site's frame or a shadow root, a password manager's save-login and passkey frames, and extensions other
   than password managers.
+
+## Stopping an agent and its queued messages from a phone: Claude Code's keys and its transcript
+
+- **What:** people stop agents with Esc and type ahead while they work all day; from a phone or a page they need the
+  same: a Stop button, their messages queued like typed-ahead ones, and "send now".
+- **How it was solved:** (found on Claude Code 2.1.332, 30 Nov 2026) Esc while it works stops the turn, and a message
+  it had queued is read at once. A message typed while it works is queued, drawn above the spinner as `❯ <text>` with
+  `⎿ Queued · ctrl+enter to send now`, and the empty box then shows a dim `Press up to edit queued messages` (SGR 2,
+  so a plain-text read of the screen takes it for typing). Its keybindings bind `chat:sendNow` to `ctrl+enter` and
+  to `ctrl+x ctrl+s`: the second is plain control bytes, so it reaches Claude Code through any terminal, herdr
+  (`herdr agent send-keys <pane> ctrl+x ctrl+s`) and tmux, where `ctrl+enter` often doesn't. `ctrl+x enter` is
+  `chat:queueSubmit`. The queue is in the transcript: `queue-operation` lines, `enqueue` with `content` (the text)
+  for what the person typed, `enqueue` without content for Claude Code's own items (task notifications, other
+  sessions' messages, often wrapped in a tag), `dequeue` when a turn starts with the oldest, and `remove` with the
+  text and a reason (`absorbed_mid_turn` when Claude takes it in at the next tool result). Replaying them gives the
+  queue; a new process doesn't take over the old one's. A footgun when testing: Claude Code refuses a foreground
+  `sleep 90`, so make a long step some other way (`python3 -c "import time; time.sleep(100)"`). Other harnesses
+  differ (Codex: Enter steers after the next tool call, Tab queues, Esc with a steer pending sends it; OpenCode
+  takes Esc twice; Gemini CLI says `esc to cancel`): `docs/harnesses.md` has the table.
+- **Where it lives:** `crates/fleetlayer-node/src/act.rs` (interrupt and send now, with their screen checks),
+  `plugins/claude-code/src/queue.rs` (the queue from the transcript), `docs/protocol.md` ("Stop and send now",
+  "Queued messages"), `docs/harnesses.md`. The guide to write: using Stop, queued messages and Send now from the
+  phone and pages, and what each harness supports.

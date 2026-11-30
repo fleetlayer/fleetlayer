@@ -359,6 +359,24 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+    /// Stop a session's turn, as pressing Esc in it does: `fleetlayer session interrupt review@server`. Only while
+    /// it's working: refused while it's idle, waits on a prompt or shows a menu (Esc would answer it), or someone is
+    /// typing in it. A message its harness queued is read at once. From another node it's `start` on the session.
+    Interrupt {
+        /// `<tab>@<node>`, a tab on this node, or a session ID.
+        to: String,
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
+    /// Have a working session read the messages it queued now, as Claude Code's send-now key (ctrl+x ctrl+s,
+    /// ctrl+enter) does: what it's running carries on in the background. Claude Code only; refused when nothing is
+    /// queued, a prompt or menu shows, or someone is typing in it. From another node it's `start` on the session.
+    SendNow {
+        /// `<tab>@<node>`, a tab on this node, or a session ID.
+        to: String,
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
     /// Close a session's tab (asked by default from another node).
     Close {
         to: String,
@@ -1253,6 +1271,12 @@ fn print_acted(v: &Value, json: bool) {
     match v["done"].as_str() {
         Some("closed") => println!("Closed {tab}@{node}."),
         Some("typed") => println!("Typed the command into {tab}@{node}."),
+        Some("sent_now") => println!("{tab}@{node} is reading its queued messages now."),
+        Some("pressed") => println!("Pressed send now in {tab}@{node}; its queue hasn't emptied yet."),
+        Some("stopped") => println!("Interrupted {tab}@{node}: it's idle now."),
+        Some("interrupted") => println!(
+            "Interrupted {tab}@{node}: it reads as working again (on a message queued in it) or hasn't stopped yet."
+        ),
         _ => println!("Answered {tab}@{node}."),
     }
 }
@@ -2040,6 +2064,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 peer.request_within("node/session_command", &req, std::time::Duration::from_secs(60)).await?;
             print_acted(&v, cli.json);
         }
+        Command::Session { command: SessionCommand::Interrupt { to, why } } => {
+            let req = json!({"to": to, "why": why, "caller": caller()});
+            let v: Value =
+                peer.request_within("node/session_interrupt", &req, std::time::Duration::from_secs(60)).await?;
+            print_acted(&v, cli.json);
+        }
+        Command::Session { command: SessionCommand::SendNow { to, why } } => {
+            let req = json!({"to": to, "why": why, "caller": caller()});
+            let v: Value =
+                peer.request_within("node/session_send_now", &req, std::time::Duration::from_secs(60)).await?;
+            print_acted(&v, cli.json);
+        }
         Command::Session { command: SessionCommand::Close { to, why } } => {
             let req = json!({"to": to, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/session_close", &req, std::time::Duration::from_secs(60)).await?;
@@ -2049,6 +2085,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let req = match command {
                 SessionCommand::Answer { .. }
                 | SessionCommand::Close { .. }
+                | SessionCommand::Interrupt { .. }
+                | SessionCommand::SendNow { .. }
                 | SessionCommand::Command { .. }
                 | SessionCommand::Handoff { .. }
                 | SessionCommand::HandoffNote { .. } => unreachable!("handled above"),

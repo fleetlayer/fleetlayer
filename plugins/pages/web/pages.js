@@ -201,6 +201,7 @@
         chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
         x: '<path d="M6 6l12 12M18 6 6 18"/>',
         send: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+        stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
       };
       return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
     };
@@ -224,7 +225,7 @@
       <div class="msgs" aria-live="polite"></div>
       <form class="composer"><div class="quoted-panel" hidden><span class="ql"><b>Quoted text:</b> <span class="qtext"></span></span><button class="x" type="button" aria-label="Remove the quote">${icon("x")}</button></div>
       <p class="composer-error" role="alert" hidden></p>
-      <div class="composer-row"><textarea class="box" rows="1" maxlength="4000"></textarea><button class="btn btn-primary send" type="submit" aria-label="Send">${icon("send")}</button></div></form>`;
+      <div class="composer-row"><textarea class="box" rows="1" maxlength="4000"></textarea><button class="btn stop" type="button" aria-label="Stop" title="Stop" hidden>${icon("stop")}</button><button class="btn btn-primary send" type="submit" aria-label="Send">${icon("send")}</button></div></form>`;
     document.body.append(side);
     side.querySelector(".chat-who b").textContent = session;
     const msgs = side.querySelector(".msgs");
@@ -232,6 +233,8 @@
     const panel = side.querySelector(".quoted-panel");
     const errorLine = side.querySelector(".composer-error");
     const statusEl = side.querySelector(".status");
+    const stopBtn = side.querySelector(".stop");
+    let stopping = false;
 
     const isOpen = () => document.body.classList.contains("chat-open");
     function openChat(focus) {
@@ -275,6 +278,9 @@
         : "Idle";
       statusEl.dataset.s = starting && (s === "gone" || s === "unknown") ? "working" : s;
       statusEl.querySelector(".status-label").textContent = label;
+      // Stop is the person's Esc: only while it works.
+      stopBtn.hidden = s !== "working";
+      stopBtn.disabled = stopping;
       box.placeholder = s === "gone" ? (state.canResume ? "Sends once it's resumed" : "Sends once it's running again") : `Message ${session}`;
     }
 
@@ -311,7 +317,7 @@
         if (person) bubble.textContent = m.text;
         else bubble.innerHTML = m.html || "";
         box_.append(bubble);
-        if (m.state === "waiting") box_.append(el("span", "msg-state wait", "Sends when it's idle"));
+        if (m.state === "waiting") box_.append(el("span", "msg-state wait", "Waiting to send"));
         if (m.state === "failed") box_.append(el("span", "msg-state fail", `Not sent: ${m.error || "refused"}`));
         msgs.append(box_);
       }
@@ -363,6 +369,23 @@
       state.messages.push(v.message);
       render();
     }
+
+    // Stops its turn; a message waiting for it goes as soon as it's idle.
+    async function stop() {
+      errorLine.hidden = true;
+      stopping = true;
+      setStatus();
+      try {
+        await post(`${api}/stop`, {});
+      } catch (e) {
+        errorLine.textContent = e.message;
+        errorLine.hidden = false;
+      } finally {
+        stopping = false;
+        setStatus();
+      }
+    }
+    stopBtn.addEventListener("click", stop);
 
     async function resume() {
       starting = true;

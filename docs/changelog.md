@@ -23,6 +23,15 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Stop, queued messages and Send now.** A person can stop an agent's turn from anywhere, as Esc in its terminal
+  would: `POST /v1/sessions/interrupt` (the phone's and pages chat's Stop button, checked as their `attach`) or
+  `fleetlayer session interrupt` (`start` from another node). It presses only while the agent works and shows its
+  interrupt hint, never at a prompt, menu or while someone is typing, and answers once the session is idle, so a
+  waiting message goes straight after. A say while Claude Code works now goes in and is queued by Claude Code, as
+  what you type ahead in its terminal is; the queue shows on the session as `meta.queued` (followed in the
+  transcript, typed in the terminal or sent through Fleetlayer, with who sent it). `POST /v1/sessions/send-now` and
+  `fleetlayer session send-now` press Claude Code's send-now key (`ctrl+x ctrl+s`): running work goes to the
+  background and Claude reads the queued message at once. [Harnesses](harnesses.md) says what each agent supports.
 - **A person's own view of their fleet, kept on the control plane.** `GET` and `PUT /v1/me/view` keep an icon for a
   session (one or two characters or a named icon, with a background colour) and the person's own groups of sessions,
   the same on all their devices and readable only by them. A device's fleet carries it, so a change shows everywhere

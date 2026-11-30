@@ -419,6 +419,23 @@ pub struct SessionMeta {
     /// to tell the session it opened from one that was running before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<Timestamp>,
+    /// The person's messages the agent has queued while it works (typed ahead in its terminal, or said through
+    /// Fleetlayer), oldest first, until it takes them in. `[]`: none; absent: not known (the harness doesn't say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<Vec<QueuedMessage>>,
+}
+
+/// A message waiting in an agent's own queue: `_meta["fleetlayer.dev/session"].queued[]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedMessage {
+    /// As the agent will read it.
+    pub text: String,
+    /// When it was queued.
+    pub at: Timestamp,
+    /// Who said it through Fleetlayer (`person:<handle>`), when the node typed it; absent when typed in the terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// An event delivered to a plugin that subscribes to its channel: the event as published, never rendered as text.
@@ -579,7 +596,8 @@ impl SessionMeta {
             deliverable,
             background,
             turn,
-            started_at
+            started_at,
+            queued
         );
         // A prompt cleared (`null`) is gone, not unknown.
         if let Some(p) = &update.prompt {

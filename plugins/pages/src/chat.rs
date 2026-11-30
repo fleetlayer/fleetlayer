@@ -8,8 +8,11 @@
 //! - **The person's words** go through the control plane's `POST /v1/sessions/say` with this service's delegate token,
 //!   as the signed-in person: the agent takes them as theirs. The line is built here, never by the browser: the quote is
 //!   found in the file on disk and arrives as `[<space>/<folder>, index.md line N, under "…", quoted: "…"] <text>`.
-//! - **Waiting:** say types only into an idle session, so a message sent while the agent works waits here and goes
-//!   when the session is idle (from `session.status` events, and the fleet read every few seconds while anything waits).
+//! - **Sending:** a message is said at once while the session is idle, or while it works (Claude Code queues it, as it
+//!   does what the person types ahead). One the session can't take now (waiting on a prompt, offline, an agent that
+//!   doesn't queue) waits here and goes when its status changes (from `session.status` events, and the fleet read
+//!   every few seconds while anything waits). The Stop button interrupts the session (`POST /v1/sessions/interrupt`)
+//!   and sends what's waiting the moment it's idle.
 //! - **Replies** come from `fleetlayer pages reply`, through the control plane (`_fleetlayer.dev/pages/chat`), checked
 //!   there as `write` on the page.
 //! - **History** is kept in this service's state folder (`chats/<space>/<folder>.json`), never in the vault, so an agent
@@ -37,6 +40,8 @@ pub const MAX_TEXT: usize = 4000;
 const QUOTE_IN_LINE: usize = 300;
 /// How long a session-write or attach decision is remembered.
 const DECISION: Duration = Duration::from_secs(60);
+/// After a Stop, how many seconds a waiting message is tried every second.
+const STOP_KICKS: u32 = 8;
 
 /// `control:` in the pages config: the control plane, and this service's delegate token there.
 #[derive(Debug, Clone, Deserialize)]
@@ -309,6 +314,12 @@ impl Control {
         }
     }
 
+    /// Interrupts session `to` as the person `sub`, as their Esc in it would: the node's `SessionActed` (`done` is
+    /// `stopped` once it's idle), or the HTTP status and why not.
+    pub async fn interrupt(&self, sub: &str, to: &str) -> Result<Value, (u16, String)> {
+        self.post("/v1/sessions/interrupt", sub, &json!({"to": to})).await
+    }
+
     /// Resumes session `id` on `node` as the person `sub`.
     pub async fn resume(&self, sub: &str, node: &str, id: &str) -> Result<Value, String> {
         self.post("/v1/sessions/resume", sub, &json!({"node": node, "sessionId": id})).await.map_err(|(_, e)| e)
@@ -429,6 +440,9 @@ pub struct Chat {
     write: tokio::sync::Mutex<()>,
     waiting: std::sync::Mutex<BTreeSet<(String, String)>>,
     statuses: std::sync::Mutex<HashMap<String, Seen>>,
+    /// Sessions that turned a message away while working (an agent that doesn't queue what's typed ahead): tried
+    /// again once their status changes.
+    held: std::sync::Mutex<BTreeSet<String>>,
     /// The last session ID seen at each address, kept across restarts (`sessions.json`), so a page can resume a
     /// session that stopped.
     ids: std::sync::Mutex<HashMap<String, String>>,
@@ -464,6 +478,7 @@ impl Chat {
             write: Default::default(),
             waiting: Default::default(),
             statuses: Default::default(),
+            held: Default::default(),
             ids: std::sync::Mutex::new(ids),
             decisions: Default::default(),
             updates: tokio::sync::broadcast::channel(256).0,
@@ -653,6 +668,28 @@ impl Chat {
         }
     }
 
+    /// Right after the person stopped the session at `address`: a message waiting for it goes as soon as it's idle,
+    /// without waiting for the next read of the fleet. Its status is marked unknown (the node refuses a say while it
+    /// still works, and the message waits on), and delivery is tried every second for a few seconds.
+    pub fn stopped(self: &Arc<Self>, address: &str) {
+        let mut s = self.statuses.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(seen) = s.get_mut(address)
+            && seen.status == "working"
+        {
+            seen.status = "unknown".into();
+        }
+        drop(s);
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).remove(address);
+        let _ = self.updates.send(format!("@{address}"));
+        let me = self.clone();
+        tokio::spawn(async move {
+            for _ in 0..STOP_KICKS {
+                me.kick.notify_one();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+    }
+
     /// A status change (a `session.status` event's body, or a fleet session).
     pub fn saw(&self, address: &str, seen: Seen) {
         if let Some(id) = &seen.session_id
@@ -667,6 +704,7 @@ impl Chat {
             old.as_ref().map(|o| &o.status) != Some(&seen.status)
         };
         if changed {
+            self.held.lock().unwrap_or_else(|e| e.into_inner()).remove(address);
             let _ = self.updates.send(format!("@{address}"));
             if matches!(seen.status.as_str(), "idle" | "done") {
                 self.kick.notify_one();
@@ -858,9 +896,12 @@ impl Chat {
             let _ = self.change(space, folder, fail("this message can't be sent".into())).await;
             return;
         };
-        match self.seen(&to).map(|s| s.status) {
-            Some(s) if s == "idle" || s == "done" || s == "unknown" => {}
-            None => {}
+        // While it works too: Claude Code queues what's said until it can take it in. An agent that doesn't turns it
+        // away, and it's tried again once the session's status changes.
+        let status = self.seen(&to).map(|s| s.status);
+        match status.as_deref() {
+            Some("idle" | "done" | "unknown") | None => {}
+            Some("working") if !self.held.lock().unwrap_or_else(|e| e.into_inner()).contains(&to) => {}
             Some(_) => return,
         }
         // The page may have changed while it waited: it still has to name this session, believed.
@@ -903,7 +944,12 @@ impl Chat {
                     self.statuses.lock().unwrap_or_else(|e| e.into_inner()).insert(to.clone(), s);
                 }
             }
-            Said::Later(why) => tracing::debug!(%to, "a page message waits: {why}"),
+            Said::Later(why) => {
+                tracing::debug!(%to, "a page message waits: {why}");
+                if status.as_deref() == Some("working") {
+                    self.held.lock().unwrap_or_else(|e| e.into_inner()).insert(to.clone());
+                }
+            }
             Said::Refused(why) => {
                 tracing::info!(%to, "a page message was refused: {why}");
                 let _ = self.change(space, folder, fail(why)).await;

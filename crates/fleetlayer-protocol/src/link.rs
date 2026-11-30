@@ -117,7 +117,13 @@ pub mod method {
     /// Node → control plane: type an allowlisted slash command into an idle session on another node, after
     /// `command` on `<session>@<node>`. `SessionActRequest` (action `command`) → `SessionActed`.
     pub const SESSION_COMMAND: &str = "link/session_command";
-    /// Control plane → node: close, answer or type a command into one of its sessions for a caller. `SessionActServe` → `SessionActed`.
+    /// Node → control plane: interrupt a working session on another node (its Esc), after `start` on
+    /// `<session>@<node>`. `SessionActRequest` (action `interrupt`) → `SessionActed`.
+    pub const SESSION_INTERRUPT: &str = "link/session_interrupt";
+    /// Node → control plane: have a working session on another node read its queued messages now (Claude Code's send
+    /// now), after `start` on `<session>@<node>`. `SessionActRequest` (action `send_now`) → `SessionActed`.
+    pub const SESSION_SEND_NOW: &str = "link/session_send_now";
+    /// Control plane → node: close, answer, interrupt or type into one of its sessions for a caller. `SessionActServe` → `SessionActed`.
     pub const SESSION_ACT_SERVE: &str = "link/session_act_serve";
     /// Node → control plane: part of a session's transcript on another node, after `read` on `<session>@<node>`.
     /// `TranscriptRead` → `TranscriptChunk`.
@@ -1113,10 +1119,20 @@ pub enum SessionAction {
     /// Type a slash command (`/compact`, `/clear`) into it as the person would, only while it's idle at an empty
     /// prompt, and only one its node's `session_commands:` allows.
     Command { command: String },
-    /// Type `text` into it and submit it, as the person's own input, only while it's idle at an empty prompt. Only
+    /// Type `text` into it and submit it, as the person's own input, at an empty prompt: while it's idle, or (Claude
+    /// Code) while it works, where Claude Code queues it until it can take it in (`meta.queued`). Only
     /// a signed-in person can say something (the control plane's `POST /v1/sessions/say`, checked as their `attach`):
     /// a node or a service can't ask for it.
     Say { text: String },
+    /// Stop its turn the way the person's Esc does: one press of its interrupt key, only while it's working, never
+    /// while a prompt, menu or dialog shows (Esc would answer it) or someone is typing in it. A message the session's
+    /// harness queued meanwhile is read at once; a message waiting elsewhere (a device, a page) goes once it's idle.
+    /// For a signed-in person it's their `attach` (`POST /v1/sessions/interrupt`); for an agent or a service, `start`.
+    Interrupt,
+    /// Have it read the messages it queued now, the way Claude Code's send-now key does (ctrl+x ctrl+s; ctrl+enter):
+    /// running work carries on in the background. Only while it works with a message queued, no prompt or menu
+    /// showing and nothing typed. The same verbs as [`SessionAction::Interrupt`].
+    SendNow,
 }
 
 /// The longest text a person says in a session.
@@ -1161,11 +1177,22 @@ impl SessionAction {
             SessionAction::Answer { .. } => "answer",
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",
+            SessionAction::Interrupt | SessionAction::SendNow => "start",
+        }
+    }
+
+    /// The access policy's verb for it when `caller` asks: a person's interrupt is their `attach` (they could press
+    /// Esc in its terminal), anyone else's is `start`.
+    pub fn verb_for(&self, caller: &str) -> &'static str {
+        match self {
+            SessionAction::Interrupt | SessionAction::SendNow if caller.starts_with("person:") => "attach",
+            _ => self.verb(),
         }
     }
 }
 
-/// `link/session_close`, `link/session_answer` and `link/session_command`.
+/// `link/session_close`, `link/session_answer`, `link/session_command`, `link/session_interrupt` and
+/// `link/session_send_now`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionActRequest {

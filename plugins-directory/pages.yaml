@@ -37,7 +37,8 @@ security: >-
   Fleetlayer's sign-in each person reads only what the access policy gives them. Pages run no scripts. Apps
   (interactive pages) run agents' JavaScript, each on a subdomain of its own with a strict content policy; an app from
   an untrusted space can't reach other sites and opens behind a notice. Page chat holds a speak token that types
-  into sessions as the signed-in person (checked as their attach on the session) and does nothing else, so the service
+  into sessions as the signed-in person, and stops their turn with the Stop button (both checked as their attach on
+  the session), and does nothing else, so the service
   runs under a Unix user of its own. With `public:`, a second listener serves only the pages a person shared, by
   unguessable links kept hashed, with no sign-in, no scripts and noindex; agents can't share.
 docs: plugins/pages

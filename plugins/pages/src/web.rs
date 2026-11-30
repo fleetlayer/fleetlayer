@@ -61,6 +61,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/apps/{space}/{name}/icon", get(app_icon))
         .route("/_/chat/{space}/{folder}", get(chat_get).post(chat_post))
         .route("/_/chat/{space}/{folder}/resume", post(chat_resume))
+        .route("/_/chat/{space}/{folder}/stop", post(chat_stop))
         .route("/_/chat/{space}/{folder}/events", get(chat_events))
         .route("/_/share/{space}/{folder}", get(share_get).post(share_post))
         .route("/_/share/{space}/{folder}/unshare", post(share_unshare))
@@ -1329,6 +1330,29 @@ async fn chat_resume(
     }
 }
 
+/// The Stop button: interrupts the page's session as the person, as their Esc in it would (`POST
+/// /v1/sessions/interrupt`, checked as their `attach`), and sends what's waiting for it as soon as it's idle.
+async fn chat_stop(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+) -> Response {
+    let g = match chat_gate(&app, &headers, &space, &folder, true).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    match g.chat.control.interrupt(&g.person.sub, &g.session.address).await {
+        Ok(v) => {
+            g.chat.stopped(&g.session.address);
+            axum::Json(serde_json::json!({ "done": v["done"] })).into_response()
+        }
+        Err((409, e)) => json_error(StatusCode::CONFLICT, &e),
+        Err((403, e)) => json_error(StatusCode::FORBIDDEN, &e),
+        Err((429, e)) => json_error(StatusCode::TOO_MANY_REQUESTS, &e),
+        Err((_, e)) => json_error(StatusCode::BAD_GATEWAY, &e),
+    }
+}
+
 async fn chat_events(
     State(app): Ctx,
     headers: HeaderMap,
@@ -2470,6 +2494,7 @@ pub(crate) mod tests {
         let r = Router::new()
             .route("/v1/sessions/say", post(rec("say")))
             .route("/v1/sessions/resume", post(rec("resume")))
+            .route("/v1/sessions/interrupt", post(rec("interrupt")))
             .route(
                 "/v1/fleet",
                 axum::routing::get(|| async {
@@ -2556,7 +2581,19 @@ pub(crate) mod tests {
         origin: Option<&str>,
         body: serde_json::Value,
     ) -> Response {
-        let mut req = Request::post("/_/chat/personal/2026-11-27-qa")
+        post_chat_at(app, "", sid, token, origin, body).await
+    }
+
+    /// A post to the chat's API, or to one of its actions (`/stop`).
+    async fn post_chat_at(
+        app: &Arc<App>,
+        action: &str,
+        sid: &str,
+        token: Option<&str>,
+        origin: Option<&str>,
+        body: serde_json::Value,
+    ) -> Response {
+        let mut req = Request::post(format!("/_/chat/personal/2026-11-27-qa{action}"))
             .header(header::COOKIE, format!("{}={sid}", auth::COOKIE))
             .header(header::CONTENT_TYPE, "application/json");
         if let Some(t) = token {
@@ -2632,8 +2669,8 @@ pub(crate) mod tests {
         let r = post_chat(&app, &alice, Some(&token), Some("https://pages.example"), msg).await;
         assert_eq!(r.status(), StatusCode::OK, "{}", body(r).await);
         let chat = app.chat.clone().unwrap();
-        // Working: it waits.
-        chat.saw("review@agents", chat::Seen { status: "working".into(), session_id: Some("s-1".into()), since: None });
+        // Waiting on a prompt: it waits (while it works, it's said: Claude Code queues it).
+        chat.saw("review@agents", chat::Seen { status: "blocked".into(), session_id: Some("s-1".into()), since: None });
         chat.deliver(&app, "personal", "2026-11-27-qa").await;
         assert!(seen.lock().unwrap().is_empty());
         let h = chat.history("personal", "2026-11-27-qa");
@@ -2654,6 +2691,37 @@ pub(crate) mod tests {
         // What the browser sees never carries the person's ID or the line.
         let st = body(get(&app, "/_/chat/personal/2026-11-27-qa", Some(&alice)).await).await;
         assert!(!st.contains("p_1") && !st.contains("\"line\""), "{st}");
+    }
+
+    #[tokio::test]
+    async fn stop_interrupts_the_session_as_the_person_and_sends_whats_waiting_right_after() {
+        let (app, _d, seen) = chat_app(CHAT_PAGE).await;
+        let alice = person(&app, "p_1").await;
+        let token = chat_token(&alice);
+        let origin = Some("https://pages.example");
+        let chat = app.chat.clone().unwrap();
+        chat.saw("review@agents", chat::Seen { status: "working".into(), session_id: Some("s-1".into()), since: None });
+        let r =
+            post_chat(&app, &alice, Some(&token), origin, serde_json::json!({"text": "Look at the login page"})).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        // Only from the page, and only for someone who may attach to its session.
+        let r = post_chat_at(&app, "/stop", &alice, None, origin, serde_json::json!({})).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let bob = person(&app, "p_2").await;
+        let r = post_chat_at(&app, "/stop", &bob, Some(&chat_token(&bob)), origin, serde_json::json!({})).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert!(seen.lock().unwrap().is_empty());
+        let r = post_chat_at(&app, "/stop", &alice, Some(&token), origin, serde_json::json!({})).await;
+        assert_eq!(r.status(), StatusCode::OK, "{}", body(r).await);
+        let calls = seen.lock().unwrap().clone();
+        assert_eq!((calls[0].0.as_str(), calls[0].1.as_str()), ("interrupt", "p_1"));
+        assert_eq!(calls[0].2, serde_json::json!({"to": "review@agents"}));
+        // No longer believed to be working, so the waiting message is tried at once (the node refuses it while busy).
+        assert_eq!(chat.seen("review@agents").unwrap().status, "unknown");
+        chat.deliver(&app, "personal", "2026-11-27-qa").await;
+        let calls = seen.lock().unwrap().clone();
+        assert_eq!(calls[1].0, "say");
+        assert_eq!(chat.history("personal", "2026-11-27-qa")[0].state.as_deref(), Some("sent"));
     }
 
     #[tokio::test]
