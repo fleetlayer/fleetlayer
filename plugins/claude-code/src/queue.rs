@@ -172,6 +172,9 @@ fn read_agent(path: &PathBuf, agent: &str, f: &mut Followed) -> std::io::Result<
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
     let known = f.agents.get(agent).copied();
+    // Results in a transcript's first read were there before anything was asked of it: they count as before any
+    // prompt, or an earlier identical call already answered could be taken for the one now asking.
+    let seen = if known.is_some() { Timestamp::now() } else { Timestamp::UNIX_EPOCH };
     let (offset, mut skipping) = match known {
         Some((o, skipping)) if o <= len => (o, skipping),
         // A first read starts near the end, inside a line unless at the very start.
@@ -204,10 +207,12 @@ fn read_agent(path: &PathBuf, agent: &str, f: &mut Followed) -> std::io::Result<
     // Only whole lines. One that fills a whole read is skipped, or it would hold the transcript up for good.
     let end = match buf[start..].iter().rposition(|&c| c == b'\n') {
         Some(i) => start + i + 1,
-        None if buf.len() as u64 >= READ_MAX => {
+        // A line that fills a whole read from its start: too long, skipped.
+        None if buf.len() as u64 >= READ_MAX && start == 0 => {
             f.agents.insert(agent.to_string(), (offset + buf.len() as u64, true));
             return Ok(());
         }
+        // A line that began after a skipped one and runs past this read: read whole from its start next time.
         None => start,
     };
     for line in buf[start..end].split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
@@ -216,7 +221,7 @@ fn read_agent(path: &PathBuf, agent: &str, f: &mut Followed) -> std::io::Result<
             note_calls(f, line);
         }
         if has(b"\"tool_result\"") {
-            note_results(f, line);
+            note_results(f, line, seen);
         }
     }
     f.agents.insert(agent.to_string(), (offset + end as u64, skipping));
@@ -244,7 +249,7 @@ fn note_calls(f: &mut Followed, line: &[u8]) {
 
 /// The tool calls a user line carries results for (`"tool_use_id":"toolu_…"`), found without parsing the line: a
 /// tool result can be large. Inside a result's own text the quotes are escaped, so they don't match.
-fn note_results(f: &mut Followed, line: &[u8]) {
+fn note_results(f: &mut Followed, line: &[u8], seen: Timestamp) {
     const KEY: &[u8] = b"\"tool_use_id\":\"";
     let mut rest = line;
     while let Some(i) = rest.windows(KEY.len()).position(|w| w == KEY) {
@@ -253,7 +258,7 @@ fn note_results(f: &mut Followed, line: &[u8]) {
         if let Ok(id) = std::str::from_utf8(&rest[..end])
             && id.starts_with("toolu_")
         {
-            f.results.push_back((id.to_string(), Timestamp::now()));
+            f.results.push_back((id.to_string(), seen));
             while f.results.len() > CALLS_KEPT * 2 {
                 f.results.pop_front();
             }
@@ -302,6 +307,8 @@ struct Followed {
     agents: BTreeMap<String, (u64, bool)>,
 }
 
+/// How many subagents' read positions are kept per session.
+const AGENTS_KEPT: usize = 16;
 /// How many recent tool calls, and results, are kept per session.
 const CALLS_KEPT: usize = 32;
 /// An assistant line longer than this isn't read for its tool calls (a huge file written): its prompt keeps a made-up
@@ -378,9 +385,13 @@ impl Follower {
             if let Some(s) = started {
                 f.queue.since(*s);
             }
-            // A prompt a subagent raised: its call and result are in the subagent's own transcript. Only that
-            // subagent's is followed, and only while its prompt waits.
-            f.agents.retain(|a, _| agents.get(id) == Some(a));
+            // A prompt a subagent raised: its call and result are in the subagent's own transcript, followed while
+            // its prompt waits. Where each was read to is kept (a later prompt then reads only what's new, never
+            // old results again), for the latest few.
+            if f.agents.len() > AGENTS_KEPT {
+                let keep = agents.get(id).cloned();
+                f.agents.retain(|a, _| Some(a) == keep.as_ref());
+            }
             if let Some(agent) = agents.get(id) {
                 let file = p.with_extension("").join("subagents").join(format!("agent-{agent}.jsonl"));
                 if let Err(e) = read_agent(&file, agent, f) {
@@ -502,7 +513,7 @@ fn read_new(path: &PathBuf, f: &mut Followed) -> std::io::Result<()> {
             note_calls(f, &line);
         }
         if has(b"\"tool_result\"") {
-            note_results(f, &line);
+            note_results(f, &line, if first { Timestamp::UNIX_EPOCH } else { Timestamp::now() });
         }
         let prompt = has(b"\"type\":\"user\"") && !has(b"\"tool_result\"");
         if (has(b"\"queue-operation\"") || prompt)
@@ -736,15 +747,77 @@ mod tests {
             f.poll_watching(&running, find, &watch, &Unmatched::new(), &agents).1,
             [("s".to_string(), "toolu_9".to_string())]
         );
-        // The prompt gone, the subagent's transcript is let go.
-        f.poll_watching(
-            &running,
-            find,
-            &std::collections::HashMap::new(),
-            &Unmatched::new(),
-            &std::collections::HashMap::new(),
+    }
+
+    /// A subagent asks again for a command it already ran (and got approved): the earlier call's result, read on the
+    /// first read of its transcript or before, is never taken for the new prompt, even after an earlier prompt of its
+    /// went; only the new call is.
+    #[test]
+    fn a_subagents_earlier_identical_call_is_never_matched() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("s.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let dir = d.path().join("s").join("subagents");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sub = std::fs::File::create(dir.join("agent-a1.jsonl")).unwrap();
+        writeln!(sub, "{}", call_line("toolu_1", "cargo test")).unwrap();
+        writeln!(sub, "{}", result_line("toolu_1")).unwrap();
+        sub.flush().unwrap();
+        let mut f = Follower::default();
+        let agents = std::collections::HashMap::from([("s".to_string(), "a1".to_string())]);
+        let none = std::collections::HashMap::new();
+        // Its first read comes with the prompt: the old result counts as before it.
+        let at = Timestamp::now();
+        assert!(matched(&mut f, &path, &unmatched("cargo test", at), &agents).is_empty());
+        // That prompt goes; a new one for the same command comes, before its call's line is written.
+        assert!(matched(&mut f, &path, &Unmatched::new(), &none).is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let at = Timestamp::now();
+        assert!(matched(&mut f, &path, &unmatched("cargo test", at), &agents).is_empty(), "the old call isn't taken");
+        writeln!(sub, "{}", call_line("toolu_2", "cargo test")).unwrap();
+        sub.flush().unwrap();
+        assert_eq!(matched(&mut f, &path, &unmatched("cargo test", at), &agents), [m("toolu_2", false)]);
+    }
+
+    /// In a subagent's transcript already being followed: a line longer than a whole read is skipped (not stuck on),
+    /// and a complete line that runs past the end of the read after it is read whole next time, not skipped too: here
+    /// the result of the watched call, padded long.
+    #[test]
+    fn a_subagents_long_line_is_skipped_and_the_next_one_still_read() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("s.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let dir = d.path().join("s").join("subagents");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sub = std::fs::File::create(dir.join("agent-a1.jsonl")).unwrap();
+        writeln!(sub, "{}", call_line("toolu_5", "touch sub.txt")).unwrap();
+        sub.flush().unwrap();
+        let mut f = Follower::default();
+        let running = vec![("s".to_string(), None)];
+        let find = |_: &str| Some(path.clone());
+        let agents = std::collections::HashMap::from([("s".to_string(), "a1".to_string())]);
+        let watch = std::collections::HashMap::from([("s".to_string(), "toolu_5".to_string())]);
+        assert!(
+            f.poll_watching(&running, find, &watch, &Unmatched::new(), &agents).1.is_empty(),
+            "followed from its start"
         );
-        assert!(f.sessions["s"].agents.is_empty());
+        let big = format!("{{\"type\":\"user\",\"content\":\"{}\"}}", "x".repeat(READ_MAX as usize + 100));
+        writeln!(sub, "{big}").unwrap();
+        let result = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_5",
+            // Long enough to run past the end of the read that finds its start, short enough for one read of its own.
+            "content": "y".repeat(READ_MAX as usize - 200)}]}});
+        writeln!(sub, "{result}").unwrap();
+        sub.flush().unwrap();
+        let mut got = vec![];
+        for _ in 0..5 {
+            got = f.poll_watching(&running, find, &watch, &Unmatched::new(), &agents).1;
+            if !got.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(got, [("s".to_string(), "toolu_5".to_string())]);
     }
 
     /// A prompt's tool call gets its result (a question answered, or dismissed with Esc): the follower says so once.
