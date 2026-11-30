@@ -729,17 +729,19 @@ pub async fn pending_start(db: &Db, id: i64) -> anyhow::Result<Option<PendingSta
     Ok(row.as_ref().map(pending_row))
 }
 
-/// Starts to make now, every tenant: those queued (all of them when `all_queued`, after a restart), and those
-/// waiting whose approval request was decided, or that have waited `give_up_ms`.
+/// Starts to make now, every tenant: those queued (all of them when `all_queued`, after a restart; else those queued
+/// over a minute ago, which a failure on the way left behind), and those waiting whose approval request was decided,
+/// or that have waited `give_up_ms`.
 pub async fn starts_due(db: &Db, all_queued: bool, give_up_ms: i64) -> anyhow::Result<Vec<PendingStart>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {PENDING_COLUMNS} FROM subscriptions s WHERE start = 1 AND (
-             (start_state = 'queued' AND ?)
+             (start_state = 'queued' AND (? OR last_start_at <= ?))
              OR (start_state = 'waiting' AND (start_waiting_since <= ? OR EXISTS (
                  SELECT 1 FROM approvals a WHERE a.tenant = s.tenant AND a.id = s.start_approval
                  AND a.status != 'pending'))))"
     )))
     .bind(all_queued)
+    .bind(now_ms() - 60_000)
     .bind(now_ms() - give_up_ms)
     .fetch_all(db)
     .await?;

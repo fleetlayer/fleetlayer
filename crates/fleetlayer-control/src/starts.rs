@@ -226,7 +226,17 @@ fn bound(p: &PendingStart, node: &str, tab: &str, spec: &l::StartSpec) -> (Strin
 /// Make subscription `id`'s start, as far as it can go now: delivered to the session if it runs after all, started,
 /// left waiting for the person's approval, or failed, and recorded.
 async fn make(app: &App, id: i64) {
-    let Ok(Some(p)) = db::pending_start(&app.db, id).await else { return };
+    let p = match db::pending_start(&app.db, id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return,
+        // A busy database: ended as a failure if it can be; if not, the sweep makes it again in a minute.
+        Err(e) => {
+            tracing::warn!(subscription = id, "reading a subscription's start: {e}");
+            let _ =
+                db::start_ended(&app.db, id, Some(&format!("the control plane couldn't read the start: {e}"))).await;
+            return;
+        }
+    };
     let Some((tab, node)) = crate::route::split_target(&p.sub.target).map(|(t, n)| (t.to_string(), n.to_string()))
     else {
         return;
@@ -263,9 +273,18 @@ async fn make(app: &App, id: i64) {
     {
         return ended(Some("the person didn't approve the start within an hour".into())).await;
     }
+    // The event may be another of the session's subscriptions' (it came while this start waited): the prompt names
+    // the subscription the event is for, so the unsubscribe it suggests is the right one.
+    let subjects: Vec<&str> = event.subject.as_deref().into_iter().collect();
+    let mine = p.sub.channel == event.channel && p.sub.subject.as_deref().is_none_or(|x| subjects.contains(&x));
+    let subject = if mine {
+        p.sub.subject.clone()
+    } else {
+        subscription_subject(app, &p.tenant, &event.channel, &subjects, &p.sub.target).await
+    };
     let prompt = first_prompt(
-        &p.sub.channel,
-        p.sub.subject.as_deref(),
+        &event.channel,
+        subject.as_deref(),
         &p.sub.target,
         &source,
         &crate::route::render_event(&event, &source),
@@ -284,6 +303,28 @@ async fn make(app: &App, id: i64) {
         }
         Err(e) => ended(Some(e.message)).await,
     }
+}
+
+/// The subject of `target`'s first start subscription on `channel` the event's `subjects` match (None: the whole
+/// channel).
+async fn subscription_subject(
+    app: &App,
+    tenant: &str,
+    channel: &str,
+    subjects: &[&str],
+    target: &str,
+) -> Option<String> {
+    db::subscriptions(&app.db, tenant)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|s| {
+            s.target == target
+                && s.channel == channel
+                && s.start.is_some()
+                && s.subject.as_deref().is_none_or(|x| subjects.contains(&x))
+        })
+        .and_then(|s| s.subject)
 }
 
 async fn event_and_source(app: &App, id: Option<i64>) -> anyhow::Result<Option<(Event, String)>> {
@@ -784,6 +825,72 @@ mod tests {
         tokio::spawn(run(app.clone()));
         assert_eq!(starts(&node, 1).await.len(), 1);
         assert_eq!(state(&app).await.0, None);
+    }
+
+    #[tokio::test]
+    async fn a_start_left_queued_by_a_failure_is_made_by_the_sweep() {
+        let (app, node) = fleet_stopped(AUTONOMOUS).await;
+        db::subscribe(&app.db, "default", &subscription(Some("/srv"))).await.unwrap();
+        crate::route::publish(&app, "default", event(1), "sentry webhook").await.unwrap();
+        // Queued over a minute ago, and nothing in memory making it (a failure on the way, without a restart).
+        sqlx::query("UPDATE subscriptions SET last_start_at = ?")
+            .bind(db::now_ms() - 61_000)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        if let Some(rx) = app.links.starts.rx.lock().unwrap().as_mut() {
+            while rx.try_recv().is_ok() {}
+        }
+        let id = state(&app).await.3;
+        app.links.starts.done(id);
+        let due = db::starts_due(&app.db, false, APPROVAL_WAIT_MS).await.unwrap();
+        assert_eq!(due.len(), 1, "a later pass, not only the first, picks it up");
+        // A start just queued isn't taken by a later pass: it's being made.
+        sqlx::query("UPDATE subscriptions SET last_start_at = ?").bind(db::now_ms()).execute(&app.db).await.unwrap();
+        assert!(db::starts_due(&app.db, false, APPROVAL_WAIT_MS).await.unwrap().is_empty());
+        sqlx::query("UPDATE subscriptions SET last_start_at = ?")
+            .bind(db::now_ms() - 61_000)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        tokio::spawn(run(app.clone()));
+        assert_eq!(starts(&node, 1).await.len(), 1);
+        assert_eq!(state(&app).await.0, None);
+    }
+
+    #[tokio::test]
+    async fn the_first_prompt_names_the_subscription_its_event_is_for() {
+        let (app, node) = fleet("version: 2\ndefault: allow\n").await;
+        db::subscribe(&app.db, "default", &subscription(Some("/srv"))).await.unwrap();
+        let ci = Subscription {
+            channel: "ci".into(),
+            subject: Some("o/r@main".into()),
+            target: "sentry-errors@infra".into(),
+            start: Some(StartWith { cwd: Some("/srv".into()), ..Default::default() }),
+        };
+        db::subscribe(&app.db, "default", &ci).await.unwrap();
+        publish(&app, 1).await;
+        for _ in 0..100 {
+            if state(&app).await.0.as_deref() == Some("waiting") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (_, _, request, id) = state(&app).await;
+        // While errors' start waits, a CI result comes for the other subscription: the start carries it.
+        let mut ci_event = event(2);
+        (ci_event.channel, ci_event.subject, ci_event.summary) =
+            ("ci".into(), Some("o/r@main".into()), "CI failed".into());
+        crate::route::publish(&app, "default", ci_event, "github webhook").await.unwrap();
+        crate::approvals::decide(&app.db, "default", &request.unwrap(), true, None, "person:nathan").await.unwrap();
+        make(&app, id).await;
+        let prompt = starts(&node, 1).await[0]["prompt"].as_str().unwrap().to_string();
+        assert!(prompt.contains("its subscription to ci (subject o/r@main)"), "{prompt}");
+        assert!(prompt.contains("fleetlayer unsubscribe ci --subject o/r@main"), "{prompt}");
+        assert!(
+            prompt.contains("CI failed") && prompt.contains("Message from github webhook via Fleetlayer:"),
+            "{prompt}"
+        );
     }
 
     #[test]

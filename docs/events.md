@@ -42,8 +42,11 @@ fleetlayer subscriptions                                                     # "
   of it.
 - **Renamed, or already back:** a session that was renamed since gets the event by its ID instead of being started
   again, and so does one another subscription (or its person) brought back meanwhile.
-- **Restarts:** a start waits in its subscription's row, so one the control plane was making when it stopped is made
-  when it comes back. Starts run one at a time per node.
+- **Restarts and failures:** a start waits in its subscription's row, so one the control plane was making when it
+  stopped is made when it comes back, and one a failure on the way left behind is made within a minute. Starts run one
+  at a time per node.
+- **Which subscription it names:** the first prompt names the subscription its event is for (a start waiting for one
+  subscription can carry a newer event of another of the session's), with the unsubscribe for that one.
 - **Who started it:** `fleetlayer fleet` shows `-@<node>` by way of `subscription`, and nobody gets done notices
   (`fleetlayer watch --session` for a session that wants to know).
 - **Closing it doesn't stop it.** The next event brings it back: `fleetlayer session close` says so, with the command
