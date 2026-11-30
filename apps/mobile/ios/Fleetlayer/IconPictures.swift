@@ -2,6 +2,7 @@ import FleetlayerCore
 import PhotosUI
 import SwiftUI
 import UIKit
+import WebKit
 
 /// Pictures saved to use as icons (a logo from the photo library, a website's own icon). They stay on this phone.
 enum IconPictures {
@@ -58,9 +59,13 @@ enum IconPictures {
             var request = URLRequest(url: url)
             request.timeoutInterval = 8
             guard url.scheme == "https", let (data, answer) = try? await session.data(for: request),
-                (answer as? HTTPURLResponse)?.statusCode == 200, data.count < 2_000_000, UIImage(data: data) != nil
+                (answer as? HTTPURLResponse)?.statusCode == 200, data.count < 2_000_000
             else { return nil }
-            return data
+            if UIImage(data: data) != nil { return data }
+            // Many sites have only a drawing (SVG), which the system can't read as a picture.
+            let kind = (answer as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+            guard kind.contains("svg") || url.path.lowercased().hasSuffix(".svg"), data.count < 300_000 else { return nil }
+            return await SVGPicture.png(of: data)
         }
         var found: [(url: URL, rank: Int)] = []
         var page = URLRequest(url: base)
@@ -89,7 +94,7 @@ enum IconPictures {
             }
         }
         var tries = found.sorted { $0.rank > $1.rank }.map(\.url)
-        tries += ["apple-touch-icon.png", "favicon.png", "favicon.ico"].compactMap { URL(string: $0, relativeTo: base)?.absoluteURL }
+        tries += ["apple-touch-icon.png", "favicon.png", "favicon.ico", "favicon.svg"].compactMap { URL(string: $0, relativeTo: base)?.absoluteURL }
         for url in tries.prefix(8) {
             if let data = await get(url) { return data }
         }
@@ -174,4 +179,62 @@ struct AddPicture: View {
             added(name)
         }
     }
+}
+
+/// Draws an SVG as a PNG, 192 points a side, in a web view that runs no scripts and loads nothing else.
+@MainActor
+private final class SVGPicture: NSObject, WKNavigationDelegate {
+    private var loaded: CheckedContinuation<Bool, Never>?
+
+    static func png(of svg: Data) async -> Data? {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first else { return nil }
+        let settings = WKWebViewConfiguration()
+        settings.defaultWebpagePreferences.allowsContentJavaScript = false
+        settings.websiteDataStore = .nonPersistent()
+        let side: CGFloat = 192
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: side, height: side), configuration: settings)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        // Or the page is pushed down by the status bar's height and its foot is cut off.
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.scrollView.isScrollEnabled = false
+        // It draws only when it's in a window: under everything else, where it's never seen.
+        window.insertSubview(view, at: 0)
+        defer { view.removeFromSuperview() }
+        let drawer = SVGPicture()
+        view.navigationDelegate = drawer
+        // As an image, so nothing inside the drawing can run or fetch anything.
+        let page = """
+            <meta name="viewport" content="width=\(Int(side)), initial-scale=1"><style>html,body{margin:0;background:transparent}
+            img{width:\(Int(side))px;height:\(Int(side))px;object-fit:contain;display:block}</style>
+            <img src="data:image/svg+xml;base64,\(svg.base64EncodedString())">
+            """
+        let fine = await withCheckedContinuation { waiting in
+            drawer.loaded = waiting
+            view.loadHTMLString(page, baseURL: nil)
+            Task {
+                try? await Task.sleep(for: .seconds(5))
+                drawer.finish(false)
+            }
+        }
+        guard fine else { return nil }
+        // A moment for the image itself to be drawn after the page has loaded.
+        try? await Task.sleep(for: .milliseconds(150))
+        let shot = WKSnapshotConfiguration()
+        shot.rect = CGRect(x: 0, y: 0, width: side, height: side)
+        return await withCheckedContinuation { waiting in
+            view.takeSnapshot(with: shot) { image, _ in waiting.resume(returning: image?.pngData()) }
+        }
+    }
+
+    private func finish(_ fine: Bool) {
+        loaded?.resume(returning: fine)
+        loaded = nil
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(true) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(false) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish(false) }
 }

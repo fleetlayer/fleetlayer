@@ -9,9 +9,6 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    NavigationLink("Claude usage") { UsageView() }
-                }
-                Section {
                     NavigationLink("Status marks") { MarkSettings() }
                     NavigationLink("Icons") { IconSettings() }
                     Picker("Theme", selection: $model.settings.theme) {
@@ -177,13 +174,13 @@ struct MachinesView: View {
                     Section(machine) {
                         ForEach(machines[machine] ?? []) { node in
                             let count = model.fleet.sessions.count { $0.node == node.name }
-                            HStack(spacing: 10) {
+                            HStack(spacing: Measure.rowGap(compact)) {
                                 Circle().fill(node.online == false ? Color.secondary.opacity(0.4) : Color.green)
-                                    .frame(width: 9, height: 9)
-                                VStack(alignment: .leading, spacing: compact ? 0 : 2) {
-                                    Text(node.name).font(compact ? .callout : .body)
+                                    .frame(width: Measure.mark(compact), height: Measure.mark(compact))
+                                VStack(alignment: .leading, spacing: Measure.lineGap(compact)) {
+                                    Text(node.name).font(Measure.name(compact))
                                     Text([node.user, node.version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " · "))
-                                        .font(compact ? .caption2 : .caption).foregroundStyle(.secondary)
+                                        .font(Measure.detail(compact)).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 if node.online == false {
@@ -192,35 +189,15 @@ struct MachinesView: View {
                                     Text("\(count)").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
                                 }
                             }
-                            .listRowInsets(compact ? EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16) : nil)
+                            .padding(.vertical, Measure.rowPadding(compact))
+                            .listRowInsets(Measure.rowInsets(compact))
                         }
                     }
                 }
             }
             .overlay { if model.fleet.nodes.isEmpty { ContentUnavailableView("No machines", systemImage: "desktopcomputer") } }
-            .environment(\.defaultMinListRowHeight, compact ? 36 : 44)
+            .listMeasures(compact: compact)
             .topTitle("Machines")
         }
-    }
-}
-
-extension View {
-    /// A screen's name at the very top of it, with the list close under: the system's large title sits a bar's
-    /// height further down.
-    func topTitle(_ title: String) -> some View {
-        self
-            .contentMargins(.top, 6, for: .scrollContent)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Text(title).font(.largeTitle.bold())
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 4)
-                    .padding(.bottom, 10)
-                    .background(Color(.systemGroupedBackground))
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .navigationBar)
     }
 }

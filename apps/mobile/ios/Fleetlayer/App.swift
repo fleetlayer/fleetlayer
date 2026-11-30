@@ -27,6 +27,7 @@ struct FleetlayerApp: App {
                     TabView(selection: Binding(get: { tab == 0 ? 1 : tab }, set: { tab = $0 })) {
                         SessionsView().tabItem { Label("Sessions", systemImage: "bubble.left.and.text.bubble.right") }.tag(1)
                         MachinesView().tabItem { Label("Machines", systemImage: "desktopcomputer") }.tag(2)
+                        NavigationStack { UsageView() }.tabItem { Label("Usage", systemImage: "gauge.with.needle") }.tag(4)
                         SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
                     }
                 }

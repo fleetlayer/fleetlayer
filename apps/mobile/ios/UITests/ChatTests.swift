@@ -233,8 +233,7 @@ final class ChatTests: XCTestCase {
 
     func testClaudeUsageShowsEachAccountsAllowances() {
         app.navigationBars.buttons.firstMatch.tap()
-        app.tabBars.buttons["Settings"].tap()
-        app.buttons["Claude usage"].tap()
+        app.tabBars.buttons["Usage"].tap()
         XCTAssertTrue(text("sam@example.com").waitForExistence(timeout: 4))
         XCTAssertTrue(text("sam.work@example.com").exists)
         XCTAssertTrue(text("63%").exists, "the week's figure isn't shown")

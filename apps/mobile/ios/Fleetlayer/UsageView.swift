@@ -34,8 +34,7 @@ struct UsageView: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .navigationTitle("Claude usage")
-        .navigationBarTitleDisplayMode(.inline)
+        .topTitle("Usage")
         .refreshable { await load() }
         .task { await load() }
     }

@@ -1341,6 +1341,19 @@ managers, machines that sleep.
   text sees two messages. Solved by leaving that last line out of a message's words, for pairing and for display, and
   showing the client's own copy of the pictures over it. Lives in `apps/mobile/core/Sources/FleetlayerCore/Conversation.swift`
   (`spoken`).
+- **A website whose only icon is an SVG.** New sites built from a starter template often link one `favicon.svg` and
+  nothing else, and iOS can't read an SVG as a picture. Solved by drawing it in a web view that's in the window but
+  under everything (it draws nothing otherwise), as an `<img>` with scripts off so nothing in the drawing runs or
+  fetches, then taking a snapshot. The scroll view's `contentInsetAdjustmentBehavior` must be `.never`, or the page is
+  pushed down by the status bar and the drawing's foot is cut off. Lives in `apps/mobile/ios/Fleetlayer/IconPictures.swift`
+  (`SVGPicture`).
+- **Context menus on several things inside one SwiftUI list row.** In a `List` or `Form` row, a long press on any of
+  them opens the row's first context menu, so "Remove" on the third picture removed the first. Solved with a long-press
+  gesture on each item and a confirmation dialog in place of the menus. Lives in `apps/mobile/ios/Fleetlayer/Icons.swift`
+  (`RemovesPicture`).
+- **One set of layout measures for an app's screens.** Each new screen placed its title and sized its rows by its own
+  numbers, so titles sat at different heights and two lists had different row heights. Solved with one file of rules
+  and measures that every tab's title and every list row reads. Lives in `apps/mobile/ios/Fleetlayer/Design.swift`.
 
 ## Retrying a queued request without queueing it twice
 

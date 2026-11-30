@@ -91,7 +91,7 @@ struct IconEditor: View {
                     Section {
                         if !model.settings.pictures.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 12) {
+                                HStack(spacing: 8) {
                                     ForEach(model.settings.pictures, id: \.self) { picture in
                                         Button {
                                             image = picture
@@ -106,14 +106,11 @@ struct IconEditor: View {
                                                 }
                                         }
                                         .buttonStyle(.plain)
+                                        // Five and a half to a row: half a picture at the edge says there are more.
+                                        .containerRelativeFrame(.horizontal, count: 11, span: 2, spacing: 8)
                                         .accessibilityLabel("Picture")
                                         .accessibilityAddTraits(image == picture ? .isSelected : [])
-                                        .contextMenu {
-                                            Button("Remove", systemImage: "trash", role: .destructive) {
-                                                if image == picture { image = nil }
-                                                model.removePicture(picture)
-                                            }
-                                        }
+                                        .removesPicture(picture) { if image == picture { image = nil } }
                                     }
                                 }
                                 .padding(.vertical, 2)
@@ -369,9 +366,7 @@ struct IconSettings: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 5), spacing: 12) {
                         ForEach(model.settings.pictures, id: \.self) { picture in
                             IconView(choice: IconChoice(image: picture), size: 52)
-                                .contextMenu {
-                                    Button("Remove", systemImage: "trash", role: .destructive) { model.removePicture(picture) }
-                                }
+                                .removesPicture(picture)
                         }
                     }
                     .padding(.vertical, 4)
@@ -457,5 +452,36 @@ private struct RuleEditor: View {
                 }
             }
         }
+    }
+}
+
+/// A long press on a saved picture offers to remove it. Not a context menu: inside a list's row, every context
+/// menu opens as the row's first one, so the menu on the third picture removed the first.
+private struct RemovesPicture: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let picture: String
+    let removed: () -> Void
+    @State private var asking = false
+
+    func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                asking = true
+            })
+            .confirmationDialog("Remove this picture?", isPresented: $asking, titleVisibility: .visible) {
+                Button("Remove", role: .destructive) {
+                    removed()
+                    model.removePicture(picture)
+                }
+            } message: {
+                Text("Sessions and rules that use it lose their icon.")
+            }
+    }
+}
+
+extension View {
+    fileprivate func removesPicture(_ picture: String, removed: @escaping () -> Void = {}) -> some View {
+        modifier(RemovesPicture(picture: picture, removed: removed))
     }
 }
