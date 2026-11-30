@@ -629,30 +629,149 @@ pub async fn starting(db: &Db, tenant: &str, target: &str) -> anyhow::Result<Vec
     Ok(subscriptions(db, tenant).await?.into_iter().filter(|s| s.target == target && s.start.is_some()).collect())
 }
 
-/// Take subscription `id`'s start slot: true when it last started its session over `every_ms` ago (or never), and
-/// now owns this start. One statement, so two events at once never both start it.
-pub async fn claim_start(db: &Db, id: i64, every_ms: i64) -> anyhow::Result<bool> {
+/// Take a start of `target` for subscription `id`, carrying event `event_id`: true when none of the target's start
+/// subscriptions started it within `every_ms` or is making a start now, so this one is queued. One statement, so two
+/// events at once, or two subscriptions of one session, never both start it.
+pub async fn claim_start(
+    db: &Db,
+    tenant: &str,
+    id: i64,
+    target: &str,
+    event_id: i64,
+    every_ms: i64,
+) -> anyhow::Result<bool> {
     let now = now_ms();
     let r = sqlx::query(
-        "UPDATE subscriptions SET last_start_at = ?, starts = starts + 1
-         WHERE id = ? AND start = 1 AND (last_start_at IS NULL OR last_start_at <= ?)",
+        "UPDATE subscriptions SET last_start_at = ?, starts = starts + 1, start_state = 'queued', start_event_id = ?,
+         start_approval = NULL, start_waiting_since = NULL
+         WHERE id = ? AND start = 1 AND NOT EXISTS (
+             SELECT 1 FROM subscriptions o WHERE o.tenant = ? AND o.target = ? AND o.start = 1
+             AND (o.start_state IS NOT NULL OR (o.last_start_at IS NOT NULL AND o.last_start_at > ?)))",
     )
     .bind(now)
+    .bind(event_id)
     .bind(id)
+    .bind(tenant)
+    .bind(target)
     .bind(now - every_ms)
     .execute(db)
     .await?;
     Ok(r.rows_affected() > 0)
 }
 
-/// How subscription `id`'s start went: an error is kept with its time; a success clears the last one.
-pub async fn start_ended(db: &Db, id: i64, error: Option<&str>) -> anyhow::Result<()> {
-    sqlx::query("UPDATE subscriptions SET last_start_error = ?, last_start_error_at = ? WHERE id = ?")
-        .bind(error.map(|e| e.chars().take(1000).collect::<String>()))
-        .bind(error.map(|_| now_ms()))
+/// A start in the making for one of `target`'s subscriptions: `(subscription id, state)`, and the newest event made its
+/// first prompt, so the one that starts it, once approved, is the latest.
+pub async fn start_in_making(
+    db: &Db,
+    tenant: &str,
+    target: &str,
+    event_id: i64,
+) -> anyhow::Result<Option<(i64, String)>> {
+    let row = sqlx::query(
+        "SELECT id, start_state FROM subscriptions WHERE tenant = ? AND target = ? AND start = 1
+         AND start_state IS NOT NULL LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(target)
+    .fetch_optional(db)
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    let id: i64 = r.get(0);
+    sqlx::query("UPDATE subscriptions SET start_event_id = MAX(COALESCE(start_event_id, 0), ?) WHERE id = ?")
+        .bind(event_id)
         .bind(id)
         .execute(db)
         .await?;
+    Ok(Some((id, r.get(1))))
+}
+
+/// A start in the making, as its row holds it.
+#[derive(Debug, Clone)]
+pub struct PendingStart {
+    pub id: i64,
+    pub tenant: String,
+    pub sub: Subscription,
+    pub state: String,
+    pub event_id: Option<i64>,
+    pub approval: Option<String>,
+    pub waiting_since: Option<i64>,
+}
+
+const PENDING_COLUMNS: &str = "id, tenant, channel, subject, target, start, start_cwd, start_harness, starts, \
+    last_start_at, last_start_error, last_start_error_at, start_state, start_event_id, start_approval, \
+    start_waiting_since";
+
+fn pending_row(r: &sqlx::sqlite::SqliteRow) -> PendingStart {
+    PendingStart {
+        id: r.get("id"),
+        tenant: r.get("tenant"),
+        sub: Subscription {
+            channel: r.get("channel"),
+            subject: r.get("subject"),
+            target: r.get("target"),
+            start: start_with(r),
+        },
+        state: r.get("start_state"),
+        event_id: r.get("start_event_id"),
+        approval: r.get("start_approval"),
+        waiting_since: r.get("start_waiting_since"),
+    }
+}
+
+/// Subscription `id`'s start in the making, if it has one.
+pub async fn pending_start(db: &Db, id: i64) -> anyhow::Result<Option<PendingStart>> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {PENDING_COLUMNS} FROM subscriptions WHERE id = ? AND start = 1 AND start_state IS NOT NULL"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.as_ref().map(pending_row))
+}
+
+/// Starts to make now, every tenant: those queued (all of them when `all_queued`, after a restart), and those
+/// waiting whose approval request was decided, or that have waited `give_up_ms`.
+pub async fn starts_due(db: &Db, all_queued: bool, give_up_ms: i64) -> anyhow::Result<Vec<PendingStart>> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {PENDING_COLUMNS} FROM subscriptions s WHERE start = 1 AND (
+             (start_state = 'queued' AND ?)
+             OR (start_state = 'waiting' AND (start_waiting_since <= ? OR EXISTS (
+                 SELECT 1 FROM approvals a WHERE a.tenant = s.tenant AND a.id = s.start_approval
+                 AND a.status != 'pending'))))"
+    )))
+    .bind(all_queued)
+    .bind(now_ms() - give_up_ms)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(pending_row).collect())
+}
+
+/// Subscription `id`'s start waits for the person to approve request `approval`.
+pub async fn start_waits(db: &Db, id: i64, approval: Option<&str>) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE subscriptions SET start_state = 'waiting', start_approval = ?,
+         start_waiting_since = COALESCE(start_waiting_since, ?) WHERE id = ?",
+    )
+    .bind(approval)
+    .bind(now_ms())
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// How subscription `id`'s start went: an error is kept with its time; a success clears the last one. Either way the
+/// start in the making is done.
+pub async fn start_ended(db: &Db, id: i64, error: Option<&str>) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE subscriptions SET last_start_error = ?, last_start_error_at = ?, start_state = NULL,
+         start_event_id = NULL, start_approval = NULL, start_waiting_since = NULL WHERE id = ?",
+    )
+    .bind(error.map(|e| e.chars().take(1000).collect::<String>()))
+    .bind(error.map(|_| now_ms()))
+    .bind(id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

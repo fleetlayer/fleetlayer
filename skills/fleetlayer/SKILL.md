@@ -138,7 +138,7 @@ fleetlayer unsubscribe infrastructure-alerts
 - **A session that should come back for its events** (it owns a project's errors, a branch's CI):
   `fleetlayer subscribe errors --subject <project> --start --cwd <folder>`. An event that comes while it isn't running
   starts it (resumes its newest session in that folder, or starts a fresh one there) with the event as its first
-  prompt, at most once in ten minutes; it then reads the rest with `fleetlayer events`. Give it a `--subject`, or a
+  prompt (marked as outside data), at most once in ten minutes; it then reads the rest with `fleetlayer events`. Give it a `--subject`, or a
   busy channel brings it back every ten minutes. Closing it doesn't stop that: `fleetlayer unsubscribe … --target <tab>@<node>` does
   (`fleetlayer session close` prints the command).
 - Subscribe only to what your work needs, and unsubscribe when the work is done. Nothing is queued: an event that

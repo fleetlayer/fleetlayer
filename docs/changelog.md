@@ -27,7 +27,9 @@ Most releases need only the installer or a node's own update. These need more, o
   an event that comes while the session isn't running (closed, or its machine restarted) starts it, resuming its
   newest session in that folder or starting a fresh one, with the event as its first prompt. At most once in ten
   minutes; events in between wait in `fleetlayer events`. It's a start by the session's own node under the access
-  policy, recorded as started by `-@<node>` (subscription) with no done notices. `fleetlayer session close` says when a
+  policy, recorded as started by `-@<node>` (subscription) with no done notices. Under Fleetlayer's default
+  approvals the person is asked once per subscription and session, and the start goes ahead with the newest event once
+  approved; a renamed session gets the event by its ID; a start survives a control plane restart. `fleetlayer session close` says when a
   subscription will start the session again, and `fleetlayer subscriptions` and `/healthz` show starts that fail.
   ([Events](events.md#subscriptions-that-start-their-session))
 

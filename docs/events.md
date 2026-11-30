@@ -29,14 +29,21 @@ fleetlayer subscriptions                                                     # "
   in that folder (tab names get reused for unrelated work); with none, or one its harness can't resume any more, a new
   session starts in `--cwd` with that node's usual arguments for the harness (`--harness claude|codex`). Without
   `--cwd`, the tab's newest session wherever it worked, and nothing starts when there isn't one.
-- **How often:** at most once in ten minutes per subscription. Events in between are kept as missed, and the first
-  prompt tells the session to read them with `fleetlayer events`. A `--start` subscription without `--subject` on a busy
+- **How often:** at most once in ten minutes per session, however many of its subscriptions an event matches. Events in
+  between are kept as missed, and the first prompt tells the session to read them with `fleetlayer events`. A `--start` subscription without `--subject` on a busy
   channel can bring a session back every ten minutes: give it a subject.
 - **Who decides:** it's a start by the session's own node (`-@<node>`), since only a session's node can subscribe it,
-  through the ordinary start path: limits, the access policy's `start`, approvals and the audit log. Fleetlayer's
-  default approvals ask the person before each start (held 10 minutes); a fleet with `ask: []` never asks.
+  through the ordinary start path: limits, the access policy's `start`, approvals and the audit log. Under Fleetlayer's
+  default approvals the person is asked once, for the subscription and the session it starts or resumes (never per
+  event); the start waits up to an hour, and once it's approved it goes ahead with the newest event (the approval holds
+  10 minutes). A fleet with `ask: []` never asks.
 - **What it reads first:** a line saying Fleetlayer started it because an event arrived for its subscription, how to
-  catch up and how to unsubscribe, then the event as outside data.
+  catch up and how to unsubscribe, then the event under its sender's name, marked as outside data like any delivery
+  of it.
+- **Renamed, or already back:** a session that was renamed since gets the event by its ID instead of being started
+  again, and so does one another subscription (or its person) brought back meanwhile.
+- **Restarts:** a start waits in its subscription's row, so one the control plane was making when it stopped is made
+  when it comes back. Starts run one at a time per node.
 - **Who started it:** `fleetlayer fleet` shows `-@<node>` by way of `subscription`, and nobody gets done notices
   (`fleetlayer watch --session` for a session that wants to know).
 - **Closing it doesn't stop it.** The next event brings it back: `fleetlayer session close` says so, with the command

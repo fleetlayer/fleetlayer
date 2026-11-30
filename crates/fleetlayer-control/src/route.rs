@@ -176,7 +176,20 @@ pub async fn start_session_via(
         ));
     }
     let caller = format!("{}@{from_node}", t.caller);
-    start_checked(app, tenant, &caller, t, via).await
+    start_checked(app, tenant, &caller, t, via, None).await
+}
+
+/// A start a subscription makes (`starts.rs`), by `-@<node>`: its approval is bound to `bound` (what the person
+/// approves: the subscription, and the session it starts or resumes, never the event in its first prompt, which each
+/// event changes), so once approved, the next try with the newest event goes ahead.
+pub async fn start_for_subscription(
+    app: &App,
+    tenant: &str,
+    t: l::SessionStart,
+    bound: (String, String),
+) -> Result<l::SessionStarted, RpcError> {
+    let caller = format!("-@{}", t.node);
+    start_checked(app, tenant, &caller, t, "subscription", Some(bound)).await
 }
 
 /// A signed-in person resumes a session by its ID (`POST /v1/sessions/resume`, a delegate token naming them, as a
@@ -204,7 +217,7 @@ pub async fn resume_as_person(
         caller: String::new(),
         justification: None,
     };
-    start_checked(app, tenant, person, t, "resume").await
+    start_checked(app, tenant, person, t, "resume", None).await
 }
 
 /// Start or resume for `caller` (`<tab>@<node>`, `plugin:<name>@<node>` or `person:<handle>`), once its name is known
@@ -215,6 +228,7 @@ async fn start_checked(
     caller: &str,
     t: l::SessionStart,
     via: &str,
+    bound: Option<(String, String)>,
 ) -> Result<l::SessionStarted, RpcError> {
     let caller = caller.to_string();
     // A resume may not name its tab: the policy sees the session ID in its place.
@@ -222,7 +236,7 @@ async fn start_checked(
     let target = format!("{name}@{}", t.node);
     // A start past its limits is refused before anything is asked or an approval spent.
     crate::authz::start_limit_check(app, tenant, &caller, &target).await?;
-    let to_spend = check_start(app, tenant, &caller, &target, &t).await?;
+    let to_spend = check_start(app, tenant, &caller, &target, &t, bound).await?;
     let record = crate::authz::reserve_start(app, tenant, &caller, &target).await?;
     if !crate::approvals::spend_all(&app.db, tenant, &to_spend).await.map_err(RpcError::internal)? {
         crate::authz::start_failed(app, record).await;
@@ -314,10 +328,11 @@ async fn check_start(
     caller: &str,
     target: &str,
     t: &l::SessionStart,
+    bound: Option<(String, String)>,
 ) -> Result<Vec<String>, RpcError> {
     let why = t.justification.as_deref();
     let names = crate::authz::session_names(app, tenant, target).await;
-    let (hash, detail) = start_spec(t);
+    let (hash, detail) = bound.unwrap_or_else(|| start_spec(t));
     let call = || crate::authz::CallContext { args_hash: &hash, detail: Some(&detail), audit: Some(&detail) };
     let mut to_spend = vec![];
     // A resume is decided as a start of the session it resumes, under that session's own names, as well as of the tab
@@ -1024,7 +1039,7 @@ pub async fn publish_matching(
         let mut r = deliver_event(app, tenant, id, &e, source, target).await;
         // A session that isn't running, with a subscription that starts it: started, the event its first prompt.
         if !r.ok
-            && let Some(note) = crate::starts::after_missed(app, tenant, &e, source, &subjects, &r.target).await
+            && let Some(note) = crate::starts::after_missed(app, tenant, id, &e, &subjects, &r.target).await
         {
             r.error = Some(match r.error.take() {
                 Some(err) => format!("{err}; {note}"),

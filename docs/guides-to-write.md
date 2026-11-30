@@ -732,8 +732,11 @@ managers, machines that sleep.
   its events waited unread. Solved with `fleetlayer subscribe … --start` (`crates/fleetlayer-control/src/starts.rs`,
   `docs/events.md`). Design reasons: the start is the session's own node's (`-@<node>`: only a node subscribes its own
   sessions), through the ordinary start path, so the policy, approvals and audit apply; it starts only a session that
-  isn't running on a linked node (never a busy or blocked one); once in ten minutes, the rest read with `fleetlayer
-  events`; a resume only of a session that worked in the subscription's folder, since tab names get reused. Footguns:
+  isn't running on a linked node (never a busy or blocked one); once in ten minutes per session, the rest read with
+  `fleetlayer events`; the approval is bound to the subscription and session, not the prompt (each event changes the
+  prompt, so an approval bound to it never matched the next try), and the waiting start retries only once its request
+  is decided; the event is labelled with its sender and marked as outside data (the node types a start's prompt as it
+  is, so the control plane marks it); the start waits in the subscription's row, so a restart doesn't lose it; a resume only of a session that worked in the subscription's folder, since tab names get reused. Footguns:
   closing the session doesn't stop it (close says so); a `--start` subscription without a subject on a busy channel
   brings the session back every ten minutes; Fleetlayer's default approvals ask before each start.
 - **A webhook sender nobody wrote a reader for.** Every new sender used to need a Fleetlayer release. Solved with

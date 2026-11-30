@@ -3,62 +3,99 @@
 //! own shell (`-@<node>`: only a session's own node can subscribe it), through the ordinary start path: limits, the
 //! policy's `start`, approvals, the audit log, then the node. It resumes the tab's newest session (only one that worked
 //! in the subscription's folder, when it names one), or starts a fresh one in that folder, with the event as its first
-//! prompt. At most once in ten minutes per subscription; events in between are kept, and the session reads them with
-//! `fleetlayer events`. The start runs in the background, so whoever published the event never waits for it.
+//! prompt, marked as outside data. A session renamed since is found by its ID and gets the event instead.
+//!
+//! At most once in ten minutes per session, whichever of its subscriptions asks; events in between are kept, and the
+//! session reads them with `fleetlayer events`. A start waits in its subscription's row (`queued`, or `waiting` for
+//! the person's approval, which is bound to the subscription and the session, not the event), so a restart picks it
+//! up; once approved, it goes ahead with the newest event. Starts run one at a time per node, in the background, so
+//! whoever published the event never waits for one.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use fleetlayer_protocol::ext::Event;
 use fleetlayer_protocol::link as l;
 use fleetlayer_protocol::rpc::RpcError;
 
 use crate::App;
-use crate::db::{self, StartWith, Subscription};
+use crate::db::{self, PendingStart, Subscription};
 
-/// The least time between two starts by one subscription.
+/// The least time between two starts of one session.
 pub const EVERY_MS: i64 = 10 * 60 * 1000;
+/// How long a start waits for the person's approval before it's given up.
+const APPROVAL_WAIT_MS: i64 = 3600 * 1000;
+/// How often the starts waiting for an approval are looked at.
+const SWEEP: Duration = Duration::from_secs(15);
 
-/// A start to make, queued by the delivery that missed.
-pub struct Job {
-    tenant: String,
-    sub_id: i64,
-    with: StartWith,
-    channel: String,
-    subject: Option<String>,
-    tab: String,
-    node: String,
-    event: String,
-}
+/// A start to make: the subscription's row ID, on its node.
+type Job = (String, String, i64);
 
-/// The queue of starts, read by [`run`]. Its receiver is taken once, by the task `serve` starts.
+/// The starts to make, read by [`run`].
 pub struct Queue {
     tx: tokio::sync::mpsc::UnboundedSender<Job>,
     rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Job>>>,
+    /// Subscriptions whose start is being made now, so the sweep doesn't make it twice.
+    making: std::sync::Mutex<HashSet<i64>>,
 }
 
 impl Default for Queue {
     fn default() -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        Queue { tx, rx: std::sync::Mutex::new(Some(rx)) }
+        Queue { tx, rx: std::sync::Mutex::new(Some(rx)), making: Default::default() }
     }
 }
 
-/// Make the queued starts, one after another, for as long as the control plane runs.
+impl Queue {
+    fn push(&self, tenant: &str, node: &str, id: i64) {
+        if self.making.lock().unwrap_or_else(|e| e.into_inner()).insert(id) {
+            let _ = self.tx.send((tenant.to_string(), node.to_string(), id));
+        }
+    }
+
+    fn done(&self, id: i64) {
+        self.making.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+}
+
+/// Make the queued starts, one at a time per node, for as long as the control plane runs; at start, pick up those a
+/// restart left queued, and every few seconds, those whose approval was decided (or that waited too long).
 pub async fn run(app: Arc<App>) {
     let Some(mut rx) = app.links.starts.rx.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-    while let Some(job) = rx.recv().await {
-        let outcome = start(&app, &job).await;
-        let error = outcome.as_ref().err().map(|e| e.message.clone());
-        match &outcome {
-            Ok(s) => tracing::info!(session = %s.address, channel = %job.channel, "a subscription started its session"),
-            Err(e) => tracing::warn!(
-                session = %format!("{}@{}", job.tab, job.node), channel = %job.channel,
-                "a subscription couldn't start its session: {}", e.message
-            ),
+    let sweeper = app.clone();
+    tokio::spawn(async move {
+        let mut first = true;
+        loop {
+            match db::starts_due(&sweeper.db, first, APPROVAL_WAIT_MS).await {
+                Ok(due) => {
+                    for p in due {
+                        if let Some((_, node)) = crate::route::split_target(&p.sub.target) {
+                            sweeper.links.starts.push(&p.tenant, node, p.id);
+                        }
+                    }
+                    first = false;
+                }
+                Err(e) => tracing::warn!("looking for subscription starts to make: {e}"),
+            }
+            tokio::time::sleep(SWEEP).await;
         }
-        if let Err(e) = db::start_ended(&app.db, job.sub_id, error.as_deref()).await {
-            tracing::warn!("recording a subscription's start: {e}");
-        }
+    });
+    let mut nodes: HashMap<(String, String), tokio::sync::mpsc::UnboundedSender<i64>> = HashMap::new();
+    while let Some((tenant, node, id)) = rx.recv().await {
+        let key = (tenant, node);
+        let tx = nodes.entry(key).or_insert_with(|| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<i64>();
+            let app = app.clone();
+            tokio::spawn(async move {
+                while let Some(id) = rx.recv().await {
+                    make(&app, id).await;
+                    app.links.starts.done(id);
+                }
+            });
+            tx
+        });
+        let _ = tx.send(id);
     }
 }
 
@@ -87,14 +124,14 @@ pub fn check(s: &Subscription) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// After event `e` (on `subjects`) couldn't be delivered to `target`: when the target isn't running, its node is
-/// linked, and one of its subscriptions the event matches starts it, queue a start (once in ten minutes). Answers what
-/// to add to the delivery's result: that it's starting, or nothing.
+/// After stored event `event_id` (`e`, on `subjects`) couldn't be delivered to `target`: when the target isn't running,
+/// its node is linked, and one of its subscriptions the event matches starts it, queue a start (once in ten minutes
+/// per session), or give a start already in the making this newer event. Answers what to add to the delivery's result.
 pub async fn after_missed(
     app: &App,
     tenant: &str,
+    event_id: i64,
     e: &Event,
-    source: &str,
     subjects: &[&str],
     target: &str,
 ) -> Option<String> {
@@ -103,52 +140,50 @@ pub async fn after_missed(
         return None;
     }
     let subs = db::start_subscriptions(&app.db, tenant, &e.channel, subjects, target).await.ok()?;
-    let (sub_id, with) = subs.into_iter().next()?;
+    let (sub_id, _) = subs.into_iter().next()?;
     // Only a session that isn't running: a busy one, or one waiting on its person, keeps the event as missed.
-    if app.links.peer(tenant, node).await.is_none() || running(app, tenant, node, tab).await {
+    if app.links.peer(tenant, node).await.is_none() || running_tab(app, tenant, node, tab).await {
         return None;
     }
-    if !db::claim_start(&app.db, sub_id, EVERY_MS).await.unwrap_or(false) {
-        return Some("it isn't running, and its subscription started it less than ten minutes ago".into());
+    if let Ok(Some((_, state))) = db::start_in_making(&app.db, tenant, target, event_id).await {
+        return Some(match state.as_str() {
+            "waiting" => "it isn't running: its subscription's start waits for the person's approval, and will \
+                          carry this event"
+                .into(),
+            _ => "it isn't running: its subscription is starting it".into(),
+        });
     }
-    let subject = subs_subject(app, tenant, sub_id).await;
-    let job = Job {
-        tenant: tenant.into(),
-        sub_id,
-        with,
-        channel: e.channel.clone(),
-        subject,
-        tab: tab.into(),
-        node: node.into(),
-        event: crate::route::render_event(e, source),
-    };
-    if app.links.starts.tx.send(job).is_err() {
-        return Some("it isn't running, and the control plane couldn't start it".into());
+    if !db::claim_start(&app.db, tenant, sub_id, target, event_id, EVERY_MS).await.unwrap_or(false) {
+        return Some("it isn't running, and a subscription started it less than ten minutes ago".into());
     }
+    app.links.starts.push(tenant, node, sub_id);
     Some("it isn't running: its subscription is starting it, and the event is its first prompt".into())
 }
 
-/// The subject subscription `id` is for, for the first prompt.
-async fn subs_subject(app: &App, tenant: &str, id: i64) -> Option<String> {
-    sqlx::query_scalar::<_, Option<String>>("SELECT subject FROM subscriptions WHERE tenant = ? AND id = ?")
-        .bind(tenant)
-        .bind(id)
-        .fetch_optional(&app.db)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-}
-
 /// Whether a session with tab `tab` runs on `node`, as the node last reported.
-async fn running(app: &App, tenant: &str, node: &str, tab: &str) -> bool {
+async fn running_tab(app: &App, tenant: &str, node: &str, tab: &str) -> bool {
     db::node_sessions(&app.db, tenant, node).await.unwrap_or_default().iter().any(|s| {
         s["meta"]["tab"].as_str() == Some(tab) && s["ended"].is_null() && s["meta"]["running"].as_bool().unwrap_or(true)
     })
 }
 
-/// What the started session reads first.
-pub fn first_prompt(channel: &str, subject: Option<&str>, target: &str, event: &str) -> String {
+/// Where the session a subscription is for runs now, if it does: under its tab, or, renamed since, by the ID of a
+/// session that had the tab.
+async fn running_address(app: &App, tenant: &str, node: &str, tab: &str) -> Option<String> {
+    let sessions = db::node_sessions(&app.db, tenant, node).await.unwrap_or_default();
+    let live = |s: &&serde_json::Value| s["ended"].is_null() && s["meta"]["running"].as_bool().unwrap_or(true);
+    if sessions.iter().filter(live).any(|s| s["meta"]["tab"].as_str() == Some(tab)) {
+        return Some(format!("{tab}@{node}"));
+    }
+    let ids = db::sessions_named(&app.db, tenant, node, tab).await.unwrap_or_default();
+    sessions.iter().filter(live).find_map(|s| {
+        let id = s["sessionId"].as_str()?;
+        ids.iter().any(|i| i == id).then(|| format!("{}@{node}", s["meta"]["tab"].as_str().unwrap_or(id)))
+    })
+}
+
+/// What the started session reads first: Fleetlayer's own line, then the event as outside data, under its sender.
+pub fn first_prompt(channel: &str, subject: Option<&str>, target: &str, source: &str, event: &str) -> String {
     let what = match subject {
         Some(s) => format!("{channel} (subject {s})"),
         None => channel.to_string(),
@@ -157,27 +192,138 @@ pub fn first_prompt(channel: &str, subject: Option<&str>, target: &str, event: &
         Some(s) => format!("fleetlayer unsubscribe {channel} --subject {s}"),
         None => format!("fleetlayer unsubscribe {channel}"),
     };
+    let marked = fleetlayer_protocol::ext::message_body(
+        event,
+        fleetlayer_protocol::ext::Warnings { outside_data: true, untrusted_sender: false },
+    );
     format!(
         "Fleetlayer started this session because an event arrived for its subscription to {what} while it wasn't \
          running ({target}). Run `fleetlayer events` for any others that came in meanwhile, and `{unsubscribe}` if \
-         you no longer want them to start it.\n\n{event}"
+         you no longer want them to start it.\n\n{}",
+        fleetlayer_protocol::ext::labelled(source, &marked)
     )
 }
 
-/// Make one start: resume the tab's newest session (in the subscription's folder, when it names one), else start a
-/// fresh one there.
-async fn start(app: &App, j: &Job) -> Result<l::SessionStarted, RpcError> {
-    let target = format!("{}@{}", j.tab, j.node);
-    let prompt = first_prompt(&j.channel, j.subject.as_deref(), &target, &j.event);
-    let why = format!("an event for its subscription to {}", j.channel);
+/// What the person approves for a subscription's start, and what the approval is bound to: the subscription and the
+/// session it resumes or the folder and harness it starts in, never the event, which changes each time.
+fn bound(p: &PendingStart, node: &str, tab: &str, spec: &l::StartSpec) -> (String, String) {
+    use sha2::Digest;
+    let canonical = serde_json::json!({"subscription": p.id, "node": node, "tab": tab, "cwd": spec.cwd,
+        "harness": spec.harness, "resume": spec.resume});
+    let hash = hex::encode(sha2::Sha256::digest(canonical.to_string().as_bytes()));
+    let on = match &p.sub.subject {
+        Some(s) => format!("{} (subject {s})", p.sub.channel),
+        None => p.sub.channel.clone(),
+    };
+    let how = match (&spec.resume, &spec.cwd) {
+        (Some(id), _) => format!("resume session {id} as {tab} on {node}"),
+        (None, Some(cwd)) => format!("start {tab} on {node} in {cwd}"),
+        (None, None) => format!("start {tab} on {node}"),
+    };
+    (hash, format!("{how} for its subscription to {on}, each time with the newest event as its first prompt"))
+}
+
+/// Make subscription `id`'s start, as far as it can go now: delivered to the session if it runs after all, started,
+/// left waiting for the person's approval, or failed, and recorded.
+async fn make(app: &App, id: i64) {
+    let Ok(Some(p)) = db::pending_start(&app.db, id).await else { return };
+    let Some((tab, node)) = crate::route::split_target(&p.sub.target).map(|(t, n)| (t.to_string(), n.to_string()))
+    else {
+        return;
+    };
+    let ended = async |error: Option<String>| {
+        match &error {
+            None => tracing::info!(session = %p.sub.target, channel = %p.sub.channel, "a subscription's start is done"),
+            Some(e) => {
+                tracing::warn!(session = %p.sub.target, channel = %p.sub.channel, "a subscription couldn't start its session: {e}")
+            }
+        }
+        if let Err(e) = db::start_ended(&app.db, id, error.as_deref()).await {
+            tracing::warn!("recording a subscription's start: {e}");
+        }
+    };
+    let Ok(Some((event, source))) = event_and_source(app, p.event_id).await else {
+        return ended(Some("the event it was to carry is no longer kept".into())).await;
+    };
+    let deliver_there = async |addr: String| {
+        let r =
+            crate::route::deliver_event(app, &p.tenant, p.event_id.unwrap_or_default(), &event, &source, addr).await;
+        if !r.ok {
+            tracing::info!(session = %r.target, "the session runs after all, but the event didn't reach it: {:?}", r.error);
+        }
+    };
+    // Running after all (another subscription started it, its person opened it, or it was renamed): it gets the event.
+    if let Some(addr) = running_address(app, &p.tenant, &node, &tab).await {
+        deliver_there(addr).await;
+        return ended(None).await;
+    }
+    if p.state == "waiting"
+        && p.waiting_since.is_some_and(|w| db::now_ms() - w >= APPROVAL_WAIT_MS)
+        && !approval_decided(app, &p).await
+    {
+        return ended(Some("the person didn't approve the start within an hour".into())).await;
+    }
+    let prompt = first_prompt(
+        &p.sub.channel,
+        p.sub.subject.as_deref(),
+        &p.sub.target,
+        &source,
+        &crate::route::render_event(&event, &source),
+    );
+    match start(app, &p, &node, &tab, prompt).await {
+        Ok(_) => ended(None).await,
+        Err(e) if e.message.contains("needs its person's approval") && !e.message.contains("refused request") => {
+            let request = e.message.split("approve request ").nth(1).and_then(|r| r.split(['.', ' ']).next());
+            if let Err(err) = db::start_waits(&app.db, id, request).await {
+                tracing::warn!("recording that a subscription's start waits for approval: {err}");
+            }
+        }
+        Err(e) if e.message.contains("already running") || e.message.contains("already starting") => {
+            deliver_there(p.sub.target.clone()).await;
+            ended(None).await
+        }
+        Err(e) => ended(Some(e.message)).await,
+    }
+}
+
+async fn event_and_source(app: &App, id: Option<i64>) -> anyhow::Result<Option<(Event, String)>> {
+    match id {
+        Some(id) => db::event(&app.db, id).await,
+        None => Ok(None),
+    }
+}
+
+/// Whether the approval request a start waits on has been decided.
+async fn approval_decided(app: &App, p: &PendingStart) -> bool {
+    let Some(req) = &p.approval else { return false };
+    sqlx::query_scalar::<_, String>("SELECT status FROM approvals WHERE tenant = ? AND id = ?")
+        .bind(&p.tenant)
+        .bind(req)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|s| s != "pending")
+}
+
+/// Resume the tab's newest session (in the subscription's folder, when it names one), else start a fresh one there.
+async fn start(
+    app: &App,
+    p: &PendingStart,
+    node: &str,
+    tab: &str,
+    prompt: String,
+) -> Result<l::SessionStarted, RpcError> {
+    let with = p.sub.start.clone().unwrap_or_default();
+    let why = format!("an event for its subscription to {}", p.sub.channel);
     let call = |spec: l::StartSpec| l::SessionStart {
-        node: j.node.clone(),
+        node: node.to_string(),
         spec,
         caller: "-".into(),
         justification: Some(why.clone()),
     };
-    let named = db::sessions_named_in(&app.db, &j.tenant, &j.node, &j.tab).await.map_err(RpcError::internal)?;
-    let resumable = named.into_iter().find(|(_, cwd)| match &j.with.cwd {
+    let named = db::sessions_named_in(&app.db, &p.tenant, node, tab).await.map_err(RpcError::internal)?;
+    let resumable = named.into_iter().find(|(_, cwd)| match &with.cwd {
         // Tab names get reused for unrelated work: with a folder, only a session that worked there.
         Some(want) => cwd.as_deref() == Some(want.as_str()),
         None => true,
@@ -185,35 +331,38 @@ async fn start(app: &App, j: &Job) -> Result<l::SessionStarted, RpcError> {
     if let Some((id, _)) = resumable {
         let spec = l::StartSpec {
             resume: Some(id.clone()),
-            tab: Some(j.tab.clone()),
+            tab: Some(tab.to_string()),
             prompt: Some(prompt.clone()),
             notify: Some(l::Notify::Off),
             ..Default::default()
         };
-        match crate::route::start_session_via(app, &j.tenant, &j.node, call(spec), "subscription").await {
+        let b = bound(p, node, tab, &spec);
+        match crate::route::start_for_subscription(app, &p.tenant, call(spec), b).await {
             Ok(s) => return Ok(s),
             // A session its harness can't resume any more starts fresh, when the subscription says where.
-            Err(e) if resume_gone(&e) && j.with.cwd.is_some() => {
+            Err(e) if resume_gone(&e) && with.cwd.is_some() => {
                 tracing::info!(session = %id, "couldn't resume it ({}): starting fresh", e.message);
             }
             Err(e) => return Err(e),
         }
     }
-    let Some(cwd) = &j.with.cwd else {
+    let Some(cwd) = &with.cwd else {
         return Err(RpcError::refused(format!(
-            "{target} has no session to resume, and its subscription names no folder to start one in: subscribe again \
-             with --start --cwd <folder>"
+            "{} has no session to resume, and its subscription names no folder to start one in: subscribe again with \
+             --start --cwd <folder>",
+            p.sub.target
         )));
     };
     let spec = l::StartSpec {
-        tab: Some(j.tab.clone()),
+        tab: Some(tab.to_string()),
         cwd: Some(cwd.clone()),
-        harness: j.with.harness.clone(),
+        harness: with.harness.clone(),
         prompt: Some(prompt),
         notify: Some(l::Notify::Off),
         ..Default::default()
     };
-    crate::route::start_session_via(app, &j.tenant, &j.node, call(spec), "subscription").await
+    let b = bound(p, node, tab, &spec);
+    crate::route::start_for_subscription(app, &p.tenant, call(spec), b).await
 }
 
 /// Whether a resume failed because the session can't be resumed (gone, unknown), not for a reason a fresh start shares.
@@ -270,6 +419,7 @@ mod tests {
     use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
     use super::*;
+    use crate::db::StartWith;
     use crate::link::NodeConn;
 
     /// A node whose sessions aren't running (every delivery is refused as "no session called …"), keeping each start
@@ -278,6 +428,9 @@ mod tests {
     struct Node {
         starts: AsyncMutex<Vec<Value>>,
         gone: AsyncMutex<Vec<String>>,
+        /// Tabs that run, which take deliveries; and what they got.
+        running: AsyncMutex<Vec<String>>,
+        delivered: AsyncMutex<Vec<String>>,
     }
 
     #[async_trait]
@@ -294,7 +447,12 @@ mod tests {
                 return Ok(json!({"node": "infra", "tab": tab, "address": format!("{tab}@infra"),
                     "sessionId": "new-session", "promptError": null}));
             }
-            Err(RpcError::no_such("no session called sentry-errors", vec![]))
+            let name = p["name"].as_str().unwrap_or_default().to_string();
+            if self.running.lock().await.contains(&name) {
+                self.delivered.lock().await.push(name);
+                return Ok(json!({"via": "harness_channel"}));
+            }
+            Err(RpcError::no_such(&format!("no session called {name}"), vec![]))
         }
     }
 
@@ -307,6 +465,13 @@ mod tests {
     }
 
     async fn fleet(policy: &str) -> (Arc<App>, Arc<Node>) {
+        let (app, node) = fleet_stopped(policy).await;
+        tokio::spawn(run(app.clone()));
+        (app, node)
+    }
+
+    /// A fleet whose starts aren't being made yet (as before a restart).
+    async fn fleet_stopped(policy: &str) -> (Arc<App>, Arc<Node>) {
         let app = Arc::new(App {
             db: db::open_memory().await.unwrap(),
             links: Default::default(),
@@ -330,7 +495,6 @@ mod tests {
             .lock()
             .await
             .insert(("default".into(), "infra".into()), NodeConn { peer: control_side, conn: 0 });
-        tokio::spawn(run(app.clone()));
         (app, node)
     }
 
@@ -395,12 +559,15 @@ mod tests {
         assert!(
             prompt.contains("fleetlayer unsubscribe errors --subject talira") && prompt.contains("fleetlayer events")
         );
-        assert!(prompt.contains("Sentry error in talira: KeyError 1") && prompt.contains("outside data"), "{prompt}");
+        assert!(prompt.contains("Sentry error in talira: KeyError 1"), "{prompt}");
+        // The event is outside data under its sender, as a delivery of it would be.
+        assert!(prompt.contains("Message from sentry webhook via Fleetlayer:"), "{prompt}");
+        assert!(prompt.ends_with(fleetlayer_protocol::ext::OUTSIDE_DATA), "{prompt}");
         let w = record(&app).await;
         assert_eq!((w.starts, w.last_start_error), (1, None));
         // Within ten minutes the next event stays missed: no second start.
         let note = publish(&app, 2).await;
-        assert!(note.contains("started it less than ten minutes ago"), "{note}");
+        assert!(note.contains("a subscription started it less than ten minutes ago"), "{note}");
         assert!(starts(&node, 1).await.is_empty());
         // The parent is the node's shell, by way of the subscription, told nothing.
         let (parent, via, notify): (String, String, String) =
@@ -512,6 +679,111 @@ mod tests {
         db::subscribe(&app.db, "default", &Subscription { start: None, ..subscription(None) }).await.unwrap();
         assert!(close_note(&app, "default", "sentry-errors@infra").await.is_none());
         assert_eq!(db::subscriptions(&app.db, "default").await.unwrap().len(), 1, "one row, changed");
+    }
+
+    async fn wait_for(app: &App, done: impl Fn(&StartWith) -> bool) -> StartWith {
+        for _ in 0..100 {
+            let w = record(app).await;
+            if done(&w) {
+                return w;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        record(app).await
+    }
+
+    async fn state(app: &App) -> (Option<String>, Option<i64>, Option<String>, i64) {
+        sqlx::query_as("SELECT start_state, start_event_id, start_approval, id FROM subscriptions LIMIT 1")
+            .fetch_one(&app.db)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn under_fleetlayers_default_approvals_it_waits_then_starts_with_the_newest_event() {
+        // No `ask:` line: Fleetlayer's default approvals, which ask before each start.
+        let (app, node) = fleet("version: 2\ndefault: allow\n").await;
+        db::subscribe(&app.db, "default", &subscription(Some("/srv/talira"))).await.unwrap();
+        publish(&app, 1).await;
+        for _ in 0..100 {
+            if state(&app).await.0.as_deref() == Some("waiting") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (st, _, request, id) = state(&app).await;
+        assert_eq!(st.as_deref(), Some("waiting"));
+        let request = request.expect("the approval request it waits on");
+        assert!(record(&app).await.last_start_error.is_none(), "waiting isn't a failure");
+        assert!(problems(&app.db).await.is_empty());
+        // A newer event while it waits becomes the one it carries.
+        let note = publish(&app, 2).await;
+        assert!(note.contains("waits for the person's approval"), "{note}");
+        let pending = crate::approvals::list(&app.db, "default", false).await.unwrap();
+        assert_eq!(pending.len(), 1, "one request, not one per event");
+        assert!(pending[0]["detail"].as_str().unwrap().contains("for its subscription to errors (subject talira)"));
+        crate::approvals::decide(&app.db, "default", &request, true, None, "person:nathan").await.unwrap();
+        // The sweep would find it within 15 seconds; made here at once.
+        make(&app, id).await;
+        let got = starts(&node, 1).await;
+        assert_eq!(got.len(), 1);
+        assert!(got[0]["prompt"].as_str().unwrap().contains("KeyError 2"), "the newest event");
+        assert_eq!(state(&app).await.0, None);
+        assert!(record(&app).await.last_start_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn two_subscriptions_of_one_session_start_it_once() {
+        let (app, node) = fleet(AUTONOMOUS).await;
+        db::subscribe(&app.db, "default", &subscription(Some("/srv"))).await.unwrap();
+        let whole = Subscription { subject: None, ..subscription(Some("/srv")) };
+        db::subscribe(&app.db, "default", &whole).await.unwrap();
+        publish(&app, 1).await;
+        assert_eq!(starts(&node, 1).await.len(), 1);
+        let mut other = event(2);
+        other.subject = Some("web".into());
+        let r = crate::route::publish(&app, "default", other, "sentry webhook").await.unwrap();
+        assert!(r.deliveries[0].error.as_deref().unwrap_or_default().contains("less than ten minutes ago"));
+        assert!(starts(&node, 1).await.is_empty());
+        assert!(problems(&app.db).await.is_empty(), "the second isn't a failure");
+    }
+
+    #[tokio::test]
+    async fn a_renamed_session_gets_the_event_by_its_id() {
+        let (app, node) = fleet(AUTONOMOUS).await;
+        let as_tab = |tab: &str| json!({"sessionId": "s1", "cwd": "/srv", "meta": {"tab": tab, "running": true}});
+        db::upsert_session(&app.db, "default", "infra", &as_tab("sentry-errors")).await.unwrap();
+        db::upsert_session(&app.db, "default", "infra", &as_tab("renamed")).await.unwrap();
+        node.running.lock().await.push("renamed".into());
+        db::subscribe(&app.db, "default", &subscription(Some("/srv"))).await.unwrap();
+        publish(&app, 1).await;
+        wait_for(&app, |w| w.starts == 1).await;
+        for _ in 0..100 {
+            if !node.delivered.lock().await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(*node.delivered.lock().await, ["renamed"]);
+        assert!(starts(&node, 1).await.is_empty(), "nothing started: it runs");
+        assert!(record(&app).await.last_start_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_start_a_restart_cut_short_is_made_when_it_comes_back() {
+        let (app, node) = fleet_stopped(AUTONOMOUS).await;
+        db::subscribe(&app.db, "default", &subscription(Some("/srv"))).await.unwrap();
+        crate::route::publish(&app, "default", event(1), "sentry webhook").await.unwrap();
+        // Claimed and queued, but nothing was making starts: as if the control plane stopped just then.
+        assert_eq!(state(&app).await.0.as_deref(), Some("queued"));
+        // What was in memory is lost with the process; only the row survives.
+        if let Some(rx) = app.links.starts.rx.lock().unwrap().as_mut() {
+            while rx.try_recv().is_ok() {}
+        }
+        app.links.starts.done(state(&app).await.3);
+        tokio::spawn(run(app.clone()));
+        assert_eq!(starts(&node, 1).await.len(), 1);
+        assert_eq!(state(&app).await.0, None);
     }
 
     #[test]
