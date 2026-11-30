@@ -470,8 +470,11 @@ fn view_icon(v: &Value) -> Result<Value, String> {
 }
 
 /// A session as a view names it: `<tab or session ID>@<node>`, nothing a path or a control character could hide in.
+/// A tab may be named with an emoji, so the joiner and the variation selector that emoji are built from are let
+/// through, as in an icon's text; characters that reorder or hide text aren't.
 fn view_session(name: &str) -> Result<(), String> {
-    let hidden = |c: char| c.is_control() || fleetlayer_protocol::plain::is_hidden(c);
+    let hidden =
+        |c: char| c.is_control() || (fleetlayer_protocol::plain::is_hidden(c) && !matches!(c as u32, 0x200D | 0xFE0F));
     let ok = crate::route::split_target(name).is_some() && name.len() <= 300 && !name.chars().any(hidden);
     if ok { Ok(()) } else { Err(format!("{name:?} isn't <session>@<node>")) }
 }
@@ -1220,6 +1223,12 @@ mod tests {
         assert!(clean_view(&big).unwrap_err().contains("more than a view may hold"));
         let over: Vec<String> = (0..=VIEW_GROUP_SESSIONS).map(|i| format!("s{i}@node")).collect();
         assert!(clean_view(&json!({"groups": [{"id": "g1", "label": "x", "sessions": over}]})).is_err());
+        // A tab named with an emoji (a variation selector, a joiner) is a session like any other.
+        let emoji = json!({
+            "icons": {"\u{2699}\u{fe0f} ops@laptop": {"text": "O"}},
+            "groups": [{"id": "g1", "label": "x", "sessions": ["\u{1f9d1}\u{200d}\u{1f4bb}@laptop"]}],
+        });
+        assert_eq!(clean_view(&emoji).unwrap(), emoji);
         for bad in [
             json!({"icons": {"fin\u{202e}ances@laptop": {"text": "$"}}}),
             json!({"icons": {"fin\u{200b}ances@laptop": {"text": "$"}}}),

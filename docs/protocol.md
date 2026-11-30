@@ -426,7 +426,8 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   task (secrets redacted) and `kind` the sort of agent; `finished` is the harness's own word, so one that isn't
   finished and hasn't grown for a while (`updatedAt`) was most likely stopped. Each one's conversation is the
   session's timeline with `agentId`. Empty for a harness with no subagents (only Claude Code's plugin lists them,
-  through `_fleetlayer.dev/harness/subagents` `{sessionId}` → `{subagents}`); 409 when the session's node is too old.
+  through `_fleetlayer.dev/harness/subagents` `{sessionId, words?}` → `{subagents}`, `words` being the most
+  characters of a description the node wants); 409 when the session's node is too old.
 - `GET /v1/me/view` → `{rev, view: {icons, groups}}`: how the person likes their fleet shown, the same on all their
   devices and theirs alone (nobody else reads it; it changes nothing about what they may see). `icons` maps
   `<tab or session ID>@<node>` to an icon: `{text}` (one or two characters) or `{icon}` (a name from the set the

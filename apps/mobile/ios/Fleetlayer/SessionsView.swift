@@ -111,6 +111,14 @@ struct SessionsView: View {
                 }
             }
             .navigationTitle("Sessions")
+            .alert(
+                "Not saved",
+                isPresented: Binding(get: { model.viewProblem != nil }, set: { if !$0 { model.viewProblem = nil } })
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(model.viewProblem ?? "")
+            }
             .navigationDestination(for: String.self) { SessionView(id: $0) }
             .sheet(item: $iconFor) { session in
                 let address = session.address

@@ -47,6 +47,8 @@ final class AppModel {
     private var sender: Sender<Network>?
     /// A change to the person's view that the control plane hasn't confirmed yet: shown at once, whatever the fleet's
     /// next answer still says.
+    /// Why the last change to icons or groups wasn't saved, to show once.
+    var viewProblem: String?
     private var pendingView: FleetView? { didSet { if pendingView != oldValue { rearrange() } } }
     private var savingView: Task<Void, Never>?
     /// How the person likes their fleet shown: icons and their own groups, the same on all their devices.
@@ -234,6 +236,8 @@ final class AppModel {
                     fleet.viewRev = kept.rev
                     break
                 } catch {
+                    // Refused as it stands (a name the control plane won't keep): said, not dropped silently.
+                    if case .refused(let why) = error { viewProblem = why }
                     guard case .conflict = error, let theirs = try? await client.view() else { break }
                     fleet.view = theirs.view
                     fleet.viewRev = theirs.rev

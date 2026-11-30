@@ -114,7 +114,9 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
 /// know subagents. What each was asked is redacted like a transcript's lines.
 async fn subagents_here(node: &Node, name: &str) -> Result<TranscriptChunk, RpcError> {
     use fleetlayer_protocol::rpc::code;
-    let ask = |id: &str| json!({"sessionId": id});
+    // A description long enough to hold what's shown and, whole, the longest secret that could start inside it.
+    let words = 200 + node.secrets.scrubber().longest();
+    let ask = |id: &str| json!({"sessionId": id, "words": words});
     let (session_id, list): (String, Vec<ext::Subagent>) = match crate::deliver::resolve(node, name).await {
         Ok(session) => {
             let none =

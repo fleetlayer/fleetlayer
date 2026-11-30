@@ -200,7 +200,9 @@ impl Handler for Shared {
                     .ok_or_else(|| RpcError::invalid_params("sessionId"))?
                     .to_string();
                 let dir = plugin.dir().await?;
-                let list = tokio::task::spawn_blocking(move || socket::subagents(&dir, &id))
+                // How much of each description the node wants (it redacts, then cuts further).
+                let words = p.get("words").and_then(Value::as_u64).map_or(4096, |w| w.min(4096) as usize);
+                let list = tokio::task::spawn_blocking(move || socket::subagents(&dir, &id, words))
                     .await
                     .map_err(|e| RpcError::internal(e.to_string()))?;
                 answer(&json!({"subagents": list}))

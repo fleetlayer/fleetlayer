@@ -212,7 +212,8 @@ pub fn is_agent_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// A subagent's transcript: `~/.claude/projects/<project>/<session id>/subagents/agent-<agent id>.jsonl`.
+/// A subagent's transcript: `~/.claude/projects/<project>/<session id>/subagents/agent-<agent id>.jsonl`. Under two
+/// project folders, the one that grew last, which is the one the listing describes.
 pub fn subagent_transcript(claude_dir: &Path, session_id: &str, agent_id: &str) -> Option<PathBuf> {
     if !is_session_id(session_id) || !is_agent_id(agent_id) {
         return None;
@@ -221,8 +222,27 @@ pub fn subagent_transcript(claude_dir: &Path, session_id: &str, agent_id: &str) 
     projects
         .filter_map(|e| e.ok())
         .map(|e| e.path().join(session_id).join("subagents").join(format!("agent-{agent_id}.jsonl")))
-        .find(|p| p.is_file())
+        .filter_map(|p| {
+            let meta = std::fs::metadata(&p).ok().filter(|m| m.is_file())?;
+            Some((meta.modified().unwrap_or(std::time::UNIX_EPOCH), p))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, p)| p)
 }
+
+/// A plain file, opened so that nothing else can stand in for it: a pipe put there after it was looked at opens at
+/// once (and is then turned away) where a blocking open would wait for a writer for ever.
+fn open_plain(path: &Path) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NONBLOCK);
+    let file = options.open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+/// The most entries of subagents folders looked at for one listing.
+const SUBAGENT_ENTRIES_MAX: usize = 20_000;
 
 /// The most of a subagent's `meta.json` that's read.
 const SUBAGENT_META_MAX: u64 = 64 * 1024;
@@ -232,7 +252,9 @@ const SUBAGENT_META_MAX: u64 = 64 * 1024;
 /// `finished`), when its transcript began (its first line's `timestamp`) and when it last grew. Only plain files are
 /// opened, and never more than a bounded part of one: an agent can put a pipe, a link to a device or a huge file in
 /// this folder, and this plugin also delivers every session's messages.
-pub fn subagents(claude_dir: &Path, session_id: &str) -> Vec<fleetlayer_protocol::ext::Subagent> {
+/// Descriptions come cut to `words` characters: what the node shows plus its longest secret, so it can redact one
+/// whole before cutting further.
+pub fn subagents(claude_dir: &Path, session_id: &str, words: usize) -> Vec<fleetlayer_protocol::ext::Subagent> {
     use std::io::{BufRead, Read};
     if !is_session_id(session_id) {
         return vec![];
@@ -240,9 +262,14 @@ pub fn subagents(claude_dir: &Path, session_id: &str) -> Vec<fleetlayer_protocol
     let Ok(projects) = std::fs::read_dir(claude_dir.join("projects")) else { return vec![] };
     // Every plain transcript file first, so the cut keeps the newest whatever order the folder lists them in.
     let mut found: Vec<(std::time::SystemTime, String, PathBuf)> = vec![];
-    for dir in projects.filter_map(|e| e.ok()).map(|e| e.path().join(session_id).join("subagents")) {
+    let mut looked = 0;
+    'folders: for dir in projects.filter_map(|e| e.ok()).map(|e| e.path().join(session_id).join("subagents")) {
         let Ok(agents) = std::fs::read_dir(&dir) else { continue };
         for path in agents.filter_map(|e| e.ok()).map(|e| e.path()) {
+            looked += 1;
+            if looked > SUBAGENT_ENTRIES_MAX {
+                break 'folders;
+            }
             let stem = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".jsonl"));
             let Some(agent_id) = stem.and_then(|s| s.strip_prefix("agent-")).filter(|a| is_agent_id(a)) else {
                 continue;
@@ -256,20 +283,12 @@ pub fn subagents(claude_dir: &Path, session_id: &str) -> Vec<fleetlayer_protocol
     let mut seen = std::collections::HashSet::new();
     found.retain(|(_, id, _)| seen.insert(id.clone()));
     found.truncate(2000);
-    // What the harness recorded, without characters that hide or reorder text; whole enough (4 KiB) for the node to
-    // redact before it cuts it to a few words.
+    // What the harness recorded, without characters that hide or reorder text.
+    let most = words.clamp(1, 4096);
     let words = |v: &serde_json::Value| {
-        let mut out = String::new();
-        for c in v.as_str()?.chars() {
-            let c = if c == '\n' || c == '\t' { ' ' } else { c };
-            if fleetlayer_protocol::plain::is_hidden(c) || c.is_control() {
-                continue;
-            }
-            if out.len() + c.len_utf8() > 4096 {
-                break;
-            }
-            out.push(c);
-        }
+        let shown = v.as_str()?.chars().map(|c| if c == '\n' || c == '\t' { ' ' } else { c });
+        let out: String =
+            shown.filter(|c| !(fleetlayer_protocol::plain::is_hidden(*c) || c.is_control())).take(most).collect();
         Some(out).filter(|s| !s.trim().is_empty())
     };
     let mut out = vec![];
@@ -278,7 +297,7 @@ pub fn subagents(claude_dir: &Path, session_id: &str) -> Vec<fleetlayer_protocol
         let meta: serde_json::Value = std::fs::metadata(&meta_path)
             .ok()
             .filter(|m| m.is_file() && m.len() <= SUBAGENT_META_MAX)
-            .and_then(|_| std::fs::File::open(&meta_path).ok())
+            .and_then(|_| open_plain(&meta_path))
             .and_then(|f| {
                 let mut bytes = vec![];
                 f.take(SUBAGENT_META_MAX + 1).read_to_end(&mut bytes).ok()?;
@@ -287,7 +306,7 @@ pub fn subagents(claude_dir: &Path, session_id: &str) -> Vec<fleetlayer_protocol
             })
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        let started_at = std::fs::File::open(&path).ok().and_then(|f| {
+        let started_at = open_plain(&path).and_then(|f| {
             let mut line = vec![];
             std::io::BufReader::new(f.take(256 * 1024)).read_until(b'\n', &mut line).ok()?;
             let v: serde_json::Value = serde_json::from_slice(&line).ok()?;
@@ -398,7 +417,7 @@ mod tests {
         std::fs::write(agents.join("agent-b7.jsonl"), "not json\n").unwrap();
         std::fs::write(agents.join("agent-zz.jsonl"), "{}\n").unwrap();
         std::fs::write(agents.join("notes.txt"), "").unwrap();
-        let mut list = subagents(dir.path(), s1);
+        let mut list = subagents(dir.path(), s1, 4096);
         list.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
         assert_eq!(list.iter().map(|a| a.agent_id.as_str()).collect::<Vec<_>>(), ["a9", "b7"]);
         assert_eq!(list[0].description.as_deref(), Some("Map the guides"));
@@ -410,23 +429,30 @@ mod tests {
         std::fs::write(agents.join("agent-c1.jsonl"), "{\"timestamp\":\"<b>soon</b>\"}\n").unwrap();
         std::fs::write(agents.join("agent-c1.meta.json"), format!("{{\"description\":\"{}\"}}", "x".repeat(5000)))
             .unwrap();
-        let c1 = subagents(dir.path(), s1).into_iter().find(|a| a.agent_id == "c1").unwrap();
+        let c1 = subagents(dir.path(), s1, 4096).into_iter().find(|a| a.agent_id == "c1").unwrap();
         assert_eq!((c1.started_at, c1.description.map(|d| d.len())), (None, Some(4096)));
         // Characters that hide or reorder text don't leave the plugin.
         std::fs::write(agents.join("agent-c2.jsonl"), "{}\n").unwrap();
         std::fs::write(agents.join("agent-c2.meta.json"), r#"{"description":"Fix \u202ethe\nbuild\u200b"}"#).unwrap();
-        let c2 = subagents(dir.path(), s1).into_iter().find(|a| a.agent_id == "c2").unwrap();
+        let c2 = subagents(dir.path(), s1, 4096).into_iter().find(|a| a.agent_id == "c2").unwrap();
         assert_eq!(c2.description.as_deref(), Some("Fix the build"));
         // The same ID under another project folder is the same agent, listed once.
         let other = dir.path().join("projects").join("-srv-other").join(s1).join("subagents");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("agent-a9.jsonl"), "{}\n").unwrap();
-        assert_eq!(subagents(dir.path(), s1).iter().filter(|a| a.agent_id == "a9").count(), 1);
+        assert_eq!(subagents(dir.path(), s1, 4096).iter().filter(|a| a.agent_id == "a9").count(), 1);
+        // Its transcript is the file that grew last, as the listing describes it.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(other.join("agent-a9.jsonl")).unwrap().set_modified(later).unwrap();
+        assert_eq!(subagent_transcript(dir.path(), s1, "a9"), Some(other.join("agent-a9.jsonl")));
+        // Cut to what the node asked for.
+        let c1 = subagents(dir.path(), s1, 260).into_iter().find(|a| a.agent_id == "c1").unwrap();
+        assert_eq!(c1.description.map(|d| d.len()), Some(260));
         // A meta file past the limit is left unread.
         std::fs::write(agents.join("agent-c3.jsonl"), "{}\n").unwrap();
         let big = format!("{{\"description\":\"{}\"}}", "y".repeat(70 * 1024));
         std::fs::write(agents.join("agent-c3.meta.json"), big).unwrap();
-        let c3 = subagents(dir.path(), s1).into_iter().find(|a| a.agent_id == "c3").unwrap();
+        let c3 = subagents(dir.path(), s1, 4096).into_iter().find(|a| a.agent_id == "c3").unwrap();
         assert_eq!(c3.description, None);
         // A pipe, a device behind a link, a folder and a huge meta file are passed over, never opened.
         #[cfg(unix)]
@@ -441,12 +467,12 @@ mod tests {
             fifo("agent-d4.meta.json");
             std::fs::write(agents.join("agent-d5.jsonl"), "{}\n").unwrap();
             std::os::unix::fs::symlink("/dev/zero", agents.join("agent-d5.meta.json")).unwrap();
-            let mut ids: Vec<String> = subagents(dir.path(), s1).into_iter().map(|a| a.agent_id).collect();
+            let mut ids: Vec<String> = subagents(dir.path(), s1, 4096).into_iter().map(|a| a.agent_id).collect();
             ids.sort();
             assert_eq!(ids, ["a9", "b7", "c1", "c2", "c3", "d4", "d5"]);
         }
-        assert!(subagents(dir.path(), "../-srv-app").is_empty());
-        assert!(subagents(dir.path(), "0b1c2d3e-0000-4000-8000-0000000000bb").is_empty());
+        assert!(subagents(dir.path(), "../-srv-app", 4096).is_empty());
+        assert!(subagents(dir.path(), "0b1c2d3e-0000-4000-8000-0000000000bb", 4096).is_empty());
     }
 
     #[test]
