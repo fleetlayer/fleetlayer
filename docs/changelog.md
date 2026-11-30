@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.12 (30 November 2026)
+
 - **Fix: a say that didn't go in no longer blocks the next one.** When a session's turn ended while a say was being
   typed, the say was refused and its text stayed in the input box, so every later say was refused as "someone is
   typing". Now that case is an ordinary say, and a say that stops before Enter takes its own text back out.
