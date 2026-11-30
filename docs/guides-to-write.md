@@ -5,6 +5,12 @@ solved, and where the knowledge lives now. These become Fleetlayer's guides. The
 fleet of agents, not only Fleetlayer itself: Claude Code's permissions and hooks, accounts and sign-ins, session
 managers, machines that sleep.
 
+- **An app built for one harness breaks on the others.** A phone app or dashboard written against Claude Code offers
+  Stop, Edit, Send now, pictures and prompt answers on every session, and gates new features on a node's version;
+  pointed at pi, Codex or Gemini CLI, buttons fail or messages wait forever. Solved by `meta.capabilities` on every
+  session: what Fleetlayer can do with it, worked out by the node from the harness plugin's declaration, the session
+  manager's role and the node's config, and checked by the node's own acts too. Apps read it, never the harness name
+  or version. Where it lives: `docs/protocol.md` ("What a session can do"), `crates/fleetlayer-node/src/capabilities.rs`.
 - **Agents don't know what Fleetlayer gives them.** Without being told, an agent doesn't know it can message other
   sessions, start or resume them, use a shared browser or a laptop's folders, or what an outside-data line or a held
   call means. Solved with skills (`skills/fleetlayer/`, `skills/fleetlayer-browser/`, `plugins/shared-folders/skill/`,

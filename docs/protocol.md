@@ -105,6 +105,18 @@ The plugin's answer names the roles it takes:
 | `sync_target` | Applies bundles another plugin published, on this machine | the node side of `claude-auth-manager` |
 | `sync_source` | Publishes bundles (files, secrets) to other nodes | the hub side of `claude-auth-manager` |
 
+A harness plugin's role names the agents it speaks for, what it answers, and what its agent supports, which the node
+turns into each session's [`capabilities`](#what-a-session-can-do-capabilities):
+
+```json
+"harness":{"harnesses":["pi"],"deliver":true,"transcripts":true,"prepare":true,"locate":true,"list":true,
+  "capabilities":{"interrupt":true,"prompts":{"kinds":["question"]},"transcript":true}}
+```
+
+`capabilities` has the session's shape. The node keeps its own picture limits whatever a plugin sends, and works out
+`mcp` itself (from how it starts each harness). A plugin that leaves `capabilities` out gets what the node knows of the
+harness by name.
+
 One plugin may take several roles. A plugin whose answer has no `fleetlayer.dev/plugin` key is a plain ACP agent:
 the node could start sessions with it through ACP's own `session/new` and `session/prompt`. Not built yet: the node
 starts no plain ACP agents.
@@ -181,6 +193,51 @@ The node calls ACP's own `session/list`. Each entry is ACP's session info with F
   over. Absent when the manager can't tell.
 - `openUrl` / `opensIn`: a link that brings the session forward in its manager, and the manager's name for
   "Open in …".
+- `capabilities`: what Fleetlayer can do with the session now, below.
+
+### What a session can do: `capabilities`
+
+Every session a node lists carries `capabilities`, so an app or an agent offers only what would be carried out (a
+Stop button, pictures with a message, Edit on a queued message) instead of assuming Claude Code:
+
+```json
+"capabilities": {
+  "say": {"whileWorking": "queue", "multiline": true,
+    "pictures": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608, "types": ["image/png", "image/jpeg"]}},
+  "queue": {"edit": true, "sendNow": true},
+  "interrupt": true,
+  "prompts": {"kinds": ["question", "permission", "plan"],
+    "answer": {"multiSelect": true, "multiQuestion": true, "other": true}},
+  "commands": true, "subagents": true, "transcript": true, "mcp": true
+}
+```
+
+| Member | Means |
+|---|---|
+| `say` | A person's words can be typed in as their own input (`POST /v1/sessions/say`). `whileWorking`: `queue` (typed in, waits in the agent's queue: `done: queued`), `steer` (taken into the running turn) or `wait` (refused as busy until it's idle, then sent again). `multiline`: several lines. `pictures`: pictures can go with it, within these limits. |
+| `queue` | The agent's queue is reported (`meta.queued`). `edit`: a person's queued message can be taken back out (`POST /v1/sessions/withdraw`); `sendNow`: the agent can be made to read its queue now. |
+| `interrupt` | Its turn can be stopped (`fleetlayer session interrupt`, Stop). |
+| `prompts` | The kinds of prompt it reports in `meta.prompt`. `answer`: Fleetlayer can answer them (`fleetlayer session answer`): `multiSelect` several picks for one question, `multiQuestion` a form of several questions, `other` free text where a question offers it. Without `answer` the prompt is shown and answered in its terminal. Whether a prompt's options are known is on the prompt itself (`options`, `optionsFrom`). |
+| `commands` | The node's allowed slash commands can be typed in (`fleetlayer session command`). |
+| `subagents` | Its subagents can be listed and read (`/v1/sessions/subagents`). |
+| `transcript` | Its transcript can be read as timeline items. |
+| `mcp` | A session the node starts or resumes gets Fleetlayer's MCP tools ([MCP tools](mcp.md)). |
+
+An absent member, or `false`, means not supported. A node always sends `capabilities`, `{}` when nothing beyond
+reading the session works; a session without it comes from a node older than v0.4.22, and an app falls back to what it
+did before for it.
+
+The node works it out, and replaces anything a plugin put there: what the session's harness plugin declares its agent
+supports (`capabilities` in its `harness` role, below), less what its session manager can't do (nothing typed, answered
+or pressed without `keys`; a stop needs `keys` or `interrupt`), less what the node's own config turns off (`commands`
+when `session_commands: []`, `mcp` when `mcp_server: false`). A session with no harness plugin, or one whose plugin
+doesn't declare any, gets what the node knows of its agent by name: Claude Code takes what's typed (several lines,
+pictures, queued while it works) and slash commands; every agent stops on its interrupt key. The node's own acts check
+the same value, so what's shown and what's done can't drift apart, and the control plane sends pictures only to a
+session whose `say.pictures` is there.
+
+Capabilities say what Fleetlayer can do with the session, never what a given caller may do: the access policy still
+decides that for each caller, and an app shows its refusal as it does for anything else.
 
 ### Live changes: `session/update` (ACP)
 
@@ -365,7 +422,8 @@ still be queued.
 is the image's bytes as base64): at most 4, each a PNG or a JPEG of at most 5 MB, 8 MB together, from the
 person's own device only, and `text`
 may then be empty. What a picture is comes from its first bytes, never from `mediaType`. The control plane checks all
-of this and sends nothing to a node older than v0.4.15, which would type the text and drop the pictures; the audit
+of this and sends nothing to a session whose `capabilities.say.pictures` is missing (a node older than v0.4.22 sends
+no capabilities at all), which would type the text and drop the pictures; the audit
 log records each picture's type and size, never its bytes. On the link they ride in `SessionAction::Say.images`.
 The node writes each picture to the session's inbox (`~/.local/state/fleetlayer/inbox/<session id>/`, folders 0700,
 files 0600, never written through a symbolic link), never as it came: it's decoded as the type its first bytes say,
@@ -377,10 +435,11 @@ person's words, then a line `Pictures:` (or `Picture:`), then, once the text has
 as a paste of its own, which Claude Code shows as `[Image #N]` and attaches; Enter goes only when the box reads back
 as the text and exactly one pill per picture. The node keeps the numbers of the pills it read back with what a say
 left, and finishes, takes back or withdraws only a box with exactly those (a picture the person dropped in is never
-sent or deleted). Only Claude Code takes pictures.
+sent or deleted). Only Claude Code takes pictures so far (`capabilities.say.pictures`).
 
-**Saying something, as the person.** `POST /v1/sessions/say` types text into a session and submits it, as the
-person's own input, with the same empty-input checks as a command: while it's idle, or, in Claude Code, while it
+**Saying something, as the person.** `POST /v1/sessions/say` types text into a session whose `capabilities` have
+`say` (refused otherwise: the node reads only Claude Code's input box, so it can't check other agents' before Enter)
+and submits it, as the person's own input, with the same empty-input checks as a command: while it's idle, or, in Claude Code, while it
 works, where Claude Code queues it (`done` is then `queued`, and it shows in `meta.queued`). A session the node has
 just started reads as idle while its first prompt is still in its input box, so a say to it first waits for that
 prompt's turn to begin (30 seconds at most from the start). Anywhere else a say

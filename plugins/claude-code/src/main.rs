@@ -29,7 +29,9 @@ use fleetlayer_protocol::acp::{
     SessionInfoTag, SessionInfoUpdate, SessionNotification, SessionUpdate,
 };
 use fleetlayer_protocol::ext::{
-    self, Deliver, Delivered, HarnessRole, NodeMeta, PluginMeta, Roles, SessionMeta, Via, meta_key,
+    self, AnswerCapabilities, Deliver, Delivered, HarnessRole, NodeMeta, PictureLimits, PluginMeta, PromptCapabilities,
+    PromptKind, QueueCapabilities, Roles, SayCapabilities, SessionCapabilities, SessionMeta, Via, WhileWorking,
+    meta_key,
 };
 use fleetlayer_protocol::rpc::{RpcError, code};
 use serde::Deserialize;
@@ -106,6 +108,7 @@ impl Handler for Shared {
                             prepare: true,
                             locate: true,
                             list: true,
+                            capabilities: Some(capabilities(want_hooks)),
                         }),
                         ..Default::default()
                     },
@@ -437,4 +440,26 @@ async fn main() {
         return;
     }
     fleetlayer_plugin::serve_stdio(Arc::new(Shared(Arc::new(Plugin::default())))).await;
+}
+
+/// What Claude Code supports, as the node needs to know it: what it takes typed into its terminal, its queue (read
+/// from the transcript), its prompts (only with the hooks installed) and its subagents.
+fn capabilities(hooks: bool) -> SessionCapabilities {
+    SessionCapabilities {
+        say: Some(SayCapabilities {
+            while_working: WhileWorking::Queue,
+            multiline: true,
+            pictures: Some(PictureLimits::say()),
+        }),
+        queue: Some(QueueCapabilities { edit: true, send_now: true }),
+        interrupt: true,
+        prompts: hooks.then(|| PromptCapabilities {
+            kinds: vec![PromptKind::Question, PromptKind::Permission, PromptKind::Plan],
+            answer: Some(AnswerCapabilities { multi_select: true, multi_question: true, other: true }),
+        }),
+        commands: true,
+        subagents: true,
+        transcript: true,
+        mcp: true,
+    }
 }

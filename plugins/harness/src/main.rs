@@ -83,6 +83,25 @@ impl Kind {
         }
     }
 
+    /// What the agent supports, as the node needs to know it. None of them takes a say yet: the node reads only
+    /// Claude Code's input box, so what's typed for a person can't be checked before Enter. Their prompts are
+    /// reported (pi's extension dialogs, OpenCode's permissions and questions, Gemini CLI's permission hook) and
+    /// answered in the terminal; the node's menu reading is Claude Code's.
+    fn capabilities(self) -> ext::SessionCapabilities {
+        let kinds = match self {
+            Kind::Pi => vec![PromptKind::Question],
+            Kind::Opencode => vec![PromptKind::Permission, PromptKind::Question],
+            Kind::Gemini => vec![PromptKind::Permission],
+            Kind::Cursor => vec![],
+        };
+        ext::SessionCapabilities {
+            interrupt: true,
+            prompts: (!kinds.is_empty()).then_some(ext::PromptCapabilities { kinds, answer: None }),
+            transcript: true,
+            ..Default::default()
+        }
+    }
+
     fn uses_shim(self) -> bool {
         matches!(self, Kind::Pi | Kind::Opencode)
     }
@@ -881,6 +900,7 @@ impl Handler for Shared {
                             prepare: true,
                             locate: true,
                             list: true,
+                            capabilities: Some(kind.capabilities()),
                         }),
                         ..Default::default()
                     },

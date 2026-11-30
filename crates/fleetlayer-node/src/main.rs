@@ -4,6 +4,7 @@
 
 mod act;
 mod browser_bridge;
+mod capabilities;
 mod commands;
 mod config;
 mod deliver;
@@ -255,7 +256,11 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         user: cfg.user(),
         home: config::home(),
         plugins: cfg.plugins.iter().cloned().map(PluginHandle::new).collect(),
-        registry: sessions::Registry::default(),
+        registry: {
+            let r = sessions::Registry::default();
+            r.configure(!cfg.session_commands.is_empty(), cfg.mcp_server);
+            r
+        },
         deliveries: deliver::Deliveries::default(),
         link: link::Link::default(),
         typing_fallback: cfg.typing_fallback,

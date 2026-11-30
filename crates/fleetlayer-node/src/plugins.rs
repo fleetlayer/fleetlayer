@@ -315,6 +315,7 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
     }
     tracing::info!(plugin = plugin.name(), version = ?resp.agent_info.map(|i| i.version), "plugin running");
 
+    node.registry.set_roles(plugin.name(), meta.roles.clone());
     if meta.roles.session_manager.is_some() || meta.roles.harness.is_some() {
         relist(node, plugin).await;
     }

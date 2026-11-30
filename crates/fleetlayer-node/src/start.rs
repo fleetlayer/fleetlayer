@@ -332,6 +332,11 @@ const CODEX_MCP_ENV: [&str; 6] = [
 /// The arguments that give a session Fleetlayer's own MCP tools (`fleetlayer mcp serve`, `crate::mcp_server`) for the
 /// harnesses that take an MCP server on the command line, added to the person's own servers. Nothing for the rest
 /// (`docs/harnesses.md`).
+/// Whether a session of `harness` the node starts or resumes gets Fleetlayer's MCP tools.
+pub(crate) fn takes_mcp(harness: &str) -> bool {
+    !mcp_args(harness, "fleetlayer").is_empty()
+}
+
 fn mcp_args(harness: &str, cli: &str) -> Vec<String> {
     let name = fleetlayer_protocol::mcp::SERVER_NAME;
     match harness {

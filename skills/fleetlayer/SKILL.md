@@ -288,6 +288,11 @@ fleetlayer session send-now review@server    # Claude Code: it reads what's queu
 
 On another node both are the `interrupt` verb, which asks the person for each press by default.
 
+What each of these works on depends on the session's agent and its session manager: `meta.capabilities` in
+`fleetlayer sessions --json` says (`prompts.answer` for `session answer`, `commands`, `interrupt`, `queue.sendNow`,
+`subagents`). An absent member means it isn't supported there, and the command is refused: for those, tell the person
+to act in the session's terminal instead of trying.
+
 `meta.queued` in `fleetlayer sessions --json` lists the person's messages a Claude Code session has queued while it
 works (`text`, `at`, and `from` and `messageId` when sent through Fleetlayer); they're taken in at its next step
 without anyone acting. Only the person who said one can take it back out to edit (their app's Edit); agents can't.

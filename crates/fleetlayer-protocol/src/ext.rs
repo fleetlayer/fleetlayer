@@ -272,6 +272,129 @@ pub struct HarnessRole {
     /// It answers `_fleetlayer.dev/harness/transcripts`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub list: bool,
+    /// What its agent supports, for every harness it speaks for: the node publishes each session's
+    /// [`SessionCapabilities`] from this, less what its session manager or the node itself can't do. Absent: the node
+    /// uses what it knows of the harness by name (Claude Code's terminal; the interrupt key for the others).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<SessionCapabilities>,
+}
+
+/// `meta.capabilities`: what Fleetlayer can do with a session now, its agent, its session manager and its node taken
+/// together, so an app offers only what would be carried out. Never what a given caller may do: the access policy
+/// still decides that per caller. A node always sets it (`{}` when nothing beyond reading the session works); a
+/// session without it comes from a node older than this field. An absent member, or `false`, means not supported.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCapabilities {
+    /// A person's words can be typed in as their own input (`POST /v1/sessions/say`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub say: Option<SayCapabilities>,
+    /// The agent queues what's typed while it works and the harness plugin reports it (`meta.queued`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueueCapabilities>,
+    /// Its turn can be stopped (`fleetlayer session interrupt`, Stop).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupt: bool,
+    /// What it reports waiting on a person (`meta.prompt`), and whether Fleetlayer can answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompts: Option<PromptCapabilities>,
+    /// The node's allowed slash commands can be typed in (`fleetlayer session command`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands: bool,
+    /// Its subagents can be listed and read (`_fleetlayer.dev/harness/subagents`, `/v1/sessions/subagents`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagents: bool,
+    /// Its transcript can be read, as timeline items.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transcript: bool,
+    /// A session the node starts or resumes gets Fleetlayer's MCP tools.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SayCapabilities {
+    /// What becomes of a say while the agent works.
+    pub while_working: WhileWorking,
+    /// A say may have several lines.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiline: bool,
+    /// Pictures can go with a say, within these limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pictures: Option<PictureLimits>,
+}
+
+/// What becomes of a say while the agent works.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhileWorking {
+    /// It's typed in and waits in the agent's queue (`done: queued`, shown in `meta.queued`).
+    Queue,
+    /// It's taken into the running turn.
+    Steer,
+    /// It waits until the agent is idle: refused as busy, and sent again then.
+    #[default]
+    Wait,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureLimits {
+    /// The most pictures with one say.
+    pub max: u32,
+    /// The most bytes of one picture, and of all of a say's pictures together.
+    pub max_bytes: u64,
+    pub total_bytes: u64,
+    /// The media types taken.
+    pub types: Vec<String>,
+}
+
+impl PictureLimits {
+    /// What the link carries with one say ([`crate::link::SAY_IMAGES_MAX`] and the rest): every node's limits.
+    pub fn say() -> PictureLimits {
+        PictureLimits {
+            max: crate::link::SAY_IMAGES_MAX as u32,
+            max_bytes: crate::link::SAY_IMAGE_MAX as u64,
+            total_bytes: crate::link::SAY_IMAGES_TOTAL_MAX as u64,
+            types: vec!["image/png".into(), "image/jpeg".into()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueCapabilities {
+    /// A person's queued message can be taken back out to edit (`POST /v1/sessions/withdraw`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edit: bool,
+    /// The agent can be made to read its queue now (`fleetlayer session send-now`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub send_now: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptCapabilities {
+    /// The kinds of prompt it reports.
+    pub kinds: Vec<PromptKind>,
+    /// Fleetlayer can answer them (`fleetlayer session answer`), with these kinds of answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AnswerCapabilities>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerCapabilities {
+    /// Several options picked for one question (`{picks}`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_select: bool,
+    /// A form with several questions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_question: bool,
+    /// Free text where a question offers it (`other`, `{text}`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other: bool,
 }
 
 /// One transcript file a harness plugin knows: a session's own, or one of its subagents' (`agentId`).
@@ -426,6 +549,11 @@ pub struct SessionMeta {
     /// Fleetlayer), oldest first, until it takes them in. `[]`: none; absent: not known (the harness doesn't say).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<Vec<QueuedMessage>>,
+    /// What Fleetlayer can do with the session now. Set by the node alone, from its harness plugin's
+    /// [`HarnessRole::capabilities`], its session manager's role and its own config: whatever a plugin puts here is
+    /// replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<SessionCapabilities>,
 }
 
 /// A message waiting in an agent's own queue: `_meta["fleetlayer.dev/session"].queued[]`.

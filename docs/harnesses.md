@@ -28,6 +28,14 @@ agent's own integration). Answering a blocked prompt from elsewhere (`fleetlayer
 Code today; for the others you see what it waits on and answer in the terminal, or from anywhere with `fleetlayer
 attach`.
 
+Each session says what Fleetlayer can do with it in its `capabilities` ([protocol](protocol.md#what-a-session-can-do-capabilities)):
+whether a person's message can be typed in (with several lines, with pictures, and what happens while it works), its
+queue, Stop, its prompts and whether they can be answered, slash commands, subagents, its transcript and the MCP
+tools. The node works it out from the harness plugin, the session manager and its own config, and the apps and the
+dashboard read it instead of assuming Claude Code. A person's message from the phone or a page is typed in only for
+Claude Code so far: the node reads only Claude Code's input box, so it can't check what it typed elsewhere before
+pressing Enter. In the other agents, type in the terminal or with `fleetlayer attach`.
+
 ### Typing ahead, Stop and Send now
 
 Each agent handles a message that arrives while it works in its own way, and Fleetlayer uses what each has. Stop

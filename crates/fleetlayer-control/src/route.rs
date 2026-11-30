@@ -447,8 +447,23 @@ pub async fn say_as_person(
     act_as(app, tenant, person, session, node, action, None, true).await
 }
 
-/// The first node version that takes pictures with a say.
-const SAY_TAKES_IMAGES: (u64, u64, u64) = (0, 4, 15);
+/// Why the session `name` (its ID, else a running session's tab) among a node's `sessions` can't take pictures with
+/// a say, if it can't: its node says so in `meta.capabilities`, and a node that sends no capabilities is older than
+/// pictures. None when no such session is reported.
+fn no_pictures(sessions: &[serde_json::Value], name: &str) -> Option<String> {
+    let by_id = sessions.iter().find(|s| s["sessionId"].as_str() == Some(name));
+    let s =
+        by_id.or_else(|| sessions.iter().find(|s| s["ended"].is_null() && s["meta"]["tab"].as_str() == Some(name)))?;
+    let caps = &s["meta"]["capabilities"];
+    if caps.is_null() {
+        return Some("is on a node too old to take pictures (update it)".into());
+    }
+    if caps["say"]["pictures"].is_object() {
+        return None;
+    }
+    let harness = s["meta"]["harness"].as_str().unwrap_or("an agent");
+    Some(format!("runs {harness}, which doesn't take pictures"))
+}
 
 /// Each picture of a say as `(type, bytes)`, or why they can't be sent: at most [`l::SAY_IMAGES_MAX`], each a PNG or
 /// a JPEG by its first bytes, within the sizes the link carries. What the sender called each (`media_type`) is
@@ -567,20 +582,15 @@ async fn act_as(
         && !images.is_empty()
     {
         pictures = say_images(images).map_err(RpcError::invalid_params)?;
-        // An older node would type the text and drop the pictures without a word: nothing is sent to one. A failed
-        // lookup is a refusal too (nothing was typed, so the message can go again).
-        let version: Option<String> = sqlx::query_scalar("SELECT version FROM nodes WHERE tenant = ? AND name = ?")
-            .bind(tenant)
-            .bind(node)
-            .fetch_optional(&app.db)
-            .await
-            .map_err(|e| {
-                tracing::error!("reading node {node}'s version before sending it pictures: {e}");
-                RpcError::refused("the control plane can't check that node now: nothing was sent, try again")
-            })?
-            .flatten();
-        if !version.as_deref().and_then(crate::me::parse_version).is_some_and(|v| v >= SAY_TAKES_IMAGES) {
-            return Err(RpcError::refused(format!("node {node} is too old to take pictures: update it")));
+        // Only to a session that takes them, as its node says (`meta.capabilities.say.pictures`): one that doesn't
+        // would get the text with the pictures dropped. A failed lookup is a refusal too (nothing was typed, so the
+        // message can go again); a session the node hasn't reported is left to the node, which checks the same.
+        let sessions = crate::db::node_sessions(&app.db, tenant, node).await.map_err(|e| {
+            tracing::error!("reading node {node}'s sessions before sending it pictures: {e}");
+            RpcError::refused("the control plane can't check that session now: nothing was sent, try again")
+        })?;
+        if let Some(why) = no_pictures(&sessions, session) {
+            return Err(RpcError::refused(format!("{session}@{node} {why}, so nothing was sent")));
         }
     }
     let typed = match &action {
@@ -1856,21 +1866,34 @@ mod tests {
             assert_eq!(l::sayable_with("  ", 1).unwrap(), "");
             assert!(l::sayable_with("  ", 0).is_err() && l::sayable_with("/clear", 1).is_err());
             let before = home.served.lock().await.len();
+            // A session the node hasn't reported is left to the node, which checks the same.
+            let review = |caps: Value| json!({"sessionId": "id-r", "ended": null, "meta": {"tab": "review", "harness": "codex", "capabilities": caps}});
+            // A node that sends no capabilities is older than pictures.
+            crate::db::replace_sessions(&app.db, "default", "home", &[review(Value::Null)]).await.unwrap();
             let e = say_as_person(&app, "default", "person:nathan", "review@home", "look", None, vec![png(100)])
                 .await
                 .unwrap_err();
             assert!(e.message.contains("too old to take pictures"), "{}", e.message);
             assert_eq!(home.served.lock().await.len(), before, "nothing reaches a node that would drop the pictures");
-            // A node that takes them gets them, named for what they are, and the audit says which went.
-            // 0.4.14 still refuses them (the node's side came in 0.4.15).
-            let set = sqlx::query("UPDATE nodes SET version = '0.4.14' WHERE tenant = 'default' AND name = 'home'");
+            // A harness that doesn't take them, however new its node.
+            let set = sqlx::query("UPDATE nodes SET version = '9.9.9' WHERE tenant = 'default' AND name = 'home'");
             assert_eq!(set.execute(&app.db).await.unwrap().rows_affected(), 1);
+            crate::db::replace_sessions(
+                &app.db,
+                "default",
+                "home",
+                &[review(json!({"say": {"whileWorking": "wait"}}))],
+            )
+            .await
+            .unwrap();
             let e = say_as_person(&app, "default", "person:nathan", "review@home", "look", None, vec![png(100)])
                 .await
                 .unwrap_err();
-            assert!(e.message.contains("too old to take pictures"), "{}", e.message);
-            let set = sqlx::query("UPDATE nodes SET version = '0.4.15' WHERE tenant = 'default' AND name = 'home'");
-            assert_eq!(set.execute(&app.db).await.unwrap().rows_affected(), 1);
+            assert!(e.message.contains("runs codex, which doesn't take pictures"), "{}", e.message);
+            assert_eq!(home.served.lock().await.len(), before);
+            // A session that takes them gets them, named for what they are, and the audit says which went.
+            let takes = json!({"say": {"whileWorking": "queue", "pictures": {"max": 4, "maxBytes": 1, "totalBytes": 1, "types": []}}});
+            crate::db::replace_sessions(&app.db, "default", "home", &[review(takes)]).await.unwrap();
             let mut sent = png(100);
             sent.media_type = "text/html".into();
             say_as_person(&app, "default", "person:nathan", "review@home", "", None, vec![sent]).await.unwrap();

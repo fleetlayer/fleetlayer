@@ -56,6 +56,11 @@ impl Session {
     pub fn tab(&self) -> Option<&str> {
         self.meta.tab.as_deref()
     }
+    /// What the node can do with it now, as the registry worked it out (nothing for a session that didn't come from
+    /// the registry).
+    pub fn capabilities(&self) -> ext::SessionCapabilities {
+        self.meta.capabilities.clone().unwrap_or_default()
+    }
 }
 
 /// What changed, for watchers.
@@ -99,6 +104,23 @@ pub struct Registry {
     /// Sessions the node just started with a first prompt, until their first turn begins: when it was typed, and how
     /// long a say waits for that turn at most.
     starting: std::sync::Mutex<std::collections::HashMap<String, (Timestamp, std::time::Instant)>>,
+    /// Each plugin's roles and the node's own settings, for each session's `meta.capabilities`.
+    caps: std::sync::Mutex<CapsContext>,
+}
+
+/// What a session's capabilities are worked out from, besides the session.
+struct CapsContext {
+    roles: std::collections::HashMap<String, ext::Roles>,
+    /// The node allows slash commands (`session_commands:` isn't empty).
+    commands: bool,
+    /// The node gives the sessions it starts Fleetlayer's MCP tools (`mcp_server:`).
+    mcp: bool,
+}
+
+impl Default for CapsContext {
+    fn default() -> Self {
+        CapsContext { roles: Default::default(), commands: true, mcp: false }
+    }
 }
 
 impl Default for Registry {
@@ -110,6 +132,7 @@ impl Default for Registry {
             said: Default::default(),
             keys: Default::default(),
             starting: Default::default(),
+            caps: Default::default(),
         }
     }
 }
@@ -213,15 +236,47 @@ impl Registry {
     }
 
     pub async fn all(&self) -> Vec<Session> {
-        self.sessions.read().await.values().cloned().collect()
+        self.sessions.read().await.values().cloned().map(|s| self.finish(s)).collect()
     }
 
     pub async fn get(&self, id: &str) -> Option<Session> {
-        self.sessions.read().await.get(id).cloned()
+        self.sessions.read().await.get(id).cloned().map(|s| self.finish(s))
     }
 
     fn emit(&self, c: Change) {
+        let c = match c {
+            Change::Updated { session } => Change::Updated { session: Box::new(self.finish(*session)) },
+            c => c,
+        };
         let _ = self.changes.send(c);
+    }
+
+    /// The node's settings that a session's capabilities depend on.
+    pub fn configure(&self, commands: bool, mcp: bool) {
+        let mut c = self.caps.lock().expect("caps");
+        (c.commands, c.mcp) = (commands, mcp);
+    }
+
+    /// A plugin's roles as it last declared them, for the capabilities of the sessions it runs or speaks for. Roles
+    /// that changed (a plugin upgraded) change those sessions' capabilities though nothing else about them did, so
+    /// watchers read the whole list again.
+    pub fn set_roles(&self, plugin: &str, roles: ext::Roles) {
+        let old = self.caps.lock().expect("caps").roles.insert(plugin.to_string(), roles.clone());
+        if old.is_some_and(|old| old != roles) {
+            self.emit(Change::Reset);
+        }
+    }
+
+    /// The session as everything outside the registry sees it: with what the node can do with it now
+    /// ([`crate::capabilities`]), whatever a plugin put there replaced.
+    fn finish(&self, mut s: Session) -> Session {
+        let c = self.caps.lock().expect("caps");
+        let harness = s.meta.harness.as_deref();
+        let role = |p: &Option<String>| p.as_deref().and_then(|p| c.roles.get(p));
+        let declared = crate::capabilities::declared(role(&s.harness_plugin).and_then(|r| r.harness.as_ref()), harness);
+        let manager = role(&s.manager).and_then(|r| r.session_manager.as_ref());
+        s.meta.capabilities = Some(crate::capabilities::compute(harness, declared, manager, c.commands, c.mcp));
+        s
     }
 
     /// The ID a session goes by: a harness's own for an unnamed one it named.
@@ -706,19 +761,51 @@ impl Registry {
         let named = self.named(name);
         let sessions = self.sessions.read().await;
         if let Some(s) = sessions.get(&named) {
-            return vec![s.clone()];
+            return vec![self.finish(s.clone())];
         }
-        sessions.values().filter(|s| s.running() && s.tab() == Some(name)).cloned().collect()
+        sessions.values().filter(|s| s.running() && s.tab() == Some(name)).cloned().map(|s| self.finish(s)).collect()
     }
 
     /// The running session at a session manager's address.
     pub async fn by_address(&self, address: &str) -> Option<Session> {
-        self.sessions.read().await.values().find(|s| s.running() && s.meta.address.as_deref() == Some(address)).cloned()
+        let sessions = self.sessions.read().await;
+        sessions
+            .values()
+            .find(|s| s.running() && s.meta.address.as_deref() == Some(address))
+            .cloned()
+            .map(|s| self.finish(s))
     }
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn a_plugins_new_roles_reach_its_sessions_capabilities_and_every_watcher() {
+        let r = Registry::default();
+        let herdr = |keys| ext::Roles {
+            session_manager: Some(ext::SessionManagerRole { keys, ..Default::default() }),
+            ..Default::default()
+        };
+        r.set_roles("herdr", herdr(true));
+        r.replace("herdr", Role::Manager, vec![info("s1", "t", json!({"harness": "claude"}))]).await;
+        assert!(r.get("s1").await.unwrap().capabilities().say.is_some());
+        let mut changes = r.subscribe();
+        r.set_roles("herdr", herdr(true));
+        assert!(changes.try_recv().is_err(), "the same roles change nothing");
+        r.set_roles("herdr", herdr(false));
+        assert_eq!(changes.try_recv().unwrap(), Change::Reset);
+        let s = r.all().await.remove(0);
+        assert!(s.capabilities().say.is_none() && !s.capabilities().interrupt, "nothing typed or pressed without keys");
+        // Whatever a plugin put in the session's meta is replaced by the node's own.
+        r.replace(
+            "herdr",
+            Role::Manager,
+            vec![info("s1", "t", json!({"harness": "claude", "capabilities": {"commands": true}}))],
+        )
+        .await;
+        assert!(!r.get("s1").await.unwrap().capabilities().commands);
+    }
 
     #[tokio::test]
     async fn a_queued_message_the_node_typed_names_who_said_it() {

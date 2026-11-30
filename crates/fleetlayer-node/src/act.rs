@@ -149,6 +149,12 @@ pub(crate) async fn here(
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
+            if !session.capabilities().commands {
+                let harness = session.meta.harness.as_deref().unwrap_or("unknown");
+                return Err(RpcError::refused(format!(
+                    "{name} runs {harness}, which Fleetlayer can't type commands into"
+                )));
+            }
             let progress = Progress::default();
             type_in(node, &peer, &session, &command, false, deadline, None, &progress, None, &[]).await?;
             tracing::info!(
@@ -172,11 +178,17 @@ pub(crate) async fn here(
         SessionAction::Say { text, id, images } => {
             let text = l::sayable_with(&text, images.len()).map_err(RpcError::invalid_params)?;
             let harness = session.meta.harness.as_deref().unwrap_or("unknown");
-            if !images.is_empty() && harness != "claude" {
-                return Err(RpcError::refused(format!("{name} runs {harness}: only Claude Code takes pictures here")));
-            }
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
+            }
+            let Some(can) = session.capabilities().say else {
+                return Err(RpcError::refused(format!(
+                    "{name} runs {harness}, which Fleetlayer can't type a person's message into yet: use its terminal \
+                     (fleetlayer attach)"
+                )));
+            };
+            if !images.is_empty() && can.pictures.is_none() {
+                return Err(RpcError::refused(format!("{name} runs {harness}, which doesn't take pictures here")));
             }
             // Each picture made fit to keep and written once for this message; their paths are pasted after the text.
             let (home, sid, mid) = (node.home.clone(), session.session_id.clone(), id.clone());
@@ -189,8 +201,8 @@ pub(crate) async fn here(
                     .map_err(RpcError::invalid_params)?
             };
             let text = with_kept_line(text, &paths);
-            // Claude Code queues what's typed while it works, as it does for the person typing ahead.
-            let queues = session.meta.harness.as_deref().unwrap_or("claude") == "claude";
+            // An agent that queues what's typed while it works (Claude Code), as it does for the person typing ahead.
+            let queues = can.while_working == ext::WhileWorking::Queue;
             let working = session.meta.status == Some(ext::Status::Working);
             let r = say_into(node, &peer, &session, &text, id.as_deref(), queues, deadline, &paths).await;
             // Counted for the `says.outcomes` reading and the node's health: never the text.
@@ -722,11 +734,11 @@ async fn unqueue(
     }
     let now = node.registry.get(sid).await.unwrap_or_else(|| session.clone());
     let harness = match harness {
-        Some(h) if now.meta.harness.as_deref() == Some("claude") => h,
+        Some(h) if now.capabilities().queue.is_some_and(|q| q.edit) => h,
         _ => {
             return refuse(
                 "harness",
-                format!("only Claude Code's queue can be edited, so nothing was taken out of {name}"),
+                format!("{name}'s queue can't be edited from here, so nothing was taken out of it"),
             );
         }
     };
@@ -1107,16 +1119,11 @@ async fn type_in(
         Some((first, rest)) => (first, Some(format!("\n{rest}"))),
         None => (text, None),
     };
-    if rest.is_some() {
-        let harness = session.meta.harness.as_deref().unwrap_or("claude");
-        if harness != "claude" {
-            return Err(why(
-                "harness",
-                RpcError::refused(format!(
-                    "{name} runs {harness}: only one line can be said there, so nothing was typed"
-                )),
-            ));
-        }
+    if rest.is_some() && !session.capabilities().say.is_some_and(|s| s.multiline) {
+        return Err(why(
+            "harness",
+            RpcError::refused(format!("{name} runs {harness}: only one line can be said there, so nothing was typed")),
+        ));
     }
     // The text as typed, with no pictures yet.
     let text_read = |l: &str| {
@@ -1455,6 +1462,9 @@ async fn interrupt(
 ) -> Result<bool, RpcError> {
     let name = session.tab().unwrap_or(&session.session_id);
     let at_prompt = || busy(format!("{name} is waiting on a prompt: Esc would answer it, so nothing was pressed"));
+    if !session.capabilities().interrupt {
+        return Err(RpcError::refused(format!("{name}'s session manager can't interrupt its sessions")));
+    }
     match session.meta.status {
         Some(ext::Status::Working) => {}
         Some(ext::Status::Idle | ext::Status::Done) => {
@@ -1512,7 +1522,7 @@ async fn send_now(
 ) -> Result<bool, RpcError> {
     let name = session.tab().unwrap_or(&session.session_id);
     let harness = session.meta.harness.as_deref().unwrap_or("claude");
-    if harness != "claude" {
+    if !session.capabilities().queue.is_some_and(|q| q.send_now) {
         return Err(RpcError::refused(format!(
             "{name} runs {harness}, which has no send-now key Fleetlayer knows: stop it instead (fleetlayer session \
              interrupt), and what's queued goes once it's idle"
@@ -1802,10 +1812,10 @@ async fn answer(
     answers: &[PromptAnswer],
 ) -> Result<(), RpcError> {
     // The menus read and the keys typed are Claude Code's; another harness's prompt is answered in its terminal.
-    let harness = session.meta.harness.as_deref().unwrap_or("claude");
-    if harness != "claude" {
+    let harness = session.meta.harness.as_deref().unwrap_or("unknown");
+    if !session.capabilities().prompts.is_some_and(|p| p.answer.is_some()) {
         return Err(RpcError::refused(format!(
-            "Fleetlayer answers only Claude Code's prompts so far; answer this {harness} session in its terminal (fleetlayer attach)"
+            "Fleetlayer can't answer this {harness} session's prompts yet; answer it in its terminal (fleetlayer attach)"
         )));
     }
     let prompt = session.meta.blocked_prompt().filter(|p| p.id == prompt_id).ok_or_else(gone)?.clone();
@@ -1990,9 +2000,9 @@ pub async fn fill_menus(node: std::sync::Arc<Node>) {
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
         let Some(p) = session.meta.blocked_prompt() else { continue };
-        // The menu parser reads Claude Code's menus.
-        let claude = session.meta.harness.as_deref().is_none_or(|h| h == "claude");
-        if !claude || p.kind == PromptKind::Question || !p.options.is_empty() || !done.insert(p.id.clone()) {
+        // Only for prompts the node can answer: the menu parser reads Claude Code's menus.
+        let answerable = session.capabilities().prompts.is_some_and(|p| p.answer.is_some());
+        if !answerable || p.kind == PromptKind::Question || !p.options.is_empty() || !done.insert(p.id.clone()) {
             continue;
         }
         if done.len() > 1000 {
@@ -2436,11 +2446,22 @@ mod live_tests {
         queued: Option<Vec<QueuedMessage>>,
         screens: &[String],
     ) -> (Arc<Node>, Arc<Fake>, Peer, Session) {
+        setup_as("claude", Some(claude_code()), status, queued, screens).await
+    }
+
+    /// The same with another harness, and the role its plugin declares (`None`: no harness plugin).
+    async fn setup_as(
+        harness: &str,
+        plugin: Option<ext::HarnessRole>,
+        status: Status,
+        queued: Option<Vec<QueuedMessage>>,
+        screens: &[String],
+    ) -> (Arc<Node>, Arc<Fake>, Peer, Session) {
         let d = tempfile::tempdir().unwrap();
         let node = Node::for_test(d.path());
         std::mem::forget(d);
         let meta = SessionMeta {
-            harness: Some("claude".into()),
+            harness: Some(harness.into()),
             tab: Some("review".into()),
             status: Some(status),
             ..Default::default()
@@ -2452,7 +2473,13 @@ mod live_tests {
             updated_at: None,
             meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
         };
-        node.registry.replace("herdr", Role::Manager, vec![info]).await;
+        // herdr types into it and stops it; its harness plugin, if any, says what the agent supports.
+        node.registry.set_roles("herdr", ext::Roles { session_manager: Some(roles()), ..Default::default() });
+        node.registry.replace("herdr", Role::Manager, vec![info.clone()]).await;
+        if let Some(role) = plugin {
+            node.registry.set_roles(harness, ext::Roles { harness: Some(role), ..Default::default() });
+            node.registry.replace(harness, Role::Harness, vec![info]).await;
+        }
         // The queue is the harness's to report, as an update (a manager's list doesn't carry it).
         if queued.is_some() {
             set(&node, SessionMeta { queued, ..Default::default() }).await;
@@ -2510,6 +2537,31 @@ mod live_tests {
 
     fn roles() -> ext::SessionManagerRole {
         ext::SessionManagerRole { keys: true, interrupt: true, ..Default::default() }
+    }
+
+    /// Claude Code's plugin's role, as `fleetlayer-claude-code` declares it.
+    fn claude_code() -> ext::HarnessRole {
+        ext::HarnessRole {
+            harnesses: vec!["claude".into()],
+            capabilities: Some(ext::SessionCapabilities {
+                say: Some(ext::SayCapabilities {
+                    while_working: ext::WhileWorking::Queue,
+                    multiline: true,
+                    pictures: Some(ext::PictureLimits::say()),
+                }),
+                queue: Some(ext::QueueCapabilities { edit: true, send_now: true }),
+                interrupt: true,
+                prompts: Some(ext::PromptCapabilities {
+                    kinds: vec![ext::PromptKind::Question, ext::PromptKind::Permission, ext::PromptKind::Plan],
+                    answer: Some(ext::AnswerCapabilities { multi_select: true, multi_question: true, other: true }),
+                }),
+                commands: true,
+                subagents: true,
+                transcript: true,
+                mcp: true,
+            }),
+            ..Default::default()
+        }
     }
 
     #[tokio::test]
@@ -3048,6 +3100,92 @@ mod live_tests {
             assert_eq!(send_now(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
             assert!(keys(&fake).is_empty());
         }
+    }
+
+    /// pi as `fleetlayer-harness pi` declares it: prompts reported, nothing typed for a person, no queue.
+    fn pi() -> ext::HarnessRole {
+        ext::HarnessRole {
+            harnesses: vec!["pi".into()],
+            capabilities: Some(ext::SessionCapabilities {
+                interrupt: true,
+                prompts: Some(ext::PromptCapabilities { kinds: vec![ext::PromptKind::Question], answer: None }),
+                transcript: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_session_carries_what_the_node_can_do_with_it() {
+        let (_, _, _, s) = setup(Status::Working, None, &[]).await;
+        let c = s.capabilities();
+        assert!(c.say.is_some_and(|s| s.multiline && s.pictures.is_some()));
+        assert!(c.queue.is_some_and(|q| q.edit && q.send_now) && c.interrupt && c.commands);
+        let (_, _, _, s) = setup_as("pi", Some(pi()), Status::Working, None, &[]).await;
+        assert_eq!(serde_json::to_value(s.capabilities()).unwrap()["prompts"], json!({"kinds": ["question"]}));
+        assert!(s.capabilities().say.is_none());
+    }
+
+    #[tokio::test]
+    async fn send_now_and_edits_follow_the_queue_the_harness_declares() {
+        let q = vec![QueuedMessage { text: "x".into(), at: jiff::Timestamp::now(), from: None, message_id: None }];
+        // Claude Code's screen and a queue, but a harness that declares no send-now key: nothing pressed.
+        let mut role = claude_code();
+        role.capabilities.as_mut().unwrap().queue = Some(ext::QueueCapabilities { edit: false, send_now: false });
+        let (node, fake, peer, s) = setup_as("claude", Some(role), Status::Working, Some(q), &[working("❯ ")]).await;
+        let e = send_now(&node, &peer, &roles(), &s).await.unwrap_err();
+        assert_eq!(e.code, code::REFUSED, "{}", e.message);
+        node.registry.note_said("s1", "x", "x", ME, Some("person:nathan/m-1"));
+        let e = unqueue(&node, &peer, Some(&peer), &s, "person:nathan/m-1", ME, soon()).await.unwrap_err();
+        assert!(e.message.contains("can't be edited"), "{}", e.message);
+        assert!(keys(&fake).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_prompt_is_answered_only_where_the_harness_says_fleetlayer_can() {
+        let (node, fake, peer, _) = setup_as("pi", Some(pi()), Status::Blocked, None, &[]).await;
+        let prompt = ext::BlockedPrompt {
+            id: "p1".into(),
+            kind: ext::PromptKind::Question,
+            at: jiff::Timestamp::now(),
+            source: "hook".into(),
+            questions: vec![],
+            tool: None,
+            plan: None,
+            options: vec![],
+            options_from: None,
+        };
+        set(&node, SessionMeta { prompt: Some(Some(prompt)), ..Default::default() }).await;
+        let s = node.registry.get("s1").await.unwrap();
+        let e = answer(&peer, &s, "p1", &[ext::PromptAnswer { pick: Some(1), picks: vec![], text: None }])
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("can't answer this pi session's prompts"), "{}", e.message);
+        assert!(keys(&fake).is_empty());
+    }
+
+    #[tokio::test]
+    async fn several_lines_go_only_where_the_harness_takes_them() {
+        let mut role = claude_code();
+        role.capabilities.as_mut().unwrap().say.as_mut().unwrap().multiline = false;
+        let (node, fake, peer, s) = setup_as("claude", Some(role), Status::Idle, None, &[screen_with("❯ ", "")]).await;
+        let e = type_in(&node, &peer, &s, "one\ntwo", false, soon(), None, &Progress::default(), None, &[])
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("only one line"), "{}", e.message);
+        assert!(keys(&fake).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_needs_a_manager_that_can_stop_the_session() {
+        let (node, fake, peer, _) = setup(Status::Working, None, &[working("❯ ")]).await;
+        node.registry
+            .set_roles("herdr", ext::Roles { session_manager: Some(Default::default()), ..Default::default() });
+        let s = node.registry.get("s1").await.unwrap();
+        assert!(!s.capabilities().interrupt);
+        assert_eq!(interrupt(&node, &peer, &roles(), &s).await.unwrap_err().code, code::REFUSED);
+        assert!(keys(&fake).is_empty());
     }
 
     // ---- Taking a queued message back out (unqueue).

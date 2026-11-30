@@ -23,6 +23,16 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Each session says what Fleetlayer can do with it** (`capabilities` in its meta): whether a person's message can be
+  typed in (several lines, pictures and their limits, queued or waiting while it works), its queue (Edit, Send now),
+  Stop, the prompts it reports and whether they can be answered (several picks, several questions, free text), slash
+  commands, subagents, its transcript and Fleetlayer's MCP tools. Harness plugins declare what their agent supports, the
+  node takes away what the session manager or its own config can't do, and its own acts check the same value. Apps
+  read it instead of assuming Claude Code or gating on a node's version; a session without it is from an older node.
+  The control plane sends pictures only to a session that takes them, not to every node from v0.4.15.
+- **A message from the phone or a page to an agent Fleetlayer can't type into** (anything but Claude Code so far) is
+  refused at once with the reason, instead of waiting as busy and never going in.
+
 ## v0.4.21 (1 December 2026)
 
 - **A message with pictures says just `Picture:` before them,** not `Picture (kept for 30 days):`: how long they're
