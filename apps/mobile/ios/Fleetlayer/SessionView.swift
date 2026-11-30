@@ -438,7 +438,6 @@ private struct Composer: View {
     @State private var justSent: (text: String, at: Date)?
     @State private var stopping = false
     @State private var stopProblem: String?
-    @FocusState private var typing: Bool
 
     var body: some View {
         let key = session.address
@@ -450,9 +449,7 @@ private struct Composer: View {
                 Text(stopProblem).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message", text: $draft, axis: .vertical)
-                    .lineLimit(1...6)
-                    .focused($typing)
+                MessageField(text: $draft)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 19))
