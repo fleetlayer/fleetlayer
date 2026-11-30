@@ -1796,8 +1796,12 @@ async fn answer(
 /// plan menu with the same options as when it was reported.
 fn showing(p: &BlockedPrompt, screen: &str, menu: &[PromptOption]) -> bool {
     match p.kind {
+        // A long question or label is wrapped over several lines, each after the form's side rule: compared without
+        // the white space and the rule, so the wrapping doesn't hide it.
         PromptKind::Question => p.questions.first().is_some_and(|q| {
-            screen.contains(q.question.trim()) && q.options.first().is_none_or(|o| screen.contains(o.label.trim()))
+            let flat = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '│').collect::<String>();
+            let screen = flat(screen);
+            screen.contains(&flat(&q.question)) && q.options.first().is_none_or(|o| screen.contains(&flat(&o.label)))
         }),
         PromptKind::Permission | PromptKind::Plan => {
             !menu.is_empty() && (p.options.is_empty() || same_labels(&p.options, menu))
@@ -2228,6 +2232,13 @@ mod tests {
         let single = prompt(PromptKind::Question, vec![question(false)]);
         assert!(showing(&single, "Which?\n❯ 1. O1\n  2. O2", &[]));
         assert!(!showing(&single, "❯ \n idle", &[]));
+        // A question too long for one line of the terminal is wrapped, each line after the form's side rule.
+        let mut long = question(false);
+        long.question = "How should the phone sign in? (Context: each gateway needs its own sign-in.)".into();
+        let long = prompt(PromptKind::Question, vec![long]);
+        let wrapped = " ☐ Phone\n\n│ How should the phone sign in? (Context: each gateway needs its\n│ own sign-in.)\n\n❯ 1. O1\n  2. O2";
+        assert!(showing(&long, wrapped, &[]));
+        assert!(!showing(&long, "│ How should the phone sign in?\n❯ 1. O1", &[]));
         let mut perm = prompt(PromptKind::Permission, vec![]);
         let menu = parse_menu(PERMISSION);
         assert!(showing(&perm, PERMISSION, &menu));
