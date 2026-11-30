@@ -331,6 +331,14 @@ person's own device only, and `text`
 may then be empty. What a picture is comes from its first bytes, never from `mediaType`. The control plane checks all
 of this and sends nothing to a node older than v0.4.14, which would type the text and drop the pictures; the audit
 log records each picture's type and size, never its bytes. On the link they ride in `SessionAction::Say.images`.
+The node writes each picture to the session's inbox (`~/.local/state/fleetlayer/inbox/<session id>/`, folders 0700,
+files 0600), never as it came: it's decoded as the type its first bytes say, refused past 12,000 pixels a side or 40
+million in all, and encoded again from its pixels alone (no metadata, nothing after its end), with the extension
+its type gives. A message's pictures are written once, so a retry pastes the same files, and files older than 30
+days are removed (a removal that fails shows on the node's health). The text typed is the person's words, then a line
+`Pictures kept until <date>:`, then each picture's path as a paste of its own, which Claude Code shows as `[Image #N]`
+and attaches; Enter goes only when the box reads back as the text and exactly one pill per picture. Taking a say
+with pictures back counts one backspace per pill and one per space between two. Only Claude Code takes pictures.
 
 **Saying something, as the person.** `POST /v1/sessions/say` types text into a session and submits it, as the
 person's own input, with the same empty-input checks as a command: while it's idle, or, in Claude Code, while it

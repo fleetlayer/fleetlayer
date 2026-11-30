@@ -143,7 +143,7 @@ pub(crate) async fn here(
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
             let progress = Progress::default();
-            type_in(node, &peer, &session, &command, false, deadline, false, &progress, None).await?;
+            type_in(node, &peer, &session, &command, false, deadline, false, &progress, None, &[]).await?;
             tracing::info!(
                 session = %session.session_id, tab = ?session.tab(), %caller, %command, "typed a slash command"
             );
@@ -164,17 +164,29 @@ pub(crate) async fn here(
         // Only from the control plane, for a signed-in person (`act` refuses it from anything on this node).
         SessionAction::Say { text, id, images } => {
             let text = l::sayable_with(&text, images.len()).map_err(RpcError::invalid_params)?;
-            // Until the node writes them to the session's inbox and pastes them: nothing is typed without them.
-            if !images.is_empty() {
-                return Err(RpcError::refused(format!("node {} can't take pictures yet: update it", node.name)));
+            let harness = session.meta.harness.as_deref().unwrap_or("claude");
+            if !images.is_empty() && harness != "claude" {
+                return Err(RpcError::refused(format!("{name} runs {harness}: only Claude Code takes pictures here")));
             }
+            // Until the node writes them to the session's inbox and pastes them: nothing is typed without them.
+            // Each picture made fit to keep and written once for this message; their paths are pasted after the text.
+            let (home, sid, mid) = (node.home.clone(), session.session_id.clone(), id.clone());
+            let paths = if images.is_empty() {
+                vec![]
+            } else {
+                tokio::task::spawn_blocking(move || crate::inbox::write(&home, &sid, mid.as_deref(), &images))
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?
+                    .map_err(RpcError::invalid_params)?
+            };
+            let text = with_kept_line(text, &paths);
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
             // Claude Code queues what's typed while it works, as it does for the person typing ahead.
             let queues = session.meta.harness.as_deref().unwrap_or("claude") == "claude";
             let working = session.meta.status == Some(ext::Status::Working);
-            let r = say_into(node, &peer, &session, &text, id.as_deref(), queues, deadline).await;
+            let r = say_into(node, &peer, &session, &text, id.as_deref(), queues, deadline, &paths).await;
             // Counted for the `says.outcomes` reading and the node's health: never the text.
             let (outcome, reason) = match &r {
                 Ok(()) => (if working { "queued" } else { "said" }, None),
@@ -321,6 +333,46 @@ fn why(reason: &str, mut e: RpcError) -> RpcError {
     e
 }
 
+/// The text a say with pictures types: the person's words, then a line saying until when the pictures are kept (from
+/// when the first was written, so a retry types the same), then the pictures' paths, pasted (`[Image #N]` in the box).
+fn with_kept_line(text: String, paths: &[std::path::PathBuf]) -> String {
+    let Some(first) = paths.first() else { return text };
+    let written = std::fs::metadata(first).and_then(|m| m.modified()).ok();
+    let written = written
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| jiff::Timestamp::from_second(d.as_secs() as i64).ok())
+        .unwrap_or_else(jiff::Timestamp::now);
+    let until = written + jiff::SignedDuration::from_hours(24 * crate::inbox::KEEP_DAYS as i64);
+    let date = until.strftime("%-d %B %Y").to_string();
+    let n = paths.len();
+    let line = format!("{} kept until {date}:", if n == 1 { "Picture" } else { "Pictures" });
+    if text.is_empty() { line } else { format!("{text}\n{line}") }
+}
+
+/// What's left of an input box that reads `line` once its last `n` picture pills (`[Image #N]`, the second and later
+/// each after a space, however the box wrapped) are taken off its end, or None when it doesn't end with `n` of them.
+pub(crate) fn strip_pills(line: &str, n: usize) -> Option<&str> {
+    let mut rest = line.trim_end();
+    for _ in 0..n {
+        let at = rest.rfind("[Image #")?;
+        let digits = rest[at + "[Image #".len()..].strip_suffix(']')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        rest = rest[..at].trim_end_matches([' ', '\n']);
+    }
+    Some(rest)
+}
+
+/// Whether the box holds exactly `text` (letter for letter) followed by `images` picture pills, and nothing else.
+pub(crate) fn holds(line: &str, text: &str, images: usize) -> bool {
+    match strip_pills(line, images) {
+        Some(base) if text.is_empty() => base.trim().is_empty(),
+        Some(base) => wrapped_eq(base, text),
+        None => false,
+    }
+}
+
 /// Say `text` (message `id`) in a session, finishing or taking back what an earlier say left in its input box first
 /// (`says.rs`), and answer with how far it got on a refusal (`data.typed`: `none`, `taken_back`, `left` with the
 /// text kept for the next try, or `unknown` when Enter was sent but didn't answer).
@@ -332,6 +384,7 @@ fn why(reason: &str, mut e: RpcError) -> RpcError {
 ///   person's own paste), it's left alone and refused as `left`.
 /// - **Another message:** while the earlier one sits there it's refused as `earlier_left` (messages go in order);
 ///   once the earlier one is stale and taken back, or gone from the box, it goes as usual.
+#[allow(clippy::too_many_arguments)]
 async fn say_into(
     node: &Node,
     peer: &fleetlayer_plugin::Peer,
@@ -340,9 +393,11 @@ async fn say_into(
     id: Option<&str>,
     while_working: bool,
     deadline: std::time::Instant,
+    paths: &[std::path::PathBuf],
 ) -> Result<(), RpcError> {
     let name = session.tab().unwrap_or(&session.session_id);
     let sid = &session.session_id;
+    let n = paths.len();
     let typed = |word: &str, mut e: RpcError| {
         let mut data = e.data.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
         data["typed"] = json!(word);
@@ -397,11 +452,11 @@ async fn say_into(
                 }
             }
             // Exactly the earlier message's text, letter for letter (a pill could be anyone's paste).
-            Some(t) if wrapped_eq(t, &l.text) => {
+            Some(t) if holds(t, &l.text, l.images) => {
                 if mine && fresh {
                     adopt = true;
                 } else if !fresh {
-                    let cleared = take_back(node, peer, session, &l.text, false).await;
+                    let cleared = take_back(node, peer, session, &l.text, false, l.images).await;
                     if cleared {
                         node.says.clear_left(sid);
                         if let Some(gone) = l.id.as_deref() {
@@ -427,7 +482,7 @@ async fn say_into(
                 }
             }
             // Our long text shown as a pill: it can't be checked letter for letter, so it's left to the person.
-            Some(t) if mine && backspaces_for(t, &l.text, true).is_some() => {
+            Some(t) if mine && backspaces_for(t, &l.text, true, l.images).is_some() => {
                 return refuse(
                     "left",
                     "left_unchecked",
@@ -450,10 +505,10 @@ async fn say_into(
     }
     let progress = Progress::default();
     let record = if adopt { None } else { Some(id) };
-    let r = type_in(node, peer, session, text, while_working, deadline, adopt, &progress, record).await;
+    let r = type_in(node, peer, session, text, while_working, deadline, adopt, &progress, record, paths).await;
     match (&r, progress.get()) {
         (Ok(()), _) | (Err(_), Typed::TakenBack) => node.says.clear_left(sid),
-        (Err(_), Typed::InBox | Typed::EnterSent) => node.says.set_left(sid, id, text),
+        (Err(_), Typed::InBox | Typed::EnterSent) => node.says.set_left(sid, id, text, n),
         // Nothing typed by this try: whatever was remembered stays as it was.
         (Err(_), Typed::Nothing) => {}
     }
@@ -487,7 +542,7 @@ async fn withdraw(
         node.says.set_gone(id);
         return Ok("gone");
     }
-    if wrapped_eq(&line, &l.text) && take_back(node, peer, session, &l.text, false).await {
+    if holds(&line, &l.text, l.images) && take_back(node, peer, session, &l.text, false, l.images).await {
         node.says.clear_left(sid);
         node.says.set_gone(id);
         return Ok("withdrawn");
@@ -523,7 +578,9 @@ async fn type_in(
     adopt: bool,
     progress: &Progress,
     record: Option<Option<&str>>,
+    paths: &[std::path::PathBuf],
 ) -> Result<(), RpcError> {
+    let n = paths.len();
     let name = session.tab().unwrap_or(&session.session_id);
     let working = session.meta.status == Some(ext::Status::Working);
     let harness = session.meta.harness.as_deref().unwrap_or("claude");
@@ -558,7 +615,7 @@ async fn type_in(
     }
     match input_line(&initial) {
         // Text this say left there before, being finished: still exactly it, letter for letter.
-        Some(t) if adopt && wrapped_eq(&t, text) => {}
+        Some(t) if adopt && holds(&t, text, n) => {}
         Some(_) if adopt => {
             return Err(why(
                 "typing",
@@ -599,9 +656,16 @@ async fn type_in(
             ));
         }
     }
-    let read = |l: &str| match &rest {
-        Some(rest) => pasted_reads_as(l, first, rest),
-        None => reads_as(l, text),
+    // The text as typed, then exactly one pill per picture.
+    let read = |l: &str| {
+        let Some(base) = strip_pills(l, n) else { return false };
+        if text.is_empty() {
+            return base.trim().is_empty();
+        }
+        match &rest {
+            Some(rest) => pasted_reads_as(base, first, rest),
+            None => reads_as(base, text),
+        }
     };
     in_time(deadline, name).map_err(|e| why("deadline", e))?;
     no_prompt_now(node, &session.session_id, name).await.map_err(|e| why("prompt", e))?;
@@ -612,16 +676,19 @@ async fn type_in(
         // Written down before the key request, after every check that refuses with nothing typed: a node that dies
         // between the key and the answer, or a request that times out having typed it, still knows it's there.
         if let Some(id) = record {
-            node.says.set_left(&session.session_id, id, text);
+            node.says.set_left(&session.session_id, id, text, n);
         }
         progress.set(Typed::InBox);
-        peer.request_within::<_, Value>(
-            ext::method::SESSION_KEYS,
-            &keys(vec![KeyStep::Text(first.to_string())]),
-            Duration::from_secs(10),
-        )
-        .await?;
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        // Pictures alone have no text to type.
+        if !first.is_empty() {
+            peer.request_within::<_, Value>(
+                ext::method::SESSION_KEYS,
+                &keys(vec![KeyStep::Text(first.to_string())]),
+                Duration::from_secs(10),
+            )
+            .await?;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
         shown = screen(peer, session.manager_session_id(), true).await?;
         line = input_line(&shown);
     }
@@ -642,6 +709,26 @@ async fn type_in(
         // ours at its end comes out.
         paste_failed = pasted.err();
         tokio::time::sleep(Duration::from_millis(400)).await;
+        shown = screen(peer, session.manager_session_id(), true).await?;
+        line = input_line(&shown);
+    }
+    // Each picture's path, as a paste of its own (Claude Code shows it as `[Image #N]` and attaches the file), once the
+    // text is in.
+    if !adopt && n > 0 && paste_failed.is_none() {
+        for p in paths {
+            let pasted = peer
+                .request_within::<_, Value>(
+                    ext::method::SESSION_KEYS,
+                    &keys(vec![KeyStep::Paste(p.display().to_string())]),
+                    Duration::from_secs(10),
+                )
+                .await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if let Err(e) = pasted {
+                paste_failed = Some(e);
+                break;
+            }
+        }
         shown = screen(peer, session.manager_session_id(), true).await?;
         line = input_line(&shown);
     }
@@ -709,7 +796,7 @@ async fn type_in(
     let stop = |what_happened: String, reason: &'static str| async move {
         // A pill counts as ours only when this say typed it just now: an adopted leftover is checked letter for
         // letter, so a paste the person made in the meantime is never deleted.
-        let cleared = take_back(node, peer, session, text, !adopt).await;
+        let cleared = take_back(node, peer, session, text, !adopt, n).await;
         if cleared {
             progress.set(Typed::TakenBack);
         }
@@ -771,14 +858,21 @@ async fn type_in(
 /// as the first line followed by the pill for the rest. True when the box then reads empty.
 /// `pill_ok`: the text was typed and read back moments ago by this same say, so a pill in the box is ours; otherwise
 /// only the text itself, letter for letter, is taken out.
-async fn take_back(node: &Node, peer: &fleetlayer_plugin::Peer, session: &Session, text: &str, pill_ok: bool) -> bool {
+async fn take_back(
+    node: &Node,
+    peer: &fleetlayer_plugin::Peer,
+    session: &Session,
+    text: &str,
+    pill_ok: bool,
+    images: usize,
+) -> bool {
     let name = session.tab().unwrap_or(&session.session_id);
     let Ok(shown) = screen(peer, session.manager_session_id(), true).await else { return false };
     let Some(line) = input_line(&shown) else { return false };
     if menu_showing(&shown) || no_prompt_now(node, &session.session_id, name).await.is_err() {
         return false;
     }
-    let Some(n) = backspaces_for(&line, text, pill_ok).filter(|n| *n <= 2000) else { return false };
+    let Some(n) = backspaces_for(&line, text, pill_ok, images).filter(|n| *n <= 2000) else { return false };
     let back = ext::SessionKeys {
         session_id: session.manager_session_id().to_string(),
         steps: vec![KeyStep::Key(vec!["backspace"; n].join(" "))],
@@ -793,7 +887,21 @@ async fn take_back(node: &Node, peer: &fleetlayer_plugin::Peer, session: &Sessio
 
 /// How many backspaces empty an input box that reads `line` (as [`input_line`] gives it) when it holds exactly what
 /// typing `text` put there, or None when it holds anything else. A paste pill counts only with `pill_ok`.
-pub(crate) fn backspaces_for(line: &str, text: &str, pill_ok: bool) -> Option<usize> {
+pub(crate) fn backspaces_for(line: &str, text: &str, pill_ok: bool, images: usize) -> Option<usize> {
+    // Picture pills after the text: one backspace takes each pill, one more each space between two (Claude Code
+    // 2.1.332).
+    if images > 0 {
+        let base = strip_pills(line, images)?;
+        let typed = if text.is_empty() {
+            if !base.trim().is_empty() {
+                return None;
+            }
+            0
+        } else {
+            backspaces_for(base, text, pill_ok, 0)?
+        };
+        return Some(typed + images + images - 1);
+    }
     if wrapped_eq(line, text) {
         return backspaces(text);
     }
@@ -1843,7 +1951,7 @@ mod live_tests {
     async fn a_say_while_it_works_is_typed_and_submitted_for_claude_code_to_queue() {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), working("❯ From the phone: also the footer")]).await;
-        say_into(&node, &peer, &s, "From the phone: also the footer", None, true, soon()).await.unwrap();
+        say_into(&node, &peer, &s, "From the phone: also the footer", None, true, soon(), &[]).await.unwrap();
         assert_eq!(keys(&fake), ["text:From the phone: also the footer", "key:enter"]);
     }
 
@@ -1851,13 +1959,13 @@ mod live_tests {
     async fn a_say_while_it_works_never_answers_a_prompt_that_shows_meanwhile() {
         // A digit would pick an option: not now (it goes once it's idle), before any key.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
-        let e = say_into(&node, &peer, &s, "2 more things: the footer", None, true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "2 more things: the footer", None, true, soon(), &[]).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert!(keys(&fake).is_empty());
 
         // A permission dialog draws while the text goes in: no Enter, and no backspaces into its menu.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), DIALOG.to_string()]).await;
-        let e = say_into(&node, &peer, &s, "and the footer", None, true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "and the footer", None, true, soon(), &[]).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert_eq!(keys(&fake), ["text:and the footer"]);
 
@@ -1867,7 +1975,7 @@ mod live_tests {
             matches!(k, ext::KeyStep::Text(_))
                 .then(|| SessionMeta { status: Some(Status::Blocked), ..Default::default() })
         }));
-        let e = say_into(&node, &peer, &s, "and the footer", None, true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "and the footer", None, true, soon(), &[]).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert_eq!(keys(&fake), ["text:and the footer"]);
 
@@ -1885,14 +1993,17 @@ mod live_tests {
             ],
         )
         .await;
-        let e = say_into(&node, &peer, &s, "and the footer", None, true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "and the footer", None, true, soon(), &[]).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert!(e.message.contains("taken out again"), "{}", e.message);
         assert_eq!(keys(&fake), ["text:and the footer".to_string(), back(14)]);
 
         // A command is never typed while it works.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
-        assert_eq!(say_into(&node, &peer, &s, "/compact", None, false, soon()).await.unwrap_err().code, code::BUSY);
+        assert_eq!(
+            say_into(&node, &peer, &s, "/compact", None, false, soon(), &[]).await.unwrap_err().code,
+            code::BUSY
+        );
         assert!(keys(&fake).is_empty());
     }
 
@@ -1930,7 +2041,7 @@ mod live_tests {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), idle("❯ look at the footer"), idle("❯ look at the footer")])
                 .await;
-        say_into(&node, &peer, &s, "look at the footer", None, true, soon()).await.unwrap();
+        say_into(&node, &peer, &s, "look at the footer", None, true, soon(), &[]).await.unwrap();
         assert_eq!(keys(&fake), ["text:look at the footer", "key:enter"]);
     }
 
@@ -1943,7 +2054,7 @@ mod live_tests {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), typed.clone(), typed, working("❯ ")]).await;
         let late = std::time::Instant::now() + Duration::from_millis(300);
-        let e = say_into(&node, &peer, &s, "the footer", None, true, late).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "the footer", None, true, late, &[]).await.unwrap_err();
         assert!(e.message.contains("taken out again"), "{}", e.message);
         assert_eq!(keys(&fake), ["text:the footer".to_string(), back(10)]);
 
@@ -1954,7 +2065,7 @@ mod live_tests {
             &[working("❯ "), screen_with("❯ the footer", ""), screen_with("❯ the footer and more", "")],
         )
         .await;
-        let e = say_into(&node, &peer, &s, "the footer", None, true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "the footer", None, true, soon(), &[]).await.unwrap_err();
         assert!(e.message.contains("still in the input box"), "{}", e.message);
         assert_eq!(keys(&fake), ["text:the footer"]);
     }
@@ -1962,29 +2073,29 @@ mod live_tests {
     #[test]
     fn what_a_say_left_in_the_box_is_known_exactly() {
         // Its own text, however the box wrapped it.
-        assert_eq!(backspaces_for("look at the\nfooter", "look at the footer", true), Some(18));
+        assert_eq!(backspaces_for("look at the\nfooter", "look at the footer", true, 0), Some(18));
         // Not someone's text beside it, nor spaces that differ inside it.
-        assert_eq!(backspaces_for("look at the footer!", "look at the footer", true), None);
-        assert_eq!(backspaces_for("look at thefooter", "look at the footer", true), None);
-        assert_eq!(backspaces_for("look  at the footer", "look at the footer", true), None);
+        assert_eq!(backspaces_for("look at the footer!", "look at the footer", true, 0), None);
+        assert_eq!(backspaces_for("look at thefooter", "look at the footer", true, 0), None);
+        assert_eq!(backspaces_for("look  at the footer", "look at the footer", true, 0), None);
         // A long line collapsed into a pill: one backspace takes it.
         let long = "word ".repeat(60);
-        assert_eq!(backspaces_for("[Pasted text #1]", long.trim(), true), Some(1));
+        assert_eq!(backspaces_for("[Pasted text #1]", long.trim(), true, 0), Some(1));
         assert_eq!(
-            backspaces_for("[Pasted text #1]", long.trim(), false),
+            backspaces_for("[Pasted text #1]", long.trim(), false, 0),
             None,
             "a pill counts only right after typing"
         );
-        assert_eq!(backspaces_for("[Pasted text #1] and more", long.trim(), true), None);
+        assert_eq!(backspaces_for("[Pasted text #1] and more", long.trim(), true, 0), None);
         // The first line typed, the rest a pill: the pill, then the first line.
         let text = "From the phone: two things\n1. rebase\n2. push\n3. tag";
-        assert_eq!(backspaces_for("From the phone: two things[Pasted text #2 +3 lines]", text, true), Some(27));
+        assert_eq!(backspaces_for("From the phone: two things[Pasted text #2 +3 lines]", text, true, 0), Some(27));
         assert_eq!(
-            backspaces_for("From the phone: two things[Pasted text #2 +9 lines]", text, true),
+            backspaces_for("From the phone: two things[Pasted text #2 +9 lines]", text, true, 0),
             None,
             "not our paste"
         );
-        assert_eq!(backspaces_for("[Pasted text #2 +3 lines]", text, true), None, "the first line is gone");
+        assert_eq!(backspaces_for("[Pasted text #2 +3 lines]", text, true, 0), None, "the first line is gone");
     }
 
     #[tokio::test]
@@ -1995,7 +2106,7 @@ mod live_tests {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), pill.clone(), pill, working("❯ ")]).await;
         let late = std::time::Instant::now() + Duration::from_millis(300);
-        let e = say_into(&node, &peer, &s, long, None, true, late).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, long, None, true, late, &[]).await.unwrap_err();
         assert!(e.message.contains("taken out again"), "{}", e.message);
         assert_eq!(keys(&fake), [format!("text:{long}"), back(1)]);
     }
@@ -2008,7 +2119,10 @@ mod live_tests {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), idle("❯ the footer"), format!("{}{DIALOG}", idle("❯ "))])
                 .await;
-        assert_eq!(say_into(&node, &peer, &s, "the footer", None, true, soon()).await.unwrap_err().code, code::BUSY);
+        assert_eq!(
+            say_into(&node, &peer, &s, "the footer", None, true, soon(), &[]).await.unwrap_err().code,
+            code::BUSY
+        );
         assert_eq!(keys(&fake), ["text:the footer"]);
         // The registry turns blocked as the text goes in; the screen still reads back.
         let (node, fake, peer, s) =
@@ -2017,7 +2131,7 @@ mod live_tests {
             matches!(k, ext::KeyStep::Text(_))
                 .then(|| SessionMeta { status: Some(Status::Blocked), ..Default::default() })
         }));
-        let e = say_into(&node, &peer, &s, "the footer", None, true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "the footer", None, true, soon(), &[]).await.unwrap_err();
         assert!(e.message.contains("still in its input box"), "{}", e.message);
         assert_eq!(keys(&fake), ["text:the footer"]);
     }
@@ -2035,14 +2149,14 @@ mod live_tests {
             matches!(k, ext::KeyStep::Text(_))
                 .then(|| SessionMeta { status: Some(Status::Blocked), ..Default::default() })
         }));
-        let e = say_into(&node, &peer, &s, "Hello?", None, true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "Hello?", None, true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("left".into(), "prompt".into()));
         assert_eq!(node.says.left("s1").unwrap().text, "Hello?");
         // The prompt answered, the same message again: nothing typed twice, only Enter.
         *fake.on_key.lock().unwrap() = None;
         set(&node, SessionMeta { status: Some(Status::Working), prompt: Some(None), ..Default::default() }).await;
         let s = node.registry.get("s1").await.unwrap();
-        say_into(&node, &peer, &s, "Hello?", None, true, soon()).await.unwrap();
+        say_into(&node, &peer, &s, "Hello?", None, true, soon(), &[]).await.unwrap();
         assert_eq!(keys(&fake), ["text:Hello?", "key:enter"]);
         assert_eq!(node.says.left("s1"), None);
     }
@@ -2054,7 +2168,7 @@ mod live_tests {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ Hello?"), working("❯ Hello?"), working("❯ ")]).await;
         node.says.set_left_ago("s1", None, "Hello?", mins);
-        let e = say_into(&node, &peer, &s, "Hello?", None, true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "Hello?", None, true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("taken_back".into(), "left_gone".into()));
         assert_eq!(keys(&fake), [back(6)]);
         assert_eq!(node.says.left("s1"), None);
@@ -2073,7 +2187,7 @@ mod live_tests {
         )
         .await;
         node.says.set_left_ago("s1", None, "Hello?", mins);
-        say_into(&node, &peer, &s, "the footer", None, true, soon()).await.unwrap();
+        say_into(&node, &peer, &s, "the footer", None, true, soon(), &[]).await.unwrap();
         assert_eq!(keys(&fake), [back(6), "text:the footer".into(), "key:enter".into()]);
     }
 
@@ -2081,19 +2195,19 @@ mod live_tests {
     async fn a_fresh_leftover_goes_first_and_text_that_isnt_ours_is_never_touched() {
         // An earlier message waits in the box: a different one is refused, nothing pressed.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ Hello?")]).await;
-        node.says.set_left("s1", None, "Hello?");
-        let e = say_into(&node, &peer, &s, "the footer", None, true, soon()).await.unwrap_err();
+        node.says.set_left("s1", None, "Hello?", 0);
+        let e = say_into(&node, &peer, &s, "the footer", None, true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("none".into(), "earlier_left".into()));
         assert!(keys(&fake).is_empty());
 
         // Someone's own text: refused in plain words, never touched.
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ Hello? and more", "")]).await;
-        let e = say_into(&node, &peer, &s, "Hello?", None, true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "Hello?", None, true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("none".into(), "typing".into()));
         assert!(e.message.contains("send or clear it in its terminal"), "{}", e.message);
         // Our leftover with someone's text beside it: left to the person, the record kept.
-        node.says.set_left("s1", None, "Hello?");
-        let e = say_into(&node, &peer, &s, "Hello?", None, true, soon()).await.unwrap_err();
+        node.says.set_left("s1", None, "Hello?", 0);
+        let e = say_into(&node, &peer, &s, "Hello?", None, true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("left".into(), "typing".into()));
         assert!(node.says.left("s1").is_some());
         assert!(keys(&fake).is_empty());
@@ -2101,8 +2215,8 @@ mod live_tests {
         // The box is empty now (sent or cleared in the terminal): forgotten, and the say goes as usual.
         let (node, fake, peer, s) =
             setup(Status::Idle, None, &[screen_with("❯ ", ""), screen_with("❯ ", ""), screen_with("❯ Hi", "")]).await;
-        node.says.set_left("s1", None, "Hello?");
-        say_into(&node, &peer, &s, "Hi", None, true, soon()).await.unwrap();
+        node.says.set_left("s1", None, "Hello?", 0);
+        say_into(&node, &peer, &s, "Hi", None, true, soon(), &[]).await.unwrap();
         assert_eq!(node.says.left("s1"), None);
         assert_eq!(keys(&fake), ["text:Hi", "key:enter"]);
     }
@@ -2116,13 +2230,13 @@ mod live_tests {
         )
         .await;
         assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap(), "nothing");
-        node.says.set_left("s1", Some("m-1"), "Hello?");
+        node.says.set_left("s1", Some("m-1"), "Hello?", 0);
         // Another message's withdraw touches nothing.
         assert_eq!(withdraw(&node, &peer, &s, "m-2").await.unwrap(), "nothing");
         assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap(), "withdrawn");
         assert_eq!(keys(&fake), [back(6)]);
         // Not in the box any more: gone, and remembered as gone.
-        node.says.set_left("s1", Some("m-3"), "Hello?");
+        node.says.set_left("s1", Some("m-3"), "Hello?", 0);
         assert_eq!(withdraw(&node, &peer, &s, "m-3").await.unwrap(), "gone");
         assert_eq!(node.says.left("s1"), None);
         assert!(node.says.is_gone("m-3"));
@@ -2132,7 +2246,7 @@ mod live_tests {
     #[tokio::test]
     async fn a_withdraw_while_a_prompt_shows_keeps_the_leftover() {
         let (node, fake, peer, s) = setup(Status::Working, None, &[format!("{}{DIALOG}", working("❯ "))]).await;
-        node.says.set_left("s1", Some("m-1"), "Hello?");
+        node.says.set_left("s1", Some("m-1"), "Hello?", 0);
         let e = withdraw(&node, &peer, &s, "m-1").await.unwrap_err();
         assert_eq!(data(&e, "reason"), "prompt");
         assert!(keys(&fake).is_empty());
@@ -2144,21 +2258,21 @@ mod live_tests {
     #[tokio::test]
     async fn a_retry_that_finds_its_leftover_gone_types_nothing() {
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ ", "")]).await;
-        node.says.set_left("s1", Some("m-1"), "Hello?");
-        let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon()).await.unwrap_err();
+        node.says.set_left("s1", Some("m-1"), "Hello?", 0);
+        let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("none".into(), "left_gone".into()));
         assert!(keys(&fake).is_empty());
         // And again later: still gone.
-        let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon(), &[]).await.unwrap_err();
         assert_eq!(data(&e, "reason"), "left_gone");
         // Another message, whose say found an earlier one gone: that earlier one is gone for good too.
-        node.says.set_left("s1", Some("m-2"), "first");
+        node.says.set_left("s1", Some("m-2"), "first", 0);
         let (node2, _fake2, peer2, s2) =
             setup(Status::Idle, None, &[screen_with("❯ ", ""), screen_with("❯ ", ""), screen_with("❯ second", "")])
                 .await;
-        node2.says.set_left("s1", Some("m-2"), "first");
-        say_into(&node2, &peer2, &s2, "second", Some("m-3"), true, soon()).await.unwrap();
-        let e = say_into(&node2, &peer2, &s2, "first", Some("m-2"), true, soon()).await.unwrap_err();
+        node2.says.set_left("s1", Some("m-2"), "first", 0);
+        say_into(&node2, &peer2, &s2, "second", Some("m-3"), true, soon(), &[]).await.unwrap();
+        let e = say_into(&node2, &peer2, &s2, "first", Some("m-2"), true, soon(), &[]).await.unwrap_err();
         assert_eq!(data(&e, "reason"), "left_gone");
     }
 
@@ -2169,13 +2283,13 @@ mod live_tests {
         let hidden = format!("{}{DIALOG}", working("❯ "));
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[hidden.clone(), hidden, screen_with("❯ ", "")]).await;
-        node.says.set_left("s1", Some("m-1"), "Hello?");
-        let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon()).await.unwrap_err();
+        node.says.set_left("s1", Some("m-1"), "Hello?", 0);
+        let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("left".into(), "prompt".into()));
-        let e = say_into(&node, &peer, &s, "Other", Some("m-2"), true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "Other", Some("m-2"), true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("none".into(), "earlier_left".into()));
         assert_eq!(node.says.left("s1").unwrap().id.as_deref(), Some("m-1"), "the record is kept");
-        let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon(), &[]).await.unwrap_err();
         assert_eq!(data(&e, "reason"), "left_gone");
         assert!(keys(&fake).is_empty());
     }
@@ -2187,8 +2301,8 @@ mod live_tests {
         let long = "word ".repeat(60);
         let long = long.trim();
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ [Pasted text #3]", "")]).await;
-        node.says.set_left("s1", Some("m-1"), long);
-        let e = say_into(&node, &peer, &s, long, Some("m-1"), true, soon()).await.unwrap_err();
+        node.says.set_left("s1", Some("m-1"), long, 0);
+        let e = say_into(&node, &peer, &s, long, Some("m-1"), true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("left".into(), "left_unchecked".into()));
         assert_eq!(data(&withdraw(&node, &peer, &s, "m-1").await.unwrap_err(), "reason"), "left_unchecked");
         assert!(keys(&fake).is_empty());
@@ -2200,16 +2314,82 @@ mod live_tests {
     async fn a_text_step_that_times_out_counts_as_left() {
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ ", "")]).await;
         fake.fail_text.store(true, std::sync::atomic::Ordering::Relaxed);
-        let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon()).await.unwrap_err();
+        let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon(), &[]).await.unwrap_err();
         assert_eq!(data(&e, "typed"), "left");
         assert_eq!(node.says.left("s1").unwrap().id.as_deref(), Some("m-1"));
+    }
+
+    #[test]
+    fn picture_pills_after_the_text_are_read_and_counted() {
+        assert_eq!(strip_pills("look at this[Image #1] [Image #2]", 2), Some("look at this"));
+        assert_eq!(strip_pills("look at this[Image #1]\n[Image #2]", 2), Some("look at this"), "wrapped");
+        assert_eq!(strip_pills("[Image #3]", 1), Some(""));
+        assert_eq!(strip_pills("look at this[Image #1]", 2), None, "one short");
+        assert_eq!(strip_pills("look at this[Image #x]", 1), None);
+        assert!(holds("look at this[Image #1] [Image #2]", "look at this", 2));
+        assert!(!holds("look at this[Image #1] [Image #2] more", "look at this", 2));
+        assert!(holds("[Image #1]", "", 1));
+        // One per character, one per pill, one per space between two pills (Claude Code 2.1.332).
+        assert_eq!(backspaces_for("look at this[Image #1] [Image #2]", "look at this", false, 2), Some(15));
+        assert_eq!(backspaces_for("[Image #1] [Image #2] [Image #3]", "", false, 3), Some(5));
+        assert_eq!(backspaces_for("look at this[Image #1]", "look at this", false, 2), None);
+    }
+
+    #[tokio::test]
+    async fn pictures_are_pasted_after_the_text_and_read_back_as_pills() {
+        let paths = [std::path::PathBuf::from("/inbox/s1/a-1.png"), std::path::PathBuf::from("/inbox/s1/a-2.jpg")];
+        let (node, fake, peer, s) = setup(
+            Status::Idle,
+            None,
+            &[
+                screen_with("❯ ", ""),
+                screen_with("❯ look at this", ""),
+                screen_with("❯ look at this[Image #1] [Image #2]", ""),
+            ],
+        )
+        .await;
+        say_into(&node, &peer, &s, "look at this", Some("m-1"), true, soon(), &paths).await.unwrap();
+        assert_eq!(
+            keys(&fake),
+            ["text:look at this", "paste:/inbox/s1/a-1.png", "paste:/inbox/s1/a-2.jpg", "key:enter"]
+        );
+        // Pictures alone: no text step.
+        let (node, fake, peer, s) =
+            setup(Status::Idle, None, &[screen_with("❯ ", ""), screen_with("❯ [Image #1]", "")]).await;
+        say_into(&node, &peer, &s, "", Some("m-2"), true, soon(), &paths[..1]).await.unwrap();
+        assert_eq!(keys(&fake), ["paste:/inbox/s1/a-1.png", "key:enter"]);
+        // One picture missing from the box: no Enter.
+        let (node, fake, peer, s) = setup(
+            Status::Idle,
+            None,
+            &[screen_with("❯ ", ""), screen_with("❯ look at this", ""), screen_with("❯ look at this[Image #1]", "")],
+        )
+        .await;
+        assert!(say_into(&node, &peer, &s, "look at this", Some("m-3"), true, soon(), &paths).await.is_err());
+        assert!(!keys(&fake).contains(&"key:enter".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_say_with_pictures_that_stops_takes_back_its_text_and_pills() {
+        let paths = [std::path::PathBuf::from("/inbox/s1/a-1.png"), std::path::PathBuf::from("/inbox/s1/a-2.png")];
+        let full = working("❯ look at this[Image #1] [Image #2]");
+        let (node, fake, peer, s) = setup(
+            Status::Working,
+            None,
+            &[working("❯ "), working("❯ look at this"), full.clone(), full, working("❯ ")],
+        )
+        .await;
+        let late = std::time::Instant::now() + Duration::from_millis(900);
+        let e = say_into(&node, &peer, &s, "look at this", Some("m-1"), true, late, &paths).await.unwrap_err();
+        assert!(e.message.contains("taken out again"), "{}", e.message);
+        assert_eq!(keys(&fake).last().unwrap(), &back(15));
     }
 
     #[tokio::test]
     async fn past_its_deadline_a_say_presses_nothing_more() {
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ ", "")]).await;
         let gone = std::time::Instant::now() - Duration::from_secs(1);
-        assert_eq!(say_into(&node, &peer, &s, "the footer", None, true, gone).await.unwrap_err().code, code::BUSY);
+        assert_eq!(say_into(&node, &peer, &s, "the footer", None, true, gone, &[]).await.unwrap_err().code, code::BUSY);
         assert!(keys(&fake).is_empty());
     }
 

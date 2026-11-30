@@ -2025,6 +2025,7 @@ dependencies = [
  "fleetlayer-timeline",
  "futures",
  "hex",
+ "image",
  "jiff 1.0.3",
  "nix 0.32.0",
  "regex",

@@ -101,6 +101,12 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
 - Message another session only when the task needs it. Say who you are and what you need in the message itself:
   the receiver has none of your context.
 
+## Pictures the person sends you
+
+A picture the person sends from their phone arrives with their message as an attached image (`[Image #1]` in what you
+read) and as a file in `~/.local/state/fleetlayer/inbox/<your session ID>/`, kept 30 days. Copy anything worth keeping
+somewhere it lasts, and tell them where.
+
 ## Show the person an image (after v0.4.12)
 
 A person reading your session in Fleetlayer's phone app sees an image when a line of your message is only a Markdown

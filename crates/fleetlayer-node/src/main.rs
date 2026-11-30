@@ -10,6 +10,7 @@ mod deliver;
 mod gate;
 mod handoffs;
 mod heartbeat;
+mod inbox;
 mod keys;
 mod lazy;
 mod link;
@@ -310,6 +311,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     tokio::spawn(secrets::run(node.clone()));
     // Windows saved as open: closed now if they ended while the node was stopped, otherwise timed to close.
     tokio::spawn(window::at_start(node.clone()));
+    tokio::spawn(inbox::keep_clean(node.home.clone()));
     tokio::spawn(gate::watch(node.clone()));
     tokio::spawn(act::fill_menus(node.clone()));
     let update = cfg.update.clone().unwrap_or(update::UpdateConfig { mode: None, every_hours: 6 });
