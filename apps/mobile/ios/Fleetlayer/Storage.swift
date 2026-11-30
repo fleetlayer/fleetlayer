@@ -45,6 +45,15 @@ enum Files {
         return url
     }
 
+    /// Remove every file whose name starts with `prefix` (a fleet's cached conversations, on disconnect).
+    nonisolated static func removeAll(prefix: String) {
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        where url.lastPathComponent.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     nonisolated static func load<V: Decodable>(_ type: V.Type, _ name: String) -> V? {
         guard let data = try? Data(contentsOf: path(name)) else { return nil }
         return try? JSONDecoder().decode(type, from: data)

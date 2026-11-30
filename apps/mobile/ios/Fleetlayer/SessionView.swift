@@ -5,11 +5,10 @@ import SwiftUI
 struct SessionView: View {
     @Environment(AppModel.self) private var model
     let id: String
-    @State private var timeline = FleetlayerCore.Timeline()
-    @State private var problem: String?
-    @State private var loadingOlder = false
     @State private var draft = ""
-    @State private var atEnd = true
+    @State private var looking: ToolRow?
+    @State private var stopping = false
+    @State private var stopProblem: String?
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -21,53 +20,23 @@ struct SessionView: View {
     }
 
     private func content(_ session: Session) -> some View {
-        let mode = model.settings.mode(for: session)
-        let shown = rows(timeline.items, mode: mode)
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if timeline.hasOlder && !timeline.items.isEmpty {
-                        Button {
-                            Task { await older(session) }
-                        } label: {
-                            if loadingOlder { ProgressView() } else { Text("Earlier") }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .font(.footnote)
-                    }
-                    ForEach(shown) { row in
-                        RowView(row: row).id(row.id)
-                    }
-                    ForEach(model.outbox.pending(for: session.address)) { message in
-                        PendingView(message: message)
-                    }
-                    if let prompt = session.prompt {
-                        PromptView(session: session, prompt: prompt)
-                    }
-                    Color.clear.frame(height: 1).id("end")
-                        .onAppear { atEnd = true }
-                        .onDisappear { atEnd = false }
+        let conversation = model.conversation(session)
+        let entries = model.entries(session)
+        let user = model.user(of: session)
+        return ChatList(entries: entries, nearTop: { Task { await model.older(session) } }) { entry in
+            EntryView(entry: entry, session: session, user: user, conversation: conversation, look: { looking = $0 })
+                .environment(model)
+        }
+        .overlay {
+            if entries.isEmpty {
+                if let problem = conversation.problem {
+                    ContentUnavailableView(problem, systemImage: "exclamationmark.triangle")
+                } else if !conversation.loaded {
+                    Placeholder()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .overlay {
-                if timeline.items.isEmpty {
-                    if let problem {
-                        ContentUnavailableView(problem, systemImage: "exclamationmark.triangle")
-                    } else if timeline.next == nil {
-                        ProgressView()
-                    }
-                }
-            }
-            // New items scroll into view only when the reader is already at the end: their place is never moved.
-            .onChange(of: timeline.items.last?.id) {
-                if atEnd { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
-        .safeAreaInset(edge: .bottom) { composer(session) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { composer(session) }
         .navigationTitle(session.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -78,24 +47,16 @@ struct SessionView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
+                @Bindable var model = model
                 Menu {
-                    Picker("Show", selection: modeBinding(session)) {
-                        Text("Conversation").tag(TranscriptMode.conversation)
-                        Text("With narration").tag(TranscriptMode.narration)
-                        Text("Everything").tag(TranscriptMode.everything)
-                    }
+                    Toggle("Expand tool calls", isOn: $model.settings.expandTools)
                 } label: {
-                    Image(systemName: "text.alignleft")
+                    Image(systemName: "ellipsis.circle")
                 }
             }
         }
+        .sheet(item: $looking) { ToolDetail(session: session, tool: $0, user: user) }
         .task(id: session.id) { await follow(session) }
-    }
-
-    private func modeBinding(_ session: Session) -> Binding<TranscriptMode> {
-        Binding(
-            get: { model.settings.mode(for: session) },
-            set: { model.settings.modes[session.id] = $0 })
     }
 
     @ViewBuilder
@@ -104,19 +65,37 @@ struct SessionView: View {
         VStack(alignment: .leading, spacing: 4) {
             if let trouble, trouble != .empty {
                 Text(explain(trouble)).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
+            } else if let stopProblem {
+                Text(stopProblem).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Message", text: $draft, axis: .vertical)
                     .lineLimit(1...6)
                     .focused($typing)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 20))
+                    .padding(.vertical, 8)
+                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 19))
+                if session.status == .working {
+                    Button {
+                        stopping = true
+                        stopProblem = nil
+                        Task {
+                            stopProblem = await model.stop(session)
+                            stopping = false
+                        }
+                    } label: {
+                        Image(systemName: "stop.circle.fill").resizable().frame(width: 38, height: 38)
+                    }
+                    .tint(.red)
+                    .disabled(stopping)
+                    .accessibilityLabel("Stop")
+                }
                 Button {
-                    model.say(draft, to: session)
+                    let text = draft
                     draft = ""
+                    model.say(text, to: session)
                 } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
+                    Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
                 }
                 .disabled(Sayable.problem(draft) != nil)
                 .accessibilityLabel("Send")
@@ -136,22 +115,21 @@ struct SessionView: View {
         }
     }
 
-    /// Loads the newest page, then asks for what came since: quickly while the session works, slowly otherwise.
+    /// Keeps the conversation up to date while it's on screen: quickly while the session works, slowly otherwise.
     private func follow(_ session: Session) async {
         if session.mark.unread { model.mark(session, read: true) }
+        model.tidySent()
+        let conversation = model.conversation(session)
         var backoff = Backoff()
         while !Task.isCancelled {
-            let request: FleetlayerCore.Timeline.Request = timeline.next.map { .after($0) } ?? .newest
             do throws(APIError) {
-                let page = try await model.timeline(session, request)
-                if timeline.apply(page, for: request) == .reset, request != .newest { continue }
-                problem = nil
+                try await model.refresh(session)
                 backoff.succeeded()
                 let working = model.session(id)?.status == .working
-                try? await Task.sleep(for: .seconds(working ? 1.5 : 5))
+                try? await Task.sleep(for: .seconds(working ? 1.5 : 4))
             } catch {
                 if Task.isCancelled { return }
-                problem =
+                conversation.problem =
                     switch error {
                     case .nodeOffline: "Its machine is offline"
                     case .refused, .notFound: "Its transcript can't be read"
@@ -161,42 +139,90 @@ struct SessionView: View {
             }
         }
     }
+}
 
-    private func older(_ session: Session) async {
-        guard let oldest = timeline.oldest, !loadingOlder else { return }
-        loadingOlder = true
-        defer { loadingOlder = false }
-        if let page = try? await model.timeline(session, .before(oldest)) {
-            _ = timeline.apply(page, for: .before(oldest))
+extension ToolRow: @retroactive Identifiable {
+    public var id: String { call.id.description }
+}
+
+/// Shown for the moment before anything is known about a conversation: never a blank screen.
+private struct Placeholder: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Spacer()
+            ForEach([0.7, 0.9, 0.5, 0.8], id: \.self) { width in
+                RoundedRectangle(cornerRadius: 8).fill(.fill.tertiary).frame(height: 44)
+                    .containerRelativeFrame(.horizontal) { length, _ in length * width }
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .accessibilityLabel("Loading")
     }
 }
 
-private struct RowView: View {
-    let row: TimelineRow
+private struct EntryView: View {
+    @Environment(AppModel.self) private var model
+    let entry: ChatEntry
+    let session: Session
+    let user: String?
+    let conversation: Conversation
+    let look: (ToolRow) -> Void
 
     var body: some View {
+        switch entry.kind {
+        case .row(let row): line(row)
+        case .mine(let message, let state): MineView(message: message, state: state)
+        case .prompt(let prompt): PromptView(session: session, prompt: prompt)
+        case .working: WorkingLine()
+        case .older:
+            ProgressView().frame(maxWidth: .infinity).opacity(conversation.loadingOlder ? 1 : 0)
+        }
+    }
+
+    @ViewBuilder
+    private func line(_ row: TimelineRow) -> some View {
         switch row {
-        case .item(let item, let final): ItemView(item: item, final: final)
+        case .item(let item, _): ItemView(item: item, user: user)
         case .fold(let fold):
-            Label(
-                "\(fold.toolCalls) tool call\(fold.toolCalls == 1 ? "" : "s")" + (fold.seconds.map { " · \(duration($0))" } ?? ""),
-                systemImage: "wrench.and.screwdriver"
-            )
-            .font(.footnote).foregroundStyle(.secondary)
-        case .tool(let tool):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: tool.result == nil ? "circle.dotted" : tool.failed ? "xmark.circle" : "checkmark.circle")
-                    .foregroundStyle(tool.failed ? .red : .secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tool.call.tool?.name ?? "Tool").font(.footnote.weight(.medium))
-                    if let summary = tool.call.tool?.summary, !summary.isEmpty {
-                        Text(summary).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
-                    }
+            Button {
+                if conversation.open.contains(row.id) { conversation.open.remove(row.id) } else { conversation.open.insert(row.id) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .rotationEffect(.degrees(fold.expanded ? 90 : 0))
+                    Text(fold.summary + (fold.seconds.map { " · \(duration($0))" } ?? ""))
                 }
-                Spacer(minLength: 0)
-                if let s = tool.seconds { Text(duration(s)).font(.caption).foregroundStyle(.tertiary).monospacedDigit() }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            // With every run open by the setting, the row is a heading, not a switch.
+            .disabled(model.settings.expandTools)
+        case .tool(let tool):
+            Button {
+                look(tool)
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: tool.result == nil ? "circle.dotted" : tool.failed ? "xmark.circle" : "checkmark.circle")
+                        .foregroundStyle(tool.failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tool.call.tool?.name ?? "Tool").font(.footnote.weight(.medium))
+                        if let summary = tool.call.tool?.summary, !summary.isEmpty {
+                            Text(homeAsTilde(summary, user: user)).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if let s = tool.seconds { Text(duration(s)).font(.caption).foregroundStyle(.tertiary).monospacedDigit() }
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                }
+                .padding(.leading, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -205,36 +231,49 @@ private struct RowView: View {
     }
 }
 
+/// A bubble for what a person said: the same whether it's a message just sent from here or the session's copy.
+private struct Bubble: View {
+    let text: String
+    var from: String?
+    var quiet = false
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            if let from { Text(from).font(.caption).foregroundStyle(.secondary) }
+            Text(text)
+                .textSelection(.enabled)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .background(
+                    quiet ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(Color.accentColor.opacity(0.18)),
+                    in: RoundedRectangle(cornerRadius: 17))
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 44)
+    }
+}
+
 private struct ItemView: View {
     let item: TimelineItem
-    let final: Bool
+    let user: String?
 
     var body: some View {
         switch item.kind {
-        case .user, .peer:
-            VStack(alignment: .trailing, spacing: 3) {
-                if item.kind == .peer, let from = item.from {
-                    Text(from).font(.caption).foregroundStyle(.secondary)
-                }
-                Text(item.text ?? "")
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 9)
-                    .background(item.kind == .user ? AnyShapeStyle(Color.accentColor.opacity(0.16)) : AnyShapeStyle(.fill.tertiary), in: RoundedRectangle(cornerRadius: 16))
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.leading, 40)
+        case .user: Bubble(text: spoken(item.text ?? ""))
+        case .peer: Bubble(text: item.text ?? "", from: item.from, quiet: true)
         case .assistant:
             Text(markdown(item.text ?? ""))
                 .textSelection(.enabled)
-                .foregroundStyle(final ? .primary : .secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .thought:
             Text(item.text ?? "").font(.footnote).italic().foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
         case .notice:
             Text(item.text ?? "").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
         case .result, .tool, .other:
-            Text(item.text ?? item.tool?.summary ?? "").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(6)
+            Text(homeAsTilde(item.text ?? item.tool?.summary ?? "", user: user))
+                .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -244,21 +283,18 @@ private struct ItemView: View {
     }
 }
 
-/// A message that hasn't been typed in the session yet, and what the person can do about one that's stuck.
-private struct PendingView: View {
+/// A message sent from this phone that the session hasn't shown yet: already in its place, with a quiet word under
+/// it only when something needs saying.
+private struct MineView: View {
     @Environment(AppModel.self) private var model
-    let message: OutboxMessage
+    let message: SentMessage
+    let state: OutboxMessage.State?
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 5) {
-            Text(message.text)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 9)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
-                .foregroundStyle(.secondary)
-            switch message.state {
-            case .queued, .sending:
-                Label("Waiting to send", systemImage: "clock").font(.caption).foregroundStyle(.tertiary)
+            Bubble(text: message.text)
+            switch state {
+            case nil, .queued, .sending: EmptyView()
             case .held(let why):
                 Text(why == .movedOn ? "The session moved on since you wrote this" : "It may or may not have been sent")
                     .font(.caption).foregroundStyle(.orange)
@@ -268,20 +304,85 @@ private struct PendingView: View {
                 actions(send: nil)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 40)
     }
 
     private func actions(send: String?) -> some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 10) {
             let id = message.id
-            Button("Discard", role: .destructive) { model.change { $0.discard(id) } }
+            Button("Discard", role: .destructive) { model.discard(id) }
             if let send {
                 let fresh = OutboxMessage.newID()
                 Button(send) { model.change { $0.sendAnyway(id, newID: fresh) } }
             }
         }
-        .font(.caption.weight(.medium))
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+    }
+}
+
+/// Shown under the conversation while the agent works: a word with a light passing across it.
+private struct WorkingLine: View {
+    @State private var across = false
+
+    var body: some View {
+        Text("Working…")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.secondary)
+            .overlay {
+                GeometryReader { box in
+                    LinearGradient(colors: [.clear, .primary.opacity(0.5), .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: box.size.width * 0.6)
+                        .offset(x: across ? box.size.width : -box.size.width * 0.6)
+                }
+                .mask(Text("Working…").font(.subheadline.weight(.medium)))
+                .allowsHitTesting(false)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onAppear {
+                withAnimation(.linear(duration: 2.6).repeatForever(autoreverses: false)) { across = true }
+            }
+            .accessibilityLabel("Working")
+    }
+}
+
+/// One tool call in full: what it was given and what came back.
+private struct ToolDetail: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let session: Session
+    let tool: ToolRow
+    let user: String?
+    @State private var input: String?
+    @State private var output: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    part("Input", input ?? tool.call.tool?.summary)
+                    if tool.result != nil { part(tool.failed ? "Error" : "Output", output ?? tool.result?.text) }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle(tool.call.tool?.name ?? "Tool")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .task {
+            input = await model.record(session, of: tool.call.id)
+            if let result = tool.result { output = await model.record(session, of: result.id) }
+        }
+    }
+
+    @ViewBuilder
+    private func part(_ title: String, _ text: String?) -> some View {
+        if let text, !text.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(homeAsTilde(text, user: user)).font(.caption.monospaced()).textSelection(.enabled)
+            }
+        }
     }
 }
 

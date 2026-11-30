@@ -89,3 +89,27 @@ public func statusMark(_ s: Session, now: Date, justFinished: TimeInterval? = 60
     }
     return .unread
 }
+
+/// Paths under the home folder of the account that runs the session, shown as `~`: `/Users/sam/code` and
+/// `/home/sam/code` become `~/code` when the node's user is `sam`. Another account's home is left as it is.
+public func homeAsTilde(_ text: String, user: String?) -> String {
+    guard let user, !user.isEmpty, !user.contains("/") else { return text }
+    var out = text
+    for home in ["/Users/\(user)", "/home/\(user)"] {
+        var from = out.startIndex
+        while let found = out.range(of: home, range: from..<out.endIndex) {
+            let before = found.lowerBound == out.startIndex ? nil : out[out.index(before: found.lowerBound)]
+            let after = found.upperBound == out.endIndex ? nil : out[found.upperBound]
+            // A whole path component: not `/Users/samantha`, and not the tail of `/mnt/Users/sam`.
+            let starts = before.map { !($0.isLetter || $0.isNumber || "/._-~".contains($0)) } ?? true
+            let ends = after.map { !($0.isLetter || $0.isNumber || "._-".contains($0)) } ?? true
+            if starts && ends {
+                out.replaceSubrange(found, with: "~")
+                from = out.index(after: found.lowerBound)
+            } else {
+                from = found.upperBound
+            }
+        }
+    }
+    return out
+}

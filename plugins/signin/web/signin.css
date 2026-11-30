@@ -65,8 +65,10 @@ h1, h2, h3 { overflow-wrap: anywhere; }
 .choices a {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs);
   padding: var(--space-xs) var(--space-sm); border: 1px solid var(--color-rule-2); border-radius: var(--radius-md);
-  color: var(--color-ink); font-weight: 550; text-decoration: none;
+  background: var(--color-surface); color: var(--color-ink); font-weight: 550; text-decoration: none;
 }
+/* Each one goes somewhere: an arrow says so. */
+.choices a::after { content: "\203A"; color: var(--color-ink-3); font-size: 1.25em; line-height: 1; }
 @media (hover: hover) { .choices a:hover { background: var(--color-surface-2); border-color: var(--color-ink-3); } }
 
 /* ---------------------------------------------------------------- admin */

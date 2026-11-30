@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SessionsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var scheme
     @State private var choosingView = false
     @State private var now = Date.now
 
@@ -29,9 +30,9 @@ struct SessionsView: View {
                                 } label: {
                                     Label(
                                         session.mark.unread ? "Read" : "Unread",
-                                        systemImage: session.mark.unread ? "envelope.open" : "envelope.badge")
+                                        systemImage: session.mark.unread ? "circle" : "circle.fill")
                                 }
-                                .tint(.blue)
+                                .tint(Color(model.settings.colour(of: .unread, dark: scheme == .dark)))
                             }
                             .swipeActions(edge: .trailing) {
                                 Button {
@@ -105,7 +106,7 @@ private struct SessionRow: View {
                             .font(.caption).foregroundStyle(.tertiary).monospacedDigit()
                     }
                 }
-                if let line = session.summary ?? (showsNode ? nil : session.cwd) {
+                if let line = session.summary ?? (showsNode ? nil : session.cwd.map { homeAsTilde($0, user: model.user(of: session)) }) {
                     Text(line).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
                 if showsNode {
@@ -117,27 +118,27 @@ private struct SessionRow: View {
     }
 }
 
-/// Grouping and order for Sessions, kept on the phone.
+/// Grouping and order for Sessions, kept on the phone. The tick moves at once, from the sheet's own state; the
+/// list behind it is rearranged a moment later, so a tap never waits for it.
 private struct ViewSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var grouping = Grouping.machine
+    @State private var order = SessionOrder.manager
 
     var body: some View {
-        @Bindable var model = model
         NavigationStack {
             Form {
-                Picker("Group by", selection: $model.settings.grouping) {
-                    Text("Machine").tag(Grouping.machine)
-                    Text("Node").tag(Grouping.node)
-                    Text("None").tag(Grouping.none)
+                Section("Group by") {
+                    choice("Machine", grouping == .machine) { grouping = .machine }
+                    choice("Node", grouping == .node) { grouping = .node }
+                    choice("None", grouping == .none) { grouping = .none }
                 }
-                .pickerStyle(.inline)
-                Picker("Order", selection: $model.settings.order) {
-                    Text("Default").tag(SessionOrder.manager)
-                    Text("Recently updated").tag(SessionOrder.recent)
-                    Text("Alphabetical").tag(SessionOrder.alphabetical)
+                Section("Order") {
+                    choice("Default", order == .manager) { order = .manager }
+                    choice("Recently updated", order == .recent) { order = .recent }
+                    choice("Alphabetical", order == .alphabetical) { order = .alphabetical }
                 }
-                .pickerStyle(.inline)
                 Section {
                     Button("Disconnect", role: .destructive) {
                         model.disconnect()
@@ -150,6 +151,34 @@ private struct ViewSheet: View {
             .navigationTitle("View")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .onAppear {
+            grouping = model.settings.grouping
+            order = model.settings.order
+        }
+        .onChange(of: grouping) { apply() }
+        .onChange(of: order) { apply() }
+    }
+
+    private func choice(_ title: String, _ chosen: Bool, _ choose: @escaping () -> Void) -> some View {
+        Button(action: choose) {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                if chosen { Image(systemName: "checkmark").fontWeight(.semibold) }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func apply() {
+        let (grouping, order) = (grouping, order)
+        Task {
+            // After the tick has been drawn.
+            try? await Task.sleep(for: .milliseconds(60))
+            model.settings.grouping = grouping
+            model.settings.order = order
         }
     }
 }

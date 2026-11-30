@@ -15,8 +15,6 @@ public enum SayProblem: Equatable, Sendable {
 public enum Sayable {
     public static let maxBytes = 8000
     public static let maxLines = 200
-    /// What the control plane puts before a message from the phone, counted in its length.
-    static let prefix = "From the phone: "
 
     /// The message as it will be typed (line ends made plain, a tab as four spaces, trailing spaces gone).
     public static func normal(_ text: String) -> String {
@@ -39,7 +37,7 @@ public enum Sayable {
         let text = normal(text)
         if text.isEmpty { return .empty }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        if prefix.utf8.count + text.utf8.count > maxBytes || lines.count > maxLines { return .tooLong }
+        if text.utf8.count > maxBytes || lines.count > maxLines { return .tooLong }
         for scalar in text.unicodeScalars where scalar != "\n" {
             let v = scalar.value
             if v < 0x20 || (0x7F...0x9F).contains(v) || (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v)

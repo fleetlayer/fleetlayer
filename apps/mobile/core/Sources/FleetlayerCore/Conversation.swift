@@ -1,0 +1,85 @@
+import Foundation
+
+/// A message the person sent from this phone, kept on screen from the moment they sent it until the session's own
+/// timeline shows it: the bubble never waits for the server and never jumps when the server's copy arrives.
+public struct SentMessage: Codable, Equatable, Sendable, Identifiable {
+    /// The outbox message's ID.
+    public var id: String
+    /// The session's address, as in the outbox.
+    public var to: String
+    public var text: String
+    /// The newest item the timeline held when it was written: its own copy can only come after that.
+    public var after: ItemID?
+    public var at: Date
+
+    public init(id: String, to: String, text: String, after: ItemID?, at: Date) {
+        self.id = id
+        self.to = to
+        self.text = text
+        self.after = after
+        self.at = at
+    }
+}
+
+/// What a person's message says, without the note of where it was said that older control planes put in front
+/// (`From the phone: …`).
+public func spoken(_ text: String) -> String {
+    for prefix in ["From the phone: ", "From the Work tab: ", "From the dashboard: ", "From a page: "]
+    where text.hasPrefix(prefix) {
+        return String(text.dropFirst(prefix.count))
+    }
+    return text
+}
+
+/// Which of the timeline's items are the session's copies of messages sent from this phone: the item's ID to the
+/// sent message's. Each sent message takes the first person's message after where it was written that says the
+/// same thing, and each item is taken once, so the same words sent twice pair with two items.
+public func pair(_ sent: [SentMessage], with items: [TimelineItem]) -> [ItemID: String] {
+    func same(_ a: String, _ b: String) -> Bool {
+        func tidy(_ s: String) -> String {
+            spoken(s).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        return tidy(a) == tidy(b)
+    }
+    var pairs: [ItemID: String] = [:]
+    let people = items.filter { $0.kind == .user }
+    for message in sent.sorted(by: { $0.at < $1.at }) {
+        if let item = people.first(where: {
+            pairs[$0.id] == nil && ($0.id > (message.after ?? ItemID(offset: 0, index: -1))) && same($0.text ?? "", message.text)
+        }) {
+            pairs[item.id] = message.id
+        }
+    }
+    return pairs
+}
+
+extension Timeline {
+    /// The newest part of the timeline, for keeping on the phone: at least `count` items, cut where a record
+    /// starts, with `oldest` moved so asking for what came before still joins up.
+    public func newest(_ count: Int) -> Timeline {
+        guard items.count > count, count > 0 else { return self }
+        let cut = items[items.count - count].id.offset
+        guard cut > (oldest ?? 0) else { return self }
+        var kept = self
+        kept.keep(from: cut)
+        return kept
+    }
+}
+
+/// A session's rows as the conversation shows them: everything said, with each run of tool calls folded into one
+/// line. A fold that's open (in `open`, or every fold when `all`) is followed by its calls, one a line.
+public func conversationRows(_ items: [TimelineItem], open: Set<String> = [], all: Bool = false) -> [TimelineRow] {
+    var out: [TimelineRow] = []
+    for row in rows(items, mode: .narration) {
+        guard case .fold(var fold) = row else {
+            out.append(row)
+            continue
+        }
+        fold.expanded = all || open.contains(row.id)
+        out.append(.fold(fold))
+        guard fold.expanded else { continue }
+        let inside = items.filter { $0.id >= fold.first && $0.id <= fold.last && ($0.kind == .tool || $0.kind == .result) }
+        out.append(contentsOf: rows(inside, mode: .everything))
+    }
+    return out
+}

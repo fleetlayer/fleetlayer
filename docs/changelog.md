@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Sign-in page: buttons look like buttons.** "Add this device" is a filled, full-width button, and the choices on
+  the page are raised rows with an arrow.
 - **Share a page with a link.** A Share button in a page's bar makes an unguessable link that anyone can open without
   signing in, for that one page and nothing else, with an optional expiry; turning it off stops the link at once. Shared
   pages are served by a listener of their own (`public:` in the pages plugin's config), which you put on the internet

@@ -59,13 +59,18 @@ extension APIRequest {
     }
 
     /// A page of a session's timeline. `agentId` reads one of its subagents.
-    public static func timeline(_ to: String, _ request: Timeline.Request, agentId: String? = nil) -> APIRequest {
+    /// `tail` is how far back to look, in bytes of the transcript (for the newest page and for an older one): a
+    /// small one makes a small, fast answer; without it the server looks back 2 MiB.
+    public static func timeline(
+        _ to: String, _ request: Timeline.Request, tail: UInt64? = nil, agentId: String? = nil
+    ) -> APIRequest {
         var query = [URLQueryItem(name: "to", value: to)]
         switch request {
         case .newest: break
         case .after(let offset): query.append(URLQueryItem(name: "after", value: String(offset)))
         case .before(let offset): query.append(URLQueryItem(name: "before", value: String(offset)))
         }
+        if let tail, request.takesTail { query.append(URLQueryItem(name: "tail", value: String(tail))) }
         if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
         return APIRequest(path: "v1/sessions/timeline", query: query)
     }
@@ -88,6 +93,12 @@ extension APIRequest {
         }
         let body = Body(to: message.to, text: message.text, messageId: message.id, ifStatusChangedAt: message.ifStatusChangedAt)
         return APIRequest(method: "POST", path: "v1/sessions/say", body: json(body))
+    }
+
+    /// Stops a working session's turn, as Esc does in its terminal.
+    public static func interrupt(_ to: String) -> APIRequest {
+        struct Body: Encodable { var to: String }
+        return APIRequest(method: "POST", path: "v1/sessions/interrupt", body: json(Body(to: to)))
     }
 
     public static func answer(_ to: String, prompt: String, answers: [PromptAnswer]) -> APIRequest {
@@ -212,8 +223,10 @@ public struct Client<T: Transport>: Sendable {
         return fleet
     }
 
-    public func timeline(_ to: String, _ request: Timeline.Request, agentId: String? = nil) async throws(APIError) -> TimelinePage {
-        try await get(TimelinePage.self, .timeline(to, request, agentId: agentId))
+    public func timeline(
+        _ to: String, _ request: Timeline.Request, tail: UInt64? = nil, agentId: String? = nil
+    ) async throws(APIError) -> TimelinePage {
+        try await get(TimelinePage.self, .timeline(to, request, tail: tail, agentId: agentId))
     }
 
     /// The record an item came from, as its harness wrote it (JSON).
@@ -229,6 +242,11 @@ public struct Client<T: Transport>: Sendable {
         } catch {
             return .noAnswer
         }
+    }
+
+    /// Stops a working session's turn. `.conflict` when it isn't working, waits on a prompt or someone is typing in it.
+    public func interrupt(_ to: String) async throws(APIError) -> Interrupted {
+        return try await get(Acted.self, .interrupt(to)).done == "stopped" ? .stopped : .interrupted
     }
 
     public func answer(_ to: String, prompt: String, answers: [PromptAnswer]) async throws(APIError) {
@@ -286,3 +304,13 @@ public struct Device: Decodable, Equatable, Sendable, Identifiable {
     /// Whether it's the one asking.
     public var current: Bool?
 }
+
+/// What stopping a session did.
+public enum Interrupted: Equatable, Sendable {
+    /// It reads idle now: whatever is waiting to be said can go.
+    case stopped
+    /// Esc went in but it's still working, usually on a message that was queued in it.
+    case interrupted
+}
+
+private struct Acted: Decodable { var done: String }

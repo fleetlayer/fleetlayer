@@ -670,7 +670,7 @@ async fn authorize(
                 &format!(
                     "<p><b>{}</b> on this device will act as you in {}: read your sessions, send them messages and \
                      answer their prompts, until you remove the device.</p>\
-                     <ul class=\"choices\"><li><a class=\"choice\" href=\"{}\">Add this device</a></li></ul>",
+                     <a class=\"btn btn-primary btn-block\" href=\"{}\">Add this device</a>",
                     esc(&client.name),
                     esc(&m.name),
                     esc(&href)

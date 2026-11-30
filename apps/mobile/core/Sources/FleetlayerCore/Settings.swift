@@ -12,11 +12,16 @@ public struct ViewSettings: Codable, Equatable, Sendable {
     /// How long a session that just finished stands out, in seconds; nil: it goes straight to unread.
     public var justFinished: Double? = 60
     /// How a working session's mark is drawn.
-    public var working: WorkingStyle = .spinner
+    public var working: WorkingStyle = .pulse
     /// The colours the person changed; the rest are the defaults.
     public var colours = MarkColours()
 
-    private enum CodingKeys: String, CodingKey { case grouping, order, mode, modes, justFinished, working, colours }
+    /// Whether a run of tool calls starts open, one call a line.
+    public var expandTools = false
+
+    private enum CodingKeys: String, CodingKey {
+        case grouping, order, mode, modes, justFinished, working, colours, expandTools
+    }
 
     public init() {}
 
@@ -29,8 +34,9 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         mode = read(.mode, .conversation)
         modes = read(.modes, [:])
         justFinished = c.contains(.justFinished) ? try? c.decode(Double.self, forKey: .justFinished) : 60
-        working = read(.working, .spinner)
+        working = read(.working, .pulse)
         colours = read(.colours, MarkColours())
+        expandTools = read(.expandTools, false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -41,6 +47,7 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         try c.encode(modes, forKey: .modes)
         try c.encode(working, forKey: .working)
         try c.encode(colours, forKey: .colours)
+        try c.encode(expandTools, forKey: .expandTools)
         // Written even when nil: a missing key means the default, a minute.
         if let justFinished {
             try c.encode(justFinished, forKey: .justFinished)
@@ -52,9 +59,9 @@ public struct ViewSettings: Codable, Equatable, Sendable {
     public func mode(for session: Session) -> TranscriptMode { modes[session.id] ?? mode }
 }
 
-/// How a working session's mark is drawn.
+/// How a working session's mark is drawn. Never a spinner: that means loading or reconnecting, not an agent at work.
 public enum WorkingStyle: String, Codable, Sendable, CaseIterable {
-    case dot, spinner, pulse
+    case dot, pulse
 }
 
 /// A colour as `#rrggbb`, lower case.
@@ -91,12 +98,11 @@ public struct HexColour: Codable, Hashable, Sendable, CustomStringConvertible {
 }
 
 /// The colours of the status marks. Each is nil until the person changes it, so the defaults can differ between the
-/// light and the dark appearance. The working mark keeps a colour for each way it's drawn: changing from the spinner
-/// to the dot and back brings the spinner's colour back.
+/// light and the dark appearance. The working mark keeps a colour for each way it's drawn: changing from the pulse
+/// to the dot and back brings the pulse's colour back.
 public struct MarkColours: Codable, Equatable, Sendable {
     public var needsYou: HexColour?
     public var workingDot: HexColour?
-    public var workingSpinner: HexColour?
     public var workingPulse: HexColour?
     public var justFinished: HexColour?
     public var unread: HexColour?
@@ -111,7 +117,6 @@ public struct MarkColours: Codable, Equatable, Sendable {
         func read(_ key: CodingKeys) -> HexColour? { (try? c.decodeIfPresent(HexColour.self, forKey: key)) ?? nil }
         needsYou = read(.needsYou)
         workingDot = read(.workingDot)
-        workingSpinner = read(.workingSpinner)
         workingPulse = read(.workingPulse)
         justFinished = read(.justFinished)
         unread = read(.unread)
@@ -124,29 +129,26 @@ public struct MarkColours: Codable, Equatable, Sendable {
         get {
             switch style {
             case .dot: workingDot
-            case .spinner: workingSpinner
             case .pulse: workingPulse
             }
         }
         set {
             switch style {
             case .dot: workingDot = newValue
-            case .spinner: workingSpinner = newValue
             case .pulse: workingPulse = newValue
             }
         }
     }
 
-    /// The default for a mark. The spinner is white on a dark screen (near black on a light one, where white can't be
-    /// seen); the dot and the pulse are yellow.
-    public static func standard(_ mark: StatusMark, working style: WorkingStyle, dark: Bool) -> HexColour {
+    /// The default for a mark. A working session is yellow, as a dot or a pulse.
+    public static func standard(_ mark: StatusMark, working _: WorkingStyle, dark: Bool) -> HexColour {
         let hex: String
         switch mark {
-        case .needsYou: hex = dark ? "#f0545c" : "#d20f39"
-        case .working: hex = style == .spinner ? (dark ? "#ffffff" : "#1c1c1e") : (dark ? "#f9e2af" : "#df8e1d")
-        case .justFinished: hex = dark ? "#a78bfa" : "#7c4dff"
-        case .unread: hex = dark ? "#89b4fa" : "#1e66f5"
-        case .read: hex = dark ? "#a6e3a1" : "#40a02b"
+        case .needsYou: hex = dark ? "#ea4350" : "#d20f39"
+        case .working: hex = dark ? "#f2cb62" : "#df8e1d"
+        case .justFinished: hex = dark ? "#ee94d2" : "#ea76cb"
+        case .unread: hex = dark ? "#56cfba" : "#179299"
+        case .read: hex = dark ? "#74d470" : "#40a02b"
         case .mutedIdle, .stopped: hex = dark ? "#6c7086" : "#9ca0b0"
         }
         return HexColour(hex)!

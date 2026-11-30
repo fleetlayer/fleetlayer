@@ -1,0 +1,134 @@
+import FleetlayerCore
+import SwiftUI
+import UIKit
+
+/// A conversation's list. It's a collection view, not a SwiftUI stack, because a chat has to do three things a lazy
+/// stack can't promise: end exactly where its content ends (heights are measured, never guessed), stay at the bottom
+/// while the reader is there, and keep the reader's place when older history arrives above or new messages below.
+struct ChatList<Cell: View>: UIViewRepresentable {
+    let entries: [ChatEntry]
+    /// The reader is near the top: older history is wanted.
+    let nearTop: () -> Void
+    @ViewBuilder let cell: (ChatEntry) -> Cell
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> ChatCollectionView {
+        var list = UICollectionLayoutListConfiguration(appearance: .plain)
+        list.showsSeparators = false
+        list.backgroundColor = .clear
+        let view = ChatCollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: list))
+        view.backgroundColor = .clear
+        view.keyboardDismissMode = .interactive
+        view.alwaysBounceVertical = true
+        view.allowsSelection = false
+        view.delegate = context.coordinator
+        context.coordinator.attach(view)
+        return view
+    }
+
+    func updateUIView(_ view: ChatCollectionView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.show(entries, in: view)
+    }
+
+    final class Coordinator: NSObject, UICollectionViewDelegate {
+        var parent: ChatList
+        private var source: UICollectionViewDiffableDataSource<Int, String>?
+        private var held: [String: ChatEntry] = [:]
+        private var order: [String] = []
+
+        init(_ parent: ChatList) { self.parent = parent }
+
+        func attach(_ view: ChatCollectionView) {
+            let registration = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, id in
+                guard let self, let entry = self.held[id] else { return }
+                // Tool lines and the working line belong together, so they sit closer than messages do.
+                let gap: CGFloat =
+                    switch entry.kind {
+                    case .working, .row(.fold), .row(.tool): 3
+                    default: 7
+                    }
+                cell.contentConfiguration = UIHostingConfiguration { self.parent.cell(entry) }
+                    .margins(.horizontal, 16)
+                    .margins(.vertical, gap)
+                cell.backgroundConfiguration = .clear()
+            }
+            source = UICollectionViewDiffableDataSource<Int, String>(collectionView: view) { view, index, id in
+                view.dequeueConfiguredReusableCell(using: registration, for: index, item: id)
+            }
+        }
+
+        func show(_ entries: [ChatEntry], in view: ChatCollectionView) {
+            guard let source else { return }
+            let ids = entries.map(\.id)
+            let changed = entries.filter { held[$0.id] != nil && held[$0.id] != $0 }.map(\.id)
+            guard ids != order || !changed.isEmpty else { return }
+            let first = order.isEmpty
+            let grewAtEnd = !first && ids.count > order.count && Array(ids.prefix(order.count)) == order
+            held = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            order = ids
+
+            var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+            snapshot.appendSections([0])
+            snapshot.appendItems(ids)
+            snapshot.reconfigureItems(changed)
+
+            if view.pinned {
+                // At the bottom: stay there. A new message slides in; anything else just appears.
+                source.apply(snapshot, animatingDifferences: grewAtEnd && view.window != nil)
+                view.setNeedsLayout()
+                return
+            }
+            // Reading further up: whatever arrives, the row under the reader's eye stays where it is.
+            let anchor = view.indexPathsForVisibleItems.min().flatMap { index -> (String, CGFloat)? in
+                guard let id = source.itemIdentifier(for: index), let frame = view.layoutAttributesForItem(at: index)?.frame
+                else { return nil }
+                return (id, frame.minY - view.contentOffset.y)
+            }
+            source.apply(snapshot, animatingDifferences: false)
+            view.layoutIfNeeded()
+            if let (id, gap) = anchor, let index = source.indexPath(for: id),
+                let frame = view.layoutAttributesForItem(at: index)?.frame
+            {
+                let y = frame.minY - gap
+                if abs(view.contentOffset.y - y) > 0.5 { view.contentOffset.y = y }
+            }
+        }
+
+        func scrollViewDidScroll(_ scroll: UIScrollView) {
+            guard let view = scroll as? ChatCollectionView else { return }
+            // Only the reader's own finger decides whether the list follows new messages.
+            if view.isTracking || view.isDragging || view.isDecelerating { view.pinned = view.atBottom }
+            if view.contentOffset.y + view.adjustedContentInset.top < 900 { parent.nearTop() }
+        }
+
+        func scrollViewShouldScrollToTop(_ scroll: UIScrollView) -> Bool {
+            (scroll as? ChatCollectionView)?.pinned = false
+            return true
+        }
+    }
+}
+
+final class ChatCollectionView: UICollectionView {
+    /// The reader is at the bottom, so the list keeps them there as it grows, the keyboard opens or a row changes
+    /// height.
+    var pinned = true
+
+    private var bottom: CGFloat {
+        max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom)
+    }
+
+    var atBottom: Bool { contentOffset.y >= bottom - 24 }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // A conversation shorter than the screen sits at the bottom of it, above the message box.
+        let fixed = adjustedContentInset.top - contentInset.top + adjustedContentInset.bottom - contentInset.bottom
+        let room = max(0, bounds.height - fixed - contentSize.height)
+        if abs(contentInset.top - room) > 0.5 { contentInset.top = room }
+        if pinned, !isTracking, !isDecelerating, abs(contentOffset.y - bottom) > 0.5 {
+            contentOffset.y = bottom
+        }
+    }
+}

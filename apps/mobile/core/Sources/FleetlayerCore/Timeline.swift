@@ -11,6 +11,12 @@ public struct Timeline: Equatable, Sendable, Codable {
         case newest
         case after(UInt64)
         case before(UInt64)
+
+        /// Whether the server takes a `tail` with it (not with `after`, which gives everything since).
+        var takesTail: Bool {
+            if case .after = self { return false }
+            return true
+        }
     }
 
     public enum Change: Equatable, Sendable {
@@ -95,6 +101,12 @@ public struct Timeline: Equatable, Sendable, Codable {
         items.sort { $0.id < $1.id }
         return items.count - held.count
     }
+
+    /// Drop what came before the record at `offset`; history then continues from there.
+    mutating func keep(from offset: UInt64) {
+        items.removeAll { $0.id.offset < offset }
+        oldest = offset
+    }
 }
 
 /// How much of a timeline to show.
@@ -113,8 +125,27 @@ public struct Fold: Equatable, Sendable {
     public var first: ItemID
     public var last: ItemID
     public var toolCalls: Int
+    /// How many of those ran a shell command.
+    public var shellCommands = 0
+    /// Whether its calls are shown under it.
+    public var expanded = false
     /// From the first folded item to the last, when both say when.
     public var seconds: Int?
+
+    /// What was folded away, as Claude Code words it: `Ran 1 shell command and 3 tool calls`.
+    public var summary: String {
+        func count(_ n: Int, _ one: String) -> String { "\(n) \(one)\(n == 1 ? "" : "s")" }
+        let others = toolCalls - shellCommands
+        var parts: [String] = []
+        if shellCommands > 0 { parts.append(count(shellCommands, "shell command")) }
+        if others > 0 || parts.isEmpty { parts.append(count(others, "tool call")) }
+        return "Ran " + parts.joined(separator: " and ")
+    }
+}
+
+/// Whether a tool, by its harness's name for it, runs a shell command.
+func runsShell(_ name: String?) -> Bool {
+    ["bash", "shell", "exec_command", "local_shell", "run_shell_command"].contains((name ?? "").lowercased())
 }
 
 /// A tool call with what came back, when it has.
@@ -182,7 +213,9 @@ public func rows(_ items: [TimelineItem], mode: TranscriptMode) -> [TimelineRow]
             if calls > 0, let first = run.first, let last = run.last {
                 var seconds: Int?
                 if let a = first.date, let b = last.date { seconds = max(0, Int(b.timeIntervalSince(a).rounded())) }
-                out.append(.fold(Fold(first: first.id, last: last.id, toolCalls: calls, seconds: seconds)))
+                let shells = run.filter { $0.kind == .tool && runsShell($0.tool?.name) }.count
+                out.append(
+                    .fold(Fold(first: first.id, last: last.id, toolCalls: calls, shellCommands: shells, seconds: seconds)))
             }
             run = []
         }

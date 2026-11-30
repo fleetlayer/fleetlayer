@@ -311,32 +311,107 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
     }
 }
 
+@Suite struct Folds {
+    @Test func aFoldSaysWhatRanAsClaudeCodeDoes() {
+        let id = ItemID(offset: 0, index: 0)
+        func fold(_ calls: Int, _ shells: Int) -> String {
+            Fold(first: id, last: id, toolCalls: calls, shellCommands: shells, seconds: nil).summary
+        }
+        #expect(fold(1, 1) == "Ran 1 shell command")
+        #expect(fold(4, 1) == "Ran 1 shell command and 3 tool calls")
+        #expect(fold(3, 2) == "Ran 2 shell commands and 1 tool call")
+        #expect(fold(2, 0) == "Ran 2 tool calls")
+        #expect(runsShell("Bash") && runsShell("exec_command") && !runsShell("Read") && !runsShell(nil))
+    }
+}
+
+@Suite struct Paths {
+    @Test func theSessionsOwnHomeIsShownAsATilde() {
+        #expect(homeAsTilde("/Users/sam/code/app", user: "sam") == "~/code/app")
+        #expect(homeAsTilde("cd /home/sam && ls /home/sam/x /Users/sam", user: "sam") == "cd ~ && ls ~/x ~")
+        #expect(homeAsTilde("/Users/samantha/x /home/sam.bak /mnt/Users/sam/x", user: "sam") == "/Users/samantha/x /home/sam.bak /mnt/Users/sam/x")
+        #expect(homeAsTilde("/Users/alex/x", user: "sam") == "/Users/alex/x", "another account's home stays")
+        #expect(homeAsTilde("/Users/sam/x", user: nil) == "/Users/sam/x" && homeAsTilde("/Users/sam/x", user: "") == "/Users/sam/x")
+    }
+}
+
+@Suite struct Conversations {
+    private func item(_ offset: UInt64, _ kind: TimelineItem.Kind, _ text: String? = nil, tool: TimelineItem.Tool? = nil) -> TimelineItem {
+        TimelineItem(id: ItemID(offset: offset, index: 0), kind: kind, text: text, tool: tool)
+    }
+
+    @Test func aSentMessagePairsWithTheSessionsCopyOfIt() {
+        let items = [
+            item(10, .user, "hello"), item(20, .assistant, "hi"), item(30, .user, "From the phone: hello"),
+            item(40, .user, "hello"), item(50, .user, "two\n  lines"),
+        ]
+        let now = Date(timeIntervalSince1970: 0)
+        let sent = [
+            SentMessage(id: "a", to: "t@n", text: "hello", after: ItemID(offset: 20, index: 0), at: now),
+            SentMessage(id: "b", to: "t@n", text: "hello", after: ItemID(offset: 20, index: 0), at: now.addingTimeInterval(1)),
+            SentMessage(id: "c", to: "t@n", text: "two lines", after: nil, at: now.addingTimeInterval(2)),
+            SentMessage(id: "d", to: "t@n", text: "not there yet", after: nil, at: now.addingTimeInterval(3)),
+        ]
+        let pairs = pair(sent, with: items)
+        #expect(pairs[ItemID(offset: 10, index: 0)] == nil, "said before it was written: someone else's")
+        #expect(pairs[ItemID(offset: 30, index: 0)] == "a" && pairs[ItemID(offset: 40, index: 0)] == "b")
+        #expect(pairs[ItemID(offset: 50, index: 0)] == "c" && pairs.count == 3)
+        #expect(spoken("From the phone: hi") == "hi" && spoken("From the moon: hi") == "From the moon: hi")
+    }
+
+    @Test func aFoldOpensIntoItsCalls() {
+        let items = [
+            item(10, .user, "go"), item(20, .tool, tool: .init(id: "1", name: "Bash", summary: "ls")),
+            item(30, .result, "a b", tool: .init(id: "1")), item(40, .tool, tool: .init(id: "2", name: "Read", summary: "x")),
+            item(50, .assistant, "done"),
+        ]
+        let shut = conversationRows(items)
+        #expect(shut.map(\.id) == ["10.0", "fold-20.0", "50.0"])
+        let open = conversationRows(items, open: ["fold-20.0"])
+        #expect(open.map(\.id) == ["10.0", "fold-20.0", "20.0", "40.0", "50.0"])
+        #expect(conversationRows(items, all: true) == open)
+        if case .fold(let f) = open[1] { #expect(f.expanded && f.summary == "Ran 1 shell command and 1 tool call") } else { Issue.record("no fold") }
+        if case .tool(let t) = open[2] { #expect(t.result?.text == "a b") } else { Issue.record("no tool row") }
+    }
+
+    @Test func theNewestPartIsKeptFromWhereARecordStarts() {
+        var t = Timeline()
+        let items = (1...10).map { item(UInt64($0 * 10), .assistant, "m\($0)") }
+        _ = t.apply(TimelinePage(sessionId: "s", epoch: "e", size: 200, offset: 0, next: 110, items: items), for: .newest)
+        let kept = t.newest(3)
+        #expect(kept.items.map(\.id.offset) == [80, 90, 100] && kept.oldest == 80 && kept.next == 110 && kept.hasOlder)
+        #expect(t.newest(50) == t)
+    }
+}
+
 @Suite struct Colours {
-    @Test func theWorkingMarkIsAWhiteSpinnerAndAYellowDotOrPulse() {
+    @Test func theWorkingMarkIsAYellowPulseOrDotAndNeverASpinner() throws {
         var s = ViewSettings()
-        #expect(s.working == .spinner && s.colour(of: .working, dark: true).description == "#ffffff")
-        #expect(s.colour(of: .working, dark: false).description == "#1c1c1e", "white can't be seen on a light screen")
+        #expect(s.working == .pulse && s.colour(of: .working, dark: true).description == "#f2cb62")
+        #expect(s.colour(of: .working, dark: false).description == "#df8e1d")
         s.working = .dot
-        #expect(s.colour(of: .working, dark: true).description == "#f9e2af")
-        s.working = .pulse
-        #expect(s.colour(of: .working, dark: true).description == "#f9e2af" && s.colour(of: .working, dark: false).description == "#df8e1d")
-        #expect(s.colour(of: .needsYou, dark: true).description == "#f0545c" && s.colour(of: .stopped, dark: true) == s.colour(of: .mutedIdle, dark: true))
+        #expect(s.colour(of: .working, dark: true).description == "#f2cb62")
+        #expect(WorkingStyle.allCases == [.dot, .pulse])
+        // Settings saved while a spinner could be chosen load as the pulse.
+        let old: ViewSettings = try decode(##"{"working":"spinner","colours":{"workingSpinner":"#ffffff"}}"##)
+        #expect(old.working == .pulse && old.colour(of: .working, dark: true).description == "#f2cb62")
+        #expect(s.colour(of: .needsYou, dark: true).description == "#ea4350" && s.colour(of: .stopped, dark: true) == s.colour(of: .mutedIdle, dark: true))
     }
 
     @Test func eachWayOfDrawingItKeepsItsOwnColour() throws {
         var s = ViewSettings()
-        s.colours[working: .spinner] = HexColour("#94E2D5")
+        s.colours[working: .pulse] = HexColour("#94E2D5")
         s.working = .dot
-        #expect(s.colour(of: .working, dark: true).description == "#f9e2af", "the spinner's colour isn't the dot's")
+        #expect(s.colour(of: .working, dark: true).description == "#f2cb62", "the pulse's colour isn't the dot's")
         s.colours[working: .dot] = HexColour("f80")
-        s.working = .spinner
+        s.working = .pulse
         #expect(s.colour(of: .working, dark: true).description == "#94e2d5" && s.colour(of: .working, dark: false).description == "#94e2d5")
         s.working = .dot
         #expect(s.colour(of: .working, dark: false).description == "#ff8800")
         let back = try JSONDecoder().decode(ViewSettings.self, from: JSONEncoder().encode(s))
-        #expect(back == s && back.colours.workingPulse == nil)
+        #expect(back == s)
         s.colours[working: .dot] = nil
-        #expect(s.colour(of: .working, dark: true).description == "#f9e2af")
+        #expect(s.colour(of: .working, dark: true).description == "#f2cb62")
     }
 
     @Test func coloursAreReadCarefully() throws {
@@ -345,7 +420,7 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         let rgb = HexColour("#ff8000")!.rgb
         #expect(rgb.red == 1 && rgb.blue == 0 && abs(rgb.green - 0.502) < 0.001)
         let s: ViewSettings = try decode(##"{"working":"wobble","colours":{"unread":"blue","read":"#0f0"}}"##)
-        #expect(s.working == .spinner && s.colours.unread == nil && s.colours.read?.description == "#00ff00")
+        #expect(s.working == .pulse && s.colours.unread == nil && s.colours.read?.description == "#00ff00")
         #expect(MarkColours.palette.count == 12 && Set(MarkColours.palette).count == 12)
     }
 }
@@ -366,7 +441,8 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(Sayable.problem("a\n\u{FF0F}clear") == .commandLine(2))
         #expect(Sayable.problem("a\u{1B}[201~") == .unsayableCharacter)
         #expect(Sayable.problem("a \u{202E}b") == .unsayableCharacter)
-        #expect(Sayable.problem(String(repeating: "x", count: 7985)) == .tooLong, "the prefix counts")
+        #expect(Sayable.problem(String(repeating: "x", count: 8000)) == nil, "typed as written: nothing is put in front")
+        #expect(Sayable.problem(String(repeating: "x", count: 8001)) == .tooLong)
         #expect(Sayable.problem(String(repeating: "x", count: 7984)) == nil)
         #expect(Sayable.problem(Array(repeating: "x", count: 201).joined(separator: "\n")) == .tooLong)
     }

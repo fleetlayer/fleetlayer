@@ -14,13 +14,34 @@ enum Link: Equatable {
 @Observable
 final class AppModel {
     private(set) var connection: Connection?
-    private(set) var fleet = Fleet()
+    private(set) var fleet = Fleet() {
+        didSet { if fleet != oldValue { rearrange() } }
+    }
+    /// Sessions as the list shows them, worked out when the fleet or the view's settings change, not on every draw.
+    private(set) var sections: [SessionSection] = []
     private(set) var loaded = false
     private(set) var link = Link.connecting
     private(set) var outbox = Outbox()
     var settings = ViewSettings() {
-        didSet { if settings != oldValue { Files.save(settings, "settings") } }
+        didSet {
+            guard settings != oldValue else { return }
+            if settings.grouping != oldValue.grouping || settings.order != oldValue.order { rearrange() }
+            // Written off the main thread: a tap never waits for the disk.
+            let saved = settings
+            Task.detached(priority: .utility) { Files.save(saved, "settings") }
+        }
     }
+
+    /// Messages sent from this phone that the sessions' timelines haven't all shown yet.
+    private(set) var sent: [SentMessage] = [] {
+        didSet {
+            guard sent != oldValue else { return }
+            let saved = sent
+            Task.detached(priority: .utility) { Files.save(saved, "sent") }
+        }
+    }
+    @ObservationIgnored private var conversations: [String: Conversation] = [:]
+    @ObservationIgnored private var prefetching: Task<Void, Never>?
 
     private var client: Client<Network>?
     private var sender: Sender<Network>?
@@ -62,6 +83,10 @@ final class AppModel {
         if let connection { Keychain.set(nil, for: connection.address) }
         Files.remove("connection")
         Files.remove("outbox")
+        Files.remove("sent")
+        Files.removeAll(prefix: "t-")
+        conversations = [:]
+        sent = []
         (connection, client, sender, fleet, loaded, outbox) = (nil, nil, nil, Fleet(), false, Outbox())
     }
 
@@ -72,6 +97,7 @@ final class AppModel {
         let saved = Files.load(Outbox.self, "outbox") ?? Outbox()
         sender = Sender(client, outbox: saved) { Files.save($0, "outbox") }
         outbox = saved
+        sent = Files.load([SentMessage].self, "sent") ?? []
         link = .connecting
         following?.cancel()
         following = Task { await follow(client) }
@@ -86,6 +112,7 @@ final class AppModel {
                 if let next = try await (loaded ? client.fleet(after: fleet) : client.fleet()) {
                     fleet = next
                     loaded = true
+                    prefetch()
                 }
                 link = .fine
                 backoff.succeeded()
@@ -107,8 +134,12 @@ final class AppModel {
 
     func session(_ id: String) -> Session? { fleet.sessions.first { $0.id == id } }
 
-    var sections: [SessionSection] {
-        arrange(fleet.sessions.filter(\.running), nodes: fleet.nodes, grouping: settings.grouping, order: settings.order)
+    /// The account that runs a session's node, whose home folder is shown as `~`.
+    func user(of session: Session) -> String? { fleet.nodes.first { $0.name == session.node }?.user }
+
+    private func rearrange() {
+        sections = arrange(
+            fleet.sessions.filter(\.running), nodes: fleet.nodes, grouping: settings.grouping, order: settings.order)
     }
 
     func mark(_ session: Session, read: Bool? = nil, muted: Bool? = nil) {
@@ -123,7 +154,14 @@ final class AppModel {
 
     func timeline(_ session: Session, _ request: FleetlayerCore.Timeline.Request) async throws(APIError) -> TimelinePage {
         guard let client else { throw .signedOut }
-        return try await client.timeline(session.address, request)
+        // A small first page draws fast on any link; older pages come in bigger pieces as the reader scrolls up.
+        let tail: UInt64? =
+            switch request {
+            case .newest: 96 * 1024
+            case .before: 384 * 1024
+            case .after: nil
+            }
+        return try await client.timeline(session.address, request, tail: tail)
     }
 
     func answer(_ session: Session, prompt: BlockedPrompt, _ answers: [PromptAnswer]) async -> String? {
@@ -137,12 +175,27 @@ final class AppModel {
         }
     }
 
+    /// Stops a working session's turn, as Esc does. What was waiting to be said goes the moment it's idle.
+    func stop(_ session: Session) async -> String? {
+        guard let client else { return nil }
+        do {
+            if try await client.interrupt(session.address) == .stopped { send() }
+            return nil
+        } catch {
+            if case .conflict = error { return "It can't be stopped right now." }
+            return error.isTemporary ? "Couldn't reach the session. Try again." : "Not allowed."
+        }
+    }
+
     // MARK: Outbox
 
     func say(_ text: String, to session: Session) {
         let message = OutboxMessage(
             id: OutboxMessage.newID(), to: session.address, text: Sayable.normal(text), createdAt: .now,
             ifStatusChangedAt: session.statusChangedAt)
+        // On screen at once, where it will stay.
+        let after = conversation(session).timeline.items.last?.id
+        sent.append(SentMessage(id: message.id, to: message.to, text: message.text, after: after, at: message.createdAt))
         change { $0.enqueue(message) }
     }
 
@@ -170,5 +223,166 @@ final class AppModel {
             // Something queued while the last pass was finishing.
             if await !sender.outbox.ready.isEmpty, !Task.isCancelled { send() }
         }
+    }
+}
+
+// MARK: Conversations
+
+/// What the phone holds of one session's conversation. It outlives the screen that shows it, so going back to a
+/// session shows what was there at once, and it's kept on disk, so the same is true after the app restarts.
+@Observable
+final class Conversation {
+    let id: String
+    var timeline = FleetlayerCore.Timeline()
+    /// Whether anything has been heard about it yet, from the disk or the fleet.
+    var loaded = false
+    var problem: String?
+    var loadingOlder = false
+    /// The runs of tool calls the person opened.
+    var open: Set<String> = []
+
+    init(id: String) { self.id = id }
+}
+
+/// One thing in a conversation's list.
+struct ChatEntry: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case row(TimelineRow)
+        /// A message sent from here that the session's timeline doesn't show yet, with where it is in the outbox
+        /// (nil: sent).
+        case mine(SentMessage, OutboxMessage.State?)
+        case prompt(BlockedPrompt)
+        case working
+        case older
+    }
+    let id: String
+    let kind: Kind
+}
+
+extension AppModel {
+    private func file(_ session: Session) -> String {
+        // A file name from the session's ID: its letters and digits, and a checksum of the whole of it.
+        var sum: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in session.id.utf8 { sum = (sum ^ UInt64(byte)) &* 0x100_0000_01b3 }
+        let safe = String(session.id.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.prefix(40))
+        return "t-\(safe)-\(String(sum, radix: 16))"
+    }
+
+    func conversation(_ session: Session) -> Conversation {
+        if let held = conversations[session.id] { return held }
+        let conversation = Conversation(id: session.id)
+        if let saved = Files.load(FleetlayerCore.Timeline.self, file(session)) {
+            conversation.timeline = saved
+            conversation.loaded = true
+        }
+        conversations[session.id] = conversation
+        return conversation
+    }
+
+    /// Ask for what's new in a session's conversation (or its newest page, the first time) and keep it.
+    func refresh(_ session: Session) async throws(APIError) {
+        let conversation = conversation(session)
+        for _ in 0..<2 {
+            let request: FleetlayerCore.Timeline.Request = conversation.timeline.next.map { .after($0) } ?? .newest
+            let page = try await timeline(session, request)
+            var timeline = conversation.timeline
+            let change = timeline.apply(page, for: request)
+            if timeline != conversation.timeline { conversation.timeline = timeline }
+            conversation.loaded = true
+            conversation.problem = nil
+            // The transcript was replaced: what was held is gone, so ask for its newest page.
+            if change == .reset, request != .newest { continue }
+            if change != .unchanged, change != .stale { keep(session, conversation) }
+            return
+        }
+    }
+
+    /// Older history, a page at a time, as the reader nears the top.
+    func older(_ session: Session) async {
+        let conversation = conversation(session)
+        guard !conversation.loadingOlder, conversation.timeline.hasOlder, let oldest = conversation.timeline.oldest else { return }
+        conversation.loadingOlder = true
+        defer { conversation.loadingOlder = false }
+        guard let page = try? await timeline(session, .before(oldest)) else { return }
+        var timeline = conversation.timeline
+        _ = timeline.apply(page, for: .before(oldest))
+        conversation.timeline = timeline
+    }
+
+    private func keep(_ session: Session, _ conversation: Conversation) {
+        let (name, newest) = (file(session), conversation.timeline.newest(250))
+        Task.detached(priority: .utility) { Files.save(newest, name) }
+    }
+
+    /// The newest page of the sessions most likely to be opened, fetched before they are: the ones waiting on the
+    /// person, then the most recently changed.
+    func prefetch() {
+        guard prefetching == nil else { return }
+        let wanted = fleet.sessions.filter(\.running)
+            .sorted { ($0.status == .blocked ? 1 : 0, $0.changedAt ?? .distantPast) > ($1.status == .blocked ? 1 : 0, $1.changedAt ?? .distantPast) }
+            .prefix(12)
+            .filter { !conversation($0).loaded }
+        guard !wanted.isEmpty else { return }
+        prefetching = Task {
+            for session in wanted where !Task.isCancelled {
+                try? await refresh(session)
+            }
+            prefetching = nil
+        }
+    }
+
+    func record(_ session: Session, of item: ItemID) async -> String? {
+        guard let client, let data = try? await client.record(session.address, of: item) else { return nil }
+        if let object = try? JSONSerialization.jsonObject(with: data),
+            let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        {
+            return String(decoding: pretty, as: UTF8.self)
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Everything a session's conversation shows, top to bottom.
+    func entries(_ session: Session) -> [ChatEntry] {
+        let conversation = conversation(session)
+        let items = conversation.timeline.items
+        let mine = sent.filter { $0.to == session.address }
+        let pairs = pair(mine, with: items)
+        var out: [ChatEntry] = []
+        if conversation.timeline.hasOlder, !items.isEmpty { out.append(ChatEntry(id: "older", kind: .older)) }
+        for row in conversationRows(items, open: conversation.open, all: settings.expandTools) {
+            // The session's copy of a message sent from here keeps that message's place in the list.
+            if case .item(let item, _) = row, let id = pairs[item.id] {
+                out.append(ChatEntry(id: "sent-\(id)", kind: .row(row)))
+            } else {
+                out.append(ChatEntry(id: row.id, kind: .row(row)))
+            }
+        }
+        let shown = Set(pairs.values)
+        let waiting = Dictionary(outbox.pending(for: session.address).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for message in mine where !shown.contains(message.id) {
+            // Sent and not in the timeline yet; one that never turns up there stops being shown after a while.
+            guard waiting[message.id] != nil || message.at.timeIntervalSinceNow > -600 else { continue }
+            out.append(ChatEntry(id: "sent-\(message.id)", kind: .mine(message, waiting[message.id]?.state)))
+        }
+        let known = Set(mine.map(\.id))
+        for message in outbox.pending(for: session.address) where !known.contains(message.id) {
+            let stand = SentMessage(id: message.id, to: message.to, text: message.text, after: nil, at: message.createdAt)
+            out.append(ChatEntry(id: "sent-\(message.id)", kind: .mine(stand, message.state)))
+        }
+        if let prompt = session.prompt { out.append(ChatEntry(id: "prompt-\(prompt.id)", kind: .prompt(prompt))) }
+        if session.status == .working { out.append(ChatEntry(id: "working", kind: .working)) }
+        return out
+    }
+
+    /// Forget sent messages the timelines have had for a while, and ones that were discarded.
+    func tidySent() {
+        let pending = Set(outbox.messages.map(\.id))
+        let kept = sent.filter { pending.contains($0.id) || $0.at.timeIntervalSinceNow > -3600 }
+        if kept != sent { sent = kept }
+    }
+
+    func discard(_ id: String) {
+        sent.removeAll { $0.id == id }
+        change { $0.discard(id) }
     }
 }

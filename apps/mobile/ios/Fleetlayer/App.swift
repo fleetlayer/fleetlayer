@@ -1,3 +1,4 @@
+import UIKit
 import AuthenticationServices
 import FleetlayerCore
 import SwiftUI
@@ -8,7 +9,7 @@ struct FleetlayerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            Locked {
+            Locked(enabled: model.connection != nil) {
                 if model.connection == nil {
                     ConnectView()
                 } else {
@@ -28,6 +29,7 @@ struct ConnectView: View {
     @State private var address = ""
     @State private var signIn = ""
     @State private var asksForService = false
+    @FocusState private var onService: Bool
     @State private var token = ""
     @State private var problem: String?
     @State private var working = false
@@ -38,15 +40,24 @@ struct ConnectView: View {
                 Section("Fleet") {
                     field("fleet.example.com", $address)
                 }
+                if asksForService {
+                    Section {
+                        field("signin.example.com", $signIn).focused($onService)
+                    } header: {
+                        Text("Sign-in service")
+                    } footer: {
+                        Text("Where you sign in to this fleet.")
+                    }
+                }
                 Section {
-                    if asksForService { field("signin.example.com", $signIn) }
                     Button {
                         act {
                             var service = signIn
                             if service.isEmpty {
                                 guard let found = await SignIn.service(of: address) else {
                                     asksForService = true
-                                    return "This fleet doesn't say where its sign-in service is."
+                                    onService = true
+                                    return nil
                                 }
                                 service = found
                             }
@@ -58,13 +69,18 @@ struct ConnectView: View {
                             }
                         }
                     } label: {
-                        if working { ProgressView() } else { Text("Sign in") }
+                        Group {
+                            if working { ProgressView() } else { Text("Sign in").fontWeight(.semibold) }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .disabled(working || address.isEmpty)
-                } header: {
-                    if asksForService { Text("Sign-in service") }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(working || address.isEmpty || (asksForService && signIn.isEmpty))
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 } footer: {
-                    if let problem { Text(problem).foregroundStyle(.red) }
+                    if let problem { Text(problem).foregroundStyle(.red).padding(.top, 6) }
                 }
                 Section {
                     DisclosureGroup("Device token") {
@@ -72,6 +88,7 @@ struct ConnectView: View {
                         Button("Connect") {
                             act { await model.connect(address: address, token: token) }
                         }
+                        .buttonStyle(.bordered)
                         .disabled(working || address.isEmpty || token.isEmpty)
                     }
                 }
@@ -104,7 +121,8 @@ extension Color {
     }
 }
 
-/// A session's status mark: a square for "needs you", a spinner, dot or pulse for working, a dot otherwise.
+/// A session's status mark: a square for "needs you", a slow pulse or a dot for working, a ring for read, a dot
+/// otherwise.
 struct MarkView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
@@ -118,40 +136,27 @@ struct MarkView: View {
             RoundedRectangle(cornerRadius: 3).fill(colour).frame(width: size, height: size)
         case .working:
             switch model.settings.working {
-            case .spinner: Spinner(colour: colour).frame(width: size, height: size)
             case .dot: Circle().fill(colour).frame(width: size, height: size)
             case .pulse: Pulse(colour: colour).frame(width: size, height: size)
             }
+        case .read:
+            // Nothing new here: a ring, so the filled dots are the ones that draw the eye.
+            Circle().strokeBorder(colour, lineWidth: 1.5).frame(width: size, height: size)
         default:
             Circle().fill(colour).frame(width: size, height: size)
         }
     }
 }
 
-private struct Spinner: View {
-    let colour: Color
-    @Environment(\.accessibilityReduceMotion) private var still
-    @State private var turning = false
-
-    var body: some View {
-        Circle()
-            .trim(from: 0, to: 0.75)
-            .stroke(colour, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-            .rotationEffect(.degrees(turning ? 360 : 0))
-            .animation(still ? nil : .linear(duration: 0.9).repeatForever(autoreverses: false), value: turning)
-            .onAppear { turning = true }
-    }
-}
-
 private struct Pulse: View {
     let colour: Color
-    @Environment(\.accessibilityReduceMotion) private var still
     @State private var out = false
 
     var body: some View {
         Circle().fill(colour)
-            .background(Circle().fill(colour.opacity(0.3)).scaleEffect(out ? 2 : 1).opacity(out ? 0 : 1))
-            .animation(still ? nil : .easeOut(duration: 1.4).repeatForever(autoreverses: false), value: out)
+            // Subtle and slow: the dot breathes, nothing spins or flashes.
+            .opacity(out ? 0.45 : 1)
+            .animation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true), value: out)
             .onAppear { out = true }
     }
 }

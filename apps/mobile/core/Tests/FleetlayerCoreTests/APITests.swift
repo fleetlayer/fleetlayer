@@ -37,6 +37,8 @@ private func body(_ request: APIRequest) -> String {
     @Test func pagesAndRecords() {
         #expect(APIRequest.timeline("planning@server", .newest).query == [URLQueryItem(name: "to", value: "planning@server")])
         #expect(APIRequest.timeline("planning@server", .before(900)).query.last == URLQueryItem(name: "before", value: "900"))
+        #expect(APIRequest.timeline("planning@server", .newest, tail: 65536).query.last == URLQueryItem(name: "tail", value: "65536"))
+        #expect(APIRequest.timeline("planning@server", .after(9), tail: 65536).query.count == 2, "after takes no tail")
         let record = APIRequest.record("planning@server", of: ItemID("4096.2")!)
         #expect(record.path == "v1/sessions/record" && record.query.last == URLQueryItem(name: "at", value: "4096"))
     }
@@ -57,6 +59,7 @@ private func body(_ request: APIRequest) -> String {
         #expect(
             body(.answer("planning@server", prompt: "p1", answers: [PromptAnswer(pick: 2), PromptAnswer(picks: [1, 3]), PromptAnswer(text: "later")]))
                 == #"{"answers":[{"pick":2},{"picks":[1,3]},{"text":"later"}],"prompt":"p1","to":"planning@server"}"#)
+        #expect(APIRequest.interrupt("planning@server").path == "v1/sessions/interrupt" && body(.interrupt("planning@server")) == #"{"to":"planning@server"}"#)
         #expect(body(.mark(planning, read: false)) == #"{"node":"server","read":false,"sessionId":"45be"}"#)
         #expect(body(.mark(planning, muted: true)) == #"{"muted":true,"node":"server","sessionId":"45be"}"#)
         #expect(body(.resume(planning)) == #"{"node":"server","sessionId":"45be"}"#)
