@@ -241,6 +241,10 @@ pub fn subagents(claude_dir: &Path, session_id: &str) -> Vec<fleetlayer_protocol
             let Some(agent_id) = stem.and_then(|s| s.strip_prefix("agent-")).filter(|a| is_agent_id(a)) else {
                 continue;
             };
+            // More than anyone reads through: the list stops there.
+            if out.len() >= 2000 {
+                return out;
+            }
             let meta: serde_json::Value = std::fs::read(dir.join(format!("agent-{agent_id}.meta.json")))
                 .ok()
                 .filter(|b| b.len() <= 64 * 1024)

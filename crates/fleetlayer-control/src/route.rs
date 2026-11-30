@@ -1056,6 +1056,13 @@ mod tests {
                 if method == l::method::DELIVER {
                     return Ok(json!({"via": "harness_channel"}));
                 }
+                if method == l::method::TRANSCRIPT_SERVE && p["subagents"] == true {
+                    use base64::Engine;
+                    let lines = "{\"agentId\":\"a9\",\"description\":\"Map the guides\",\"finished\":true}\n";
+                    let data = base64::engine::general_purpose::STANDARD.encode(lines);
+                    return Ok(json!({"sessionId": "s1", "format": l::TRANSCRIPT_SUBAGENTS, "size": 0, "offset": 0,
+                        "next": 0, "data": data}));
+                }
                 if method == l::method::TRANSCRIPT_SERVE {
                     use base64::Engine;
                     let lines = concat!(
@@ -1653,6 +1660,50 @@ mod tests {
             assert_eq!(home.served.lock().await[0]["caller"], "planning@laptop");
             assert_eq!(home.served.lock().await[0]["text"], "sc-1");
             assert_eq!(home.served.lock().await[0]["limit"], 500, "the node is asked for its most, then filtered");
+        }
+
+        /// A session's subagents are its transcript's to read: refused without `read` before the node hears of it,
+        /// and refused when the session the node answered for goes by a name the person may not read.
+        #[tokio::test]
+        async fn a_sessions_subagents_are_listed_only_for_someone_who_may_read_it() {
+            let (app, home) = fleet().await;
+            let mut ids = vec![];
+            for handle in ["nathan", "dana"] {
+                let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+                let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+                let who = crate::people::Redeemer::New { display_name: handle };
+                ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+            }
+            let owner = crate::people::Owner::Person(ids[0].clone());
+            crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            let range = || l::TranscriptRange { subagents: Some(true), lines: Some(1), ..Default::default() };
+
+            let e =
+                read_transcript_as_person(&app, "default", "person:dana", "review@home", range()).await.unwrap_err();
+            assert!(e.message.contains("person:dana may not read"), "{}", e.message);
+            assert!(home.served.lock().await.is_empty(), "nothing reaches the node for someone who may not read");
+
+            let chunk =
+                read_transcript_as_person(&app, "default", "person:nathan", "review@home", range()).await.unwrap();
+            assert_eq!(chunk.format, l::TRANSCRIPT_SUBAGENTS);
+            let served = home.served.lock().await.clone();
+            assert_eq!((served.len(), &served[0]["subagents"]), (1, &json!(true)));
+            assert_eq!(served[0]["caller"], "person:nathan");
+
+            // The session the node read is also the tab `private`, which a rule keeps from him.
+            crate::db::replace_sessions(
+                &app.db,
+                "default",
+                "home",
+                &[json!({"sessionId": "s1", "meta": {"tab": "private"}})],
+            )
+            .await
+            .unwrap();
+            let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"person:nathan\", can: read, to: [\"private@home\"] }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            let e = read_transcript_as_person(&app, "default", "person:nathan", "s1@home", range()).await.unwrap_err();
+            assert!(e.message.contains("may not read"), "{}", e.message);
         }
 
         /// Each search scans a node's disk: one caller gets ten a minute.
