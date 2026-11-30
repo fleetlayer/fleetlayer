@@ -1306,7 +1306,7 @@ pub(crate) fn esc(s: &str) -> String {
 /// The Fleetlayer mark (a graphite tile, the cells lit as an F), inline (the pages' policy loads no images).
 pub(crate) const MARK: &str = "<svg viewBox=\"0 0 32 32\" aria-hidden=\"true\">\
      <rect width=\"32\" height=\"32\" rx=\"7\" fill=\"#171b23\"/>\
-     <g fill=\"#4f7ff5\">\
+     <g fill=\"#7eb9e2\">\
      <rect x=\"3.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
      <rect x=\"12.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
      <rect x=\"21.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\

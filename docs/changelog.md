@@ -23,6 +23,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The mark's blue is lighter and calmer** (`#7eb9e2` in place of `#4f7ff5`): the site, the dashboard, the sign-in
+  pages, the favicons and the iOS app icon. Its shape is unchanged.
+
 ## v0.4.11 (30 November 2026)
 
 - **Stop, queued messages and Send now.** A person can stop an agent's turn from anywhere, as Esc in its terminal would:

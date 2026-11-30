@@ -112,7 +112,9 @@ struct SessionView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        // The composer under it brings its own space above, so less below here keeps the line centred.
+        .padding(.top, 11)
+        .padding(.bottom, agent == nil ? 3 : 11)
     }
 
     @ViewBuilder
