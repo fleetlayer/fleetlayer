@@ -23,6 +23,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Shared browser: agents' tabs no longer vanish on forms.** Chrome takes the debugger away from a tab when another
+  extension puts a frame in it, and 1Password's menu on a name or email field was one: the agent was told its tab had
+  closed while the tab stayed open. The browser bridge now keeps password managers' menus out of agents' tabs
+  (1Password, LastPass, Bitwarden), logs each tab Chrome takes away, and the node tells the agent what happened and
+  to open the page again. The `tool.connections` reading counts them (`lostTabs`), and three in an hour turn the
+  node's health red.
+
 ## v0.4.9 (30 November 2026)
 
 - **Pages chat:** the session's status dot sits beside its name in the chat's header, with the status under the name.

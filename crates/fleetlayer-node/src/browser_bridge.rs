@@ -14,7 +14,10 @@
 //! the connect page's in place of the relay's, opens the page in the browser, and then passes every message between
 //! the extension and the relay unchanged, adding two commands of its own to the extension:
 //!
-//! - after each `chrome.debugger.attach` that succeeded, `Emulation.setFocusEmulationEnabled` for that tab;
+//! - after each `chrome.debugger.attach` that succeeded, `Emulation.setFocusEmulationEnabled` for that tab, and a
+//!   script ([`QUIET_AUTOFILL`]) that keeps password managers' menus out of the tab's form fields: Chrome takes the
+//!   debugger away from a tab the moment another extension puts a frame in it (1Password's menu on a name or email
+//!   field), and Playwright then reports the tab closed although it's still open;
 //! - `Page.bringToFront` for the tab that receives a command carrying a focus marker ([`marker`]): the node's
 //!   `browser_focus` tool makes Playwright evaluate a string with the marker in the session's current tab, which is
 //!   how the bridge learns which tab that is. A marker is a number and a proof made from it with a key only the node
@@ -65,6 +68,29 @@ const OWN_IDS: u64 = 9_000_000_000_000_000;
 
 const MARK: &str = "fleetlayer-focus:";
 
+/// Run in every document of an attached tab, in a world of its own (the page's scripts can't see it): every form field
+/// gets the attributes password managers read as "don't offer to fill here". Their menu is a frame from their own
+/// extension, and Chrome detaches the debugger from any tab with another extension's frame in it (`target_closed`):
+/// the agent's tab would be lost a moment after it typed in a name or email field. 1Password's attribute is the one
+/// tested (`data-1p-ignore`); LastPass's and Bitwarden's are what their documentation names. Fields are marked as
+/// they're added, before anything can focus them. Fields in another site's frame or in a shadow root aren't reached.
+pub const QUIET_AUTOFILL: &str = r#"(() => {
+  if (globalThis.__fleetlayerQuietAutofill) return;
+  globalThis.__fleetlayerQuietAutofill = true;
+  const marks = [["data-1p-ignore", ""], ["data-lpignore", "true"], ["data-bwignore", ""]];
+  const fields = "input, textarea, select";
+  const mark = el => { for (const [k, v] of marks) if (!el.hasAttribute(k)) el.setAttribute(k, v); };
+  const within = node => {
+    if (node.nodeType !== 1) return;
+    if (node.matches(fields)) mark(node);
+    node.querySelectorAll(fields).forEach(mark);
+  };
+  new MutationObserver(records => {
+    for (const r of records) r.addedNodes.forEach(within);
+  }).observe(document, { childList: true, subtree: true });
+  if (document.documentElement) within(document.documentElement);
+})();"#;
+
 /// What the node has Playwright evaluate for its `n`th request, and what comes back:
 /// `fleetlayer-focus:<n>-<proof>:<state>`.
 pub fn marker(key: &str, n: u64, state: &str) -> String {
@@ -106,6 +132,9 @@ pub struct Out {
 
 enum Own {
     Emulate {
+        tab: i64,
+    },
+    QuietAutofill {
         tab: i64,
     },
     /// The relay's command that carried marker `n`, held until the tab has come to the front.
@@ -218,6 +247,9 @@ impl Bridge {
     /// A message from the extension, on its way to Playwright's relay.
     pub fn on_extension(&mut self, text: String) -> Out {
         let mut out = Out::default();
+        if text.contains("chrome.debugger.onDetach") {
+            self.detached(&text);
+        }
         if self.attaching.is_empty() && self.own.is_empty() {
             out.relay.push(text);
             return out;
@@ -235,6 +267,10 @@ impl Bridge {
             match own {
                 Own::Emulate { tab } if failed => self.events.push(format!("focus emulation failed for tab {tab}")),
                 Own::Emulate { .. } => {}
+                Own::QuietAutofill { tab } if failed => {
+                    self.events.push(format!("couldn't keep password managers' menus out of tab {tab}"))
+                }
+                Own::QuietAutofill { .. } => {}
                 Own::Focus { held, n, window, .. } => out.extension.push(self.settle(held, n, window, !failed)),
             }
         } else if let Some(tab) = self.attaching.remove(&id) {
@@ -243,12 +279,34 @@ impl Bridge {
                 let params = json!({"enabled": true});
                 let own = self.own(Own::Emulate { tab }, tab, "Emulation.setFocusEmulationEnabled", params);
                 out.extension.push(own);
+                let params = json!({"source": QUIET_AUTOFILL, "worldName": "fleetlayer", "runImmediately": true});
+                let own = self.own(Own::QuietAutofill { tab }, tab, "Page.addScriptToEvaluateOnNewDocument", params);
+                out.extension.push(own);
             }
             out.relay.push(text);
         } else {
             out.relay.push(text);
         }
         out
+    }
+
+    /// The extension says Chrome took the debugger away from a tab. Logged, because Playwright then calls the tab
+    /// closed: with `target_closed` and no `chrome.tabs.onRemoved` after it, the tab is usually still open (another
+    /// extension's frame in it, or the tab handed back when its client let go of it).
+    fn detached(&mut self, text: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return };
+        if v["method"] != "chrome.debugger.onDetach" {
+            return;
+        }
+        let tab = v["params"][0]["tabId"].as_i64().map_or("?".into(), |t| t.to_string());
+        let reason = v["params"][1].as_str().unwrap_or("no reason given");
+        // Chrome's reasons are short words; anything else isn't written to the log.
+        let reason = if reason.len() <= 40 && reason.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            reason
+        } else {
+            "an unusual reason"
+        };
+        self.events.push(format!("Chrome detached the debugger from tab {tab} ({reason})"));
     }
 
     /// Held commands whose tab didn't come to the front in time go on as `refused`.
@@ -593,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn every_attached_tab_gets_focus_emulation_before_the_relay_hears_its_attached() {
+    fn every_attached_tab_gets_focus_emulation_and_quiet_autofill_before_the_relay_hears_its_attached() {
         let mut b = Bridge::new(Some("k".into()));
         let a = attach(1, 7);
         assert_eq!(b.on_relay(a.clone()), Out { extension: vec![a], relay: vec![] });
@@ -605,13 +663,47 @@ mod tests {
         let out = b.on_extension(ok.clone());
         assert_eq!(out.relay, vec![ok]);
         let own = sent(&out);
-        assert_eq!(own.len(), 1);
+        assert_eq!(own.len(), 2);
         assert_eq!(own[0]["method"], "chrome.debugger.sendCommand");
         assert_eq!(own[0]["params"], json!([{"tabId": 7}, "Emulation.setFocusEmulationEnabled", {"enabled": true}]));
-        let id = own[0]["id"].as_u64().unwrap();
-        assert!(id > OWN_IDS, "an id the relay never uses");
-        // Its answer is the bridge's own: the relay never sees it.
-        assert_eq!(b.on_extension(json!({"id": id, "result": {}}).to_string()), Out::default());
+        assert_eq!(own[1]["params"][1], "Page.addScriptToEvaluateOnNewDocument");
+        let script = &own[1]["params"][2];
+        assert_eq!(script["source"], QUIET_AUTOFILL);
+        assert_eq!(script["runImmediately"], true, "the page that's already there gets it too");
+        assert_eq!(script["worldName"], "fleetlayer", "out of the page's own scripts' reach");
+        for own in &own {
+            let id = own["id"].as_u64().unwrap();
+            assert!(id > OWN_IDS, "an id the relay never uses");
+            // Its answer is the bridge's own: the relay never sees it.
+            assert_eq!(b.on_extension(json!({"id": id, "result": {}}).to_string()), Out::default());
+        }
+        assert!(b.events.is_empty());
+    }
+
+    #[test]
+    fn the_script_marks_the_fields_password_managers_skip() {
+        for attribute in ["data-1p-ignore", "data-lpignore", "data-bwignore"] {
+            assert!(QUIET_AUTOFILL.contains(attribute), "{attribute}");
+        }
+        // Fields added later are marked as they're added, not only those there at the start.
+        assert!(QUIET_AUTOFILL.contains("MutationObserver") && QUIET_AUTOFILL.contains("subtree: true"));
+    }
+
+    #[test]
+    fn a_detached_debugger_is_logged_and_passes_on() {
+        let mut b = Bridge::new(None);
+        let event = r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":7},"target_closed"]}"#.to_string();
+        assert_eq!(b.on_extension(event.clone()), Out { extension: vec![], relay: vec![event] });
+        assert_eq!(b.events, ["Chrome detached the debugger from tab 7 (target_closed)"]);
+        // A reason that isn't one of Chrome's short words isn't written down.
+        b.events.clear();
+        let odd = r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":7},"x y <page text>"]}"#.to_string();
+        b.on_extension(odd);
+        assert_eq!(b.events, ["Chrome detached the debugger from tab 7 (an unusual reason)"]);
+        // A page's text that merely mentions it is no event.
+        b.events.clear();
+        let mention = r#"{"method":"chrome.debugger.onEvent","params":[{"tabId":7},"Runtime.consoleAPICalled",{"args":[{"value":"chrome.debugger.onDetach"}]}]}"#;
+        b.on_extension(mention.to_string());
         assert!(b.events.is_empty());
     }
 
@@ -785,15 +877,19 @@ mod tests {
             let m: Message = m.unwrap().map_err(|e: tokio_tungstenite::tungstenite::Error| e).unwrap();
             serde_json::from_str(m.to_text().unwrap()).unwrap()
         };
-        // Attach: the extension sees it, answers, gets the emulation command, and the relay gets the answer.
+        // Attach: the extension sees it, answers, gets the emulation and quiet-autofill commands, and the relay gets
+        // the answer.
         relay_ws.send(Message::Text(attach(1, 7).into())).await.unwrap();
         assert_eq!(text(ext.next().await)["method"], "chrome.debugger.attach");
         assert!(dir.path().join("ready").exists(), "the node can tell the connection went through the bridge");
         ext.send(Message::Text(r#"{"id":1,"result":{}}"#.into())).await.unwrap();
         let emulate = text(ext.next().await);
         assert_eq!(emulate["params"][1], "Emulation.setFocusEmulationEnabled");
+        let quiet = text(ext.next().await);
+        assert_eq!(quiet["params"][1], "Page.addScriptToEvaluateOnNewDocument");
         assert_eq!(text(relay_ws.next().await), json!({"id": 1, "result": {}}));
         ext.send(Message::Text(json!({"id": emulate["id"], "result": {}}).to_string().into())).await.unwrap();
+        ext.send(Message::Text(json!({"id": quiet["id"], "result": {}}).to_string().into())).await.unwrap();
         // The marker: the tab comes to the front first, then the command arrives saying so.
         relay_ws.send(Message::Text(eval(2, &marker("secret", 1, PENDING)).into())).await.unwrap();
         let front = text(ext.next().await);

@@ -180,7 +180,7 @@ error.
 
 Fleetlayer closes both gaps without changing Playwright MCP or its extension. The Chrome opener starts a small bridge
 (part of `fleetlayer-node`) for each connection, which sits between Playwright MCP and the extension on the laptop
-and passes their messages through unchanged, adding two of its own:
+and passes their messages through unchanged, adding a few of its own:
 
 - **Focus emulation for every tab the session attaches** (Chrome's `Emulation.setFocusEmulationEnabled`). The hidden
   tab then renders and takes clicks and keys like the one in front: clicking, typing, hovering, the clipboard,
@@ -195,6 +195,15 @@ and passes their messages through unchanged, adding two of its own:
   create a credential) or are at your desk waiting for it. To take it away from agents altogether, add it to
   `tools: deny:`; if you list the tools agents may use (`tools: allow:`), add it there to offer it. On a tool with
   `check_calls: true` it's checked with the access policy like every other call.
+
+- **Password managers' menus kept out of the session's form fields.** Chrome takes the debugger away from a tab the
+  moment another extension puts a frame in it, and a password manager's menu is one: 1Password opens it a moment after
+  a name, email or address field gets focus. Playwright then answers "Target page, context or browser has been
+  closed" while the tab is still open in your browser, and the agent can't get it back. So the bridge has Chrome run
+  a small script in every page of a session's tabs, in a world of its own that the page's scripts can't see, which
+  gives each form field the attributes 1Password, LastPass and Bitwarden read as "don't offer to fill here"
+  (`data-1p-ignore`, `data-lpignore`, `data-bwignore`). Only the session's tabs get it; your own tabs keep their
+  menus. If you sign in in a session's tab yourself, fill from the password manager's toolbar button.
 
 The connect page that starts each connection opens in the background too (the opener passes Chrome's
 `--open-in-background` on), and becomes the session's first tab.
@@ -215,6 +224,12 @@ The bridge writes what it did (never a page's content, the token or a message) t
 `~/.local/state/fleetlayer/tools/browser.bridge.log`. If a connection reaches the browser without going through the
 bridge (the opener couldn't run it), the node's health turns red and says so, for an hour or until a connection goes
 through, and the tool's `tool.connections` reading has `unbridged: true`.
+
+When Playwright tells an agent its page has gone ("Target page, context or browser has been closed", "No open pages
+available"), the node adds to the answer that the tab was probably taken away rather than closed, and that it should
+open the page again. Each one counts in the reading's `lostTabs` (the last hour), and three in an hour turn the node's
+health red. The bridge's log has a line for each tab Chrome took away (`Chrome detached the debugger from tab …`);
+another extension on those pages (a translation or writing helper) is the usual cause.
 
 The same mechanism shares other things on the laptop: [your screenshots and downloads](shared-folders.md), for example.
 
@@ -252,5 +267,9 @@ If you only ever run one Claude account on one machine, Claude in Chrome is the 
   hidden and the bridge isn't on the connection. `PLAYWRIGHT_MCP_EXECUTABLE_PATH` must name
   `~/.local/state/fleetlayer/open-chrome`; the bridge's log says whether the extension connected through it.
 - **`browser_focus` answers that the connection "didn't go through Fleetlayer's browser bridge":** the same cause.
+- **An agent's tab "has been closed" a few seconds after it typed into a form,** and the tab is still there in your
+  browser: another extension put a frame in the tab, and Chrome detached the debugger (see above). Password managers'
+  menus are kept out from the release after v0.4.9; for another extension, turn it off on that site, or "allow access
+  on click" for it.
 - **Refused, with a reason:** the laptop is asleep, off the networks you listed, or the session isn't allowed. The
   refusal says which.

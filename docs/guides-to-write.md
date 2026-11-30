@@ -1175,3 +1175,15 @@ managers, machines that sleep.
   needs `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon`. A site header can use a rounded version of the tile, since it
   sits on the page's own background. Written: `site/public/` (the favicon set), `site/src/assets/mark.svg`,
   `apps/mobile/ios/Fleetlayer/Assets.xcassets`. Not tested: an App Store upload.
+- **A password manager makes Chrome drop an automated tab.** An agent driving the person's own Chrome through a
+  debugger extension (Playwright MCP's, or any `chrome.debugger` client) loses its tab a moment after it types into a
+  name, email or address field: Chrome detaches the debugger from any tab another extension puts a frame in, and
+  1Password's inline menu is such a frame. Playwright reports "Target page, context or browser has been closed" (or
+  "No open pages available"), the tab stays open in the person's window, and nothing in the logs says why. Found by
+  logging DOM additions to the page's localStorage and reading them from a second tab: `COM-1PASSWORD-MENU` was added,
+  and focus emulation ended in the same instant. Fields with `data-1p-ignore` get no menu and the tab survives, as long
+  as the attribute is there before the field is focused. Solved in the browser bridge, which has Chrome mark every
+  field of an agent's tab from an isolated world (`Page.addScriptToEvaluateOnNewDocument`), and the node, which
+  explains the error to the agent and counts it. Written: `docs/guides/browser.md`, `skills/fleetlayer-browser`,
+  `crates/fleetlayer-node/src/browser_bridge.rs`. Not covered: fields in another site's frame or a shadow root, and
+  extensions other than password managers.
