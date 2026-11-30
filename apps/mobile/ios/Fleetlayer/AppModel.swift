@@ -586,7 +586,9 @@ extension AppModel {
         var queuedMine = Set<String>()
         for (n, line) in lines.enumerated() {
             let text = spoken(line.text)
-            let own = mine.first { !shown.contains($0.id) && !queuedMine.contains($0.id) && waiting[$0.id] == nil && $0.text == text }
+            // By its ID when the fleet gives one, else by its words.
+            let own = mine.first { $0.id == line.messageId && !queuedMine.contains($0.id) }
+                ?? mine.first { !shown.contains($0.id) && !queuedMine.contains($0.id) && waiting[$0.id] == nil && $0.text == text }
             if let own { queuedMine.insert(own.id) }
             ahead.append(ChatEntry(id: own.map { "sent-\($0.id)" } ?? "queued-\(n)-\(line.at ?? "")", kind: .queued(text, last: n == lines.count - 1, images: own?.images ?? [])))
         }
@@ -668,9 +670,11 @@ extension AppModel {
         }
         guard let client else { return "Not connected." }
         switch try? await client.withdraw(session.address, messageId: id) {
-        case .unqueued(let text):
+        case .unqueued(let text, let others):
             forget(id)
             edits[session.address] = text.isEmpty ? shown : text
+            // The queue came out whole, and these weren't put back in it: they go again, as they were.
+            for other in others { say(other, to: session) }
             return nil
         case .clear where pending != nil:
             forget(id)

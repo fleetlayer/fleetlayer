@@ -252,7 +252,8 @@ private final class Line: @unchecked Sendable {
         #expect(try await withdrawn(200, #"{"done":"withdrawn"}"#) == .clear)
         #expect(try await withdrawn(404, "") == .clear)
         // Out of the session's queue, with its text to change.
-        #expect(try await withdrawn(200, #"{"done":"unqueued","text":"Add a section"}"#) == .unqueued("Add a section"))
+        #expect(try await withdrawn(200, #"{"done":"unqueued","text":"Add a section"}"#) == .unqueued("Add a section", others: []))
+        #expect(try await withdrawn(200, #"{"done":"unqueued","text":"a","others":[{"messageId":"m2","text":"b"}],"left":[{"messageId":"m3","text":"c"}]}"#) == .unqueued("a", others: ["b"]))
         #expect(try await withdrawn(409, #"{"error":"conflict","message":"It's being read.","data":{"reason":"read"}}"#) == .notYet("It's being read."))
         #expect(try await withdrawn(409, #"{"error":"delivered"}"#) == .delivered)
         #expect(try await withdrawn(409, #"{"error":"in_flight"}"#) == .notYet(nil))

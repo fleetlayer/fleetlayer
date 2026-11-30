@@ -343,7 +343,7 @@ public struct Client<T: Transport>: Sendable {
         switch answer.status {
         case 200..<300:
             if let done = try? JSONDecoder().decode(Unqueued.self, from: answer.body), done.done == "unqueued" {
-                return .unqueued(done.text ?? "")
+                return .unqueued(done.text ?? "", others: (done.others ?? []).map(\.text))
             }
             return .clear
         case 404: return .clear
@@ -447,8 +447,10 @@ private struct Refusal: Decodable {
 private struct Acted: Decodable { var done: String }
 
 private struct Unqueued: Decodable {
+    struct Other: Decodable { var text: String }
     var done: String?
     var text: String?
+    var others: [Other]?
 }
 
 private struct SubagentsAnswer: Decodable { var subagents: [Subagent] }

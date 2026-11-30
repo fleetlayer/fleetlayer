@@ -87,11 +87,14 @@ public struct QueuedMessage: Codable, Equatable, Sendable {
     public var at: String?
     /// `person:<handle>` when Fleetlayer typed it for someone; nil when it was typed in the terminal.
     public var from: String?
+    /// The ID its sender gave it, when it was said through Fleetlayer (from 0.4.16).
+    public var messageId: String?
 
-    public init(text: String, at: String? = nil, from: String? = nil) {
+    public init(text: String, at: String? = nil, from: String? = nil, messageId: String? = nil) {
         self.text = text
         self.at = at
         self.from = from
+        self.messageId = messageId
     }
 }
 
