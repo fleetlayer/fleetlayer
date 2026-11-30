@@ -694,7 +694,9 @@ fn read_line(r: &mut impl std::io::BufRead, keep: bool) -> std::io::Result<RawLi
 }
 
 impl RawLine {
-    /// Its kind for `types`: the top-level `type`, or `tool_result` for a user line carrying tool results.
+    /// Its kind for `types`: the top-level `type`, `tool_result` for a user line carrying tool results, or `user` for
+    /// a message that arrived while Claude was working (a `queued_command` attachment: the person's, another
+    /// session's or a task's, which Claude Code never writes as a user line).
     fn kind(&self) -> Option<String> {
         if self.whole {
             #[derive(serde::Deserialize)]
@@ -702,13 +704,22 @@ impl RawLine {
                 #[serde(rename = "type")]
                 kind: Option<String>,
                 message: Option<Message>,
+                attachment: Option<Attachment>,
             }
             #[derive(serde::Deserialize)]
             struct Message {
                 content: Option<Value>,
             }
+            #[derive(serde::Deserialize)]
+            struct Attachment {
+                #[serde(rename = "type")]
+                kind: Option<String>,
+            }
             let line: Line = serde_json::from_slice(&self.bytes).ok()?;
             let kind = line.kind?;
+            if kind == "attachment" && line.attachment.and_then(|a| a.kind).as_deref() == Some("queued_command") {
+                return Some("user".into());
+            }
             let content = line.message.and_then(|m| m.content);
             let results = content.as_ref().and_then(Value::as_array).is_some_and(|items| {
                 items.iter().any(|i| i.get("type").and_then(Value::as_str) == Some("tool_result"))
@@ -716,6 +727,9 @@ impl RawLine {
             Some(if kind == "user" && results { "tool_result".into() } else { kind })
         } else {
             let kind = top_level_type(&self.bytes)?;
+            if kind == "attachment" && self.bytes.windows(16).any(|w| w == b"\"queued_command\"") {
+                return Some("user".into());
+            }
             let results = self.bytes.windows(13).any(|w| w == b"\"tool_result\"");
             Some(if kind == "user" && results { "tool_result".into() } else { kind })
         }
@@ -1657,6 +1671,19 @@ mod tests {
         let range = TranscriptRange { offset: Some(0), types: range.types.clone(), ..Default::default() };
         let l = read(&p, &range);
         assert_eq!((values(&l).len(), l.skipped, l.offset, l.next), (40, 20, 0, l.size));
+    }
+
+    /// A message that arrived while Claude was working is a `queued_command` attachment: `types: user` keeps it, and
+    /// passes over every other attachment.
+    #[test]
+    fn types_user_keeps_messages_queued_mid_turn() {
+        let queued = r#"{"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"Group them by machine."}}"#;
+        let other = r#"{"type":"attachment","attachment":{"type":"skill_listing","content":"x"}}"#;
+        let (_d, p) = file(&format!("{}{queued}\n{other}\n{}", line("user", "start"), line("assistant", "ok")));
+        let range = TranscriptRange { offset: Some(0), types: Some(vec!["user".into()]), ..Default::default() };
+        let v = values(&read(&p, &range));
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert_eq!(v[1]["attachment"]["prompt"], "Group them by machine.");
     }
 
     /// A line too long to read whole becomes a marker with its type and its start.

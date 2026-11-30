@@ -1,7 +1,8 @@
 //! Find transcripts, read their new records from a byte offset, and turn them into events.
 //!
 //! An event is one thing worth telling the summariser: a message from the user (`Human`), a message forwarded from
-//! another session (`Peer`), the agent's own text (`Assistant`) or one line per tool call (`Tool`). Everything else is
+//! another session (`Peer`), the agent's own text (`Assistant`) or one line per tool call (`Tool`). A message that
+//! arrives while Claude is working is a `queued_command` attachment, not a user record, and counts the same. Everything else is
 //! dropped here, before any model sees it: tool output, background task and watcher notifications, scheduled
 //! wake-ups, compaction summaries, slash-command chatter, plugin messages.
 //!
@@ -178,7 +179,11 @@ pub fn read(source: &Source, offset: u64, home: &str) -> std::io::Result<ReadRes
             continue;
         };
         let record = Value::Object(record);
-        let ts = parse_ts(record.get("timestamp")).or(last_ts).unwrap_or_else(|| mtime_ts(&source.path));
+        // A queued message's own time is when it was sent, which can be well before the record is written.
+        let ts = parse_ts(record.pointer("/attachment/timestamp"))
+            .or_else(|| parse_ts(record.get("timestamp")))
+            .or(last_ts)
+            .unwrap_or_else(|| mtime_ts(&source.path));
         last_ts = Some(ts);
         let uuid = record.get("uuid").and_then(Value::as_str).map(str::to_owned);
         let parsed = match source.agent {
@@ -457,6 +462,17 @@ pub fn claude_record(record: &Value, home: &str) -> Vec<(Kind, String)> {
                 out.push((Kind::Human, text));
             }
         }
+        // A message that arrives while Claude is working (the person's, another session's, a background task's
+        // notice) is written as a `queued_command` attachment, never as a user record: read it as the user record it
+        // stands for, with the same origin rules.
+        Some("attachment") => {
+            let Some(a) = record.get("attachment").filter(|a| a["type"] == "queued_command") else {
+                return out;
+            };
+            let user = serde_json::json!({"type": "user", "origin": a.get("origin"), "isMeta": a.get("isMeta"),
+                "message": {"content": a.get("prompt")}});
+            return claude_record(&user, home);
+        }
         Some("assistant") => {
             let Some(Value::Array(blocks)) = content else {
                 return out;
@@ -623,6 +639,52 @@ mod tests {
 
     fn kinds(v: Value) -> Vec<(Kind, String)> {
         claude_record(&v, HOME)
+    }
+
+    /// Messages that arrive while Claude works: a transcript as Claude Code writes it (records cut down to the fields
+    /// it really writes, from a real session), where the person, another session and a background task each send one
+    /// mid-turn.
+    #[test]
+    fn messages_queued_while_claude_works_are_read() {
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "timestamp": "2026-11-30T21:50:00.000Z", "cwd": "/Users/sam/x",
+                "entrypoint": "cli", "message": {"role": "user", "content": "Start on the queue."}}),
+            json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-11-30T21:50:05.000Z",
+                "message": {"content": [{"type": "text", "text": "Starting."}]}}),
+            json!({"type": "attachment", "uuid": "q1", "timestamp": "2026-11-30T21:55:44.662Z",
+                "attachment": {"type": "queued_command", "commandMode": "task-notification",
+                    "origin": {"kind": "task-notification", "producer": "session-task"},
+                    "prompt": "<task-notification>\n<task-id>b4</task-id>\n<summary>done</summary>\n</task-notification>",
+                    "timestamp": "2026-11-30T21:55:44.662Z"}}),
+            json!({"type": "attachment", "uuid": "q2", "timestamp": "2026-11-30T21:56:20.000Z",
+                "attachment": {"type": "queued_command", "commandMode": "prompt", "isMeta": true,
+                    "origin": {"kind": "peer", "name": "coordinator (agents) via Fleetlayer"},
+                    "prompt": "<cross-session-message from-name=\"coordinator (agents) via Fleetlayer\">\nShip it.\n</cross-session-message>",
+                    "timestamp": "2026-11-30T21:56:16.810Z"}}),
+            json!({"type": "attachment", "uuid": "q3", "timestamp": "2026-11-30T21:58:00.000Z",
+                "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"},
+                    "humanTurn": true, "prompt": "Group them by machine.", "timestamp": "2026-11-30T21:57:30.000Z"}}),
+            json!({"type": "attachment", "uuid": "s1", "timestamp": "2026-11-30T21:58:01.000Z",
+                "attachment": {"type": "skill_listing", "content": "x"}}),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let res = read(&Source { path, agent: Agent::Claude }, 0, HOME).unwrap();
+        let got: Vec<(Kind, &str, String)> =
+            res.events.iter().map(|e| (e.kind, e.text.as_str(), e.ts.to_string())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (Kind::Human, "Start on the queue.", "2026-11-30T21:50:00Z".into()),
+                (Kind::Assistant, "Starting.", "2026-11-30T21:50:05Z".into()),
+                (Kind::Peer, "(from coordinator (agents) via Fleetlayer) Ship it.", "2026-11-30T21:56:16.81Z".into()),
+                (Kind::Human, "Group them by machine.", "2026-11-30T21:57:30Z".into()),
+            ],
+            "the person's and the session's messages, at the time they were sent; the task's notice and other \
+             attachments dropped"
+        );
     }
 
     #[test]

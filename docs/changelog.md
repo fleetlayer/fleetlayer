@@ -42,6 +42,10 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Leases: a kind's `admit.machine` can be its node's name.** The capacity plugin keys its reading by hostname
   (`macbook-pro-3`), which often isn't the node's name (`laptop`); a node that reports one machine now matches by
   its own name too. A machine that matches no reading says which machines do have readings.
+- **Messages sent while Claude is working are no longer missed.** Claude Code writes them (the person's, another
+  session's) as `queued_command` attachments, not user records. Hourly summaries, the catch-up and everything built on
+  them now read them, at the time they were sent; `fleetlayer transcript --types user` keeps them; and a queued
+  message taken in mid-turn leaves the session's queue.
 
 ## v0.4.20 (1 December 2026)
 

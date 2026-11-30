@@ -55,9 +55,19 @@ impl Queue {
             }
         }
         self.popping = pop;
-        if line.get("type").and_then(Value::as_str) == Some("user") {
-            // A turn that starts with a queued message: it's been taken, whatever the queue lines said.
-            if let Some(t) = line.pointer("/message/content").and_then(content_text)
+        // A turn that starts with a queued message (a user line), or one taken in mid-turn (a `queued_command`
+        // attachment): it's been taken, whatever the queue lines said.
+        let taken = match line.get("type").and_then(Value::as_str) {
+            Some("user") => Some(line.pointer("/message/content")),
+            Some("attachment")
+                if line.pointer("/attachment/type").and_then(Value::as_str) == Some("queued_command") =>
+            {
+                Some(line.pointer("/attachment/prompt"))
+            }
+            _ => None,
+        };
+        if let Some(content) = taken {
+            if let Some(t) = content.and_then(content_text)
                 && let Some(i) = self.items.iter().position(|x| x.text.as_deref() == Some(t.as_str()))
             {
                 self.items.remove(i);
@@ -605,6 +615,11 @@ mod tests {
         q.apply(&json!({"type": "user", "message": {"content": "ship it"}}));
         assert_eq!(texts(&q), ["<div> is misaligned on the login page"]);
         q.apply(&json!({"type": "user", "message": {"content": [{"type": "text", "text": "<div> is misaligned on the login page"}]}}));
+        assert!(q.shown().is_empty());
+        // Taken in mid-turn: Claude Code writes it as a queued_command attachment, never a user line.
+        q.apply(&op("enqueue", Some("group them by machine"), "2026-11-30T02:00:04Z"));
+        q.apply(&json!({"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "human"},
+            "prompt": "group them by machine"}}));
         assert!(q.shown().is_empty());
     }
 
