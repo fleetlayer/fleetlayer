@@ -202,8 +202,17 @@ and passes their messages through unchanged, adding a few of its own:
   closed" while the tab is still open in your browser, and the agent can't get it back. So the bridge has Chrome run
   a small script in every page of a session's tabs, in a world of its own that the page's scripts can't see, which
   gives each form field the attributes 1Password, LastPass and Bitwarden read as "don't offer to fill here"
-  (`data-1p-ignore`, `data-lpignore`, `data-bwignore`). Only the session's tabs get it; your own tabs keep their
-  menus. If you sign in in a session's tab yourself, fill from the password manager's toolbar button.
+  (`data-1p-ignore`, `data-lpignore`, `data-bwignore`), on the fields there at the start and on each one added
+  later. Windows and tabs a session's page opens (a popup, an OAuth window) get it too, since the session attaches
+  them the same way. Only the session's tabs get it; your own tabs keep their menus. A page keeps the attributes
+  until it reloads, though: a tab of yours that a session used (one you picked on the connect page, or dragged into its
+  group) has no menus until you reload it. If you need to sign in in a session's tab, your password manager may not
+  offer to fill there: sign in to the site in a tab of your own instead, and the session's tab shares the sign-in.
+
+  Two limits: fields inside a frame from another site, or inside a page's shadow DOM, aren't marked; and the
+  attributes stop only the menu in a field, not a password manager's other frames (a "save this login?" prompt after
+  a form is sent, a passkey dialog), which take the tab away the same way. Pages can see the attributes, so a site
+  can tell that a Fleetlayer agent's tab is filling in its form.
 
 The connect page that starts each connection opens in the background too (the opener passes Chrome's
 `--open-in-background` on), and becomes the session's first tab.
@@ -225,11 +234,19 @@ The bridge writes what it did (never a page's content, the token or a message) t
 bridge (the opener couldn't run it), the node's health turns red and says so, for an hour or until a connection goes
 through, and the tool's `tool.connections` reading has `unbridged: true`.
 
-When Playwright tells an agent its page has gone ("Target page, context or browser has been closed", "No open pages
-available"), the node adds to the answer that the tab was probably taken away rather than closed, and that it should
-open the page again. Each one counts in the reading's `lostTabs` (the last hour), and three in an hour turn the node's
-health red. The bridge's log has a line for each tab Chrome took away (`Chrome detached the debugger from tab …`);
-another extension on those pages (a translation or writing helper) is the usual cause.
+The bridge also notes each tab Chrome takes the debugger away from, with Chrome's reason, and each tab that closes,
+in a file the node reads (`browser.bridge-….events`, beside the log). When Playwright tells an agent its page has
+gone ("Target page, context or browser has been closed", "No open pages available"), the node looks there:
+
+- **Chrome took the tab away** (`target_closed`, and the tab is still open): the node adds to the answer that the tab
+  was taken away rather than closed, and that the agent should open the page again. Each one counts in the reading's
+  `lostTabs` (the last hour), and three in an hour turn the node's health red. The bridge's log has a line for each
+  (`Chrome detached the debugger from tab …`); another extension on those pages (a translation or writing helper) is
+  the usual cause. When the session's connection ends, the bridge closes those tabs, which nothing else can reach.
+- **You cancelled the debugging** (the bar Chrome shows across a debugged tab): the agent is told you stopped it, and
+  to ask you before it goes on. The tab stays open for you, and it doesn't count as a problem.
+- **The tab was closed,** or the bridge saw nothing (a page's own script threw those words): the answer passes as
+  Playwright gave it.
 
 The same mechanism shares other things on the laptop: [your screenshots and downloads](shared-folders.md), for example.
 
@@ -269,7 +286,7 @@ If you only ever run one Claude account on one machine, Claude in Chrome is the 
 - **`browser_focus` answers that the connection "didn't go through Fleetlayer's browser bridge":** the same cause.
 - **An agent's tab "has been closed" a few seconds after it typed into a form,** and the tab is still there in your
   browser: another extension put a frame in the tab, and Chrome detached the debugger (see above). Password managers'
-  menus are kept out from the release after v0.4.9; for another extension, turn it off on that site, or "allow access
-  on click" for it.
+  menus are kept out from the release after v0.4.9; for another extension, turn it off on that site, or set its site
+  access to "On click".
 - **Refused, with a reason:** the laptop is asleep, off the networks you listed, or the session isn't allowed. The
   refusal says which.

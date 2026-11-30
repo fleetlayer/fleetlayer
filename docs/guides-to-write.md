@@ -1199,5 +1199,9 @@ managers, machines that sleep.
   as the attribute is there before the field is focused. Solved in the browser bridge, which has Chrome mark every
   field of an agent's tab from an isolated world (`Page.addScriptToEvaluateOnNewDocument`), and the node, which
   explains the error to the agent and counts it. Written: `docs/guides/browser.md`, `skills/fleetlayer-browser`,
-  `crates/fleetlayer-node/src/browser_bridge.rs`. Not covered: fields in another site's frame or a shadow root, and
-  extensions other than password managers.
+  `crates/fleetlayer-node/src/browser_bridge.rs`. Two traps when explaining the error to an agent: Playwright's words
+  alone also come when the person cancelled Chrome's debugging bar (`canceled_by_user`: telling the agent to reopen
+  would go against them), when a tab was closed, and when a page's script throws them; so the bridge notes each
+  detach with its reason and each closed tab, and the node explains only what those notes show. Not covered: fields
+  in another site's frame or a shadow root, a password manager's save-login and passkey frames, and extensions other
+  than password managers.

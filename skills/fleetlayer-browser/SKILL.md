@@ -50,12 +50,17 @@ renews while you use it.
   ends: when your session exits, or within about 90 seconds of its being killed. Having the browser configured costs
   nothing until your first call: no tab opens until then. If the sharing machine's node restarts while
   you're connected, it closes your tabs first, and your next call starts a fresh tab group.
-- **"Target page, context or browser has been closed" or "No open pages available"** right after you typed or
-  clicked: your tab was most likely taken away, not closed. Chrome detaches from a tab when another extension puts a
-  frame in it. Password managers' menus are kept out of your fields; another extension on that page can still do it.
-  Open the page again with `browser_navigate` (it opens a fresh tab), fill in what you'd done, and go on. If it
-  happens again at the same field, tell your person which page and field rather than looping: the extension needs
-  turning off on that site. Never close the person's tabs to find yours.
+- **"Target page, context or browser has been closed" or "No open pages available":** read what Fleetlayer added
+  under the error.
+  - It says the tab was **taken away from you**: Chrome detached from it because another extension put a frame in it,
+    and it's still open. Password managers' menus are kept out of your fields; another extension on that page can
+    still do it. Open the page again with `browser_navigate` (it opens a fresh tab), fill in what you'd done, and go
+    on. If it happens again at the same step, tell your person which page and field rather than looping.
+  - It says **the person stopped you**: they cancelled Chrome's debugging of your tab. Don't open the page again or
+    carry on in the browser: ask them first.
+  - Nothing added: the tab was closed (by the person, or by you). Don't reopen it unasked.
+
+  Never close the person's tabs to find yours.
 - **Some tools may be missing.** The sharing machine can take tools away (`browser_run_code_unsafe` always is); a
   refused call names the rule. Don't look for a way around it.
 - **It's the person's identity.** You act as them on every site. Ask before anything that sends, buys, pays, deletes,

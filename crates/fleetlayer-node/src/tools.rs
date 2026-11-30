@@ -239,12 +239,20 @@ pub const FOCUS_TOOL: &str = "browser_focus";
 
 /// What Playwright answers when the caller's page has gone.
 const LOST_PAGE: [&str; 2] = ["Target page, context or browser has been closed", "No open pages available"];
-/// What the node adds to that answer.
-const LOST_HINT: &str = "Fleetlayer: this tab was probably taken away from you, not closed: Chrome detaches its \
-    debugger from a tab when another extension puts a frame in it, and the tab stays open in the person's browser. \
-    Fleetlayer keeps password managers' menus out of your form fields; another extension on this page (a translation or \
-    writing helper) can still do it. Open the page again with browser_navigate and go on. Don't type into fields that \
-    extension reacts to, and don't close the person's other tabs to find yours.";
+/// What the node adds to that answer when the bridge saw Chrome take the tab away (`target_closed`, tab still open).
+const LOST_HINT: &str = "Fleetlayer: this tab was taken away from you, not closed: Chrome detached its debugger from \
+    the tab, which it does when another extension puts a frame in it, and the tab is still open in the person's \
+    browser. Fleetlayer keeps password managers' menus out of your form fields; another extension on this page (a \
+    translation or writing helper) can still do it. Open the page again with browser_navigate and go on. If it happens \
+    again at the same step, tell the person which page and field instead of retrying. Don't close the person's other \
+    tabs to find yours.";
+/// And when the person cancelled the tab's debugging (the bar Chrome shows on a debugged tab).
+const CANCELLED_HINT: &str = "Fleetlayer: the person stopped you here: they cancelled Chrome's debugging of this tab. \
+    Don't open the page again or go on in the browser until you've asked them whether to.";
+/// How long a bridge's note can explain a lost page: the agent hears of it at its next call, which can be minutes on.
+const NOTES_KEPT: u64 = 600;
+/// How long to wait for a closed tab's `chrome.tabs.onRemoved`, which can arrive just after its detach.
+const NOTES_GRACE: Duration = Duration::from_millis(300);
 /// How long a lost tab counts in readings, and how many within the health check's window make a problem.
 const LOST_KEPT: Duration = Duration::from_secs(3600);
 const LOST_PROBLEM: usize = 3;
@@ -254,6 +262,76 @@ struct Bridged {
     key: String,
     /// The file the bridge writes once the extension has connected through it.
     ready: std::path::PathBuf,
+    /// The file the bridge writes its detaches and closed tabs to.
+    notes: std::path::PathBuf,
+}
+
+/// Why the caller's page went, as the bridge's notes tell it.
+#[derive(Debug, PartialEq)]
+enum Gone {
+    /// Chrome took the tab away (another extension's frame, most likely); it's still open.
+    TakenAway,
+    /// The person cancelled the tab's debugging.
+    Cancelled,
+}
+
+/// Reads a bridge's notes file as it grows.
+struct Notes {
+    path: std::path::PathBuf,
+    read: u64,
+    unexplained: Vec<(u64, crate::browser_bridge::Note)>,
+}
+
+impl Notes {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self { path, read: 0, unexplained: vec![] }
+    }
+
+    fn take_new(&mut self) {
+        use std::io::{Read as _, Seek as _};
+        let Ok(mut f) = std::fs::File::open(&self.path) else { return };
+        if f.seek(std::io::SeekFrom::Start(self.read)).is_err() {
+            return;
+        }
+        let mut text = String::new();
+        if f.read_to_string(&mut text).is_err() {
+            return;
+        }
+        // Only whole lines: the bridge may be writing the next one.
+        let whole = text.rfind('\n').map_or(0, |i| i + 1);
+        self.read += whole as u64;
+        self.unexplained.extend(text[..whole].lines().filter_map(crate::browser_bridge::Note::parse));
+    }
+
+    /// Why the page went, from the notes not used yet (each explains one lost page), or None when they don't say:
+    /// the tab was closed, or Playwright's words came from something else (a page's script throwing them).
+    async fn why(&mut self) -> Option<Gone> {
+        self.take_new();
+        if judge(&self.unexplained, now_secs()) == Some(Gone::TakenAway) {
+            tokio::time::sleep(NOTES_GRACE).await;
+            self.take_new();
+        }
+        let why = judge(&self.unexplained, now_secs());
+        self.unexplained.clear();
+        why
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn judge(notes: &[(u64, crate::browser_bridge::Note)], now: u64) -> Option<Gone> {
+    use crate::browser_bridge::Note;
+    let recent = || notes.iter().filter(|(at, _)| now.saturating_sub(*at) <= NOTES_KEPT).map(|(_, n)| n);
+    if recent().any(|n| matches!(n, Note::Detached { reason, .. } if reason == "canceled_by_user")) {
+        return Some(Gone::Cancelled);
+    }
+    let closed: std::collections::HashSet<i64> =
+        recent().filter_map(|n| if let Note::Removed { tab } = n { Some(*tab) } else { None }).collect();
+    recent()
+        .any(|n| matches!(n, Note::Detached { tab, reason } if reason == "target_closed" && !closed.contains(tab)))
+        .then_some(Gone::TakenAway)
 }
 
 /// A browser connection's bridge: the key its focus markers are made with, and how many it has made.
@@ -273,7 +351,7 @@ impl Focus {
     /// Have the opener start the bridge for this connection: this binary, a key of the connection's own, and a log.
     /// None (and the browser works as it did without a bridge) when either can't be had.
     fn start(node: &Node, tool: &str, env: &mut HashMap<String, String>) -> Option<Bridged> {
-        use crate::browser_bridge::{BRIDGE_ENV, KEY_ENV, LOG_ENV, READY_ENV, new_key};
+        use crate::browser_bridge::{BRIDGE_ENV, EVENTS_ENV, KEY_ENV, LOG_ENV, READY_ENV, new_key};
         let found = std::env::current_exe()
             .map_err(|e| e.to_string())
             .and_then(|exe| Ok((exe, new_key().map_err(|e| e.to_string())?)));
@@ -293,10 +371,14 @@ impl Focus {
         // around the bridge (the opener couldn't run it) from one that's working.
         let dir = node.home.join(".local/state/fleetlayer/tools");
         let name = crate::browser_bridge::marker(&key, 0, "ready");
-        let ready = dir.join(format!("{tool}.bridge-{}.ready", &name[name.len().saturating_sub(14)..name.len() - 6]));
+        let id = &name[name.len().saturating_sub(14)..name.len() - 6];
+        let ready = dir.join(format!("{tool}.bridge-{id}.ready"));
+        let notes = dir.join(format!("{tool}.bridge-{id}.events"));
         let _ = std::fs::remove_file(&ready);
+        let _ = std::fs::remove_file(&notes);
         env.insert(READY_ENV.into(), ready.display().to_string());
-        Some(Bridged { key, ready })
+        env.insert(EVENTS_ENV.into(), notes.display().to_string());
+        Some(Bridged { key, ready, notes })
     }
 
     fn definition() -> Value {
@@ -318,23 +400,32 @@ impl Focus {
         })
     }
 
-    /// An error from Playwright that says the caller's page is gone, with what Fleetlayer knows added to its text:
-    /// the tab is most likely still open in the person's browser, taken away by Chrome. None for any other line.
-    fn lost(line: &str) -> Option<String> {
-        if !LOST_PAGE.iter().any(|m| line.contains(m)) {
-            return None;
-        }
+    /// Whether a line is Playwright's error saying the caller's page has gone.
+    fn lost_page(line: &str) -> bool {
+        LOST_PAGE.iter().any(|m| line.contains(m))
+            && serde_json::from_str::<Value>(line).is_ok_and(|v| {
+                v["result"]["isError"] == true
+                    && v["result"]["content"].as_array().is_some_and(|c| {
+                        c.iter().any(|c| {
+                            c["text"]
+                                .as_str()
+                                .is_some_and(|t| t.starts_with("### Error") && LOST_PAGE.iter().any(|m| t.contains(m)))
+                        })
+                    })
+            })
+    }
+
+    /// That error, with what the bridge saw added to its text.
+    fn explain(line: &str, why: &Gone) -> Option<String> {
         let mut v = serde_json::from_str::<Value>(line).ok()?;
-        if v["result"]["isError"] != true {
-            return None;
-        }
         let content = v.pointer_mut("/result/content").and_then(Value::as_array_mut)?;
         let text = content.iter_mut().find(|c| c["type"] == "text")?;
         let said = text["text"].as_str()?;
-        if !LOST_PAGE.iter().any(|m| said.contains(m)) {
-            return None;
-        }
-        text["text"] = Value::String(format!("{said}\n\n{LOST_HINT}"));
+        let hint = match why {
+            Gone::TakenAway => LOST_HINT,
+            Gone::Cancelled => CANCELLED_HINT,
+        };
+        text["text"] = Value::String(format!("{said}\n\n{hint}"));
         Some(v.to_string())
     }
 
@@ -635,10 +726,10 @@ impl Connections {
             let n = at.iter().filter(|t| t.elapsed() <= within).count();
             (n >= LOST_PROBLEM).then(|| {
                 format!(
-                    "shared tool {tool}: agents lost {n} tabs that were probably still open in the last hour: Chrome \
-                     takes a tab away from Playwright when another extension puts a frame in it. The bridge keeps \
-                     password managers' menus out; the browser's .bridge.log names the tabs (\"Chrome detached the \
-                     debugger\"), and another extension on those pages is the likely cause"
+                    "shared tool {tool}: Chrome took {n} tabs away from agents in the last hour, which it does when \
+                     another extension puts a frame in a tab. The bridge keeps password managers' menus out; the \
+                     browser's .bridge.log names the tabs (\"Chrome detached the debugger\"), and another extension \
+                     on those pages is the likely cause"
                 )
             })
         });
@@ -1080,10 +1171,11 @@ async fn mcp_pipe<R, W, S>(
     // Replies to our own cleanup calls go here, not to the caller.
     let (close_tx, mut close_rx) = tokio::sync::mpsc::channel::<Value>(8);
     // And replies to our own evaluations for the focus tool, on a browser that has a bridge.
-    let (ready, focus_key) = match bridged {
-        Some(b) => (Some(b.ready), Some(b.key)),
-        None => (None, None),
+    let (ready, focus_key, notes_path) = match bridged {
+        Some(b) => (Some(b.ready), Some(b.key), Some(b.notes)),
+        None => (None, None, None),
     };
+    let mut notes = notes_path.clone().map(Notes::new);
     let (focus, focus_tx) = match focus_key.map(Focus::new) {
         Some((f, tx)) => (Some(f), Some(tx)),
         None => (None, None),
@@ -1122,13 +1214,20 @@ async fn mcp_pipe<R, W, S>(
                 let _ = tx.try_send(v);
                 continue;
             }
-            let line = match focus_tx.is_some().then(|| Focus::lost(&line)).flatten() {
-                Some(explained) => {
-                    tracing::info!(tool = %down_tool, caller = %down_caller, "an agent's tab was taken away from it");
-                    down_node.tool_connections.lost(&down_tool);
-                    explained
-                }
-                None => line,
+            let line = match &mut notes {
+                Some(notes) if Focus::lost_page(&line) => match notes.why().await {
+                    Some(why) => {
+                        if why == Gone::TakenAway {
+                            tracing::info!(tool = %down_tool, caller = %down_caller, "Chrome took an agent's tab away");
+                            down_node.tool_connections.lost(&down_tool);
+                        } else {
+                            tracing::info!(tool = %down_tool, caller = %down_caller, "the person cancelled an agent's tab");
+                        }
+                        Focus::explain(&line, &why).unwrap_or(line)
+                    }
+                    None => line,
+                },
+                _ => line,
             };
             let line = if focus_tx.is_some() { Focus::list(&line).into_owned() } else { line };
             let line = outbound(f2.as_ref(), &line);
@@ -1300,6 +1399,9 @@ async fn mcp_pipe<R, W, S>(
     // After the server's last output: a first result that arrives while the connection ends is still judged by it.
     if let Some(ready) = &ready {
         let _ = std::fs::remove_file(ready);
+    }
+    if let Some(notes) = &notes_path {
+        let _ = std::fs::remove_file(notes);
     }
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_secs(2), sender).await;
@@ -1777,6 +1879,8 @@ mod liveness_tests {
         child: tokio::process::Child,
         conns: Arc<Connections>,
         log: std::path::PathBuf,
+        /// The bridge's notes file, which a test writes as the bridge would.
+        notes: std::path::PathBuf,
         _dir: tempfile::TempDir,
     }
 
@@ -1818,10 +1922,11 @@ mod liveness_tests {
                 // The "bridge" was on the connection.
                 std::fs::write(&ready, "").unwrap();
             }
-            let focus = focus.map(|key| Bridged { key: key.to_string(), ready });
+            let notes = dir.path().join("notes");
+            let focus = focus.map(|key| Bridged { key: key.to_string(), ready, notes: notes.clone() });
             let (caller_name, stream) = ("ci@agents".to_string(), "s".repeat(8));
             let task = tokio::spawn(mcp_pipe(stdout, stdin, ws_near, config, node, caller_name, stream, conn, focus));
-            Fake { caller, task, child, conns, log, _dir: dir }
+            Fake { caller, task, child, conns, log, notes, _dir: dir }
         }
 
         async fn send(&mut self, line: &str) {
@@ -1983,47 +2088,95 @@ mod liveness_tests {
         f.leave().await;
     }
 
+    impl Fake {
+        /// A note from the "bridge", as it writes them.
+        fn note(&self, note: crate::browser_bridge::Note) {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.notes).unwrap();
+            writeln!(f, "{}", note.line(now_secs())).unwrap();
+        }
+
+        /// A call Playwright answers with "Target page, context or browser has been closed"; answers its text.
+        async fn lost_call(&mut self, id: u64) -> String {
+            self.send(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"browser_wait_for","arguments":{{"time":1}}}}}}"#)).await;
+            let r = self.reply().await;
+            assert_eq!(r["id"], id);
+            assert_eq!(r["result"]["isError"], true);
+            let said = r["result"]["content"][0]["text"].as_str().unwrap().to_string();
+            assert!(said.starts_with("### Error\nError: Target page, context or browser has been closed"), "{said}");
+            said
+        }
+    }
+
     #[tokio::test]
-    async fn a_lost_tab_is_explained_to_the_agent_and_counted() {
+    async fn a_tab_chrome_took_away_is_explained_to_the_agent_and_counted() {
+        use crate::browser_bridge::Note;
         let tools: Vec<ToolConfig> = vec![serde_json::from_str(r#"{"name":"browser","command":"x"}"#).unwrap()];
         let hour = Duration::from_secs(3600);
         let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
         for id in 7..10 {
-            f.send(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"browser_wait_for","arguments":{{"time":1}}}}}}"#)).await;
-            let r = f.reply().await;
-            assert_eq!(r["id"], id);
-            assert_eq!(r["result"]["isError"], true);
-            let said = r["result"]["content"][0]["text"].as_str().unwrap();
-            assert!(said.starts_with("### Error\nError: Target page, context or browser has been closed"), "{said}");
-            assert!(
-                said.contains("probably taken away from you, not closed") && said.contains("browser_navigate"),
-                "{said}"
-            );
+            f.note(Note::Detached { tab: id as i64, reason: "target_closed".into() });
+            let said = f.lost_call(id).await;
+            assert!(said.contains("taken away from you, not closed") && said.contains("browser_navigate"), "{said}");
             if id == 7 {
                 assert!(f.conns.problems(hour).is_empty(), "one lost tab isn't a health problem");
             }
         }
         assert_eq!(f.conns.readings(&tools)[0]["data"]["lostTabs"], 3);
         let problems = f.conns.problems(hour);
-        assert!(problems.len() == 1 && problems[0].contains("agents lost 3 tabs"), "{problems:?}");
+        assert!(problems.len() == 1 && problems[0].contains("took 3 tabs away"), "{problems:?}");
         assert!(f.conns.problems(Duration::ZERO).is_empty(), "old ones stop counting");
+        // Each note explains one lost page: the next one, with nothing new from the bridge, passes as it came.
+        let said = f.lost_call(10).await;
+        assert!(!said.contains("Fleetlayer"), "{said}");
         // Other answers pass as they came.
         f.send(NAVIGATE).await;
         assert_eq!(f.reply().await["result"], serde_json::json!({"content": []}));
         f.leave().await;
     }
 
+    #[tokio::test]
+    async fn a_page_gone_for_another_reason_gets_no_explanation_and_isnt_counted() {
+        use crate::browser_bridge::Note;
+        let tools: Vec<ToolConfig> = vec![serde_json::from_str(r#"{"name":"browser","command":"x"}"#).unwrap()];
+        let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
+        // The bridge saw nothing: a page's script threw the words, or the agent closed its own last tab.
+        assert!(!f.lost_call(7).await.contains("Fleetlayer"));
+        // The tab was closed (by the person, or by Playwright): its detach comes with its removal, even a moment later.
+        f.note(Note::Detached { tab: 3, reason: "target_closed".into() });
+        let notes = f.notes.clone();
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new().append(true).open(notes).unwrap();
+            writeln!(file, "{}", Note::Removed { tab: 3 }.line(now_secs())).unwrap();
+        });
+        assert!(!f.lost_call(8).await.contains("Fleetlayer"));
+        late.await.unwrap();
+        // A note too old to be about this call.
+        let old = Note::Detached { tab: 4, reason: "target_closed".into() }.line(now_secs() - NOTES_KEPT - 5);
+        std::fs::write(&f.notes, format!("{}{old}\n", std::fs::read_to_string(&f.notes).unwrap())).unwrap();
+        assert!(!f.lost_call(9).await.contains("Fleetlayer"));
+        // The person cancelled the tab's debugging: the agent is told to ask them, never to open it again.
+        f.note(Note::Detached { tab: 5, reason: "canceled_by_user".into() });
+        let said = f.lost_call(10).await;
+        assert!(said.contains("the person stopped you") && !said.contains("browser_navigate"), "{said}");
+        assert_eq!(f.conns.readings(&tools)[0]["data"]["lostTabs"], 0);
+        f.leave().await;
+    }
+
     #[test]
-    fn only_playwrights_lost_page_errors_get_the_explanation() {
+    fn only_playwrights_lost_page_errors_are_looked_at() {
         let err = |t: &str| {
             serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":t}]}})
                 .to_string()
         };
-        assert!(Focus::lost(&err("Error: No open pages available.")).is_some());
-        assert!(Focus::lost(&err("Error: Timeout 5000ms exceeded")).is_none());
-        // A page that merely shows the words, in a result that isn't an error.
-        let ok = serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Target page, context or browser has been closed"}]}});
-        assert!(Focus::lost(&ok.to_string()).is_none());
+        assert!(Focus::lost_page(&err("### Error\nError: No open pages available.")));
+        assert!(!Focus::lost_page(&err("### Error\nError: Timeout 5000ms exceeded")));
+        // A page that merely shows the words, in a result that isn't an error, or not as Playwright's error.
+        let ok = serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"### Error\nTarget page, context or browser has been closed"}]}});
+        assert!(!Focus::lost_page(&ok.to_string()));
+        assert!(!Focus::lost_page(&err("### Result\n\"Target page, context or browser has been closed\"")));
     }
 
     #[tokio::test]

@@ -51,6 +51,10 @@ pub const LOG_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_LOG";
 /// A file the bridge writes once the extension has connected through it: how the node knows the connection didn't go
 /// around the bridge.
 pub const READY_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_READY";
+/// A file the bridge appends a line to whenever Chrome takes the debugger away from a tab or a tab closes
+/// ([`Note`]): how the node tells a tab taken away from the agent from one that was closed, or whose debugging the
+/// person cancelled, when Playwright says only that the page has gone.
+pub const EVENTS_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_EVENTS";
 /// The browser to open the connect page in: an app bundle (`…/Google Chrome Beta.app`) or a program. Default on
 /// macOS: Google Chrome. Needed everywhere else.
 pub const CHROME_ENV: &str = "FLEETLAYER_CHROME";
@@ -73,23 +77,64 @@ const MARK: &str = "fleetlayer-focus:";
 /// extension, and Chrome detaches the debugger from any tab with another extension's frame in it (`target_closed`):
 /// the agent's tab would be lost a moment after it typed in a name or email field. 1Password's attribute is the one
 /// tested (`data-1p-ignore`); LastPass's and Bitwarden's are what their documentation names. Fields are marked as
-/// they're added, before anything can focus them. Fields in another site's frame or in a shadow root aren't reached.
+/// they're added, before anything can focus them, and marked again if the page changes or removes an attribute (a
+/// page's own `data-lpignore="false"` doesn't win). Fields in another site's frame or in a shadow root aren't reached.
 pub const QUIET_AUTOFILL: &str = r#"(() => {
   if (globalThis.__fleetlayerQuietAutofill) return;
   globalThis.__fleetlayerQuietAutofill = true;
   const marks = [["data-1p-ignore", ""], ["data-lpignore", "true"], ["data-bwignore", ""]];
   const fields = "input, textarea, select";
-  const mark = el => { for (const [k, v] of marks) if (!el.hasAttribute(k)) el.setAttribute(k, v); };
+  const mark = el => {
+    for (const [k, v] of marks) if (el.getAttribute(k) !== v) el.setAttribute(k, v);
+  };
   const within = node => {
     if (node.nodeType !== 1) return;
     if (node.matches(fields)) mark(node);
     node.querySelectorAll(fields).forEach(mark);
   };
   new MutationObserver(records => {
-    for (const r of records) r.addedNodes.forEach(within);
-  }).observe(document, { childList: true, subtree: true });
+    for (const r of records) {
+      if (r.type === "attributes") { if (r.target.matches(fields)) mark(r.target); }
+      else r.addedNodes.forEach(within);
+    }
+  }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: marks.map(m => m[0]) });
   if (document.documentElement) within(document.documentElement);
 })();"#;
+
+/// What the bridge writes to [`EVENTS_ENV`]'s file, one a line after the time in Unix seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Note {
+    /// Chrome took the debugger away from the tab, with its reason (`target_closed`, `canceled_by_user`).
+    Detached { tab: i64, reason: String },
+    /// The tab closed.
+    Removed { tab: i64 },
+}
+
+impl Note {
+    pub fn line(&self, at: u64) -> String {
+        match self {
+            Note::Detached { tab, reason } => format!("{at} detached {tab} {reason}"),
+            Note::Removed { tab } => format!("{at} removed {tab}"),
+        }
+    }
+
+    /// A line as [`Note::line`] wrote it, with its time.
+    pub fn parse(line: &str) -> Option<(u64, Note)> {
+        let mut w = line.split_whitespace();
+        let at = w.next()?.parse().ok()?;
+        let note = match (w.next()?, w.next()?.parse().ok()?) {
+            ("detached", tab) => Note::Detached { tab, reason: w.next()?.to_string() },
+            ("removed", tab) => Note::Removed { tab },
+            _ => return None,
+        };
+        Some((at, note))
+    }
+}
+
+/// How the extension starts the two events the bridge reads (its channel writes `{"method":…,"params":…}`): only
+/// messages that begin so are parsed, not every one that mentions them (a page's console text can).
+const ON_DETACH: &str = r#"{"method":"chrome.debugger.onDetach","#;
+const ON_REMOVED: &str = r#"{"method":"chrome.tabs.onRemoved","#;
 
 /// What the node has Playwright evaluate for its `n`th request, and what comes back:
 /// `fleetlayer-focus:<n>-<proof>:<state>`.
@@ -137,6 +182,10 @@ enum Own {
     QuietAutofill {
         tab: i64,
     },
+    /// Closing a tab Chrome took away, as the connection ends.
+    CloseLost {
+        tab: i64,
+    },
     /// The relay's command that carried marker `n`, held until the tab has come to the front.
     Focus {
         held: String,
@@ -158,6 +207,11 @@ pub struct Bridge {
     own: HashMap<u64, Own>,
     /// What happened, for the log: never a message's text (it can hold the token or page content).
     pub events: Vec<String>,
+    /// Detaches and closed tabs, for the node ([`EVENTS_ENV`]).
+    pub notes: Vec<Note>,
+    /// Tabs Chrome took the debugger away from (`target_closed`) that are still open and not attached again: the
+    /// agent can't reach them, and Playwright no longer knows them, so it won't close them.
+    lost: std::collections::BTreeSet<i64>,
     /// A tab came to the front, and its marker asked for the browser's app to come in front of the others too.
     pub raise: bool,
     /// Whether there's a way to do that here ([`raise`]).
@@ -181,6 +235,8 @@ impl Bridge {
             attaching: HashMap::new(),
             own: HashMap::new(),
             events: vec![],
+            notes: vec![],
+            lost: Default::default(),
             raise: false,
             can_raise: false,
         }
@@ -247,8 +303,14 @@ impl Bridge {
     /// A message from the extension, on its way to Playwright's relay.
     pub fn on_extension(&mut self, text: String) -> Out {
         let mut out = Out::default();
-        if text.contains("chrome.debugger.onDetach") {
+        if text.starts_with(ON_DETACH) {
             self.detached(&text);
+        } else if text.starts_with(ON_REMOVED)
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+            && let Some(tab) = v["params"][0].as_i64()
+        {
+            self.lost.remove(&tab);
+            self.notes.push(Note::Removed { tab });
         }
         if self.attaching.is_empty() && self.own.is_empty() {
             out.relay.push(text);
@@ -271,10 +333,15 @@ impl Bridge {
                     self.events.push(format!("couldn't keep password managers' menus out of tab {tab}"))
                 }
                 Own::QuietAutofill { .. } => {}
+                Own::CloseLost { tab } if failed => {
+                    self.events.push(format!("couldn't close tab {tab}, which Chrome had taken away"))
+                }
+                Own::CloseLost { tab } => self.events.push(format!("closed tab {tab}, which Chrome had taken away")),
                 Own::Focus { held, n, window, .. } => out.extension.push(self.settle(held, n, window, !failed)),
             }
         } else if let Some(tab) = self.attaching.remove(&id) {
             if !failed {
+                self.lost.remove(&tab);
                 // Before the relay hears the tab is attached, so it's on for the tab's first command.
                 let params = json!({"enabled": true});
                 let own = self.own(Own::Emulate { tab }, tab, "Emulation.setFocusEmulationEnabled", params);
@@ -298,15 +365,34 @@ impl Bridge {
         if v["method"] != "chrome.debugger.onDetach" {
             return;
         }
-        let tab = v["params"][0]["tabId"].as_i64().map_or("?".into(), |t| t.to_string());
-        let reason = v["params"][1].as_str().unwrap_or("no reason given");
-        // Chrome's reasons are short words; anything else isn't written to the log.
+        let Some(tab) = v["params"][0]["tabId"].as_i64() else { return };
+        let reason = v["params"][1].as_str().unwrap_or("none");
+        // Chrome's reasons are short words; anything else isn't written down.
         let reason = if reason.len() <= 40 && reason.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             reason
         } else {
-            "an unusual reason"
+            "unusual"
         };
         self.events.push(format!("Chrome detached the debugger from tab {tab} ({reason})"));
+        if reason == "target_closed" {
+            self.lost.insert(tab);
+        }
+        self.notes.push(Note::Detached { tab, reason: reason.into() });
+    }
+
+    /// As the connection ends: commands that close the tabs Chrome took away, one each (the extension refuses a
+    /// whole list if it no longer owns one of them), with their ids. They're the agent's (the extension closes only
+    /// tabs its client owns), and no cleanup reaches them any more. A tab whose debugging the person cancelled isn't
+    /// one of them: it stays for them.
+    pub fn close_lost(&mut self) -> Vec<(u64, String)> {
+        let tabs: Vec<i64> = std::mem::take(&mut self.lost).into_iter().collect();
+        tabs.into_iter()
+            .map(|tab| {
+                self.next += 1;
+                self.own.insert(self.next, Own::CloseLost { tab });
+                (self.next, json!({"id": self.next, "method": "chrome.tabs.remove", "params": [tab]}).to_string())
+            })
+            .collect()
     }
 
     /// Held commands whose tab didn't come to the front in time go on as `refused`.
@@ -422,6 +508,8 @@ pub struct Settings {
     pub log: Option<std::path::PathBuf>,
     /// [`READY_ENV`].
     pub ready: Option<std::path::PathBuf>,
+    /// [`EVENTS_ENV`].
+    pub notes: Option<std::path::PathBuf>,
 }
 
 impl Settings {
@@ -432,6 +520,7 @@ impl Settings {
             key: var(KEY_ENV),
             log: var(LOG_ENV).map(Into::into),
             ready: var(READY_ENV).map(Into::into),
+            notes: var(EVENTS_ENV).map(Into::into),
         }
     }
 }
@@ -455,6 +544,19 @@ fn log(to: Option<&std::path::Path>, line: &str) {
             }
         }
         None => eprint!("{line}"),
+    }
+}
+
+fn write_notes(to: Option<&std::path::Path>, notes: impl Iterator<Item = Note>) {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let lines: String = notes.map(|n| n.line(at) + "\n").collect();
+    if lines.is_empty() {
+        return;
+    }
+    if let Some(to) = to
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(to)
+    {
+        let _ = f.write_all(lines.as_bytes());
     }
 }
 
@@ -534,7 +636,7 @@ async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, 
 }
 
 async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
-    let Settings { chrome, key, log: to, ready } = settings;
+    let Settings { chrome, key, log: to, ready, notes } = settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
     // The address comes last; with none (only switches), just bring the browser up.
@@ -597,6 +699,9 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
         for e in state.events.drain(..) {
             log(&e);
         }
+        // Before the message that carries the event goes on to Playwright: the node reads this file when Playwright
+        // says the page has gone.
+        write_notes(notes.as_deref(), state.notes.drain(..));
         if std::mem::take(&mut state.raise)
             && let Some(cmd) = raise(chrome.as_deref(), macos)
             && let Err(e) = spawn(&cmd)
@@ -619,6 +724,32 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
         }
     };
     log(&format!("closing: {why}"));
+    // Playwright left with the extension still there: close the tabs it could no longer reach, and wait for the answer.
+    let closing = if to_relay.is_none() { state.close_lost() } else { vec![] };
+    let mut waiting: std::collections::HashSet<u64> = Default::default();
+    for (id, close) in closing {
+        if ext_tx.send(Message::Text(close.into())).await.is_ok() {
+            waiting.insert(id);
+        }
+    }
+    if !waiting.is_empty() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while !waiting.is_empty()
+                && let Some(Ok(m)) = ext_rx.next().await
+            {
+                if let Message::Text(t) = m
+                    && let Ok(Head { id: Some(id), .. }) = serde_json::from_str::<Head>(t.as_str())
+                    && waiting.remove(&id)
+                {
+                    state.on_extension(t.as_str().to_string());
+                }
+            }
+        })
+        .await;
+    }
+    for e in state.events.drain(..) {
+        log(&e);
+    }
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         match to_extension {
             Some(frame) => drop(ext_tx.send(Message::Close(frame)).await),
@@ -689,22 +820,135 @@ mod tests {
         assert!(QUIET_AUTOFILL.contains("MutationObserver") && QUIET_AUTOFILL.contains("subtree: true"));
     }
 
+    fn detach(tab: i64, reason: &str) -> String {
+        json!({"method": "chrome.debugger.onDetach", "params": [{"tabId": tab}, reason]}).to_string()
+    }
+
     #[test]
-    fn a_detached_debugger_is_logged_and_passes_on() {
+    fn a_detached_debugger_is_logged_noted_and_passes_on() {
         let mut b = Bridge::new(None);
-        let event = r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":7},"target_closed"]}"#.to_string();
+        let event = detach(7, "target_closed");
         assert_eq!(b.on_extension(event.clone()), Out { extension: vec![], relay: vec![event] });
         assert_eq!(b.events, ["Chrome detached the debugger from tab 7 (target_closed)"]);
+        assert_eq!(b.notes, [Note::Detached { tab: 7, reason: "target_closed".into() }]);
         // A reason that isn't one of Chrome's short words isn't written down.
         b.events.clear();
-        let odd = r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":7},"x y <page text>"]}"#.to_string();
-        b.on_extension(odd);
-        assert_eq!(b.events, ["Chrome detached the debugger from tab 7 (an unusual reason)"]);
-        // A page's text that merely mentions it is no event.
+        b.notes.clear();
+        b.on_extension(detach(7, "x y <page text>"));
+        assert_eq!(b.events, ["Chrome detached the debugger from tab 7 (unusual)"]);
+        assert_eq!(b.notes, [Note::Detached { tab: 7, reason: "unusual".into() }]);
+        // A page's text that merely mentions it is no event, and isn't even parsed.
         b.events.clear();
-        let mention = r#"{"method":"chrome.debugger.onEvent","params":[{"tabId":7},"Runtime.consoleAPICalled",{"args":[{"value":"chrome.debugger.onDetach"}]}]}"#;
+        b.notes.clear();
+        let mention = r#"{"method":"chrome.debugger.onEvent","params":[{"tabId":7},"Runtime.consoleAPICalled",{"args":[{"value":"{\"method\":\"chrome.debugger.onDetach\",\"params\":[{\"tabId\":9},\"target_closed\"]}"}]}]}"#;
         b.on_extension(mention.to_string());
-        assert!(b.events.is_empty());
+        assert!(b.events.is_empty() && b.notes.is_empty());
+    }
+
+    #[test]
+    fn notes_read_back_as_written() {
+        for n in [Note::Detached { tab: 7, reason: "canceled_by_user".into() }, Note::Removed { tab: -1 }] {
+            assert_eq!(Note::parse(&n.line(1_796_000_000)), Some((1_796_000_000, n)));
+        }
+        assert_eq!(Note::parse("1 detached x target_closed"), None);
+        assert_eq!(Note::parse("1 opened 7"), None);
+    }
+
+    #[test]
+    fn only_tabs_chrome_took_away_and_that_are_still_open_are_closed_at_the_end() {
+        let mut b = Bridge::new(None);
+        // Taken away, and still open: closed at the end.
+        b.on_extension(detach(1, "target_closed"));
+        // Taken away, then closed.
+        b.on_extension(detach(2, "target_closed"));
+        b.on_extension(r#"{"method":"chrome.tabs.onRemoved","params":[2,{}]}"#.to_string());
+        assert_eq!(b.notes.last(), Some(&Note::Removed { tab: 2 }));
+        // The person cancelled its debugging: theirs now.
+        b.on_extension(detach(3, "canceled_by_user"));
+        // Taken away, then attached again (the extension offers a tab again once it can be).
+        b.on_extension(detach(4, "target_closed"));
+        b.on_relay(attach(50, 4));
+        b.on_extension(json!({"id": 50, "result": {}}).to_string());
+        let closing = b.close_lost();
+        assert_eq!(closing.len(), 1);
+        let (id, command) = &closing[0];
+        let command: Value = serde_json::from_str(command).unwrap();
+        assert_eq!(command, json!({"id": id, "method": "chrome.tabs.remove", "params": [1]}));
+        assert!(*id > OWN_IDS);
+        b.events.clear();
+        // Its answer is the bridge's own.
+        assert_eq!(b.on_extension(json!({"id": id, "error": "No tab with id: 1."}).to_string()), Out::default());
+        assert_eq!(b.events, ["couldn't close tab 1, which Chrome had taken away"]);
+        assert!(b.close_lost().is_empty(), "once");
+    }
+
+    #[test]
+    fn a_failed_quiet_autofill_is_logged_and_the_attach_still_goes_through() {
+        let mut b = Bridge::new(None);
+        b.on_relay(attach(1, 7));
+        let ok = r#"{"id":1,"result":{}}"#.to_string();
+        let out = b.on_extension(ok.clone());
+        assert_eq!(out.relay, vec![ok]);
+        let quiet = sent(&out)[1]["id"].as_u64().unwrap();
+        let refused = json!({"id": quiet, "error": "Page.addScriptToEvaluateOnNewDocument is not allowed"});
+        assert_eq!(b.on_extension(refused.to_string()), Out::default(), "the relay never sees it");
+        assert_eq!(b.events, ["couldn't keep password managers' menus out of tab 7"]);
+    }
+
+    /// The script itself, in a real Chrome: fields there at the start, added later, nested, and a page that turns an
+    /// attribute off are all marked, and nothing throws. Chrome runs it here in the page's own world (in use, Playwright's
+    /// tab runs it in an isolated one, which sees the same document). Skipped where there's no Chrome, except in CI.
+    #[test]
+    fn the_script_marks_every_field_in_a_real_browser() {
+        let names = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"].map(String::from);
+        let chrome = std::env::var("FLEETLAYER_TEST_CHROME")
+            .into_iter()
+            .chain(names)
+            .find(|name| std::process::Command::new(name).arg("--version").output().is_ok_and(|o| o.status.success()));
+        let Some(chrome) = chrome else {
+            assert!(std::env::var_os("CI").is_none(), "CI has Chrome: the script must be tried in it");
+            eprintln!("no Chrome here: the script isn't tried in a browser");
+            return;
+        };
+        let page = format!(
+            r#"<!doctype html><html><body><form><input id="a"><select id="b"></select></form>
+<script>{QUIET_AUTOFILL}</script>
+<script>
+  const out = [];
+  window.onerror = (m) => out.push("error " + m);
+  const marked = el => el.getAttribute("data-1p-ignore") === "" && el.getAttribute("data-lpignore") === "true"
+    && el.hasAttribute("data-bwignore");
+  out.push("start " + marked(document.getElementById("a")) + " " + marked(document.getElementById("b")));
+  const div = document.createElement("div");
+  div.innerHTML = '<p><textarea id="c"></textarea><input id="d" type="email"></p>';
+  document.body.append(div);
+  const e = document.createElement("input");
+  e.setAttribute("data-lpignore", "false");
+  document.body.append(e);
+  setTimeout(() => {{
+    out.push("added " + marked(document.getElementById("c")) + " " + marked(document.getElementById("d")) + " " + marked(e));
+    document.getElementById("a").setAttribute("data-lpignore", "false");
+    document.getElementById("a").removeAttribute("data-1p-ignore");
+    setTimeout(() => {{
+      out.push("changed " + marked(document.getElementById("a")));
+      document.title = "RESULT[" + out.join("|") + "]";
+    }}, 10);
+  }}, 10);
+</script></body></html>"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("page.html");
+        std::fs::write(&file, page).unwrap();
+        let out = std::process::Command::new(&chrome)
+            .args(["--headless=new", "--no-sandbox", "--disable-gpu", "--virtual-time-budget=5000"])
+            .arg(format!("--user-data-dir={}", dir.path().join("profile").display()))
+            .arg("--dump-dom")
+            .arg(format!("file://{}", file.display()))
+            .output()
+            .unwrap();
+        let dom = String::from_utf8_lossy(&out.stdout);
+        let result = dom.split("RESULT[").nth(1).and_then(|r| r.split(']').next()).unwrap_or_default();
+        assert_eq!(result, "start true true|added true true true|changed true", "{dom}");
     }
 
     #[test]
@@ -856,6 +1100,7 @@ mod tests {
             key: Some("secret".into()),
             log: Some(dir.path().join("log")),
             ready: Some(dir.path().join("ready")),
+            notes: Some(dir.path().join("notes")),
         };
         let bridge = tokio::spawn(run(vec!["--open-in-background".into(), page], settings));
         // The extension: reads the page's address and connects to the bridge it names.
@@ -896,12 +1141,27 @@ mod tests {
         assert_eq!(front["params"][1], "Page.bringToFront");
         ext.send(Message::Text(json!({"id": front["id"], "result": {}}).to_string().into())).await.unwrap();
         assert_eq!(text(ext.next().await)["params"][2]["expression"], format!("'{}'", marker("secret", 1, FOCUSED)));
-        // An event goes straight to the relay.
+        // An event goes straight to the relay, and a closed tab is noted for the node before it does.
         ext.send(Message::Text(r#"{"method":"chrome.tabs.onRemoved","params":[7,{}]}"#.into())).await.unwrap();
         assert_eq!(text(relay_ws.next().await)["method"], "chrome.tabs.onRemoved");
-        // The relay leaves: the bridge passes its reason to the extension and ends.
+        let notes = std::fs::read_to_string(dir.path().join("notes")).unwrap();
+        assert!(notes.ends_with(" removed 7\n"), "{notes}");
+        // Chrome takes tab 8 away: noted before Playwright hears it.
+        ext.send(Message::Text(
+            r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":8},"target_closed"]}"#.into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(text(relay_ws.next().await)["method"], "chrome.debugger.onDetach");
+        let notes = std::fs::read_to_string(dir.path().join("notes")).unwrap();
+        let (_, last) = Note::parse(notes.lines().last().unwrap()).unwrap();
+        assert_eq!(last, Note::Detached { tab: 8, reason: "target_closed".into() });
+        // The relay leaves: the bridge closes the tab Chrome took away, passes the relay's reason on and ends.
         use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
         relay_ws.close(Some(CloseFrame { code: CloseCode::Normal, reason: "Server stopped".into() })).await.unwrap();
+        let remove = text(ext.next().await);
+        assert_eq!((&remove["method"], &remove["params"]), (&json!("chrome.tabs.remove"), &json!([8])));
+        ext.send(Message::Text(json!({"id": remove["id"], "result": {}}).to_string().into())).await.unwrap();
         let closed = loop {
             match ext.next().await {
                 Some(Ok(Message::Close(frame))) => break frame,
@@ -913,6 +1173,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), bridge).await.unwrap().unwrap().unwrap();
         let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
         assert!(log.contains("brought a tab to the front") && log.contains("closing: Playwright closed"), "{log}");
+        assert!(log.contains("closed tab 8, which Chrome had taken away"), "{log}");
         assert!(!log.contains("secret") && !log.contains("token"), "the log holds no key or token: {log}");
     }
 
