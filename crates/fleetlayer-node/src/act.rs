@@ -101,6 +101,13 @@ pub(crate) async fn here(
     let plugin =
         node.plugin(&manager).ok_or_else(|| RpcError::refused(format!("plugin {manager} isn't configured")))?;
     let peer = plugin.peer().await.ok_or_else(|| RpcError::refused(format!("plugin {manager} isn't running")))?;
+    // A say to a session the node just started: its first prompt may still be in the box, so it waits for that turn.
+    let session =
+        if matches!(action, SessionAction::Say { .. }) && first_turn(node, &session.session_id, deadline).await {
+            node.registry.get(&session.session_id).await.unwrap_or(session)
+        } else {
+            session
+        };
     // What's typed in starts the session's next turn, for whoever asked: noted first, so the harness seeing it as
     // typed doesn't make it a person's.
     let detail = match &action {
@@ -273,6 +280,22 @@ pub(crate) async fn here(
         unknown: vec![],
         with: vec![],
     })
+}
+
+/// Wait while session `session_id` is one the node just started whose first prompt's turn hasn't begun (it reads as
+/// idle with that prompt still in its input box), until it begins, the start's cap, or a few seconds before the act's
+/// deadline. True when it waited.
+pub(crate) async fn first_turn(node: &Node, session_id: &str, deadline: std::time::Instant) -> bool {
+    let Some((since, until)) = node.registry.starting(session_id) else { return false };
+    let until = until.min(deadline - Duration::from_secs(5));
+    while std::time::Instant::now() < until {
+        if node.registry.get(session_id).await.is_none_or(|s| crate::start::turn_started(&s, since)) {
+            node.registry.started(session_id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    true
 }
 
 /// The command, trimmed, when it's one line starting with a slash command in `allowed` (arguments may follow).
@@ -3389,5 +3412,33 @@ mod live_tests {
         assert_eq!(keys(&fake), [back(all.chars().count())]);
         assert_eq!(node.says.left("s1"), None);
         assert!(node.says.is_gone("person:nathan/m-1") && node.says.is_gone("person:nathan/m-2"));
+    }
+
+    /// A say to a session the node just started waits for its first prompt's turn to begin (it reads as idle with
+    /// that prompt still in the box), and no longer than the start's cap.
+    #[tokio::test]
+    async fn a_say_right_after_a_start_waits_for_the_first_turn() {
+        let (node, _fake, _peer, _s) = setup(Status::Idle, None, &[screen_with("❯ ", "")]).await;
+        // Not started by the node: no wait.
+        assert!(!first_turn(&node, "s1", soon()).await);
+        // Started: the turn begins 300 ms later, and the wait ends with it.
+        let since = jiff::Timestamp::now();
+        node.registry.note_starting("s1", since, Duration::from_secs(30));
+        let n2 = node.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            set(&n2, SessionMeta { status: Some(Status::Working), ..Default::default() }).await;
+        });
+        let t = std::time::Instant::now();
+        assert!(first_turn(&node, "s1", soon()).await);
+        assert!(t.elapsed() >= Duration::from_millis(250) && t.elapsed() < Duration::from_secs(3));
+        assert_eq!(node.registry.starting("s1"), None, "the mark goes once the turn began");
+        // A start whose turn never begins holds a say no longer than its cap.
+        set(&node, SessionMeta { status: Some(Status::Idle), ..Default::default() }).await;
+        node.registry.note_starting("s1", jiff::Timestamp::now(), Duration::from_millis(400));
+        let t = std::time::Instant::now();
+        first_turn(&node, "s1", soon()).await;
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert!(!first_turn(&node, "s1", soon()).await, "past its cap, no wait at all");
     }
 }

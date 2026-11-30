@@ -27,6 +27,9 @@ const LISTED_WITHIN: Duration = Duration::from_secs(15);
 /// How long a typed first prompt has to start the session's turn before the start presses Enter once for it (a
 /// heavily loaded machine can take the text and lose the key that submits it).
 const SUBMITTED_WITHIN: Duration = Duration::from_secs(20);
+/// How long a say to a session the node just started waits for its first prompt's turn to begin: the session reads
+/// as idle while that prompt is still in its input box, and a say then would find it there.
+pub const FIRST_TURN_WAIT: Duration = Duration::from_secs(30);
 
 /// `node/session_open` from the CLI: start or resume here, or on `on` through the control plane.
 pub async fn open(
@@ -234,6 +237,7 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec) -> Result<SessionStarted, R
     } else if let Some(prompt) = spec.prompt.clone()
         && let Some(id) = session_id.clone()
     {
+        node.registry.note_starting(&id, opened_at, FIRST_TURN_WAIT);
         tokio::spawn(make_sure_submitted(node.clone(), id, opened_at, prompt));
     }
     Ok(SessionStarted {
@@ -623,7 +627,7 @@ fn same_dir(a: &str, b: &str) -> bool {
 
 /// Whether a session shows its turn started since `since`: working, blocked or done, or a turn signal (the harness's
 /// hook saw the prompt submitted).
-fn turn_started(s: &Session, since: jiff::Timestamp) -> bool {
+pub(crate) fn turn_started(s: &Session, since: jiff::Timestamp) -> bool {
     use fleetlayer_protocol::ext::Status;
     matches!(s.status(), Status::Working | Status::Blocked | Status::Done)
         || s.meta.turn.as_ref().is_some_and(|t| t.at >= since)
@@ -665,7 +669,9 @@ async fn make_sure_submitted(node: Arc<Node>, id: String, since: jiff::Timestamp
             }
         }
     };
-    if tokio::time::timeout(SUBMITTED_WITHIN, started).await.is_ok() {
+    let begun = tokio::time::timeout(SUBMITTED_WITHIN, started).await.is_ok();
+    node.registry.started(&id);
+    if begun {
         return;
     }
     if ready_for_enter(&node, &id, &prompt).await.is_none() {

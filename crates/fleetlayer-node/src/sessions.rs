@@ -96,6 +96,9 @@ pub struct Registry {
     /// One lock per session for whatever presses keys in it (an answer, a command, a say, an interrupt, send now), so
     /// two never interleave (two interrupts would make Esc Esc, Claude Code's rewind picker).
     keys: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    /// Sessions the node just started with a first prompt, until their first turn begins: when it was typed, and how
+    /// long a say waits for that turn at most.
+    starting: std::sync::Mutex<std::collections::HashMap<String, (Timestamp, std::time::Instant)>>,
 }
 
 impl Default for Registry {
@@ -106,6 +109,7 @@ impl Default for Registry {
             aliases: Default::default(),
             said: Default::default(),
             keys: Default::default(),
+            starting: Default::default(),
         }
     }
 }
@@ -467,6 +471,27 @@ impl Registry {
         drop(sessions);
         self.emit(Change::Updated { session });
         true
+    }
+
+    /// The node started session `session_id` and typed its first prompt at `since`: a say waits for that prompt's
+    /// turn to begin, for `cap` at most (a start whose turn never begins doesn't hold says up for good).
+    pub fn note_starting(&self, session_id: &str, since: Timestamp, cap: std::time::Duration) {
+        let mut starting = self.starting.lock().expect("starting");
+        let now = std::time::Instant::now();
+        starting.retain(|_, (_, until)| *until > now);
+        starting.insert(session_id.to_string(), (since, now + cap));
+    }
+
+    /// The first prompt's turn began, or the start gave up on it.
+    pub fn started(&self, session_id: &str) {
+        self.starting.lock().expect("starting").remove(session_id);
+    }
+
+    /// When session `session_id`'s first prompt was typed and until when a say waits for its turn, while it may still
+    /// be on its way in.
+    pub fn starting(&self, session_id: &str) -> Option<(Timestamp, std::time::Instant)> {
+        let starting = self.starting.lock().expect("starting");
+        starting.get(session_id).copied().filter(|(_, until)| *until > std::time::Instant::now())
     }
 
     /// The lock for pressing keys in session `session_id`.

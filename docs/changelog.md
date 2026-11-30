@@ -23,6 +23,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fix: a message to a session that was just started no longer bounces.** Right after `fleetlayer session start`
+  the session reads as idle while its first prompt is still in its input box, so a say in that second or two was
+  refused as someone typing. It now waits for the first prompt's turn to begin (30 seconds at most).
+- **Fix: editing a queued message puts all the others back.** With three or more queued, the node typed the next one
+  back before Claude Code had cleared the box after the previous Enter, took that text for someone's and handed the
+  rest back instead of queueing them. It now waits for the box to clear between them.
+
 ## v0.4.17 (1 December 2026)
 
 - **Fix: answering a long question from the phone works.** A question wrapped over several terminal lines wasn't recognised

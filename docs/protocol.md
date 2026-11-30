@@ -371,7 +371,9 @@ sent or deleted). Only Claude Code takes pictures.
 
 **Saying something, as the person.** `POST /v1/sessions/say` types text into a session and submits it, as the
 person's own input, with the same empty-input checks as a command: while it's idle, or, in Claude Code, while it
-works, where Claude Code queues it (`done` is then `queued`, and it shows in `meta.queued`). Anywhere else a say
+works, where Claude Code queues it (`done` is then `queued`, and it shows in `meta.queued`). A session the node has
+just started reads as idle while its first prompt is still in its input box, so a say to it first waits for that
+prompt's turn to begin (30 seconds at most from the start). Anywhere else a say
 while it works is refused with `-32012` and tried again later. While it works a prompt can show at any moment, and
 keys meant for the box would answer it, so a say into a working session is refused when its text starts with a
 digit (a digit picks a prompt's option), reads the session's state again right before the first key and right
