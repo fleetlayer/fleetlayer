@@ -12,6 +12,8 @@ macro_rules! print {
 
 mod lease;
 mod mcp_bridge;
+#[cfg(test)]
+mod mcp_tools;
 mod pages;
 mod presence;
 mod relocate;
@@ -230,9 +232,11 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Use a tool another node shares, as this session's MCP server (stdio): `fleetlayer mcp browser@laptop`.
+    /// Use a tool another node shares, as this session's MCP server (stdio): `fleetlayer mcp browser@laptop`. `fleetlayer
+    /// mcp serve` is Fleetlayer's own tools (messages, sessions, transcripts, watches, leases), served by this node as
+    /// this session: the node adds it to every session it starts.
     Mcp {
-        /// `<tool>@<node>`.
+        /// `<tool>@<node>`, or `serve` for Fleetlayer's own tools.
         target: String,
         /// Why this session uses it, in one line, when its access rules ask for a reason. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
@@ -446,7 +450,9 @@ enum SessionCommand {
     /// Resume a stored session in a new tab, in the folder it worked in. Finds the node from the session ID when
     /// --on is left out.
     Resume {
+        /// The session's ID (`fleetlayer sessions --all` and `fleetlayer fleet --json` give it).
         session_id: String,
+        /// The node it's stored on. Default: found from the session ID.
         #[arg(long)]
         on: Option<String>,
         /// The tab's name. Default: the session's old tab, else "resumed <id>".
@@ -466,6 +472,7 @@ enum SessionCommand {
         effort: Option<String>,
         #[command(flatten)]
         notify: NotifyArgs,
+        /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -529,40 +536,21 @@ struct WatchArgs {
     note: Option<String>,
 }
 
-/// `30m`, `2h`, `7d` in seconds.
-fn duration_secs(d: &str, flag: &str) -> anyhow::Result<u64> {
-    let d = d.trim();
-    let (n, unit) = d.split_at(d.len().saturating_sub(1));
-    let n: u64 = n.parse().map_err(|_| anyhow::anyhow!("{flag} is like 30m, 2h or 1d"))?;
-    Ok(match unit {
-        "m" => n * 60,
-        "h" => n * 3600,
-        "d" => n * 86400,
-        _ => anyhow::bail!("{flag} is like 30m, 2h or 1d"),
-    })
-}
-
 /// What `fleetlayer watch` asks the node for: --session as a watch on `session.status`.
 fn watch_request(a: &WatchArgs) -> anyhow::Result<Value> {
-    const STATUSES: [&str; 6] = ["idle", "done", "blocked", "working", "unknown", "gone"];
-    let (channel, subject, kinds) = match &a.session {
-        Some(s) => {
-            anyhow::ensure!(s.contains('@'), "--session is <tab>@<node>");
-            let statuses: Vec<String> = if a.status.is_empty() {
-                ["idle", "done", "blocked", "gone"].map(String::from).to_vec()
-            } else {
-                a.status.iter().map(|s| s.trim().to_string()).collect()
-            };
-            if let Some(bad) = statuses.iter().find(|s| !STATUSES.contains(&s.as_str())) {
-                anyhow::bail!("--status {bad}: one of {}", STATUSES.join(", "));
-            }
-            let kinds: Vec<String> = statuses.iter().map(|s| format!("session.{s}")).collect();
-            ("session.status".to_string(), Some(s.clone()), kinds)
-        }
-        None => (a.channel.clone().unwrap_or_default(), a.subject.clone(), a.kinds.clone()),
+    let w = fleetlayer_protocol::mcp::Watch {
+        channel: a.channel.clone(),
+        subject: a.subject.clone(),
+        kinds: a.kinds.clone(),
+        session: a.session.clone(),
+        status: a.status.clone(),
+        duration: a.duration.clone(),
+        note: a.note.clone(),
     };
-    Ok(json!({"channel": channel, "subject": subject, "kinds": kinds, "note": a.note,
-        "forSecs": duration_secs(&a.duration, "--for")?, "caller": caller()}))
+    fleetlayer_protocol::mcp::watch_request(&w, caller()).map_err(|e| match e.starts_with("give") {
+        true => anyhow::anyhow!("{e}"),
+        false => anyhow::anyhow!("--{e}"), // the argument named first, as a flag
+    })
 }
 
 #[derive(Subcommand)]
@@ -590,6 +578,7 @@ enum PagesCommand {
     Reply {
         /// The page, `<space>/<folder>` (`personal/2026-11-29-signing-qa`).
         page: String,
+        /// What to say, in Markdown (`-` reads it from stdin).
         text: String,
         /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
@@ -652,8 +641,10 @@ enum Msg {
     /// Send a message to a session: `<tab>@<node>`, `<tab>` on this node, or a session ID. Fails at once if it isn't
     /// running.
     Send {
+        /// The session: `<tab>@<node>`, `<tab>` on this node, or a session ID. To reply, the sender a message named.
         #[arg(long)]
         to: String,
+        /// The message. Say who you are and what you need: the receiver has none of your context.
         text: String,
         /// Why, in one line, when the access rules ask for a reason.
         #[arg(long)]
@@ -697,6 +688,61 @@ async fn mcp(
     // Exit now: tokio reads stdin on a blocking thread, and the runtime would wait for that read (for the client to
     // close stdin) before exiting.
     std::process::exit(0)
+}
+
+/// How long one of Fleetlayer's own tools may take: a lease taken with `wait` waits in line.
+const SERVE_CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// `fleetlayer mcp serve`: stdin and stdout to the node's own MCP server, through its tools socket, as the session this
+/// runs in (the same caller fields every command sends). The bridge outlives the node restarting, like `fleetlayer mcp`'s.
+async fn serve(socket: &std::path::Path) -> anyhow::Result<()> {
+    let open = {
+        let socket = socket.to_path_buf();
+        move || {
+            let socket = socket.clone();
+            Box::pin(async move { open_own(&socket).await })
+                as std::pin::Pin<Box<dyn std::future::Future<Output = Result<_, String>> + Send>>
+        }
+    };
+    let kept =
+        std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state/fleetlayer/mcp/serve.json"));
+    let answers = mcp_bridge::Answers::load(kept);
+    let mut connect: mcp_bridge::Connect = Box::new(open);
+    let link = match connect().await {
+        Ok(link) => Some(link),
+        Err(e) if answers.is_empty() => anyhow::bail!("{e}"),
+        Err(e) => {
+            eprintln!("fleetlayer: {e}; answering from what the node said before until it's back");
+            None
+        }
+    };
+    let name = fleetlayer_protocol::mcp::SERVER_NAME;
+    mcp_bridge::bridge(tokio::io::stdin(), tokio::io::stdout(), link, connect, answers, name, SERVE_CALL_LIMIT).await;
+    std::process::exit(0)
+}
+
+/// Open a stream to this node's own MCP server through its tools socket.
+async fn open_own(socket: &std::path::Path) -> Result<(mcp_bridge::Reader, mcp_bridge::Writer), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let stream = tokio::net::UnixStream::connect(socket)
+        .await
+        .map_err(|e| format!("can't reach the node's tools socket {} ({e})", socket.display()))?;
+    let (r, mut w) = stream.into_split();
+    let c = caller();
+    let req =
+        json!({"mcp": fleetlayer_protocol::mcp::SERVER_NAME, "sessionId": c["sessionId"], "address": c["address"]});
+    w.write_all(format!("{req}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    let mut r = BufReader::new(r);
+    let mut line = String::new();
+    match tokio::time::timeout(std::time::Duration::from_secs(30), r.read_line(&mut line)).await {
+        Ok(read) => read.map_err(|e| e.to_string())?,
+        Err(_) => return Err("the node didn't answer within 30s (it may be restarting)".into()),
+    };
+    let answer: Value = serde_json::from_str(&line).unwrap_or_default();
+    if let Some(e) = answer["error"].as_str() {
+        return Err(e.to_string());
+    }
+    Ok((Box::new(r), Box::new(w)))
 }
 
 /// Open a stream to `tool` on `node` through this node's tools socket.
@@ -1455,6 +1501,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         return presence::run(&socket, args, cli.json).await;
     }
     if let Command::Mcp { target, why, call_timeout } = &cli.command {
+        if target == "serve" {
+            return serve(&socket.with_extension("tools.sock")).await;
+        }
         let limit = std::time::Duration::from_secs(*call_timeout);
         return mcp(&socket.with_extension("tools.sock"), target, why.as_deref(), limit).await;
     }

@@ -1556,6 +1556,11 @@ pub async fn listen(node: Arc<Node>, listener: std::os::unix::net::UnixListener)
             if r.read_line(&mut line).await.unwrap_or(0) == 0 {
                 return;
             }
+            // Fleetlayer's own MCP server (`{"mcp": "fleetlayer", …}`, from `fleetlayer mcp serve`).
+            if let Ok(m) = serde_json::from_str::<crate::mcp_server::OpenRequest>(&line) {
+                crate::mcp_server::handle(node, m, r, w).await;
+                return;
+            }
             // A page push (`{"pages": …}`) rather than a tool.
             if let Ok(p) = serde_json::from_str::<crate::pages::OpenRequest>(&line) {
                 crate::pages::handle(node, p, r, w).await;
@@ -1618,7 +1623,7 @@ async fn caller_tab(node: &Node, session_id: Option<&str>, address: Option<&str>
     caller.as_ref().and_then(|c| c.tab().map(str::to_string))
 }
 
-async fn open(
+pub(crate) async fn open(
     node: &Node,
     line: &str,
 ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, String> {

@@ -6,12 +6,14 @@
 //! - [`link`]: the node's link to the control plane.
 //! - [`summary`]: session summaries.
 //! - [`local`]: where a machine's own pieces find each other.
+//! - [`mcp`]: Fleetlayer's own MCP tools, shared by every Fleetlayer MCP server.
 //! - [`names`]: matching typed names, for suggestions.
 
 pub mod acp;
 pub mod ext;
 pub mod link;
 pub mod local;
+pub mod mcp;
 pub mod names;
 pub mod plain;
 pub mod rpc;

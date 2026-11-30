@@ -158,6 +158,7 @@ it needs it.
 - Every session on every machine in one list, with what each agent is doing: https://fleetlayer.ai/docs/guides/day-to-day/
 - Messages between any two agents, Claude Code or Codex, on any machine: https://fleetlayer.ai/docs/guides/day-to-day/
 - Sessions started, resumed, answered and handed off on any machine: https://fleetlayer.ai/docs/guides/day-to-day/
+- Fleetlayer's messages, sessions, transcripts, watches and leases as MCP tools in every session: https://fleetlayer.ai/docs/mcp/
 - Stop an agent, see what's queued for it, and have it read your message now, from anywhere: https://fleetlayer.ai/docs/harnesses/#typing-ahead-stop-and-send-now
 - Sessions know who started them, and tell them when they're done: https://fleetlayer.ai/docs/guides/day-to-day/
 - A summary of each hour of every session: https://fleetlayer.ai/docs/plugins/summaries/

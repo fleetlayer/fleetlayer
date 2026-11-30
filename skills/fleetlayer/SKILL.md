@@ -9,6 +9,22 @@ This machine runs a Fleetlayer node. It connects every agent session on every ma
 fleet, so you can reach other sessions and the tools other machines share. Everything goes through the `fleetlayer`
 command, which talks to this machine's node.
 
+## Fleetlayer's MCP tools, when you have them
+
+A session the node started (Claude Code, Codex) has Fleetlayer's own MCP tools from server `fleetlayer`
+(`mcp__fleetlayer__msg_send` in Claude Code): `msg_send`, `sessions`, `fleet`, `me`, `transcript`, `watch`,
+`session_start`, `session_resume`, `lease_acquire`, `lease_release`, `lease_list` and `pages_reply`. Each does what the
+CLI command of the same name does, as you, under the same access rules, with typed arguments (no shell quoting of a
+message) and JSON results. Prefer them in a conversation when you have them; use the CLI for everything else and in
+scripts. They may be deferred: look one up by name before its first use.
+
+- A refusal comes back as a tool error with the same words the CLI prints: don't retry the same call.
+- `transcript` reads at most 40 KB at a time; carry on with `offset` from the `next` it gives.
+- `session_start` takes an absolute folder (or one under `~/`), never a relative one.
+- `lease_acquire` ties the lease to your session. A script's lease (tied to a process) still needs `fleetlayer lease
+  acquire --pid`.
+- Without them (a session you started yourself), add them: `claude mcp add fleetlayer -- fleetlayer mcp serve`.
+
 ## Names
 
 - **A node** is one machine, or one Unix user on a shared machine. `fleetlayer status` names yours.

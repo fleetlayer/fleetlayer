@@ -23,6 +23,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fleetlayer's tools as MCP tools, in every session the node starts.** `fleetlayer mcp serve` gives a session twelve
+  tools (`msg_send`, `sessions`, `fleet`, `me`, `transcript`, `watch`, `session_start`, `session_resume`,
+  `lease_acquire`, `lease_release`, `lease_list`, `pages_reply`), served by the node as that session, under the same
+  access rules as the CLI. The node adds it to every Claude Code and Codex session it starts or resumes, beside the
+  person's own servers (`mcp_server: false` in node.yaml turns that off). The tools are generated from the CLI's
+  command definitions, so they never drift ([MCP tools](mcp.md)).
+
 ## v0.4.14 (30 November 2026)
 
 - **The mark in the site, docs, dashboard and sign-in headers** has the app icon's padding (the grid inset on its tile, rounded corners).

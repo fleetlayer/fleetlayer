@@ -1,0 +1,373 @@
+[
+  {
+    "description": "Send a message to a session: `<tab>@<node>`, `<tab>` on this node, or a session ID. Fails at once if it isn't running",
+    "inputSchema": {
+      "properties": {
+        "text": {
+          "description": "The message. Say who you are and what you need: the receiver has none of your context",
+          "type": "string"
+        },
+        "to": {
+          "description": "The session: `<tab>@<node>`, `<tab>` on this node, or a session ID. To reply, the sender a message named",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why, in one line, when the access rules ask for a reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "text"
+      ],
+      "type": "object"
+    },
+    "name": "msg_send"
+  },
+  {
+    "description": "Every session on this node",
+    "inputSchema": {
+      "properties": {
+        "all": {
+          "description": "Include sessions that ended",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "name": "sessions"
+  },
+  {
+    "description": "Every node and session in the fleet, from the control plane, each with the session that started it (its parent)",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "fleet"
+  },
+  {
+    "description": "What this session may use from here: sessions to message, shared tools (with the line that adds each one), pages spaces, subscriptions, and whether its messages arrive as outside data. Asking files no approval request",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "me"
+  },
+  {
+    "description": "Read part of another session's transcript (its harness's JSONL, with delivered secrets redacted), on this node or another one the access policy lets you read. Prints the text, then the offset to pass as --offset next time",
+    "inputSchema": {
+      "properties": {
+        "agent": {
+          "description": "One of its subagents' transcripts (an `agentId` from `fleetlayer transcript-search`)",
+          "type": "string"
+        },
+        "before": {
+          "description": "End at this byte offset (an `offset` from an earlier read, with --tail: the lines before it)",
+          "type": "integer"
+        },
+        "line_max": {
+          "default": 16384,
+          "description": "Cut each line longer than this many bytes, marking where (`…[cut: 1.4 MB]`); 0 cuts only lines that don't fit in --max",
+          "type": "integer"
+        },
+        "max": {
+          "description": "At most this many bytes (up to 1 MiB)",
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Start at this byte offset (a `next` from an earlier read)",
+          "type": "integer"
+        },
+        "tail": {
+          "description": "The last this many bytes (the default when no --offset: 65536)",
+          "type": "integer"
+        },
+        "to": {
+          "description": "The session: `<tab>@<node>`, or a tab on this node",
+          "type": "string"
+        },
+        "types": {
+          "description": "Only lines of these kinds, comma-separated: a Claude Code line's `type` (`user`, `assistant`, `system`...), or `tool_result` for tool results. `--types user,assistant` is the conversation without tool output",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "why": {
+          "description": "Why you're reading it, shown if the person is asked",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "type": "object"
+    },
+    "name": "transcript"
+  },
+  {
+    "description": "Tell this session once when something happens: the first matching event on a channel, or another session stopping work (`--session planning@laptop`), with a message at the deadline if nothing did",
+    "inputSchema": {
+      "properties": {
+        "channel": {
+          "description": "The channel to watch (`ci`, `alerts`). Not needed with --session",
+          "type": "string"
+        },
+        "duration": {
+          "default": "1d",
+          "description": "How long to wait before giving up with a message: 30m, 2h, 7d (at most 30d)",
+          "type": "string"
+        },
+        "kinds": {
+          "description": "Only events of these kinds (repeat it, or separate with commas). Default: any",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "note": {
+          "description": "What you want it for, shown when it fires or ends",
+          "type": "string"
+        },
+        "session": {
+          "description": "A session to watch (`<tab>@<node>`): tell me when its status becomes one of --status",
+          "type": "string"
+        },
+        "status": {
+          "description": "With --session, the statuses that fire it (idle, done, blocked, working, gone). Default: idle, done, blocked, gone (it stopped working). One it has already fires at once",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "subject": {
+          "description": "Only events about this subject",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "watch"
+  },
+  {
+    "description": "Answer in a page's chat (what the person sees beside the page): say what changed, in Markdown.",
+    "inputSchema": {
+      "properties": {
+        "page": {
+          "description": "The page, `<space>/<folder>` (`personal/2026-11-29-signing-qa`)",
+          "type": "string"
+        },
+        "text": {
+          "description": "What to say, in Markdown (`-` reads it from stdin)",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY",
+          "type": "string"
+        }
+      },
+      "required": [
+        "page",
+        "text"
+      ],
+      "type": "object"
+    },
+    "name": "pages_reply"
+  },
+  {
+    "description": "Start a session in a new tab, without taking focus from anyone. Answers once the agent takes input, with {node, tab, address, sessionId, promptError}.",
+    "inputSchema": {
+      "properties": {
+        "cwd": {
+          "description": "The folder it works in (absolute or under ~/, on that node; not the home folder itself)",
+          "type": "string"
+        },
+        "effort": {
+          "description": "How hard it thinks: low, medium, high, xhigh or max, as the agent accepts. Default: its own",
+          "type": "string"
+        },
+        "harness": {
+          "description": "The agent: claude (default) or codex. Its arguments (permission mode...) come from that node's config",
+          "type": "string"
+        },
+        "model": {
+          "description": "The model, as the agent names it (claude: opus, sonnet or a full name; codex: gpt-6...). Default: its own",
+          "type": "string"
+        },
+        "notify": {
+          "description": "When you hear from it: done (the default: once, when it has finished its work or gone, with its last message), blocked (also each time it's blocked on a prompt), or off. Only a session or a plugin that starts it hears",
+          "enum": [
+            "done",
+            "blocked",
+            "off"
+          ],
+          "type": "string"
+        },
+        "on": {
+          "description": "The node to start it on. Default: this one",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "The first prompt, typed in once the agent takes input",
+          "type": "string"
+        },
+        "tab": {
+          "description": "The new tab's name; refused if a session is already running in a tab of that name",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tab",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    "name": "session_start"
+  },
+  {
+    "description": "Resume a stored session in a new tab, in the folder it worked in. Finds the node from the session ID when --on is left out",
+    "inputSchema": {
+      "properties": {
+        "cwd": {
+          "description": "A different folder than the one it worked in",
+          "type": "string"
+        },
+        "effort": {
+          "description": "How hard it thinks from now on: low, medium, high, xhigh or max. Default: its own",
+          "type": "string"
+        },
+        "model": {
+          "description": "The model to go on with, as the agent names it. Default: its own",
+          "type": "string"
+        },
+        "notify": {
+          "description": "When you hear from it: done (the default: once, when it has finished its work or gone, with its last message), blocked (also each time it's blocked on a prompt), or off. Only a session or a plugin that starts it hears",
+          "enum": [
+            "done",
+            "blocked",
+            "off"
+          ],
+          "type": "string"
+        },
+        "on": {
+          "description": "The node it's stored on. Default: found from the session ID",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "A prompt to type in once it takes input",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "The session's ID (`fleetlayer sessions --all` and `fleetlayer fleet --json` give it)",
+          "type": "string"
+        },
+        "tab": {
+          "description": "The tab's name. Default: the session's old tab, else \"resumed <id>\"",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "name": "session_resume"
+  },
+  {
+    "description": "Take a lease before heavy or shared work (a build server's slot, a claim the person approves). It follows this session: it ends when the session stops or stays idle too long. Release it when you're done.",
+    "inputSchema": {
+      "properties": {
+        "at": {
+          "description": "The leases authority: `<node>` or `<tool>@<node>`. Default $FLEETLAYER_LEASES, else the one `leases` tool this session may use",
+          "type": "string"
+        },
+        "idle": {
+          "description": "Lose it when this session stays idle (or waits on the person) this long (default the kind's idle)",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The kind of lease (`fleetlayer lease list` shows them)",
+          "type": "string"
+        },
+        "or": {
+          "description": "Another kind that would do as well (repeat for more): it takes the first that can start, or with --wait whichever starts first, and withdraws the rest. `--or docspring-dev` makes a laptop kind extra room",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "payload": {
+          "description": "What exactly is claimed, as a JSON object, for kinds that take one: `{\"account\":\"work\",\"query\":\"from:x\"}`",
+          "type": "object"
+        },
+        "reason": {
+          "description": "What it's for, in one line: shown to whoever waits behind you, and to the person when it needs approval",
+          "type": "string"
+        },
+        "ttl": {
+          "description": "Its limit: 30m, 2h (at most the kind's max_ttl; default the kind's ttl)",
+          "type": "string"
+        },
+        "wait": {
+          "description": "Wait in line (and for approval) until it's held, instead of failing when every slot is taken",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "lease_acquire"
+  },
+  {
+    "description": "End a lease of yours",
+    "inputSchema": {
+      "properties": {
+        "at": {
+          "description": "The leases authority: `<node>` or `<tool>@<node>`. Default $FLEETLAYER_LEASES, else the one `leases` tool this session may use",
+          "type": "string"
+        },
+        "id": {
+          "description": "The lease's ID, from `acquire`",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "lease_release"
+  },
+  {
+    "description": "Every kind of lease, who holds and who waits, and the leases that ended lately",
+    "inputSchema": {
+      "properties": {
+        "all": {
+          "description": "Every lease that ended in the last day, not only the latest",
+          "type": "boolean"
+        },
+        "at": {
+          "description": "The leases authority: `<node>` or `<tool>@<node>`. Default $FLEETLAYER_LEASES, else the one `leases` tool this session may use",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Only this kind's",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "lease_list"
+  }
+]

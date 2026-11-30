@@ -51,12 +51,14 @@ pub enum LeaseCommand {
     },
     /// End a lease of yours.
     Release {
+        /// The lease's ID, from `acquire`.
         id: u64,
         #[command(flatten)]
         at: At,
     },
     /// Every kind of lease, who holds and who waits, and the leases that ended lately.
     List {
+        /// Only this kind's.
         #[arg(long)]
         kind: Option<String>,
         /// Every lease that ended in the last day, not only the latest.

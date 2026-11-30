@@ -48,6 +48,26 @@ Any agent that can run a shell command can also use Fleetlayer itself, whatever 
 `fleetlayer mcp browser@laptop`, `fleetlayer secrets run`, pages. The table is about what Fleetlayer can see and do *to*
 a session.
 
+### Fleetlayer's tools as MCP tools
+
+A session the node starts or resumes gets Fleetlayer's own MCP tools (messages, sessions, transcripts, watches,
+leases: [MCP tools](mcp.md)) where its harness takes an MCP server for one session from the command line, added to the
+person's own servers and never written into their config.
+
+| Harness | Gets the tools | How |
+|---|---|---|
+| **Claude Code** | yes | `--mcp-config` with the server inline, on every start and resume (a resume doesn't keep it) |
+| **Codex** | yes | `-c mcp_servers.fleetlayer.command=…` and `.args=…`, on every start and resume |
+| **OpenCode** | not yet | it takes servers from the `OPENCODE_CONFIG_CONTENT` environment variable, which a start can't set yet |
+| **pi** | not yet | pi (1.x) has MCP built in, added by an extension file (`pi -e <file>` that calls `registerMcpServer`) |
+| **oh-my-pi** | not yet | a plugin folder with a `.mcp.json` (`omp --plugin-dir <folder>`) |
+| **Gemini CLI** | no | no flag or variable adds a server for one session; add `fleetlayer mcp serve` to its settings yourself |
+| **Cursor's CLI** | no | no flag or variable adds a server for one session |
+
+A session you start yourself gets the tools once you add the server to the agent's own config: `claude mcp add
+fleetlayer -- fleetlayer mcp serve`, or the same command in any agent's MCP settings. `mcp_server: false` in node.yaml
+stops the node adding it.
+
 ## Setting them up
 
 `fleetlayer up` adds a plugin for each harness it finds installed. To add one by hand, put it in
