@@ -573,7 +573,8 @@ pub async fn get_subagents(
 ) -> ApiResult {
     let d = needed(&app, &headers).await?;
     // A node that doesn't know `subagents` reads the transcript instead: asked for one line, and never passed on.
-    let range = fleetlayer_protocol::link::TranscriptRange { subagents: Some(true), lines: Some(1), ..Default::default() };
+    let range =
+        fleetlayer_protocol::link::TranscriptRange { subagents: Some(true), lines: Some(1), ..Default::default() };
     let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;

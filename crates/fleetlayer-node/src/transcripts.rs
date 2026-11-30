@@ -119,7 +119,9 @@ async fn subagents_here(node: &Node, name: &str) -> Result<TranscriptChunk, RpcE
         Some(plugin) => match plugin.peer().await {
             Some(peer) => {
                 let ask = json!({"sessionId": session.session_id});
-                match peer.request_within::<_, Value>(ext::method::HARNESS_SUBAGENTS, &ask, Duration::from_secs(10)).await
+                match peer
+                    .request_within::<_, Value>(ext::method::HARNESS_SUBAGENTS, &ask, Duration::from_secs(10))
+                    .await
                 {
                     Ok(v) => serde_json::from_value(v["subagents"].clone()).unwrap_or_default(),
                     Err(e) if e.code == code::METHOD_NOT_FOUND => vec![],
