@@ -23,8 +23,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
-- **Pages chat:** the session's status dot sits beside its name in the chat's header, with the status under the name.
+## v0.4.9 (30 November 2026)
 
+- **Pages chat:** the session's status dot sits beside its name in the chat's header, with the status under the name.
 - **A new Fleetlayer mark:** a 3×3 grid on a graphite tile, with the lit cells spelling F. It's in the site and docs
   headers, the dashboard and the sign-in pages, a full favicon set (SVG, 16 and 32 px PNG, `favicon.ico`, the 180 px
   apple-touch-icon) and the iOS app's icon. Every icon file is opaque, with no transparent pixel.
