@@ -58,6 +58,8 @@ final class AppModel {
     private(set) var subagents: [String: [Subagent]] = [:]
     /// What's typed and not yet sent in each session, by `<tab or session ID>@<node>`: kept on the phone, so it's
     /// there after leaving the session or restarting the app.
+    /// A message taken back to be changed, by its session's address: the message box takes it and clears this.
+    var edits: [String: String] = [:]
     var drafts: [String: String] = [:] {
         didSet {
             guard drafts != oldValue else { return }
@@ -612,10 +614,36 @@ extension AppModel {
         Task {
             switch try? await client.withdraw(message.to, messageId: id) {
             // Delivered after all: it's in the conversation, not here.
-            case .clear, .delivered: forget(id)
+            case .clear, .delivered, .unqueued: forget(id)
             case .notYet(let why): change { $0.note(id, why ?? "It's being sent right now. Try again in a moment.") }
             case nil: change { $0.note(id, "Couldn't reach the fleet to take it back. Try again.") }
             }
+        }
+    }
+
+    /// Takes back a message that waits (in the outbox, or in a working session's queue) and hands its text to the
+    /// message box to be changed. Says why when it can't be taken back.
+    func edit(_ id: String, in session: Session, shown: String) async -> String? {
+        let pending = outbox.messages.first { $0.id == id }
+        if let pending, !outbox.mustWithdraw(id) {
+            forget(id)
+            edits[session.address] = pending.text
+            return nil
+        }
+        guard let client else { return "Not connected." }
+        switch try? await client.withdraw(session.address, messageId: id) {
+        case .unqueued(let text):
+            forget(id)
+            edits[session.address] = text.isEmpty ? shown : text
+            return nil
+        case .clear where pending != nil:
+            forget(id)
+            edits[session.address] = pending?.text ?? shown
+            return nil
+        // A fleet from before queued messages could be taken back: it's with the session, and stays there.
+        case .clear, .delivered: return "The session already has it."
+        case .notYet(let why): return why ?? "It can't be taken back right now."
+        case nil: return "Couldn't reach the fleet."
         }
     }
 
@@ -633,7 +661,7 @@ extension AppModel {
             for stopped in ahead {
                 switch try? await client.withdraw(stopped.to, messageId: stopped.id) {
                 case .clear: break
-                case .delivered: forget(stopped.id)
+                case .delivered, .unqueued: forget(stopped.id)
                 case .notYet(let why):
                     change { $0.note(id, why ?? "The message ahead is still being sent. Try again in a moment.") }
                     return

@@ -127,7 +127,7 @@ nonisolated enum Demo {
                     // As slow as a real say to a far machine, then queued behind the session's work.
                     Thread.sleep(forTimeInterval: 3)
                     Self.locked {
-                        Self.docsQueue.append(["text": text, "at": Self.time(Date()), "from": "person:sam"])
+                        Self.docsQueue.append(["text": text, "at": Self.time(Date()), "from": "person:sam", "messageId": body["messageId"] as? String ?? ""])
                         Self.rev += 1
                     }
                     return (200, ["delivered": true])
@@ -145,6 +145,15 @@ nonisolated enum Demo {
                     }
                 }
                 return (200, ["delivered": true])
+            case ("POST", "/v1/sessions/withdraw"):
+                return Self.locked {
+                    guard let at = Self.docsQueue.firstIndex(where: { $0["messageId"] as? String == body["messageId"] as? String }) else {
+                        return (409, ["error": "delivered", "message": "It was delivered."])
+                    }
+                    let text = Self.docsQueue.remove(at: at)["text"] as? String ?? ""
+                    Self.rev += 1
+                    return (200, ["done": "unqueued", "text": text])
+                }
             case ("POST", "/v1/sessions/send-now"):
                 return Self.locked {
                     guard !Self.docsQueue.isEmpty else { return (409, ["error": "conflict", "message": "Nothing is queued."]) }

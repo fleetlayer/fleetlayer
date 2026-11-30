@@ -150,6 +150,22 @@ final class ChatTests: XCTestCase {
         XCTAssertLessThan(gap(), regular * 0.8, "compact rows are \(gap()) apart, regular \(regular)")
     }
 
+    func testAWaitingMessageCanBeTakenBackAndChanged() {
+        app.navigationBars.buttons.firstMatch.tap()
+        text("docs").tap()
+        field.tap()
+        field.typeText("Add a section on proxies")
+        app.buttons["Send"].tap()
+        // Delivered and waiting in the session's queue.
+        sleep(5)
+        let waiting = text("Queued: Add a section on proxies")
+        XCTAssertTrue(waiting.exists)
+        waiting.press(forDuration: 1.0)
+        app.buttons["Edit"].tap()
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 5), "the message still waits after Edit")
+        XCTAssertEqual(field.value as? String, "Add a section on proxies")
+    }
+
     func testATapInTheConversationPutsTheKeyboardAway() {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))

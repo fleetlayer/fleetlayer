@@ -274,7 +274,9 @@ private struct EntryView: View {
         switch entry.kind {
         case .row(let row): line(row)
         case .mine(let message, let state): MineView(message: message, state: state)
-        case .queued(let text, let last, let images): QueuedView(session: session, text: text, last: last, images: images)
+        case .queued(let text, let last, let images):
+            // One sent from this phone can be taken back and changed.
+            QueuedView(session: session, text: text, last: last, images: images, id: entry.id.hasPrefix("sent-") ? String(entry.id.dropFirst(5)) : nil)
         case .prompt(let prompt): PromptView(session: session, prompt: prompt)
         case .working: WorkingLine()
         case .older:
@@ -408,6 +410,7 @@ private struct QueuedView: View {
     let text: String
     let last: Bool
     var images: [String] = []
+    var id: String?
     @State private var sending = false
     @State private var problem: String?
 
@@ -422,6 +425,14 @@ private struct QueuedView: View {
                 .overlay {
                     RoundedRectangle(cornerRadius: 17)
                         .strokeBorder(.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                }
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 17))
+                .contextMenu {
+                    if let id, images.isEmpty {
+                        Button("Edit", systemImage: "pencil") {
+                            Task { problem = await model.edit(id, in: session, shown: text) }
+                        }
+                    }
                 }
                 // On the message alone: on the whole row it hid Send now from VoiceOver.
                 .accessibilityLabel("Queued: \(text)")
@@ -578,6 +589,13 @@ private struct Composer: View {
         }
         // Typed but not sent: the session's own, kept by the model so it's still here after leaving or a restart.
         .onAppear { if draft.isEmpty { draft = model.drafts[key] ?? "" } }
+        // A waiting message taken back to be changed: above whatever was being typed.
+        .onChange(of: model.edits[key], initial: true) { _, text in
+            guard let text else { return }
+            model.edits[key] = nil
+            justSent = nil
+            draft = draft.isEmpty ? text : text + "\n" + draft
+        }
         .onChange(of: draft) {
             // The sent message, back in the field: the keyboard committed it late. It was sent, so it goes.
             if let justSent, justSent.at.timeIntervalSinceNow > -15,

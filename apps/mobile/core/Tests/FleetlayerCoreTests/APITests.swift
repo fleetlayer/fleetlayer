@@ -251,6 +251,9 @@ private final class Line: @unchecked Sendable {
     @Test func onlyDeliveredMeansItWentIn() async throws {
         #expect(try await withdrawn(200, #"{"done":"withdrawn"}"#) == .clear)
         #expect(try await withdrawn(404, "") == .clear)
+        // Out of the session's queue, with its text to change.
+        #expect(try await withdrawn(200, #"{"done":"unqueued","text":"Add a section"}"#) == .unqueued("Add a section"))
+        #expect(try await withdrawn(409, #"{"error":"conflict","message":"It's being read.","data":{"reason":"read"}}"#) == .notYet("It's being read."))
         #expect(try await withdrawn(409, #"{"error":"delivered"}"#) == .delivered)
         #expect(try await withdrawn(409, #"{"error":"in_flight"}"#) == .notYet(nil))
         let prompt = #"{"code":-32012,"message":"api is showing a prompt","data":{"reason":"prompt"}}"#

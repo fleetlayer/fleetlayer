@@ -341,7 +341,12 @@ public struct Client<T: Transport>: Sendable {
             throw .unreachable
         }
         switch answer.status {
-        case 200..<300, 404: return .clear
+        case 200..<300:
+            if let done = try? JSONDecoder().decode(Unqueued.self, from: answer.body), done.done == "unqueued" {
+                return .unqueued(done.text ?? "")
+            }
+            return .clear
+        case 404: return .clear
         case 409:
             // Only `delivered` means it went in. Anything else (a try still running, a prompt in the way) keeps it.
             let refusal = try? JSONDecoder().decode(Refusal.self, from: answer.body)
@@ -440,6 +445,11 @@ private struct Refusal: Decodable {
 }
 
 private struct Acted: Decodable { var done: String }
+
+private struct Unqueued: Decodable {
+    var done: String?
+    var text: String?
+}
 
 private struct SubagentsAnswer: Decodable { var subagents: [Subagent] }
 
