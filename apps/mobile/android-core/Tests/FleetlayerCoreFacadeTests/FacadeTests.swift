@@ -62,4 +62,71 @@ private func call(_ method: String, _ input: String) throws -> [String: Any] {
         let error = try #require((try JSONSerialization.jsonObject(with: out) as? [String: Any])?["error"] as? [String: Any])
         #expect(error["kind"] as? String == "unreadable")
     }
+
+    /// A sender sends what's put in its outbox through the host, and has the outbox saved around every try.
+    @Test func aSenderSendsInOrderAndSavesThroughTheHost() async throws {
+        let host = Host()
+        func start(_ method: String, _ input: String) async throws -> [String: Any] {
+            let out = await Facade.start(method, Data(input.utf8)) { try await host.answer($0) }
+            return try #require(try JSONSerialization.jsonObject(with: out) as? [String: Any])
+        }
+        func enqueue(_ id: String) -> String {
+            #"{"sender": "test-fleet", "op": {"kind": "enqueue", "id": "\#(id)", "to": "planning@server", "text": "\#(id)", "createdAtMs": 1}}"#
+        }
+        let none = try #require(try await start("senderDrain", #"{"sender": "test-fleet"}"#)["error"] as? [String: Any])
+        #expect(none["kind"] as? String == "badInput")
+        #expect(try await start("senderOpen", #"{"sender": "test-fleet", "base": "https://fleet.invalid/"}"#)["ok"] != nil)
+        _ = try await start("senderChange", enqueue("m1"))
+        _ = try await start("senderChange", enqueue("m2"))
+        // A change that can't be read touches nothing.
+        #expect(try await start("senderChange", #"{"sender": "test-fleet", "op": {"kind": "edit"}}"#)["error"] != nil)
+        // No answer to the first try: it stays, to go again under the same ID, and the second waits behind it.
+        await host.script([nil, (200, "{}"), (200, "{}")])
+        var drained = try #require(try await start("senderDrain", #"{"sender": "test-fleet"}"#)["ok"] as? [String: Any])
+        #expect(drained["later"] as? Bool == true)
+        drained = try #require(try await start("senderDrain", #"{"sender": "test-fleet"}"#)["ok"] as? [String: Any])
+        #expect(drained["later"] as? Bool == false)
+        #expect(((drained["now"] as? [String: Any])?["messages"] as? [Any])?.isEmpty == true)
+        #expect(await host.said == ["m1", "m1", "m2"])
+        let saves = await host.saves
+        #expect(saves["outbox"] ?? 0 >= 8 && saves["tries"] == 3)
+        #expect(await host.owners == ["test-fleet"])
+        #expect(try await start("senderClose", #"{"sender": "test-fleet"}"#)["ok"] as? Bool == true)
+    }
+
+    @Test func startsThatMakeNoSenseAreErrorsNotCrashes() async throws {
+        for method in ["sessions", "timeline", "senderOpen", "senderChange", "senderDrain", "senderClose", ""] {
+            for input in ["", "[]", "{}", #"{"sender": 5}"#, #"{"sender": "", "base": "x"}"#, #"{"sender": "nobody", "op": {"kind": "sideways"}}"#] {
+                let out = await Facade.start(method, Data(input.utf8)) { _ in (200, Data()) }
+                let answer = try #require(try JSONSerialization.jsonObject(with: out) as? [String: Any])
+                #expect(answer["ok"] != nil || answer["error"] != nil, "\(method) \(input)")
+            }
+        }
+    }
+}
+
+/// A host that answers from a script and counts what it's asked to keep.
+private actor Host {
+    private var answers: [(Int, String)?] = []
+    var said: [String] = []
+    var saves: [String: Int] = [:]
+    var owners: Set<String> = []
+
+    func script(_ answers: [(Int, String)?]) { self.answers = answers }
+
+    func answer(_ request: HostRequest) throws -> (status: Int, body: Data) {
+        struct NoAnswer: Error {}
+        struct Said: Decodable { var messageId: String }
+        switch request.kind {
+        case "save":
+            saves[request.name ?? "", default: 0] += 1
+            owners.insert(request.owner ?? "")
+            return (200, Data())
+        case "http":
+            said.append((try? JSONDecoder().decode(Said.self, from: request.body ?? Data()))?.messageId ?? "?")
+            guard !answers.isEmpty, let answer = answers.removeFirst() else { throw NoAnswer() }
+            return (answer.0, Data(answer.1.utf8))
+        default: return (404, Data())
+        }
+    }
 }

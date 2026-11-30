@@ -47,11 +47,22 @@ class HttpAnswer(val status: Int, val body: ByteArray)
 /** A refusal from the core: `kind` is one of its error names (`signedOut`, `nodeOffline`, `badInput`, …). */
 class CoreError(val kind: String, message: String?, val temporary: Boolean) : Exception(message ?: kind)
 
+/** Where the core keeps what must outlive the app (a sender's outbox, its last tries) and finds a message's pictures. */
+interface Store {
+    /** Keeps `bytes` under `owner` and `name`, written before it returns. */
+    suspend fun save(owner: String, name: String, bytes: ByteArray)
+
+    /** The bytes kept under `owner` and `name`, or null. */
+    suspend fun read(owner: String, name: String): ByteArray?
+}
+
 /**
  * The phone app's shared core. `http` sends a request to the control plane (adding the device's token) and returns
- * its answer, or null when none came: OkHttp or Ktor in an app, anything in a test.
+ * its answer, or null when none came: OkHttp or Ktor in an app, anything in a test. `store` is needed for senders.
  */
-class FleetlayerCore(private val base: String, private val http: suspend (HttpRequest) -> HttpAnswer?) : Host {
+class FleetlayerCore(
+    private val base: String, private val store: Store? = null, private val http: suspend (HttpRequest) -> HttpAnswer?,
+) : Host {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val calls = ConcurrentHashMap<Long, (ByteArray) -> Unit>()
     private val nextCall = AtomicLong()
@@ -64,7 +75,10 @@ class FleetlayerCore(private val base: String, private val http: suspend (HttpRe
     fun call(method: String, input: JsonObject): JsonElement =
         unwrap(Native.call(method.toByteArray(), input.toString().toByteArray()))
 
-    /** A call to the control plane (`sessions`, `timeline`): the core decides the requests, `http` carries them. */
+    /**
+     * A call to the control plane (`sessions`, `timeline`) or to a sender (`senderOpen`, `senderChange`, `senderDrain`,
+     * `senderClose`): the core decides the requests, `http` carries them.
+     */
     suspend fun start(method: String, input: JsonObject): JsonElement {
         val id = nextCall.incrementAndGet()
         val asked = JsonObject(input + ("base" to JsonPrimitive(base)))
@@ -81,15 +95,19 @@ class FleetlayerCore(private val base: String, private val http: suspend (HttpRe
     override fun send(requestId: Long, meta: ByteArray, body: ByteArray?) {
         // Called on one of Swift's threads: whatever goes wrong here, the request is answered ("none came"), or the
         // call that asked for it would wait for ever.
-        val request = runCatching {
-            val m = Json.parseToJsonElement(meta.decodeToString()).jsonObject
-            HttpRequest(
-                m.getValue("method").jsonPrimitive.content, m.getValue("url").jsonPrimitive.content,
-                m["contentType"]?.jsonPrimitive?.content, body)
-        }.getOrNull()
-        if (request == null) return Native.answer(requestId, -1, null)
+        val m = runCatching { Json.parseToJsonElement(meta.decodeToString()).jsonObject }.getOrNull()
+        fun text(key: String) = runCatching { m?.get(key)?.jsonPrimitive?.content }.getOrNull()
         scope.launch {
-            val answer = runCatching { http(request) }.getOrNull()
+            val answer = runCatching {
+                when (text("kind")) {
+                    "http" -> http(HttpRequest(text("method")!!, text("url")!!, text("contentType"), body))
+                    "save" -> store?.let { it.save(text("owner")!!, text("name")!!, body ?: ByteArray(0)); HttpAnswer(200, ByteArray(0)) }
+                    "read" -> HttpAnswer(404, ByteArray(0)).let { none ->
+                        store?.read(text("owner")!!, text("name")!!)?.let { HttpAnswer(200, it) } ?: none
+                    }
+                    else -> null
+                }
+            }.getOrNull()
             Native.answer(requestId, answer?.status ?: -1, answer?.body)
         }
     }

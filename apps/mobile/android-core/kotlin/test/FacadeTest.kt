@@ -64,6 +64,12 @@ fun main(args: Array<String>) = runBlocking<Unit> {
     Native.call("spoken".toByteArray(), """{"text": "x"}""".toByteArray())
     val loaded = (System.nanoTime() - loading) / 1e6
     val seen = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val said = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val kept = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    val store = object : Store {
+        override suspend fun save(owner: String, name: String, bytes: ByteArray) { kept["$owner/$name"] = bytes }
+        override suspend fun read(owner: String, name: String) = kept["$owner/$name"]
+    }
     // A control plane on this machine: plain sockets and HttpURLConnection, which a JVM and Android both have.
     val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     thread(isDaemon = true) {
@@ -73,15 +79,21 @@ fun main(args: Array<String>) = runBlocking<Unit> {
                 val lines = it.getInputStream().bufferedReader()
                 val (method, target) = lines.readLine().split(" ")
                 var token: String? = null
+                var length = 0
                 while (true) {
                     val line = lines.readLine()
                     if (line.isNullOrEmpty()) break
                     if (line.startsWith("Authorization:", ignoreCase = true)) token = line.substringAfter(":").trim()
+                    if (line.startsWith("Content-Length:", ignoreCase = true)) length = line.substringAfter(":").trim().toInt()
                 }
+                // What was posted (ASCII in this test, so characters are bytes).
+                val posted = CharArray(length).also { chars -> var at = 0; while (at < length) at += lines.read(chars, at, length - at) }
+                if (length > 0) said += String(posted)
                 seen += "$method $target $token"
                 val (status, body) = when (target.substringBefore("?")) {
                     "/v1/fleet" -> 200 to FLEET
                     "/v1/sessions/timeline" -> 200 to PAGE
+                    "/v1/sessions/say" -> 200 to "{}"
                     else -> 401 to """{"error": "unauthorized"}"""
                 }
                 val bytes = body.toByteArray()
@@ -90,7 +102,7 @@ fun main(args: Array<String>) = runBlocking<Unit> {
             }
         }
     }
-    val core = FleetlayerCore("http://127.0.0.1:${server.localPort}/") { request ->
+    val core = FleetlayerCore("http://127.0.0.1:${server.localPort}/", store) { request ->
         withContext(Dispatchers.IO) {
             val asked = URL(request.url).openConnection() as HttpURLConnection
             asked.requestMethod = request.method
@@ -175,6 +187,21 @@ fun main(args: Array<String>) = runBlocking<Unit> {
         "GET /v1/fleet Bearer device-token", "GET /v1/sessions/timeline?to=planning@server&after=900 Bearer device-token"))
     val refused = runCatching { core.start("nothing", buildJsonObject {}) }.exceptionOrNull() as? CoreError
     expect("an error crosses as its kind", refused?.kind == "unknownMethod")
+
+    // 6. A sender: the core's own Sender kept open between calls, sending through Kotlin's HTTP and saving the
+    // outbox through Kotlin's store around every try.
+    core.start("senderOpen", buildJsonObject { put("sender", "fleet-1") })
+    for (id in listOf("m1", "m2")) core.start("senderChange", buildJsonObject {
+        put("sender", "fleet-1")
+        put("op", Json.parseToJsonElement("""{"kind": "enqueue", "id": "$id", "to": "planning@server", "text": "$id", "createdAtMs": 1}"""))
+    })
+    val drained = core.start("senderDrain", buildJsonObject { put("sender", "fleet-1") }).jsonObject
+    expect("both messages went, in order, nothing to try later", drained.getValue("later").jsonPrimitive.content == "false" &&
+        said.map { Json.parseToJsonElement(it).jsonObject.getValue("messageId").jsonPrimitive.content } == listOf("m1", "m2") &&
+        seen.takeLast(2) == List(2) { "POST /v1/sessions/say Bearer device-token" })
+    expect("the outbox was saved through the store, empty now", kept["fleet-1/outbox"]?.decodeToString()?.contains("m1") == false &&
+        kept.containsKey("fleet-1/tries"))
+    core.start("senderClose", buildJsonObject { put("sender", "fleet-1") })
 
     // How long calls take once loaded.
     val big = buildJsonObject { put("fleet", fleet); put("grouping", "machine") }

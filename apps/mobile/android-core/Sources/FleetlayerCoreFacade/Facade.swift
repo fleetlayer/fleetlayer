@@ -10,19 +10,36 @@ import Foundation
 //
 // `call` is for the rules that need nothing but their input (arranging the list, a timeline page, the outbox).
 // `start` is for what asks the control plane: the core's own `Client` runs, and the HTTP itself is done by whoever
-// loaded the facade (Kotlin, with its own HTTP library, certificates and proxy settings).
+// loaded the facade (Kotlin, with its own HTTP library, certificates and proxy settings). It also has the senders,
+// which keep the outbox saved through the host.
 
-/// One HTTP request for the host to carry. The host adds the `Authorization` header: the token never comes here.
+/// Something the core asks of the host, which answers with a status and bytes:
+/// - `http`: an HTTP request to carry (`method`, `url`, `contentType`, the body). The host adds the `Authorization`
+///   header: the token never comes here.
+/// - `save`: bytes to keep under `owner` and `name`, written before it answers (200 when they are).
+/// - `read`: the bytes kept under `owner` and `name` (200 with them; anything else when there are none).
 public struct HostRequest: Sendable, Encodable {
-    public var method: String
-    public var url: String
+    public var kind: String
+    public var method: String?
+    public var url: String?
     public var contentType: String?
+    public var owner: String?
+    public var name: String?
     public var body: Data?
 
-    private enum CodingKeys: String, CodingKey { case method, url, contentType }
+    public init(
+        kind: String = "http", method: String? = nil, url: String? = nil, contentType: String? = nil, owner: String? = nil,
+        name: String? = nil, body: Data? = nil
+    ) {
+        (self.kind, self.method, self.url, self.contentType) = (kind, method, url, contentType)
+        (self.owner, self.name, self.body) = (owner, name, body)
+    }
+
+    private enum CodingKeys: String, CodingKey { case kind, method, url, contentType, owner, name }
 }
 
-/// The host's HTTP: the answer's status and body, or a throw when none came.
+/// The host's side: the answer's status and body, or a throw when none came. A sender keeps it for as long as it's
+/// open, past the end of the call that opened it.
 public typealias HostSend = @Sendable (HostRequest) async throws -> (status: Int, body: Data)
 
 public enum Facade {
@@ -73,6 +90,26 @@ public enum Facade {
                 }
                 let page = try await client(asked.base, send).timeline(to, request, tail: asked.tail)
                 return ok(apply(page, for: request, to: asked))
+            case "senderOpen":
+                let asked = try read(SenderAsk.self, input)
+                let sender = try await Senders.shared.open(try asked.named(), base: asked.base, outbox: asked.outbox, send)
+                return ok(now(await sender.outbox))
+            case "senderChange":
+                let asked = try read(SenderAsk.self, input)
+                guard let op = asked.op else { throw Failure(kind: "badInput", message: "no change") }
+                // Tried on an empty outbox first: a change that can't be read is refused before anything is touched.
+                var scratch = Outbox()
+                try apply(op, to: &scratch)
+                let sender = try await Senders.shared.named(try asked.named())
+                await sender.change { try? apply(op, to: &$0) }
+                return ok(now(await sender.outbox))
+            case "senderDrain":
+                let sender = try await Senders.shared.named(try read(SenderAsk.self, input).named())
+                let later = await sender.drain()
+                return ok(Drained(later: later, now: now(await sender.outbox)))
+            case "senderClose":
+                await Senders.shared.close(try read(SenderAsk.self, input).named())
+                return ok(true)
             default: throw Failure(kind: "unknownMethod", message: method)
             }
         } catch let error as APIError {
@@ -309,7 +346,7 @@ private func shown(_ timeline: Timeline, change: Conversation.Change?, _ asked: 
 // MARK: - The outbox
 
 private struct OutboxAsk: Decodable {
-    struct Op: Decodable {
+    struct Op: Decodable, Sendable {
         /// `enqueue` (id, to, text, createdAtMs, images), `sending` (id), `record` (id, status, body: what
         /// `POST /v1/sessions/say` answered; a status below zero when no answer came), `recover`, `sendAnyway`
         /// (id, newID), `skipAhead` (id), `edit` (id, text), `discard` (id), or `show`.
@@ -349,7 +386,11 @@ private struct OutboxNow: Encodable {
 
 private func outbox(_ asked: OutboxAsk) throws -> OutboxNow {
     var outbox = asked.outbox ?? Outbox()
-    let op = asked.op
+    try apply(asked.op, to: &outbox)
+    return now(outbox)
+}
+
+private func apply(_ op: OutboxAsk.Op, to outbox: inout Outbox) throws {
     func id() throws -> String {
         guard let id = op.id else { throw Failure(kind: "badInput", message: "\(op.kind) needs an id") }
         return id
@@ -372,6 +413,9 @@ private func outbox(_ asked: OutboxAsk) throws -> OutboxNow {
     case "show": break
     default: throw Failure(kind: "badInput", message: "no outbox change called \(op.kind)")
     }
+}
+
+private func now(_ outbox: Outbox) -> OutboxNow {
     func message(_ m: OutboxMessage) -> OutboxNow.Message {
         let (state, why): (String, String?) =
             switch m.state {
@@ -389,6 +433,64 @@ private func outbox(_ asked: OutboxAsk) throws -> OutboxNow {
         messages: outbox.messages.map(message))
 }
 
+// MARK: - Senders
+
+// A sender is the one part that lives on between calls: the core's own `Sender`, which sends each session's messages
+// in order, one at a time, and has the outbox saved before a message goes out and after its answer. The host opens
+// one per fleet, hands every change to it (`senderChange`, with the outbox's changes), and calls `senderDrain` when
+// there may be something to send. It never holds the outbox itself: what `save` gives it is only for the next start.
+
+private struct SenderAsk: Decodable {
+    /// The host's name for it (one per fleet); `save` and `read` come back with it as `owner`.
+    var sender: String?
+    var base: String?
+    /// What was saved last time (nothing yet: left out).
+    var outbox: Outbox?
+    var op: OutboxAsk.Op?
+
+    func named() throws -> String {
+        guard let sender, !sender.isEmpty else { throw Failure(kind: "badInput", message: "no sender") }
+        return sender
+    }
+}
+
+private struct Drained: Encodable {
+    /// Something is left to try again after a wait (a busy session, a node offline, no answer).
+    var later: Bool
+    var now: OutboxNow
+}
+
+private actor Senders {
+    static let shared = Senders()
+    private var held: [String: Sender<HostTransport>] = [:]
+
+    /// The sender of this name, made when there isn't one. One that's open keeps its own outbox: it's newer than
+    /// anything the host could hand over.
+    func open(_ name: String, base: String?, outbox: Outbox?, _ send: @escaping HostSend) async throws -> Sender<HostTransport> {
+        if let sender = held[name] { return sender }
+        @Sendable func keep(_ what: String, _ value: some Encodable & Sendable) async {
+            guard let bytes = try? JSONEncoder().encode(value) else { return }
+            _ = try? await send(HostRequest(kind: "save", owner: name, name: what, body: bytes))
+        }
+        let sender = Sender(try client(base, send), outbox: outbox ?? Outbox()) { await keep("outbox", $0) }
+        held[name] = sender
+        await sender.pictures { picture in
+            guard let answer = try? await send(HostRequest(kind: "read", owner: name, name: picture)), answer.status == 200
+            else { return nil }
+            return answer.body
+        }
+        await sender.report { await keep("tries", $0) }
+        return sender
+    }
+
+    func named(_ name: String) throws -> Sender<HostTransport> {
+        guard let sender = held[name] else { throw Failure(kind: "badInput", message: "no sender called \(name) is open") }
+        return sender
+    }
+
+    func close(_ name: String) { held[name] = nil }
+}
+
 // MARK: - The control plane, through the host's HTTP
 
 private struct HostTransport: Transport {
@@ -399,7 +501,7 @@ private struct HostTransport: Transport {
         // The core's own URL rules (its paths, its query encoding); the token is the host's to add.
         try await carry(
             HostRequest(
-                method: request.method, url: request.url(base: base).absoluteString,
+                kind: "http", method: request.method, url: request.url(base: base).absoluteString,
                 contentType: request.body == nil ? nil : "application/json", body: request.body))
     }
 }
