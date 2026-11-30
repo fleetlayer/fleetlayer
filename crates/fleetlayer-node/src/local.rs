@@ -219,7 +219,8 @@ impl Local {
                 };
                 peer.request::<_, Value>(m, &p).await
             }
-            "node/endpoints" | "node/endpoint_config" => {
+            "node/parser_test" => crate::parsers::test(&p).await,
+            "node/endpoints" | "node/endpoint_config" | "node/endpoint_parser" => {
                 let peer =
                     node.link.peer().await.ok_or_else(|| {
                         RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
@@ -231,6 +232,9 @@ impl Local {
                 let caller = format!("{caller}@{}", node.name);
                 if method == "node/endpoints" {
                     return peer.request::<_, Value>(l::method::ENDPOINTS, &json!({"caller": caller})).await;
+                }
+                if method == "node/endpoint_parser" {
+                    return crate::parsers::local(node, &peer, &caller, &p).await;
                 }
                 let endpoint = p["endpoint"].as_str().ok_or_else(|| RpcError::invalid_params("endpoint"))?;
                 let req = l::EndpointConfigRequest {

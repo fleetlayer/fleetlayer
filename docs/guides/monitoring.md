@@ -237,7 +237,8 @@ resolution comes through.
 its project's slug.
 
 ```sh
-fleetlayer-control endpoint add --label sentry --channel errors --reader sentry --secret-file sentry-client-secret
+fleetlayer-control endpoint add --label sentry --channel errors --reader sentry --secret-file sentry-client-secret \
+  --owner server    # the node whose agents may change its settings
 ```
 
 In Sentry, create an internal integration (Settings, Developer Settings) with the endpoint's URL as its Webhook URL,
@@ -259,7 +260,8 @@ fleetlayer-control fallback errors errors@server     # a session for projects no
 `<owner/repo>@<branch>`.
 
 ```sh
-fleetlayer-control endpoint add --label circleci --channel ci --reader circleci --secret-file circleci-secret
+fleetlayer-control endpoint add --label circleci --channel ci --reader circleci --secret-file circleci-secret \
+  --owner server
 ```
 
 In the project's settings, add a webhook (Project Settings, Webhooks) with the endpoint's URL, the secret from
@@ -274,6 +276,10 @@ fleetlayer subscribe ci --subject example-org/app@main
 
 A filter on `pipeline.trigger.type=schedule` keeps only scheduled runs. The [events reference](../events.md#webhooks-a-senders-deliveries-as-events)
 has every setting.
+
+**Any other sender** (Gatus's custom alerts, Argo CD's notifications, a vendor's status page): its JSON works with
+filters and templates, and when that isn't enough, the agent that owns the endpoint writes a small parser for it
+and attaches it, with no release: [Write a parser for a webhook sender](webhook-parsers.md).
 
 **A chat room your monitors already post to** (a Matrix room that people read too) works as a channel without a
 second webhook: the [Matrix plugin](../plugins/matrix.md) publishes each message in the room on a channel, routes

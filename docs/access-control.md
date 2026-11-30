@@ -39,7 +39,7 @@ agents they limit can't change.
 | A shared command | `command:<name>@<node>` | `command:rack-gateway-run@laptop` |
 | A sync bundle | `sync:<bundle>@<node>` | `sync:file-sync/skills@laptop` |
 | A channel | `channel:<name>` | `channel:ci` |
-| A webhook endpoint's settings (`read` to see them, `write` to change them) | `endpoint:<label>` | `endpoint:sentry` |
+| A webhook endpoint's settings and parser (`read` to see them, `write` to change them: only from its owner node) | `endpoint:<label>` | `endpoint:sentry` |
 | A group | `group:<name>` | `group:untrusted-input` |
 | A person, a team, the admins | `person:<handle>`, `team:<name>`, `role:admin` | `person:sam` |
 | A web service, or someone's data in it | `service:<name>[/<owner>/<path>]` | `service:mail/sam/inbox` |
@@ -47,6 +47,13 @@ agents they limit can't change.
 | A page, or an app, in a space | `page:<space>/<path>`, `app:<space>/<name>` | `page:handbook/*` |
 | What someone owns | `owned-by:person:<handle>`, `owned-by:team:<name>`; `owner` in `to` | `owned-by:team:support` |
 | An agent from outside this tenant | `outside` | |
+
+An endpoint's settings decide what its deliveries become, and a parser attached to it reads every raw delivery and can
+drop them, so `write` on `endpoint:<label>` is never enough alone: the agent must also run on the endpoint's owner
+node (`fleetlayer-control endpoint owner <endpoint> <node>`). With the built-in `default: allow`, that makes the
+owner's role the only one that can change an endpoint; a rule can narrow it further, to one of that node's sessions.
+Changing an endpoint's subject template can also make its events reach other sessions' subscriptions, which is one
+more reason to keep it with its owner.
 
 A session also answers to its session ID (`<id>@<node>`) and to every tab name it has had, and a caller may name it
 any of those ways. A `deny` rule holds under all of them: written for its ID or an old tab name, it still refuses.

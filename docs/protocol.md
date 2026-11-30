@@ -855,6 +855,68 @@ An event source that can go quiet (a lost connection to the room or mailbox it r
 `_fleetlayer.dev/plugin/status` ([section 10](#10-what-plugins-can-ask-the-node)), so the
 node's health shows it.
 
+### Webhook parsers: a node reads a delivery for an endpoint
+
+A webhook endpoint's deliveries are read by a built-in reader in the control plane ([Events](events.md#webhooks-a-senders-deliveries-as-events)),
+or by a **parser**: an executable an agent wrote, which runs on the node that holds it, never in the control plane.
+
+```
+sender ──POST──▶ control plane: path secret, signature, rate limit, filters ──▶ 200 to the sender
+                       │
+                       └─ link/parse ─▶ node that holds the parser ─▶ runs it ─▶ {events}
+                                                                                   │
+                 control plane: checks each event, forces the channel, publishes ◀─┘
+```
+
+- **Where it lives:** `~/.local/state/fleetlayer/parsers/<endpoint id>/parser` on that node, executable by its Unix
+  user only, in a folder of its own (its working directory). `fleetlayer endpoint parser set <endpoint> <file>`
+  copies it there and sets the endpoint's `parser: {node}`. It moves with the node's state.
+- **Who may attach one:** a session on the endpoint's owner node (`fleetlayer-control endpoint owner <endpoint>
+  <node>`) whose `write` on `endpoint:<label>` the access policy allows; the parser always runs on the node that
+  attaches it. A parser reads raw payloads and can drop them, so only the endpoint's own role can point it anywhere.
+- **The sender's answer comes first.** The control plane answers 200 once the path secret, signature and filters
+  pass, then asks the node: senders give up after a few seconds and retry or disable the hook.
+- **`link/parse`**, control plane → node, `ParseRequest` → `ParseResult`, at most 20 seconds:
+
+  ```json
+  {"endpoint": {"id": "e7k2…", "label": "uptime", "channel": "alerts"},
+   "headers": {"content-type": "application/json", "user-agent": "Gatus/5"},
+   "query": {"subject": "db"},
+   "body": {"endpoint": "api", "status": "TRIGGERED"},
+   "receivedAt": "2026-12-01T09:12:03Z"}
+  ```
+
+  Header names are lower case; `authorization`, `proxy-authorization` and `cookie` are left out. `body` is the JSON
+  the sender sent, or its text. The endpoint's URL and its secrets are never in it: the path secret is replaced by
+  `[redacted]` wherever the sender echoed it.
+- **Running it:** the node writes that JSON to the parser's stdin, with its folder as the working directory and an
+  environment cleared but for `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TZ`, `TMPDIR` and
+  `FLEETLAYER_ENDPOINT` (the endpoint's label). It runs as the node's Unix user, the same user its agents run as, so
+  it gains nothing they don't have; where a role's [network rules](egress.md) are on, they apply to it. It's stopped
+  with its whole process group after 10 seconds.
+- **Its output:** one JSON object per line, one event each; blank lines are skipped:
+
+  ```json
+  {"summary": "[TRIGGERED] api is down", "subject": "api", "kind": "gatus.triggered", "repeatKey": "…", "body": {}}
+  ```
+
+  `summary` (one line, up to 1000 characters) is required; `subject`, `kind` (letters, digits, `.`, `_`, `-`;
+  `webhook` when left out) and `repeatKey` are one line of up to 200 characters; `body` is any JSON up to 64 KiB. Any
+  other field is refused (a parser can't choose a channel). At most 50 events, 1 MiB of output. **Printing nothing
+  drops the delivery.**
+- **What the control plane does with them:** checks each again, publishes it on the endpoint's channel from source
+  `<label> webhook (parser on <node>)`, makes its repeat key the endpoint's (`<endpoint id>:<key>`), and replaces the
+  path secret wherever it appears. Like every webhook event, it reaches sessions as outside data.
+- **When it fails** (its node isn't linked, it can't start, exits non-zero, runs too long, prints too much or a line
+  that isn't an event), the generic reader's summary goes out in its place, `(parser failed: <why>) <summary>`, with
+  `{parserError, parserNode}` as its body and never the delivery's body: raw payloads reach subscribers only through
+  a parser. The endpoint keeps a count of deliveries read, dropped and failed, and the last error
+  (`fleetlayer endpoint parser show`, `fleetlayer endpoints`).
+- **Limits:** four deliveries per endpoint run at once and sixteen more wait; past that the generic reader stands in,
+  so a burst can't start dozens of processes on a small node.
+- **Health:** the control plane's `/healthz` reports degraded while an endpoint's parser failed within the last hour,
+  or when it has had deliveries for a day and dropped every one (a parser that prints nothing silences its alerts).
+
 ## 7. Actions: the runner role
 
 Not built yet: the node accepts the `action` role in a plugin's `initialize` answer, but nothing sends or handles the

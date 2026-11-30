@@ -19,6 +19,7 @@ mod mcp_http;
 mod mcp_server;
 mod me;
 mod pages;
+mod parsers;
 mod plugins;
 mod readings;
 mod says;

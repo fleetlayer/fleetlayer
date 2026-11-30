@@ -1471,6 +1471,54 @@ enum EndpointCommand {
         #[arg(long)]
         repeat_key: Option<String>,
     },
+    /// A parser you write for a sender no reader knows: an executable that reads each delivery as JSON on stdin and
+    /// prints one JSON line per event. It runs on this machine.
+    Parser {
+        #[command(subcommand)]
+        command: ParserCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ParserCommand {
+    /// Copy the file in as the endpoint's parser, on this machine, and point the endpoint at it.
+    Set {
+        /// Its label or ID.
+        endpoint: String,
+        file: PathBuf,
+    },
+    /// The endpoint's parser: where it runs, what it has read, dropped and failed on, its last error.
+    Show { endpoint: String },
+    /// Run a parser file on a sample delivery here, as the endpoint would: the events it prints, or why it failed.
+    Test {
+        file: PathBuf,
+        /// A file holding a delivery's body as the sender sends it.
+        sample: PathBuf,
+        /// A request header, `name=value`; repeat for more.
+        #[arg(long = "header")]
+        headers: Vec<String>,
+        /// A query parameter, `name=value`.
+        #[arg(long = "query")]
+        query: Vec<String>,
+        /// The endpoint label it sees (`FLEETLAYER_ENDPOINT`).
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Take the parser off the endpoint (its reader reads deliveries again) and delete it here.
+    Unset { endpoint: String },
+}
+
+fn pairs(list: &[String], what: &str) -> anyhow::Result<Value> {
+    let mut out = serde_json::Map::new();
+    for p in list {
+        let (k, v) = p.split_once('=').ok_or_else(|| anyhow::anyhow!("--{what} {p:?} isn't name=value"))?;
+        out.insert(k.trim().to_string(), json!(v));
+    }
+    Ok(Value::Object(out))
+}
+
+fn absolute_path(p: &std::path::Path) -> anyhow::Result<String> {
+    Ok(std::fs::canonicalize(p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?.to_string_lossy().into_owned())
 }
 
 /// One endpoint's settings, a line each.
@@ -1487,6 +1535,21 @@ fn endpoint_settings(e: &Value) -> Vec<String> {
         if let Some(v) = c[k].as_str() {
             out.push(format!("{name}: {v}"));
         }
+    }
+    if let Some(n) = c["parser"]["node"].as_str() {
+        let st = &e["parserStats"];
+        out.push(format!(
+            "parser on {n}: {} read, {} dropped, {} failed",
+            st["runs"].as_i64().unwrap_or(0),
+            st["drops"].as_i64().unwrap_or(0),
+            st["errors"].as_i64().unwrap_or(0)
+        ));
+        if let Some(err) = st["lastError"].as_str() {
+            out.push(format!("last error: {err}"));
+        }
+    }
+    if let Some(o) = e["owner"].as_str() {
+        out.push(format!("owner: {o}"));
     }
     out
 }
@@ -1945,6 +2008,69 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
                 for l in endpoint_settings(&e) {
                     println!("    {l}");
+                }
+            }
+        }
+        Command::Endpoint { command: EndpointCommand::Parser { command } } => {
+            let (method, args) = match &command {
+                ParserCommand::Test { file, sample, headers, query, label } => (
+                    "node/parser_test",
+                    json!({"file": absolute_path(file)?, "sample": absolute_path(sample)?, "headers": pairs(headers, "header")?,
+                        "query": pairs(query, "query")?, "label": label}),
+                ),
+                ParserCommand::Set { endpoint, file } => (
+                    "node/endpoint_parser",
+                    json!({"endpoint": endpoint, "action": "set", "file": absolute_path(file)?, "caller": caller()}),
+                ),
+                ParserCommand::Show { endpoint } => {
+                    ("node/endpoint_parser", json!({"endpoint": endpoint, "action": "show", "caller": caller()}))
+                }
+                ParserCommand::Unset { endpoint } => {
+                    ("node/endpoint_parser", json!({"endpoint": endpoint, "action": "unset", "caller": caller()}))
+                }
+            };
+            let v: Value = peer.request(method, &args).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            match command {
+                ParserCommand::Test { .. } => {
+                    if let Some(e) = v["error"].as_str() {
+                        anyhow::bail!("the parser failed: {e}");
+                    }
+                    let events = v["events"].as_array().cloned().unwrap_or_default();
+                    if events.is_empty() {
+                        println!("It printed nothing: the endpoint would drop this delivery.");
+                    }
+                    for e in events {
+                        println!("{e}");
+                    }
+                }
+                ParserCommand::Set { .. } => {
+                    println!(
+                        "Installed at {}; deliveries to {} are now read by it.",
+                        v["installed"].as_str().unwrap_or("?"),
+                        v["endpoint"]["label"].as_str().unwrap_or("?")
+                    );
+                }
+                ParserCommand::Unset { .. } => {
+                    println!(
+                        "{} reads deliveries with its reader again.",
+                        v["endpoint"]["label"].as_str().unwrap_or("?")
+                    );
+                }
+                ParserCommand::Show { .. } => {
+                    let e = &v["endpoint"];
+                    if e["config"]["parser"].is_null() {
+                        println!("{} has no parser.", e["label"].as_str().unwrap_or("?"));
+                    }
+                    for l in endpoint_settings(e) {
+                        println!("{l}");
+                    }
+                    if let Some(h) = v["here"].as_str() {
+                        println!("file here: {h}");
+                    }
                 }
             }
         }

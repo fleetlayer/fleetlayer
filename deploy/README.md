@@ -65,7 +65,8 @@ SQLite in WAL mode needs its `-shm` file writable even to read.
 - `endpoint add --label <l> --channel <c> [--secret-file <f>] [--reader <r>]`: a webhook endpoint; prints
   `/hooks/<id>/<secret>` once. `endpoint list`; `endpoint secret <id|label> --secret-file <f>|--clear` sets the secret
   its sender signs with (GitHub, Sentry, CircleCI); `endpoint config <id|label>` shows or changes its reader, filters
-  and templates (`docs/events.md`);
+  and templates (`docs/events.md`; `--no-parser` takes an agent's parser off); `endpoint owner <id|label> <node>|--clear`
+  gives its settings and parser to that node's agents (`endpoint add --owner <node>` does it at once);
   `endpoint remove <id>` deletes an endpoint and its secrets (its URL answers 404; the events it brought in stay);
   `endpoint rotate <id>` gives it a new path secret, printed once, keeping its signing secret, and the old URL stops
   working at once (deliveries until the sender is repointed fail; GitHub can redeliver them). For no gap at all, add a

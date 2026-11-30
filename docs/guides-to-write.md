@@ -728,6 +728,16 @@ managers, machines that sleep.
   (`v1=…,v2=…`): check only v1, its latest, to avoid a downgrade. A sender nobody built a reader for gets per-endpoint
   filters and templates (`fleetlayer endpoint config`). Not done: `--commit` subscriptions for CircleCI (`<repo>@<sha>`
   with its runs tracked) are GitHub's only. Written: `docs/guides/monitoring.md` (Sentry, CircleCI), `docs/events.md`.
+- **A webhook sender nobody wrote a reader for.** Every new sender used to need a Fleetlayer release. Solved with
+  agent-written parsers (`docs/guides/webhook-parsers.md`, `docs/protocol.md` "Webhook parsers",
+  `crates/fleetlayer-node/src/parsers.rs`). Design reasons: the parser runs on a node, never in the control plane (it's
+  agent code; the node is the trust boundary), reached by a request (`link/parse`) rather than a hidden channel, so raw
+  payloads are never stored in the event log; the sender is answered before parsing (GitHub gives up after 10 s);
+  four at once per endpoint so a burst can't fork dozens of processes on a small node; a failure falls back to the
+  generic reader's summary without the body; only the endpoint's owner node may attach one, since a parser sees raw
+  payloads and can drop them; `/healthz` reports a parser failing or dropping everything for a day. Footguns: a repeat
+  key like `<name>:down` drops the next outage for 30 days (keys are remembered as long as events are kept); a
+  parser that prints nothing silences alerts; Fleetlayer's default approvals ask before an agent's first `write`.
 - **Signing secrets are the one secret the control plane keeps.** Checking a webhook's HMAC needs the secret in clear,
   so the control plane keeps each endpoint's signing secret (Nathan, 1 Dec 2026, for every sender that signs: GitHub,
   Sentry, CircleCI). Each can only forge a delivery to its own endpoint. They're read from a file at `endpoint add` or

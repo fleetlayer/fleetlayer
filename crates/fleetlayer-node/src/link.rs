@@ -361,6 +361,7 @@ impl Handler for FromControl {
         match method {
             ext::method::PING => Ok(json!({})),
             l::method::SYNC_DELIVER => crate::sync::deliver(&self.node, params(p)?).await,
+            l::method::PARSE => crate::parsers::serve(&self.node, params(p)?).await,
             l::method::TOOL_SERVE => crate::tools::serve(self.node.clone(), params(p)?).await,
             l::method::TERMINAL_SERVE => crate::terminals::serve(self.node.clone(), params(p)?).await,
             l::method::COMMAND_SERVE => crate::commands::serve(self.node.clone(), params(p)?).await,

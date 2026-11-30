@@ -1,0 +1,2 @@
+{"endpoint": "api", "group": "talira", "status": "TRIGGERED", "description": "healthcheck failed 3 times",
+ "url": "https://api.example.com/healthz", "errors": "context deadline exceeded"}

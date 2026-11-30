@@ -554,6 +554,9 @@ struct ConfigArgs {
     /// Remove every filter.
     #[arg(long, conflicts_with = "filters")]
     no_filters: bool,
+    /// Remove the endpoint's parser (agents attach one with `fleetlayer endpoint parser set`).
+    #[arg(long)]
+    no_parser: bool,
     /// The subject template, `{<path>}` filled from the body (an empty string removes it).
     #[arg(long)]
     subject: Option<String>,
@@ -574,12 +577,14 @@ impl ConfigArgs {
             subject: self.subject,
             summary: self.summary,
             repeat_key: self.repeat_key,
+            parser: self.no_parser.then(String::new),
         }
     }
 
     fn is_empty(&self) -> bool {
         !self.clear
             && !self.no_filters
+            && !self.no_parser
             && self.reader.is_none()
             && self.filters.is_empty()
             && self.subject.is_none()
@@ -609,6 +614,18 @@ enum EndpointCommand {
         /// sentry or circleci.
         #[arg(long)]
         reader: Option<String>,
+        /// The node whose agents may change its settings and attach a parser (with `write` on endpoint:<label>).
+        #[arg(long)]
+        owner: Option<String>,
+    },
+    /// Give an endpoint to a node's agents (they may change its settings and attach a parser), or take it back.
+    Owner {
+        /// Its ID or label.
+        endpoint: String,
+        #[arg(conflicts_with = "clear", required_unless_present = "clear")]
+        node: Option<String>,
+        #[arg(long)]
+        clear: bool,
     },
     /// Remove an endpoint: its URL stops working at once. The events it brought in stay.
     Remove {
@@ -963,11 +980,15 @@ async fn main() -> anyhow::Result<()> {
             println!("Removed {name}; its token no longer works.");
             Ok(())
         }
-        Command::Endpoint { command: EndpointCommand::Add { label, channel, secret_file, all_actions, reader } } => {
+        Command::Endpoint {
+            command: EndpointCommand::Add { label, channel, secret_file, all_actions, reader, owner },
+        } => {
             let signing = secret_file.as_deref().map(read_signing_secret).transpose()?;
-            let config = endpoint_config::ConfigChange { reader, ..Default::default() }.apply_to(&Default::default())?;
+            let config = endpoint_config::ConfigChange { reader, ..Default::default() }
+                .apply_to_endpoint(&Default::default(), signing.is_some())?;
             let (e, secret) = db::add_endpoint(&db, t, &label, &channel, signing.as_deref(), all_actions).await?;
             db::set_endpoint_config(&db, t, &e.id, &config).await?;
+            db::set_endpoint_owner(&db, t, &e.id, owner.as_deref()).await?;
             println!("/hooks/{}/{secret}", e.id);
             eprintln!(
                 "Endpoint {label} posts to channel {channel}. The path above holds its secret and isn't shown again."
@@ -977,6 +998,10 @@ async fn main() -> anyhow::Result<()> {
         Command::Endpoint { command: EndpointCommand::Secret { id, secret_file, clear } } => {
             let signing = if clear { None } else { secret_file.as_deref().map(read_signing_secret).transpose()? };
             let e = db::find_endpoint(&db, t, &id).await?;
+            if signing.is_some() {
+                // Refused here rather than leaving an endpoint that refuses every delivery.
+                e.config.validate_for(true)?;
+            }
             db::set_signing_secret(&db, t, &e.id, signing.as_deref()).await?;
             println!(
                 "{}",
@@ -991,12 +1016,25 @@ async fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
+        Command::Endpoint { command: EndpointCommand::Owner { endpoint, node, clear } } => {
+            let e = db::find_endpoint(&db, t, &endpoint).await?;
+            let node = if clear { None } else { node };
+            db::set_endpoint_owner(&db, t, &e.id, node.as_deref()).await?;
+            match node {
+                Some(n) => println!(
+                    "{}'s settings and parser are now {n}'s agents' to change (with `write` on endpoint:{}).",
+                    e.label, e.label
+                ),
+                None => println!("Only you change {}'s settings now.", e.label),
+            }
+            Ok(())
+        }
         Command::Endpoint { command: EndpointCommand::Config { endpoint, change } } => {
             let e = db::find_endpoint(&db, t, &endpoint).await?;
             let config = if change.is_empty() {
                 e.config
             } else {
-                let c = change.change().apply_to(&e.config)?;
+                let c = change.change().apply_to_endpoint(&e.config, e.signed)?;
                 db::set_endpoint_config(&db, t, &e.id, &c).await?;
                 c
             };
@@ -1029,7 +1067,21 @@ async fn main() -> anyhow::Result<()> {
             for e in db::endpoints(&db, t).await? {
                 let signed = if e.signed { "  signed" } else { "" };
                 let reader = e.config.reader.map(|r| format!("  {}", r.name())).unwrap_or_default();
-                println!("{:<18} {:<20} {:<12} {} events{signed}{reader}", e.id, e.label, e.channel, e.event_count);
+                let owner = e.owner.as_deref().map(|o| format!("  owner {o}")).unwrap_or_default();
+                println!(
+                    "{:<18} {:<20} {:<12} {} events{signed}{reader}{owner}",
+                    e.id, e.label, e.channel, e.event_count
+                );
+                if let (Some(p), Some(st)) = (&e.config.parser, &e.parser_stats) {
+                    println!(
+                        "    parser on {}: {} read, {} dropped, {} failed{}",
+                        p.node,
+                        st.runs,
+                        st.drops,
+                        st.errors,
+                        st.last_error.as_deref().map(|e| format!(" (last: {e})")).unwrap_or_default()
+                    );
+                }
             }
             Ok(())
         }

@@ -74,8 +74,23 @@ fleetlayer endpoints                              # the endpoints you may read, 
   them; a template given as `''` is removed.
 - A CircleCI endpoint without filters of its own passes on failures only (`failed`, `error`, `unauthorized`); give it
   filters (`--filter workflow.status=success|failed`) or `endpoint add --all-actions` to hear successes too.
-- Changing them takes `write` on `endpoint:<label>` in the [access policy](access-control.md), seeing them `read`; no
-  person approves each change. The person's own `fleetlayer-control endpoint config` does the same with no policy.
+- Changing them takes an agent on the endpoint's **owner node** (`fleetlayer-control endpoint add --owner <node>`, or
+  `endpoint owner <endpoint> <node>` later) and `write` on `endpoint:<label>` in the [access policy](access-control.md);
+  seeing them takes `read`. An endpoint with no owner is changed only by the person, with `fleetlayer-control
+  endpoint config`, which takes the same flags. Fleetlayer's default approvals ask the person before an agent's
+  first `write` (held 30 days); a fleet with `ask: []` never asks.
+- Settings that would refuse every delivery are refused when they're set: an endpoint with a signing secret can't be
+  pinned to a reader whose sender never signs (generic, Alertmanager).
+- Alertmanager's filters and templates read each alert (`labels.severity`, `annotations.summary`, `status`,
+  `fingerprint`, `receiver`), not the batch, so each alert keeps its own subject and repeat key.
+- A repeat-key template naming a path the delivery doesn't have keeps the reader's own key, and a filled subject or
+  repeat key is cut to 200 characters, a summary to 1000.
+
+**A parser, when settings aren't enough.** An agent on the owner node writes a program in any language that reads
+each delivery and prints its events, tests it on a sample and attaches it, with no release:
+`fleetlayer endpoint parser test|set|show|unset`. It runs on that node, never in the control plane; the sender gets
+its answer first, and a parser that fails is replaced by the generic reader's summary. The guide: [Write a parser for
+a webhook sender](guides/webhook-parsers.md); the protocol: [Webhook parsers](protocol.md#webhook-parsers-a-node-reads-a-delivery-for-an-endpoint).
 
 **Signatures.** `endpoint add --secret-file <f>` (or `endpoint secret <id> --secret-file <f>` later) stores the secret
 the sender signs deliveries with, and from then on a delivery without a signature that verifies is refused with a 401.

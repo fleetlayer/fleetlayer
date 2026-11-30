@@ -58,6 +58,7 @@ export const pages = [
   { file: "sso", group: "Security", label: "Single sign-on, teams and tenants", description: "How sign-in, single sign-on, teams and separate organisations work, for a household, a team or a company." },
   { file: "guides/unattended-agents", group: "Running it", label: "Agents that run while you're away", description: "Keep sessions working overnight: the prompts, sign-ins and folder checks that stop an agent nobody is watching, and how to avoid each." },
   { file: "guides/shared-build-machines", group: "Running it", label: "Many agents, a few build machines", description: "Share one or two build machines among many agents without running them out of memory: slots, limits and a cache." },
+  { file: "guides/webhook-parsers", group: "Running it", label: "Webhook parsers", description: "Have an agent write, test and attach a parser that turns any webhook sender's deliveries into events, with no release." },
   { file: "guides/monitoring", group: "Running it", label: "Monitoring", description: "Watch everything that runs in the background with heartbeats and health checks, and have an agent fix what breaks." },
   { file: "guides/backups", group: "Running it", label: "Backups", description: "Back up what your agents create (notes, pages, sign-ins, databases, history) and check that a restore works." },
   { file: "guides/agents-building-software", group: "Building software", label: "Agents that build software", description: "Avoid the traps agents fall into building and testing code on small always-on machines." },

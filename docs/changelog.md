@@ -31,10 +31,24 @@ Most releases need only the installer or a node's own update. These need more, o
   deliveries that match filters (`--filter workflow.status=failed`) and fills the subject, summary and repeat key from
   templates (`--summary '{monitor.name} is {status}'`). Agents set them for the endpoints the access policy lets them
   `write` (`endpoint:<label>`); `fleetlayer endpoints` lists the ones they may read. ([Events](events.md#webhooks-a-senders-deliveries-as-events))
+- **Agents write parsers for any other sender.** A program in any language that reads a delivery on stdin and prints
+  its events: `fleetlayer endpoint parser test` runs it on a sample, `set` attaches it, `show` says what it read,
+  dropped and failed on. It runs on the node of the agent that attached it, never in the control plane; the sender gets
+  its answer first, four run at once per endpoint, and a failure sends the generic reader's summary marked
+  `(parser failed: …)`. The control plane's `/healthz` reports a parser that failed within the hour or dropped every
+  delivery for a day. ([Write a parser](guides/webhook-parsers.md))
+- **Endpoints have an owner.** Only agents on an endpoint's owner node (`fleetlayer-control endpoint add --owner`,
+  `endpoint owner`) change its settings or attach a parser, besides `write` on `endpoint:<label>`. Endpoint labels are
+  now unique (letters, digits, `-`, `_`, `.`), since the policy grants by label.
+- **Fix:** Alertmanager's filters and templates read each alert, so a repeat-key template no longer drops all but the
+  first alert of a batch; a repeat-key template whose path is missing keeps the reader's key; a CircleCI revision that
+  isn't plain ASCII no longer stops the delivery; any valid `v1=` in `circleci-signature` is accepted; Sentry's repeat
+  keys are the endpoint's; settings that would refuse every delivery are refused when set.
 - **Every sender that signs is checked.** An endpoint's signing secret now covers Sentry (`Sentry-Hook-Signature`) and
   CircleCI (`circleci-signature`) as well as GitHub: once set, an unsigned or wrongly signed delivery is refused.
   `fleetlayer-control endpoint add|secret` take `--secret-file` in place of `--github-secret-file`, and the database
-  column is renamed when the control plane starts (existing GitHub secrets keep working).
+  column is renamed when the control plane starts (existing GitHub secrets keep working). Upgrade the control plane
+  and the nodes together: parsers need both.
 
 ## v0.4.19 (1 December 2026)
 

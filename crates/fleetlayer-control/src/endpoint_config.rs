@@ -1,11 +1,14 @@
 //! An endpoint's own settings, set with a command and stored with it, so a new sender needs no code: which reader reads
 //! its deliveries, filters that keep only the deliveries that match, and templates for the subject, summary and repeat
-//! key of each event. Filters and templates read the delivery's JSON body as the sender sent it.
+//! key of each event, or an agent-written parser on a node in place of all that. Filters and templates read the
+//! delivery's JSON body as the sender sent it, except Alertmanager's, which they read one alert at a time (an alert as
+//! its event's body has it: `labels.severity`, `annotations.summary`, `status`, `receiver`).
 //!
 //! - A filter is `<path>=<value>[|<value>…]` or `<path>!=<value>[|<value>…]`; every filter must match. A path is
 //!   dot-separated keys and array indexes (`pipeline.vcs.branch`, `alerts.0.status`); a missing value is empty.
 //! - A template is text with `{<path>}` placeholders, filled from the body, and `{$date}` (today, UTC). A value that
-//!   isn't text is filled in as JSON; a missing one is empty.
+//!   isn't text is filled in as JSON; a missing one is empty. A filled subject or repeat key is cut to 200
+//!   characters, a summary to 1000.
 
 use fleetlayer_protocol::ext::Event;
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,16 @@ use crate::readers::Reader;
 /// The most filters an endpoint keeps, and the longest template.
 const MAX_FILTERS: usize = 20;
 const MAX_TEMPLATE: usize = 500;
+/// The longest a filled subject or repeat key, and summary, may be.
+const MAX_FILLED: usize = 200;
+const MAX_FILLED_SUMMARY: usize = 1000;
+
+/// Where an endpoint's parser runs: the node that holds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParserRef {
+    pub node: String,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -31,6 +44,10 @@ pub struct EndpointConfig {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat_key: Option<String>,
+    /// An agent-written parser reads each delivery in place of the reader and templates (`docs/protocol.md`,
+    /// "Webhook parsers"); the filters still apply first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parser: Option<ParserRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +77,24 @@ fn valid_path(p: &str) -> bool {
 }
 
 impl EndpointConfig {
+    /// Check every filter and template, so a bad one is refused when it's set rather than ignored later, and refuse
+    /// settings that would refuse every delivery: an endpoint with a signing secret (`signed`) pinned to a reader
+    /// whose sender doesn't sign.
+    pub fn validate_for(&self, signed: bool) -> anyhow::Result<()> {
+        if signed
+            && self.parser.is_none()
+            && let Some(r) = self.reader
+            && !Reader::signs(r)
+        {
+            anyhow::bail!(
+                "the endpoint has a signing secret, and {} deliveries are never signed, so every one would be refused: \
+                 clear the secret first (fleetlayer-control endpoint secret <endpoint> --clear), or pick another reader",
+                r.name()
+            );
+        }
+        self.validate()
+    }
+
     /// Check every filter and template, so a bad one is refused when it's set rather than ignored later.
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(self.filters.len() <= MAX_FILTERS, "at most {MAX_FILTERS} filters");
@@ -91,25 +126,30 @@ impl EndpointConfig {
         })
     }
 
-    /// Apply the templates to an event read from `body`. The repeat key is the endpoint's (`<endpoint id>:<key>`), so
-    /// two endpoints on one channel never take each other's for a repeat.
+    /// Apply the templates to an event read from `body`. A subject or summary that fills to nothing keeps the
+    /// reader's, and so does a repeat key with a path the body doesn't have (or it would match every such delivery).
+    /// The repeat key is the endpoint's (`<endpoint id>:<key>`), so two endpoints on one channel never take each
+    /// other's for a repeat.
     pub fn apply(&self, endpoint_id: &str, body: Option<&Value>, e: &mut Event) {
         let null = Value::Null;
         let b = body.unwrap_or(&null);
         if let Some(t) = &self.subject {
-            let s = fill(t, b);
-            if !s.trim().is_empty() {
-                e.subject = Some(s.trim().to_string());
+            let (s, _) = fill(t, b);
+            if !s.is_empty() {
+                e.subject = Some(cut(&s, MAX_FILLED));
             }
         }
         if let Some(t) = &self.summary {
-            let s = fill(t, b);
-            if !s.trim().is_empty() {
-                e.summary = s.trim().to_string();
+            let (s, _) = fill(t, b);
+            if !s.is_empty() {
+                e.summary = cut(&s, MAX_FILLED_SUMMARY);
             }
         }
         if let Some(t) = &self.repeat_key {
-            e.dedupe_key = Some(format!("{endpoint_id}:{}", fill(t, b)));
+            let (k, missing) = fill(t, b);
+            if !missing && !k.is_empty() {
+                e.dedupe_key = Some(format!("{endpoint_id}:{}", cut(&k, MAX_FILLED)));
+            }
         }
     }
 
@@ -126,6 +166,9 @@ impl EndpointConfig {
             if let Some(v) = v {
                 out.push(format!("{k}: {v}"));
             }
+        }
+        if let Some(p) = &self.parser {
+            out.push(format!("parser: on {}", p.node));
         }
         out
     }
@@ -150,10 +193,20 @@ pub struct ConfigChange {
     pub summary: Option<String>,
     #[serde(default)]
     pub repeat_key: Option<String>,
+    /// The node that holds the endpoint's parser; `""` removes it.
+    #[serde(default)]
+    pub parser: Option<String>,
 }
 
 impl ConfigChange {
+    /// The settings after this change, checked as [`EndpointConfig::validate`] does.
+    #[cfg(test)]
     pub fn apply_to(&self, cur: &EndpointConfig) -> anyhow::Result<EndpointConfig> {
+        self.apply_to_endpoint(cur, false)
+    }
+
+    /// The settings after this change to an endpoint, `signed` when it has a signing secret.
+    pub fn apply_to_endpoint(&self, cur: &EndpointConfig, signed: bool) -> anyhow::Result<EndpointConfig> {
         let mut c = if self.clear { EndpointConfig::default() } else { cur.clone() };
         if let Some(r) = &self.reader {
             c.reader = match r.as_str() {
@@ -174,7 +227,14 @@ impl ConfigChange {
         set(&self.subject, &mut c.subject);
         set(&self.summary, &mut c.summary);
         set(&self.repeat_key, &mut c.repeat_key);
-        c.validate()?;
+        if let Some(n) = &self.parser {
+            anyhow::ensure!(
+                n.is_empty() || n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')),
+                "{n:?} isn't a node name"
+            );
+            c.parser = (!n.is_empty()).then(|| ParserRef { node: n.clone() });
+        }
+        c.validate_for(signed)?;
         Ok(c)
     }
 }
@@ -213,7 +273,31 @@ fn placeholders(t: &str) -> Vec<&str> {
     out
 }
 
-fn fill(t: &str, body: &Value) -> String {
+/// At most `max` characters, `…` marking a cut.
+fn cut(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max - 1).collect::<String>()) }
+}
+
+/// Whether `path` names a value in `v` (null counts as missing).
+fn present(v: &Value, path: &str) -> bool {
+    let mut cur = v;
+    for k in path.split('.') {
+        let next = match cur {
+            Value::Object(o) => o.get(k),
+            Value::Array(a) => k.parse::<usize>().ok().and_then(|i| a.get(i)),
+            _ => None,
+        };
+        match next {
+            Some(n) => cur = n,
+            None => return false,
+        }
+    }
+    !cur.is_null()
+}
+
+/// A template filled from `body`, on one line, and whether any path it names is missing.
+fn fill(t: &str, body: &Value) -> (String, bool) {
+    let mut missing = false;
     let mut out = String::new();
     let mut rest = t;
     while let Some(start) = rest.find('{') {
@@ -221,19 +305,30 @@ fn fill(t: &str, body: &Value) -> String {
         let after = &rest[start + 1..];
         let Some(end) = after.find('}') else {
             out.push_str(&rest[start..]);
-            return out;
+            return (one_line(&out), missing);
         };
         let p = &after[..end];
         if p == "$date" {
             out.push_str(&jiff::Timestamp::now().strftime("%Y-%m-%d").to_string());
         } else {
+            missing |= !present(body, p);
             out.push_str(&text_at(body, p));
+        }
+        // A filled template can't grow without end: a placeholder can name a whole object.
+        if out.len() > 4 * MAX_FILLED_SUMMARY {
+            break;
         }
         rest = &after[end + 1..];
     }
-    out.push_str(rest);
-    // One line, as a summary or subject must be.
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    if out.len() <= 4 * MAX_FILLED_SUMMARY {
+        out.push_str(rest);
+    }
+    (one_line(&out), missing)
+}
+
+/// One line, as a summary or subject must be.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -314,6 +409,24 @@ mod tests {
         let mut e = event();
         c.apply("ep1", Some(&b), &mut e);
         assert!(e.dedupe_key.unwrap().starts_with("ep1:gh/o/r:20"));
+
+        // A repeat key with a path the delivery lacks keeps the reader's: "ep1:" would match every such delivery.
+        let c = ConfigChange { repeat_key: Some("{workflow.id}".into()), ..Default::default() }
+            .apply_to(&EndpointConfig::default())
+            .unwrap();
+        let mut e = Event { dedupe_key: Some("circleci:d1".into()), ..event() };
+        c.apply("ep1", Some(&json!({"type": "ping"})), &mut e);
+        assert_eq!(e.dedupe_key.as_deref(), Some("circleci:d1"));
+
+        // A placeholder naming a whole object is cut.
+        let big = json!({"data": (0..5000).map(|i| format!("item {i}")).collect::<Vec<_>>()});
+        let c = ConfigChange { summary: Some("{data}".into()), subject: Some("{data}".into()), ..Default::default() }
+            .apply_to(&EndpointConfig::default())
+            .unwrap();
+        let mut e = event();
+        c.apply("ep1", Some(&big), &mut e);
+        assert_eq!(e.summary.chars().count(), 1000);
+        assert_eq!(e.subject.unwrap().chars().count(), 200);
     }
 
     #[test]
@@ -337,5 +450,20 @@ mod tests {
         assert!(ConfigChange { subject: Some("{a b}".into()), ..Default::default() }.apply_to(&c).is_err());
         assert!(change(&["a=1"; 21]).apply_to(&c).is_err());
         assert_eq!(c.describe(), ["reader: circleci", "filter: a=1"]);
+
+        // A signed endpoint can't be pinned to a reader whose sender never signs: every delivery would be refused.
+        let pin = |r: &str| ConfigChange { reader: Some(r.into()), ..Default::default() };
+        assert!(pin("generic").apply_to_endpoint(&EndpointConfig::default(), true).is_err());
+        assert!(pin("alertmanager").apply_to_endpoint(&EndpointConfig::default(), true).is_err());
+        assert!(pin("sentry").apply_to_endpoint(&EndpointConfig::default(), true).is_ok());
+        assert!(pin("generic").apply_to_endpoint(&EndpointConfig::default(), false).is_ok());
+
+        let p = ConfigChange { parser: Some("infra".into()), ..Default::default() }.apply_to(&c).unwrap();
+        assert_eq!(p.parser, Some(ParserRef { node: "infra".into() }));
+        assert_eq!(p.describe().last().unwrap(), "parser: on infra");
+        assert!(
+            ConfigChange { parser: Some(String::new()), ..Default::default() }.apply_to(&p).unwrap().parser.is_none()
+        );
+        assert!(ConfigChange { parser: Some("a/b".into()), ..Default::default() }.apply_to(&c).is_err());
     }
 }

@@ -175,6 +175,94 @@ pub mod method {
     /// Node → control plane: show or change one endpoint's reader, filters and templates, as the caller, which needs
     /// `write` on `endpoint:<label>` to change them (`read` to show). `EndpointConfigRequest` → `{endpoint, config}`.
     pub const ENDPOINT_CONFIG: &str = "link/endpoint_config";
+    /// Control plane → node: run the parser this node holds for an endpoint on one delivery (`docs/protocol.md`,
+    /// "Webhook parsers"). `ParseRequest` → `ParseResult`. Sent only to the node the endpoint's settings name.
+    pub const PARSE: &str = "link/parse";
+}
+
+/// The endpoint a delivery came to, as a parser sees it: never its URL or secrets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParseEndpoint {
+    pub id: String,
+    pub label: String,
+    pub channel: String,
+}
+
+/// `link/parse`, and what a parser reads on stdin: one delivery.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParseRequest {
+    pub endpoint: ParseEndpoint,
+    /// Request headers, names in lower case, without `authorization` and `cookie`.
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// The URL's query parameters.
+    pub query: std::collections::BTreeMap<String, String>,
+    /// The body: its JSON when it is JSON, else its text.
+    pub body: Value,
+    /// When the control plane received it (RFC 3339).
+    pub received_at: String,
+}
+
+/// `link/parse`'s answer: the events the parser printed (none drops the delivery).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ParseResult {
+    pub events: Vec<ParsedEvent>,
+}
+
+/// One line a parser prints: one event.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParsedEvent {
+    /// One line saying what happened.
+    pub summary: String,
+    /// What it's about, for `--subject` subscriptions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// `webhook` when not given; letters, digits, `.`, `_` and `-`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Anything a subscriber needs besides the summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Value>,
+    /// Events with the same key on the channel arrive once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_key: Option<String>,
+}
+
+/// Limits on a parser's output.
+pub const PARSED_EVENTS_MAX: usize = 50;
+pub const PARSED_SUMMARY_MAX: usize = 1000;
+pub const PARSED_FIELD_MAX: usize = 200;
+pub const PARSED_BODY_MAX: usize = 64 * 1024;
+
+impl ParsedEvent {
+    /// Why this event can't be published, if it can't.
+    pub fn problem(&self) -> Option<String> {
+        if self.summary.trim().is_empty() {
+            return Some("its summary is empty".into());
+        }
+        if self.summary.chars().count() > PARSED_SUMMARY_MAX {
+            return Some(format!("its summary is longer than {PARSED_SUMMARY_MAX} characters"));
+        }
+        for (name, v) in [("subject", &self.subject), ("kind", &self.kind), ("repeatKey", &self.repeat_key)] {
+            if let Some(v) = v
+                && (v.is_empty() || v.chars().count() > PARSED_FIELD_MAX || v.contains(['\n', '\r']))
+            {
+                return Some(format!("its {name} is empty, longer than {PARSED_FIELD_MAX} characters or not one line"));
+            }
+        }
+        if let Some(k) = &self.kind
+            && !k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Some(format!("its kind {k:?} has characters other than letters, digits, '.', '_' and '-'"));
+        }
+        if let Some(b) = &self.body
+            && b.to_string().len() > PARSED_BODY_MAX
+        {
+            return Some(format!("its body is larger than {PARSED_BODY_MAX} bytes"));
+        }
+        None
+    }
 }
 
 /// `link/endpoint_config`: the endpoint (its ID or label) and the change; with no change, the settings are shown.
@@ -184,7 +272,8 @@ pub struct EndpointConfigRequest {
     pub endpoint: String,
     /// Who asks: `<tab>@<node>` of one of the node's sessions, or `-@<node>`.
     pub caller: String,
-    /// `ConfigChange` (the control plane's): `clear`, `reader`, `filters`, `subject`, `summary`, `repeatKey`.
+    /// `ConfigChange` (the control plane's): `clear`, `reader`, `filters`, `subject`, `summary`, `repeatKey`, `parser`
+    /// (the node that holds the endpoint's parser: only the asking node, or `""` to remove it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<Value>,
 }

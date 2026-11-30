@@ -944,8 +944,8 @@ pub async fn well_known() -> impl axum::response::IntoResponse {
 /// `/healthz`: ok when the database answers, with the number of linked nodes.
 /// `{ok, linkedNodes, degraded: [reason]}`. 200 while the server can answer, so Kubernetes' probes don't restart it
 /// over a problem a restart won't fix; `ok` is false while something is degraded (an audit write failed within the
-/// last five minutes, a policy file couldn't be applied, or the database was busy: no connection free within two
-/// seconds). `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
+/// last five minutes, a policy file couldn't be applied, the database was busy: no connection free within two
+/// seconds, or a webhook parser failed within the hour or dropped every delivery for a day). `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
 /// minute is an outage: 503 for every check.
 pub async fn healthz(
     State(app): State<Arc<App>>,
@@ -985,6 +985,7 @@ pub async fn healthz(
     degraded.extend(app.authz.file_errors.lock().unwrap_or_else(|e| e.into_inner()).values().cloned());
     if db_free {
         degraded.extend(crate::windows::problems(&app.db).await);
+        degraded.extend(crate::hooks::parser_problems(&app.db).await);
     }
     let ok = degraded.is_empty();
     let status = if !ok && q.contains_key("strict") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };

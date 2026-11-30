@@ -31,6 +31,12 @@ use crate::readers::{self, Reader, header};
 const MAX_BODY: usize = 256 * 1024;
 /// Events from one endpoint in a minute before the rest are dropped (a sender in a loop).
 const PER_MINUTE: usize = 120;
+/// Deliveries one endpoint's parser reads at once, and the most that wait for it; past that the generic reader stands
+/// in, so a burst can't start dozens of processes on a small node.
+const PARSERS_AT_ONCE: usize = 4;
+const PARSERS_WAITING: usize = 16;
+/// How long the control plane waits for a node's answer to `link/parse` (the node stops a parser after 10 s).
+const PARSE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[derive(Default)]
 pub struct Limits {
@@ -38,6 +44,41 @@ pub struct Limits {
     /// Held while a workflow run is recorded and delivered, or a commit subscription made: a subscription must not end
     /// between another run's delivery and its record.
     commits: Mutex<()>,
+    /// Each endpoint's parser slots.
+    parsers: std::sync::Mutex<HashMap<String, Arc<Slots>>>,
+}
+
+struct Slots {
+    running: tokio::sync::Semaphore,
+    /// Deliveries running or waiting.
+    queued: std::sync::atomic::AtomicUsize,
+}
+
+/// A delivery's place with its endpoint's parser, given back when dropped.
+struct Slot(Arc<Slots>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.queued.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Limits {
+    /// A place in line for endpoint `id`'s parser, or None when too many are waiting already.
+    fn parser_slot(&self, id: &str) -> Option<(Slot, Arc<Slots>)> {
+        let slots = self
+            .parsers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(id.to_string())
+            .or_insert_with(|| {
+                Arc::new(Slots { running: tokio::sync::Semaphore::new(PARSERS_AT_ONCE), queued: Default::default() })
+            })
+            .clone();
+        let before = slots.queued.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let slot = Slot(slots.clone());
+        (before < PARSERS_AT_ONCE + PARSERS_WAITING).then_some((slot, slots))
+    }
 }
 
 impl Limits {
@@ -94,6 +135,18 @@ async fn receive(
         return StatusCode::OK;
     }
     let _ = db::endpoint_hit(&app.db, &id).await;
+    // An agent-written parser reads it on its node, after the sender has its answer: a parser may take seconds, and
+    // senders give up and retry (GitHub after 10).
+    if let Some(parser) = endpoint.config.parser.clone() {
+        let json: Option<Value> = serde_json::from_slice(&body).ok();
+        if !endpoint.config.keeps(json.as_ref()) {
+            return StatusCode::OK;
+        }
+        let req = parse_request(&endpoint, &headers, &query, &body, json, &secret);
+        let fallback = generic_event(&endpoint.channel, &headers, &query, &body);
+        tokio::spawn(parse_and_publish(app, tenant, endpoint, parser.node, req, fallback, secret));
+        return StatusCode::OK;
+    }
     let events = read(&endpoint, &headers, &query, &body);
     let source = format!("{} webhook", endpoint.label);
     // Deliver in the background, in order: the sender gets its 200 at once.
@@ -130,10 +183,130 @@ pub fn read(endpoint: &db::Endpoint, headers: &HeaderMap, query: &HashMap<String
     if reader == Reader::Circleci && config.filters.is_empty() && !endpoint.all_actions {
         events.retain(|e| !e.kind.starts_with("circleci.") || readers::circleci_default_keep(e));
     }
+    // Alertmanager's batch is one event per alert: its filters and templates read each alert, so one alert's key
+    // doesn't drop the rest and each gets its own subject.
+    let per_alert = |e: &Event| e.kind == "alertmanager.alert";
+    events.retain(|e| !per_alert(e) || config.keeps(Some(&e.body)));
     for e in &mut events {
-        config.apply(&endpoint.id, json.as_ref(), e);
+        // Two Sentry endpoints on one channel never take each other's issue for a repeat.
+        if e.kind.starts_with("sentry.")
+            && let Some(k) = &mut e.dedupe_key
+        {
+            *k = format!("{}:{k}", endpoint.id);
+        }
+        let from = if per_alert(e) { Some(e.body.clone()) } else { json.clone() };
+        config.apply(&endpoint.id, from.as_ref(), e);
     }
     events
+}
+
+/// What a parser reads: the delivery without the headers that carry credentials, and without the endpoint's path
+/// secret wherever the sender echoed it.
+fn parse_request(
+    endpoint: &db::Endpoint,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    body: &[u8],
+    json: Option<Value>,
+    secret: &str,
+) -> fleetlayer_protocol::link::ParseRequest {
+    let headers = headers
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "authorization" | "cookie" | "proxy-authorization"))
+        .filter_map(|(k, v)| Some((k.as_str().to_ascii_lowercase(), v.to_str().ok()?.to_string())))
+        .collect();
+    let mut body = json.unwrap_or_else(|| Value::String(String::from_utf8_lossy(body).into_owned()));
+    redact_value(&mut body, secret);
+    fleetlayer_protocol::link::ParseRequest {
+        endpoint: fleetlayer_protocol::link::ParseEndpoint {
+            id: endpoint.id.clone(),
+            label: endpoint.label.clone(),
+            channel: endpoint.channel.clone(),
+        },
+        headers,
+        query: query.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        body,
+        received_at: jiff::Timestamp::now().to_string(),
+    }
+}
+
+/// Ask the node that holds an endpoint's parser to read one delivery: its events, or why it couldn't.
+async fn run_parser(
+    app: &App,
+    tenant: &str,
+    endpoint: &db::Endpoint,
+    node: &str,
+    req: &fleetlayer_protocol::link::ParseRequest,
+) -> Result<Vec<fleetlayer_protocol::link::ParsedEvent>, String> {
+    let Some((_slot, slots)) = app.hook_limits.parser_slot(&endpoint.id) else {
+        return Err(format!("more than {} deliveries were waiting for it", PARSERS_AT_ONCE + PARSERS_WAITING));
+    };
+    let _running = slots.running.acquire().await.map_err(|e| e.to_string())?;
+    let peer = app.links.peer(tenant, node).await.ok_or_else(|| format!("its node {node} isn't linked"))?;
+    let r: fleetlayer_protocol::link::ParseResult = peer
+        .request_within(fleetlayer_protocol::link::method::PARSE, req, PARSE_WAIT)
+        .await
+        .map_err(|e| e.message.trim_start_matches("the parser failed: ").to_string())?;
+    if r.events.len() > fleetlayer_protocol::link::PARSED_EVENTS_MAX {
+        return Err("it printed too many events".into());
+    }
+    // The node checked them, but it's checked here too: the control plane takes nothing on trust from a node.
+    if let Some(p) = r.events.iter().find_map(|e| e.problem()) {
+        return Err(format!("an event it printed is refused: {p}"));
+    }
+    Ok(r.events)
+}
+
+/// Read a delivery with the endpoint's parser and publish what it printed, or, when it failed, the generic reader's
+/// summary with the reason (never the delivery's body: raw payloads reach subscribers only through the parser).
+async fn parse_and_publish(
+    app: Arc<App>,
+    tenant: String,
+    endpoint: db::Endpoint,
+    node: String,
+    req: fleetlayer_protocol::link::ParseRequest,
+    fallback: Event,
+    secret: String,
+) {
+    let outcome = run_parser(&app, &tenant, &endpoint, &node, &req).await;
+    let counted = outcome.as_ref().map(Vec::len).map_err(String::as_str);
+    if let Err(e) = db::parser_ran(&app.db, &endpoint.id, counted).await {
+        tracing::warn!(endpoint = %endpoint.label, "recording what the parser did: {e}");
+    }
+    let (events, source) = match outcome {
+        Ok(parsed) => (
+            parsed.into_iter().map(|p| parsed_event(&endpoint, p)).collect::<Vec<_>>(),
+            format!("{} webhook (parser on {node})", endpoint.label),
+        ),
+        Err(e) => {
+            tracing::warn!(endpoint = %endpoint.label, %node, "the parser failed, so the generic reader read it: {e}");
+            let summary = format!("(parser failed: {e}) {}", fallback.summary);
+            let summary = if summary.chars().count() > 1000 {
+                format!("{}…", summary.chars().take(999).collect::<String>())
+            } else {
+                summary
+            };
+            let event = Event { summary, body: json!({"parserError": e, "parserNode": node}), ..fallback };
+            (vec![event], format!("{} webhook", endpoint.label))
+        }
+    };
+    for mut event in events {
+        redact_event(&mut event, &secret);
+        handle(app.clone(), tenant.clone(), endpoint.clone(), event, source.clone()).await;
+    }
+}
+
+/// A parser's event as the endpoint's: on its channel whatever the parser wanted, its repeat key the endpoint's.
+fn parsed_event(endpoint: &db::Endpoint, p: fleetlayer_protocol::link::ParsedEvent) -> Event {
+    Event {
+        channel: endpoint.channel.clone(),
+        kind: p.kind.unwrap_or_else(|| "webhook".into()),
+        subject: p.subject,
+        at: jiff::Timestamp::now(),
+        dedupe_key: p.repeat_key.map(|k| format!("{}:{k}", endpoint.id)),
+        summary: p.summary.split_whitespace().collect::<Vec<_>>().join(" "),
+        body: p.body.unwrap_or(Value::Null),
+    }
 }
 
 async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Event, source: String) {
@@ -419,22 +592,28 @@ fn github_body(kind: &str, j: &Value) -> Value {
 /// Replace the endpoint's secret wherever it appears in what's delivered: the summary, subject and every string in
 /// the body.
 fn redact_event(e: &mut Event, secret: &str) {
-    const MARK: &str = "[redacted]";
     if secret.is_empty() {
         return;
     }
-    fn walk(v: &mut Value, secret: &str) {
-        match v {
-            Value::String(s) if s.contains(secret) => *s = s.replace(secret, MARK),
-            Value::Array(a) => a.iter_mut().for_each(|v| walk(v, secret)),
-            Value::Object(o) => o.values_mut().for_each(|v| walk(v, secret)),
-            _ => {}
-        }
-    }
-    walk(&mut e.body, secret);
+    redact_value(&mut e.body, secret);
     e.summary = e.summary.replace(secret, MARK);
     if let Some(s) = &mut e.subject {
         *s = s.replace(secret, MARK);
+    }
+}
+
+const MARK: &str = "[redacted]";
+
+/// Replace `secret` in every string in `v`.
+fn redact_value(v: &mut Value, secret: &str) {
+    if secret.is_empty() {
+        return;
+    }
+    match v {
+        Value::String(s) if s.contains(secret) => *s = s.replace(secret, MARK),
+        Value::Array(a) => a.iter_mut().for_each(|v| redact_value(v, secret)),
+        Value::Object(o) => o.values_mut().for_each(|v| redact_value(v, secret)),
+        _ => {}
     }
 }
 
@@ -468,10 +647,13 @@ pub async fn endpoints_for(app: &App, tenant: &str, caller: &str) -> Result<Valu
     Ok(json!({"endpoints": out}))
 }
 
-/// `link/endpoint_config`: show an endpoint's settings (`read` on `endpoint:<label>`), or change them (`write`).
+/// `link/endpoint_config`: show an endpoint's settings (`read` on `endpoint:<label>`), or change them. A change needs
+/// the endpoint to be owned by the asking node and `write` on `endpoint:<label>`: a parser sees raw payloads and can drop
+/// them, so only the endpoint's own role may point it anywhere. A parser can only be attached on the asking node.
 pub async fn endpoint_config(
     app: &App,
     tenant: &str,
+    node: &str,
     r: &fleetlayer_protocol::link::EndpointConfigRequest,
 ) -> Result<Value, RpcError> {
     let e =
@@ -481,13 +663,64 @@ pub async fn endpoint_config(
         crate::authz::check(app, tenant, &r.caller, "read", &target).await?;
         return Ok(json!({"endpoint": e}));
     };
+    if e.owner.as_deref() != Some(node) {
+        return Err(RpcError::refused(match &e.owner {
+            Some(o) => format!(
+                "endpoint {} belongs to node {o}: only its agents change its settings (the person moves it with \
+                 fleetlayer-control endpoint owner)",
+                e.label
+            ),
+            None => format!(
+                "endpoint {} has no owner, so only the person changes its settings (fleetlayer-control endpoint owner \
+                 {} <node> gives it to a node's agents)",
+                e.label, e.label
+            ),
+        }));
+    }
     crate::authz::check(app, tenant, &r.caller, "write", &target).await?;
     let change: crate::endpoint_config::ConfigChange =
         serde_json::from_value(change.clone()).map_err(RpcError::invalid_params)?;
-    let config = change.apply_to(&e.config).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    if let Some(p) = change.parser.as_deref().filter(|p| !p.is_empty())
+        && p != node
+    {
+        return Err(RpcError::refused(format!("a parser runs on the node that attaches it ({node}), not {p}")));
+    }
+    let config = change.apply_to_endpoint(&e.config, e.signed).map_err(|e| RpcError::invalid_params(e.to_string()))?;
     db::set_endpoint_config(&app.db, tenant, &e.id, &config).await.map_err(RpcError::internal)?;
     tracing::info!(endpoint = %e.label, caller = %r.caller, settings = ?config.describe(), "endpoint settings changed");
-    Ok(json!({"endpoint": db::Endpoint { config, ..e }}))
+    let e = db::find_endpoint(&app.db, tenant, &e.id).await.map_err(RpcError::internal)?;
+    Ok(json!({"endpoint": e}))
+}
+
+/// Endpoints whose parser needs looking at, for `/healthz`: one that failed within the last hour (the generic reader
+/// stood in), and one that got deliveries all day and dropped every one (a parser that prints nothing silences its
+/// alerts).
+pub async fn parser_problems(db: &crate::db::Db) -> Vec<String> {
+    const HOUR: i64 = 3600 * 1000;
+    let now = db::now_ms();
+    let Ok(all) = db::parser_endpoints(db).await else { return vec![] };
+    let mut out = vec![];
+    for (_, e) in all {
+        let (Some(p), Some(st)) = (&e.config.parser, &e.parser_stats) else { continue };
+        if let (Some(at), Some(err)) = (st.last_error_at, &st.last_error)
+            && now - at < HOUR
+        {
+            out.push(format!(
+                "endpoint {}: its parser on {} failed within the last hour ({} of {} deliveries since it was \
+                 attached; last: {err})",
+                e.label, p.node, st.errors, st.runs
+            ));
+        }
+        let day_ago = now - 24 * HOUR;
+        let busy = e.last_event_at.is_some_and(|t| t >= day_ago);
+        if st.since.is_some_and(|s| s <= day_ago) && busy && st.last_kept_at.is_none_or(|k| k < day_ago) {
+            out.push(format!(
+                "endpoint {}: its parser on {} has dropped every delivery for a day ({} dropped in all)",
+                e.label, p.node, st.drops
+            ));
+        }
+    }
+    out
 }
 
 /// A commit message's title, at most 100 characters.
@@ -724,6 +957,271 @@ mod tests {
         assert_eq!(e.body, Value::String("plain text alert".into()));
     }
 
+    /// The whole path from a request to `receive` to a session, with a fake node that answers deliveries and parses.
+    mod received {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use async_trait::async_trait;
+        use axum::body::Bytes;
+        use axum::extract::{Path, Query, State};
+        use fleetlayer_plugin::{Handler, Peer};
+        use serde_json::{Value, json};
+        use tokio::sync::{Mutex as AsyncMutex, mpsc};
+
+        use super::*;
+        use crate::link::NodeConn;
+
+        /// A node that keeps every delivery's text and answers `link/parse` with what `parse` holds: events, or an
+        /// error.
+        #[derive(Default)]
+        struct Node {
+            got: AsyncMutex<Vec<String>>,
+            parse: AsyncMutex<Option<Result<Value, String>>>,
+            parsed: AsyncMutex<Vec<Value>>,
+        }
+
+        #[async_trait]
+        impl Handler for Node {
+            async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+                if method == fleetlayer_protocol::link::method::PARSE {
+                    self.parsed.lock().await.push(p);
+                    return match self.parse.lock().await.clone() {
+                        Some(Ok(v)) => Ok(v),
+                        Some(Err(e)) => Err(RpcError::refused(format!("the parser failed: {e}"))),
+                        None => Err(RpcError::not_here("no parser here")),
+                    };
+                }
+                self.got.lock().await.push(p["text"].as_str().unwrap_or_default().to_string());
+                Ok(json!({"via": "harness_channel"}))
+            }
+        }
+
+        struct Nothing;
+        #[async_trait]
+        impl Handler for Nothing {
+            async fn request(&self, _peer: &Peer, method: &str, _p: Value) -> Result<Value, RpcError> {
+                Err(RpcError::method_not_found(method))
+            }
+        }
+
+        async fn fleet() -> (Arc<App>, Arc<Node>) {
+            let app = Arc::new(App {
+                db: db::open_memory().await.unwrap(),
+                links: Default::default(),
+                hook_limits: Default::default(),
+                admin_token_hash: None,
+                streams: Default::default(),
+                authz: Default::default(),
+                audit: crate::audit::Audit::new(None),
+            });
+            db::enrol(&app.db, "default", "infra").await.unwrap();
+            let (a_tx, a_rx) = mpsc::channel(64);
+            let (b_tx, b_rx) = mpsc::channel(64);
+            let node = Arc::new(Node::default());
+            let (control_side, _) = fleetlayer_plugin::connect_frames(a_rx, b_tx, Arc::new(Nothing));
+            let (node_side, _) = fleetlayer_plugin::connect_frames(b_rx, a_tx, node.clone());
+            std::mem::forget(node_side);
+            app.links
+                .nodes
+                .lock()
+                .await
+                .insert(("default".into(), "infra".into()), NodeConn { peer: control_side, conn: 0 });
+            db::set_fallback(&app.db, "default", "alerts", Some("owner@infra")).await.unwrap();
+            (app, node)
+        }
+
+        async fn post(app: &Arc<App>, id: &str, secret: &str, headers: HeaderMap, body: &[u8]) -> StatusCode {
+            receive(
+                State(app.clone()),
+                Path((id.to_string(), secret.to_string())),
+                Query(HashMap::new()),
+                headers,
+                Bytes::copy_from_slice(body),
+            )
+            .await
+        }
+
+        /// The texts delivered by now, waiting a little for the background delivery.
+        async fn delivered(node: &Node, want: usize) -> Vec<String> {
+            for _ in 0..100 {
+                if node.got.lock().await.len() >= want {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            std::mem::take(&mut *node.got.lock().await)
+        }
+
+        #[tokio::test]
+        async fn a_signed_endpoint_refuses_unsigned_deliveries() {
+            let (app, node) = fleet().await;
+            let (e, secret) =
+                db::add_endpoint(&app.db, "default", "circleci", "alerts", Some("shh"), false).await.unwrap();
+            let body = br#"{"message":"forged"}"#;
+            assert_eq!(post(&app, &e.id, &secret, HeaderMap::new(), body).await, StatusCode::UNAUTHORIZED);
+            let mut bad = HeaderMap::new();
+            bad.insert("circleci-signature", "v1=00".parse().unwrap());
+            assert_eq!(post(&app, &e.id, &secret, bad, body).await, StatusCode::UNAUTHORIZED);
+            assert_eq!(post(&app, &e.id, "wrong", HeaderMap::new(), body).await, StatusCode::NOT_FOUND);
+            assert!(delivered(&node, 1).await.is_empty());
+            use hmac::{Hmac, KeyInit, Mac};
+            let mut m = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(b"shh").unwrap();
+            m.update(body);
+            let mut good = HeaderMap::new();
+            good.insert(
+                "circleci-signature",
+                format!("v1={}", hex::encode(m.finalize().into_bytes())).parse().unwrap(),
+            );
+            assert_eq!(post(&app, &e.id, &secret, good, body).await, StatusCode::OK);
+            assert!(delivered(&node, 1).await[0].contains("forged"));
+        }
+
+        #[tokio::test]
+        async fn alertmanager_templates_and_filters_read_each_alert() {
+            let (app, node) = fleet().await;
+            let (e, secret) = db::add_endpoint(&app.db, "default", "am", "alerts", None, false).await.unwrap();
+            let config = crate::endpoint_config::ConfigChange {
+                filters: Some(vec!["labels.severity!=info".into()]),
+                subject: Some("{labels.namespace}".into()),
+                repeat_key: Some("{fingerprint}:{status}".into()),
+                ..Default::default()
+            }
+            .apply_to(&Default::default())
+            .unwrap();
+            db::set_endpoint_config(&app.db, "default", &e.id, &config).await.unwrap();
+            let body = br#"{"version":"4","groupKey":"g","receiver":"r","alerts":[
+                {"status":"firing","labels":{"alertname":"A","severity":"critical","namespace":"talira"},"fingerprint":"a"},
+                {"status":"firing","labels":{"alertname":"B","severity":"warning","namespace":"web"},"fingerprint":"b"},
+                {"status":"firing","labels":{"alertname":"C","severity":"info","namespace":"web"},"fingerprint":"c"}]}"#;
+            assert_eq!(post(&app, &e.id, &secret, HeaderMap::new(), body).await, StatusCode::OK);
+            let got = delivered(&node, 2).await;
+            assert_eq!(got.len(), 2, "each alert keeps its own key; the info one is filtered: {got:?}");
+            assert!(
+                got.iter().any(|t| t.contains("Subject: talira")) && got.iter().any(|t| t.contains("Subject: web"))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_parser_reads_deliveries_on_its_node() {
+            let (app, node) = fleet().await;
+            let (e, secret) = db::add_endpoint(&app.db, "default", "uptime", "alerts", None, false).await.unwrap();
+            let config = crate::endpoint_config::ConfigChange { parser: Some("infra".into()), ..Default::default() }
+                .apply_to(&Default::default())
+                .unwrap();
+            db::set_endpoint_config(&app.db, "default", &e.id, &config).await.unwrap();
+            let body = format!(r#"{{"monitor":"db","status":"down","url":"https://x/hooks/{}/{secret}"}}"#, e.id);
+            let mut h = HeaderMap::new();
+            h.insert("authorization", "Bearer nope".parse().unwrap());
+            h.insert("x-monitor", "gatus".parse().unwrap());
+
+            // Happy path: the parser's events, on the endpoint's channel, its repeat key the endpoint's.
+            *node.parse.lock().await = Some(Ok(json!({"events": [
+                {"summary": "db is down", "subject": "db", "kind": "uptime.down", "repeatKey": "db:down",
+                 "body": {"monitor": "db"}}]})));
+            assert_eq!(post(&app, &e.id, &secret, h.clone(), body.as_bytes()).await, StatusCode::OK);
+            let got = delivered(&node, 1).await;
+            assert_eq!(got.len(), 1);
+            assert!(got[0].contains("(uptime.down) from uptime webhook (parser on infra): db is down"), "{}", got[0]);
+            let sent = node.parsed.lock().await.pop().unwrap();
+            assert_eq!(sent["endpoint"]["label"], "uptime");
+            assert_eq!(sent["headers"]["x-monitor"], "gatus");
+            assert!(sent["headers"].get("authorization").is_none(), "credentials stay out");
+            assert!(!sent.to_string().contains(&secret), "the path secret never reaches the parser");
+            // Its repeat key: the same delivery again is a repeat.
+            post(&app, &e.id, &secret, h.clone(), body.as_bytes()).await;
+            assert!(delivered(&node, 1).await.is_empty());
+
+            // Printing nothing drops the delivery, and is counted.
+            *node.parse.lock().await = Some(Ok(json!({"events": []})));
+            post(&app, &e.id, &secret, h.clone(), body.as_bytes()).await;
+            assert!(delivered(&node, 1).await.is_empty());
+
+            // A crash or timeout: the generic reader's summary goes out, without the body, and the error is kept.
+            *node.parse.lock().await = Some(Err("it ran past its 10-second limit and was stopped".into()));
+            post(&app, &e.id, &secret, h.clone(), br#"{"message":"disk full","token":"raw"}"#).await;
+            let got = delivered(&node, 1).await;
+            assert!(
+                got[0].contains("(parser failed: it ran past its 10-second limit and was stopped) disk full"),
+                "{}",
+                got[0]
+            );
+            assert!(!got[0].contains("raw"), "the raw payload isn't passed on: {}", got[0]);
+            // An event the parser printed that the control plane refuses is a failure too.
+            *node.parse.lock().await = Some(Ok(json!({"events": [{"summary": ""}]})));
+            post(&app, &e.id, &secret, h.clone(), br#"{"message":"x"}"#).await;
+            assert!(delivered(&node, 1).await[0].contains("(parser failed: an event it printed is refused"));
+
+            let st = db::find_endpoint(&app.db, "default", "uptime").await.unwrap().parser_stats.unwrap();
+            assert_eq!((st.runs, st.drops, st.errors), (5, 1, 2), "a repeat is a kept event, not a drop: {st:?}");
+            assert!(st.last_error.unwrap().starts_with("an event it printed is refused"));
+            let problems = parser_problems(&app.db).await;
+            assert!(problems.iter().any(|p| p.contains("endpoint uptime: its parser on infra failed")), "{problems:?}");
+        }
+
+        #[tokio::test]
+        async fn a_parser_that_drops_everything_for_a_day_shows_in_health() {
+            let (app, _node) = fleet().await;
+            let (e, _) = db::add_endpoint(&app.db, "default", "quiet", "alerts", None, false).await.unwrap();
+            let config = crate::endpoint_config::ConfigChange { parser: Some("infra".into()), ..Default::default() }
+                .apply_to(&Default::default())
+                .unwrap();
+            db::set_endpoint_config(&app.db, "default", &e.id, &config).await.unwrap();
+            db::endpoint_hit(&app.db, &e.id).await.unwrap();
+            db::parser_ran(&app.db, &e.id, Ok(0)).await.unwrap();
+            assert!(parser_problems(&app.db).await.is_empty(), "attached today: not yet");
+            sqlx::query("UPDATE endpoints SET parser_since = ? WHERE id = ?")
+                .bind(db::now_ms() - 25 * 3600 * 1000)
+                .bind(&e.id)
+                .execute(&app.db)
+                .await
+                .unwrap();
+            let p = parser_problems(&app.db).await;
+            assert!(p.iter().any(|p| p.contains("has dropped every delivery for a day")), "{p:?}");
+            db::parser_ran(&app.db, &e.id, Ok(1)).await.unwrap();
+            assert!(parser_problems(&app.db).await.is_empty(), "it printed an event today");
+        }
+
+        #[tokio::test]
+        async fn only_the_owner_node_changes_settings_or_attaches_a_parser() {
+            let (app, _node) = fleet().await;
+            for n in ["infra", "laptop"] {
+                crate::people::agent_admit(&app.db, "default", &format!("*@{n}"), "admin").await.unwrap();
+            }
+            // An autonomous fleet's policy: the rules decide, nobody is asked.
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            let (e, _) = db::add_endpoint(&app.db, "default", "sentry", "alerts", None, false).await.unwrap();
+            let req = |caller: &str, change: Value| fleetlayer_protocol::link::EndpointConfigRequest {
+                endpoint: "sentry".into(),
+                caller: caller.into(),
+                change: Some(change),
+            };
+            let summary = json!({"summary": "{x}"});
+            let r = endpoint_config(&app, "default", "infra", &req("a@infra", summary.clone())).await;
+            assert!(r.unwrap_err().message.contains("has no owner"));
+            db::set_endpoint_owner(&app.db, "default", &e.id, Some("infra")).await.unwrap();
+            let r = endpoint_config(&app, "default", "laptop", &req("a@laptop", summary.clone())).await;
+            assert!(r.unwrap_err().message.contains("belongs to node infra"));
+            endpoint_config(&app, "default", "infra", &req("a@infra", summary)).await.unwrap();
+            let r = endpoint_config(&app, "default", "infra", &req("a@infra", json!({"parser": "laptop"}))).await;
+            assert!(r.unwrap_err().message.contains("runs on the node that attaches it"));
+            let v =
+                endpoint_config(&app, "default", "infra", &req("a@infra", json!({"parser": "infra"}))).await.unwrap();
+            assert_eq!(v["endpoint"]["config"]["parser"]["node"], "infra");
+            assert_eq!(v["endpoint"]["parserStats"]["runs"], 0);
+            // Showing needs only `read`.
+            let show = fleetlayer_protocol::link::EndpointConfigRequest {
+                endpoint: "sentry".into(),
+                caller: "b@laptop".into(),
+                change: None,
+            };
+            assert_eq!(endpoint_config(&app, "default", "laptop", &show).await.unwrap()["endpoint"]["label"], "sentry");
+            // Labels are unique: the policy grants by label.
+            assert!(db::add_endpoint(&app.db, "default", "sentry", "other", None, false).await.is_err());
+        }
+    }
+
     mod commits {
         use std::sync::Arc;
 
@@ -899,6 +1397,7 @@ mod tests {
             signed: false,
             all_actions,
             config,
+            ..Default::default()
         }
     }
 
@@ -946,6 +1445,12 @@ mod tests {
         gh.insert("x-github-event", "push".parse().unwrap());
         let e = read(&endpoint(generic, false), &gh, &q, br#"{"message":"hello"}"#);
         assert_eq!((e[0].kind.as_str(), e[0].summary.as_str()), ("webhook", "hello"));
+
+        // Sentry's repeat key is the endpoint's: two Sentry endpoints on one channel don't take each other's issues.
+        let mut sh = HeaderMap::new();
+        sh.insert("sentry-hook-resource", "event_alert".parse().unwrap());
+        let e = read(&endpoint(Default::default(), false), &sh, &q, &fixture("sentry-event-alert.json"));
+        assert!(e[0].dedupe_key.as_deref().unwrap().starts_with("ep1:sentry:1117540176:"), "{:?}", e[0].dedupe_key);
     }
 
     #[test]

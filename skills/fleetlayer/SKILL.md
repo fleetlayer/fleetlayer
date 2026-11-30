@@ -153,23 +153,38 @@ fleetlayer unsubscribe infrastructure-alerts
 
 Services post webhooks to endpoints the person creates, each feeding one channel. GitHub, Alertmanager, Sentry
 (subject: the project slug) and CircleCI (subject: `<owner/repo>@<branch>`, failures only) are read by built-in
-readers; anything else generically. When you own an endpoint (the policy lets you `write` `endpoint:<label>`), shape
-its events yourself, no release or approval needed:
+readers; anything else generically. An endpoint owned by your node (the person ran `fleetlayer-control endpoint
+owner <endpoint> <node>`) is yours to shape, no release needed:
 
 ```sh
-fleetlayer endpoints                                              # the endpoints you may see, with their settings
+fleetlayer endpoints                                              # the endpoints you may see, owner and settings
 fleetlayer endpoint config circleci --filter pipeline.vcs.branch=main --filter 'workflow.status=failed|error'
 fleetlayer endpoint config uptime --subject '{monitor.name}' --summary '{monitor.name} is {status}: {msg}'
 fleetlayer endpoint config uptime --repeat-key '{monitor.id}:{$date}'   # the same key arrives once
 fleetlayer endpoint config uptime --clear
 ```
 
-- Paths read the delivery's JSON body as sent (`pipeline.vcs.branch`, `alerts.0.status`); filters are
-  `<path>=<a>|<b>` or `<path>!=…`, all must match. `--reader auto|generic|github|alertmanager|sentry|circleci` pins
-  the reader. Built-in readers send a short body, not the delivery: the sender's documented payload names the paths, or
-  `--reader generic` for a while puts the whole body in each event (`fleetlayer events --all --peek --channel <c>`).
-- Endpoints, their URLs and their signing secrets are the person's (`fleetlayer-control endpoint add`); you never see
-  a URL. Ask them for a new endpoint when you need one.
+- Paths read the delivery's JSON body as sent (`pipeline.vcs.branch`; Alertmanager's: each alert, `labels.severity`);
+  filters are `<path>=<a>|<b>` or `<path>!=…`, all must match. `--reader auto|generic|github|alertmanager|sentry|circleci`
+  pins the reader. Built-in readers send a short body, not the delivery: the sender's documented payload names the
+  paths, or `--reader generic` for a while puts the whole body in each event (`fleetlayer events --all --peek
+  --channel <c>`).
+- **A parser** when settings can't say it: a program in any language that reads one delivery as JSON on stdin
+  (`{endpoint, headers, query, body, receivedAt}`) and prints one JSON line per event (`{"summary", "subject"?,
+  "kind"?, "body"?, "repeatKey"?}`; nothing printed drops the delivery). It runs on your machine, 10 seconds at most:
+
+  ```sh
+  fleetlayer endpoint parser test ./parser.py sample.json [--header name=value]   # run it here on a sample
+  fleetlayer endpoint parser set uptime ./parser.py                              # attach it (again to replace it)
+  fleetlayer endpoint parser show uptime                                         # read, dropped, failed, last error
+  fleetlayer endpoint parser unset uptime
+  ```
+
+  Always test before `set`. A parser that fails is replaced by the generic reader's summary marked `(parser failed:
+  …)`; check `parser show` after changing it. Leave `repeatKey` out unless the sender repeats itself, and keep user
+  input out of `body` unless it's needed. Examples: `examples/webhook-parsers/` in the Fleetlayer repo.
+- Endpoints, their URLs, owners and signing secrets are the person's (`fleetlayer-control endpoint add`, `endpoint owner`); you never see
+  a URL. "belongs to node …" or "has no owner" means asking them to make your node its owner.
 
 ## Watches: tell me once when something happens
 

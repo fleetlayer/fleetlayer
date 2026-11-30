@@ -557,7 +557,7 @@ pub async fn targets(db: &Db, tenant: &str, channel: &str, subject: Option<&str>
     Ok(rows.into_iter().map(|r| r.get(0)).collect())
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Endpoint {
     pub id: String,
@@ -573,15 +573,70 @@ pub struct Endpoint {
     pub signed: bool,
     /// Deliver every action of a workflow run, not only `completed`, and CircleCI's successes.
     pub all_actions: bool,
-    /// Its reader, filters and templates.
+    /// Its reader, filters, templates and parser.
     pub config: crate::endpoint_config::EndpointConfig,
+    /// The node whose agents may change its settings (with `write` on `endpoint:<label>`); None: only the person.
+    pub owner: Option<String>,
+    /// Its parser's record, while it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parser_stats: Option<ParserStats>,
+}
+
+/// What an endpoint's parser has done since it was attached.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParserStats {
+    pub runs: i64,
+    /// Deliveries it printed nothing for.
+    pub drops: i64,
+    /// Deliveries it failed on, which the generic reader read instead.
+    pub errors: i64,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+    /// When it last printed an event.
+    pub last_kept_at: Option<i64>,
+    pub since: Option<i64>,
 }
 
 fn endpoint_config(raw: Option<String>) -> crate::endpoint_config::EndpointConfig {
     raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default()
 }
 
-/// Add a webhook endpoint: returns it and its secret, shown once.
+/// A constant: nothing from a request is ever formatted into these queries.
+const ENDPOINT_COLUMNS: &str = "id, label, channel, created_at, event_count, last_event_at, signing_secret, \
+    all_actions, config, owner, parser_runs, parser_drops, parser_errors, parser_last_error, parser_last_error_at, \
+    parser_last_kept_at, parser_since";
+
+fn endpoint_row(r: &sqlx::sqlite::SqliteRow) -> Endpoint {
+    let config = endpoint_config(r.get("config"));
+    let signing_secret: Option<String> = r.get("signing_secret");
+    let parser_stats = config.parser.is_some().then(|| ParserStats {
+        runs: r.get("parser_runs"),
+        drops: r.get("parser_drops"),
+        errors: r.get("parser_errors"),
+        last_error: r.get("parser_last_error"),
+        last_error_at: r.get("parser_last_error_at"),
+        last_kept_at: r.get("parser_last_kept_at"),
+        since: r.get("parser_since"),
+    });
+    Endpoint {
+        id: r.get("id"),
+        label: r.get("label"),
+        channel: r.get("channel"),
+        created_at: r.get("created_at"),
+        event_count: r.get("event_count"),
+        last_event_at: r.get("last_event_at"),
+        signed: signing_secret.is_some(),
+        signing_secret,
+        all_actions: r.get("all_actions"),
+        config,
+        owner: r.get("owner"),
+        parser_stats,
+    }
+}
+
+/// Add a webhook endpoint: returns it and its secret, shown once. Labels are unique in a tenant: the access policy
+/// grants by label (`endpoint:<label>`).
 pub async fn add_endpoint(
     db: &Db,
     tenant: &str,
@@ -593,6 +648,14 @@ pub async fn add_endpoint(
     if let Err(e) = crate::route::outside_publish_allowed(channel) {
         anyhow::bail!("{}", e.message);
     }
+    anyhow::ensure!(
+        !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')),
+        "an endpoint's label is letters, digits, '-', '_' and '.': {label:?}"
+    );
+    anyhow::ensure!(
+        !endpoints(db, tenant).await?.iter().any(|e| e.label == label),
+        "an endpoint is already labelled {label}: labels name endpoints in the access policy, so each is unique"
+    );
     let (id, secret) = (new_id(), new_secret());
     let now = now_ms();
     sqlx::query(
@@ -614,71 +677,49 @@ pub async fn add_endpoint(
         label: label.into(),
         channel: channel.into(),
         created_at: now,
-        event_count: 0,
-        last_event_at: None,
         signing_secret: signing_secret.map(str::to_string),
         signed: signing_secret.is_some(),
         all_actions,
-        config: Default::default(),
+        ..Default::default()
     };
     Ok((e, secret))
 }
 
 pub async fn endpoints(db: &Db, tenant: &str) -> anyhow::Result<Vec<Endpoint>> {
-    let rows = sqlx::query(
-        "SELECT id, label, channel, created_at, event_count, last_event_at, signing_secret, all_actions, config
-         FROM endpoints WHERE tenant = ? ORDER BY label",
-    )
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {ENDPOINT_COLUMNS} FROM endpoints WHERE tenant = ? ORDER BY label"
+    )))
     .bind(tenant)
     .fetch_all(db)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| Endpoint {
-            id: r.get(0),
-            label: r.get(1),
-            channel: r.get(2),
-            created_at: r.get(3),
-            event_count: r.get(4),
-            last_event_at: r.get(5),
-            signing_secret: r.get(6),
-            signed: r.get::<Option<String>, _>(6).is_some(),
-            all_actions: r.get(7),
-            config: endpoint_config(r.get(8)),
-        })
-        .collect())
+    Ok(rows.iter().map(endpoint_row).collect())
+}
+
+/// Every tenant's endpoints that have a parser, with their tenant: for `/healthz`.
+pub async fn parser_endpoints(db: &Db) -> anyhow::Result<Vec<(String, Endpoint)>> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT tenant, {ENDPOINT_COLUMNS} FROM endpoints WHERE parser_since IS NOT NULL"
+    )))
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(|r| (r.get("tenant"), endpoint_row(r))).filter(|(_, e)| e.config.parser.is_some()).collect())
 }
 
 /// The endpoint an incoming webhook names, if its secret matches: (tenant, endpoint).
 pub async fn endpoint_for(db: &Db, id: &str, secret: &str) -> anyhow::Result<Option<(String, Endpoint)>> {
-    let row = sqlx::query(
-        "SELECT tenant, id, label, channel, created_at, event_count, last_event_at, secret_hash, signing_secret, all_actions,
-         config FROM endpoints WHERE id = ?",
-    )
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT tenant, secret_hash, {ENDPOINT_COLUMNS} FROM endpoints WHERE id = ?"
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?;
     let Some(r) = row else { return Ok(None) };
-    let stored: String = r.get(7);
+    let stored: String = r.get("secret_hash");
     let given = hash(secret);
     if !bool::from(subtle::ConstantTimeEq::ct_eq(stored.as_bytes(), given.as_bytes())) {
         return Ok(None);
     }
-    Ok(Some((
-        r.get(0),
-        Endpoint {
-            id: r.get(1),
-            label: r.get(2),
-            channel: r.get(3),
-            created_at: r.get(4),
-            event_count: r.get(5),
-            last_event_at: r.get(6),
-            signing_secret: r.get(8),
-            signed: r.get::<Option<String>, _>(8).is_some(),
-            all_actions: r.get(9),
-            config: endpoint_config(r.get(10)),
-        },
-    )))
+    Ok(Some((r.get("tenant"), endpoint_row(&r))))
 }
 
 /// Remove an endpoint and its secrets: its URL stops working (404). The events it brought in stay, with their
@@ -723,13 +764,67 @@ pub async fn set_endpoint_config(
     c: &crate::endpoint_config::EndpointConfig,
 ) -> anyhow::Result<bool> {
     let raw = (!c.is_empty()).then(|| serde_json::to_string(c)).transpose()?;
-    let r = sqlx::query("UPDATE endpoints SET config = ? WHERE tenant = ? AND id = ?")
+    // A parser attached (or moved to another node) starts a fresh record; one removed clears it.
+    let before = sqlx::query("SELECT config FROM endpoints WHERE tenant = ? AND id = ?")
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    let Some(before) = before else { return Ok(false) };
+    let was = endpoint_config(before.get(0)).parser;
+    if was == c.parser {
+        sqlx::query("UPDATE endpoints SET config = ? WHERE tenant = ? AND id = ?")
+            .bind(raw)
+            .bind(tenant)
+            .bind(id)
+            .execute(db)
+            .await?;
+    } else {
+        sqlx::query(
+            "UPDATE endpoints SET config = ?, parser_runs = 0, parser_drops = 0, parser_errors = 0,
+             parser_last_error = NULL, parser_last_error_at = NULL, parser_last_kept_at = NULL, parser_since = ?
+             WHERE tenant = ? AND id = ?",
+        )
         .bind(raw)
+        .bind(c.parser.is_some().then(now_ms))
+        .bind(tenant)
+        .bind(id)
+        .execute(db)
+        .await?;
+    }
+    Ok(true)
+}
+
+/// Set or clear the node whose agents may change an endpoint's settings. False when there's no such endpoint.
+pub async fn set_endpoint_owner(db: &Db, tenant: &str, id: &str, owner: Option<&str>) -> anyhow::Result<bool> {
+    let r = sqlx::query("UPDATE endpoints SET owner = ? WHERE tenant = ? AND id = ?")
+        .bind(owner)
         .bind(tenant)
         .bind(id)
         .execute(db)
         .await?;
     Ok(r.rows_affected() > 0)
+}
+
+/// What a parser did with one delivery: printed `Some(n)` events, or failed with an error.
+pub async fn parser_ran(db: &Db, id: &str, outcome: Result<usize, &str>) -> anyhow::Result<()> {
+    let now = now_ms();
+    let q = match outcome {
+        Ok(0) => sqlx::query("UPDATE endpoints SET parser_runs = parser_runs + 1, parser_drops = parser_drops + 1 WHERE id = ?")
+            .bind(id),
+        Ok(_) => sqlx::query("UPDATE endpoints SET parser_runs = parser_runs + 1, parser_last_kept_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(id),
+        Err(e) => sqlx::query(
+            "UPDATE endpoints SET parser_runs = parser_runs + 1, parser_errors = parser_errors + 1, parser_last_error = ?,
+             parser_last_error_at = ? WHERE id = ?",
+        )
+        .bind(e.chars().take(1000).collect::<String>())
+        .bind(now)
+        .bind(id),
+    };
+    q.execute(db).await?;
+    Ok(())
 }
 
 /// Set or clear an endpoint's signing secret. False when there's no such endpoint.
@@ -1170,6 +1265,26 @@ mod tests {
         let all = missed_events(&db, t, "b@n", None, true, true, 50).await.unwrap();
         assert_eq!(keys(&all), ["1", "2", "3"]);
         assert!(missed_events(&db, t, "c@n", None, true, true, 50).await.unwrap().is_empty(), "never sent any");
+    }
+
+    #[tokio::test]
+    async fn a_github_secret_from_before_the_rename_still_verifies() {
+        let db = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let mut old = sqlx::migrate!("./migrations");
+        old.migrations = std::borrow::Cow::Owned(old.migrations.iter().filter(|m| m.version <= 41).cloned().collect());
+        old.run(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO endpoints (tenant, id, secret_hash, label, channel, created_at, github_secret)
+             VALUES ('default', 'ep1', ?, 'github', 'ci', 0, 'signing')",
+        )
+        .bind(hash("path"))
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let (_, e) = endpoint_for(&db, "ep1", "path").await.unwrap().unwrap();
+        assert_eq!(e.signing_secret.as_deref(), Some("signing"));
+        assert!(e.signed && e.config.is_empty() && e.owner.is_none());
     }
 
     #[tokio::test]

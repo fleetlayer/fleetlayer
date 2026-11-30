@@ -37,6 +37,11 @@ impl Reader {
         })
     }
 
+    /// Whether this reader's sender signs its deliveries.
+    pub fn signs(self) -> bool {
+        SIGNATURE_HEADERS.iter().any(|(_, r)| *r == self)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Reader::Generic => "generic",
@@ -112,11 +117,12 @@ pub fn signature_ok(secret: &str, pinned: Option<Reader>, headers: &HeaderMap, b
         let Some(given) = header(headers, name) else { return false };
         match r {
             Reader::Github => given.strip_prefix("sha256=").is_some_and(|h| hex_hmac_ok(secret, h, body)),
+            // Any v1 that verifies: CircleCI may list more than one while a secret is rotated.
             Reader::Circleci => given
                 .split(',')
                 .filter_map(|p| p.trim().split_once('='))
-                .find(|(v, _)| *v == "v1")
-                .is_some_and(|(_, h)| hex_hmac_ok(secret, h, body)),
+                .filter(|(v, _)| *v == "v1")
+                .any(|(_, h)| hex_hmac_ok(secret, h, body)),
             _ => hex_hmac_ok(secret, given, body),
         }
     })
@@ -389,7 +395,7 @@ pub fn circleci_events(
         _ => {}
     }
     if let Some(sha) = sha {
-        summary.push_str(&format!(" {}", &sha[..sha.len().min(7)]));
+        summary.push_str(&format!(" {}", sha.chars().take(7).collect::<String>()));
     }
     if let Some(c) = commit {
         summary.push_str(&format!(" \"{}\"", one_line(c, 100)));
@@ -526,6 +532,11 @@ mod tests {
         );
         assert_eq!(e.dedupe_key.as_deref(), Some("circleci:3888f21b-eaa7-38e3-8f3d-75a63bba8895"));
         assert!(circleci_default_keep(e));
+        // A revision that isn't hex (anyone with an unsigned endpoint's URL can send one) is cut by characters.
+        let mut odd: Value = serde_json::from_slice(&body).unwrap();
+        odd["pipeline"]["vcs"]["revision"] = json!("ééééééééé");
+        let e = &circleci_events("ci", &h, &HashMap::new(), odd.to_string().as_bytes()).unwrap()[0];
+        assert!(e.summary.contains(" ééééééé \""), "{}", e.summary);
         assert!(e.body.get("author").is_none() && !e.body.to_string().contains("example.com"), "{}", e.body);
     }
 
@@ -558,6 +569,11 @@ mod tests {
             "v2=abc,v1=773ba44693c7553d6ee20f61ea5d2757a9a4f4a44d2841ae4e95b52e4cd62db4",
         )]);
         assert!(signature_ok("secret", None, &h, b"foo"), "v1 among others");
+        let h = headers(&[(
+            "circleci-signature",
+            "v1=0000000000000000000000000000000000000000000000000000000000000000,v1=773ba44693c7553d6ee20f61ea5d2757a9a4f4a44d2841ae4e95b52e4cd62db4",
+        )]);
+        assert!(signature_ok("secret", None, &h, b"foo"), "any v1 that verifies, as while a secret is rotated");
         let h =
             headers(&[("circleci-signature", "v2=773ba44693c7553d6ee20f61ea5d2757a9a4f4a44d2841ae4e95b52e4cd62db4")]);
         assert!(!signature_ok("secret", None, &h, b"foo"), "only v1 is read");

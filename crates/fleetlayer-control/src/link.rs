@@ -946,7 +946,7 @@ impl Handler for FromNode {
             l::method::ENDPOINT_CONFIG => {
                 let r: l::EndpointConfigRequest = params(p)?;
                 self.own(&r.caller)?;
-                crate::hooks::endpoint_config(app, tenant, &r).await
+                crate::hooks::endpoint_config(app, tenant, &self.node, &r).await
             }
             l::method::PAGES_OPEN => answer(&crate::pages::open(app, tenant, &self.node, params(p)?).await?),
             l::method::PAGES_CHAT => answer(&crate::pages::chat(app, tenant, &self.node, params(p)?).await?),
