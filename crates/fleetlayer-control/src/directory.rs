@@ -129,9 +129,13 @@ impl Fleet {
             let id: String = r.get(0);
             tenants.insert(id.clone(), Tenant { id, slug: r.get(1), ..Default::default() });
         }
-        for r in sqlx::query("SELECT tenant, person, handle, role FROM members WHERE removed_at IS NULL")
-            .fetch_all(db)
-            .await?
+        // Someone who never signs in (`person add`) has the automation role, whatever the row says.
+        for r in sqlx::query(
+            "SELECT m.tenant, m.person, m.handle, CASE WHEN p.sign_in = 0 THEN 'automation' ELSE m.role END
+             FROM members m JOIN people p ON p.id = m.person WHERE m.removed_at IS NULL",
+        )
+        .fetch_all(db)
+        .await?
         {
             if let Some(t) = tenants.get_mut(&r.get::<String, _>(0)) {
                 let (person, handle): (String, String) = (r.get(1), r.get(2));

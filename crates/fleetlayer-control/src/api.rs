@@ -1206,7 +1206,9 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): 
     // out" or "failed", and the message ID's state) and a repeat of the same ID gets it.
     let (app2, to, text) = (app.clone(), s.to.clone(), s.text.clone());
     let task = tokio::spawn(async move {
-        let done = crate::route::say_as_person(&app2, &tenant, &who, &to, &text, id.as_deref()).await;
+        // The node keeps a message's ID with what a say left in the box: one person's IDs never meet another's.
+        let node_id = id.as_ref().map(|id| format!("{person}/{id}"));
+        let done = crate::route::say_as_person(&app2, &tenant, &who, &to, &text, node_id.as_deref()).await;
         if let Some(id) = id
             && let Err(e) = crate::sends::finish(&app2.db, &tenant, &person, &id, &done).await
         {
@@ -1329,7 +1331,10 @@ pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json
     let task = tokio::spawn(async move {
         let done = match known {
             None => "nothing".to_string(),
-            Some(_) => crate::route::withdraw_as_person(&app2, tenant, &who, &w.to, &w.message_id).await?.done,
+            Some(_) => {
+                let node_id = format!("{person}/{}", w.message_id);
+                crate::route::withdraw_as_person(&app2, tenant, &who, &w.to, &node_id).await?.done
+            }
         };
         let marked = crate::sends::mark(&app2.db, tenant, &person, &w.message_id, &w.to, "withdrawn")
             .await

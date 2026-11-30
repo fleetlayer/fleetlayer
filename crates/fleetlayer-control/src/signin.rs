@@ -236,6 +236,9 @@ pub struct PasskeyRequest {
 /// Kept as their last use, for changes to people that need a recent one (`people::PASSKEY_FRESH_MS`).
 pub async fn post_passkey(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PasskeyRequest>) -> ApiResult {
     guard(&app, &headers).await?;
+    if !crate::people::signs_in(&app.db, &r.person).await.map_err(internal)? {
+        return Err((StatusCode::FORBIDDEN, format!("{} never signs in", r.person)));
+    }
     crate::people::passkey_used(&app.db, &r.person).await.map_err(internal)?;
     Ok(Json(json!({})))
 }
@@ -259,6 +262,10 @@ pub struct DeviceRequest {
 /// and acts as that person only. Recorded in the audit log. With `dry`, nothing is added: `{}` when one could be.
 pub async fn post_device(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<DeviceRequest>) -> ApiResult {
     let by = guard(&app, &headers).await?;
+    // Someone who never signs in gets device tokens only from an admin (`fleetlayer-control device add`).
+    if !crate::people::signs_in(&app.db, &r.person).await.map_err(internal)? {
+        return Err((StatusCode::FORBIDDEN, format!("{} never signs in", r.person)));
+    }
     if r.tenant != crate::db::DEFAULT_TENANT {
         return Err((StatusCode::FORBIDDEN, "a device can be added only for this control plane's own tenant".into()));
     }

@@ -18,10 +18,12 @@ none twice, none lost, in the order sent. Scenarios:
   repeat      one messageId sent twice at once, again after it went in, and again a minute later (a phone retrying
               late): typed once, every repeat answered from the first try
 
-Setup (once): a person of its own for the rig, with `attach` on the rig's sessions only, and a device token for it.
-A device token acts as that one person and nobody else (a `speak` or delegate token could speak as anyone it names):
+Setup (once): a person of its own for the rig, who never signs in, with `attach` on the rig's sessions only, and a
+device token for it. A device token acts as that one person and nobody else (a `speak` or delegate token could speak
+as anyone it names). Keep the token where no agent can read it: run the rig as another Unix user than the agents'.
 
-  fleetlayer-control device add sayrig --label say-rig        # on the control plane's machine; keep it 0600
+  fleetlayer-control person add sayrig --name "Say rig"       # on the control plane's machine: no sign-in, no team
+  fleetlayer-control device add sayrig --label say-rig        # the token, shown once; keep it 0600
   # policy:  allow: [{ who: "person:sayrig", can: attach, to: ["say-rig-*@<node>"] }]
 
   scripts/say-rig --control https://control.example --token-file ~/.config/fleetlayer/say-rig-token \

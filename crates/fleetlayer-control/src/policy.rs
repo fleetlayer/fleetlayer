@@ -592,8 +592,8 @@ impl Compiled {
                 &mut notes,
                 "default_people".into(),
                 Some("people may do anything to what they own, and read what their teams own"),
-                "permit(principal, action, resource) when { principal.person && (context.same_owner || \
-                 (action == Action::\"read\" && context.team_owns)) };"
+                "permit(principal, action, resource) when { principal.person && !principal.automation && \
+                 (context.same_owner || (action == Action::\"read\" && context.team_owns)) };"
                     .into(),
             )
             .and_then(|_| {
@@ -614,7 +614,7 @@ impl Compiled {
                 &mut notes,
                 "default_people".into(),
                 Some("the default for people is allow"),
-                "permit(principal, action, resource) when { principal.person };".into(),
+                "permit(principal, action, resource) when { principal.person && !principal.automation };".into(),
             )?,
             _ => {}
         }
@@ -966,6 +966,13 @@ impl Compiled {
             HashMap::from([
                 ("name".to_string(), RestrictedExpression::new_string(n.to_string())),
                 ("person".to_string(), RestrictedExpression::new_bool(n.starts_with("person:"))),
+                // Someone who never signs in (`person add`): the defaults for people and admins leave them out.
+                (
+                    "automation".to_string(),
+                    RestrictedExpression::new_bool(
+                        Compiled::person(scope, n).is_some_and(|(_, p)| p.role == crate::people::AUTOMATION),
+                    ),
+                ),
                 ("owner".to_string(), RestrictedExpression::new_string(owner.to_string())),
                 ("outside".to_string(), RestrictedExpression::new_bool(Compiled::outside(scope, n))),
             ])
@@ -1432,6 +1439,32 @@ owners:
         assert!(!deny.decide_in(s, "person:a", "sign_in", "service:hub", false).unwrap().allowed);
         let none = Compiled::parse("version: 2\ndefault: allow\ndefault_people: deny\n").unwrap();
         assert!(!none.decide_in(s, "person:a", "sign_in", "service:hub", false).unwrap().allowed);
+    }
+
+    /// Someone who never signs in gets only what rules give them by name: not the defaults for people, nor role or
+    /// team rules.
+    #[test]
+    fn someone_who_never_signs_in_gets_only_what_names_them() {
+        let mut f = crate::directory::tests::example();
+        let acme = f.tenants.iter_mut().find(|t| t.slug == "acme").unwrap();
+        let rig =
+            crate::directory::Person { id: "p_rig".into(), role: crate::people::AUTOMATION.into(), teams: vec![] };
+        acme.people.insert("rig".into(), rig);
+        acme.handles.insert("p_rig".into(), "rig".into());
+        let s = Some(acme_scope(&f));
+        let all = Compiled::parse("version: 2\ndefault: allow\ndefault_people: allow\n").unwrap();
+        assert!(all.decide_in(s, "person:d", "attach", "review@laptop", false).unwrap().allowed);
+        assert!(!all.decide_in(s, "person:rig", "attach", "review@laptop", false).unwrap().allowed);
+        let named = Compiled::parse(
+            "version: 2\ndefault: allow\nallow:\n  - { who: \"person:rig\", can: attach, to: \"say-rig-*@laptop\" }\n  - { who: role:member, can: attach }\n",
+        )
+        .unwrap();
+        assert!(named.decide_in(s, "person:rig", "attach", "say-rig-1@laptop", false).unwrap().allowed);
+        assert!(!named.decide_in(s, "person:rig", "attach", "review@laptop", false).unwrap().allowed, "not a member");
+    }
+
+    fn acme_scope<'a>(f: &'a Fleet) -> Scope<'a> {
+        Scope { fleet: f, tenant: f.tenant("acme").unwrap() }
     }
 
     #[test]

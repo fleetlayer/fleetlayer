@@ -760,8 +760,10 @@ async fn main() -> anyhow::Result<()> {
                 let tenant = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
                 let id = people::person_add(&db, &tenant.id, &handle, name.as_deref(), &cli.actor).await?;
                 println!(
-                    "Added {handle} ({id}), who never signs in. Give them a device token with `fleetlayer-control \
-                     device add {handle} --label <what it's for>`, and rights in the access policy as person:{handle}."
+                    "Added {handle} ({id}), who never signs in: role automation, in no team. Only rules that name \
+                     person:{handle} give them anything (no role or team rule, and no default for people or admins). \
+                     Give them a device token with `fleetlayer-control device add {handle} --label <what it's for>` \
+                     and keep it where no agent can read it (another Unix user)."
                 );
                 Ok(())
             }

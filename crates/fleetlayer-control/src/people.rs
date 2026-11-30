@@ -153,9 +153,13 @@ pub async fn people(db: &Db) -> anyhow::Result<Vec<Person>> {
         .collect())
 }
 
-/// Add someone who never signs in: a member of `tenant` as `handle` (role member, in its everyone team) with no way
-/// to sign in at all, so only a device token an admin issues (`device add`) acts as them. For a test rig or an
-/// automation that needs to act as a person with exactly the rights the policy gives that person. Answers their ID.
+/// The role of someone who never signs in ([`person_add`]): no team, and no default for people or admins applies to
+/// them, so only rules that name them (`person:<handle>`) give them anything.
+pub const AUTOMATION: &str = "automation";
+
+/// Add someone who never signs in: a member of `tenant` as `handle`, role [`AUTOMATION`], in no team, with no way to
+/// sign in at all, so only a device token an admin issues (`device add`) acts as them. For a test rig or an automation
+/// that needs to act as a person with exactly the rights the policy gives that person by name. Answers their ID.
 pub async fn person_add(db: &Db, tenant: &str, handle: &str, name: Option<&str>, by: &str) -> anyhow::Result<String> {
     ensure_slug("handle", handle)?;
     anyhow::ensure!(!handle_taken(db, tenant, handle).await?, "the handle {handle} is taken here");
@@ -169,6 +173,7 @@ pub async fn person_add(db: &Db, tenant: &str, handle: &str, name: Option<&str>,
         .bind(now_ms())
         .execute(&mut *tx)
         .await?;
+    // Stored as a member; their role reads as automation wherever roles are read (`people.sign_in` is 0).
     sqlx::query("INSERT INTO members (tenant, person, handle, role, added_at) VALUES (?, ?, ?, 'member', ?)")
         .bind(tenant)
         .bind(&person)
@@ -177,12 +182,6 @@ pub async fn person_add(db: &Db, tenant: &str, handle: &str, name: Option<&str>,
         .execute(&mut *tx)
         .await
         .map_err(|e| anyhow::anyhow!("the handle {handle} is taken: {e}"))?;
-    sqlx::query("INSERT OR IGNORE INTO team_members (tenant, team, person, role) VALUES (?, ?, ?, 'member')")
-        .bind(tenant)
-        .bind(EVERYONE)
-        .bind(&person)
-        .execute(&mut *tx)
-        .await?;
     tx.commit().await?;
     log(db, tenant, by, "person.add", &format!("person:{handle}"), "never signs in: acted as only by a device token")
         .await?;
@@ -190,7 +189,7 @@ pub async fn person_add(db: &Db, tenant: &str, handle: &str, name: Option<&str>,
 }
 
 /// Whether a person may sign in (false for one added with [`person_add`]).
-async fn signs_in(db: &Db, id: &str) -> anyhow::Result<bool> {
+pub async fn signs_in(db: &Db, id: &str) -> anyhow::Result<bool> {
     let row = sqlx::query("SELECT sign_in FROM people WHERE id = ?").bind(id).fetch_optional(db).await?;
     Ok(row.is_none_or(|r| r.get::<i64, _>(0) != 0))
 }
@@ -254,8 +253,8 @@ pub struct Member {
 
 pub async fn members(db: &Db, tenant: &str) -> anyhow::Result<Vec<Member>> {
     let rows = sqlx::query(
-        "SELECT m.person, p.display_name, m.handle, m.role FROM members m JOIN people p ON p.id = m.person
-         WHERE m.tenant = ? AND m.removed_at IS NULL ORDER BY m.handle",
+        "SELECT m.person, p.display_name, m.handle, CASE WHEN p.sign_in = 0 THEN 'automation' ELSE m.role END
+         FROM members m JOIN people p ON p.id = m.person WHERE m.tenant = ? AND m.removed_at IS NULL ORDER BY m.handle",
     )
     .bind(tenant)
     .fetch_all(db)
@@ -874,6 +873,7 @@ pub async fn invite_redeem(db: &Db, code: &str, who: Redeemer<'_>) -> anyhow::Re
         }
         (Redeemer::Existing { person }, None) => {
             anyhow::ensure!(person_exists(db, person).await?, "no person {person}");
+            anyhow::ensure!(signs_in(db, person).await?, "{person} never signs in");
             person.to_string()
         }
         (Redeemer::New { .. }, Some(p)) => p.clone(), // recovery: the sign-in attaches a new passkey to them
@@ -1251,7 +1251,9 @@ mod tests {
         let id = person_add(&db, t, "sayrig", Some("Say rig"), "admin").await.unwrap();
         let p = people(&db).await.unwrap().into_iter().find(|p| p.id == id).unwrap();
         assert_eq!((p.display_name.as_str(), p.sign_in, p.tenants), ("Say rig", false, 1));
-        assert!(members(&db, t).await.unwrap().iter().any(|m| m.handle == "sayrig" && m.role == "member"));
+        let m = members(&db, t).await.unwrap().into_iter().find(|m| m.handle == "sayrig").unwrap();
+        assert_eq!(m.role, AUTOMATION);
+        assert!(m.teams.is_empty(), "in no team, not even everyone: {:?}", m.teams);
         // Not twice, not a bad handle.
         assert!(person_add(&db, t, "sayrig", None, "admin").await.is_err());
         assert!(person_add(&db, t, "Say Rig", None, "admin").await.is_err());
