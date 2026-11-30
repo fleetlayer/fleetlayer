@@ -179,8 +179,9 @@ From a page: [personal/2026-11-29-signing-qa, index.md line 13, under "Desktop",
   is given up on, and says so. Before a waiting message goes, the page must still name that session, believed; signing
   out drops what you left waiting.
 
-To turn it on, give the pages service a `speak` token and the `event.subscribe` grant (it follows `session.status`;
-without the grant it reads the fleet every few seconds instead):
+To turn it on, give the pages service a `speak` token and the `event.subscribe` grant (it follows `session.status`,
+subscribing as soon as its node links to the control plane, even when that's after it starts; without the grant it
+reads the fleet every few seconds instead):
 
 ```sh
 fleetlayer-control token add pages-chat --scope speak     # on the control plane; shown once

@@ -34,6 +34,9 @@ Most releases need only the installer or a node's own update. These need more, o
   ([Events](events.md#subscriptions-that-start-their-session))
 - **Dashboard forms:** the button on the forms that add a link (Services), invite someone (People) and make or fill
   a team (Teams) lines up with the inputs, not with their labels.
+- **Page chats follow statuses after a late link.** A pages service that starts before its node links to the control
+  plane now subscribes to `session.status` once the link comes up. Before, it gave up at start and read the fleet every
+  10 seconds until its next restart.
 
 ## v0.4.20 (1 December 2026)
 
