@@ -19,8 +19,12 @@ export default defineConfig({
       description: site.summary,
       logo: { src: "./src/assets/mark.svg", replacesTitle: false },
       favicon: "/favicon.svg",
-      // Privacy-friendly analytics by Plausible (no cookies). The homepage adds the same in src/pages/index.astro.
+      // The PNG favicons and the apple-touch-icon (the homepage lists the same), then privacy-friendly analytics by
+      // Plausible (no cookies), which the homepage adds in src/pages/index.astro too.
       head: [
+        { tag: "link", attrs: { rel: "icon", href: "/favicon-32.png", type: "image/png", sizes: "32x32" } },
+        { tag: "link", attrs: { rel: "icon", href: "/favicon-16.png", type: "image/png", sizes: "16x16" } },
+        { tag: "link", attrs: { rel: "apple-touch-icon", href: "/apple-touch-icon.png" } },
         { tag: "script", attrs: { async: true, src: "https://pa.docspring.com/js/pa-uqEecMZ-VpxrX9c2zdVKv.js" } },
         {
           tag: "script",

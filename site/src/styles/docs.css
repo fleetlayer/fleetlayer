@@ -91,3 +91,9 @@ h1#_top {
   height: auto;
 }
 
+
+/* The mark is a solid tile: at Starlight's full nav height it outweighs the title beside it. */
+.site-title img {
+  height: 1.75rem;
+  width: auto;
+}

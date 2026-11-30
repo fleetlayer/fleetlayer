@@ -1303,11 +1303,22 @@ pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-/// The Fleetlayer mark, inline (the pages' policy loads no images).
-pub(crate) const MARK: &str = "<svg viewBox=\"0 0 32 32\" aria-hidden=\"true\" fill=\"none\"><path d=\"M6 21V11M16 21V11M26 21V11M6 21h20\" \
-     stroke=\"#2f5fe0\" stroke-width=\"2.4\" stroke-linecap=\"round\"/><circle cx=\"6\" cy=\"9\" r=\"3.2\" fill=\"#2f5fe0\"/>\
-     <circle cx=\"16\" cy=\"9\" r=\"3.2\" fill=\"#2f5fe0\"/><circle cx=\"26\" cy=\"9\" r=\"3.2\" fill=\"#2f5fe0\"/>\
-     <rect x=\"3\" y=\"20\" width=\"26\" height=\"6\" rx=\"2\" fill=\"#2f5fe0\"/></svg>";
+/// The Fleetlayer mark (a graphite tile, the cells lit as an F), inline (the pages' policy loads no images).
+pub(crate) const MARK: &str = "<svg viewBox=\"0 0 32 32\" aria-hidden=\"true\">\
+     <rect width=\"32\" height=\"32\" rx=\"7\" fill=\"#171b23\"/>\
+     <g fill=\"#4f7ff5\">\
+     <rect x=\"3.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
+     <rect x=\"12.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
+     <rect x=\"21.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
+     <rect x=\"3.5\" y=\"12.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
+     <rect x=\"12.5\" y=\"12.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
+     <rect x=\"3.5\" y=\"21.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
+     </g>\
+     <g fill=\"#2c3446\">\
+     <rect x=\"21.5\" y=\"12.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
+     <rect x=\"12.5\" y=\"21.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
+     <rect x=\"21.5\" y=\"21.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
+     </g></svg>";
 
 /// A status mark at the top of a card.
 #[derive(Clone, Copy)]

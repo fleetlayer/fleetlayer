@@ -7,5 +7,9 @@ src/content/docs/
 public/*
 !public/_headers
 !public/favicon.svg
+!public/favicon.ico
+!public/favicon-16.png
+!public/favicon-32.png
+!public/apple-touch-icon.png
 !public/robots.txt
 !public/img/

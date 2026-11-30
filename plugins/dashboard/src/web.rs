@@ -330,6 +330,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
     ),
     ("dashboard.js", "text/javascript; charset=utf-8", include_str!("../web/dashboard.js")),
     ("icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
+    ("mark.svg", "image/svg+xml", include_str!("../web/mark.svg")),
 ];
 
 /// The site's three faces (web/fonts/, SIL Open Font License), which dashboard.css names in its @font-face rules.
@@ -441,7 +442,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
 </head>
 <body>
 <header class="topbar"><div class="wrap topbar-in">
-<a class="brand" href="/"><img src="/_/assets/icon.svg" alt="" width="26" height="26">Fleetlayer</a>
+<a class="brand" href="/"><img src="/_/assets/mark.svg" alt="" width="26" height="26">Fleetlayer</a>
 <nav class="tabs" aria-label="Dashboard">{nav}</nav>
 <div class="topbar-end"><span class="live" data-state="on" aria-live="polite"><span class="live-dot"></span><span class="live-label">Live</span></span>{who}</div>
 </div></header>
@@ -458,7 +459,7 @@ fn simple(status: StatusCode, title: &str, body: &str) -> Response {
     (
         status,
         Html(format!(
-            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="robots" content="noindex"><title>{t} · Fleetlayer</title><link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/_/assets/dashboard.css"></head><body class="login-body"><main class="login"><div class="login-brand"><img src="/_/assets/icon.svg" alt="" width="32" height="32"><h1>Fleetlayer</h1></div><div class="login-card">{heading}{body}</div></main></body></html>"#,
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="robots" content="noindex"><title>{t} · Fleetlayer</title><link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/_/assets/dashboard.css"></head><body class="login-body"><main class="login"><div class="login-brand"><img src="/_/assets/mark.svg" alt="" width="32" height="32"><h1>Fleetlayer</h1></div><div class="login-card">{heading}{body}</div></main></body></html>"#,
             t = esc(title)
         )),
     )
