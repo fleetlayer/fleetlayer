@@ -387,6 +387,14 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   finished and hasn't grown for a while (`updatedAt`) was most likely stopped. Each one's conversation is the
   session's timeline with `agentId`. Empty for a harness with no subagents (only Claude Code's plugin lists them,
   through `_fleetlayer.dev/harness/subagents` `{sessionId}` → `{subagents}`); 409 when the session's node is too old.
+- `GET /v1/me/view` → `{rev, view: {icons, groups}}`: how the person likes their fleet shown, the same on all their
+  devices and theirs alone (nobody else reads it; it changes nothing about what they may see). `icons` maps
+  `<tab or session ID>@<node>` to an icon: `{text}` (one or two characters) or `{icon}` (a name from the set the
+  clients share), with an optional background `colour` (`#rrggbb`). `groups` is their own grouping of sessions, in
+  order: `[{id, label, icon?, sessions: [<session>@<node>]}]`, a session in one group at most. `PUT /v1/me/view`
+  `{view, rev?}` replaces it whole and answers it as kept (unknown fields dropped; 400 for a shape that can't be
+  kept; with `rev`, 409 when the view has changed since that `rev`). At most 500 icons, 100 groups and 128 KiB. Once
+  saved, `GET /v1/fleet` for a device carries it as `view` and `viewRev`, so a change moves the fleet's `etag`.
 - `GET /v1/devices` → `{devices: [{id, label, createdAt, lastUsedAt, current}]}`, and `DELETE /v1/devices/{id}`
   removes one of their own (its token stops at once).
 

@@ -1503,6 +1503,7 @@ async fn serve(
         .route("/v1/sessions/resume", axum::routing::post(api::post_resume))
         .route("/v1/sessions/answer", axum::routing::post(devices::post_answer))
         .route("/v1/sessions/mark", axum::routing::post(devices::post_mark))
+        .route("/v1/me/view", get(devices::get_view).put(devices::put_view))
         .route("/v1/sessions/timeline", get(devices::get_timeline))
         .route("/v1/sessions/record", get(devices::get_record))
         .route("/v1/sessions/subagents", get(devices::get_subagents))

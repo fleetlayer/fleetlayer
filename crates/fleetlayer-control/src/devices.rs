@@ -310,6 +310,12 @@ pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
             list.push(s);
         }
     }
+    // Their own view rides along, so every device of theirs follows a change through the fleet's etag.
+    let (rev, view) = view(&app.db, DEFAULT_TENANT, &device.person).await?;
+    if rev > 0 {
+        fleet["view"] = view;
+        fleet["viewRev"] = json!(rev);
+    }
     Ok(fleet)
 }
 
@@ -412,6 +418,178 @@ pub async fn post_mark(State(app): State<Arc<App>>, headers: HeaderMap, Json(m):
     // Their other devices show it at once.
     app.links.fleet_touched();
     Ok(Json(json!({"mark": new.of(session["meta"]["status"].as_str().unwrap_or_default(), changed)})))
+}
+
+// ---------------------------------------------------------------- a person's view
+
+/// The most a person's view may hold.
+const VIEW_ICONS: usize = 500;
+const VIEW_GROUPS: usize = 100;
+const VIEW_GROUP_SESSIONS: usize = 500;
+const VIEW_BYTES: usize = 128 * 1024;
+
+/// A session's or a group's icon, kept only in a shape every client can draw: one or two characters (`text`) or the
+/// name of an icon from the set the clients share (`icon`), and a background `colour` (`#rrggbb`).
+fn view_icon(v: &Value) -> Result<Value, String> {
+    let mut out = serde_json::Map::new();
+    match (v["text"].as_str(), v["icon"].as_str()) {
+        (Some(text), None) => {
+            // Two characters as a person counts them can be many code points (an emoji with its modifiers).
+            let ok = !text.trim().is_empty() && text.len() <= 32 && !text.chars().any(char::is_control);
+            if !ok {
+                return Err("an icon's text is one or two characters".into());
+            }
+            out.insert("text".into(), json!(text));
+        }
+        (None, Some(name)) => {
+            let ok = (1..=40).contains(&name.len())
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if !ok {
+                return Err(format!("{name} isn't an icon's name"));
+            }
+            out.insert("icon".into(), json!(name));
+        }
+        _ => return Err("an icon is either text or the name of an icon".into()),
+    }
+    if let Some(c) = v.get("colour").filter(|c| !c.is_null()) {
+        let c = c.as_str().unwrap_or_default();
+        let ok = c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit());
+        if !ok {
+            return Err(format!("{c} isn't a colour (#rrggbb)"));
+        }
+        out.insert("colour".into(), json!(c.to_ascii_lowercase()));
+    }
+    Ok(Value::Object(out))
+}
+
+/// A session as a view names it: `<tab or session ID>@<node>`, nothing a path or a control character could hide in.
+fn view_session(name: &str) -> Result<(), String> {
+    let ok = crate::route::split_target(name).is_some() && name.len() <= 300 && !name.chars().any(char::is_control);
+    if ok { Ok(()) } else { Err(format!("{name:?} isn't <session>@<node>")) }
+}
+
+/// A view as it's kept: `{icons: {<session>@<node>: icon}, groups: [{id, label, icon?, sessions}]}` with nothing
+/// else in it, or why it can't be kept. A session is in one group at most.
+pub fn clean_view(v: &Value) -> Result<Value, String> {
+    let mut icons = serde_json::Map::new();
+    if let Some(given) = v.get("icons").filter(|i| !i.is_null()) {
+        let given = given.as_object().ok_or("icons is an object")?;
+        if given.len() > VIEW_ICONS {
+            return Err(format!("at most {VIEW_ICONS} icons"));
+        }
+        for (session, icon) in given {
+            view_session(session)?;
+            icons.insert(session.clone(), view_icon(icon)?);
+        }
+    }
+    let mut groups = vec![];
+    let mut ids = std::collections::HashSet::new();
+    let mut placed = std::collections::HashSet::new();
+    if let Some(given) = v.get("groups").filter(|g| !g.is_null()) {
+        let given = given.as_array().ok_or("groups is a list")?;
+        if given.len() > VIEW_GROUPS {
+            return Err(format!("at most {VIEW_GROUPS} groups"));
+        }
+        for g in given {
+            let id = g["id"].as_str().unwrap_or_default();
+            let id_ok =
+                (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            if !id_ok || !ids.insert(id.to_string()) {
+                return Err("each group has an id of its own (letters, digits, - and _)".into());
+            }
+            let label = g["label"].as_str().unwrap_or_default().trim();
+            if label.is_empty() || label.chars().count() > 60 || label.chars().any(char::is_control) {
+                return Err("a group's label is 1 to 60 characters".into());
+            }
+            let mut sessions = vec![];
+            for s in g["sessions"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                let name = s.as_str().ok_or("a group's sessions are names")?;
+                view_session(name)?;
+                if !placed.insert(name.to_string()) {
+                    return Err(format!("{name} is in two groups"));
+                }
+                sessions.push(json!(name));
+            }
+            if sessions.len() > VIEW_GROUP_SESSIONS {
+                return Err(format!("at most {VIEW_GROUP_SESSIONS} sessions in a group"));
+            }
+            let mut out = json!({"id": id, "label": label, "sessions": sessions});
+            if let Some(icon) = g.get("icon").filter(|i| !i.is_null()) {
+                out["icon"] = view_icon(icon)?;
+            }
+            groups.push(out);
+        }
+    }
+    let view = json!({"icons": icons, "groups": groups});
+    if view.to_string().len() > VIEW_BYTES {
+        return Err("that's more than a view may hold".into());
+    }
+    Ok(view)
+}
+
+/// A person's view and its `rev` (0 and an empty view before they've ever saved one).
+async fn view(db: &Db, tenant: &str, person: &str) -> anyhow::Result<(i64, Value)> {
+    let row: Option<(i64, String)> =
+        sqlx::query_as("SELECT rev, doc FROM person_views WHERE tenant = ? AND person = ?")
+            .bind(tenant)
+            .bind(person)
+            .fetch_optional(db)
+            .await?;
+    Ok(match row {
+        Some((rev, doc)) => (rev, serde_json::from_str(&doc).unwrap_or_else(|_| json!({"icons": {}, "groups": []}))),
+        None => (0, json!({"icons": {}, "groups": []})),
+    })
+}
+
+/// `GET /v1/me/view`: how this person likes their fleet shown, the same on all their devices: `{rev, view: {icons,
+/// groups}}`. Theirs alone: nobody else reads it, and it changes nothing about what they may see.
+pub async fn get_view(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
+    let device = needed(&app, &headers).await?;
+    let (rev, view) = view(&app.db, DEFAULT_TENANT, &device.person).await.map_err(internal)?;
+    Ok(Json(json!({"rev": rev, "view": view})))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct PutView {
+    view: Value,
+    /// The `rev` this change was made from. When theirs has moved on since (another device changed it), nothing is
+    /// saved and the answer is 409 with the view as it is now.
+    #[serde(default)]
+    rev: Option<i64>,
+}
+
+/// `PUT /v1/me/view` `{view, rev?}`: replaces the person's view whole. `{rev, view}` as kept.
+pub async fn put_view(State(app): State<Arc<App>>, headers: HeaderMap, Json(p): Json<PutView>) -> ApiResult {
+    let device = needed(&app, &headers).await?;
+    let new = clean_view(&p.view).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    let have: Option<i64> = sqlx::query_scalar("SELECT rev FROM person_views WHERE tenant = ? AND person = ?")
+        .bind(DEFAULT_TENANT)
+        .bind(&device.person)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+    let have = have.unwrap_or(0);
+    if p.rev.is_some_and(|rev| rev != have) {
+        return Err((StatusCode::CONFLICT, "the view changed on another device: read it again".into()));
+    }
+    sqlx::query(
+        "INSERT INTO person_views (tenant, person, rev, doc, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (tenant, person) DO UPDATE SET rev = excluded.rev, doc = excluded.doc,
+         updated_at = excluded.updated_at",
+    )
+    .bind(DEFAULT_TENANT)
+    .bind(&device.person)
+    .bind(have + 1)
+    .bind(new.to_string())
+    .bind(now_ms())
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    // Their other devices show it at once.
+    app.links.fleet_touched();
+    Ok(Json(json!({"rev": have + 1, "view": new})))
 }
 
 // ---------------------------------------------------------------- routes
@@ -939,6 +1117,76 @@ mod tests {
         let v = json!({"tenant": DEFAULT_TENANT, "person": sam, "label": "Phone"});
         let e = crate::signin::post_device(State(app.clone()), h, Json(serde_json::from_value(v).unwrap())).await;
         assert_eq!(e.unwrap_err().0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn a_view_is_kept_only_in_a_shape_every_client_can_draw() {
+        let good = json!({
+            "icons": {"finances@laptop": {"text": "$", "colour": "#2DD4BF", "onclick": "x"}, "api@laptop": {"icon": "rocket"}},
+            "groups": [{"id": "g1", "label": " Work ", "icon": {"text": "W"}, "sessions": ["api@laptop"], "extra": 1}],
+            "more": true,
+        });
+        assert_eq!(
+            clean_view(&good).unwrap(),
+            json!({
+                "icons": {"api@laptop": {"icon": "rocket"}, "finances@laptop": {"text": "$", "colour": "#2dd4bf"}},
+                "groups": [{"id": "g1", "label": "Work", "icon": {"text": "W"}, "sessions": ["api@laptop"]}],
+            })
+        );
+        assert_eq!(clean_view(&json!({})).unwrap(), json!({"icons": {}, "groups": []}));
+        for bad in [
+            json!({"icons": {"finances": {"text": "$"}}}),
+            json!({"icons": {"a@b": {"text": "$", "icon": "x"}}}),
+            json!({"icons": {"a@b": {"icon": "../x"}}}),
+            json!({"icons": {"a@b": {"icon": "<svg>"}}}),
+            json!({"icons": {"a@b": {"text": "a\u{1b}"}}}),
+            json!({"icons": {"a@b": {"text": "$", "colour": "red"}}}),
+            json!({"groups": [{"id": "g 1", "label": "x"}]}),
+            json!({"groups": [{"id": "g1", "label": ""}]}),
+            json!({"groups": [{"id": "g1", "label": "a"}, {"id": "g1", "label": "b"}]}),
+            json!({"groups": [{"id": "g1", "label": "a", "sessions": ["x@n"]}, {"id": "g2", "label": "b", "sessions": ["x@n"]}]}),
+        ] {
+            assert!(clean_view(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_view_is_one_persons_on_all_their_devices() {
+        let (app, _, token) = sam().await;
+        let h = bearer(&token);
+        let put = |h: HeaderMap, v: Value| {
+            let app = app.clone();
+            async move { put_view(State(app), h, Json(serde_json::from_value::<PutView>(v).unwrap())).await }
+        };
+        let Json(none) = get_view(State(app.clone()), h.clone()).await.unwrap();
+        assert_eq!(none, json!({"rev": 0, "view": {"icons": {}, "groups": []}}));
+        let Json(fleet) =
+            crate::api::get_fleet(State(app.clone()), h.clone(), Query(Default::default())).await.unwrap();
+        assert!(fleet.get("view").is_none());
+        let before = fleet["etag"].clone();
+
+        let view = json!({"icons": {"api@laptop": {"text": "$"}}, "groups": [{"id": "g1", "label": "Work", "sessions": ["api@laptop"]}]});
+        let Json(saved) = put(h.clone(), json!({"view": view, "rev": 0})).await.unwrap();
+        assert_eq!((saved["rev"].as_i64(), &saved["view"]["icons"]["api@laptop"]["text"]), (Some(1), &json!("$")));
+        let Json(fleet) =
+            crate::api::get_fleet(State(app.clone()), h.clone(), Query(Default::default())).await.unwrap();
+        assert_eq!((&fleet["view"], &fleet["viewRev"]), (&saved["view"], &json!(1)));
+        assert_ne!(fleet["etag"], before, "their other devices hear of it");
+        // A change made from a view that has moved on isn't saved.
+        let e = put(h.clone(), json!({"view": {}, "rev": 0})).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT);
+        assert_eq!(put(h.clone(), json!({"view": {"icons": {"x": {}}}})).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        let Json(kept) = get_view(State(app.clone()), h.clone()).await.unwrap();
+        assert_eq!(kept, saved);
+        // Another person has their own, and never sees Sam's.
+        let alex = person(&app.db, "alex").await;
+        let (_, alex_token) = add(&app.db, DEFAULT_TENANT, &alex, "Alex's phone", "test").await.unwrap();
+        let Json(theirs) = get_view(State(app.clone()), bearer(&alex_token)).await.unwrap();
+        assert_eq!(theirs["rev"], 0);
+        let Json(fleet) =
+            crate::api::get_fleet(State(app.clone()), bearer(&alex_token), Query(Default::default())).await.unwrap();
+        assert!(fleet.get("view").is_none());
+        assert_eq!(get_view(State(app.clone()), bearer("nope")).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

@@ -23,6 +23,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A person's own view of their fleet, kept on the control plane.** `GET` and `PUT /v1/me/view` keep an icon for a
+  session (one or two characters or a named icon, with a background colour) and the person's own groups of sessions,
+  the same on all their devices and readable only by them. A device's fleet carries it, so a change shows everywhere
+  at once. Adds a table (`person_views`): back up the control plane's database before upgrading, as for any release
+  with a migration.
 - **A session's subagents, for a person's own device.** `GET /v1/sessions/subagents` lists the agents a Claude Code
   session started (what each was asked, its kind, when it began and last grew, whether it's finished), checked as the
   person's `read`; each one's conversation is the session's timeline with its `agentId`. Needs the node and its Claude
