@@ -124,16 +124,24 @@ struct ChatList<Cell: View>: UIViewRepresentable {
                 return
             }
             // Not following the end until the glide is over: a list that follows snaps there on its next layout.
+            let from = view.contentOffset.y
             view.pinned = false
-            let start = max(view.contentOffset.y, view.bottom - view.bounds.height * 0.9)
-            if start > view.contentOffset.y {
-                view.contentOffset.y = start
+            // The end is only known once the rows there have been measured: go there first, unseen, then step back
+            // up to where the glide starts.
+            for _ in 0..<3 {
+                view.contentOffset.y = view.bottom
                 view.layoutIfNeeded()
             }
+            let end = view.bottom
+            view.contentOffset.y = max(min(from, end), end - view.bounds.height * 0.9)
+            view.layoutIfNeeded()
             UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                view.contentOffset.y = view.bottom
+                view.contentOffset.y = end
             } completion: { _ in
-                if !view.isTracking, !view.isDragging { view.pinned = true }
+                guard !view.isTracking, !view.isDragging else { return }
+                // Following the end again, wherever it is by now.
+                view.pinned = true
+                view.setNeedsLayout()
             }
         }
 
