@@ -180,6 +180,15 @@ public struct MarkColours: Codable, Equatable, Sendable {
         "#ffffff", "#9ca0b0", "#f0545c", "#fab387", "#f9e2af", "#a6e3a1",
         "#94e2d5", "#89b4fa", "#a78bfa", "#f5c2e7", "#6c7086", "#1c1c1e",
     ].compactMap(HexColour.init)
+
+    /// The colours an icon's square is offered in: the light ones, then a strong and a dark shade of each.
+    public static let iconPalette: [HexColour] = [
+        "#ffffff", "#9ca0b0", "#f0545c", "#fab387", "#f9e2af", "#a6e3a1",
+        "#94e2d5", "#89b4fa", "#a78bfa", "#f5c2e7", "#6c7086", "#1c1c1e",
+        "#dc2626", "#ea580c", "#d97706", "#16a34a", "#0d9488", "#2563eb",
+        "#7c3aed", "#db2777", "#475569", "#7f1d1d", "#7c2d12", "#713f12",
+        "#14532d", "#134e4a", "#1e3a8a", "#4c1d95", "#831843", "#1e293b",
+    ].compactMap(HexColour.init)
 }
 
 extension ViewSettings {

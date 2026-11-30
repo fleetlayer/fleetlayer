@@ -102,14 +102,18 @@ struct IconEditor: View {
                     if found.isEmpty {
                         Text("No icons").foregroundStyle(.secondary)
                     } else if let font = IconSet.font {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 6) {
-                            ForEach(found) { one in
+                        // Not a lazy grid: in a form's row, one of those keeps the height of the results before.
+                        let rows = stride(from: 0, to: found.count, by: 7).map { Array(found[$0..<min($0 + 7, found.count)]) }
+                        VStack(spacing: 6) {
+                            ForEach(rows, id: \.first?.n) { row in
+                                HStack(spacing: 6) {
+                            ForEach(row) { one in
                                 Button {
                                     name = one.n
                                     text = ""
                                 } label: {
                                     Text(one.glyph).font(.custom(font, fixedSize: 24))
-                                        .frame(maxWidth: .infinity).aspectRatio(1, contentMode: .fit)
+                                        .frame(maxWidth: .infinity).frame(height: 40)
                                         .background(
                                             name == one.n ? AnyShapeStyle(Color.accentColor.opacity(0.22)) : AnyShapeStyle(.clear),
                                             in: RoundedRectangle(cornerRadius: 9)
@@ -120,6 +124,10 @@ struct IconEditor: View {
                                 .accessibilityLabel(one.n.replacingOccurrences(of: "-", with: " "))
                                 .accessibilityAddTraits(name == one.n ? .isSelected : [])
                             }
+                                    // A short last row keeps the columns' width.
+                                    ForEach(0..<(7 - row.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity).frame(height: 40) }
+                                }
+                            }
                         }
                         .padding(.vertical, 4)
                     }
@@ -127,7 +135,7 @@ struct IconEditor: View {
                 Section {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 6), spacing: 14) {
                         swatch(nil)
-                        ForEach(MarkColours.palette.dropLast(), id: \.self) { swatch($0) }
+                        ForEach(MarkColours.iconPalette, id: \.self) { swatch($0) }
                     }
                     .padding(.vertical, 8)
                     ColorPicker(

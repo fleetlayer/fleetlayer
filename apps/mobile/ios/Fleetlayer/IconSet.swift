@@ -47,7 +47,7 @@ enum IconSet {
     ].compactMap { byName[$0] }
 
     /// Icons whose name or other words hold every word typed, names that start with it first.
-    static func search(_ typed: String, limit: Int = 120) -> [Icon] {
+    static func search(_ typed: String, limit: Int = 84) -> [Icon] {
         let words = typed.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
         guard !words.isEmpty else { return common }
         let found = all.filter { icon in words.allSatisfy { icon.n.contains($0) || icon.t.contains($0) } }
