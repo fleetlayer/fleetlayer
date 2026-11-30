@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.18 (1 December 2026)
+
 - **Fix: a message to a session that was just started no longer bounces.** Right after `fleetlayer session start`
   the session reads as idle while its first prompt is still in its input box, so a say in that second or two was
   refused as someone typing. It now waits for the first prompt's turn to begin (30 seconds at most).
