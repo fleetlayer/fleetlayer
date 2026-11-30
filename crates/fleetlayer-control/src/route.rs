@@ -433,7 +433,7 @@ pub async fn say_as_person(
 }
 
 /// The first node version that takes pictures with a say.
-const SAY_TAKES_IMAGES: (u64, u64, u64) = (0, 4, 14);
+const SAY_TAKES_IMAGES: (u64, u64, u64) = (0, 4, 15);
 
 /// Each picture of a say as `(type, bytes)`, or why they can't be sent: at most [`l::SAY_IMAGES_MAX`], each a PNG or
 /// a JPEG by its first bytes, within the sizes the link carries. What the sender called each (`media_type`) is
@@ -1807,7 +1807,14 @@ mod tests {
             assert!(e.message.contains("too old to take pictures"), "{}", e.message);
             assert_eq!(home.served.lock().await.len(), before, "nothing reaches a node that would drop the pictures");
             // A node that takes them gets them, named for what they are, and the audit says which went.
+            // 0.4.14 still refuses them (the node's side came in 0.4.15).
             let set = sqlx::query("UPDATE nodes SET version = '0.4.14' WHERE tenant = 'default' AND name = 'home'");
+            assert_eq!(set.execute(&app.db).await.unwrap().rows_affected(), 1);
+            let e = say_as_person(&app, "default", "person:nathan", "review@home", "look", None, vec![png(100)])
+                .await
+                .unwrap_err();
+            assert!(e.message.contains("too old to take pictures"), "{}", e.message);
+            let set = sqlx::query("UPDATE nodes SET version = '0.4.15' WHERE tenant = 'default' AND name = 'home'");
             assert_eq!(set.execute(&app.db).await.unwrap().rows_affected(), 1);
             let mut sent = png(100);
             sent.media_type = "text/html".into();

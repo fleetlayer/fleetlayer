@@ -29,16 +29,18 @@ Most releases need only the installer or a node's own update. These need more, o
   access rules as the CLI. The node adds it to every Claude Code and Codex session it starts or resumes, beside the
   person's own servers (`mcp_server: false` in node.yaml turns that off). The tools are generated from the CLI's
   command definitions, so they never drift ([MCP tools](mcp.md)).
+- **Pictures with what a person says reach the agent.** A node from this release takes the pictures a say carries: it
+  encodes each again from its pixels (nothing hidden in it survives), keeps it in the session's inbox for 30 days,
+  and pastes its path after the text, so Claude Code attaches it; a retry of the same message reuses the files. The
+  control plane sends pictures only to nodes from this release on.
 
 ## v0.4.14 (30 November 2026)
 
 - **The mark in the site, docs, dashboard and sign-in headers** has the app icon's padding (the grid inset on its tile, rounded corners).
 
-- **Pictures with what a person says.** `POST /v1/sessions/say` takes up to 4 pictures (`images: [{mediaType,
-  data}]`, PNG or JPEG by their first bytes, 5 MB each and 8 MB together), and its text may then be empty. The node
-  encodes each picture again from its pixels (nothing hidden in it survives), keeps it in the session's inbox for 30
-  days, and pastes its path after the text, so Claude Code attaches it; a retry of the same message reuses the files.
-  Nothing is sent to a node that would drop them.
+- **Pictures with what a person says (control plane and protocol; the node's side is still to come).**
+  `POST /v1/sessions/say` takes up to 4 pictures (`images: [{mediaType, data}]`, PNG or JPEG by their first
+  bytes, 5 MB each and 8 MB together), and its text may then be empty. Nothing is sent to a node that would drop them.
 
 - **Fix: an `only` list or an allow rule by tab name works for a session.** A session was checked under its session ID
   too, and a refusal there refused, so a rule written for its tab name (`to: say-rig-*@agents`) could never pass for
