@@ -109,14 +109,13 @@ public struct Timeline: Equatable, Sendable, Codable {
     }
 }
 
-/// How much of a timeline to show.
-public enum TranscriptMode: String, Codable, Sendable, CaseIterable {
-    /// What people said and each turn's final answer.
-    case conversation
+/// How a conversation's tool calls are laid out as rows. There's one way to read a conversation (everything said,
+/// tool calls folded); `calls` is what a fold opens into.
+public enum RowDetail: Sendable {
     /// Everything said, with each run of tool calls folded into one line.
-    case narration
-    /// Every tool call too.
-    case everything
+    case folded
+    /// Every tool call as a row of its own, with its result.
+    case calls
 }
 
 /// A run of tool calls (and reasoning) folded into one line.
@@ -193,20 +192,12 @@ public func finalAnswers(_ items: [TimelineItem]) -> Set<ItemID> {
     return finals
 }
 
-/// The rows to show for `items` (sorted by ID) in `mode`.
-public func rows(_ items: [TimelineItem], mode: TranscriptMode) -> [TimelineRow] {
+/// The rows to show for `items` (sorted by ID).
+public func rows(_ items: [TimelineItem], _ detail: RowDetail) -> [TimelineRow] {
     let finals = finalAnswers(items)
     var out: [TimelineRow] = []
-    switch mode {
-    case .conversation:
-        for item in items {
-            switch item.kind {
-            case .user, .peer: out.append(.item(item, final: false))
-            case .assistant where finals.contains(item.id): out.append(.item(item, final: true))
-            default: break
-            }
-        }
-    case .narration:
+    switch detail {
+    case .folded:
         var run: [TimelineItem] = []
         func close() {
             let calls = run.filter { $0.kind == .tool }.count
@@ -231,7 +222,7 @@ public func rows(_ items: [TimelineItem], mode: TranscriptMode) -> [TimelineRow]
             }
         }
         close()
-    case .everything:
+    case .calls:
         // A result joins its call's row; one whose call isn't held (on an older page) stands alone.
         var results: [String: TimelineItem] = [:]
         var calls = Set<String>()

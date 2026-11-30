@@ -190,26 +190,22 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         }
     }
 
-    @Test func conversationIsWhatWasSaidAndEachTurnsLastAnswer() {
-        #expect(shape(rows(turn, mode: .conversation)) == ["user", "assistant*", "peer", "assistant*"])
-    }
-
-    @Test func narrationFoldsEachRunOfToolCalls() {
+    @Test func eachRunOfToolCallsFoldsToOneLine() {
         #expect(
-            shape(rows(turn, mode: .narration)) == [
+            shape(rows(turn, .folded)) == [
                 "user", "assistant", "fold 2 48s 20.0-50.0", "assistant*", "notice", "peer", "assistant*",
             ])
     }
 
     @Test func everythingJoinsEachCallWithItsResult() {
         #expect(
-            shape(rows(turn, mode: .everything)) == [
+            shape(rows(turn, .calls)) == [
                 "user", "assistant", "thought", "tool t1 ok 40s", "tool t2 failed 7s", "assistant*", "notice", "peer",
                 "result", "assistant*",
             ])
         let running = [item("0.0", .tool, tool: "t9")]
-        #expect(shape(rows(running, mode: .everything)) == ["tool t9 running -s"])
-        #expect(rows(running, mode: .narration).count == 1)
+        #expect(shape(rows(running, .calls)) == ["tool t9 running -s"])
+        #expect(rows(running, .folded).count == 1)
     }
 }
 
@@ -289,8 +285,6 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(try decode("{}") as ViewSettings == ViewSettings())
         let s: ViewSettings = try decode(#"{"grouping":"by colour","order":"recent","justFinished":null,"modes":{"45be@server":"everything"}}"#)
         #expect(s.grouping == .machine && s.order == .recent && s.justFinished == nil)
-        #expect(s.mode(for: Session(node: "server", sessionId: "45be")) == .everything)
-        #expect(s.mode(for: Session(node: "server", sessionId: "9f1e")) == .conversation)
         #expect(try JSONDecoder().decode(ViewSettings.self, from: JSONEncoder().encode(s)) == s)
     }
 

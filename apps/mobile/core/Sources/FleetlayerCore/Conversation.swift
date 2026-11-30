@@ -70,7 +70,7 @@ extension Timeline {
 /// line. A fold that's open (in `open`, or every fold when `all`) is followed by its calls, one a line.
 public func conversationRows(_ items: [TimelineItem], open: Set<String> = [], all: Bool = false) -> [TimelineRow] {
     var out: [TimelineRow] = []
-    for row in rows(items, mode: .narration) {
+    for row in rows(items, .folded) {
         guard case .fold(var fold) = row else {
             out.append(row)
             continue
@@ -79,7 +79,7 @@ public func conversationRows(_ items: [TimelineItem], open: Set<String> = [], al
         out.append(.fold(fold))
         guard fold.expanded else { continue }
         let inside = items.filter { $0.id >= fold.first && $0.id <= fold.last && ($0.kind == .tool || $0.kind == .result) }
-        out.append(contentsOf: rows(inside, mode: .everything))
+        out.append(contentsOf: rows(inside, .calls))
     }
     return out
 }

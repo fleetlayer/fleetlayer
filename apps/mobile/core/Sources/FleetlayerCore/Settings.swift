@@ -5,10 +5,6 @@ import Foundation
 public struct ViewSettings: Codable, Equatable, Sendable {
     public var grouping: Grouping = .machine
     public var order: SessionOrder = .manager
-    /// How much of a transcript to show in a session opened for the first time.
-    public var mode: TranscriptMode = .conversation
-    /// The mode chosen in a session, by its ID (`<session ID>@<node>`).
-    public var modes: [String: TranscriptMode] = [:]
     /// How long a session that just finished stands out, in seconds; nil: it goes straight to unread.
     public var justFinished: Double? = 60
     /// How a working session's mark is drawn.
@@ -27,7 +23,7 @@ public struct ViewSettings: Codable, Equatable, Sendable {
     public var debug = false
 
     private enum CodingKeys: String, CodingKey {
-        case grouping, order, mode, modes, justFinished, working, colours, expandTools, still, collapsed, debug
+        case grouping, order, justFinished, working, colours, expandTools, still, collapsed, debug
     }
 
     public init() {}
@@ -38,8 +34,6 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         func read<V: Decodable>(_ key: CodingKeys, _ fallback: V) -> V { (try? c.decode(V.self, forKey: key)) ?? fallback }
         grouping = read(.grouping, .machine)
         order = read(.order, .manager)
-        mode = read(.mode, .conversation)
-        modes = read(.modes, [:])
         justFinished = c.contains(.justFinished) ? try? c.decode(Double.self, forKey: .justFinished) : 60
         working = read(.working, .pulse)
         colours = read(.colours, MarkColours())
@@ -53,8 +47,6 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(grouping, forKey: .grouping)
         try c.encode(order, forKey: .order)
-        try c.encode(self.mode, forKey: .mode)
-        try c.encode(modes, forKey: .modes)
         try c.encode(working, forKey: .working)
         try c.encode(colours, forKey: .colours)
         try c.encode(expandTools, forKey: .expandTools)
@@ -68,8 +60,6 @@ public struct ViewSettings: Codable, Equatable, Sendable {
             try c.encodeNil(forKey: .justFinished)
         }
     }
-
-    public func mode(for session: Session) -> TranscriptMode { modes[session.id] ?? mode }
 }
 
 /// How a working session's mark is drawn. Never a spinner: that means loading or reconnecting, not an agent at work.
