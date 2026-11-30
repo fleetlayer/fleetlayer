@@ -728,6 +728,10 @@ pub struct BlockedPrompt {
     /// way the shell will…").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// For `permission`: the tool call it asks about (`toolu_…`), when the harness could tell which. Without it the
+    /// prompt is backed only by what its screen shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

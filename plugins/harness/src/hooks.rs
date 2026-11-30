@@ -300,6 +300,7 @@ impl Tracker {
                     options_from: None,
                     asked_by: None,
                     warning: None,
+                    tool_use_id: None,
                 }))
             }
             ("BeforeAgent" | "AfterAgent" | "AfterTool" | "beforeSubmitPrompt" | "stop" | "SessionStart", _) => {

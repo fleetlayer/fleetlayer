@@ -1955,9 +1955,8 @@ async fn answer(
     if !showing(&prompt, &shown, &menu) {
         return Err(gone());
     }
-    // A prompt read off the screen is answered only in that same dialog, never in another that replaced it.
-    if prompt.id.starts_with(SCREEN_ID) && read_dialog(&shown).is_none_or(|d| d.id != prompt.id) {
-        return Err(gone());
+    if prompt.kind == PromptKind::Permission {
+        permission_shows(&prompt, &shown)?;
     }
     let steps = keys_for(&prompt, &menu, answers)?;
     let req = ext::SessionKeys { session_id: session.manager_session_id().to_string(), steps };
@@ -2129,7 +2128,9 @@ const SCREEN_ID: &str = "screen-";
 /// A permission dialog as Claude Code draws it, read off its screen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dialog {
-    /// `screen-<hash>` of what it says: the same dialog reads to the same id, another dialog to another.
+    /// `screen-<hash>` of what it says: the same dialog reads to the same id, another dialog to another. A prompt
+    /// read off the screen is `<this>-<n>`, new each time the dialog shows (an identical command asked again after a
+    /// No is another prompt).
     pub id: String,
     /// The tool, as the prompt names it: `Bash` for "Bash command", else the dialog's title.
     pub tool: String,
@@ -2203,18 +2204,57 @@ pub fn read_dialog(screen: &str) -> Option<Dialog> {
         "Bash command" => "Bash".to_string(),
         t => t.to_string(),
     };
+    // What it says, with white space collapsed: a dialog wrapped to another width reads the same.
     let id = {
         use std::hash::{Hash, Hasher};
+        let flat = |t: Option<&str>| t.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (title, &asked_by, &description, &command, &warning, lines[question_at].trim()).hash(&mut h);
+        let said = [Some(title), asked_by.as_deref(), description.as_deref(), command.as_deref(), warning.as_deref()];
+        (said.map(flat), flat(Some(lines[question_at]))).hash(&mut h);
         format!("{SCREEN_ID}{:016x}", h.finish())
     };
     Some(Dialog { id, tool, asked_by, description, command, warning, options })
 }
 
+/// Whether a permission prompt is the one on `screen` now, before a key is pressed for it. A prompt read off the
+/// screen must read to the same dialog; a hook's prompt must know its call, and a dialog on screen must ask for the
+/// same tool and command. A prompt with neither (its call unknown, not yet read off the screen) can't be told from
+/// another dialog that replaced it, so nothing is pressed.
+fn permission_shows(p: &BlockedPrompt, screen: &str) -> Result<(), RpcError> {
+    let d = read_dialog(screen);
+    if p.id.starts_with(SCREEN_ID) {
+        return match d {
+            Some(d) if p.id.starts_with(&format!("{}-", d.id)) => Ok(()),
+            _ => Err(gone()),
+        };
+    }
+    if p.tool_use_id.is_none() {
+        return Err(RpcError::new(
+            code::BUSY,
+            "this prompt isn't matched to its dialog on screen yet: try again in a few seconds",
+        ));
+    }
+    match d {
+        Some(d) if !d.same_call(p) => Err(gone()),
+        _ => Ok(()),
+    }
+}
+
 impl Dialog {
-    /// The prompt it is, as a session's `meta.prompt`.
-    pub fn prompt(&self, at: jiff::Timestamp) -> BlockedPrompt {
+    /// Whether it asks for the prompt's tool and command (when both say a command).
+    pub fn same_call(&self, p: &BlockedPrompt) -> bool {
+        let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let Some(tool) = &p.tool else { return true };
+        let command = tool.input.get("command").and_then(Value::as_str);
+        tool.name == self.tool
+            && match (command, &self.command) {
+                (Some(a), Some(b)) => flat(a) == flat(b),
+                _ => true,
+            }
+    }
+
+    /// The prompt it is, as a session's `meta.prompt`, with the id of this showing of it.
+    pub fn prompt(&self, id: &str, at: jiff::Timestamp) -> BlockedPrompt {
         let mut input = serde_json::Map::new();
         if let Some(c) = &self.command {
             input.insert(if self.tool == "Bash" { "command" } else { "input" }.into(), json!(c));
@@ -2223,7 +2263,7 @@ impl Dialog {
             input.insert("description".into(), json!(d));
         }
         BlockedPrompt {
-            id: self.id.clone(),
+            id: id.to_string(),
             kind: PromptKind::Permission,
             at,
             source: "screen".into(),
@@ -2234,6 +2274,7 @@ impl Dialog {
             options_from: Some("screen".into()),
             asked_by: self.asked_by.clone(),
             warning: self.warning.clone(),
+            tool_use_id: None,
         }
     }
 }
@@ -2241,44 +2282,79 @@ impl Dialog {
 /// How often a blocked Claude Code session's screen is read for a permission dialog no hook reported.
 const SCREEN_PROMPT_EVERY: Duration = Duration::from_secs(2);
 
-/// Permission prompts no hook reported, read off the screen: a session Claude Code shows blocked, with no prompt from
-/// its hooks, gets the dialog on its screen as its prompt at once. That covers the seconds before Claude Code's
-/// notification (sent after 6), a subagent or fork agent asking after the main agent stopped, and a session whose
-/// notification hooks are off (`CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS`). A hook's prompt gets who asks
-/// and the warning from the screen. A screen prompt goes when two reads in a row no longer show its dialog.
+/// What the screen reading remembers of one session between reads.
+#[derive(Debug, Default)]
+pub struct ScreenWatch {
+    /// The dialog seen at the last read (its `Dialog::id`) and the prompt id given to that showing of it.
+    shown: Option<(String, String)>,
+    /// Reads in a row that found no dialog where a screen prompt shows.
+    missed: u32,
+}
+
+/// Numbers each showing of a dialog: `screen-<hash>-<n>`.
+static SHOWINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Permission prompts read off the screen: a Claude Code session shown blocked gets the dialog on its screen as its
+/// prompt at once, when no hook gave one or the hook's couldn't tell which call it's about. That covers the seconds
+/// before Claude Code's notification (sent after 6), a subagent or fork agent asking after the main agent stopped, and
+/// a session whose notification hooks are off (`CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS`). A hook's prompt
+/// that knows its call gets who asks and the warning from the screen. A screen prompt goes when two reads in a row
+/// show no menu while the session isn't blocked.
 pub async fn screen_prompts(node: std::sync::Arc<Node>) {
-    let mut missed: std::collections::HashMap<String, u32> = Default::default();
+    let mut watch: std::collections::HashMap<String, ScreenWatch> = Default::default();
     loop {
         tokio::time::sleep(SCREEN_PROMPT_EVERY).await;
-        for session in node.registry.all().await {
-            let claude = session.meta.harness.as_deref().is_none_or(|h| h == "claude");
-            let now = session.meta.blocked_prompt();
-            let from_screen = now.is_some_and(|p| p.source == "screen");
-            let blocked = session.meta.status == Some(ext::Status::Blocked);
-            let unenriched = now.is_some_and(|p| p.kind == PromptKind::Permission && p.asked_by.is_none());
-            if !claude || !session.running() || !(from_screen || (blocked && (now.is_none() || unenriched))) {
-                missed.remove(&session.session_id);
-                continue;
-            }
+        let sessions = node.registry.all().await;
+        watch.retain(|id, _| sessions.iter().any(|s| &s.session_id == id));
+        for session in sessions {
             let Some(manager) = session.manager.as_deref().and_then(|m| node.plugin(m)) else { continue };
             let Some(peer) = manager.peer().await else { continue };
-            let Ok(text) = screen(&peer, session.manager_session_id(), false).await else { continue };
-            match read_dialog(&text) {
-                Some(d) => {
-                    missed.remove(&session.session_id);
-                    node.registry.set_screen_prompt(&session.session_id, Some(d.prompt(jiff::Timestamp::now()))).await;
-                }
-                None if from_screen => {
-                    let n = missed.entry(session.session_id.clone()).or_default();
-                    *n += 1;
-                    if *n >= 2 {
-                        missed.remove(&session.session_id);
-                        node.registry.set_screen_prompt(&session.session_id, None).await;
-                    }
-                }
-                None => {}
+            let w = watch.entry(session.session_id.clone()).or_default();
+            screen_tick(&node, &session, &peer, w).await;
+        }
+    }
+}
+
+/// One read of one session's screen (through its manager, `peer`) for `screen_prompts`.
+pub async fn screen_tick(node: &Node, session: &Session, peer: &fleetlayer_plugin::Peer, w: &mut ScreenWatch) {
+    let claude = session.meta.harness.as_deref().is_none_or(|h| h == "claude");
+    let now = session.meta.blocked_prompt();
+    let from_screen = now.is_some_and(|p| p.source == "screen");
+    let blocked = session.meta.status == Some(ext::Status::Blocked);
+    let to_fill =
+        now.is_some_and(|p| p.kind == PromptKind::Permission && (p.tool_use_id.is_none() || p.asked_by.is_none()));
+    if !claude || !session.running() || !(from_screen || (blocked && (now.is_none() || to_fill))) {
+        *w = ScreenWatch::default();
+        return;
+    }
+    let Ok(text) = screen(peer, session.manager_session_id(), false).await else { return };
+    // Written only over the prompt this read started from: one cleared or replaced meanwhile isn't brought back.
+    let expected = now.map(|p| p.id.clone());
+    match read_dialog(&text) {
+        Some(d) => {
+            w.missed = 0;
+            // The same showing while it stays on screen with its prompt; a new one when it shows again.
+            let same = w.shown.as_ref().filter(|(seen, id)| *seen == d.id && expected.as_deref() == Some(id.as_str()));
+            let id = match same {
+                Some((_, id)) => id.clone(),
+                None => format!("{}-{}", d.id, SHOWINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+            };
+            let p = d.prompt(&id, jiff::Timestamp::now());
+            let set = node.registry.set_screen_prompt(&session.session_id, expected.as_deref(), Some(p), &d).await;
+            if let Some(id) = set {
+                w.shown = Some((d.id, id));
             }
         }
+        // Only no menu at all, while the session isn't blocked, means the dialog went: a menu this can't parse (a
+        // tall diff, a resize) isn't its going.
+        None if from_screen && !blocked && parse_menu(&text).is_empty() => {
+            w.missed += 1;
+            if w.missed >= 2 {
+                *w = ScreenWatch::default();
+                node.registry.clear_screen_prompt(&session.session_id, expected.as_deref()).await;
+            }
+        }
+        None => w.missed = 0,
     }
 }
 
@@ -2591,6 +2667,7 @@ mod tests {
             options_from: None,
             asked_by: None,
             warning: None,
+            tool_use_id: None,
         }
     }
 
@@ -2626,23 +2703,32 @@ mod tests {
                 "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal."
             )
         );
-        let p = s.prompt(jiff::Timestamp::now());
+        let p = s.prompt("screen-x-1", jiff::Timestamp::now());
         assert_eq!(
-            (p.source.as_str(), p.options_from.as_deref(), p.kind),
-            ("screen", Some("screen"), PromptKind::Permission)
+            (p.id.as_str(), p.source.as_str(), p.options_from.as_deref()),
+            ("screen-x-1", "screen", Some("screen"))
         );
         assert_eq!(
-            p.tool.unwrap().input,
+            p.tool.as_ref().unwrap().input,
             json!({"command": "touch sub-probe.txt", "description": "Create empty probe file"})
         );
-        // The same dialog reads to the same id, whatever is drawn above it; another dialog to another.
+        // The same dialog reads to the same id, whatever is drawn above it and however it's wrapped; another
+        // dialog to another.
         assert!(d.id.starts_with(SCREEN_ID) && d.id != s.id);
         let scrolled = format!("● Something else said above\n\n{BASH_DIALOG}");
         assert_eq!(read_dialog(&scrolled).unwrap().id, d.id);
+        let narrow = SUBAGENT_DIALOG.replace("so it\n can't rule out", "so\n it can't rule out");
+        assert_eq!(read_dialog(&narrow).unwrap().id, s.id, "wrapped at another width");
         assert_ne!(
             read_dialog(&BASH_DIALOG.replace("touch probe-file.txt\n╌", "touch other.txt\n╌")).unwrap().id,
             d.id
         );
+        // Its call: the same tool and command.
+        let mut hook = p.clone();
+        hook.tool.as_mut().unwrap().input = json!({"command": "touch  sub-probe.txt"});
+        assert!(s.same_call(&hook));
+        hook.tool.as_mut().unwrap().input = json!({"command": "rm -rf ./target"});
+        assert!(!s.same_call(&hook));
         // No dialog: a plain screen, a question form, the input box.
         assert_eq!(read_dialog("❯ \n────\n  ⏸ manual mode on"), None);
         let question = "────────────────\n ☐ Colour\n\nWhich colour?\n\n❯ 1. Red\n  2. Blue\n  3. Type something.\n";
@@ -2958,60 +3044,161 @@ mod live_tests {
         assert_eq!(keys(&fake), ["text:From the phone: also the footer", "key:enter"]);
     }
 
-    /// A prompt read off the screen is answered only while that same dialog shows: another dialog that took its
-    /// place gets no key.
-    #[tokio::test]
-    async fn a_screen_prompt_is_answered_only_in_its_own_dialog() {
-        let d = read_dialog(SUBAGENT_DIALOG).unwrap();
-        let (node, fake, peer, _) = setup(Status::Blocked, None, &[BASH_DIALOG.to_string()]).await;
-        node.registry.set_screen_prompt("s1", Some(d.prompt(jiff::Timestamp::now()))).await;
-        let s = node.registry.get("s1").await.unwrap();
-        let pick = [PromptAnswer { pick: Some(1), ..Default::default() }];
-        let e = answer(&peer, &s, &d.id, &pick).await.unwrap_err();
-        assert_eq!(e.code, code::PROMPT_GONE);
-        assert!(keys(&fake).is_empty());
-
-        let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
-        node.registry.set_screen_prompt("s1", Some(d.prompt(jiff::Timestamp::now()))).await;
-        let s = node.registry.get("s1").await.unwrap();
-        answer(&peer, &s, &d.id, &pick).await.unwrap();
-        assert_eq!(keys(&fake), ["key:1"]);
+    fn screen_prompt(d: &Dialog, n: u32) -> BlockedPrompt {
+        d.prompt(&format!("{}-{n}", d.id), jiff::Timestamp::now())
     }
 
-    /// The screen's prompt and a hook's: a plugin's clear doesn't take the screen's, a hook's prompt for the same
-    /// tool keeps the screen's id and what it read, and the screen adds who asks to a hook's prompt.
+    async fn prompt_now(node: &Node) -> Option<BlockedPrompt> {
+        node.registry.get("s1").await.unwrap().meta.blocked_prompt().cloned()
+    }
+
+    async fn tick(node: &Node, peer: &Peer, w: &mut ScreenWatch) {
+        let s = node.registry.get("s1").await.unwrap();
+        screen_tick(node, &s, peer, w).await;
+    }
+
+    /// A prompt read off the screen is answered only while that same dialog shows; a hook's only when it knows its
+    /// call and the dialog asks for that call; a hook's that knows neither, never (it waits for the screen).
     #[tokio::test]
-    async fn screen_and_hook_prompts_merge() {
-        let d = read_dialog(SUBAGENT_DIALOG).unwrap();
-        let (node, _, _, _) = setup(Status::Blocked, None, &[]).await;
-        node.registry.set_screen_prompt("s1", Some(d.prompt(jiff::Timestamp::now()))).await;
+    async fn a_permission_prompt_is_answered_only_in_its_own_dialog() {
+        let sub = read_dialog(SUBAGENT_DIALOG).unwrap();
+        let pick = [PromptAnswer { pick: Some(1), ..Default::default() }];
+        for (screen, prompt, ok) in [
+            (BASH_DIALOG, screen_prompt(&sub, 1), false),
+            (SUBAGENT_DIALOG, screen_prompt(&sub, 1), true),
+            (
+                SUBAGENT_DIALOG,
+                BlockedPrompt {
+                    id: "toolu_1".into(),
+                    source: "hook".into(),
+                    tool_use_id: Some("toolu_1".into()),
+                    ..screen_prompt(&sub, 1)
+                },
+                true,
+            ),
+            (
+                BASH_DIALOG,
+                BlockedPrompt {
+                    id: "toolu_1".into(),
+                    source: "hook".into(),
+                    tool_use_id: Some("toolu_1".into()),
+                    ..screen_prompt(&sub, 1)
+                },
+                false,
+            ),
+            (
+                SUBAGENT_DIALOG,
+                BlockedPrompt { id: "p-1".into(), source: "hook".into(), ..screen_prompt(&sub, 1) },
+                false,
+            ),
+        ] {
+            let (node, fake, peer, _) = setup(Status::Blocked, None, &[screen.to_string()]).await;
+            set(&node, SessionMeta { prompt: Some(Some(prompt.clone())), ..Default::default() }).await;
+            let s = node.registry.get("s1").await.unwrap();
+            let got = answer(&peer, &s, &prompt.id, &pick).await;
+            assert_eq!(got.is_ok(), ok, "{} on {}: {got:?}", prompt.id, &screen[..20]);
+            assert_eq!(keys(&fake).is_empty(), !ok);
+        }
+    }
+
+    /// The screen reading: a dialog no hook reported becomes the prompt at once, with an id for this showing; a hook's
+    /// prompt that doesn't know its call is taken over by it; a plugin's clear leaves it; a hook's prompt that knows
+    /// its call keeps its id and gains who asks; a menu it can't read, or a blocked session, never clears it; two
+    /// reads with no menu while not blocked do.
+    #[tokio::test]
+    async fn the_screen_reading_raises_and_clears_prompts() {
+        let sub = read_dialog(SUBAGENT_DIALOG).unwrap();
+        let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
+        let mut w = ScreenWatch::default();
+        tick(&node, &peer, &mut w).await;
+        let first = prompt_now(&node).await.unwrap();
+        assert!(first.id.starts_with(&format!("{}-", sub.id)) && first.source == "screen", "{first:?}");
+        tick(&node, &peer, &mut w).await;
+        assert_eq!(prompt_now(&node).await.unwrap().id, first.id, "the same showing");
         set(&node, SessionMeta { prompt: Some(None), ..Default::default() }).await;
-        let now = || async { node.registry.get("s1").await.unwrap().meta.blocked_prompt().cloned() };
-        assert_eq!(now().await.unwrap().id, d.id, "a plugin's clear leaves the screen's prompt");
-        let mut hook = d.prompt(jiff::Timestamp::now());
-        (hook.id, hook.source, hook.options, hook.asked_by, hook.warning) =
-            ("toolu_1".into(), "hook".into(), vec![], None, None);
+        assert_eq!(prompt_now(&node).await.unwrap().id, first.id, "a plugin's clear leaves the screen's prompt");
+        let unknown =
+            BlockedPrompt { id: "p-1".into(), source: "hook".into(), options: vec![], asked_by: None, ..first.clone() };
+        set(&node, SessionMeta { prompt: Some(Some(unknown)), ..Default::default() }).await;
+        assert_eq!(prompt_now(&node).await.unwrap().id, first.id, "a hook's prompt without its call adds nothing");
+
+        // The session isn't blocked any more, but a menu still shows that this can't read: kept.
+        set(&node, SessionMeta { status: Some(Status::Working), ..Default::default() }).await;
+        *fake.screens.lock().unwrap() = [" ❯ 1. Yes\n   2. No\n".to_string()].into();
+        tick(&node, &peer, &mut w).await;
+        tick(&node, &peer, &mut w).await;
+        assert!(prompt_now(&node).await.is_some());
+        // No menu, but still blocked: kept.
+        set(&node, SessionMeta { status: Some(Status::Blocked), ..Default::default() }).await;
+        *fake.screens.lock().unwrap() = [working("❯ ")].into();
+        tick(&node, &peer, &mut w).await;
+        tick(&node, &peer, &mut w).await;
+        assert!(prompt_now(&node).await.is_some());
+        // No menu and not blocked, twice: gone.
+        set(&node, SessionMeta { status: Some(Status::Working), ..Default::default() }).await;
+        tick(&node, &peer, &mut w).await;
+        assert!(prompt_now(&node).await.is_some(), "one read isn't enough");
+        tick(&node, &peer, &mut w).await;
+        assert_eq!(prompt_now(&node).await, None);
+
+        // The same command asked again (a No, then a retry) is another showing, with another id.
+        set(&node, SessionMeta { status: Some(Status::Blocked), ..Default::default() }).await;
+        *fake.screens.lock().unwrap() = [SUBAGENT_DIALOG.to_string()].into();
+        tick(&node, &peer, &mut w).await;
+        let again = prompt_now(&node).await.unwrap();
+        assert!(again.id.starts_with(&format!("{}-", sub.id)) && again.id != first.id);
+
+        // A hook's prompt that knows its call takes over, keeping the id, and its clear is final.
+        let hook = BlockedPrompt {
+            id: "toolu_9".into(),
+            source: "hook".into(),
+            tool_use_id: Some("toolu_9".into()),
+            options: vec![],
+            asked_by: None,
+            warning: None,
+            ..again.clone()
+        };
         set(&node, SessionMeta { prompt: Some(Some(hook.clone())), ..Default::default() }).await;
-        let p = now().await.unwrap();
-        assert_eq!((p.id.as_str(), p.source.as_str(), p.options.len()), (d.id.as_str(), "hook", 3));
-        assert_eq!(p.asked_by.as_deref(), Some("the general-purpose agent"));
-        // Now the hook's: its clear takes it, and the screen loop's prompt doesn't replace a hook's.
-        set(&node, SessionMeta { prompt: Some(None), ..Default::default() }).await;
-        assert_eq!(now().await, None);
-        set(&node, SessionMeta { prompt: Some(Some(hook.clone())), ..Default::default() }).await;
-        node.registry
-            .set_screen_prompt("s1", Some(read_dialog(BASH_DIALOG).unwrap().prompt(jiff::Timestamp::now())))
-            .await;
-        let p = now().await.unwrap();
+        let p = prompt_now(&node).await.unwrap();
         assert_eq!(
-            (p.id.as_str(), p.asked_by.as_deref()),
-            ("toolu_1", None),
-            "a hook's prompt stays, with nothing new to add"
+            (p.id.as_str(), p.source.as_str(), p.tool_use_id.as_deref(), p.options.len()),
+            (again.id.as_str(), "hook", Some("toolu_9"), 3)
         );
-        node.registry.set_screen_prompt("s1", Some(d.prompt(jiff::Timestamp::now()))).await;
-        assert_eq!(now().await.unwrap().asked_by.as_deref(), Some("the general-purpose agent"), "who asks, added");
-        node.registry.set_screen_prompt("s1", None).await;
-        assert!(now().await.is_some(), "the screen loop never clears a hook's prompt");
+        tick(&node, &peer, &mut w).await;
+        assert_eq!(prompt_now(&node).await.unwrap().id, again.id, "the same showing, bound to the hook's prompt");
+        set(&node, SessionMeta { prompt: Some(None), ..Default::default() }).await;
+        assert_eq!(prompt_now(&node).await, None);
+
+        // A hook's prompt with its call, the screen's read: who asks added, only for the same call.
+        let fresh = BlockedPrompt { id: "toolu_10".into(), asked_by: None, warning: None, ..hook.clone() };
+        set(&node, SessionMeta { prompt: Some(Some(fresh.clone())), ..Default::default() }).await;
+        *fake.screens.lock().unwrap() = [BASH_DIALOG.to_string()].into();
+        tick(&node, &peer, &mut w).await;
+        assert_eq!(prompt_now(&node).await.unwrap().asked_by, None, "another call's dialog adds nothing");
+        *fake.screens.lock().unwrap() = [SUBAGENT_DIALOG.to_string()].into();
+        tick(&node, &peer, &mut w).await;
+        let p = prompt_now(&node).await.unwrap();
+        assert_eq!((p.id.as_str(), p.asked_by.as_deref()), ("toolu_10", Some("the general-purpose agent")));
+    }
+
+    /// A write from a read that started before the prompt changed is dropped: a cleared prompt isn't brought back.
+    #[tokio::test]
+    async fn a_stale_screen_read_brings_nothing_back() {
+        let sub = read_dialog(SUBAGENT_DIALOG).unwrap();
+        let (node, _, _, _) = setup(Status::Blocked, None, &[]).await;
+        let p = screen_prompt(&sub, 1);
+        assert_eq!(
+            node.registry.set_screen_prompt("s1", None, Some(p.clone()), &sub).await.as_deref(),
+            Some(p.id.as_str())
+        );
+        node.registry.clear_screen_prompt("s1", Some(&p.id)).await;
+        assert_eq!(
+            node.registry.set_screen_prompt("s1", Some(&p.id), Some(p.clone()), &sub).await,
+            None,
+            "read before the clear"
+        );
+        assert_eq!(prompt_now(&node).await, None);
+        node.registry.clear_screen_prompt("s1", Some("screen-other-1")).await;
     }
 
     #[tokio::test]
@@ -3597,6 +3784,9 @@ mod live_tests {
             plan: None,
             options: vec![],
             options_from: None,
+            asked_by: None,
+            warning: None,
+            tool_use_id: None,
         };
         set(&node, SessionMeta { prompt: Some(Some(prompt)), ..Default::default() }).await;
         let s = node.registry.get("s1").await.unwrap();
