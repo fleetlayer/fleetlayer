@@ -2,13 +2,15 @@
 //! per-session inbox for [`KEEP_DAYS`] days: `~/.local/state/fleetlayer/inbox/<session id>/`.
 //!
 //! The bytes are never written as they came. Each picture is decoded as the type its first bytes say (PNG or JPEG
-//! only), refused past [`MAX_SIDE`] pixels a side or [`MAX_PIXELS`] in all, and encoded again from its pixels alone: no
-//! metadata, nothing after its end, nothing another program could read as another kind of file. The file's extension
-//! comes from that type alone. A message's pictures are written once, under a name made from its ID, so a retry of the
-//! same message pastes the same files.
+//! only), refused past [`MAX_SIDE`] pixels a side or [`MAX_PIXELS`] in all (read from its header, before any decoding),
+//! turned the way its orientation says, and encoded again from its pixels alone: no metadata, nothing after its end,
+//! nothing another program could read as another kind of file. The file's extension comes from that type alone. One
+//! picture is decoded at a time on a node. A message's pictures are written once, under a name made from its ID, so a
+//! retry of the same message pastes the same files.
 //!
-//! Folders are mode 0700 and files 0600; files older than [`KEEP_DAYS`] days are removed when the node starts and every
-//! six hours after, and a removal that fails shows on the node's health.
+//! Folders are mode 0700 and files 0600, never through a symbolic link; files older than [`KEEP_DAYS`] days are removed
+//! when the node starts and every six hours after (only real folders and regular files, never what a link points to),
+//! and a removal that fails shows on the node's health.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -22,10 +24,13 @@ use sha2::{Digest, Sha256};
 /// How long a picture is kept.
 pub const KEEP_DAYS: u64 = 30;
 /// The most pixels a side, and in all: what's past either is refused, never scaled here.
-pub const MAX_SIDE: u32 = 12_000;
-pub const MAX_PIXELS: u64 = 40_000_000;
+/// The phone sends 2,048 pixels a side at most, and Claude's API refuses more than 8,000.
+pub const MAX_SIDE: u32 = 8_000;
+pub const MAX_PIXELS: u64 = 16_000_000;
 /// The most memory one decode may take.
-const MAX_ALLOC: u64 = 512 << 20;
+const MAX_ALLOC: u64 = 256 << 20;
+/// One decode at a time on a node, whatever the sessions.
+static DECODING: Mutex<()> = Mutex::new(());
 
 /// The inbox under `home`.
 pub fn root(home: &Path) -> PathBuf {
@@ -66,38 +71,53 @@ impl Kind {
     }
 }
 
-/// A picture made fit to keep: its pixels encoded again, and the extension its kind gives.
+fn limited(raw: &[u8], kind: Kind) -> image::ImageReader<Cursor<&[u8]>> {
+    let mut reader = image::ImageReader::with_format(Cursor::new(raw), kind.format());
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_ALLOC);
+    reader.limits(limits);
+    reader
+}
+
+/// A picture made fit to keep: its pixels, turned upright, encoded again, and the extension its kind gives.
 fn reencode(raw: &[u8]) -> Result<(Vec<u8>, &'static str), String> {
+    use image::ImageDecoder;
     let kind = Kind::sniff(raw).ok_or("a picture is a PNG or a JPEG")?;
-    let mut reader = image::ImageReader::with_format(Cursor::new(raw), kind.format());
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_ALLOC);
-    reader.limits(limits);
-    let (w, h) = reader.into_dimensions().map_err(|e| format!("the picture can't be read: {e}"))?;
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return Err(format!("the picture is {w}×{h}: at most {MAX_PIXELS} pixels"));
+    // Its size from its header alone: a picture too big is refused before anything is decoded.
+    let (w, h) = limited(raw, kind).into_dimensions().map_err(|e| format!("the picture can't be read: {e}"))?;
+    if w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(format!("the picture is {w}×{h}: at most {MAX_SIDE} a side and {MAX_PIXELS} pixels"));
     }
-    let mut reader = image::ImageReader::with_format(Cursor::new(raw), kind.format());
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_ALLOC);
-    reader.limits(limits);
-    let img = reader.decode().map_err(|e| format!("the picture can't be read: {e}"))?;
+    let _one = DECODING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut decoder = limited(raw, kind).into_decoder().map_err(|e| format!("the picture can't be read: {e}"))?;
+    let orientation = decoder.orientation().map_err(|e| format!("the picture can't be read: {e}"))?;
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| format!("the picture can't be read: {e}"))?;
+    img.apply_orientation(orientation);
     let mut out = Vec::new();
     match kind {
         Kind::Png => img
             .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
             .map_err(|e| format!("the picture can't be written: {e}"))?,
         Kind::Jpeg => {
-            let rgb = image::DynamicImage::ImageRgb8(img.to_rgb8());
+            let rgb = match img {
+                image::DynamicImage::ImageRgb8(_) => img,
+                other => image::DynamicImage::ImageRgb8(other.to_rgb8()),
+            };
             let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
             rgb.write_with_encoder(enc).map_err(|e| format!("the picture can't be written: {e}"))?;
         }
     }
     Ok((out, kind.ext()))
+}
+
+/// Whether a session ID can name a folder and go into a pasted path as it is: letters, digits and `@ . _ : -`.
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('.')
+        && id.len() <= 128
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b':' | b'-'))
 }
 
 /// Write message `id`'s pictures for session `session_id` into the inbox under `home`, once: a picture already written
@@ -106,7 +126,7 @@ pub fn write(home: &Path, session_id: &str, id: Option<&str>, images: &[SayImage
     if images.is_empty() {
         return Ok(vec![]);
     }
-    if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.starts_with('.') {
+    if !valid_session_id(session_id) {
         return Err("this session's ID can't name a folder".into());
     }
     let dir = root(home).join(session_id);
@@ -123,7 +143,9 @@ pub fn write(home: &Path, session_id: &str, id: Option<&str>, images: &[SayImage
             .map_err(|_| format!("picture {} isn't base64", n + 1))?;
         let kind = Kind::sniff(&raw).ok_or_else(|| format!("picture {} is neither a PNG nor a JPEG", n + 1))?;
         let path = dir.join(format!("{key}-{}.{}", n + 1, kind.ext()));
-        if !path.is_file() {
+        // Already written for this message: a regular file, never what a link points to.
+        let written = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+        if !written {
             let (bytes, _) = reencode(&raw).map_err(|e| format!("picture {}: {e}", n + 1))?;
             write_private(&path, &bytes).map_err(|e| format!("keeping picture {}: {e}", n + 1))?;
         }
@@ -145,8 +167,14 @@ fn getrandom(b: &mut [u8]) {
     }
 }
 
+/// The folder, made if it isn't there, refused when it or its parent is a symbolic link.
 fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    for d in [dir, dir.parent().unwrap_or(dir)] {
+        if std::fs::symlink_metadata(d)?.file_type().is_symlink() {
+            return Err(std::io::Error::other(format!("{} is a symbolic link", d.display())));
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -157,16 +185,17 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Written whole to a new file of mode 0600, then renamed into place.
+/// Written whole to a new file of mode 0600 under a name nobody could have planted a link at (made new, never followed),
+/// then renamed into place.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("part");
+    let tmp = path.with_extension(format!("{}.part", hex::encode(rand_bytes())));
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
+        o.mode(0o600).custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
     }
     let mut f = o.open(&tmp)?;
     f.write_all(bytes)?;
@@ -177,21 +206,35 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Why the last clean-up failed, while it does: shown on the node's health.
 static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
 
-/// Remove pictures older than [`KEEP_DAYS`] days, and folders left empty.
+/// Remove pictures older than [`KEEP_DAYS`] days, and folders left empty. Only real folders and regular files are
+/// looked at, never what a link points to; one that can't be removed doesn't stop the rest, and the failures are
+/// answered together.
 pub fn clean(home: &Path) -> Result<usize, String> {
     let root = root(home);
     let Ok(sessions) = std::fs::read_dir(&root) else { return Ok(0) };
     let cutoff = SystemTime::now() - Duration::from_secs(KEEP_DAYS * 86_400);
-    let mut removed = 0;
+    let (mut removed, mut failed) = (0, vec![]);
     for s in sessions.flatten() {
         let dir = s.path();
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) {
+            continue;
+        }
         let Ok(files) = std::fs::read_dir(&dir) else { continue };
         let mut left = 0;
         for f in files.flatten() {
-            let old = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cutoff);
-            if old {
-                std::fs::remove_file(f.path()).map_err(|e| format!("removing {}: {e}", f.path().display()))?;
-                removed += 1;
+            let Ok(meta) = std::fs::symlink_metadata(f.path()) else { continue };
+            if !meta.file_type().is_file() {
+                left += 1;
+                continue;
+            }
+            if meta.modified().is_ok_and(|t| t < cutoff) {
+                match std::fs::remove_file(f.path()) {
+                    Ok(()) => removed += 1,
+                    Err(e) => {
+                        failed.push(format!("{}: {e}", f.path().display()));
+                        left += 1;
+                    }
+                }
             } else {
                 left += 1;
             }
@@ -200,7 +243,7 @@ pub fn clean(home: &Path) -> Result<usize, String> {
             let _ = std::fs::remove_dir(&dir);
         }
     }
-    Ok(removed)
+    if failed.is_empty() { Ok(removed) } else { Err(failed.join("; ")) }
 }
 
 /// Clean the inbox now and every six hours, for as long as the node runs.
@@ -268,10 +311,57 @@ mod tests {
         assert!(reencode(b"\x89PNG\r\n\x1a\nnot really").is_err());
     }
 
+    /// A PNG whose header says it's huge, with no pixels at all: refused for its size, not for failing to decode.
     #[test]
-    fn a_picture_too_big_is_refused_before_it_is_decoded() {
-        let big = png(MAX_SIDE + 1, 1);
-        assert!(reencode(&big).is_err());
+    fn a_picture_too_big_is_refused_from_its_header_before_it_is_decoded() {
+        fn header_only(w: u32, h: u32) -> Vec<u8> {
+            let mut ihdr = Vec::new();
+            ihdr.extend_from_slice(&w.to_be_bytes());
+            ihdr.extend_from_slice(&h.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+            let mut chunk = (13u32).to_be_bytes().to_vec();
+            chunk.extend_from_slice(b"IHDR");
+            chunk.extend_from_slice(&ihdr);
+            let crc = crc32(&chunk[4..]);
+            chunk.extend_from_slice(&crc.to_be_bytes());
+            let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+            out.extend_from_slice(&chunk);
+            // A few bytes of image data, far short of the pixels the header promises, and the end.
+            for (kind, data) in
+                [(&b"IDAT"[..], &[0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01][..]), (b"IEND", &[])]
+            {
+                let mut c = (data.len() as u32).to_be_bytes().to_vec();
+                c.extend_from_slice(kind);
+                c.extend_from_slice(data);
+                let crc = crc32(&c[4..]);
+                c.extend_from_slice(&crc.to_be_bytes());
+                out.extend_from_slice(&c);
+            }
+            out
+        }
+        fn crc32(b: &[u8]) -> u32 {
+            let mut c = 0xFFFF_FFFFu32;
+            for &x in b {
+                c ^= u32::from(x);
+                for _ in 0..8 {
+                    c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        let e = reencode(&header_only(5000, 4000)).unwrap_err();
+        assert!(e.contains("5000×4000"), "{e}");
+        let e = reencode(&header_only(9000, 10)).unwrap_err();
+        assert!(e.contains("can't be read") || e.contains("9000"), "{e}");
+    }
+
+    #[test]
+    fn a_sixteen_bit_png_comes_out_as_a_png() {
+        let img =
+            image::DynamicImage::ImageRgba16(image::ImageBuffer::from_pixel(4, 4, image::Rgba([1000u16, 0, 0, 65535])));
+        let mut out = Vec::new();
+        img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+        assert_eq!(reencode(&out).unwrap().1, "png");
     }
 
     #[test]
@@ -291,8 +381,9 @@ mod tests {
         let before = std::fs::metadata(&paths[0]).unwrap().modified().unwrap();
         assert_eq!(write(d.path(), "s1", Some("p/m-1"), &images).unwrap(), paths);
         assert_eq!(std::fs::metadata(&paths[0]).unwrap().modified().unwrap(), before);
-        // Not a folder outside the inbox.
+        // Not a folder outside the inbox, nor a name that would break the pasted path.
         assert!(write(d.path(), "../x", Some("m"), &images).is_err());
+        assert!(write(d.path(), "a\nb", Some("m"), &images).is_err());
         // Old files go, and an emptied folder with them.
         let old = SystemTime::now() - Duration::from_secs((KEEP_DAYS + 1) * 86_400);
         for p in &paths {
@@ -300,5 +391,48 @@ mod tests {
         }
         assert_eq!(clean(d.path()).unwrap(), 2);
         assert!(!paths[0].parent().unwrap().exists());
+    }
+
+    /// The clean-up never follows a link (a session folder linked elsewhere, a linked file) and a subfolder an agent
+    /// made doesn't stop it.
+    #[cfg(unix)]
+    #[test]
+    fn the_clean_up_follows_no_link_and_keeps_going() {
+        let d = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let precious = elsewhere.path().join("keep.png");
+        std::fs::write(&precious, b"x").unwrap();
+        let old = SystemTime::now() - Duration::from_secs((KEEP_DAYS + 1) * 86_400);
+        std::fs::File::options().write(true).open(&precious).unwrap().set_modified(old).unwrap();
+        let root = root(d.path());
+        std::fs::create_dir_all(root.join("s1/keepers")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.join("s2")).unwrap();
+        std::os::unix::fs::symlink(&precious, root.join("s1/link.png")).unwrap();
+        let stale = root.join("s1/a-1.png");
+        std::fs::write(&stale, b"x").unwrap();
+        std::fs::File::options().write(true).open(&stale).unwrap().set_modified(old).unwrap();
+        assert_eq!(clean(d.path()).unwrap(), 1);
+        assert!(precious.exists(), "nothing a link points to is removed");
+        assert!(!stale.exists());
+    }
+
+    /// A link planted where a picture or its temporary file would go is never written through.
+    #[cfg(unix)]
+    #[test]
+    fn writing_never_goes_through_a_planted_link() {
+        let d = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = elsewhere.path().join("victim");
+        std::fs::write(&target, b"untouched").unwrap();
+        let dir = root(d.path()).join("s1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = hex::encode(&Sha256::digest(b"m-1")[..8]);
+        std::os::unix::fs::symlink(&target, dir.join(format!("{key}-1.png"))).unwrap();
+        let paths = write(d.path(), "s1", Some("m-1"), &[say(&png(2, 2))]).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"untouched");
+        assert!(std::fs::symlink_metadata(&paths[0]).unwrap().file_type().is_file(), "replaced by a real file");
+        // A session folder that is a link is refused.
+        std::os::unix::fs::symlink(elsewhere.path(), root(d.path()).join("s2")).unwrap();
+        assert!(write(d.path(), "s2", Some("m-1"), &[say(&png(2, 2))]).is_err());
     }
 }

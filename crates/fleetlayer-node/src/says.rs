@@ -35,9 +35,12 @@ pub struct Left {
     #[serde(default)]
     pub id: Option<String>,
     pub text: String,
-    /// How many pictures were pasted after the text (each shows as `[Image #N]`).
+    /// How many pictures were pasted after the text (each shows as `[Image #N]`), and the numbers of the pills this say
+    /// read back after it (empty until it read them: then nothing of it can be told apart from the person's own).
     #[serde(default)]
     pub images: usize,
+    #[serde(default)]
+    pub pills: Vec<u32>,
     pub at: Timestamp,
 }
 
@@ -132,13 +135,13 @@ impl Says {
 
     /// A say of message `id` is putting (or left) `text` in the session's box. A try of the same message keeps the
     /// first time, so the two minutes count from when it was first typed.
-    pub fn set_left(&self, session_id: &str, id: Option<&str>, text: &str, images: usize) {
+    pub fn set_left(&self, session_id: &str, id: Option<&str>, text: &str, images: usize, pills: &[u32]) {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         let at = match kept.left.get(session_id) {
             Some(l) if l.same(id, text) => l.at,
             _ => Timestamp::now(),
         };
-        let left = Left { id: id.map(str::to_string), text: text.to_string(), images, at };
+        let left = Left { id: id.map(str::to_string), text: text.to_string(), images, pills: pills.to_vec(), at };
         kept.left.insert(session_id.to_string(), left);
         self.save(&kept);
     }
@@ -161,7 +164,13 @@ impl Says {
     #[cfg(test)]
     pub fn set_left_ago(&self, session_id: &str, id: Option<&str>, text: &str, ago: SignedDuration) {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let l = Left { id: id.map(str::to_string), text: text.to_string(), images: 0, at: Timestamp::now() - ago };
+        let l = Left {
+            id: id.map(str::to_string),
+            text: text.to_string(),
+            images: 0,
+            pills: vec![],
+            at: Timestamp::now() - ago,
+        };
         kept.left.insert(session_id.to_string(), l);
         self.save(&kept);
     }
@@ -272,7 +281,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Says::new(d.path().to_path_buf());
         assert_eq!(s.left("s1"), None);
-        s.set_left("s1", Some("m-1"), "look at the footer", 0);
+        s.set_left("s1", Some("m-1"), "look at the footer", 0, &[]);
         let file = d.path().join("said-left.json");
         #[cfg(unix)]
         {
@@ -285,7 +294,7 @@ mod tests {
         assert!(again.left("s1").unwrap().fresh(Timestamp::now()));
         // A try of the same message keeps the first time.
         let first = again.left("s1").unwrap().at;
-        again.set_left("s1", Some("m-1"), "look at the footer", 0);
+        again.set_left("s1", Some("m-1"), "look at the footer", 0, &[]);
         assert_eq!(again.left("s1").unwrap().at, first);
         again.clear_left("s1");
         assert!(!file.exists(), "removed once nothing is left");

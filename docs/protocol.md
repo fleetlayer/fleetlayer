@@ -332,13 +332,16 @@ may then be empty. What a picture is comes from its first bytes, never from `med
 of this and sends nothing to a node older than v0.4.15, which would type the text and drop the pictures; the audit
 log records each picture's type and size, never its bytes. On the link they ride in `SessionAction::Say.images`.
 The node writes each picture to the session's inbox (`~/.local/state/fleetlayer/inbox/<session id>/`, folders 0700,
-files 0600), never as it came: it's decoded as the type its first bytes say, refused past 12,000 pixels a side or 40
-million in all, and encoded again from its pixels alone (no metadata, nothing after its end), with the extension
-its type gives. A message's pictures are written once, so a retry pastes the same files, and files older than 30
-days are removed (a removal that fails shows on the node's health). The text typed is the person's words, then a line
-`Pictures kept until <date>:`, then each picture's path as a paste of its own, which Claude Code shows as `[Image #N]`
-and attaches; Enter goes only when the box reads back as the text and exactly one pill per picture. Taking a say
-with pictures back counts one backspace per pill and one per space between two. Only Claude Code takes pictures.
+files 0600, never written through a symbolic link), never as it came: it's decoded as the type its first bytes say,
+refused past 8,000 pixels a side or 16 million in all (read from its header, before any decoding), one at a time on
+a node, turned the way its orientation says, and encoded again from its pixels alone (no metadata, nothing after its
+end), with the extension its type gives. A message's pictures are written once, so a retry pastes the same files, and files older than 30
+days are removed, never following a link (a removal that fails shows on the node's health). The text typed is the
+person's words, then a line `Pictures (kept for 30 days):`, then, once the text has read back, each picture's path
+as a paste of its own, which Claude Code shows as `[Image #N]` and attaches; Enter goes only when the box reads back
+as the text and exactly one pill per picture. The node keeps the numbers of the pills it read back with what a say
+left, and finishes, takes back or withdraws only a box with exactly those (a picture the person dropped in is never
+sent or deleted). Only Claude Code takes pictures.
 
 **Saying something, as the person.** `POST /v1/sessions/say` types text into a session and submits it, as the
 person's own input, with the same empty-input checks as a command: while it's idle, or, in Claude Code, while it
