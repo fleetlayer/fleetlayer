@@ -31,7 +31,7 @@ struct SettingsView: View {
                     if let c = model.connection { Text("\(c.handle) · \(c.address.host() ?? "")") }
                 }
             }
-            .navigationTitle("Settings")
+            .topTitle("Settings")
         }
     }
 }
@@ -166,7 +166,8 @@ struct MachinesView: View {
 
     var body: some View {
         let machines = Dictionary(grouping: model.fleet.nodes) { $0.machine ?? $0.name }
-        NavigationStack {
+        let compact = model.settings.size == .compact
+        return NavigationStack {
             List {
                 ForEach(machines.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { machine in
                     Section(machine) {
@@ -175,10 +176,10 @@ struct MachinesView: View {
                             HStack(spacing: 10) {
                                 Circle().fill(node.online == false ? Color.secondary.opacity(0.4) : Color.green)
                                     .frame(width: 9, height: 9)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(node.name)
+                                VStack(alignment: .leading, spacing: compact ? 0 : 2) {
+                                    Text(node.name).font(compact ? .callout : .body)
                                     Text([node.user, node.version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " · "))
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(compact ? .caption2 : .caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 if node.online == false {
@@ -187,12 +188,35 @@ struct MachinesView: View {
                                     Text("\(count)").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
                                 }
                             }
+                            .listRowInsets(compact ? EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16) : nil)
                         }
                     }
                 }
             }
             .overlay { if model.fleet.nodes.isEmpty { ContentUnavailableView("No machines", systemImage: "desktopcomputer") } }
-            .navigationTitle("Machines")
+            .environment(\.defaultMinListRowHeight, compact ? 36 : 44)
+            .topTitle("Machines")
         }
+    }
+}
+
+extension View {
+    /// A screen's name at the very top of it, with the list close under: the system's large title sits a bar's
+    /// height further down.
+    func topTitle(_ title: String) -> some View {
+        self
+            .contentMargins(.top, 6, for: .scrollContent)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Text(title).font(.largeTitle.bold())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 4)
+                    .padding(.bottom, 10)
+                    .background(Color(.systemGroupedBackground))
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
     }
 }

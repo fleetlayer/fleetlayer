@@ -249,6 +249,8 @@ struct SessionsView: View {
             .safeAreaInset(edge: .top, spacing: 0) { top }
             .toolbar(.hidden, for: .navigationBar)
             .navigationTitle("Sessions")
+            // The hidden bar must not be a large-title one: that kind makes a pulled-down list settle in two steps.
+            .navigationBarTitleDisplayMode(.inline)
             .alert(
                 "Not saved",
                 isPresented: Binding(get: { model.viewProblem != nil }, set: { if !$0 { model.viewProblem = nil } })
