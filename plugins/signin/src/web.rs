@@ -1305,19 +1305,18 @@ pub(crate) fn esc(s: &str) -> String {
 
 /// The Fleetlayer mark (a graphite tile, the cells lit as an F), inline (the pages' policy loads no images).
 pub(crate) const MARK: &str = "<svg viewBox=\"0 0 32 32\" aria-hidden=\"true\">\
-     <rect width=\"32\" height=\"32\" rx=\"7\" fill=\"#171b23\"/>\
-     <g fill=\"#3c8ee0\">\
-     <rect x=\"3.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
-     <rect x=\"12.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
-     <rect x=\"21.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
-     <rect x=\"3.5\" y=\"12.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
-     <rect x=\"12.5\" y=\"12.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
-     <rect x=\"3.5\" y=\"21.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
-     </g>\
-     <g fill=\"#2c3446\">\
-     <rect x=\"21.5\" y=\"12.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
-     <rect x=\"12.5\" y=\"21.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
-     <rect x=\"21.5\" y=\"21.5\" width=\"7\" height=\"7\" rx=\"1.4\"/>\
+     <rect width=\"32\" height=\"32\" rx=\"7\" fill=\"#f6f7fa\"/>\
+     <g fill=\"#2f5fe0\">\
+     <rect x=\"3\" y=\"3\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
+     <rect x=\"13\" y=\"3\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
+     <rect x=\"23\" y=\"3\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
+     <rect x=\"3\" y=\"13\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
+     <rect x=\"13\" y=\"13\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
+     <rect x=\"3\" y=\"23\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
+     </g><g fill=\"#cfdcfa\">\
+     <rect x=\"23\" y=\"13\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
+     <rect x=\"13\" y=\"23\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
+     <rect x=\"23\" y=\"23\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
      </g></svg>";
 
 /// A status mark at the top of a card.

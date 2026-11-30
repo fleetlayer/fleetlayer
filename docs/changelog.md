@@ -32,8 +32,8 @@ Most releases need only the installer or a node's own update. These need more, o
   The node reports `says.outcomes` per session and a health problem when says keep failing. Apps no longer send
   `ifStatusChangedAt` with a say: a working session queues it, so the phone's "the chat has moved on" question is
   asked less.
-- **The mark's blue is `#3c8ee0`**, in place of v0.4.12's `#7eb9e2`: the site, the dashboard, the sign-in pages, the
-  favicons and the iOS app icon. Its shape is unchanged.
+- **The mark is the lit grid on a light tile again** (tile `#f6f7fa`, lit cells `#2f5fe0`, unlit `#cfdcfa`), in place
+  of v0.4.12's dark tile: the site, the dashboard, the sign-in pages, the favicons and the iOS app icon.
 - **An agent can show the person an image.** A line of an agent's message that is only a Markdown image with an
   absolute path, `![caption](/path/to/shot.png)`, is drawn as the image in the iOS app's chat (tap it to zoom).
   Devices read it with `GET /v1/sessions/image`: only a path the message shows, only PNG, JPEG, GIF or WebP up to
