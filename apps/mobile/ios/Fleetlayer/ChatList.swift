@@ -47,6 +47,12 @@ struct ChatList<Cell: View>: UIViewRepresentable {
         Perf.time("list update") { context.coordinator.show(entries, in: view) }
         if view.keyboardLayoutGuide.keyboardDismissPadding != bar { view.keyboardLayoutGuide.keyboardDismissPadding = bar }
         context.coordinator.jump(to: jump, in: view)
+        // What's held may not fill the screen (the newest stretch of a transcript can be one huge line, with no
+        // message in it): older history is asked for without waiting for a scroll that nothing invites.
+        DispatchQueue.main.async { [weak view, nearTop] in
+            guard let view, view.window != nil else { return }
+            if view.contentSize.height < view.bounds.height * 1.5 { nearTop() }
+        }
     }
 
     final class Coordinator: NSObject, UICollectionViewDelegate, UIGestureRecognizerDelegate {
@@ -125,7 +131,8 @@ struct ChatList<Cell: View>: UIViewRepresentable {
             true
         }
 
-        private var jumped = 0
+        /// A list made after the reader pressed the button elsewhere has nothing to go back to.
+        private lazy var jumped = parent.jump
         private var saidAway = false
 
         /// Back to the newest message, and following it again.

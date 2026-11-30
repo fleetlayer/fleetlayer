@@ -101,6 +101,23 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(app.buttons["Send"].isHittable)
     }
 
+    func testASubagentsConversationIsShownWhenItIsChosen() {
+        app.navigationBars.buttons.firstMatch.tap()
+        text("docs").tap()
+        // A message first: the list has been sent back to the end once already when the subagent's opens.
+        field.tap()
+        field.typeText("Add a section on proxies")
+        app.buttons["Send"].tap()
+        let bar = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "subagent")).firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "no bar for the running subagent")
+        bar.tap()
+        app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Check the links")).firstMatch.tap()
+        let last = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Link 40 of the guide")).firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 6), "the subagent's newest message isn't there")
+        sleep(1)
+        XCTAssertTrue(last.isHittable, "the subagent's conversation is there but nothing of it is on screen")
+    }
+
     func testATapInTheConversationPutsTheKeyboardAway() {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))

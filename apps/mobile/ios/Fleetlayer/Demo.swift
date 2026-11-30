@@ -95,6 +95,23 @@ nonisolated enum Demo {
                 }
                 return (200, Self.locked { Self.fleet() })
             case ("GET", "/v1/sessions/timeline"):
+                if query["to"]?.hasPrefix("docs@") == true, query["agentId"] == "a1" {
+                    // Its conversation takes a moment to arrive, as a far machine's does.
+                    Thread.sleep(forTimeInterval: 0.6)
+                    let lines = (0..<40).map { i -> [String: Any] in
+                        ["id": "\(UInt64(i) * Self.step).0", "kind": "assistant", "text": "Link \(i + 1) of the guide answers.\n\nChecked it twice.", "at": Self.time(Date())]
+                    }
+                    // Its newest stretch has no message in it (one huge line, in a real transcript): the page is
+                    // empty and says where it starts, and the messages are in the page before it.
+                    if query["after"] == nil, query["before"] == nil {
+                        let end = UInt64(lines.count) * Self.step
+                        return (200, ["sessionId": "docs-1", "epoch": "a", "size": end + Self.step, "offset": end, "next": end + Self.step, "items": [Any]()])
+                    }
+                    if let after = UInt64(query["after"] ?? ""), after > UInt64(lines.count) * Self.step {
+                        return (200, ["sessionId": "docs-1", "epoch": "a", "size": after, "offset": after, "next": after, "items": [Any]()])
+                    }
+                    return (200, Self.page(query, of: lines, id: "docs-1"))
+                }
                 if query["to"]?.hasPrefix("docs@") == true, query["agentId"] == nil {
                     return (200, Self.locked { Self.page(query, of: Self.docs, id: "docs-1") })
                 }
@@ -138,7 +155,10 @@ nonisolated enum Demo {
                     Self.rev += 1
                     return (200, ["done": "sent"])
                 }
-            case ("GET", "/v1/sessions/subagents"): return (200, ["subagents": [Any]()])
+            case ("GET", "/v1/sessions/subagents"):
+                guard query["to"]?.hasPrefix("docs@") == true else { return (200, ["subagents": [Any]()]) }
+                let now = Self.time(Date())
+                return (200, ["subagents": [["agentId": "a1", "description": "Check the links", "kind": "general-purpose", "startedAt": now, "updatedAt": now]]])
             case ("GET", "/v1/me/view"): return (200, ["rev": 0, "view": ["groups": [Any](), "icons": [String: Any]()]])
             case ("POST", "/v1/sessions/mark"): return (200, ["mark": ["unread": false, "muted": false]])
             default: return (404, ["error": "not_found", "message": "The demo fleet has no \(parts.path)."])
