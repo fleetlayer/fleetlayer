@@ -338,15 +338,18 @@ stops before Enter for any other reason takes its own text back out (one backspa
 shows), so it never leaves text that blocks the next say.
 
 What a say can't take back (a prompt showed before Enter, the box read something else) the node remembers, per
-session, in its state folder (mode 0600, removed once resolved, never logged). The next say of the same text within
-two minutes presses only Enter, after every check; an older one is taken back and refused as `left_gone`, so the
-person decides rather than a message going in long after it was written. While it's fresh, a different message is
-refused as `earlier_left` (messages go in order). Text in the box that no say left is never touched: the refusal
-says "There's unsent text in review's input line that Fleetlayer didn't put there: send or clear it in its
+session, with the message's ID (the device's `messageId`, a page's own message ID), written down before the first key
+goes in, in its state folder (mode 0600, removed once resolved, never logged). A try of the same message within two
+minutes presses only Enter, after every check, and only when the box holds its text letter for letter; older, the
+text is taken back and the message refused as `left_gone`; gone from the box (sent or cleared in the terminal), it's
+refused as `left_gone` and never typed again; shown only as Claude Code's paste pill (which could be the person's own
+paste), it's left alone and refused as `left_unchecked`. While it sits there, another message is refused as
+`earlier_left` (messages go in order). Text in the box that no say left is never touched: the refusal says "There's
+unsent text in review's input line that Fleetlayer didn't put there: send or clear it in its
 terminal". Every refusal says how far it got and why, in its error's `data`: `typed` is `none`, `taken_back`,
 `left` (in the box, finished by the next try) or `unknown` (Enter was sent and didn't answer), and `reason` one of
-`working`, `prompt`, `menu`, `typing`, `earlier_left`, `left_gone`, `digit_while_working`, `state_unknown`,
-`screen_changed`, `deadline`, `paste_failed`, `harness`. The node counts each say's outcome per session (the
+`working`, `prompt`, `menu`, `typing`, `earlier_left`, `left_gone`, `left_unchecked`, `digit_while_working`,
+`state_unknown`, `screen_changed`, `deadline`, `paste_failed`, `harness`, `error`. The node counts each say's outcome per session (the
 `says.outcomes` reading: `said`, `queued`, `left`, `takenBack`, `gone`, `refused`, with `failingSince` and
 `lastReason`), and says to a session that keep failing for over two minutes, for a reason nobody is expected to wait
 out (not `working` or `prompt`), are a problem on the node's health. This is the person speaking: an agent

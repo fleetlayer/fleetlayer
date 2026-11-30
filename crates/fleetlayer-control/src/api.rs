@@ -1155,77 +1155,67 @@ async fn moved_on(app: &App, to: &str, expected: &str) -> Result<(), (StatusCode
 /// `Fleetlayer-Person` (a service people sign in to, acting for them), checked as that person's `attach` on the
 /// session and audited as them with the exact text: no service or agent says anything on its own.
 pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): Json<PostSay>) -> ApiResult {
-    // From their own device, the person is whoever the device belongs to.
-    if let Some(device) = crate::devices::of(&app, &headers).await? {
-        tracing::info!(person = %device.handle, device = %device.id, to = %s.to, "a person says something in a session");
-        let id = s.message_id.as_deref();
-        if let Some(id) = id {
-            use crate::sends::Begin;
-            if !crate::sends::valid_id(id) {
-                return Err((StatusCode::BAD_REQUEST, "messageId is 8 to 64 letters, digits, - or _".into()));
+    // From their own device, the person is whoever the device belongs to; from a service people sign in to (a page's
+    // chat), the person its token names.
+    let (tenant, who, person) = acting_person(&app, &headers, "says something in a session", &s.to).await?;
+    let id = s.message_id.clone();
+    if let Some(id) = id.as_deref() {
+        use crate::sends::Begin;
+        if !crate::sends::valid_id(id) {
+            return Err((StatusCode::BAD_REQUEST, "messageId is 8 to 64 letters, digits, - or _".into()));
+        }
+        match crate::sends::begin(&app.db, &tenant, &person, id, &s.to).await.map_err(internal)? {
+            Begin::Send => {}
+            Begin::Sent(mut done) => {
+                done["repeat"] = json!(true);
+                return Ok(Json(done));
             }
-            match crate::sends::begin(&app.db, DEFAULT_TENANT, &device.person, id, &s.to).await.map_err(internal)? {
-                Begin::Send => {}
-                Begin::Sent(mut done) => {
-                    done["repeat"] = json!(true);
-                    return Ok(Json(done));
-                }
-                Begin::Unknown => {
-                    let body = json!({"error": "outcome_unknown",
-                        "message": "this message was sent before and may have been typed: it isn't sent again"});
-                    return Err((StatusCode::CONFLICT, body.to_string()));
-                }
-                Begin::Other => {
-                    return Err((StatusCode::BAD_REQUEST, "this messageId was used for another session".into()));
-                }
-                Begin::Gone(state) => {
-                    let message = if state == "withdrawn" {
-                        "you withdrew this message: it isn't sent again".to_string()
-                    } else {
-                        format!(
-                            "this message waited in {}'s input line too long, or was sent or cleared there: send it \
-                             again if it still applies",
-                            s.to
-                        )
-                    };
-                    let body = json!({"error": "left_gone", "message": message});
-                    return Err((StatusCode::CONFLICT, body.to_string()));
-                }
+            Begin::Unknown => {
+                let body = json!({"error": "outcome_unknown",
+                    "message": "this message was sent before and may have been typed: it isn't sent again"});
+                return Err((StatusCode::CONFLICT, body.to_string()));
+            }
+            Begin::Other => {
+                return Err((StatusCode::BAD_REQUEST, "this messageId was used for another session".into()));
+            }
+            Begin::Gone(state) => {
+                let message = if state == "withdrawn" {
+                    "you withdrew this message: it isn't sent again".to_string()
+                } else {
+                    format!(
+                        "this message waited in {}'s input line too long, or was sent or cleared there: send it \
+                         again if it still applies",
+                        s.to
+                    )
+                };
+                let body = json!({"error": "left_gone", "message": message});
+                return Err((StatusCode::CONFLICT, body.to_string()));
             }
         }
-        if let Some(expected) = s.if_status_changed_at.as_deref()
-            && let Err(e) = moved_on(&app, &s.to, expected).await
-        {
-            if let Some(id) = id {
-                crate::sends::release(&app.db, DEFAULT_TENANT, &device.person, id).await.map_err(internal)?;
-            }
-            return Err(e);
-        }
-        // In a task of its own: a phone that hangs up mid-say (a network change, the app sent to the background)
-        // drops this request, but the say carries on at the node, so its outcome is still recorded and a repeat of
-        // the same ID gets it.
-        let (app2, who, to, text) = (app.clone(), device.who(), s.to.clone(), s.text.clone());
-        let (person, id2) = (device.person.clone(), id.map(str::to_string));
-        let task = tokio::spawn(async move {
-            let done = crate::route::say_as_person(&app2, DEFAULT_TENANT, &who, &to, &text).await;
-            if let Some(id) = id2
-                && let Err(e) = crate::sends::finish(&app2.db, DEFAULT_TENANT, &person, &id, &done).await
-            {
-                tracing::error!("recording how message {id} went: {e}");
-            }
-            done
-        });
-        let done = task.await.map_err(|e| internal(e.into()))?;
-        return Ok(Json(serde_json::to_value(done.map_err(rpc_status)?).unwrap_or_default()));
     }
-    let (tenant, who) = acting_person(&app, &headers, "says something in a session", &s.to).await?;
-    // As above: the outcome is recorded (the audit's "carried out" or "failed") even if the caller hangs up.
-    let app2 = app.clone();
-    let done = tokio::spawn(async move { crate::route::say_as_person(&app2, &tenant, &who, &s.to, &s.text).await })
-        .await
-        .map_err(|e| internal(e.into()))?
-        .map_err(rpc_status)?;
-    Ok(Json(serde_json::to_value(done).unwrap_or_default()))
+    if let Some(expected) = s.if_status_changed_at.as_deref()
+        && let Err(e) = moved_on(&app, &s.to, expected).await
+    {
+        if let Some(id) = id.as_deref() {
+            crate::sends::unclaim(&app.db, &tenant, &person, id).await.map_err(internal)?;
+        }
+        return Err(e);
+    }
+    // In a task of its own: a caller that hangs up mid-say (a phone changing networks, an app sent to the background)
+    // drops this request, but the say carries on at the node, so its outcome is still recorded (the audit's "carried
+    // out" or "failed", and the message ID's state) and a repeat of the same ID gets it.
+    let (app2, to, text) = (app.clone(), s.to.clone(), s.text.clone());
+    let task = tokio::spawn(async move {
+        let done = crate::route::say_as_person(&app2, &tenant, &who, &to, &text, id.as_deref()).await;
+        if let Some(id) = id
+            && let Err(e) = crate::sends::finish(&app2.db, &tenant, &person, &id, &done).await
+        {
+            tracing::error!("recording how message {id} went: {e}");
+        }
+        done
+    });
+    let done = task.await.map_err(|e| internal(e.into()))?;
+    Ok(Json(serde_json::to_value(done.map_err(rpc_status)?).unwrap_or_default()))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1241,10 +1231,10 @@ async fn acting_person(
     headers: &HeaderMap,
     what: &str,
     to: &str,
-) -> Result<(String, String), (StatusCode, String)> {
+) -> Result<(String, String, String), (StatusCode, String)> {
     if let Some(device) = crate::devices::of(app, headers).await? {
         tracing::info!(person = %device.handle, device = %device.id, %to, "a person {what}");
-        return Ok((DEFAULT_TENANT.to_string(), device.who()));
+        return Ok((DEFAULT_TENANT.to_string(), device.who(), device.person.clone()));
     }
     let token = bearer(headers).ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
     let (tenant, scope, name) = db::token_info(&app.db, token)
@@ -1266,7 +1256,7 @@ async fn acting_person(
         return Err((StatusCode::FORBIDDEN, format!("{person} isn't a member of the tenant")));
     };
     tracing::info!(person = %handle, token = %name, %to, "a person {what}");
-    Ok((tenant, format!("person:{handle}")))
+    Ok((tenant, format!("person:{handle}"), person.to_string()))
 }
 
 /// `POST /v1/sessions/interrupt` `{to}`: a signed-in person stops a session's turn, as pressing Esc in it would (the
@@ -1280,7 +1270,7 @@ pub async fn post_interrupt(
     headers: HeaderMap,
     Json(i): Json<PostInterrupt>,
 ) -> ApiResult {
-    let (tenant, who) = acting_person(&app, &headers, "interrupts a session", &i.to).await?;
+    let (tenant, who, _) = acting_person(&app, &headers, "interrupts a session", &i.to).await?;
     let done = crate::route::interrupt_as_person(&app, &tenant, &who, &i.to).await.map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
@@ -1292,7 +1282,7 @@ pub async fn post_interrupt(
 /// working, has nothing queued, shows a prompt or menu, or someone is typing in it; 403 for a harness without such a
 /// key.
 pub async fn post_send_now(State(app): State<Arc<App>>, headers: HeaderMap, Json(i): Json<PostInterrupt>) -> ApiResult {
-    let (tenant, who) = acting_person(&app, &headers, "sends queued messages now", &i.to).await?;
+    let (tenant, who, _) = acting_person(&app, &headers, "sends queued messages now", &i.to).await?;
     let done = crate::route::send_now_as_person(&app, &tenant, &who, &i.to).await.map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
@@ -1326,7 +1316,9 @@ pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json
             return Err((StatusCode::BAD_REQUEST, "this messageId was for another session".into()));
         }
         Some((_, "sent")) => return conflict("delivered", "it was delivered already"),
-        Some((_, "sending")) => return conflict("in_flight", "a try of it is on its way: wait for its answer"),
+        Some((_, "sending" | "sending_left")) => {
+            return conflict("in_flight", "a try of it is on its way: wait for its answer");
+        }
         Some((_, "withdrawn")) => return Ok(Json(json!({"done": "withdrawn"}))),
         _ => {}
     }
@@ -1337,14 +1329,21 @@ pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json
     let task = tokio::spawn(async move {
         let done = match known {
             None => "nothing".to_string(),
-            Some(_) => crate::route::withdraw_as_person(&app2, tenant, &who, &w.to).await?.done,
+            Some(_) => crate::route::withdraw_as_person(&app2, tenant, &who, &w.to, &w.message_id).await?.done,
         };
-        crate::sends::mark(&app2.db, tenant, &person, &w.message_id, &w.to, "withdrawn")
+        let marked = crate::sends::mark(&app2.db, tenant, &person, &w.message_id, &w.to, "withdrawn")
             .await
             .map_err(|e| fleetlayer_protocol::rpc::RpcError::internal(e.to_string()))?;
+        // A retry that went in meanwhile: it was delivered after all.
+        if !marked {
+            return Ok("delivered".to_string());
+        }
         Ok::<_, fleetlayer_protocol::rpc::RpcError>(done)
     });
     let done = task.await.map_err(|e| internal(e.into()))?.map_err(rpc_status)?;
+    if done == "delivered" {
+        return conflict("delivered", "it was delivered already");
+    }
     Ok(Json(json!({"done": done})))
 }
 

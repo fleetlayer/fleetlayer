@@ -7,8 +7,9 @@
 //!
 //! A message's states: `sending` (on its way), `sent` (with the node's answer), `unknown` (no answer came: never sent
 //! again), `left` (typed into the input box and not submitted: the next try of the same ID lets the node finish it,
-//! `act.rs` `say_into`), `gone` (it was left too long, or isn't in the box any more: the person decides) and
-//! `withdrawn` (the person gave it up). A refusal that left nothing typed frees the ID.
+//! `act.rs` `say_into`), `sending_left` (that next try, on its way), `gone` (it was left too long, or isn't in the box
+//! any more: the person decides) and `withdrawn` (the person gave it up). A refusal that left nothing typed frees the
+//! ID, except for a message that was left: that one stays `left` (its text is still in the box).
 
 use fleetlayer_protocol::rpc::{RpcError, code};
 use sqlx::Row;
@@ -46,13 +47,14 @@ pub async fn begin(db: &Db, tenant: &str, person: &str, id: &str, target: &str) 
     let now = now_ms();
     sqlx::query("DELETE FROM device_sends WHERE created_at < ?").bind(now - KEEP_MS).execute(db).await?;
     let claimed = sqlx::query(
-        "INSERT OR IGNORE INTO device_sends (tenant, person, message_id, target, state, created_at)
-         VALUES (?, ?, ?, ?, 'sending', ?)",
+        "INSERT OR IGNORE INTO device_sends (tenant, person, message_id, target, state, created_at, started_at)
+         VALUES (?, ?, ?, ?, 'sending', ?, ?)",
     )
     .bind(tenant)
     .bind(person)
     .bind(id)
     .bind(target)
+    .bind(now)
     .bind(now)
     .execute(db)
     .await?
@@ -81,8 +83,10 @@ pub async fn begin(db: &Db, tenant: &str, person: &str, id: &str, target: &str) 
         // Typed and left: this try may finish it (the node presses Enter only on its own text, while it's fresh).
         ("left", _) => {
             let took = sqlx::query(
-                "UPDATE device_sends SET state = 'sending' WHERE tenant = ? AND person = ? AND message_id = ? AND state = 'left'",
+                "UPDATE device_sends SET state = 'sending_left', started_at = ? WHERE tenant = ? AND person = ? AND
+                 message_id = ? AND state = 'left'",
             )
+            .bind(now_ms())
             .bind(tenant)
             .bind(person)
             .bind(id)
@@ -94,7 +98,7 @@ pub async fn begin(db: &Db, tenant: &str, person: &str, id: &str, target: &str) 
         }
         ("gone" | "withdrawn", _) => Begin::Gone(state),
         // Still on its way (a repeat that crossed the first): its outcome, once it has one.
-        ("sending", _) => match wait_in_flight(db, tenant, person, id).await? {
+        ("sending" | "sending_left", _) => match wait_in_flight(db, tenant, person, id).await? {
             true => Box::pin(begin(db, tenant, person, id, target)).await?,
             false => Begin::Unknown,
         },
@@ -107,7 +111,8 @@ pub async fn begin(db: &Db, tenant: &str, person: &str, id: &str, target: &str) 
 async fn wait_in_flight(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::Result<bool> {
     loop {
         let row = sqlx::query(
-            "SELECT state, created_at FROM device_sends WHERE tenant = ? AND person = ? AND message_id = ?",
+            "SELECT state, COALESCE(started_at, created_at) FROM device_sends WHERE tenant = ? AND person = ? AND
+             message_id = ?",
         )
         .bind(tenant)
         .bind(person)
@@ -115,7 +120,7 @@ async fn wait_in_flight(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow
         .fetch_optional(db)
         .await?;
         let Some(row) = row else { return Ok(true) };
-        if row.get::<String, _>(0) != "sending" {
+        if !matches!(row.get::<String, _>(0).as_str(), "sending" | "sending_left") {
             return Ok(true);
         }
         if now_ms() - row.get::<i64, _>(1) > IN_FLIGHT_WAIT_MS {
@@ -127,20 +132,50 @@ async fn wait_in_flight(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow
 
 /// A message's target and state, if it's remembered.
 pub async fn state(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::Result<Option<(String, String)>> {
-    let row = sqlx::query("SELECT target, state FROM device_sends WHERE tenant = ? AND person = ? AND message_id = ?")
+    let row = sqlx::query(
+        "SELECT target, state, COALESCE(started_at, created_at) FROM device_sends WHERE tenant = ? AND person = ? AND
+         message_id = ?",
+    )
+    .bind(tenant)
+    .bind(person)
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    // A try on its way for longer than any try takes (the control plane restarted under it) reads as unknown.
+    Ok(row.map(|r| {
+        let state: String = r.get(1);
+        let stale =
+            matches!(state.as_str(), "sending" | "sending_left") && now_ms() - r.get::<i64, _>(2) > IN_FLIGHT_WAIT_MS;
+        (r.get(0), if stale { "unknown".to_string() } else { state })
+    }))
+}
+
+/// Give back a claim that was never sent (a condition failed before asking the node): a new message's ID is freed, a
+/// retry of one left in the box is `left` again.
+pub async fn unclaim(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::Result<()> {
+    set_state_from(db, tenant, person, id, "sending_left", "left").await?;
+    release(db, tenant, person, id).await
+}
+
+async fn set_state_from(db: &Db, tenant: &str, person: &str, id: &str, from: &str, to: &str) -> anyhow::Result<()> {
+    sqlx::query("UPDATE device_sends SET state = ? WHERE tenant = ? AND person = ? AND message_id = ? AND state = ?")
+        .bind(to)
         .bind(tenant)
         .bind(person)
         .bind(id)
-        .fetch_optional(db)
+        .bind(from)
+        .execute(db)
         .await?;
-    Ok(row.map(|r| (r.get(0), r.get(1))))
+    Ok(())
 }
 
-/// Set a message's state (`withdrawn`), remembering it if it wasn't, so the ID is never sent again.
-pub async fn mark(db: &Db, tenant: &str, person: &str, id: &str, target: &str, to: &str) -> anyhow::Result<()> {
-    sqlx::query(
+/// Set a message's state (`withdrawn`), remembering it if it wasn't, so the ID is never sent again; never over one
+/// that was delivered or is on its way. True when it was set.
+pub async fn mark(db: &Db, tenant: &str, person: &str, id: &str, target: &str, to: &str) -> anyhow::Result<bool> {
+    let r = sqlx::query(
         "INSERT INTO device_sends (tenant, person, message_id, target, state, created_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (tenant, person, message_id) DO UPDATE SET state = excluded.state",
+         ON CONFLICT (tenant, person, message_id) DO UPDATE SET state = excluded.state
+         WHERE device_sends.state NOT IN ('sent', 'sending', 'sending_left')",
     )
     .bind(tenant)
     .bind(person)
@@ -150,7 +185,7 @@ pub async fn mark(db: &Db, tenant: &str, person: &str, id: &str, target: &str, t
     .bind(now_ms())
     .execute(db)
     .await?;
-    Ok(())
+    Ok(r.rows_affected() > 0)
 }
 
 /// Give `id` back: nothing was sent (a condition failed before asking the node), so the same ID may be tried again.
@@ -161,6 +196,19 @@ pub async fn release(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::R
         .bind(id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+/// Free an ID whose try took its text back out: nothing of it is left anywhere, so it may go again.
+async fn release_any(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "DELETE FROM device_sends WHERE tenant = ? AND person = ? AND message_id = ? AND state IN ('sending', 'sending_left')",
+    )
+    .bind(tenant)
+    .bind(person)
+    .bind(id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -212,11 +260,20 @@ pub async fn finish<T: serde::Serialize>(
                 _ => Some("unknown"),
             };
             match state {
-                None => release(db, tenant, person, id).await?,
+                // Nothing typed by this try of a message that was left: its text is still in the box, so it stays
+                // left (a later try or a withdraw finds it).
+                None if d["typed"].as_str() == Some("none") => {
+                    set_state_from(db, tenant, person, id, "sending_left", "left").await?;
+                    release(db, tenant, person, id).await?
+                }
+                None => release_any(db, tenant, person, id).await?,
                 Some(state) => set_state(db, tenant, person, id, state).await?,
             }
         }
-        Err(e) if nothing_typed(e) => release(db, tenant, person, id).await?,
+        Err(e) if nothing_typed(e) => {
+            set_state_from(db, tenant, person, id, "sending_left", "left").await?;
+            release(db, tenant, person, id).await?
+        }
         Err(_) => {
             sqlx::query("UPDATE device_sends SET state = 'unknown' WHERE tenant = ? AND person = ? AND message_id = ?")
                 .bind(tenant)
@@ -299,6 +356,25 @@ mod tests {
         sent.data = Some(json!({"typed": "unknown"}));
         finish::<()>(&db, t, "p1", "message-5", &Err(sent)).await.unwrap();
         assert_eq!(begin(&db, t, "p1", "message-5", "api@laptop").await.unwrap(), Begin::Unknown);
+        // A retry of a left message refused with nothing typed (a prompt): still left, so a withdraw finds it.
+        assert_eq!(begin(&db, t, "p1", "message-7", "api@laptop").await.unwrap(), Begin::Send);
+        finish::<()>(&db, t, "p1", "message-7", &Err(left("prompt"))).await.unwrap();
+        assert_eq!(begin(&db, t, "p1", "message-7", "api@laptop").await.unwrap(), Begin::Send);
+        assert_eq!(state(&db, t, "p1", "message-7").await.unwrap().unwrap().1, "sending_left");
+        let mut none = RpcError::new(code::BUSY, "a prompt");
+        none.data = Some(json!({"typed": "none", "reason": "prompt"}));
+        finish::<()>(&db, t, "p1", "message-7", &Err(none)).await.unwrap();
+        assert_eq!(state(&db, t, "p1", "message-7").await.unwrap().unwrap().1, "left");
+        // A repeat crossing that retry, long after the first try, waits for the retry (timed from its start).
+        sqlx::query("UPDATE device_sends SET created_at = created_at - 100000").execute(&db).await.unwrap();
+        assert_eq!(begin(&db, t, "p1", "message-7", "api@laptop").await.unwrap(), Begin::Send);
+        let db2 = db.clone();
+        let waiter = tokio::spawn(async move { begin(&db2, t, "p1", "message-7", "api@laptop").await.unwrap() });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        finish(&db, t, "p1", "message-7", &Ok(json!({"done": "said"}))).await.unwrap();
+        assert!(matches!(waiter.await.unwrap(), Begin::Sent(_)), "the repeat got the retry's answer");
+        // A withdraw never turns a delivered message into a withdrawn one.
+        assert!(!mark(&db, t, "p1", "message-7", "api@laptop", "withdrawn").await.unwrap());
         // Withdrawn by the person.
         mark(&db, t, "p1", "message-6", "api@laptop", "withdrawn").await.unwrap();
         assert_eq!(begin(&db, t, "p1", "message-6", "api@laptop").await.unwrap(), Begin::Gone("withdrawn".into()));

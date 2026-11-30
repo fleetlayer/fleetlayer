@@ -1191,7 +1191,7 @@ mod act_tests {
         assert!(carries(l::method::SESSION_CLOSE, &A::Close));
         assert!(!carries(l::method::SESSION_CLOSE, &A::Interrupt));
         assert!(!carries(l::method::SESSION_INTERRUPT, &A::SendNow));
-        assert!(!carries(l::method::SESSION_COMMAND, &A::Say { text: "yes".into() }));
+        assert!(!carries(l::method::SESSION_COMMAND, &A::Say { text: "yes".into(), id: None }));
         assert!(!carries(l::method::SESSION_ANSWER, &A::Close));
     }
 }

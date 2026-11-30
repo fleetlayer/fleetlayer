@@ -1123,7 +1123,13 @@ pub enum SessionAction {
     /// Code) while it works, where Claude Code queues it until it can take it in (`meta.queued`). Only
     /// a signed-in person can say something (the control plane's `POST /v1/sessions/say`, checked as their `attach`):
     /// a node or a service can't ask for it.
-    Say { text: String },
+    Say {
+        text: String,
+        /// The message's ID (the device's `messageId`, a page's message ID): what the node keeps with text a say left
+        /// in the input box, so a retry of this message finishes or finds it gone, and no other message touches it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// Stop its turn the way the person's Esc does: one press of its interrupt key, only while it's working, never
     /// while a prompt, menu or dialog shows (Esc would answer it) or someone is typing in it. A message the session's
     /// harness queued meanwhile is read at once; a message waiting elsewhere (a device, a page) goes once it's idle.
@@ -1136,8 +1142,8 @@ pub enum SessionAction {
     SendNow,
     /// Take back what a say left in its input box (typed, not submitted), for the person who gave that message up.
     /// Only from the control plane, for a signed-in person (`POST /v1/sessions/withdraw`), checked as their `attach`.
-    /// `done`: `withdrawn`, `gone` (not there any more) or `nothing`.
-    Withdraw,
+    /// `done`: `withdrawn`, `gone` (not there any more) or `nothing`. Only the message `id`'s own text is touched.
+    Withdraw { id: String },
 }
 
 /// The longest text a person says in a session.
@@ -1183,7 +1189,7 @@ impl SessionAction {
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",
             SessionAction::Interrupt | SessionAction::SendNow => "interrupt",
-            SessionAction::Withdraw => "attach",
+            SessionAction::Withdraw { .. } => "attach",
         }
     }
 

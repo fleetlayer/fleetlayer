@@ -394,7 +394,7 @@ pub async fn act_as_service(
     action: l::SessionAction,
     why: Option<&str>,
 ) -> Result<l::SessionActed, RpcError> {
-    if matches!(action, l::SessionAction::Say { .. } | l::SessionAction::Withdraw) {
+    if matches!(action, l::SessionAction::Say { .. } | l::SessionAction::Withdraw { .. }) {
         return Err(RpcError::refused(
             "only a signed-in person can say something in a session (POST /v1/sessions/say)",
         ));
@@ -413,11 +413,12 @@ pub async fn say_as_person(
     person: &str,
     to: &str,
     text: &str,
+    id: Option<&str>,
 ) -> Result<l::SessionActed, RpcError> {
     let text = l::sayable(text).map_err(RpcError::invalid_params)?;
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    let action = l::SessionAction::Say { text };
+    let action = l::SessionAction::Say { text, id: id.map(str::to_string) };
     act_as(app, tenant, person, session, node, action, None, true).await
 }
 
@@ -441,10 +442,16 @@ pub async fn send_now_as_person(app: &App, tenant: &str, person: &str, to: &str)
 
 /// A person takes back what their say left in a session's input box (`POST /v1/sessions/withdraw`): checked as their
 /// `attach` on it, and audited as them.
-pub async fn withdraw_as_person(app: &App, tenant: &str, person: &str, to: &str) -> Result<l::SessionActed, RpcError> {
+pub async fn withdraw_as_person(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    to: &str,
+    id: &str,
+) -> Result<l::SessionActed, RpcError> {
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    act_as(app, tenant, person, session, node, l::SessionAction::Withdraw, None, true).await
+    act_as(app, tenant, person, session, node, l::SessionAction::Withdraw { id: id.to_string() }, None, true).await
 }
 
 /// A person answers a session's blocked prompt from their own device (`POST /v1/sessions/answer`): checked as their
@@ -500,10 +507,10 @@ async fn act_as(
             Some(format!("answer prompt {prompt} with {}", serde_json::to_string(answers).unwrap_or_default()))
         }
         l::SessionAction::Command { command } => Some(format!("type {command}")),
-        l::SessionAction::Say { text } => Some(format!("say {}", serde_json::to_string(text).unwrap_or_default())),
+        l::SessionAction::Say { text, .. } => Some(format!("say {}", serde_json::to_string(text).unwrap_or_default())),
         l::SessionAction::Interrupt => Some("press Esc to interrupt it".to_string()),
         l::SessionAction::SendNow => Some("press send now".to_string()),
-        l::SessionAction::Withdraw => Some("take back what a say left in its input box".to_string()),
+        l::SessionAction::Withdraw { .. } => Some("take back what a say left in its input box".to_string()),
     };
     // What's about to be typed is on record before the node types it, so a node that fails halfway leaves a trace.
     let record = |reason: String| crate::audit::Entry {
@@ -1555,7 +1562,7 @@ mod tests {
         #[tokio::test]
         async fn only_a_person_says_something_checked_as_their_attach() {
             let (app, home) = fleet().await;
-            let say = l::SessionAction::Say { text: "yes".into() };
+            let say = l::SessionAction::Say { text: "yes".into(), id: None };
             let e = act_as_service(&app, "default", "quietdeck", "review@home", say, None).await.unwrap_err();
             assert!(e.message.contains("only a signed-in person"), "{}", e.message);
 
@@ -1570,11 +1577,12 @@ mod tests {
             let owner = crate::people::Owner::Person(ids[0].clone());
             crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
             crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
-            let e = say_as_person(&app, "default", "person:dana", "review@home", "yes").await.unwrap_err();
+            let e = say_as_person(&app, "default", "person:dana", "review@home", "yes", None).await.unwrap_err();
             assert!(e.message.contains("person:dana may not attach"), "{}", e.message);
             assert!(home.served.lock().await.is_empty());
-            let done =
-                say_as_person(&app, "default", "person:nathan", "review@home", " Approved, go ahead ").await.unwrap();
+            let done = say_as_person(&app, "default", "person:nathan", "review@home", " Approved, go ahead ", None)
+                .await
+                .unwrap();
             assert_eq!(done.done, "said");
             let served = home.served.lock().await.clone();
             assert_eq!(
@@ -1592,11 +1600,11 @@ mod tests {
                     && r == "carried out: say \"Approved, go ahead\""),
                 "{log:?}"
             );
-            let e = say_as_person(&app, "default", "person:nathan", "review@home", "  ").await.unwrap_err();
+            let e = say_as_person(&app, "default", "person:nathan", "review@home", "  ", None).await.unwrap_err();
             assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS);
             // Never a command or shell line, on any line.
             for text in ["yes\n/clear", "/clear", "!ls"] {
-                let e = say_as_person(&app, "default", "person:nathan", "review@home", text).await.unwrap_err();
+                let e = say_as_person(&app, "default", "person:nathan", "review@home", text, None).await.unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{text:?}");
             }
             assert_eq!(home.served.lock().await.len(), 1);

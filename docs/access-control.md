@@ -91,6 +91,12 @@ at its terminal. An agent or a service does the same with `interrupt` on the ses
 default (the person sees `press Esc in review@home to stop its turn`), and the node presses nothing while a prompt
 or menu shows, or (in Claude Code) someone is typing.
 
+People who never sign in, for test rigs and automations: `fleetlayer-control person add <handle> [--name <text>]`
+adds a member (role member) with no way to sign in at all, and no invite can give them one. Only a device token an
+admin issues (`fleetlayer-control device add <handle> --label <what it's for>`) acts as them, with exactly the rights
+the policy gives `person:<handle>`; `person list` marks them. Use one for a rig that speaks in its own sessions, never a
+delegate or speak token, which can name any member.
+
 For the same reason, a node always sees, messages and drives its own sessions with no policy check: a message to a
 session on the same node is delivered straight to it, and so is `fleetlayer attach`. `message`, `read` and `attach`
 are checked when the session is on another node.

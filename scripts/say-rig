@@ -10,7 +10,8 @@ none twice, none lost, in the order sent. Scenarios:
   idle        several messages 1 to 4 s apart while it's idle
   working     messages while it runs a long foreground step (Claude Code queues them)
   turn-end    two messages 1 to 4 s apart, timed for the moment a short turn ends (both of 30 Nov 2026's failures)
-  focused     turn-end again with the session's tab focused in herdr (the person looking at it)
+  focused     turn-end again with the session's tab focused in herdr (the person looking at it); only with --focus,
+              since it moves the focus in the herdr of whoever uses this machine
   typing      someone's own text in the input box: refused in plain words, never touched; then cleared and sent
   long        a long, multi-line message (Claude Code shows it as a pasted-text pill)
   prompt      a question form (AskUserQuestion) showing: refused, nothing typed into the form
@@ -192,6 +193,9 @@ class Rig:
             t.join()
 
     def focused(self):
+        if not self.a.focus:
+            print("  focused: skipped (it moves herdr's focus; pass --focus on a machine nobody is looking at)")
+            return
         sh("herdr", "tab", "focus", self.tab, check=False)
         self.turn_end("focused")
 
@@ -261,6 +265,7 @@ def main():
     p.add_argument("--rounds", type=int, default=1)
     p.add_argument("--model", default="haiku")
     p.add_argument("--keep", action="store_true")
+    p.add_argument("--focus", action="store_true", help="run the focused scenario (moves herdr's focus)")
     a = p.parse_args()
     names = ["idle", "working", "turn-end", "focused", "typing", "long", "prompt"]
     chosen = names if a.scenario == "all" else a.scenario.split(",")

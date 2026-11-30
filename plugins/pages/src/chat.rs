@@ -240,9 +240,10 @@ pub struct Control {
     token: String,
 }
 
-/// An error answer's reason word (`data.reason`, from the node), if it has one.
+/// An error answer's reason word: the node's (`data.reason`), or the control plane's own (`error`).
 fn error_reason(body: &str) -> Option<String> {
-    serde_json::from_str::<Value>(body).ok().and_then(|v| v["data"]["reason"].as_str().map(str::to_string))
+    let v = serde_json::from_str::<Value>(body).ok()?;
+    v["data"]["reason"].as_str().or(v["error"].as_str()).map(str::to_string)
 }
 
 /// An error answer's message: a JSON-RPC error's `message`, or the text.
@@ -315,12 +316,17 @@ impl Control {
     }
 
     /// Says `text` in session `to` as the person `sub`, from a page.
-    pub async fn say(&self, sub: &str, to: &str, text: &str) -> Said {
-        match self.post_raw("/v1/sessions/say", sub, &json!({"to": to, "text": text, "from": "a page"})).await {
+    /// `message_id` is the page message's own: every try of it goes under it, so the node finishes or finds gone
+    /// what an earlier try left, and never types it twice.
+    pub async fn say(&self, sub: &str, to: &str, text: &str, message_id: &str) -> Said {
+        let body = json!({"to": to, "text": text, "from": "a page", "messageId": format!("page-{message_id}")});
+        match self.post_raw("/v1/sessions/say", sub, &body).await {
             Ok(_) => Said::Sent,
             Err((0, e)) => Said::Later(e),
-            // It waited in the session's input line too long and was taken out: the person decides, not a retry.
-            Err((409, body)) if error_reason(&body).as_deref() == Some("left_gone") => Said::Refused(error_text(&body)),
+            // It waited in the session's input line too long, or its outcome isn't known: the person decides.
+            Err((409, body)) if matches!(error_reason(&body).as_deref(), Some("left_gone" | "outcome_unknown")) => {
+                Said::Refused(error_text(&body))
+            }
             Err((409 | 429 | 503 | 500..=599, body)) => Said::Later(error_text(&body)),
             Err((_, body)) => Said::Refused(error_text(&body)),
         }
@@ -935,7 +941,7 @@ impl Chat {
             }
             Err(_) => return,
         }
-        match self.control.say(&sub, &to, &line).await {
+        match self.control.say(&sub, &to, &line, &m.id).await {
             Said::Sent => {
                 let id = m.id.clone();
                 let _ = self

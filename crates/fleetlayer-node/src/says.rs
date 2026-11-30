@@ -2,11 +2,13 @@
 //! the next try can finish it or take it back, and how says to each session have gone.
 //!
 //! A say can stop with its text typed but not submitted (a prompt showed before Enter, the box couldn't be read
-//! back). That text would block every later say ("someone is typing"), so the node remembers it, per session: a try
-//! of the same text within [`ADOPT_WITHIN`] presses only Enter; after that it's taken back and the person decides
-//! (a message submitted long after it was written, out of order, is worse than asking). The memory is kept in the
-//! node's state folder (mode 0600), so a node restarted mid-say still knows its own text, and an entry goes as soon as
-//! it's resolved. The text is never logged.
+//! back). That text would block every later say ("someone is typing"), so the node remembers it, per session, with
+//! the message's ID: a try of the same message within [`ADOPT_WITHIN`] presses only Enter; after that it's taken back
+//! and the person decides (a message submitted long after it was written, out of order, is worse than asking). It's
+//! written down before the first key goes in, so a node that dies mid-say still knows. A message whose text was found
+//! gone from the box (sent or cleared in the terminal) is remembered as gone for a day, so a retry never types it
+//! again. Kept in the node's state folder (mode 0600), an entry goes as soon as it's resolved; the text is never
+//! logged.
 //!
 //! Each say's outcome is counted per session: published as the `says.outcomes` reading, and a session whose says
 //! keep failing for a reason nobody is expected to wait out shows as a problem on the node's health.
@@ -29,8 +31,32 @@ const FORGET_AFTER: SignedDuration = SignedDuration::from_hours(24);
 /// Text a say typed into a session's input box and didn't submit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Left {
+    /// The message's ID, when the say had one.
+    #[serde(default)]
+    pub id: Option<String>,
     pub text: String,
     pub at: Timestamp,
+}
+
+impl Left {
+    /// Whether a say of `text` under `id` is this same message.
+    pub fn same(&self, id: Option<&str>, text: &str) -> bool {
+        match (self.id.as_deref(), id) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.text == text,
+            _ => false,
+        }
+    }
+}
+
+/// What's kept on disk.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Kept {
+    #[serde(default)]
+    left: HashMap<String, Left>,
+    /// Message IDs whose text was found gone from the box, and when.
+    #[serde(default)]
+    gone: HashMap<String, Timestamp>,
 }
 
 impl Left {
@@ -54,65 +80,100 @@ pub struct Outcomes {
     pub gone: u64,
     /// Refused with nothing typed (it was working, waiting on a prompt, someone typing...).
     pub refused: u64,
-    /// The first failure since the last say that went in, and why the latest one failed.
+    /// The first failure since the last say that went in, how many tries have failed since, when the latest did
+    /// and why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failing_since: Option<Timestamp>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub failing_tries: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_reason: Option<String>,
+    #[serde(skip)]
+    last_seen: Option<Timestamp>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 pub struct Says {
     path: PathBuf,
-    left: Mutex<HashMap<String, Left>>,
+    kept: Mutex<Kept>,
     outcomes: Mutex<HashMap<String, Outcomes>>,
 }
 
 /// Reasons a person is expected to wait out (the agent is busy or asks something): not a problem however long.
-const EXPECTED: &[&str] = &["working", "prompt", "digit_while_working", "rate_limited"];
+const EXPECTED: &[&str] = &["working", "prompt", "digit_while_working"];
+/// A failure older than this no longer counts towards a problem, and a session not said to for this long is forgotten.
+const RECENT: SignedDuration = SignedDuration::from_mins(10);
+const FORGET_OUTCOMES: SignedDuration = SignedDuration::from_hours(1);
 
 impl Says {
     /// The memory in `state_dir` (`said-left.json`), read once.
     pub fn new(state_dir: PathBuf) -> Says {
         let path = state_dir.join("said-left.json");
         let now = Timestamp::now();
-        let mut left: HashMap<String, Left> =
+        let mut kept: Kept =
             std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        left.retain(|_, l| now.duration_since(l.at) < FORGET_AFTER);
-        Says { path, left: Mutex::new(left), outcomes: Mutex::default() }
+        kept.left.retain(|_, l| now.duration_since(l.at) < FORGET_AFTER);
+        kept.gone.retain(|_, at| now.duration_since(*at) < FORGET_AFTER);
+        Says { path, kept: Mutex::new(kept), outcomes: Mutex::default() }
     }
 
     /// What a say left in session `session_id`'s box, if anything.
     pub fn left(&self, session_id: &str) -> Option<Left> {
-        self.left.lock().unwrap_or_else(|e| e.into_inner()).get(session_id).cloned()
+        self.kept.lock().unwrap_or_else(|e| e.into_inner()).left.get(session_id).cloned()
     }
 
-    /// A say left `text` in the session's box.
-    pub fn set_left(&self, session_id: &str, text: &str) {
-        let mut left = self.left.lock().unwrap_or_else(|e| e.into_inner());
-        left.insert(session_id.to_string(), Left { text: text.to_string(), at: Timestamp::now() });
-        self.save(&left);
+    /// A say of message `id` is putting (or left) `text` in the session's box. A try of the same message keeps the
+    /// first time, so the two minutes count from when it was first typed.
+    pub fn set_left(&self, session_id: &str, id: Option<&str>, text: &str) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let at = match kept.left.get(session_id) {
+            Some(l) if l.same(id, text) => l.at,
+            _ => Timestamp::now(),
+        };
+        kept.left.insert(session_id.to_string(), Left { id: id.map(str::to_string), text: text.to_string(), at });
+        self.save(&kept);
+    }
+
+    /// Message `id`'s text was found gone from the box: a retry of it never types it again.
+    pub fn set_gone(&self, id: &str) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Timestamp::now();
+        kept.gone.retain(|_, at| now.duration_since(*at) < FORGET_AFTER);
+        kept.gone.insert(id.to_string(), now);
+        self.save(&kept);
+    }
+
+    /// Whether message `id`'s text was found gone.
+    pub fn is_gone(&self, id: &str) -> bool {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner()).gone.contains_key(id)
     }
 
     /// Left `ago` before now, for tests of what's too old to finish.
     #[cfg(test)]
-    pub fn set_left_ago(&self, session_id: &str, text: &str, ago: SignedDuration) {
-        let mut left = self.left.lock().unwrap_or_else(|e| e.into_inner());
-        left.insert(session_id.to_string(), Left { text: text.to_string(), at: Timestamp::now() - ago });
-        self.save(&left);
+    pub fn set_left_ago(&self, session_id: &str, id: Option<&str>, text: &str, ago: SignedDuration) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let l = Left { id: id.map(str::to_string), text: text.to_string(), at: Timestamp::now() - ago };
+        kept.left.insert(session_id.to_string(), l);
+        self.save(&kept);
     }
 
     /// What was left there is resolved (submitted, taken back, or gone from the box).
     pub fn clear_left(&self, session_id: &str) {
-        let mut left = self.left.lock().unwrap_or_else(|e| e.into_inner());
-        if left.remove(session_id).is_some() {
-            self.save(&left);
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.left.remove(session_id).is_some() {
+            self.save(&kept);
         }
     }
 
     /// Written whole to a new file of mode 0600, then renamed over the old one; removed when empty.
-    fn save(&self, left: &HashMap<String, Left>) {
+    fn save(&self, kept: &Kept) {
         let write = || -> std::io::Result<()> {
-            if left.is_empty() {
+            if kept.left.is_empty() && kept.gone.is_empty() {
                 return match std::fs::remove_file(&self.path) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                     _ => Ok(()),
@@ -132,7 +193,7 @@ impl Says {
                     o.mode(0o600);
                 }
                 let mut f = o.open(&tmp)?;
-                f.write_all(&serde_json::to_vec(left).unwrap_or_default())?;
+                f.write_all(&serde_json::to_vec(kept).unwrap_or_default())?;
                 f.sync_all()?;
             }
             std::fs::rename(&tmp, &self.path)
@@ -146,7 +207,10 @@ impl Says {
     /// `gone` or `refused`, with the refusal's reason. Answers the session's reading.
     pub fn record(&self, session_id: &str, tab: Option<&str>, outcome: &str, reason: Option<&str>) -> Value {
         let mut all = self.outcomes.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Timestamp::now();
+        all.retain(|_, o| o.last_seen.is_some_and(|t| now.duration_since(t) < FORGET_OUTCOMES));
         let o = all.entry(session_id.to_string()).or_default();
+        o.last_seen = Some(now);
         o.tab = tab.map(str::to_string).or(o.tab.take());
         match outcome {
             "said" => o.said += 1,
@@ -158,16 +222,22 @@ impl Says {
         }
         if matches!(outcome, "said" | "queued") {
             o.failing_since = None;
+            o.failing_tries = 0;
+            o.last_failure = None;
             o.last_reason = None;
         } else {
-            o.failing_since = o.failing_since.or(Some(Timestamp::now()));
-            o.last_reason = reason.map(str::to_string);
+            o.failing_since = o.failing_since.or(Some(now));
+            o.failing_tries += 1;
+            o.last_failure = Some(now);
+            // A refusal with no reason of its own is an error on the way (the screen couldn't be read...).
+            o.last_reason = Some(reason.unwrap_or("error").to_string());
         }
         let key = o.tab.clone().unwrap_or_else(|| session_id.to_string());
         json!({"kind": "says.outcomes", "key": key, "at": Timestamp::now(), "data": o})
     }
 
-    /// Sessions whose says have failed for over [`FAILING_FOR`], for a reason nobody is expected to wait out.
+    /// Sessions whose says have failed for over [`FAILING_FOR`], more than once, lately, for a reason nobody is
+    /// expected to wait out.
     pub fn problems(&self) -> Vec<String> {
         let now = Timestamp::now();
         let all = self.outcomes.lock().unwrap_or_else(|e| e.into_inner());
@@ -175,8 +245,10 @@ impl Says {
             .iter()
             .filter_map(|(id, o)| {
                 let since = o.failing_since?;
-                let reason = o.last_reason.as_deref().unwrap_or("unknown");
-                (now.duration_since(since) >= FAILING_FOR && !EXPECTED.contains(&reason)).then(|| {
+                let recent = o.last_failure.is_some_and(|t| now.duration_since(t) < RECENT);
+                let reason = o.last_reason.as_deref().unwrap_or("error");
+                let failing = now.duration_since(since) >= FAILING_FOR && o.failing_tries >= 2 && recent;
+                (failing && !EXPECTED.contains(&reason)).then(|| {
                     let mins = now.duration_since(since).as_secs() / 60;
                     format!("says to {} have failed for {mins} min ({reason})", o.tab.as_deref().unwrap_or(id))
                 })
@@ -196,7 +268,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Says::new(d.path().to_path_buf());
         assert_eq!(s.left("s1"), None);
-        s.set_left("s1", "look at the footer");
+        s.set_left("s1", Some("m-1"), "look at the footer");
         let file = d.path().join("said-left.json");
         #[cfg(unix)]
         {
@@ -207,8 +279,14 @@ mod tests {
         let again = Says::new(d.path().to_path_buf());
         assert_eq!(again.left("s1").unwrap().text, "look at the footer");
         assert!(again.left("s1").unwrap().fresh(Timestamp::now()));
+        // A try of the same message keeps the first time.
+        let first = again.left("s1").unwrap().at;
+        again.set_left("s1", Some("m-1"), "look at the footer");
+        assert_eq!(again.left("s1").unwrap().at, first);
         again.clear_left("s1");
         assert!(!file.exists(), "removed once nothing is left");
+        again.set_gone("m-1");
+        assert!(Says::new(d.path().to_path_buf()).is_gone("m-1"), "a message found gone stays gone");
         assert_eq!(Says::new(d.path().to_path_buf()).left("s1"), None);
     }
 
@@ -222,7 +300,13 @@ mod tests {
         assert!(s.problems().is_empty(), "not yet two minutes");
         let back = Timestamp::now() - SignedDuration::from_mins(3);
         s.outcomes.lock().unwrap().get_mut("s1").unwrap().failing_since = Some(back);
+        assert!(s.problems().is_empty(), "one failed try isn't a problem");
+        s.record("s1", Some("review"), "refused", Some("typing"));
         assert_eq!(s.problems(), ["says to review have failed for 3 min (typing)"]);
+        // Nothing failed lately: no longer a problem.
+        s.outcomes.lock().unwrap().get_mut("s1").unwrap().last_failure = Some(back - SignedDuration::from_mins(10));
+        assert!(s.problems().is_empty());
+        s.record("s1", None, "refused", Some("typing"));
         // Waiting on the agent's own prompt isn't a fault.
         s.record("s1", None, "refused", Some("prompt"));
         assert!(s.problems().is_empty());
