@@ -201,12 +201,37 @@ plugins:
 ```
 
 > [!IMPORTANT]
-> A `speak` token does three things and nothing else: says something in a session and resumes one as the person it
-> names (any member the policy lets attach to or start that session, without a fresh passkey), and reads the fleet's
-> sessions. It can't decide approvals or read events, people or the audit log, unlike a `delegate` token. The pages
+> A `speak` token does four things and nothing else: says something in a session and resumes one as the person it
+> names (any member the policy lets attach to or start that session, without a fresh passkey), shares pages with
+> people as that person (decided by the policy, as theirs), and reads the fleet's sessions. It can't decide approvals or read events, people or the audit log, unlike a `delegate` token. The pages
 > service already runs under a Unix user of its own; keep the token file where no agent can read it. The service
 > refuses a token file others can read. Chat needs sign-in through Fleetlayer (`signin:`), so `fleetlayer up`'s laptop
 > setup, which uses the login key, has none.
+
+## Sharing a page with people
+
+A page stays private unless something opens it. To show one page to someone who signs in here (a teammate, say), share
+it with them: they can open that page, its files and its live updates, and nothing else of the space.
+
+- **The Share button** in a page's bar opens the pane. Under **People**, type their handle (suggestions come from the
+  people you may share with), optionally pick when it ends (a day, a week, 30 days), and press **Share**. The pane then
+  shows the page's address to copy and send them: it's the page's own address, and it opens once they sign in. Each
+  person it's shared with is listed with who shared it and until when, and **Remove** ends it.
+- **They find it** on the front page, under **Shared with you**. A share opens one page, never the space's list:
+  following the space's name at the top of the page shows them "Not here".
+- **The control plane keeps the shares, and decides them.** Sharing is the `share` verb on `page:<space>/<folder>`,
+  asked as you and recorded in the audit log with the reason ("Share personal/… with david"). By default the person who
+  owns the space may share its pages. A share lets them `read` that page only where no rule decides it: an explicit
+  `deny` or an `only` list in the policy still keeps them out. It ends at its time, when someone removes it, as soon
+  as whoever shared it may no longer share the page, and when the page's folder goes (the service checks every minute,
+  so a folder made again under the same name isn't shared). A page they have open stops at its next check, within a
+  minute; **Remove** in the pane takes effect at once. Admins list and remove shares with `fleetlayer-control shares`
+  ([access control](../access-control.md)).
+- **Agents can share too**, when the policy lets them (`fleetlayer pages share <space>/<folder> --with <handle>`). With
+  Fleetlayer's default approvals, each share an agent makes waits for the person's approval.
+
+It needs the same `control:` setting as [chat](#chat) (the service asks the control plane as the signed-in person) and
+sign-in through Fleetlayer. Without `control:`, the pane has only the link below.
 
 ## Sharing a page with a link
 
@@ -218,13 +243,13 @@ public bug report), share it: anyone with its link can see that page, and nothin
 - **The link is shown once**, when it's made: only a hash of it is kept. To copy it again, make a **New link**, which
   replaces the old one (that stops working).
 - **Turning it off** stops the link at once. An expired link stops by itself, and so does a link whose page folder is
-  removed (a folder made again later under the same name stays private) or whose sharer may no longer change the page
+  removed (a folder made again later under the same name stays private) or whose sharer may no longer share the page
   (checked every minute; an approval that's waiting or has lapsed doesn't count as losing it, only a refusal or a
   plain no).
 - **It's the live page**, not a copy: an agent's change to the page shows on the link too. Share a page whose folder
   you're happy for anyone with the link to see as it changes; make a dated copy for a fixed version.
-- **Only a person shares**, signed in through Fleetlayer. Sharing is a `write` on `page:<space>/<folder>`, so by default
-  the person who owns the space (a team's members only read theirs unless a rule lets them write). Agents never sign
+- **Only a person shares**, signed in through Fleetlayer. Sharing is a `share` on `page:<space>/<folder>`, so by default
+  the person who owns the space (a team's members only read theirs unless a rule lets them share). Agents never sign
   in to pages, so no policy can let one make a page public: an agent that wants a page shared prepares it and asks you,
   with its folder. The decision is in the control plane's audit log with the reason ("Share personal/… with anyone who
   has the link"), and the pages service appends every share and unshare to `shares.log` in its state folder. Whoever

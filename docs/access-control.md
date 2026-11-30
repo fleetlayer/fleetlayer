@@ -93,8 +93,8 @@ own Unix user with the token out of agents' reach. Both routes are rate-limited:
 minute per session, answered with 429 (`-32016`) past either; a try the node refuses as busy (409) did nothing and
 doesn't count. A person's own device holds a device token instead (`fld_…`, [protocol](protocol.md), section 4): it acts as
 that one person only, says, answers and resumes as them under the same checks and limits, and reads only what their
-`read` allows. A `speak` token does the same for a service that only speaks for people (a page's chat): it says and
-resumes as the person it names, reads the fleet's sessions, and nothing else. Either token resumes a session for the
+`read` allows. A `speak` token does the same for a service that only speaks for people (a page's chat and Share pane): it says,
+resumes and shares pages (`/v1/shares`) as the person it names, reads the fleet's sessions, and nothing else. Either token resumes a session for the
 person it names (`POST /v1/sessions/resume`
 `{node, sessionId}`): checked as their `start` on `<sessionId>@<node>`, like any resume, rate-limited the same
 way, and audited as them. They stop a session's turn (`POST /v1/sessions/interrupt` `{to}`, the person's Esc) and have
@@ -182,7 +182,7 @@ allowlisted slash command such as `/compact` into an idle session, asked for eac
 and `attach` (type into a session's terminal;
 watching it is `read`; for a person, also saying something in a session through `POST /v1/sessions/say`, withdrawing a message of theirs a say left in its input box, and its
 Stop and Send now buttons, `POST /v1/sessions/interrupt` and `/send-now`), and `connect` (reach an internet host, `host:<name>[:<port>]`, asked by
-the [egress plugin](egress.md) for a role's node: `-@<node>`). Give an overseer that answers for the person `answer` by name, never
+the [egress plugin](egress.md) for a role's node: `-@<node>`), and `share` (open one page to a named person, below). Give an overseer that answers for the person `answer` by name, never
 through a broad rule: `allow: [{ who: "plugin:runner@<node>", can: answer }]` with `answer` denied to everyone else.
 
 **Limits.** `messages_per_hour` and `distinct_recipients_per_hour` count messages; `starts_per_hour` and
@@ -255,6 +255,33 @@ allow:
 ```
 
 After it, the rule is as if it weren't there. A `justify:` rule can have one too.
+
+## Shares: one page opened to one person
+
+Someone who may `share` a page (`page:<space>/<folder>`) can open it to a person of the same tenant, the way a document
+is shared: from the page's Share pane, or an agent with `fleetlayer pages share <space>/<folder> --with <handle>`.
+
+- **`share` is a verb like any other.** People may share what they own (`default_people: own`); an agent shares when a
+  rule allows it, and Fleetlayer's default `ask:` rules put each agent's share to its person (`for: once`, with the
+  page and the person in front of them). A policy with its own `ask:` list decides that for itself.
+- **A share opens `read` of that one page, and nothing else:** not the space's list (`page:<space>/*`), not another
+  page, not writing.
+- **It fills only the gap no rule decides.** A person's read that the policy refuses because no rule allows it is
+  allowed while a share holds; a `deny`, an `only` list or a membership refusal still refuses, and `acl explain`
+  names the share (`shared with them by person:nathan (share sh_…)`).
+- **It lasts while its sharer may still share the page**, decided as their own request would be (a role's window
+  that's closed ends an agent's shares), until it's ended or its `--for` runs out, and while the page's folder is
+  there: the pages service ends the shares of a folder that's gone within a minute, so a folder made again under the
+  same name opens to nobody. It's kept by the person's ID, so a handle given to someone else later doesn't inherit
+  it. Each sharer has their own share: sharing again extends yours, never another's.
+- **Ending takes effect at once for decisions**; a page the person has open is refused at its next check, within a
+  minute (the pages service remembers a decision for a minute; ending one from its Share pane forgets it there and
+  then).
+- **Recorded:** each share and each end is in the audit log, with the sharer's reason, and published as a
+  `share.created` or `share.ended` event on the `access` channel. `fleetlayer-control shares list` shows them, `shares remove <id>`
+  ends one. The sharer, the person it's shared with and anyone who may share the page can end it too.
+
+Only pages for now; the store keeps any target, so other things can be shared the same way later.
 
 ## The admin window: a role that's off until you start a timed window
 

@@ -29,6 +29,7 @@ mod readings;
 mod route;
 mod sends;
 mod settings;
+mod shares;
 mod signin;
 mod starts;
 mod status;
@@ -185,6 +186,11 @@ enum Command {
         #[command(subcommand)]
         command: ApprovalsCommand,
     },
+    /// Pages opened to named people (Share with people), and ending one.
+    Shares {
+        #[command(subcommand)]
+        command: SharesCommand,
+    },
     /// The latest connections to tools shared by nodes (the audit log).
     Tools {
         #[arg(long, default_value_t = 30)]
@@ -236,6 +242,17 @@ enum ApprovalsCommand {
     },
     /// Refuse a request (it stands for an hour).
     Deny { id: String },
+}
+
+#[derive(Subcommand)]
+enum SharesCommand {
+    /// Live shares, newest first (--all: ended ones too).
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    /// End a share: the person loses the page at once (unless a rule lets them read it anyway).
+    Remove { id: String },
 }
 
 #[derive(Subcommand)]
@@ -1243,6 +1260,39 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        Command::Shares { command } => {
+            let t = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
+            match command {
+                SharesCommand::List { all } => {
+                    let dir = directory::Fleet::load(&db).await?;
+                    let handle = |id: &str| {
+                        dir.tenant(&t.id)
+                            .and_then(|x| x.handles.get(id).cloned())
+                            .map_or_else(|| id.to_string(), |h| format!("person:{h}"))
+                    };
+                    let when =
+                        |ms: i64| jiff::Timestamp::from_millisecond(ms).map(|t| t.to_string()).unwrap_or_default();
+                    for (s, ended) in shares::all(&db, &t.id, all).await? {
+                        let until = s.until.map(|u| format!(" until {}", when(u))).unwrap_or_default();
+                        let ended = ended.map(|e| format!(" (ended {})", when(e))).unwrap_or_default();
+                        println!(
+                            "{}  {} -> {}  by {}  since {}{until}{ended}",
+                            s.id,
+                            s.target,
+                            handle(&s.person),
+                            if s.by.contains('@') { s.by.clone() } else { handle(&s.by) },
+                            when(s.at)
+                        );
+                    }
+                    Ok(())
+                }
+                SharesCommand::Remove { id } => {
+                    anyhow::ensure!(shares::remove(&db, &t.id, &id, &cli.actor).await?, "no live share {id}");
+                    println!("Ended share {id}.");
+                    Ok(())
+                }
+            }
+        }
         Command::Audit { command: AuditCommand::Verify { key_file, anchors } } => {
             let a = audit::Audit::new(read_key(key_file.as_deref())?);
             let (report, ok) = audit::verify(&a, &db, anchors.as_deref()).await?;
@@ -1680,6 +1730,10 @@ async fn serve(
         .route("/v1/sessions/{id}/catchup", axum::routing::post(api::post_catchup))
         .route("/v1/sessions/act", axum::routing::post(api::post_session_act))
         .route("/v1/sessions/say", axum::routing::post(api::post_say))
+        .route("/v1/shares", axum::routing::get(shares::get).post(shares::post))
+        .route("/v1/shares/people", axum::routing::get(shares::get_people))
+        .route("/v1/shares/hosted", axum::routing::get(shares::get_hosted))
+        .route("/v1/shares/{id}/end", axum::routing::post(shares::post_end))
         .route("/v1/sessions/interrupt", axum::routing::post(api::post_interrupt))
         .route("/v1/sessions/send-now", axum::routing::post(api::post_send_now))
         .route("/v1/sessions/withdraw", axum::routing::post(api::post_withdraw))
@@ -1838,6 +1892,7 @@ fn reads_only(c: &Command) -> bool {
             | Command::Device { command: DeviceCommand::List { .. } }
             | Command::Signin { command: SigninCommand::Tokens }
             | Command::Approvals { command: ApprovalsCommand::List { .. } }
+            | Command::Shares { command: SharesCommand::List { .. } }
             | Command::Tools { .. }
             | Command::Tenant { command: TenantCommand::List }
             | Command::Person { command: PersonCommand::List }

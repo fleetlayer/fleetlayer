@@ -43,6 +43,8 @@ pub const VERBS: &[&str] = &[
     "admin",
     "write",
     "connect",
+    // Opening one page to a named person (`shares.rs`).
+    "share",
 ];
 
 /// One string or a list of them.
@@ -218,6 +220,8 @@ pub fn default_ask() -> Vec<AskRule> {
         // Each run of a shared command on another machine, with the program and arguments it will run in front of
         // the person.
         rule(&["run"], "once"),
+        // Each page an agent opens to a person, with the page and the person in front of the person asked.
+        rule(&["share"], "once"),
         // Each read of a person's signed-in browser for cookies is its own approval (the cookies plugin asks before
         // it reads; the shortest hold of the rules that match wins).
         AskRule { to: Some(OneOrMany::One("sync:cookies-from-browser/*".into())), ..rule(&["sync"], "once") },
@@ -352,6 +356,9 @@ pub struct Decided {
     /// A `deny` rule refused it (not an `only` list or no rule allowing it): what refuses under every name a session
     /// goes by (`authz::check_names`).
     pub deny_rule: bool,
+    /// Refused only because no rule allows it: no `deny`, `only` or membership refusal. A share (`shares.rs`) may
+    /// fill exactly this gap, never override a rule.
+    pub unmatched: bool,
 }
 
 /// A compiled policy, ready to decide.
@@ -960,7 +967,13 @@ impl Compiled {
         if let Some(s) = scope
             && let Some(r) = self.refused_up_front(s, who, target)
         {
-            return Ok(Decided { allowed: false, because: vec![r], audit_would_deny: vec![], deny_rule: false });
+            return Ok(Decided {
+                allowed: false,
+                because: vec![r],
+                audit_would_deny: vec![],
+                deny_rule: false,
+                unmatched: false,
+            });
         }
         let person = who.starts_with("person:");
         let principal = uid("Agent", who);
@@ -1019,6 +1032,7 @@ impl Compiled {
         let deny_rule = !allowed && resp.diagnostics().reason().any(|id| id.to_string().starts_with("deny["));
         let mut because: Vec<String> = resp.diagnostics().reason().map(|id| self.describe(id)).collect();
         because.sort();
+        let unmatched = !allowed && because.is_empty();
         if because.is_empty() && !allowed {
             because.push(if person {
                 match self.file.default_people.as_deref().unwrap_or("own") {
@@ -1039,7 +1053,7 @@ impl Compiled {
                 audit_would_deny.sort();
             }
         }
-        Ok(Decided { allowed, because, audit_would_deny, deny_rule })
+        Ok(Decided { allowed, because, audit_would_deny, deny_rule, unmatched })
     }
 
     fn describe(&self, id: &PolicyId) -> String {

@@ -113,9 +113,18 @@ On the server it sits behind your HTTPS proxy, never on the internet:
 The vault folders move with the share, not with the service: the server mounts or syncs the same folders, with their
 markers.
 
-## 5. Share a page outside the fleet (optional)
+## 5. Share a page (optional)
 
-To let someone without an account see one page, give pages a second, public listener and put only that one on the
+Pages stay private to the people your policy lets read the space. To open one page to someone else, share it.
+
+**With someone who signs in here** (a teammate): give pages the `control:` setting
+([chat](../plugins/pages.md#chat) uses the same one). The page's **Share** button then has a **People** section: type
+their handle, press Share, and send them the page's address it shows. They see that page, under **Shared with you** on
+the front page, and nothing else of the space. Your agents can do it too when the policy lets them:
+`fleetlayer pages share <space>/<folder> --with <handle>`. Details:
+[Sharing a page with people](../plugins/pages.md#sharing-a-page-with-people).
+
+**With someone without an account:** give pages a second, public listener and put only that one on the
 internet, through a tunnel such as Cloudflare's:
 
 ```yaml
@@ -126,8 +135,8 @@ internet, through a tunnel such as Cloudflare's:
 
 Point the tunnel's public hostname at `http://127.0.0.1:7671` (never at the private `listen`), and an uptime check at
 `https://share.example.com/healthz`. Then a person signed in through Fleetlayer gets a **Share** button on each page:
-anyone with the link it makes sees that page and nothing else, until it's turned off or expires. Agents can't share;
-they ask you. Details: [Sharing a page with a link](../plugins/pages.md#sharing-a-page-with-a-link).
+anyone with the link it makes sees that page and nothing else, until it's turned off or expires. Agents can't make a
+link; they ask you. Details: [Sharing a page with a link](../plugins/pages.md#sharing-a-page-with-a-link).
 
 ## When it doesn't work
 

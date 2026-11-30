@@ -100,6 +100,39 @@ pub async fn serve(node: Arc<Node>, req: PagesServe) -> Result<Value, RpcError> 
     Ok(json!({}))
 }
 
+// ---------------------------------------------------------------- sharing
+
+/// `node/pages_share` from the CLI (`fleetlayer pages share|unshare|shares`): `{page: "<space>/<folder>", action,
+/// with?, until?, why?}` from the calling session, decided by the control plane as its `share` on the page.
+pub async fn share(node: &Node, p: Value, caller: String) -> Result<Value, RpcError> {
+    let page = p["page"].as_str().ok_or_else(|| RpcError::invalid_params("say which page"))?;
+    let (space, folder) = page
+        .trim_matches('/')
+        .split_once('/')
+        .ok_or_else(|| RpcError::invalid_params("say the page as <space>/<folder>"))?;
+    let s = |k: &str| p[k].as_str().map(str::to_string);
+    let req = l::PagesShare {
+        to: format!("page:{space}/{folder}"),
+        action: s("action").unwrap_or_else(|| "list".into()),
+        with: s("with"),
+        until: s("until"),
+        caller,
+        justification: s("why"),
+    };
+    let peer = node
+        .link
+        .peer()
+        .await
+        .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
+    peer.request_within(l::method::PAGES_SHARE, &req, Duration::from_secs(30)).await.map_err(|e| {
+        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
+            RpcError::refused("the control plane is too old to share pages with people: update it")
+        } else {
+            e
+        }
+    })
+}
+
 // ---------------------------------------------------------------- chat
 
 /// A chat reply or history read the control plane allowed: to the pages plugin hosting the space.

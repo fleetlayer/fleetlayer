@@ -26,7 +26,7 @@ pub struct Share {
     pub folder: String,
     /// Who shared it: `person:<handle>`, or the person's ID.
     pub by: String,
-    /// The sharer's ID (the sign-in's `sub`) and tenant: whose `write` on the page keeps the link alive.
+    /// The sharer's ID (the sign-in's `sub`) and tenant: whose `share` on the page keeps the link alive.
     #[serde(default)]
     pub sub: String,
     #[serde(default)]

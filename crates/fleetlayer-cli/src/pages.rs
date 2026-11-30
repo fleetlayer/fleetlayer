@@ -228,6 +228,66 @@ pub fn chat_text(v: &Value) -> String {
     o
 }
 
+// ---------------------------------------------------------------- sharing with people
+
+/// `--for 7d`: when a share made now ends, RFC 3339. Days (`d`) or hours (`h`), at most a year.
+pub fn until(hold: &str) -> anyhow::Result<String> {
+    let h = hold.trim();
+    let (n, unit) = h.split_at(h.len().saturating_sub(1));
+    let n: i64 = n.parse().map_err(|_| anyhow::anyhow!("--for {hold}: a number of days or hours, like 7d or 12h"))?;
+    let hours = match unit {
+        "d" => n * 24,
+        "h" => n,
+        _ => anyhow::bail!("--for {hold}: a number of days or hours, like 7d or 12h"),
+    };
+    anyhow::ensure!(hours > 0 && hours <= 366 * 24, "--for {hold}: between an hour and a year");
+    let t = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_hours(hours))
+        .map_err(|e| anyhow::anyhow!("--for {hold}: {e}"))?;
+    Ok(t.to_string())
+}
+
+fn person_text(s: &Value) -> String {
+    let handle = s["with"]["handle"].as_str().unwrap_or("?");
+    match s["with"]["name"].as_str().filter(|n| !n.is_empty()) {
+        Some(n) => format!("{n} (person:{handle})"),
+        None => format!("person:{handle}"),
+    }
+}
+
+fn until_text(s: &Value) -> String {
+    s["until"].as_str().map(|u| format!(" until {u}")).unwrap_or_default()
+}
+
+/// What `fleetlayer pages share` prints once it's shared.
+pub fn shared_text(page: &str, s: &Value) -> String {
+    format!(
+        "{page} is shared with {}{}. Send them the page's address: they sign in to read it, and see nothing else in \
+         the space.",
+        person_text(s),
+        until_text(s)
+    )
+}
+
+/// `fleetlayer pages shares`: one line per person.
+pub fn shares_text(v: &Value) -> String {
+    let list = v["shares"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        return "Shared with nobody.\n".into();
+    }
+    list.iter()
+        .map(|s| {
+            format!(
+                "{}  shared by {} on {}{}\n",
+                person_text(s),
+                s["by"].as_str().unwrap_or("?"),
+                s["at"].as_str().unwrap_or("?"),
+                until_text(s)
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

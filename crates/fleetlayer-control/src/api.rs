@@ -29,8 +29,9 @@ enum Scope {
     /// A service that people sign in to (the dashboard): reads like `Read`, and acts only for the person it names in
     /// `Fleetlayer-Person`, as that person.
     Delegate,
-    /// A service that speaks for people and nothing else (a page's chat): says something in a session and resumes one
-    /// as the person it names, and reads the fleet's sessions. No approvals, events, people or audit.
+    /// A service that speaks for people and nothing else (a page's chat and Share pane): says something in a session,
+    /// resumes one and shares a page (`/v1/shares`) as the person it names, and reads the fleet's sessions. No
+    /// approvals, events, people or audit.
     Speak,
 }
 
@@ -1277,7 +1278,7 @@ pub struct PostInterrupt {
 
 /// The person a `POST /v1/sessions/say`, `interrupt` or `send-now` acts for: the device's owner, or the person a delegate
 /// token names in `Fleetlayer-Person`. `(tenant, person:<handle>)`.
-async fn acting_person(
+pub(crate) async fn acting_person(
     app: &App,
     headers: &HeaderMap,
     what: &str,

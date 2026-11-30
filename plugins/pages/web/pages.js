@@ -567,7 +567,7 @@
     try { if (sessionStorage.getItem(`chat:${page}`) === "open") openChat(false); } catch (_) { /* private mode */ }
   }
 
-  // ---------------------------------------------------------------- sharing a page with a link
+  // ---------------------------------------------------------------- sharing a page with people and with a link
 
   const sharePage = document.body.dataset.share;
   if (sharePage) startShare(sharePage);
@@ -579,6 +579,7 @@
     const icons = {
       share: '<path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M16 6l-4-4-4 4M12 2v13"/>',
       globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+      people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/>',
       x: '<path d="M6 6l12 12M18 6 6 18"/>',
     };
 
@@ -587,12 +588,16 @@
     button.setAttribute("aria-haspopup", "dialog");
     const end = document.querySelector(".appbar-end");
     end?.insertBefore(button, end.querySelector("form"));
-    const paint = (shared) => {
-      button.classList.toggle("is-shared", shared);
-      button.innerHTML = `${svg(shared ? icons.globe : icons.share)}<span class="live-label">${shared ? "Shared" : "Share"}</span>`;
-      button.setAttribute("aria-label", shared ? "Shared with anyone who has the link" : "Share this page");
+    const withLink = document.body.dataset.shareLink === "1";
+    const withPeople = document.body.dataset.sharePeople === "1";
+    // shared: anyone with the link; people: how many people it's shared with.
+    const paint = (shared, people) => {
+      const on = shared || people > 0;
+      button.classList.toggle("is-shared", on);
+      button.innerHTML = `${svg(shared ? icons.globe : people ? icons.people : icons.share)}<span class="live-label">${on ? "Shared" : "Share"}</span>`;
+      button.setAttribute("aria-label", shared ? "Shared with anyone who has the link" : people ? `Shared with ${people === 1 ? "1 person" : `${people} people`}` : "Share this page");
     };
-    paint(document.body.dataset.shared === "1");
+    paint(document.body.dataset.shared === "1", 0);
 
     const title = document.title.replace(/ · Pages$/, "");
     const pane = el("dialog", "share-pane");
@@ -600,7 +605,24 @@
     pane.innerHTML = `
       <div class="share-head"><h2 id="share-title"></h2>
       <button class="btn btn-ghost icon-btn share-close" type="button" aria-label="Close">${svg(icons.x)}</button></div>
-      <section class="share-section">
+      <section class="share-section share-people" hidden>
+        <form class="person-add">
+          <input class="input person-handle" list="share-people-list" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Handle, such as david" aria-label="Their handle">
+          <select class="input input-sm person-days" aria-label="Until">
+            <option value="">No end</option><option value="1">A day</option><option value="7">A week</option><option value="30">30 days</option>
+          </select>
+          <button class="btn btn-primary person-share" type="submit">Share</button>
+        </form>
+        <datalist id="share-people-list"></datalist>
+        <ul class="person-list"></ul>
+        <div class="person-sent" hidden>
+          <div class="link-row"><input class="input mono person-url" readonly aria-label="The page's address"><button class="btn person-copy" type="button">Copy</button></div>
+          <p class="hint person-sent-note"></p>
+        </div>
+        <p class="hint person-denied" hidden>Only someone who may share this page can add people.</p>
+        <p class="field-error person-error" role="alert" hidden></p>
+      </section>
+      <section class="share-section share-link">
         <label class="switch-row"><span class="switch-text"><b>Anyone with the link</b><span class="hint">can see this page without signing in</span></span>
         <input class="switch" type="checkbox" role="switch"></label>
         <label class="share-expiry"><span>Link expires</span><select class="input input-sm">
@@ -630,9 +652,26 @@
     const denied = q(".share-denied");
     const error = q(".share-error");
     const untrusted = q(".share-untrusted");
+    const peopleSection = q(".share-people");
+    const handle = q(".person-handle");
+    const personDays = q(".person-days");
+    const personShare = q(".person-share");
+    const personList = q(".person-list");
+    const suggestions = q("#share-people-list");
+    const sent = q(".person-sent");
+    const pageUrl = q(".person-url");
+    const personCopy = q(".person-copy");
+    const sentNote = q(".person-sent-note");
+    const personDenied = q(".person-denied");
+    const personError = q(".person-error");
+    q(".share-link").hidden = !withLink;
+    peopleSection.hidden = !withPeople;
     let state = { shared: document.body.dataset.shared === "1", canShare: false };
+    let people = { shares: [], mayShare: false };
     let url = null;
     let busy = false;
+    let peopleBusy = false;
+    let suggested = false;
 
     const day = (iso) => new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
     function render() {
@@ -653,7 +692,76 @@
         meta.textContent = `${by}${at}. ${state.expires ? `Expires ${day(state.expires)}.` : "Doesn't expire."} It shows the page as it changes.`;
       }
       q(".share-new").disabled = busy || !state.canShare;
-      paint(!!state.shared);
+      paint(withLink && !!state.shared, people.shares.length);
+      renderPeople();
+    }
+    function renderPeople() {
+      if (!withPeople) return;
+      handle.disabled = personDays.disabled = personShare.disabled = peopleBusy || !people.mayShare;
+      personDenied.hidden = people.mayShare || !!people.error || people.shares.length > 0;
+      personList.replaceChildren(...people.shares.map((s) => {
+        const li = el("li", "person-item");
+        const who = el("span", "person-who");
+        const name = el("b");
+        name.textContent = s.name || s.handle;
+        const meta = el("span", "hint");
+        const bits = [];
+        if (s.name && s.handle) bits.push(s.handle);
+        if (s.by) bits.push(`by ${s.by}`);
+        if (s.until) bits.push(`until ${day(s.until)}`);
+        meta.textContent = bits.join(" · ");
+        who.append(name, meta);
+        li.append(who);
+        const remove = el("button", "btn btn-ghost btn-sm person-remove");
+        remove.type = "button";
+        remove.textContent = "Remove";
+        remove.disabled = peopleBusy;
+        remove.addEventListener("click", () => peopleCall(`/people/${encodeURIComponent(s.id)}/remove`));
+        li.append(remove);
+        return li;
+      }));
+      if (people.error) failPeople(people.error);
+    }
+    function failPeople(msg) {
+      personError.textContent = msg;
+      personError.hidden = !msg;
+    }
+    async function peopleCall(path, body) {
+      peopleBusy = true;
+      failPeople("");
+      render();
+      try {
+        const res = await fetch(`${api}${path}`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json", "x-pages-share": token },
+          body: JSON.stringify(body || {}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "That didn't work. Try again.");
+        if (data.people) people = data.people;
+        return data;
+      } catch (e) {
+        failPeople(e.message);
+        return null;
+      } finally {
+        peopleBusy = false;
+        render();
+      }
+    }
+    async function suggest() {
+      if (suggested || !people.mayShare) return;
+      suggested = true;
+      try {
+        const res = await fetch(`${api}/people/suggest`, { credentials: "same-origin", cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        suggestions.replaceChildren(...(data.people || []).map((p) => {
+          const o = el("option");
+          o.value = p.handle;
+          if (p.name) o.label = p.name;
+          return o;
+        }));
+      } catch (_) { suggested = false; }
     }
     function fail(msg) {
       error.textContent = msg;
@@ -688,7 +796,9 @@
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Sharing can't be checked right now.");
         state = { mine: false, ...data };
+        if (data.people) people = data.people;
         fail(data.error || "");
+        suggest();
       } catch (e) {
         fail(e.message);
       }
@@ -711,10 +821,32 @@
       setTimeout(() => { copy.textContent = "Copy"; }, 1500);
     });
     urlBox.addEventListener("focus", () => urlBox.select());
+    q(".person-add").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const who = handle.value.trim();
+      if (!who) { handle.focus(); return; }
+      sent.hidden = true;
+      const data = await peopleCall("/people", personDays.value ? { with: who, days: Number(personDays.value) } : { with: who });
+      if (!data) return;
+      handle.value = "";
+      if (data.pending) { failPeople(data.message || "It waits for approval."); return; }
+      const name = data.added && (data.added.name || data.added.handle) || who;
+      pageUrl.value = location.origin + location.pathname;
+      sentNote.textContent = `Send ${name} this address. They sign in to open it.`;
+      sent.hidden = false;
+    });
+    personCopy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(pageUrl.value); } catch (_) { pageUrl.select(); document.execCommand("copy"); }
+      personCopy.textContent = "Copied";
+      setTimeout(() => { personCopy.textContent = "Copy"; }, 1500);
+    });
+    pageUrl.addEventListener("focus", () => pageUrl.select());
     q(".share-close").addEventListener("click", () => pane.close());
     pane.addEventListener("click", (e) => { if (e.target === pane) pane.close(); });
     button.addEventListener("click", () => {
       fail("");
+      failPeople("");
+      sent.hidden = true;
       render();
       pane.showModal();
       load();
