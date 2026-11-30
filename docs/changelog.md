@@ -23,15 +23,18 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
-- **Capacity on macOS:** memory pressure `warn` makes a Mac busy, not strained: it's ordinary on a Mac in daily use, and
-  it kept build queues that admit only busy machines from ever using a laptop. `critical` still counts.
-
 - **Share a page with a link.** A Share button in a page's bar makes an unguessable link that anyone can open without
   signing in, for that one page and nothing else, with an optional expiry; turning it off stops the link at once. Shared
   pages are served by a listener of their own (`public:` in the pages plugin's config), which you put on the internet
   through a tunnel, with no scripts, no sign-in and `noindex`. Only a person signed in through Fleetlayer shares, as a
   `write` on the page, recorded in the audit log; agents can't. Links are kept hashed in the pages service's state
   folder. [Sharing a page with a link](plugins/pages.md#sharing-a-page-with-a-link)
+
+## v0.4.10 (30 November 2026)
+
+- **Capacity on macOS:** memory pressure `warn` makes a Mac busy, not strained: it's ordinary on a Mac in daily use, and
+  it kept build queues that admit only busy machines from ever using a laptop. `critical` still counts.
+
 - **Pages:** when page chats can't read the fleet from the control plane for two minutes, `/healthz` and the heartbeat
   say so, with the reason. Until now every session's chat just showed it as offline.
 - **Shared browser: agents' tabs no longer vanish on forms.** Chrome takes the debugger away from a tab when another
