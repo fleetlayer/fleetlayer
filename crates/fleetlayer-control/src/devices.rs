@@ -853,9 +853,11 @@ pub struct ImageQuery {
 }
 
 /// The most image bytes one person's devices are sent a minute: a conversation full of images can't be used to keep
-/// a node reading. A call that fails still costs [`IMAGE_MISS_COST`].
-const IMAGE_BYTES_A_MINUTE: u64 = 64 << 20;
-const IMAGE_MISS_COST: u64 = 64 << 10;
+/// a node reading. A call that fails costs a whole piece ([`IMAGE_MISS_COST`]): the node read a record to find that
+/// out, so misses are held to 512 a minute. High enough that a person opening a long conversation full of screenshots
+/// never meets it (the app keeps what it has read, and waits and tries again if it ever does).
+const IMAGE_BYTES_A_MINUTE: u64 = 512 << 20;
+const IMAGE_MISS_COST: u64 = 1 << 20;
 
 fn image_used() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, (i64, u64)>> {
     use std::collections::HashMap;
@@ -877,9 +879,12 @@ fn image_reserve(person: &str, bytes: u64, now_ms: i64) -> bool {
     true
 }
 
-/// Gives back the part of what a call set aside that it didn't use.
-fn image_refund(person: &str, bytes: u64) {
-    if let Some(entry) = image_used().get_mut(person) {
+/// Gives back the part of what a call set aside at `reserved_ms` that it didn't use. Nothing when the minute has
+/// turned since: that minute's count is gone, and this one's isn't the call's to lower.
+fn image_refund(person: &str, bytes: u64, reserved_ms: i64) {
+    if let Some(entry) = image_used().get_mut(person)
+        && entry.0 == reserved_ms.div_euclid(60_000)
+    {
         entry.1 = entry.1.saturating_sub(bytes);
     }
 }
@@ -897,7 +902,8 @@ pub async fn get_image(State(app): State<Arc<App>>, headers: HeaderMap, Query(q)
     }
     // A whole piece is set aside before the node reads anything; what isn't used comes back.
     let who = d.who();
-    if !image_reserve(&who, l::IMAGE_CHUNK_MAX, now_ms()) {
+    let reserved = now_ms();
+    if !image_reserve(&who, l::IMAGE_CHUNK_MAX, reserved) {
         return Err((StatusCode::TOO_MANY_REQUESTS, "too many images this minute: try again shortly".to_string()));
     }
     let range = l::TranscriptRange {
@@ -918,7 +924,7 @@ pub async fn get_image(State(app): State<Arc<App>>, headers: HeaderMap, Query(q)
         Ok((bytes, _)) => (*bytes).max(IMAGE_MISS_COST),
         Err(_) => IMAGE_MISS_COST,
     };
-    image_refund(&who, l::IMAGE_CHUNK_MAX.saturating_sub(cost));
+    image_refund(&who, l::IMAGE_CHUNK_MAX.saturating_sub(cost), reserved);
     answer.map(|(_, json)| json)
 }
 
@@ -1315,7 +1321,9 @@ mod tests {
         assert!(image_reserve("person:b", IMAGE_BYTES_A_MINUTE - 10, minute));
         assert!(!image_reserve("person:b", 11, minute + 5));
         assert!(image_reserve("person:c", 11, minute + 5));
-        image_refund("person:b", 100);
+        image_refund("person:b", 100, minute + 60_000);
+        assert!(!image_reserve("person:b", 11, minute + 8), "a refund from another minute changes nothing");
+        image_refund("person:b", 100, minute + 2);
         assert!(image_reserve("person:b", 11, minute + 9));
         assert!(image_reserve("person:b", IMAGE_BYTES_A_MINUTE, minute + 60_000));
     }

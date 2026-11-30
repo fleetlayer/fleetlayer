@@ -35,12 +35,21 @@ final class ImageShelf {
 /// says it is, never more pixels than a phone can hold, and never the whole bitmap when a smaller one will do.
 enum SafeImage {
     /// The most pixels an image may say it has: past this it isn't decoded at all.
-    nonisolated static let pixelsMax = 80_000_000
+    nonisolated static let pixelsMax = 40_000_000
+    /// One image is decoded at a time: a large one's working memory is never doubled by its neighbour's.
+    nonisolated private static let turn = DispatchQueue(label: "ai.fleetlayer.mobile.images", qos: .userInitiated)
+
+    nonisolated static func drawn(_ data: Data, side: Int) async -> UIImage? {
+        await withCheckedContinuation { done in
+            turn.async { done.resume(returning: draw(data, side: side)) }
+        }
+    }
+
     nonisolated private static let kinds: [String: String] = [
         "png": "public.png", "jpeg": "public.jpeg", "gif": "com.compuserve.gif", "webp": "org.webmproject.webp",
     ]
 
-    nonisolated static func draw(_ data: Data, side: Int) -> UIImage? {
+    nonisolated private static func draw(_ data: Data, side: Int) -> UIImage? {
         guard let kind = imageType(of: data), let uti = kinds[kind] else { return nil }
         // The decoder is told the one kind to try, and must agree that's what it found.
         let options = [kCGImageSourceTypeIdentifierHint: uti, kCGImageSourceShouldCache: false] as CFDictionary
@@ -73,7 +82,8 @@ struct ChatImage: View {
     @State private var bytes: Data?
     @State private var large: UIImage?
 
-    private var key: String { "\(session.address)|\(agent ?? "")|\(item.offset)|\(shown.path)" }
+    /// The session by its ID as well as its tab: a new session in the same tab never shows an old one's image.
+    private var key: String { "\(session.address)|\(session.sessionId)|\(agent ?? "")|\(item.offset)|\(shown.path)" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -116,7 +126,7 @@ struct ChatImage: View {
                 ImageLook(image: large ?? image, caption: shown.caption)
                     .task {
                         guard large == nil, let bytes else { return }
-                        large = await Task.detached(priority: .userInitiated) { SafeImage.draw(bytes, side: 4096) }.value
+                        large = await SafeImage.drawn(bytes, side: 4096)
                     }
             }
         }
@@ -135,8 +145,7 @@ struct ChatImage: View {
             data = await model.image(session, shown, in: item, agent: agent)
             if let data { Task.detached(priority: .utility) { try? data.write(to: file, options: .atomic) } }
         }
-        guard let data, let drawn = await Task.detached(priority: .userInitiated, operation: { SafeImage.draw(data, side: 1600) }).value
-        else {
+        guard let data, let drawn = await SafeImage.drawn(data, side: 1600) else {
             failed = true
             return
         }

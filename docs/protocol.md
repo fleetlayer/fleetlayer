@@ -467,7 +467,7 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   shows; only a plain file (never through a link at the end of the path, a pipe or a device), at most 20 MiB, and
   only PNG, JPEG, GIF or WebP by its first bytes (`type`), never SVG. Redaction can't read pixels: an image goes
   out as it is. 404 when nothing there shows that path or it isn't such an image; 409 when the session's node is
-  too old; 429 past 64 MiB of images a minute for one person (a call that fails counts as 64 KiB). Only a person's
+  too old; 429 past 512 MiB of images a minute for one person (a call that fails counts as 1 MiB). Only a person's
   device reads images: `image` in an agent's or a plugin's transcript read is refused. The path must be in the
   message as the agent wrote it and as redaction left it; the node logs each path it serves.
 - `GET /v1/me/view` → `{rev, view: {icons, groups}}`: how the person likes their fleet shown, the same on all their

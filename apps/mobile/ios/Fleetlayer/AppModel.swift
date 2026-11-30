@@ -446,7 +446,19 @@ extension AppModel {
 
     func image(_ session: Session, _ image: ShownImage, in item: ItemID, agent: String? = nil) async -> Data? {
         guard let client else { return nil }
-        return try? await client.image(session.address, image, in: item, agentId: agent).data
+        // Too many at once, or no connection for a moment: wait and try again before giving up.
+        for wait in [0, 5, 20, 60] {
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            if Task.isCancelled { return nil }
+            do {
+                return try await client.image(session.address, image, in: item, agentId: agent).data
+            } catch APIError.tooManyRequests, APIError.unreachable {
+                continue
+            } catch {
+                return nil
+            }
+        }
+        return nil
     }
 
     func record(_ session: Session, of item: ItemID, agent: String? = nil) async -> String? {
