@@ -101,10 +101,11 @@ struct Client {
 }
 
 impl Client {
-    fn start(m: &Machine) -> Client {
+    fn start(m: &Machine, env: &[(&str, &str)]) -> Client {
         let mut child = m
             .command("fleetlayer")
             .args(["mcp", "serve"])
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -184,7 +185,7 @@ fn the_nodes_own_tools_answer_as_the_cli_does() {
     m.write(
         ".config/fleetlayer/node.yaml",
         &format!(
-            "name: laptop\nskills: false\nplugins: []\ncontrol:\n  url: \"ws://127.0.0.1:{port}/v1/link\"\n  token_file: {h}/.config/fleetlayer/node-token\n"
+            "name: laptop\nskills: false\ncontrol:\n  url: \"ws://127.0.0.1:{port}/v1/link\"\n  token_file: {h}/.config/fleetlayer/node-token\nplugins:\n  - name: claude-code\n    command: fleetlayer-claude-code\n    config:\n      hooks: false\n"
         ),
     );
     m.service("start", "control");
@@ -192,7 +193,14 @@ fn the_nodes_own_tools_answer_as_the_cli_does() {
     let _stop = Stop(&m);
     wait_until("the node to link", 30, || m.linked());
 
-    let mut c = Client::start(&m);
+    // A running Claude Code session the node knows: its registry file, as Claude Code writes it, for a live process
+    // (this test's).
+    let session = "11111111-2222-4333-8444-555555555555";
+    let pid = std::process::id();
+    let reg = json!({"pid": pid, "sessionId": session, "cwd": h, "name": "review", "peerProtocol": 1,
+        "messagingSocketPath": format!("{h}/review.sock")});
+    m.write(&format!(".claude/sessions/{pid}.json"), &reg.to_string());
+    let mut c = Client::start(&m, &[]);
     let init = c.request(
         "initialize",
         json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}),
@@ -248,4 +256,32 @@ fn the_nodes_own_tools_answer_as_the_cli_does() {
     let r = c.call("lease_list", json!({}));
     assert_eq!(r["isError"], true);
     assert!(text(&r).contains("no leases authority"), "{r}");
+
+    // The session, through its own relay: the node sees that session, as it does for the CLI run in it.
+    wait_until("the node to list the session", 30, || {
+        let out = m.fleetlayer(&["--json", "sessions", "--all"]);
+        String::from_utf8_lossy(&out.stdout).contains(session)
+    });
+    let env = [("CLAUDE_CODE_SESSION_ID", session)];
+    let mut s = Client::start(&m, &env);
+    s.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}),
+    );
+    s.notify("notifications/initialized");
+    let me = s.call("me", json!({}));
+    let caller = me["structuredContent"]["caller"].as_str().unwrap_or("-").to_string();
+    assert!(caller == "review" || caller == session, "the session, not a shell: {me}");
+    let cli = m.command("fleetlayer").args(["--json", "me"]).envs(env).output().unwrap();
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap_or_default();
+    assert_eq!(me["structuredContent"]["address"], cli["address"], "the CLI in the same session: {cli}");
+    assert_eq!(me["structuredContent"]["address"], format!("{caller}@laptop"));
+    // A watch is a session's: refused from a shell, set for the session, as with the CLI.
+    let shell = c.call("watch", json!({"channel": "ci", "duration": "30m"}));
+    assert_eq!(shell["isError"], true, "a shell has no session to tell: {shell}");
+    let w = s.call("watch", json!({"channel": "ci", "duration": "30m", "note": "test"}));
+    assert_ne!(w["isError"], true, "{w}");
+    assert!(w["structuredContent"]["id"].as_str().is_some_and(|id| id.starts_with('w')), "{w}");
+    let watches = String::from_utf8_lossy(&m.fleetlayer(&["--json", "watches"]).stdout).into_owned();
+    assert!(watches.contains(&caller) || watches.contains(session), "the watch is the session's: {watches}");
 }

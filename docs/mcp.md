@@ -28,6 +28,7 @@ the CLI. The CLI stays for scripts and for everything that isn't a tool.
 Each tool's arguments are its command's flags, with the same names (`line_max` for `--line-max`) and the same help
 text: the definitions are generated from the CLI's own, and a test fails when they drift apart.
 
+A cancelled call stops: a lease still waiting in line gives up its place. So does every call when the session ends.
 A refusal comes back as a tool error, in the words the CLI would print. A call that waits for the person's approval
 says so, and the answer arrives as a message, as it does for the CLI.
 
@@ -41,7 +42,10 @@ on the command line: Claude Code (`--mcp-config`) and Codex (`-c mcp_servers.fle
 person's own servers, and nothing is written into their config. [Harnesses](harnesses.md#fleetlayers-tools-as-mcp-tools)
 lists which agents can take it and how.
 
-For a session you start yourself, add it once to the agent's own config:
+A session started some other way doesn't get it: one you start in a terminal, one herdr brings back by itself after a
+restart, or `claude --resume` by hand (Claude Code doesn't keep `--mcp-config` across a resume). Resume through
+Fleetlayer (`fleetlayer session resume`, the `session_resume` tool) to keep the tools, or add the server once to the
+agent's own config:
 
 ```sh
 claude mcp add fleetlayer -- fleetlayer mcp serve
@@ -53,7 +57,8 @@ To stop the node adding it, set `mcp_server: false` in `node.yaml`.
 ## How it works
 
 `fleetlayer mcp serve` is a small relay. It runs inside the session's process tree, connects to the node's tools socket,
-and names the session it runs in from the environment, exactly as every `fleetlayer` command does. The node serves the
+and names the session it runs in from the environment, exactly as every `fleetlayer` command does (by its address in
+the session manager when there is one, which stays right after a `/clear` changes Claude Code's session ID). The node serves the
 tools, and turns each call into the request the CLI command would make. So a tool call is attributed, checked and
 audited exactly like the same command typed in that session's shell.
 

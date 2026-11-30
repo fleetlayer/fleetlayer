@@ -57,14 +57,15 @@ person's own servers and never written into their config.
 | Harness | Gets the tools | How |
 |---|---|---|
 | **Claude Code** | yes | `--mcp-config` with the server inline, on every start and resume (a resume doesn't keep it) |
-| **Codex** | yes | `-c mcp_servers.fleetlayer.command=…` and `.args=…`, on every start and resume |
+| **Codex** | yes | `-c mcp_servers.fleetlayer.command=…`, `.args`, `.env_vars` (Codex passes a server only a short list of environment variables, so the session's address and the node's socket are named) and `.tool_timeout_sec=900` (its default 60 seconds is shorter than a start), on every start and resume |
 | **OpenCode** | not yet | it takes servers from the `OPENCODE_CONFIG_CONTENT` environment variable, which a start can't set yet |
 | **pi** | not yet | pi (1.x) has MCP built in, added by an extension file (`pi -e <file>` that calls `registerMcpServer`) |
 | **oh-my-pi** | not yet | a plugin folder with a `.mcp.json` (`omp --plugin-dir <folder>`) |
 | **Gemini CLI** | no | no flag or variable adds a server for one session; add `fleetlayer mcp serve` to its settings yourself |
 | **Cursor's CLI** | no | no flag or variable adds a server for one session |
 
-A session you start yourself gets the tools once you add the server to the agent's own config: `claude mcp add
+A session herdr brings back by itself after a restart, or one resumed by hand, doesn't get the server: resume through
+Fleetlayer to keep it. A session you start yourself gets the tools once you add the server to the agent's own config: `claude mcp add
 fleetlayer -- fleetlayer mcp serve`, or the same command in any agent's MCP settings. `mcp_server: false` in node.yaml
 stops the node adding it.
 

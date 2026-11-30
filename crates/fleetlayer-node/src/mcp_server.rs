@@ -24,7 +24,7 @@ use crate::Node;
 
 /// The first line that asks for this server.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenRequest {
     /// Always `fleetlayer`.
     pub mcp: String,
@@ -32,6 +32,10 @@ pub struct OpenRequest {
     pub session_id: Option<String>,
     #[serde(default)]
     pub address: Option<String>,
+    /// `$FLEETLAYER_LEASES` in the session: the leases authority its lease tools use when they don't name one, as
+    /// `fleetlayer lease` does. It only picks a target; access to it is checked as ever.
+    #[serde(default)]
+    pub leases: Option<String>,
 }
 
 /// The most text one result carries, in bytes: Claude Code writes a longer result to a file instead of showing it.
@@ -39,6 +43,10 @@ pub const RESULT_MAX: usize = 48 * 1024;
 
 /// The most a transcript read asks for, in bytes, so its text fits in one result.
 const TRANSCRIPT_MAX: u64 = 40 * 1024;
+
+/// The calls in flight on one connection, by request ID, so a cancelled one (or every one, when the client hangs up)
+/// is stopped: a lease still waiting in line then gives up its place.
+type InFlight = Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::task::AbortHandle>>>;
 
 /// Serve one connection: answer the first line, then MCP until the caller hangs up.
 pub async fn handle<R, W>(node: Arc<Node>, req: OpenRequest, r: BufReader<R>, mut w: W)
@@ -54,7 +62,10 @@ where
     if w.write_all(b"{\"ok\":true}\n").await.is_err() {
         return;
     }
-    let caller = json!({"sessionId": req.session_id, "address": req.address});
+    let caller = Arc::new(Caller {
+        fields: json!({"sessionId": req.session_id, "address": req.address}),
+        leases: req.leases.filter(|l| !l.is_empty()),
+    });
     let (tx, mut rx) = mpsc::channel::<Value>(64);
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
@@ -63,15 +74,31 @@ where
             }
         }
     });
+    let in_flight: InFlight = Default::default();
     let mut lines = r.lines();
     while let Ok(Some(line)) = lines.next_line().await {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            let _ = tx.send(error(Value::Null, -32700, "not JSON")).await;
-            continue;
+        let msg = match serde_json::from_str::<Value>(&line) {
+            Ok(Value::Array(_)) => {
+                let _ =
+                    tx.send(error(Value::Null, -32600, "batches aren't supported: send one message per line")).await;
+                continue;
+            }
+            Ok(m) => m,
+            Err(_) => {
+                let _ = tx.send(error(Value::Null, -32700, "not JSON")).await;
+                continue;
+            }
         };
-        // Notifications (initialized, cancelled) and responses need no answer.
-        let Some(id) = msg.get("id").cloned().filter(|_| msg.get("method").is_some()) else { continue };
         let method = msg["method"].as_str().unwrap_or_default().to_string();
+        if method == "notifications/cancelled" {
+            let key = msg["params"]["requestId"].to_string();
+            if let Some(task) = in_flight.lock().unwrap_or_else(|e| e.into_inner()).remove(&key) {
+                task.abort();
+            }
+            continue;
+        }
+        // Other notifications (initialized) and responses need no answer.
+        let Some(id) = msg.get("id").cloned().filter(|_| msg.get("method").is_some()) else { continue };
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         match method.as_str() {
             "initialize" => {
@@ -85,24 +112,41 @@ where
             }
             "tools/call" => {
                 // Calls run side by side: a lease waiting in line doesn't hold up a message.
-                let (node, caller, tx) = (node.clone(), caller.clone(), tx.clone());
-                tokio::spawn(async move {
-                    let name = params["name"].as_str().unwrap_or_default();
-                    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                    let result = match call(&node, &caller, name, &args).await {
-                        Ok(r) => r.into_result(),
-                        Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
-                    };
-                    let _ = tx.send(ok(id, result)).await;
+                let (node, caller, tx, flight) = (node.clone(), caller.clone(), tx.clone(), in_flight.clone());
+                let key = id.to_string();
+                let mut map = in_flight.lock().unwrap_or_else(|e| e.into_inner());
+                let task = tokio::spawn({
+                    let key = key.clone();
+                    async move {
+                        let name = params["name"].as_str().unwrap_or_default();
+                        let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                        let result = match call(&node, &caller, name, &args).await {
+                            Ok(r) => r.into_result(),
+                            Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
+                        };
+                        flight.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                        let _ = tx.send(ok(id, result)).await;
+                    }
                 });
+                map.insert(key, task.abort_handle());
             }
             other => {
                 let _ = tx.send(error(id, -32601, &format!("method not found: {other}"))).await;
             }
         }
     }
+    // The client hung up: nothing it asked for carries on.
+    for (_, task) in in_flight.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        task.abort();
+    }
     drop(tx);
     let _ = writer.await;
+}
+
+/// Who calls: the CLI's caller fields, and the session's `$FLEETLAYER_LEASES`.
+struct Caller {
+    fields: Value,
+    leases: Option<String>,
 }
 
 fn ok(id: Value, result: Value) -> Value {
@@ -163,72 +207,187 @@ fn cut(mut text: String, max: usize) -> String {
     text
 }
 
-fn s(args: &Value, k: &str) -> Option<String> {
-    args[k].as_str().map(str::to_string).filter(|v| !v.is_empty())
+/// A call's arguments, read only through these, which note each property read: the test that each tool reads
+/// exactly its schema's properties uses the notes, so a property the CLI gains (a safety flag) can't be silently
+/// ignored here.
+struct Args<'a> {
+    v: &'a Value,
+    read: std::cell::RefCell<Vec<&'static str>>,
 }
 
-fn n(args: &Value, k: &str) -> Option<u64> {
-    args[k].as_u64()
-}
+impl<'a> Args<'a> {
+    fn new(v: &'a Value) -> Args<'a> {
+        Args { v, read: Default::default() }
+    }
 
-fn b(args: &Value, k: &str) -> bool {
-    args[k].as_bool() == Some(true)
-}
+    fn get(&self, k: &'static str) -> &'a Value {
+        self.read.borrow_mut().push(k);
+        &self.v[k]
+    }
 
-fn list(args: &Value, k: &str) -> Vec<String> {
-    match &args[k] {
-        Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        // A comma-separated string, as the CLI takes it.
-        Value::String(v) => v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
-        _ => vec![],
+    fn s(&self, k: &'static str) -> Option<String> {
+        self.get(k).as_str().map(str::to_string).filter(|v| !v.is_empty())
+    }
+
+    /// A whole number, given as a number or as its digits.
+    fn n(&self, k: &'static str) -> Result<Option<u64>, String> {
+        match self.get(k) {
+            Value::Null => Ok(None),
+            Value::Number(n) => n.as_u64().map(Some).ok_or_else(|| format!("{k} is a whole number")),
+            Value::String(t) => t.trim().parse().map(Some).map_err(|_| format!("{k} is a whole number")),
+            _ => Err(format!("{k} is a whole number")),
+        }
+    }
+
+    fn b(&self, k: &'static str) -> bool {
+        self.get(k).as_bool() == Some(true)
+    }
+
+    fn list(&self, k: &'static str) -> Vec<String> {
+        match self.get(k) {
+            Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            // A comma-separated string, as the CLI takes it.
+            Value::String(v) => v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+            _ => vec![],
+        }
+    }
+
+    fn need(&self, k: &'static str) -> Result<String, String> {
+        self.s(k).ok_or_else(|| format!("{k} is required"))
     }
 }
 
-fn need(args: &Value, k: &str) -> Result<String, String> {
-    s(args, k).ok_or_else(|| format!("{k} is required"))
+/// What a tool call does, decided from its arguments alone (so it can be tested without a node).
+enum Plan {
+    /// A local-socket request, and how to put its answer.
+    Local { method: &'static str, params: Value, shape: Shape },
+    /// A call to the leases authority's tool: `at` as given (else the session's `$FLEETLAYER_LEASES`, else the one
+    /// this session may use), the reason for the access rules, the authority's method and arguments.
+    Lease { at: Option<String>, why: String, method: &'static str, args: Value },
 }
 
-/// What the node answered, or its refusal's words.
-async fn local(node: &Arc<Node>, method: &str, p: Value) -> Result<Value, String> {
-    crate::local::call(node.clone(), method, p).await.map_err(|e| e.message)
+/// How a local answer reads.
+enum Shape {
+    Json,
+    Delivered(String),
+    Sessions { all: bool },
+    Transcript,
+    Watch,
+    Posted(String),
+    Started,
 }
 
-/// Every tool the server offers, for the test that each has a handler.
-#[cfg(test)]
-const HANDLED: &[&str] = &[
-    "msg_send",
-    "sessions",
-    "fleet",
-    "me",
-    "transcript",
-    "watch",
-    "pages_reply",
-    "session_start",
-    "session_resume",
-    "lease_acquire",
-    "lease_release",
-    "lease_list",
-];
-
-/// One tool call, as the CLI command it comes from would make it.
-async fn call(node: &Arc<Node>, caller: &Value, name: &str, args: &Value) -> Result<Answer, String> {
-    let why = s(args, "why");
+/// The plan for one call. `caller` is put where the CLI puts it.
+fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
+    let local = |method, params, shape| Ok(Plan::Local { method, params, shape });
     match name {
         "msg_send" => {
-            let to = need(args, "to")?;
-            let text = args["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or("text is required")?;
-            let v = local(
-                node,
-                "_fleetlayer.dev/message/send",
-                json!({"to": to, "text": text, "why": why,
-                "caller": caller}),
-            )
-            .await?;
-            Ok(Answer { text: format!("Delivered to {to} ({}).", v["via"].as_str().unwrap_or("?")), data: v })
+            let to = a.need("to")?;
+            let text = a.get("text").as_str().filter(|t| !t.trim().is_empty()).ok_or("text is required")?;
+            let params = json!({"to": to, "text": text, "why": a.s("why"), "caller": caller});
+            local("_fleetlayer.dev/message/send", params, Shape::Delivered(to))
         }
-        "sessions" => {
-            let v = local(node, "node/sessions", json!({})).await?;
-            let all = b(args, "all");
+        "sessions" => local("node/sessions", json!({}), Shape::Sessions { all: a.b("all") }),
+        "fleet" => local("node/fleet", json!({}), Shape::Json),
+        "me" => local("node/me", json!({"caller": caller}), Shape::Json),
+        "transcript" => {
+            let to = a.need("to")?;
+            let (tail, offset) = (a.n("tail")?, a.n("offset")?);
+            let tail = if offset.is_none() && tail.is_none() { Some(TRANSCRIPT_MAX) } else { tail };
+            let types = a.list("types");
+            let params = json!({"to": to, "tail": tail.map(|t| t.min(TRANSCRIPT_MAX)), "offset": offset,
+                "max": a.n("max")?.unwrap_or(TRANSCRIPT_MAX).min(TRANSCRIPT_MAX), "before": a.n("before")?,
+                "lineMax": a.n("line_max")?.unwrap_or(16384), "types": (!types.is_empty()).then_some(types),
+                "agentId": a.s("agent"), "why": a.s("why"), "caller": caller});
+            local("node/transcript_read", params, Shape::Transcript)
+        }
+        "watch" => {
+            let w = mcp::Watch {
+                channel: a.s("channel"),
+                subject: a.s("subject"),
+                kinds: a.list("kinds"),
+                session: a.s("session"),
+                status: a.list("status"),
+                duration: a.s("duration").unwrap_or_else(|| "1d".into()),
+                note: a.s("note"),
+            };
+            local("node/watch", mcp::watch_request(&w, caller.clone())?, Shape::Watch)
+        }
+        "pages_reply" => {
+            let page = a.need("page")?;
+            let params = json!({"page": page, "text": a.need("text")?, "why": a.s("why"), "caller": caller});
+            local("node/pages_chat", params, Shape::Posted(page))
+        }
+        "session_start" | "session_resume" => {
+            let cwd = a.s("cwd");
+            if let Some(c) = &cwd
+                && !c.starts_with('/')
+                && !c.starts_with('~')
+            {
+                return Err(format!("cwd {c:?}: give an absolute folder, or one under ~/"));
+            }
+            let mut params = json!({"tab": a.s("tab"), "cwd": cwd, "on": a.s("on"), "prompt": a.s("prompt"),
+                "model": a.s("model"), "effort": a.s("effort"), "notify": a.s("notify"), "why": a.s("why"),
+                "caller": caller});
+            if name == "session_start" {
+                params["tab"] = json!(a.need("tab")?);
+                params["cwd"] = json!(cwd.ok_or("cwd is required")?);
+                params["harness"] = json!(a.s("harness"));
+            } else {
+                params["resume"] = json!(a.need("session_id")?);
+            }
+            local("node/session_open", params, Shape::Started)
+        }
+        "lease_acquire" => {
+            let payload = match a.get("payload") {
+                Value::String(p) => serde_json::from_str(p).map_err(|e| format!("payload isn't JSON: {e}"))?,
+                p => p.clone(),
+            };
+            let reason = a.need("reason")?;
+            // It follows the session; the authority refuses a caller its node doesn't know.
+            let args = json!({"kind": a.need("kind")?, "reason": reason, "payload": payload, "wait": a.b("wait"),
+                "ttl": a.s("ttl"), "idle": a.s("idle"), "tie": "session", "or": a.list("or")});
+            Ok(Plan::Lease { at: a.s("at"), why: reason, method: "acquire", args })
+        }
+        "lease_release" => {
+            let id = a.n("id")?.ok_or("id is required")?;
+            Ok(Plan::Lease {
+                at: a.s("at"),
+                why: format!("release lease #{id}"),
+                method: "release",
+                args: json!({"id": id}),
+            })
+        }
+        "lease_list" => {
+            let args = json!({"kind": a.s("kind"), "all": a.b("all")});
+            Ok(Plan::Lease { at: a.s("at"), why: "list the leases".into(), method: "list", args })
+        }
+        other => Err(format!("Fleetlayer has no tool named {other:?}")),
+    }
+}
+
+/// One tool call, as the CLI command it comes from would make it.
+async fn call(node: &Arc<Node>, caller: &Caller, name: &str, args: &Value) -> Result<Answer, String> {
+    match plan(name, &Args::new(args), &caller.fields)? {
+        Plan::Local { method, params, shape } => {
+            let v = crate::local::call(node.clone(), method, params).await.map_err(|e| e.message)?;
+            Ok(shaped(shape, v))
+        }
+        Plan::Lease { at, why, method, args } => {
+            let at = at.or_else(|| caller.leases.clone());
+            lease(node, &caller.fields, at.as_deref(), &why, method, args).await
+        }
+    }
+}
+
+/// A local answer, for the agent to read.
+fn shaped(shape: Shape, v: Value) -> Answer {
+    match shape {
+        Shape::Json => Answer::json(v),
+        Shape::Delivered(to) => {
+            Answer { text: format!("Delivered to {to} ({}).", v["via"].as_str().unwrap_or("?")), data: v }
+        }
+        Shape::Sessions { all } => {
             let sessions: Vec<Value> = v["sessions"]
                 .as_array()
                 .into_iter()
@@ -236,34 +395,10 @@ async fn call(node: &Arc<Node>, caller: &Value, name: &str, args: &Value) -> Res
                 .filter(|s| all || s["ended"].is_null())
                 .cloned()
                 .collect();
-            Ok(Answer::json(json!({"node": v["node"], "sessions": sessions})))
+            Answer::json(json!({"node": v["node"], "sessions": sessions}))
         }
-        "fleet" => Ok(Answer::json(local(node, "node/fleet", json!({})).await?)),
-        "me" => Ok(Answer::json(local(node, "node/me", json!({"caller": caller})).await?)),
-        "transcript" => {
-            let to = need(args, "to")?;
-            let (tail, offset) = (n(args, "tail"), n(args, "offset"));
-            let tail = if offset.is_none() && tail.is_none() { Some(TRANSCRIPT_MAX) } else { tail };
-            let types = list(args, "types");
-            let req = json!({"to": to, "tail": tail.map(|t| t.min(TRANSCRIPT_MAX)), "offset": offset,
-                "max": Some(n(args, "max").unwrap_or(TRANSCRIPT_MAX).min(TRANSCRIPT_MAX)),
-                "before": n(args, "before"), "lineMax": n(args, "line_max").unwrap_or(16384),
-                "types": (!types.is_empty()).then_some(types), "agentId": s(args, "agent"), "why": why,
-                "caller": caller});
-            let v = local(node, "node/transcript_read", req).await?;
-            Ok(transcript_answer(v))
-        }
-        "watch" => {
-            let w = mcp::Watch {
-                channel: s(args, "channel"),
-                subject: s(args, "subject"),
-                kinds: list(args, "kinds"),
-                session: s(args, "session"),
-                status: list(args, "status"),
-                duration: s(args, "duration").unwrap_or_else(|| "1d".into()),
-                note: s(args, "note"),
-            };
-            let v = local(node, "node/watch", mcp::watch_request(&w, caller.clone())?).await?;
+        Shape::Transcript => transcript_answer(v),
+        Shape::Watch => {
             let text = if v["fired"].as_bool() == Some(true) {
                 format!("Already: {}. No watch was set.", v["summary"].as_str().unwrap_or("it matches now"))
             } else {
@@ -273,43 +408,17 @@ async fn call(node: &Arc<Node>, caller: &Value, name: &str, args: &Value) -> Res
                     v["expiresAt"].as_str().unwrap_or("?")
                 )
             };
-            Ok(Answer { text, data: v })
+            Answer { text, data: v }
         }
-        "pages_reply" => {
-            let page = need(args, "page")?;
-            let text = need(args, "text")?;
-            let v = local(node, "node/pages_chat", json!({"page": page, "text": text, "why": why, "caller": caller}))
-                .await?;
-            Ok(Answer { text: format!("Posted in the chat of {page}."), data: v })
-        }
-        "session_start" | "session_resume" => {
-            let cwd = s(args, "cwd");
-            if let Some(c) = &cwd
-                && !c.starts_with('/')
-                && !c.starts_with('~')
-            {
-                return Err(format!("cwd {c:?}: give an absolute folder, or one under ~/"));
-            }
-            let mut req = json!({"tab": s(args, "tab"), "cwd": cwd, "on": s(args, "on"), "prompt": s(args, "prompt"),
-                "model": s(args, "model"), "effort": s(args, "effort"), "notify": s(args, "notify"), "why": why,
-                "caller": caller});
-            if name == "session_start" {
-                req["tab"] = json!(need(args, "tab")?);
-                req["cwd"] = json!(cwd.ok_or("cwd is required")?);
-                req["harness"] = json!(s(args, "harness"));
-            } else {
-                req["resume"] = json!(need(args, "session_id")?);
-            }
-            let v = crate::local::call(node.clone(), "node/session_open", req).await.map_err(|e| e.message)?;
+        Shape::Posted(page) => Answer { text: format!("Posted in the chat of {page}."), data: v },
+        Shape::Started => {
             let mut text =
                 format!("Started {}@{}.", v["tab"].as_str().unwrap_or("?"), v["node"].as_str().unwrap_or("?"));
             if let Some(e) = v["promptError"].as_str() {
                 text.push_str(&format!(" The first prompt didn't go in: {e}"));
             }
-            Ok(Answer { text: format!("{text} {v}"), data: v })
+            Answer { text: format!("{text} {v}"), data: v }
         }
-        "lease_acquire" | "lease_release" | "lease_list" => lease(node, caller, name, args).await,
-        other => Err(format!("Fleetlayer has no tool named {other:?}")),
     }
 }
 
@@ -343,26 +452,22 @@ fn transcript_answer(v: Value) -> Answer {
     Answer { text, data }
 }
 
+/// What the leases authority says when this node doesn't know the calling session (so a lease can't follow it).
+const NOT_A_SESSION: &str = "this caller isn't in a session its node knows";
+
 /// A lease tool: the leases authority's shared tool, opened as this caller, as `fleetlayer lease` does.
-async fn lease(node: &Arc<Node>, caller: &Value, name: &str, args: &Value) -> Result<Answer, String> {
-    let (tool, at) = leases_authority(node, caller, s(args, "at").as_deref()).await?;
-    let (method, call_args) = match name {
-        "lease_acquire" => {
-            let payload = match &args["payload"] {
-                Value::String(p) => serde_json::from_str(p).map_err(|e| format!("payload isn't JSON: {e}"))?,
-                p => p.clone(),
-            };
-            // It follows the session; the authority refuses a caller its node doesn't know.
-            let a = json!({"kind": need(args, "kind")?, "reason": need(args, "reason")?, "payload": payload,
-                "wait": b(args, "wait"), "ttl": s(args, "ttl"), "idle": s(args, "idle"), "tie": "session",
-                "or": list(args, "or")});
-            ("acquire", a)
-        }
-        "lease_release" => ("release", json!({"id": n(args, "id").ok_or("id is required")?})),
-        _ => ("list", json!({"kind": s(args, "kind"), "all": b(args, "all")})),
-    };
-    let v = shared_tool_call(node, caller, &tool, &at, method, call_args).await.map_err(|e| {
-        if e.contains("--pid") {
+async fn lease(
+    node: &Arc<Node>,
+    caller: &Value,
+    at: Option<&str>,
+    why: &str,
+    method: &str,
+    args: Value,
+) -> Result<Answer, String> {
+    let (tool, at) = leases_authority(node, caller, at).await?;
+    let id = args["id"].clone();
+    let v = shared_tool_call(node, caller, &tool, &at, why, method, args).await.map_err(|e| {
+        if e.contains(NOT_A_SESSION) {
             "this node doesn't know your session yet, so a lease can't follow it: run `fleetlayer lease acquire` in \
              a shell with --pid <the process doing the work>"
                 .to_string()
@@ -371,7 +476,7 @@ async fn lease(node: &Arc<Node>, caller: &Value, name: &str, args: &Value) -> Re
         }
     })?;
     let text = match method {
-        "release" => format!("Released lease #{}.", args["id"]),
+        "release" => format!("Released lease #{id}."),
         "acquire" => {
             let l = &v["lease"];
             match l["phase"].as_str() {
@@ -403,7 +508,7 @@ async fn leases_authority(node: &Arc<Node>, caller: &Value, at: Option<&str>) ->
             None => ("leases".to_string(), a.to_string()),
         });
     }
-    let me = local(node, "node/me", json!({"caller": caller})).await?;
+    let me = crate::local::call(node.clone(), "node/me", json!({"caller": caller})).await.map_err(|e| e.message)?;
     let found: Vec<(String, String)> = me["me"]["tools"]
         .as_array()
         .into_iter()
@@ -435,14 +540,18 @@ async fn shared_tool_call(
     caller: &Value,
     tool: &str,
     at: &str,
+    why: &str,
     method: &str,
     args: Value,
 ) -> Result<Value, String> {
-    let open = json!({"tool": tool, "node": at, "sessionId": caller["sessionId"], "address": caller["address"]});
+    let open = json!({"tool": tool, "node": at, "sessionId": caller["sessionId"], "address": caller["address"],
+        "why": why});
     let ws = crate::tools::open(node, &open.to_string()).await.map_err(|e| format!("{tool}@{at}: {e}"))?;
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (tr, tw) = tokio::io::split(theirs);
-    let piping = tokio::spawn(crate::tools::pipe(tr, tw, ws));
+    // Stopped with this call, even when the call itself is aborted (cancelled, or its client gone): the authority
+    // then sees the connection end, and a lease waiting in line gives up its place.
+    let _piping = AbortOnDrop(tokio::spawn(crate::tools::pipe(tr, tw, ws)));
     let (r, mut w) = tokio::io::split(ours);
     let mut lines = BufReader::new(r).lines();
     let work = async {
@@ -483,26 +592,114 @@ async fn shared_tool_call(
         }
         Err(format!("{tool}@{at} went away (its node or the control plane may be restarting)"))
     };
-    let out = tokio::time::timeout(SHARED_CALL_LIMIT, work)
+    tokio::time::timeout(SHARED_CALL_LIMIT, work)
         .await
-        .unwrap_or_else(|_| Err(format!("{tool}@{at} didn't answer within {}s", SHARED_CALL_LIMIT.as_secs())));
-    piping.abort();
-    out
+        .unwrap_or_else(|_| Err(format!("{tool}@{at} didn't answer within {}s", SHARED_CALL_LIMIT.as_secs())))
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A value for each property that passes the plan's own checks.
+    fn sample(name: &str, prop: &Value) -> Value {
+        match (name, prop["type"].as_str()) {
+            ("cwd", _) => json!("/srv/app"),
+            ("session", _) => json!("ci@laptop"),
+            ("status", _) => json!(["idle"]),
+            ("duration", _) => json!("2h"),
+            ("notify", _) => json!("done"),
+            (_, Some("boolean")) => json!(true),
+            (_, Some("integer")) => json!(7),
+            (_, Some("object")) => json!({"account": "work"}),
+            (_, Some("array")) => json!(["a"]),
+            _ => json!("x"),
+        }
+    }
+
     #[test]
-    fn every_tool_served_has_a_handler() {
+    fn every_tool_reads_exactly_its_schemas_properties() {
         let tools = mcp::tools();
-        let served: Vec<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        let mut a = served.clone();
-        a.sort();
-        let mut h = HANDLED.to_vec();
-        h.sort();
-        assert_eq!(a, h, "mcp-tools.json and this server's handlers must name the same tools");
+        for t in tools.as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            let props = t["inputSchema"]["properties"].as_object().unwrap();
+            let args: serde_json::Map<String, Value> = props.iter().map(|(k, p)| (k.clone(), sample(k, p))).collect();
+            let args = Value::Object(args);
+            let a = Args::new(&args);
+            if let Err(e) = plan(name, &a, &json!({})) {
+                panic!("{name}: no plan for arguments its schema allows: {e}");
+            }
+            let mut read: Vec<&str> = a.read.borrow().clone();
+            read.sort();
+            read.dedup();
+            let mut schema: Vec<&str> = props.keys().map(String::as_str).collect();
+            schema.sort();
+            assert_eq!(read, schema, "{name} must read every property of its schema, and nothing else");
+        }
+        assert!(plan("no_such_tool", &Args::new(&json!({})), &json!({})).is_err());
+    }
+
+    #[test]
+    fn required_arguments_and_numbers_are_checked() {
+        let p = |name: &str, args: Value| plan(name, &Args::new(&args), &json!({})).err();
+        assert_eq!(p("msg_send", json!({"to": "a@b"})).as_deref(), Some("text is required"));
+        assert_eq!(p("msg_send", json!({"to": "a@b", "text": "  "})).as_deref(), Some("text is required"));
+        assert!(p("lease_release", json!({"id": "12"})).is_none(), "an ID given as digits is a number");
+        assert_eq!(p("lease_release", json!({"id": "twelve"})).as_deref(), Some("id is a whole number"));
+        assert!(p("session_start", json!({"tab": "t", "cwd": "rel/dir"})).unwrap().contains("absolute"));
+        assert!(p("lease_acquire", json!({"kind": "k", "reason": "r", "payload": "{not json"})).is_some());
+    }
+
+    #[test]
+    fn the_first_line_finds_this_server_and_nothing_else() {
+        let own = r#"{"mcp":"fleetlayer","sessionId":"s1","address":null,"leases":"server"}"#;
+        assert!(serde_json::from_str::<OpenRequest>(own).is_ok());
+        // The tools socket tries pages, terminals and commands after this server: none of them takes this line.
+        assert!(serde_json::from_str::<crate::pages::OpenRequest>(own).is_err());
+        assert!(serde_json::from_str::<crate::terminals::OpenRequest>(own).is_err());
+        assert!(serde_json::from_str::<crate::commands::OpenRequest>(own).is_err());
+        // And no other line is taken for this server: a shared tool's, a terminal's, a command's.
+        for other in [
+            r#"{"tool":"browser","node":"laptop","sessionId":"s1","address":null}"#,
+            r#"{"terminal":"ci@laptop","mode":"observe","cols":80,"rows":24}"#,
+            r#"{"command":"deploy@laptop","why":"x"}"#,
+            r#"{"mcp":"fleetlayer","tool":"browser"}"#,
+        ] {
+            assert!(serde_json::from_str::<OpenRequest>(other).is_err(), "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_call_and_a_batch_are_answered_as_mcp_says() {
+        // A connection with no node behind it: initialize, a batch, and a cancel for a call that isn't running.
+        let home = tempfile::tempdir().unwrap();
+        let node = crate::Node::for_test(home.path());
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server);
+        let req = OpenRequest { mcp: "fleetlayer".into(), session_id: None, address: None, leases: None };
+        let serving = tokio::spawn(handle(node, req, BufReader::new(sr), sw));
+        let (cr, mut cw) = tokio::io::split(client);
+        let mut lines = BufReader::new(cr).lines();
+        assert_eq!(lines.next_line().await.unwrap().unwrap(), r#"{"ok":true}"#);
+        cw.write_all(b"[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]\n").await.unwrap();
+        let batch: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(batch["error"]["code"], -32600, "{batch}");
+        cw.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":9}}\n")
+            .await
+            .unwrap();
+        cw.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n").await.unwrap();
+        let pong: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(pong["id"], 2, "a cancel needs no answer: {pong}");
+        cw.shutdown().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), serving).await.expect("it ends when the client hangs up").unwrap();
     }
 
     #[test]
