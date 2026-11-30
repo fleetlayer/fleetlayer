@@ -434,8 +434,15 @@ fn view_icon(v: &Value) -> Result<Value, String> {
     let mut out = serde_json::Map::new();
     match (v["text"].as_str(), v["icon"].as_str()) {
         (Some(text), None) => {
-            // Two characters as a person counts them can be many code points (an emoji with its modifiers).
-            let ok = !text.trim().is_empty() && text.len() <= 32 && !text.chars().any(char::is_control);
+            // Two characters as a person counts them can be several code points (an emoji with its modifiers), so
+            // eight are let through. Nothing hidden, apart from the two an emoji is written with: the joiner and
+            // the selector that asks for its colour form.
+            let hidden = |c: char| fleetlayer_protocol::plain::is_hidden(c) && !matches!(c as u32, 0x200D | 0xFE0F);
+            let shown = text.chars().filter(|c| !matches!(*c as u32, 0x200D | 0xFE0F)).count();
+            let ok = (1..=8).contains(&text.chars().count())
+                && shown > 0
+                && !text.chars().all(char::is_whitespace)
+                && !text.chars().any(|c| hidden(c) || c == '\n' || c == '\t');
             if !ok {
                 return Err("an icon's text is one or two characters".into());
             }
@@ -498,8 +505,9 @@ pub fn clean_view(v: &Value) -> Result<Value, String> {
                 return Err("each group has an id of its own (letters, digits, - and _)".into());
             }
             let label = g["label"].as_str().unwrap_or_default().trim();
-            if label.is_empty() || label.chars().count() > 60 || label.chars().any(char::is_control) {
-                return Err("a group's label is 1 to 60 characters".into());
+            let hidden = |c: char| fleetlayer_protocol::plain::is_hidden(c) || c == '\n' || c == '\t';
+            if label.is_empty() || label.chars().count() > 60 || label.chars().any(hidden) {
+                return Err("a group's label is 1 to 60 characters, none of them hidden".into());
             }
             let mut sessions = vec![];
             for s in g["sessions"].as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -1134,12 +1142,20 @@ mod tests {
             })
         );
         assert_eq!(clean_view(&json!({})).unwrap(), json!({"icons": {}, "groups": []}));
+        // An emoji written with a joiner and a colour selector is one character to a person.
+        let heart = json!({"icons": {"a@b": {"text": "\u{2764}\u{fe0f}\u{200d}\u{1f525}"}}});
+        assert!(clean_view(&heart).is_ok());
         for bad in [
             json!({"icons": {"finances": {"text": "$"}}}),
             json!({"icons": {"a@b": {"text": "$", "icon": "x"}}}),
             json!({"icons": {"a@b": {"icon": "../x"}}}),
             json!({"icons": {"a@b": {"icon": "<svg>"}}}),
             json!({"icons": {"a@b": {"text": "a\u{1b}"}}}),
+            json!({"icons": {"a@b": {"text": "a\u{202e}b"}}}),
+            json!({"icons": {"a@b": {"text": "\u{200d}\u{fe0f}"}}}),
+            json!({"icons": {"a@b": {"text": "123456789"}}}),
+            json!({"groups": [{"id": "g1", "label": "Wo\u{200b}rk"}]}),
+            json!({"groups": [{"id": "g1", "label": "a\nb"}]}),
             json!({"icons": {"a@b": {"text": "$", "colour": "red"}}}),
             json!({"groups": [{"id": "g 1", "label": "x"}]}),
             json!({"groups": [{"id": "g1", "label": ""}]}),
@@ -1186,7 +1202,15 @@ mod tests {
         let Json(fleet) =
             crate::api::get_fleet(State(app.clone()), bearer(&alex_token), Query(Default::default())).await.unwrap();
         assert!(fleet.get("view").is_none());
-        assert_eq!(get_view(State(app.clone()), bearer("nope")).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        // Only a person's own device reads or writes it: never the admin token, a node's or anything else.
+        for other in ["nope", "admin-token", "fln_node", ""] {
+            assert_eq!(get_view(State(app.clone()), bearer(other)).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+            let e = put(bearer(other), json!({"view": {}})).await.unwrap_err();
+            assert_eq!(e.0, StatusCode::UNAUTHORIZED, "{other}");
+        }
+        assert_eq!(get_view(State(app.clone()), HeaderMap::new()).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        let Json(kept) = get_view(State(app.clone()), h.clone()).await.unwrap();
+        assert_eq!(kept, saved);
     }
 
     #[tokio::test]
