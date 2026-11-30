@@ -15,6 +15,8 @@ none twice, none lost, in the order sent. Scenarios:
   typing      someone's own text in the input box: refused in plain words, never touched; then cleared and sent
   long        a long, multi-line message (Claude Code shows it as a pasted-text pill)
   prompt      a question form (AskUserQuestion) showing: refused, nothing typed into the form
+  repeat      one messageId sent twice at once, again after it went in, and again a minute later (a phone retrying
+              late): typed once, every repeat answered from the first try
 
 Setup (once): a person of its own for the rig, with `attach` on the rig's sessions only, and a device token for it.
 A device token acts as that one person and nobody else (a `speak` or delegate token could speak as anyone it names):
@@ -134,11 +136,13 @@ class Rig:
             except ValueError:
                 return e.code, {"message": raw.decode(errors="replace")}
 
-    def say(self, text, scenario, retry_for=90, expect_refusal=None):
+    def say(self, text, scenario, retry_for=90, expect_refusal=None, mid=None, marker=None):
         """Say `text` under one messageId, retrying it as the app does. Answers the last answer."""
-        marker = f"[rig {uuid.uuid4().hex[:8]}]"
-        mid = str(uuid.uuid4())
-        self.sent.append((marker, scenario))
+        repeat = marker is not None
+        marker = marker or f"[rig {uuid.uuid4().hex[:8]}]"
+        mid = mid or str(uuid.uuid4())
+        if not repeat:
+            self.sent.append((marker, scenario))
         body = {"to": self.to, "text": f"{marker} {text}", "messageId": mid}
         end, i = time.time() + retry_for, 0
         while True:
@@ -227,6 +231,21 @@ class Rig:
         time.sleep(2)
         self.say("after the form was dismissed", "prompt")
 
+    def repeat(self):
+        import threading
+        self.wait_idle(60)
+        mid, marker = str(uuid.uuid4()), f"[rig {uuid.uuid4().hex[:8]}]"
+        self.sent.append((marker, "repeat"))
+        go = lambda: self.say("the same message, sent again", "repeat", mid=mid, marker=marker)
+        threads = [threading.Thread(target=go) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        go()
+        time.sleep(60)
+        go()
+
     def pane(self):
         for a in json.loads(sh("herdr", "agent", "list"))["result"]["agents"]:
             if a.get("tab_label") == self.tab:
@@ -267,7 +286,7 @@ def main():
     p.add_argument("--keep", action="store_true")
     p.add_argument("--focus", action="store_true", help="run the focused scenario (moves herdr's focus)")
     a = p.parse_args()
-    names = ["idle", "working", "turn-end", "focused", "typing", "long", "prompt"]
+    names = ["idle", "working", "turn-end", "focused", "typing", "long", "prompt", "repeat"]
     chosen = names if a.scenario == "all" else a.scenario.split(",")
     rig = Rig(a)
     rig.start()
