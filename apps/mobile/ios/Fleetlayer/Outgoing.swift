@@ -95,7 +95,11 @@ nonisolated enum Outgoing {
 struct OutgoingThumb: View {
     let name: String
     var side: CGFloat = 64
+    /// A tap shows it on the whole screen.
+    var opens = false
     @State private var image: UIImage?
+    @State private var open = false
+    @State private var large: UIImage?
 
     var body: some View {
         ZStack {
@@ -105,6 +109,17 @@ struct OutgoingThumb: View {
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .accessibilityLabel("Picture")
+        .onTapGesture { if opens, image != nil { open = true } }
+        .accessibilityAddTraits(opens ? .isButton : [])
+        .fullScreenCover(isPresented: $open) {
+            if let image {
+                ImageLook(image: large ?? image, caption: "")
+                    .task {
+                        let name = name
+                        large = await Task.detached(priority: .userInitiated) { Outgoing.read(name).flatMap { UIImage(data: $0) } }.value
+                    }
+            }
+        }
         .task(id: name) {
             let name = name
             image = await Task.detached(priority: .userInitiated) { Outgoing.thumb(name) }.value
@@ -118,7 +133,7 @@ struct OutgoingRow: View {
 
     var body: some View {
         if !names.isEmpty {
-            HStack(spacing: 6) { ForEach(names, id: \.self) { OutgoingThumb(name: $0, side: 96) } }
+            HStack(spacing: 6) { ForEach(names, id: \.self) { OutgoingThumb(name: $0, side: 96, opens: true) } }
         }
     }
 }

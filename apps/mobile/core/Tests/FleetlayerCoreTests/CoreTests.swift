@@ -74,6 +74,17 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
     }
 }
 
+@Suite struct WhatAMessageSays {
+    @Test func theLineANodeTypesForPicturesIsLeftOut() {
+        #expect(spoken("Testing sending a picture\nPicture (kept for 30 days):[Image #12]") == "Testing sending a picture")
+        #expect(spoken("Two\nPictures (kept for 30 days):[Image #3] [Image #4]") == "Two")
+        // Pictures alone, and a message that only talks about pictures.
+        #expect(spoken("Picture (kept for 30 days):[Image #1]") == "")
+        #expect(spoken("Picture (kept for 30 days): where?") == "Picture (kept for 30 days): where?")
+        #expect(spoken("From the phone: hello") == "hello")
+    }
+}
+
 @Suite struct IconRules {
     @Test func theFirstRuleThatMatchesGivesTheIcon() {
         let rules = [

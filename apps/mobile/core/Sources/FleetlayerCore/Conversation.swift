@@ -28,9 +28,16 @@ public struct SentMessage: Codable, Equatable, Sendable, Identifiable {
 /// What a person's message says, without the note of where it was said that older control planes put in front
 /// (`From the phone: …`).
 public func spoken(_ text: String) -> String {
+    var text = text
     for prefix in ["From the phone: ", "From the Work tab: ", "From the dashboard: ", "From a page: "]
     where text.hasPrefix(prefix) {
-        return String(text.dropFirst(prefix.count))
+        text = String(text.dropFirst(prefix.count))
+        break
+    }
+    // The line a node types after the words of a message that came with pictures
+    // (`Picture (kept for 30 days):[Image #12]`): the pictures themselves are shown, not this.
+    if text.hasSuffix("]") || text.hasSuffix(":"), let line = text.range(of: "(^|\\n)Pictures? \\(kept for \\d+ days\\):(\\s*\\[Image #\\d+\\])*\\s*$", options: .regularExpression) {
+        text = String(text[..<line.lowerBound])
     }
     return text
 }

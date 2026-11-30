@@ -156,7 +156,7 @@ struct ChatImage: View {
 }
 
 /// An image on the whole screen: pinch or double tap to zoom, drag down or tap Done to close.
-private struct ImageLook: View {
+struct ImageLook: View {
     @Environment(\.dismiss) private var dismiss
     let image: UIImage
     let caption: String

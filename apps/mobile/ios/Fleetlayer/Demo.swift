@@ -135,7 +135,8 @@ nonisolated enum Demo {
                     return (200, ["delivered": true])
                 }
                 Self.locked {
-                    Self.add("user", pictures > 0 ? "\(text) [\(pictures) picture\(pictures == 1 ? "" : "s") received]" : text)
+                    // As a node types it: the words, then a line for the pictures.
+                    Self.add("user", pictures > 0 ? "\(text)\nPicture\(pictures == 1 ? "" : "s") (kept for 30 days):" + (1...pictures).map { "[Image #\($0)]" }.joined(separator: " ") : text)
                     Self.working = true
                     Self.rev += 1
                 }

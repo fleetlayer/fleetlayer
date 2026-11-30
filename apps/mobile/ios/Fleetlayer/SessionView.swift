@@ -272,7 +272,17 @@ private struct EntryView: View {
 
     var body: some View {
         switch entry.kind {
-        case .row(let row): line(row)
+        case .row(let row):
+            // The session's copy of a message sent from here with pictures: the pictures stay over it.
+            let own = entry.id.hasPrefix("sent-") ? model.sent.first { $0.id == entry.id.dropFirst(5) }?.images ?? [] : []
+            if own.isEmpty {
+                line(row)
+            } else {
+                VStack(alignment: .trailing, spacing: 5) {
+                    OutgoingRow(names: own).frame(maxWidth: .infinity, alignment: .trailing)
+                    line(row)
+                }
+            }
         case .mine(let message, let state): MineView(message: message, state: state)
         case .queued(let text, let last, let images):
             // One sent from this phone can be taken back and changed.

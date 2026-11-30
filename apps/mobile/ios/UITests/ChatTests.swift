@@ -286,7 +286,14 @@ final class ChatTests: XCTestCase {
         field.typeText("What is this?")
         app.buttons["Send"].tap()
         XCTAssertTrue(app.buttons["Remove picture"].waitForNonExistence(timeout: 2), "the picture stayed in the box")
-        XCTAssertTrue(text("What is this? [1 picture received]").waitForExistence(timeout: 6), "the picture didn't arrive with it")
+        // The session's copy has the words and the picture over them, once, without the line the node typed.
+        XCTAssertTrue(text("Done. You said: What is this?").waitForExistence(timeout: 6), "the message didn't arrive")
+        XCTAssertFalse(text("kept for 30 days").exists, "the node's picture line is shown")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "What is this?")).count, 1, "the message is shown twice")
+        let picture = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Picture")).firstMatch
+        XCTAssertTrue(picture.exists, "the picture left the conversation once the message was delivered")
+        picture.tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 3), "a tap on the picture didn't open it")
     }
 
     func testScrollingUpLoadsOlderMessages() {
