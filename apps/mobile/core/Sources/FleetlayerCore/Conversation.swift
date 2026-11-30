@@ -31,17 +31,47 @@ public func spoken(_ text: String) -> String {
     return text
 }
 
+/// Whether two texts say the same words, whatever the white space between and around them. It stops at the first
+/// difference and copies nothing: this runs for every message on screen each time a conversation changes.
+public func sameWords(_ a: String, _ b: String) -> Bool {
+    var (x, y) = (a.unicodeScalars.makeIterator(), b.unicodeScalars.makeIterator())
+    /// The next scalar, with a run of white space as one space and none at the start or the end.
+    func next(_ it: inout String.UnicodeScalarView.Iterator, _ started: inout Bool, _ held: inout Unicode.Scalar?) -> Unicode.Scalar? {
+        if let h = held {
+            held = nil
+            return h
+        }
+        var gap = false
+        while let s = it.next() {
+            if s.properties.isWhitespace {
+                gap = true
+                continue
+            }
+            if gap, started {
+                held = s
+                return " "
+            }
+            started = true
+            return s
+        }
+        return nil
+    }
+    var (startedX, startedY) = (false, false)
+    var (heldX, heldY): (Unicode.Scalar?, Unicode.Scalar?) = (nil, nil)
+    while true {
+        let (p, q) = (next(&x, &startedX, &heldX), next(&y, &startedY, &heldY))
+        if p != q { return false }
+        if p == nil { return true }
+    }
+}
+
 /// Which of the timeline's items are the session's copies of messages sent from this phone: the item's ID to the
 /// sent message's. Each sent message takes the first person's message after where it was written that says the
 /// same thing, and each item is taken once, so the same words sent twice pair with two items.
 public func pair(_ sent: [SentMessage], with items: [TimelineItem]) -> [ItemID: String] {
-    func same(_ a: String, _ b: String) -> Bool {
-        func tidy(_ s: String) -> String {
-            spoken(s).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        }
-        return tidy(a) == tidy(b)
-    }
+    func same(_ a: String, _ b: String) -> Bool { sameWords(spoken(a), spoken(b)) }
     var pairs: [ItemID: String] = [:]
+    guard !sent.isEmpty else { return pairs }
     let people = items.filter { $0.kind == .user }
     for message in sent.sorted(by: { $0.at < $1.at }) {
         if let item = people.first(where: {

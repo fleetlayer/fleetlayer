@@ -573,3 +573,14 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect((0..<7).map { _ in backoff.next() } == [2, 5, 10, 30, 60, 60, 60])
     }
 }
+
+@Suite struct SameWords {
+    @Test func whiteSpaceBetweenAndAroundWordsDoesntCount() {
+        #expect(sameWords("one two\n three", "  one  two three \n"))
+        #expect(sameWords("", "  \n"))
+        #expect(!sameWords("one two", "onetwo"))
+        #expect(!sameWords("one two", "one two three"))
+        #expect(!sameWords("one two three", "one two"))
+        #expect(!sameWords("a", ""))
+    }
+}

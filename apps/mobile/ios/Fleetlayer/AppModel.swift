@@ -42,6 +42,7 @@ final class AppModel {
         }
     }
     @ObservationIgnored private var conversations: [String: Conversation] = [:]
+    @ObservationIgnored fileprivate var lastEntries: (EntriesFor, [ChatEntry])?
     @ObservationIgnored private var prefetching: Task<Void, Never>?
 
     private var client: Client<Network>?
@@ -159,7 +160,7 @@ final class AppModel {
         while !Task.isCancelled {
             do {
                 if let next = try await (loaded ? client.fleet(after: fleet) : client.fleet()) {
-                    fleet = next
+                    Perf.time("fleet set") { fleet = next }
                     loaded = true
                     prefetch()
                 }
@@ -381,7 +382,7 @@ extension AppModel {
         let id = key(session, agent)
         if let held = conversations[id] { return held }
         let conversation = Conversation(id: id)
-        if let saved = Files.load(FleetlayerCore.Timeline.self, file(session, agent)) {
+        if let saved = Perf.time("load saved", { Files.load(FleetlayerCore.Timeline.self, file(session, agent)) }) {
             conversation.timeline = saved
             conversation.loaded = true
         }
@@ -397,8 +398,8 @@ extension AppModel {
             let began = ContinuousClock.now
             let page = try await timeline(session, request, agent: agent)
             var timeline = conversation.timeline
-            let change = timeline.apply(page, for: request)
-            if timeline != conversation.timeline { conversation.timeline = timeline }
+            let change = Perf.time("timeline apply") { timeline.apply(page, for: request) }
+            if Perf.time("timeline compare", { timeline != conversation.timeline }) { conversation.timeline = timeline }
             conversation.loaded = true
             conversation.problem = nil
             conversation.heardAt = .now
@@ -418,7 +419,7 @@ extension AppModel {
         defer { conversation.loadingOlder = false }
         guard let page = try? await timeline(session, .before(oldest), agent: agent) else { return }
         var timeline = conversation.timeline
-        _ = timeline.apply(page, for: .before(oldest))
+        Perf.time("older apply") { _ = timeline.apply(page, for: .before(oldest)) }
         conversation.timeline = timeline
     }
 
@@ -472,7 +473,31 @@ extension AppModel {
     }
 
     /// Everything a session's conversation shows, top to bottom.
+    /// What the last call of `entries` was made from, and what it made: a screen drawn again with nothing changed
+    /// (a keystroke, another session's status) costs a comparison.
+    fileprivate struct EntriesFor: Equatable {
+        var session: Session
+        var agent: String?
+        var items: [TimelineItem]
+        var hasOlder: Bool
+        var open: Set<String>
+        var all: Bool
+        var mine: [SentMessage]
+        var pending: [OutboxMessage]
+    }
     func entries(_ session: Session, agent: String? = nil) -> [ChatEntry] {
+        let conversation = conversation(session, agent: agent)
+        let made = EntriesFor(
+            session: session, agent: agent, items: conversation.timeline.items, hasOlder: conversation.timeline.hasOlder,
+            open: conversation.open, all: settings.expandTools, mine: sent.filter { $0.to == session.address },
+            pending: outbox.pending(for: session.address))
+        if let (from, entries) = lastEntries, from == made { return entries }
+        let entries = Perf.time("entries made") { makeEntries(session, agent: agent) }
+        lastEntries = (made, entries)
+        return entries
+    }
+
+    private func makeEntries(_ session: Session, agent: String?) -> [ChatEntry] {
         let conversation = conversation(session, agent: agent)
         let items = conversation.timeline.items
         if agent != nil {
@@ -482,7 +507,7 @@ extension AppModel {
             return out + conversationRows(items, open: conversation.open, all: settings.expandTools).map { ChatEntry(id: $0.id, kind: .row($0)) }
         }
         let mine = sent.filter { $0.to == session.address }
-        let pairs = pair(mine, with: items)
+        let pairs = Perf.time("pair") { pair(mine, with: items) }
         var out: [ChatEntry] = []
         if conversation.timeline.hasOlder, !items.isEmpty { out.append(ChatEntry(id: "older", kind: .older)) }
         for row in conversationRows(items, open: conversation.open, all: settings.expandTools) {

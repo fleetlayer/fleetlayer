@@ -149,7 +149,7 @@ final class ChatCollectionView: UICollectionView {
     var atBottom: Bool { contentOffset.y >= bottom - 24 }
 
     override func layoutSubviews() {
-        super.layoutSubviews()
+        Perf.time("list layout") { super.layoutSubviews() }
         // A conversation shorter than the screen sits at the bottom of it, above the message box.
         let fixed = adjustedContentInset.top - contentInset.top + adjustedContentInset.bottom - contentInset.bottom
         let room = max(0, bounds.height - fixed - contentSize.height)
