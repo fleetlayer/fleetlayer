@@ -1268,6 +1268,46 @@ managers, machines that sleep.
   drive the conversation in the simulator. Lives in `apps/mobile/ios/Fleetlayer/Demo.swift` and
   `apps/mobile/ios/UITests/`; run with `xcodebuild … -destination "id=<simulator>" test`.
 
+- **A message box in SwiftUI that grows, then scrolls, without its text leaving the box.** A `UITextView` in a
+  `UIViewRepresentable` spilled its words out of its grey box three ways: `sizeThatFits` answered nil for some
+  proposals (SwiftUI then used the view's one-line size), a text view made taller than the box to take taps under it
+  drew lines outside it, and after an autocorrection and two returns the cursor's line sat half below the edge. Solved
+  by always answering `sizeThatFits` (the offered width, or a very wide one when asked how wide it could be), wrapping
+  the text view in a plain `UIView` whose extra strip takes the taps and makes the text view first responder, turning
+  scrolling on only past six lines, and correcting `contentOffset` after each change and selection change. SwiftUI
+  gestures placed outside the representable never fired. Lives in `apps/mobile/ios/Fleetlayer/MessageField.swift`.
+
+- **A search box on a list under a large title.** The system's `.searchable` on a `List` with a large title left a
+  wide gap under the box, and leaving the search slid the heading down the screen and snapped it back. Solved with the
+  screen's own box in a `safeAreaInset(edge: .top)` and the navigation bar hidden, which also lets the row of counts
+  hide while the box is focused. Lives in `apps/mobile/ios/Fleetlayer/SessionsView.swift`.
+
+- **An icon library in an iOS app as a font.** 1,500 icons as images would be thousands of asset files; an icon font
+  (Phosphor's filled weight, MIT) is one 450 KB file plus a JSON list of names, code points and search words made from
+  the library's own metadata. Register the font once with `CTFontManagerRegisterFontsForURL`, draw an icon as a
+  `Text` of its code point, and keep only the icon's name on the server so another client can draw it its own way. A
+  lazy grid inside a form row kept its old height when the results changed, leaving a gap: plain rows of fixed-height
+  cells don't. Lives in `apps/mobile/ios/Fleetlayer/IconSet.swift`, `Icons.swift` and `NOTICE`.
+
+- **A website's icon from its address.** Asking for `/favicon.ico` gets a 16-pixel icon or nothing. Solved by reading
+  the front page's `<link rel="…icon…">` tags, preferring PNG, then the home-screen icon, then the largest `sizes`,
+  and only then the usual paths (`/apple-touch-icon.png`, `/favicon.png`, `/favicon.ico`); HTTPS only, a size limit,
+  and nothing the image decoder can't read (no SVG). Lives in `apps/mobile/ios/Fleetlayer/IconPictures.swift`.
+
+- **Answering Claude Code's question form from another device.** Before pressing keys, the node checks the form is
+  still on the session's screen. Claude Code wraps a question longer than the terminal's width over several lines,
+  each after a `│` rule, so looking for the question as one string refused every long question as gone. Solved by
+  comparing without white space and the rule, and only inside the form: a numbered menu with the cursor, and the
+  question between the rule that opens the form and that menu, so the same question quoted in the conversation above
+  doesn't count. Checked against screens read from live forms (one choice, several choices, options with previews),
+  kept as fixtures. Lives in `crates/fleetlayer-node/src/act.rs` (`showing`) and `crates/fleetlayer-node/src/fixtures/`.
+
+- **Matching a message sent with pictures to the session's own copy.** The node types the words, then a line naming
+  the pictures (`Picture (kept for 30 days):[Image #12]`), so a client that pairs what it sent with the transcript by
+  text sees two messages. Solved by leaving that last line out of a message's words, for pairing and for display, and
+  showing the client's own copy of the pictures over it. Lives in `apps/mobile/core/Sources/FleetlayerCore/Conversation.swift`
+  (`spoken`).
+
 ## Retrying a queued request without queueing it twice
 
 - **What:** a client that waits in a queue over a connection (here `fleetlayer lease acquire --wait`) retries when the
