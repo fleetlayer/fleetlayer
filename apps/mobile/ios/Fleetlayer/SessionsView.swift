@@ -25,6 +25,31 @@ struct SessionsView: View {
         return true
     }
 
+    /// How many sessions need the person, are working, or have finished since they looked.
+    private var counts: some View {
+        let marks = model.fleet.sessions.filter(\.running)
+            .map { statusMark($0, now: now, justFinished: model.settings.justFinished) }
+        let all: [(StatusMark, String, Int)] = [
+            (.needsYou, "Need you", marks.count { $0 == .needsYou }),
+            (.working, "Working", marks.count { $0 == .working }),
+            (.unread, "Finished", marks.count { $0 == .unread || $0 == .justFinished }),
+        ]
+        return HStack(spacing: 0) {
+            ForEach(all, id: \.1) { mark, title, n in
+                HStack(spacing: 6) {
+                    MarkView(mark: mark, size: 8)
+                    Text("\(n)").font(.subheadline.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(n == 0 ? .tertiary : .primary)
+                    Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.vertical, 9)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
     var body: some View {
         NavigationStack(path: Place.path($open)) {
             List {
@@ -35,6 +60,12 @@ struct SessionsView: View {
                     )
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                }
+                if model.loaded && !model.sections.isEmpty {
+                    Section { counts }
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listSectionSpacing(.compact)
                 }
                 ForEach(model.sections) { section in
                     let key = "\(model.settings.grouping.rawValue):\(section.id)"
@@ -127,6 +158,14 @@ struct SessionsView: View {
                             } isTargeted: { over in
                                 if over { target = section.id } else if target == section.id { target = nil }
                             }
+                        }
+                    }
+                }
+                let offline = model.fleet.nodes.filter { $0.online == false }
+                if !offline.isEmpty {
+                    Section("Offline") {
+                        ForEach(offline) { node in
+                            Label(node.name, systemImage: "wifi.slash").foregroundStyle(.secondary)
                         }
                     }
                 }

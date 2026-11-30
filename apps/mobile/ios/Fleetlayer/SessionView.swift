@@ -470,6 +470,16 @@ private struct Composer: View {
                     draft = ""
                     // Now, not when the view next hears of the change: a redraw in between must not bring it back.
                     model.drafts[key] = nil
+                    // The keyboard can put a pending correction back after the field is emptied: empty it again.
+                    Task {
+                        for wait in [60, 400] {
+                            try? await Task.sleep(for: .milliseconds(wait))
+                            if draft == text {
+                                draft = ""
+                                model.drafts[key] = nil
+                            }
+                        }
+                    }
                     model.say(text, to: session)
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
