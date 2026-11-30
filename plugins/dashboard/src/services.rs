@@ -125,7 +125,7 @@ pub fn page(snap: &Snapshot, services: &[Service], c: &Ctx) -> String {
         if c.can_manage {
             let _ = write!(
                 o,
-                r#"<div class="row">{}<form class="add-form" method="post" action="/_/links"><input type="hidden" name="csrf" value="{}"><div class="row-body form-fields"><label class="field"><span class="label">Name</span><input class="input" name="name" required pattern="[a-z0-9][a-z0-9-]{{0,62}}" placeholder="wiki" autocomplete="off" spellcheck="false"><span class="sub">The policy calls it service:wiki.</span></label><label class="field"><span class="label">Address</span><input class="input" name="url" type="url" required placeholder="https://wiki.example.com"></label><label class="field"><span class="label">What it is</span><input class="input" name="description" maxlength="200" placeholder="The team's handbook"></label></div><div class="row-end"><button class="btn btn-primary">{}Add the link</button></div></form></div>"#,
+                r#"<div class="row">{}<form class="add-form" method="post" action="/_/links"><input type="hidden" name="csrf" value="{}"><div class="row-body form-fields"><label class="field"><span class="label">Name</span><input class="input" name="name" required pattern="[a-z0-9][a-z0-9-]{{0,62}}" placeholder="wiki" autocomplete="off" spellcheck="false"><span class="sub">The policy calls it service:wiki.</span></label><label class="field"><span class="label">Address</span><input class="input" name="url" type="url" required placeholder="https://wiki.example.com"></label><label class="field"><span class="label">What it is</span><input class="input" name="description" maxlength="200" placeholder="The team's handbook"></label></div><div class="row-end"><span class="label form-spacer" aria-hidden="true">&nbsp;</span><button class="btn btn-primary">{}Add the link</button></div></form></div>"#,
                 tile("link", "accent"),
                 esc(c.csrf),
                 icon("plus")
@@ -157,6 +157,13 @@ mod tests {
         let elsewhere = o.find("Elsewhere").unwrap();
         assert!(o.find("grafana").unwrap() > elsewhere && o.find("pages.fleet").unwrap() < elsewhere, "{o}");
         assert!(o.contains(r#"action="/_/links""#));
+        // The button has an empty label line above it, so it lines up with the inputs, not their labels.
+        assert!(
+            o.contains(
+                r#"<span class="label form-spacer" aria-hidden="true">&nbsp;</span><button class="btn btn-primary">"#
+            ),
+            "{o}"
+        );
         assert!(!o.contains('\u{2014}'));
         let o = page(&snap, &all, &Ctx { can_manage: false, csrf: "tok" });
         assert!(!o.contains("/_/links"), "no forms without the right to manage links");
