@@ -166,9 +166,9 @@ private struct Pulse: View {
 
     private var breathing: some View {
         Circle().fill(colour)
-            // Subtle and slow: the dot breathes, nothing spins or flashes.
-            .opacity(out ? 0.45 : 1)
-            .animation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true), value: out)
+            // Subtle: the dot breathes, nothing spins or flashes.
+            .opacity(out ? 0.72 : 1)
+            .animation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true), value: out)
             .onAppear { out = true }
     }
 }

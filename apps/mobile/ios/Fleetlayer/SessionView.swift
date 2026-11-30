@@ -144,7 +144,7 @@ struct SessionView: View {
                             stopping = false
                         }
                     } label: {
-                        Image(systemName: "stop.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                        Image(systemName: "stop.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(.black)
                             .frame(width: 38, height: 38)
                             .background(Color(.systemGray), in: Circle())
                     }
