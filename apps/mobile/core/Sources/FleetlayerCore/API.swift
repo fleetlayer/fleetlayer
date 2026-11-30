@@ -343,7 +343,10 @@ public struct Client<T: Transport>: Sendable {
         case 409:
             // Only `delivered` means it went in. Anything else (a try still running, a prompt in the way) keeps it.
             let refusal = try? JSONDecoder().decode(Refusal.self, from: answer.body)
-            return refusal?.error == "delivered" ? .delivered : .notYet(refusal?.message)
+            if refusal?.error == "delivered" { return .delivered }
+            // Left in the input line where the node can't check it: nothing more to take back from here.
+            if refusal?.data?.reason == "left_unchecked" { return .clear }
+            return .notYet(refusal?.message)
         default: throw APIError(status: answer.status, body: answer.body) ?? .unreadable
         }
     }
@@ -426,8 +429,12 @@ public enum Interrupted: Equatable, Sendable {
 
 /// A refusal: its code as `{error}`, or a JSON-RPC error's `message`.
 private struct Refusal: Decodable {
+    struct Detail: Decodable {
+        var reason: String?
+    }
     var error: String?
     var message: String?
+    var data: Detail?
 }
 
 private struct Acted: Decodable { var done: String }

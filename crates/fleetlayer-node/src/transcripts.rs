@@ -150,24 +150,7 @@ async fn image_here(
     let who = name.to_string();
     let read = tokio::task::spawn_blocking(move || {
         let home = std::env::var("HOME").unwrap_or_default();
-        let cx = fleetlayer_timeline::Context { format: &format, home: &home, subagent: range.agent_id.is_some() };
-        // The record, redacted as a reader sees it: the path asked for must be one a reader was shown.
-        let one =
-            TranscriptRange { offset: Some(image.at), lines: Some(1), timeline: Some(true), ..Default::default() };
-        // As written, too: redaction can turn one path into another, and that one was never shown by the agent.
-        let mut written = vec![];
-        let record = read_range(Path::new(&transcript), &one, &mut |at: u64, line: &[u8]| {
-            let text = String::from_utf8_lossy(line);
-            written.extend(timeline_line(cx, None, at, &text, line.len() as u64));
-            let (out, _) = scrubber.scrub(&text);
-            timeline_line(cx, None, at, &out, line.len() as u64)
-        })
-        .map_err(|e| format!("reading {who}'s transcript: {e}"))?;
-        if record.offset != image.at || !shows_image(&record.data, &image.path) || !shows_image(&written, &image.path) {
-            return Err(format!("no message at {} in {who} shows {}", image.at, image.path));
-        }
-        tracing::info!(session = %who, path = %image.path, "an image is read by a device");
-        read_image(&image.path, &home, range.offset.unwrap_or(0), range.max)
+        shown_image(Path::new(&transcript), &format, &home, &scrubber, &range, &image, &who)
     })
     .await
     .map_err(|e| RpcError::internal(e.to_string()))?
@@ -184,6 +167,35 @@ async fn image_here(
         skipped: 0,
         epoch: None,
     })
+}
+
+/// The part of `image` that `range` asks for, when the record at `image.at` of this transcript shows it.
+fn shown_image(
+    transcript: &Path,
+    format: &str,
+    home: &str,
+    scrubber: &fleetlayer_secrets::scrub::Scrubber,
+    range: &TranscriptRange,
+    image: &l::ImageAsk,
+    who: &str,
+) -> Result<ImageRead, String> {
+    let cx = fleetlayer_timeline::Context { format, home, subagent: range.agent_id.is_some() };
+    // The record, redacted as a reader sees it: the path asked for must be one a reader was shown.
+    let one = TranscriptRange { offset: Some(image.at), lines: Some(1), timeline: Some(true), ..Default::default() };
+    // As written, too: redaction can turn one path into another, and that one was never shown by the agent.
+    let mut written = vec![];
+    let record = read_range(transcript, &one, &mut |at: u64, line: &[u8]| {
+        let text = String::from_utf8_lossy(line);
+        written.extend(timeline_line(cx, None, at, &text, line.len() as u64));
+        let (out, _) = scrubber.scrub(&text);
+        timeline_line(cx, None, at, &out, line.len() as u64)
+    })
+    .map_err(|e| format!("reading {who}'s transcript: {e}"))?;
+    if record.offset != image.at || !shows_image(&record.data, &image.path) || !shows_image(&written, &image.path) {
+        return Err(format!("no message at {} in {who} shows {}", image.at, image.path));
+    }
+    tracing::info!(session = %who, path = %image.path, "an image is read by a device");
+    read_image(&image.path, home, range.offset.unwrap_or(0), range.max)
 }
 
 /// Whether one of these timeline items (one a line) is an assistant's message with a line that shows `path`.
@@ -1235,6 +1247,49 @@ mod tests {
         assert_eq!(l::image_type(b"<svg xmlns"), None);
         assert_eq!(l::image_type(b"RIFF\x10\0\0\0WAVE"), None);
         assert_eq!(l::image_type(b""), None);
+    }
+
+    /// Through the transcript: a subagent's own conversation shows its images, a record is found only at its start,
+    /// the person's own line shows nothing, and a path that redaction changed is refused both ways.
+    #[test]
+    fn an_image_is_found_through_the_record_that_shows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let png: Vec<u8> = [&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..], &[7u8; 100]].concat();
+        let secret = "tok_9f8e7d6c5b4a";
+        std::fs::create_dir(dir.path().join(secret)).unwrap();
+        let (plain, hidden) = (dir.path().join("shot.png"), dir.path().join(secret).join("shot.png"));
+        std::fs::write(&plain, &png).unwrap();
+        std::fs::write(&hidden, &png).unwrap();
+        let (plain, hidden) = (plain.to_str().unwrap(), hidden.to_str().unwrap());
+        let record = |kind: &str, text: &str| {
+            format!(
+                "{}\n",
+                json!({"type": kind, "message": {"role": kind, "content": [{"type": "text", "text": text}]}})
+            )
+        };
+        let first = record("user", &format!("![mine]({plain})"));
+        let second = record("assistant", &format!("![shot]({plain})\n![inside]({hidden})"));
+        let transcript = dir.path().join("agent-a1.jsonl");
+        std::fs::write(&transcript, format!("{first}{second}")).unwrap();
+        let s = fleetlayer_secrets::Secret { reference: "op://v/i/f".into(), value: secret.into() };
+        let scrubber = fleetlayer_secrets::scrub::Scrubber::new(std::slice::from_ref(&s));
+        let at = first.len() as u64;
+        let ask = |agent: Option<&str>, at: u64, path: &str| {
+            let range = TranscriptRange { agent_id: agent.map(str::to_string), ..Default::default() };
+            let image = l::ImageAsk { at, path: path.into() };
+            shown_image(&transcript, "claude-jsonl", "", &scrubber, &range, &image, "api").map(|r| r.data)
+        };
+        // The session's own conversation and a subagent's (read with its agentId) both show theirs.
+        assert_eq!(ask(None, at, plain).unwrap(), png);
+        assert_eq!(ask(Some("a1"), at, plain).unwrap(), png);
+        // Only at the record's start, and never the person's own line.
+        assert!(ask(None, at + 1, plain).is_err());
+        assert!(ask(None, 0, plain).is_err());
+        // The path with a secret in it: a reader was shown another path, so neither is served.
+        let (shown, _) = scrubber.scrub(hidden);
+        assert_ne!(shown, hidden);
+        assert!(ask(None, at, hidden).unwrap_err().contains("no message"));
+        assert!(ask(None, at, &shown).unwrap_err().contains("no message"));
     }
 
     #[test]

@@ -80,6 +80,7 @@ public enum SendOutcome: Equatable, Sendable {
         struct Body: Decodable {
             struct Typed: Decodable {
                 var typed: String?
+                var reason: String?
             }
             var error: String?
             var message: String?
@@ -95,6 +96,9 @@ public enum SendOutcome: Equatable, Sendable {
             case "outcome_unknown": self = .outcomeUnknown
             // Busy (it's working, or blocked on a prompt): nothing was typed.
             case "left_gone": self = .leftGone(String(text.prefix(300)))
+            // In the input line as a pasted block the node can't check: it will never enter it or take it back
+            // itself, so trying again is no use until the person has looked at the terminal.
+            case _ where parsed?.data?.reason == "left_unchecked": self = .leftGone(String(text.prefix(300)))
             // Not delivered yet (it's blocked on a prompt, someone is typing in it, the screen changed).
             default: self = .tryLater(text.isEmpty ? nil : String(text.prefix(200)), left: parsed?.data?.typed == "left")
             }

@@ -331,3 +331,20 @@ private final class Line: @unchecked Sendable {
         await #expect(throws: APIError.self) { _ = try await limited.image("api@laptop", shown, in: item) }
     }
 }
+
+@Suite struct ALeftMessageTheNodeCantCheck {
+    let body = #"{"code":-32012,"message":"it's in the input line as a pasted block","data":{"typed":"left","reason":"left_unchecked"}}"#
+
+    @Test func stopsBeingTriedAndIsShown() {
+        #expect(SendOutcome(status: 409, body: Data(body.utf8)) == .leftGone("it's in the input line as a pasted block"))
+        // Behind a prompt it's still on its way: tried again.
+        let prompt = #"{"code":-32012,"message":"behind a prompt","data":{"typed":"left","reason":"prompt"}}"#
+        #expect(SendOutcome(status: 409, body: Data(prompt.utf8)) == .tryLater("behind a prompt", left: true))
+    }
+
+    @Test func isSimplyRemovedWhenDeleted() async throws {
+        let body = body
+        let client = Client(Scripted { _ in (409, body) })
+        #expect(try await client.withdraw("api@laptop", messageId: "m1") == .clear)
+    }
+}

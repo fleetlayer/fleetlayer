@@ -1815,6 +1815,64 @@ mod tests {
             assert!(e.message.contains("may not read"), "{}", e.message);
         }
 
+        /// An image is its conversation's to read: refused without `read` before the node hears of it, and refused
+        /// when the session the node answered for goes by a name the person may not read. Never through an agent's
+        /// read.
+        #[tokio::test]
+        async fn an_image_is_read_only_by_someone_who_may_read_the_session_under_every_name() {
+            let (app, home) = fleet().await;
+            let mut ids = vec![];
+            for handle in ["nathan", "dana"] {
+                let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+                let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+                let who = crate::people::Redeemer::New { display_name: handle };
+                ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+            }
+            let owner = crate::people::Owner::Person(ids[0].clone());
+            crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            let range = || l::TranscriptRange {
+                image: Some(l::ImageAsk { at: 0, path: "/tmp/shot.png".into() }),
+                ..Default::default()
+            };
+
+            let e =
+                read_transcript_as_person(&app, "default", "person:dana", "review@home", range()).await.unwrap_err();
+            assert!(e.message.contains("person:dana may not read"), "{}", e.message);
+            assert!(home.served.lock().await.is_empty(), "nothing reaches the node for someone who may not read");
+
+            read_transcript_as_person(&app, "default", "person:nathan", "review@home", range()).await.unwrap();
+            let served = home.served.lock().await.clone();
+            assert_eq!((served.len(), &served[0]["image"]["path"]), (1, &json!("/tmp/shot.png")));
+
+            // The session the node read is also the tab `private`, which a rule keeps from him.
+            crate::db::replace_sessions(
+                &app.db,
+                "default",
+                "home",
+                &[json!({"sessionId": "s1", "meta": {"tab": "private"}})],
+            )
+            .await
+            .unwrap();
+            let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"person:nathan\", can: read, to: [\"private@home\"] }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            let e = read_transcript_as_person(&app, "default", "person:nathan", "s1@home", range()).await.unwrap_err();
+            assert!(e.message.contains("may not read"), "{}", e.message);
+
+            // An agent's read of another node's transcript can't carry an image.
+            let before = home.served.lock().await.len();
+            let r = l::TranscriptRead {
+                node: "home".into(),
+                session: "review".into(),
+                range: range(),
+                caller: "planning".into(),
+                justification: None,
+            };
+            let e = read_transcript(&app, "default", "laptop", r).await.unwrap_err();
+            assert!(e.message.contains("person's device"), "{}", e.message);
+            assert_eq!(home.served.lock().await.len(), before);
+        }
+
         /// Each search scans a node's disk: one caller gets ten a minute.
         #[tokio::test]
         async fn transcript_searches_are_rate_limited_per_caller() {
