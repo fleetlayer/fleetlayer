@@ -19,8 +19,10 @@ struct SessionsView: View {
                     .foregroundStyle(.secondary)
                 }
                 ForEach(model.sections) { section in
+                    let key = "\(model.settings.grouping.rawValue):\(section.id)"
+                    let folded = section.title != nil && model.settings.collapsed.contains(key)
                     Section {
-                        ForEach(section.sessions) { session in
+                        ForEach(folded ? [] : section.sessions) { session in
                             NavigationLink(value: session.id) {
                                 SessionRow(session: session, now: now, showsNode: model.settings.grouping == .none)
                             }
@@ -46,7 +48,29 @@ struct SessionsView: View {
                             }
                         }
                     } header: {
-                        if let title = section.title { Text(title) }
+                        if let title = section.title {
+                            Button {
+                                if folded { model.settings.collapsed.remove(key) } else { model.settings.collapsed.insert(key) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .rotationEffect(.degrees(folded ? 0 : 90))
+                                    Text(title)
+                                    Spacer()
+                                    if folded {
+                                        // Folded shut, it still says how much is in it and whether anything waits.
+                                        if section.sessions.contains(where: { $0.status == .blocked }) {
+                                            MarkView(mark: .needsYou, size: 9)
+                                        }
+                                        Text("\(section.sessions.count)").monospacedDigit()
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint(folded ? "Expand" : "Collapse")
+                        }
                     }
                 }
             }

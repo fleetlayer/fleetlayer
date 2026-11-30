@@ -21,9 +21,11 @@ public struct ViewSettings: Codable, Equatable, Sendable {
     /// Nothing moves: no pulse, no sheen, no sliding rows or screens. Apart from the system's Reduce Motion, which only
     /// swaps large movement for a fade.
     public var still = false
+    /// The groups folded shut, each as `<grouping>:<its heading>`.
+    public var collapsed: Set<String> = []
 
     private enum CodingKeys: String, CodingKey {
-        case grouping, order, mode, modes, justFinished, working, colours, expandTools, still
+        case grouping, order, mode, modes, justFinished, working, colours, expandTools, still, collapsed
     }
 
     public init() {}
@@ -41,6 +43,7 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         colours = read(.colours, MarkColours())
         expandTools = read(.expandTools, false)
         still = read(.still, false)
+        collapsed = read(.collapsed, [])
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -53,6 +56,7 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         try c.encode(colours, forKey: .colours)
         try c.encode(expandTools, forKey: .expandTools)
         try c.encode(still, forKey: .still)
+        try c.encode(collapsed.sorted(), forKey: .collapsed)
         // Written even when nil: a missing key means the default, a minute.
         if let justFinished {
             try c.encode(justFinished, forKey: .justFinished)
