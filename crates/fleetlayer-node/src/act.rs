@@ -393,24 +393,39 @@ async fn type_in(
              started typing there): Enter wasn't pressed and {what}, so look at the session"
         )));
     }
+    // The box holds exactly our text now. Whatever stops the say from here takes it back out first (while it still
+    // reads as ours and no prompt shows), so a say that didn't go in never leaves text that blocks the next one.
+    let stop = |why: String| async move {
+        let cleared = take_back(node, peer, session, text).await;
+        let what = if cleared { "it was taken out again" } else { "it's still in the input box: look at the session" };
+        Err(busy(format!("{why}, so Enter wasn't pressed and {what}")))
+    };
     // Working (when it began, or now: a turn may have started while the text went in): it has to still offer to be
-    // interrupted below its box (no prompt took over), unless the registry says it's idle. Then the registry once
-    // more, and the time, right before Enter.
+    // interrupted below its box (no prompt took over). When it doesn't, the turn may have ended while the text went
+    // in, the ordinary idle case: read the screen once more, and go on only if the box still holds exactly our text
+    // and no menu shows. Then the registry once more, and the time, right before Enter.
     let now = node.registry.get(&session.session_id).await;
     let working_now = now.as_ref().is_some_and(|s| s.meta.status == Some(ext::Status::Working));
-    if working || working_now {
-        let idle_now = now.as_ref().is_some_and(|s| {
-            matches!(s.meta.status, Some(ext::Status::Idle | ext::Status::Done)) && s.meta.blocked_prompt().is_none()
-        });
-        if !idle_now && !offers_interrupt(&shown, harness) {
+    if (working || working_now) && !offers_interrupt(&shown, harness) {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let again = screen(peer, session.manager_session_id(), true).await?;
+        if menu_showing(&again) {
             return Err(busy(format!(
-                "{name} stopped showing that it's working while the text went in, so Enter wasn't pressed: look at \
-                 the session (the text is in its input box)"
+                "a prompt or menu showed in {name} while typing, so Enter wasn't pressed and nothing else was: look \
+                 at the session"
             )));
         }
+        if !input_line(&again).as_deref().is_some_and(read) {
+            return stop(format!("{name}'s screen changed while the text went in")).await;
+        }
     }
-    no_prompt_now(node, &session.session_id, name).await?;
-    in_time(deadline, name)?;
+    if let Err(e) = no_prompt_now(node, &session.session_id, name).await {
+        // A prompt shows: nothing more is pressed, the text stays where it is.
+        return Err(RpcError::new(e.code, format!("{} (what was typed is still in its input box)", e.message)));
+    }
+    if std::time::Instant::now() > deadline {
+        return stop(format!("this took too long in {name}")).await;
+    }
     peer.request_within::<_, Value>(
         ext::method::SESSION_KEYS,
         &keys(vec![KeyStep::Key("enter".into())]),
@@ -418,6 +433,24 @@ async fn type_in(
     )
     .await?;
     Ok(())
+}
+
+/// Take `text` back out of the session's input box: one backspace per character, only while the box reads as exactly
+/// that text (not a paste's placeholder, not someone's typing beside it), no menu shows and no prompt waits. True when
+/// it went.
+async fn take_back(node: &Node, peer: &fleetlayer_plugin::Peer, session: &Session, text: &str) -> bool {
+    let name = session.tab().unwrap_or(&session.session_id);
+    let Ok(shown) = screen(peer, session.manager_session_id(), true).await else { return false };
+    let exact = input_line(&shown).is_some_and(|l| squashed(&l) == squashed(text));
+    let Some(n) = backspaces(text).filter(|n| *n <= 2000) else { return false };
+    if !exact || menu_showing(&shown) || no_prompt_now(node, &session.session_id, name).await.is_err() {
+        return false;
+    }
+    let back = ext::SessionKeys {
+        session_id: session.manager_session_id().to_string(),
+        steps: vec![KeyStep::Key(vec!["backspace"; n].join(" "))],
+    };
+    peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &back, Duration::from_secs(10)).await.is_ok()
 }
 
 /// Refuse when the session, as the registry knows it now (not as it was when the act began), waits on a prompt.
@@ -1404,6 +1437,11 @@ mod live_tests {
             .collect()
     }
 
+    /// The one key step that takes `n` characters back.
+    fn back(n: usize) -> String {
+        format!("key:{}", vec!["backspace"; n].join(" "))
+    }
+
     fn soon() -> std::time::Instant {
         std::time::Instant::now() + Duration::from_secs(25)
     }
@@ -1444,12 +1482,23 @@ mod live_tests {
         assert_eq!(e.code, code::BUSY);
         assert_eq!(keys(&fake), ["text:and the footer"]);
 
-        // The footer stopped offering an interrupt (something else took the screen): no Enter.
-        let (node, fake, peer, s) =
-            setup(Status::Working, None, &[working("❯ "), screen_with("❯ and the footer", "")]).await;
+        // The footer stopped offering an interrupt and the screen then changed under the text: no Enter, and the
+        // text comes back out while the box still reads as exactly it.
+        let (node, fake, peer, s) = setup(
+            Status::Working,
+            None,
+            &[
+                working("❯ "),
+                screen_with("❯ and the footer", ""),
+                screen_with("❯ and the footer!", ""),
+                screen_with("❯ and the footer", ""),
+            ],
+        )
+        .await;
         let e = type_in(&node, &peer, &s, "and the footer", true, soon()).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
-        assert!(!keys(&fake).contains(&"key:enter".to_string()));
+        assert!(e.message.contains("taken out again"), "{}", e.message);
+        assert_eq!(keys(&fake), ["text:and the footer".to_string(), back(14)]);
 
         // A command is never typed while it works.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
@@ -1481,6 +1530,42 @@ mod live_tests {
             assert_eq!(interrupt(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
             assert!(keys(&fake).is_empty());
         }
+    }
+
+    /// Seen on 30 Nov 2026: the turn ended while the text went in, the footer lost its hint before the registry
+    /// heard, and the say was refused with the text left in the box, so every later say was "someone is typing".
+    #[tokio::test]
+    async fn a_turn_that_ends_while_the_text_goes_in_is_the_ordinary_idle_case() {
+        let idle = |input: &str| screen_with(input, "");
+        let (node, fake, peer, s) =
+            setup(Status::Working, None, &[working("❯ "), idle("❯ look at the footer"), idle("❯ look at the footer")])
+                .await;
+        type_in(&node, &peer, &s, "look at the footer", true, soon()).await.unwrap();
+        assert_eq!(keys(&fake), ["text:look at the footer", "key:enter"]);
+    }
+
+    /// A say that stops before Enter takes its own text back out, so it never blocks the next one; text that isn't
+    /// exactly ours any more is left alone.
+    #[tokio::test]
+    async fn a_say_that_stops_before_enter_takes_its_text_back() {
+        // Past its deadline once the text is in: taken back.
+        let typed = working("❯ the footer");
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), typed.clone(), typed]).await;
+        let late = std::time::Instant::now() + Duration::from_millis(300);
+        let e = type_in(&node, &peer, &s, "the footer", true, late).await.unwrap_err();
+        assert!(e.message.contains("taken out again"), "{}", e.message);
+        assert_eq!(keys(&fake), ["text:the footer".to_string(), back(10)]);
+
+        // Someone added to it in the meantime: left as it is.
+        let (node, fake, peer, s) = setup(
+            Status::Working,
+            None,
+            &[working("❯ "), screen_with("❯ the footer", ""), screen_with("❯ the footer and more", "")],
+        )
+        .await;
+        let e = type_in(&node, &peer, &s, "the footer", true, soon()).await.unwrap_err();
+        assert!(e.message.contains("still in the input box"), "{}", e.message);
+        assert_eq!(keys(&fake), ["text:the footer"]);
     }
 
     #[tokio::test]

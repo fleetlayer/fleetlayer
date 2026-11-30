@@ -23,6 +23,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fix: a say that didn't go in no longer blocks the next one.** When a session's turn ended while a say was being
+  typed, the say was refused and its text stayed in the input box, so every later say was refused as "someone is
+  typing". Now that case is an ordinary say, and a say that stops before Enter takes its own text back out.
 - **The mark's blue is lighter and calmer** (`#7eb9e2` in place of `#4f7ff5`): the site, the dashboard, the sign-in
   pages, the favicons and the iOS app icon. Its shape is unchanged.
 
