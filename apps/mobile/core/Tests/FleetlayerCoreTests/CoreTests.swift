@@ -81,6 +81,11 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         // Pictures alone, and a message that only talks about pictures.
         #expect(spoken("Picture (kept for 30 days):[Image #1]") == "")
         #expect(spoken("Picture (kept for 30 days): where?") == "Picture (kept for 30 days): where?")
+        // What a node types now, without the days.
+        #expect(spoken("Look at this\nPicture:[Image #12]") == "Look at this")
+        #expect(spoken("Two\nPictures:[Image #3] [Image #4]") == "Two")
+        #expect(spoken("Picture:[Image #1]") == "")
+        #expect(spoken("Here is the\nPicture:") == "Here is the\nPicture:")
         #expect(spoken("From the phone: hello") == "hello")
     }
 }

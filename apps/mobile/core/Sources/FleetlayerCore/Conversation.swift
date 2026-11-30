@@ -34,9 +34,10 @@ public func spoken(_ text: String) -> String {
         text = String(text.dropFirst(prefix.count))
         break
     }
-    // The line a node types after the words of a message that came with pictures
-    // (`Picture (kept for 30 days):[Image #12]`): the pictures themselves are shown, not this.
-    if text.hasSuffix("]") || text.hasSuffix(":"), let line = text.range(of: "(^|\\n)Pictures? \\(kept for \\d+ days\\):(\\s*\\[Image #\\d+\\])*\\s*$", options: .regularExpression) {
+    // The line a node types after the words of a message that came with pictures (`Picture:[Image #12]`; older
+    // nodes typed `Picture (kept for 30 days):[Image #12]`): the pictures themselves are shown, not this.
+    let typed = "(^|\\n)Pictures?(:(\\s*\\[Image #\\d+\\])+| \\(kept for \\d+ days\\):(\\s*\\[Image #\\d+\\])*)\\s*$"
+    if text.hasSuffix("]") || text.hasSuffix(":"), let line = text.range(of: typed, options: .regularExpression) {
         text = String(text[..<line.lowerBound])
     }
     return text
