@@ -240,11 +240,72 @@ public struct Fleet: Decodable, Equatable, Sendable {
     public var sessions: [Session]
     /// Names what this fleet shows; passed back as `unless` to wait for the next change.
     public var etag: String?
+    /// How the person likes it shown, the same on all their devices; nil until they've saved one.
+    public var view: FleetView?
+    public var viewRev: Int?
 
-    public init(nodes: [Node] = [], sessions: [Session] = []) {
+    public init(nodes: [Node] = [], sessions: [Session] = [], view: FleetView? = nil, viewRev: Int? = nil) {
         self.nodes = nodes
         self.sessions = sessions
+        self.view = view
+        self.viewRev = viewRev
     }
+}
+
+/// A small square beside a session's or a group's name: one or two characters, or an icon from the set every client
+/// has, on a colour.
+public struct SessionIcon: Codable, Equatable, Sendable {
+    public var text: String?
+    public var icon: String?
+    public var colour: HexColour?
+
+    public init(text: String? = nil, icon: String? = nil, colour: HexColour? = nil) {
+        self.text = text
+        self.icon = icon
+        self.colour = colour
+    }
+}
+
+/// One of the person's own groups of sessions.
+public struct ViewGroup: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var label: String
+    public var icon: SessionIcon?
+    /// Sessions by address (`<tab or ID>@<node>`), so a session keeps its group across restarts.
+    public var sessions: [String]
+
+    public init(id: String, label: String, icon: SessionIcon? = nil, sessions: [String] = []) {
+        self.id = id
+        self.label = label
+        self.icon = icon
+        self.sessions = sessions
+    }
+}
+
+/// How one person likes their fleet shown: an icon for a session, their own groups. Kept on the control plane.
+public struct FleetView: Codable, Equatable, Sendable {
+    public var icons: [String: SessionIcon]
+    public var groups: [ViewGroup]
+
+    public init(icons: [String: SessionIcon] = [:], groups: [ViewGroup] = []) {
+        self.icons = icons
+        self.groups = groups
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        icons = (try? c.decodeIfPresent([String: SessionIcon].self, forKey: .icons)) ?? [:]
+        groups = (try? c.decodeIfPresent([ViewGroup].self, forKey: .groups)) ?? []
+    }
+
+    /// Puts a session in a group (nil: in none). It's in one group at most.
+    public mutating func move(_ session: String, to group: String?) {
+        for i in groups.indices { groups[i].sessions.removeAll { $0 == session } }
+        if let group, let i = groups.firstIndex(where: { $0.id == group }) { groups[i].sessions.append(session) }
+    }
+
+    /// The group a session is in.
+    public func group(of session: String) -> ViewGroup? { groups.first { $0.sessions.contains(session) } }
 }
 
 /// A timeline item's ID: `<byte offset of its record>.<its place in the record>`. Items sort by it.

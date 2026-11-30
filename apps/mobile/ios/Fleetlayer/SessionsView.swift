@@ -5,6 +5,7 @@ struct SessionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
     @State private var choosingView = false
+    @State private var iconFor: Session?
     @State private var now = Date.now
 
     var body: some View {
@@ -25,6 +26,32 @@ struct SessionsView: View {
                         ForEach(folded ? [] : section.sessions) { session in
                             NavigationLink(value: session.id) {
                                 SessionRow(session: session, now: now, showsNode: model.settings.grouping == .none)
+                            }
+                            .contextMenu {
+                                Button {
+                                    iconFor = session
+                                } label: {
+                                    Label("Icon", systemImage: "app.badge")
+                                }
+                                if model.settings.grouping == .custom, !model.view.groups.isEmpty {
+                                    let address = session.address
+                                    let current = model.view.group(of: address)?.id
+                                    Menu {
+                                        ForEach(model.view.groups) { group in
+                                            Button {
+                                                model.changeView { $0.move(address, to: group.id) }
+                                            } label: {
+                                                if group.id == current { Label(group.label, systemImage: "checkmark") } else { Text(group.label) }
+                                            }
+                                        }
+                                        if current != nil {
+                                            Divider()
+                                            Button("Ungrouped") { model.changeView { $0.move(address, to: nil) } }
+                                        }
+                                    } label: {
+                                        Label("Move to group", systemImage: "folder")
+                                    }
+                                }
                             }
                             .swipeActions(edge: .leading) {
                                 Button {
@@ -56,6 +83,7 @@ struct SessionsView: View {
                                     Image(systemName: "chevron.right")
                                         .font(.caption2.weight(.semibold))
                                         .rotationEffect(.degrees(folded ? 0 : 90))
+                                    if let icon = section.icon { IconSquare(icon: icon, size: 18) }
                                     Text(title)
                                     Spacer()
                                     if folded {
@@ -84,6 +112,12 @@ struct SessionsView: View {
             }
             .navigationTitle("Sessions")
             .navigationDestination(for: String.self) { SessionView(id: $0) }
+            .sheet(item: $iconFor) { session in
+                let address = session.address
+                IconEditor(title: session.name, icon: model.view.icons[address]) { icon in
+                    model.changeView { $0.icons[address] = icon }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -116,6 +150,9 @@ private struct SessionRow: View {
         let mark = statusMark(session, now: now, justFinished: model.settings.justFinished)
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             MarkView(mark: mark).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+            if let icon = model.view.icons[session.address] {
+                IconSquare(icon: icon, size: 26).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 7 }
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(session.name)
@@ -157,6 +194,10 @@ private struct ViewSheet: View {
                     choice("Machine", grouping == .machine) { grouping = .machine }
                     choice("Node", grouping == .node) { grouping = .node }
                     choice("None", grouping == .none) { grouping = .none }
+                    choice("Custom", grouping == .custom) { grouping = .custom }
+                    if grouping == .custom {
+                        NavigationLink("Groups") { GroupsEditor() }
+                    }
                 }
                 Section("Order") {
                     choice("Default", order == .manager) { order = .manager }

@@ -45,6 +45,13 @@ final class AppModel {
 
     private var client: Client<Network>?
     private var sender: Sender<Network>?
+    /// A change to the person's view that the control plane hasn't confirmed yet: shown at once, whatever the fleet's
+    /// next answer still says.
+    private var pendingView: FleetView? { didSet { if pendingView != oldValue { rearrange() } } }
+    private var savingView: Task<Void, Never>?
+    /// How the person likes their fleet shown: icons and their own groups, the same on all their devices.
+    var view: FleetView { pendingView ?? fleet.view ?? FleetView() }
+
     /// Each session's subagents, as last heard.
     private(set) var subagents: [String: [Subagent]] = [:]
     private var following: Task<Void, Never>?
@@ -141,7 +148,8 @@ final class AppModel {
 
     private func rearrange() {
         sections = arrange(
-            fleet.sessions.filter(\.running), nodes: fleet.nodes, grouping: settings.grouping, order: settings.order)
+            fleet.sessions.filter(\.running), nodes: fleet.nodes, grouping: settings.grouping, order: settings.order,
+            view: view)
     }
 
     func mark(_ session: Session, read: Bool? = nil, muted: Bool? = nil) {
@@ -205,6 +213,37 @@ final class AppModel {
     func loadSubagents(_ session: Session) async {
         guard let client, let list = try? await client.subagents(session.address) else { return }
         if subagents[session.id] != list { subagents[session.id] = list }
+    }
+
+    /// Changes the person's view: on screen at once, then saved; when another device changed it meanwhile, the
+    /// change is made again on top of theirs.
+    func changeView(_ change: @escaping @MainActor (inout FleetView) -> Void) {
+        var new = view
+        change(&new)
+        guard new != view else { return }
+        pendingView = new
+        let previous = savingView
+        savingView = Task {
+            await previous?.value
+            guard let client else { return }
+            var sending = new
+            for _ in 0..<3 {
+                do throws(APIError) {
+                    let kept = try await client.putView(sending, rev: fleet.viewRev ?? 0)
+                    fleet.view = kept.view
+                    fleet.viewRev = kept.rev
+                    break
+                } catch {
+                    guard case .conflict = error, let theirs = try? await client.view() else { break }
+                    fleet.view = theirs.view
+                    fleet.viewRev = theirs.rev
+                    sending = theirs.view
+                    change(&sending)
+                }
+            }
+            // A later change is still on its way: it keeps showing until its own save ends.
+            if pendingView == new { pendingView = nil }
+        }
     }
 
     // MARK: Outbox

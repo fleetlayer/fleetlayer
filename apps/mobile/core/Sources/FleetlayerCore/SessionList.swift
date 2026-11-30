@@ -3,6 +3,8 @@ import Foundation
 /// How the Sessions list is grouped. The person chooses; the choice is kept on the phone.
 public enum Grouping: String, Codable, Sendable, CaseIterable {
     case machine, node, none
+    /// The person's own groups.
+    case custom
 }
 
 /// How sessions are ordered inside a group.
@@ -18,12 +20,17 @@ public enum SessionOrder: String, Codable, Sendable, CaseIterable {
 public struct SessionSection: Equatable, Sendable, Identifiable {
     public var title: String?
     public var sessions: [Session]
+    /// One of the person's own groups: its ID and icon.
+    public var group: String?
+    public var icon: SessionIcon?
 
-    public var id: String { title ?? "" }
+    public var id: String { group.map { "group:\($0)" } ?? title ?? "" }
 
-    public init(title: String?, sessions: [Session]) {
+    public init(title: String?, sessions: [Session], group: String? = nil, icon: SessionIcon? = nil) {
         self.title = title
         self.sessions = sessions
+        self.group = group
+        self.icon = icon
     }
 }
 
@@ -33,7 +40,7 @@ private func byName(_ a: String, _ b: String) -> ComparisonResult {
 
 /// The sessions arranged for the list. Groups come in name order, so the list keeps its shape as statuses change.
 public func arrange(
-    _ sessions: [Session], nodes: [Node], grouping: Grouping, order: SessionOrder
+    _ sessions: [Session], nodes: [Node], grouping: Grouping, order: SessionOrder, view: FleetView? = nil
 ) -> [SessionSection] {
     let machines = Dictionary(nodes.map { ($0.name, $0.machine ?? $0.name) }, uniquingKeysWith: { a, _ in a })
     func before(_ a: Session, _ b: Session) -> Bool {
@@ -54,6 +61,20 @@ public func arrange(
     }
     let sorted = sessions.sorted(by: before)
     guard grouping != .none else { return sorted.isEmpty ? [] : [SessionSection(title: nil, sessions: sorted)] }
+    if grouping == .custom {
+        // The person's groups in their order, each shown even when empty (it's somewhere to move a session to); the
+        // rest come last under one heading.
+        let groups = view?.groups ?? []
+        var placed = Set<String>()
+        var out = groups.map { group in
+            let wanted = Set(group.sessions)
+            let mine = sorted.filter { wanted.contains($0.address) && placed.insert($0.id).inserted }
+            return SessionSection(title: group.label, sessions: mine, group: group.id, icon: group.icon)
+        }
+        let rest = sorted.filter { !placed.contains($0.id) }
+        if !rest.isEmpty { out.append(SessionSection(title: groups.isEmpty ? nil : "Ungrouped", sessions: rest)) }
+        return out
+    }
     let groups = Dictionary(grouping: sorted) { s in
         grouping == .node ? s.node : machines[s.node] ?? s.node
     }

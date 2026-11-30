@@ -122,6 +122,17 @@ extension APIRequest {
     }
 
     /// Marks a session read or unread (until it next changes status), or muted.
+    public static let view = APIRequest(path: "v1/me/view")
+
+    /// Replaces the person's view; `rev` is the one this change was made from.
+    public static func putView(_ view: FleetView, rev: Int?) -> APIRequest {
+        struct Body: Encodable {
+            var view: FleetView
+            var rev: Int?
+        }
+        return APIRequest(method: "PUT", path: "v1/me/view", body: json(Body(view: view, rev: rev)))
+    }
+
     public static func mark(_ session: Session, read: Bool? = nil, muted: Bool? = nil) -> APIRequest {
         struct Body: Encodable {
             var node: String
@@ -219,6 +230,13 @@ public struct Client<T: Transport>: Sendable {
         return value
     }
 
+    public func view() async throws(APIError) -> ViewAnswer { try await get(ViewAnswer.self, .view) }
+
+    /// Saves the person's view. `.conflict` when another device changed it since `rev`: read it and try again.
+    public func putView(_ view: FleetView, rev: Int?) async throws(APIError) -> ViewAnswer {
+        try await get(ViewAnswer.self, .putView(view, rev: rev))
+    }
+
     public func me() async throws(APIError) -> Me { try await get(Me.self, .me) }
     public func fleet() async throws(APIError) -> Fleet { try await get(Fleet.self, .fleet) }
 
@@ -229,7 +247,7 @@ public struct Client<T: Transport>: Sendable {
         let answer = try await get(FleetAnswer.self, .fleet(unless: etag, wait: wait))
         if answer.unchanged == true { return nil }
         guard let nodes = answer.nodes, let sessions = answer.sessions else { throw .unreadable }
-        var fleet = Fleet(nodes: nodes, sessions: sessions)
+        var fleet = Fleet(nodes: nodes, sessions: sessions, view: answer.view, viewRev: answer.viewRev)
         fleet.etag = answer.etag
         return fleet
     }
@@ -297,6 +315,14 @@ private struct FleetAnswer: Decodable {
     var etag: String?
     var nodes: [Node]?
     var sessions: [Session]?
+    var view: FleetView?
+    var viewRev: Int?
+}
+
+/// `GET` and `PUT /v1/me/view`.
+public struct ViewAnswer: Decodable, Equatable, Sendable {
+    public var rev: Int
+    public var view: FleetView
 }
 private struct MarkAnswer: Decodable { var mark: SessionMark }
 private struct DevicesAnswer: Decodable { var devices: [Device] }

@@ -61,6 +61,19 @@ private func body(_ request: APIRequest) -> String {
                 == #"{"answers":[{"pick":2},{"picks":[1,3]},{"text":"later"}],"prompt":"p1","to":"planning@server"}"#)
         #expect(APIRequest.interrupt("planning@server").path == "v1/sessions/interrupt" && body(.interrupt("planning@server")) == #"{"to":"planning@server"}"#)
         #expect(APIRequest.sendNow("planning@server").path == "v1/sessions/send-now" && body(.sendNow("planning@server")) == #"{"to":"planning@server"}"#)
+        let own = FleetView(icons: ["planning@server": SessionIcon(text: "$", colour: HexColour("#2dd4bf"))], groups: [ViewGroup(id: "g1", label: "Work")])
+        #expect(
+            body(.putView(own, rev: 3))
+                == ##"{"rev":3,"view":{"groups":[{"id":"g1","label":"Work","sessions":[]}],"icons":{"planning@server":{"colour":"#2dd4bf","text":"$"}}}}"##)
+        var moved = own
+        moved.groups.append(ViewGroup(id: "g2", label: "Home", sessions: ["planning@server"]))
+        moved.move("planning@server", to: "g1")
+        #expect(moved.groups.map(\.sessions) == [["planning@server"], []] && moved.group(of: "planning@server")?.id == "g1")
+        moved.move("planning@server", to: nil)
+        #expect(moved.group(of: "planning@server") == nil)
+        let custom = arrange([planning], nodes: [], grouping: .custom, order: .alphabetical, view: own)
+        #expect(custom.map(\.title) == ["Work", "Ungrouped"] && custom.map(\.sessions.count) == [0, 1] && custom[0].id == "group:g1")
+        #expect(arrange([planning], nodes: [], grouping: .custom, order: .alphabetical, view: nil).map(\.title) == [nil])
         #expect(APIRequest.subagents("planning@server").path == "v1/sessions/subagents")
         let now = Date(timeIntervalSince1970: 1_796_000_000)
         let at = { (ago: TimeInterval) in ISO8601DateFormatter().string(from: now.addingTimeInterval(-ago)) }
