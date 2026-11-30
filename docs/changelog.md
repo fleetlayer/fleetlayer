@@ -25,7 +25,7 @@ Most releases need only the installer or a node's own update. These need more, o
 
 - **Stop, queued messages and Send now.** A person can stop an agent's turn from anywhere, as Esc in its terminal
   would: `POST /v1/sessions/interrupt` (the phone's and pages chat's Stop button, checked as their `attach`) or
-  `fleetlayer session interrupt` (`start` from another node). It presses only while the agent works and shows its
+  `fleetlayer session interrupt` (a new verb, `interrupt`, from another node, asked for each press by default). It presses only while the agent works and shows its
   interrupt hint, never at a prompt, menu or while someone is typing, and answers once the session is idle, so a
   waiting message goes straight after. A say while Claude Code works now goes in and is queued by Claude Code, as
   what you type ahead in its terminal is; the queue shows on the session as `meta.queued` (followed in the

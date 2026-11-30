@@ -1196,29 +1196,8 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, Json(s): 
         }
         return Ok(Json(serde_json::to_value(done.map_err(rpc_status)?).unwrap_or_default()));
     }
-    let token = bearer(&headers).ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
-    let (tenant, scope, name) = db::token_info(&app.db, token)
-        .await
-        .map_err(internal)?
-        .ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
-    if !matches!(scope.as_str(), "delegate" | "speak") || tenant != DEFAULT_TENANT {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "only a person says something in a session: a delegate token acting for them is needed".into(),
-        ));
-    }
-    let Some(person) = headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) else {
-        return Err((StatusCode::FORBIDDEN, "a delegate token acts for a person: send Fleetlayer-Person".into()));
-    };
-    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
-    let t = fleet.tenant(DEFAULT_TENANT).ok_or((StatusCode::NOT_FOUND, "no tenant".to_string()))?;
-    let Some(handle) = t.handles.get(person).cloned() else {
-        return Err((StatusCode::FORBIDDEN, format!("{person} isn't a member of the tenant")));
-    };
-    tracing::info!(person = %handle, token = %name, to = %s.to, "a person says something in a session");
-    let done = crate::route::say_as_person(&app, &tenant, &format!("person:{handle}"), &s.to, &s.text)
-        .await
-        .map_err(rpc_status)?;
+    let (tenant, who) = acting_person(&app, &headers, "says something in a session", &s.to).await?;
+    let done = crate::route::say_as_person(&app, &tenant, &who, &s.to, &s.text).await.map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
 
@@ -1228,7 +1207,7 @@ pub struct PostInterrupt {
     to: String,
 }
 
-/// The person a `POST /v1/sessions/interrupt` or `send-now` acts for: the device's owner, or the person a delegate
+/// The person a `POST /v1/sessions/say`, `interrupt` or `send-now` acts for: the device's owner, or the person a delegate
 /// token names in `Fleetlayer-Person`. `(tenant, person:<handle>)`.
 async fn acting_person(
     app: &App,

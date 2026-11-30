@@ -361,7 +361,9 @@ enum SessionCommand {
     },
     /// Stop a session's turn, as pressing Esc in it does: `fleetlayer session interrupt review@server`. Only while
     /// it's working: refused while it's idle, waits on a prompt or shows a menu (Esc would answer it), or someone is
-    /// typing in it. A message its harness queued is read at once. From another node it's `start` on the session.
+    /// typing in it (Claude Code; other agents' input lines aren't read, and Esc there can clear a draft). A message
+    /// its harness queued is read at once. From another node it's `interrupt` on the session, asked each time by
+    /// default.
     Interrupt {
         /// `<tab>@<node>`, a tab on this node, or a session ID.
         to: String,
@@ -370,7 +372,8 @@ enum SessionCommand {
     },
     /// Have a working session read the messages it queued now, as Claude Code's send-now key (ctrl+x ctrl+s,
     /// ctrl+enter) does: what it's running carries on in the background. Claude Code only; refused when nothing is
-    /// queued, a prompt or menu shows, or someone is typing in it. From another node it's `start` on the session.
+    /// queued, a prompt or menu shows, or someone is typing in it. From another node it's `interrupt` on the session,
+    /// asked each time by default.
     SendNow {
         /// `<tab>@<node>`, a tab on this node, or a session ID.
         to: String,

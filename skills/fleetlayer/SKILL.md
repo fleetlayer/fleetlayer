@@ -204,6 +204,8 @@ fleetlayer session interrupt review@server   # its Esc: only while it works, nev
 fleetlayer session send-now review@server    # Claude Code: it reads what's queued now (meta.queued), running work goes to the background
 ```
 
+On another node both are the `interrupt` verb, which asks the person for each press by default.
+
 `meta.queued` in `fleetlayer sessions --json` lists the person's messages a Claude Code session has queued while it
 works (`text`, `at`, `from` when sent through Fleetlayer); they're taken in at its next step without anyone acting.
 

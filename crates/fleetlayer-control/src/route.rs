@@ -373,8 +373,12 @@ pub async fn act_session(
     from_node: &str,
     r: l::SessionActRequest,
 ) -> Result<l::SessionActed, RpcError> {
+    // A node names its own sessions and plugins, never a person or a service.
+    if r.caller.starts_with("person:") || r.caller.starts_with("service:") || r.caller.contains('@') {
+        return Err(RpcError::invalid_params(format!("{} isn't a caller a node can name", r.caller)));
+    }
     let caller = format!("{}@{from_node}", r.caller);
-    act_as(app, tenant, &caller, &r.session, &r.node, r.action, r.justification.as_deref()).await
+    act_as(app, tenant, &caller, &r.session, &r.node, r.action, r.justification.as_deref(), false).await
 }
 
 /// A service closes, answers or types a command into a session, as `service:<name>` (`POST /v1/sessions/act`).
@@ -394,7 +398,7 @@ pub async fn act_as_service(
     }
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    act_as(app, tenant, &format!("service:{service}"), session, node, action, why).await
+    act_as(app, tenant, &format!("service:{service}"), session, node, action, why, false).await
 }
 
 /// A signed-in person says `text` in a session (`POST /v1/sessions/say`, with a delegate token naming them or from
@@ -411,7 +415,7 @@ pub async fn say_as_person(
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
     let action = l::SessionAction::Say { text };
-    act_as(app, tenant, person, session, node, action, None).await
+    act_as(app, tenant, person, session, node, action, None, true).await
 }
 
 /// A signed-in person stops a session's turn, as their Esc in it would (`POST /v1/sessions/interrupt`): checked as
@@ -421,7 +425,7 @@ pub async fn say_as_person(
 pub async fn interrupt_as_person(app: &App, tenant: &str, person: &str, to: &str) -> Result<l::SessionActed, RpcError> {
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    act_as(app, tenant, person, session, node, l::SessionAction::Interrupt, None).await
+    act_as(app, tenant, person, session, node, l::SessionAction::Interrupt, None, true).await
 }
 
 /// A signed-in person has a working session read its queued messages now (`POST /v1/sessions/send-now`), as Claude
@@ -429,7 +433,7 @@ pub async fn interrupt_as_person(app: &App, tenant: &str, person: &str, to: &str
 pub async fn send_now_as_person(app: &App, tenant: &str, person: &str, to: &str) -> Result<l::SessionActed, RpcError> {
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    act_as(app, tenant, person, session, node, l::SessionAction::SendNow, None).await
+    act_as(app, tenant, person, session, node, l::SessionAction::SendNow, None, true).await
 }
 
 /// A person answers a session's blocked prompt from their own device (`POST /v1/sessions/answer`): checked as their
@@ -444,9 +448,12 @@ pub async fn answer_as_person(
 ) -> Result<l::SessionActed, RpcError> {
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    act_as(app, tenant, person, session, node, l::SessionAction::Answer { prompt, answers }, None).await
+    act_as(app, tenant, person, session, node, l::SessionAction::Answer { prompt, answers }, None, true).await
 }
 
+/// `person`: the caller is a signed-in person, through one of the control plane's own routes (never a name a node
+/// or a service gave).
+#[allow(clippy::too_many_arguments)]
 async fn act_as(
     app: &App,
     tenant: &str,
@@ -455,13 +462,25 @@ async fn act_as(
     node: &str,
     action: l::SessionAction,
     why: Option<&str>,
+    person: bool,
 ) -> Result<l::SessionActed, RpcError> {
     let target = format!("{session}@{node}");
-    let verb = action.verb_for(caller);
+    let verb = if person { action.person_verb() } else { action.verb() };
     crate::authz::act_rate(app, caller, &target)?;
     match &action {
         // An approval for a command holds for that command only (`for: once` by default): the person sees which.
-        l::SessionAction::Command { command } => check_command(app, tenant, caller, &target, command, why).await?,
+        l::SessionAction::Command { command } => {
+            let detail = format!("type {command} into {target}");
+            check_bound(app, tenant, caller, "command", &target, command, &detail, why).await?
+        }
+        // An agent's or a service's press, each asked for by default with the session named.
+        l::SessionAction::Interrupt | l::SessionAction::SendNow if !person => {
+            let (key, detail) = match action {
+                l::SessionAction::Interrupt => ("esc", format!("press Esc in {target} to stop its turn")),
+                _ => ("send-now", format!("press send now in {target}")),
+            };
+            check_bound(app, tenant, caller, verb, &target, key, &detail, why).await?
+        }
         _ => crate::authz::check_why(app, tenant, caller, verb, &target, why).await?,
     }
     let typed = match &action {
@@ -489,7 +508,10 @@ async fn act_as(
         })?;
     }
     let result = serve_act(app, tenant, caller, session, node, &action).await;
-    if result.as_ref().is_err_and(|e| e.code == fleetlayer_protocol::rpc::code::BUSY) {
+    // A refusal that typed nothing doesn't count against a say or a command, so a person can try again; a refused
+    // press does, so a loop of them stays under the limit (each writes audit rows).
+    let press = matches!(action, l::SessionAction::Interrupt | l::SessionAction::SendNow);
+    if !press && result.as_ref().is_err_and(|e| e.code == fleetlayer_protocol::rpc::code::BUSY) {
         crate::authz::act_unrate(app, caller, &target);
     }
     if let Some(t) = typed {
@@ -504,26 +526,29 @@ async fn act_as(
     result
 }
 
-/// `command` on `target` for `caller`, decided with the command as what an approval is bound to and shows.
-async fn check_command(
+/// `verb` on `target` for `caller`, decided with `bound` (a command, the key pressed) as what an approval is bound to,
+/// and `detail` as what the person is shown.
+#[allow(clippy::too_many_arguments)]
+async fn check_bound(
     app: &App,
     tenant: &str,
     caller: &str,
+    verb: &str,
     target: &str,
-    command: &str,
+    bound: &str,
+    detail: &str,
     why: Option<&str>,
 ) -> Result<(), RpcError> {
     // Rules written for the session's other names (its ID, its tab) refuse it too.
     let names = crate::authz::session_names(app, tenant, target).await;
     for alias in names.iter().skip(1) {
-        if matches!(crate::authz::dry(app, tenant, caller, "command", alias).await, crate::authz::Dry::Denied) {
-            crate::authz::check_why(app, tenant, caller, "command", alias, why).await?;
+        if matches!(crate::authz::dry(app, tenant, caller, verb, alias).await, crate::authz::Dry::Denied) {
+            crate::authz::check_why(app, tenant, caller, verb, alias, why).await?;
         }
     }
     let canonical = names.first().map(String::as_str).unwrap_or(target);
-    let detail = format!("type {command} into {target}");
-    let call = crate::authz::CallContext { args_hash: command, detail: Some(&detail), audit: Some(&detail) };
-    let out = crate::authz::check_call(app, tenant, caller, "command", canonical, call, why).await?;
+    let call = crate::authz::CallContext { args_hash: bound, detail: Some(detail), audit: Some(detail) };
+    let out = crate::authz::check_call(app, tenant, caller, verb, canonical, call, why).await?;
     if let Some(e) = out.refusal {
         return Err(e);
     }
@@ -531,7 +556,7 @@ async fn check_command(
     to_spend.sort();
     to_spend.dedup();
     if !crate::approvals::spend_all(&app.db, tenant, &to_spend).await.map_err(RpcError::internal)? {
-        return Err(RpcError::refused("that command's approval was used just now: ask again"));
+        return Err(RpcError::refused("that approval was used just now: ask again"));
     }
     Ok(())
 }
@@ -1559,9 +1584,10 @@ mod tests {
             assert_eq!(home.served.lock().await.len(), 1);
         }
 
-        /// A person's interrupt is their `attach` on the session, and audited as them; an agent's is its `start`.
+        /// A person's interrupt is their `attach` on the session, and audited as them; an agent's is `interrupt`, and a
+        /// node can't name a person as its caller to get the person's verb.
         #[tokio::test]
-        async fn a_persons_interrupt_is_their_attach_and_an_agents_its_start() {
+        async fn a_persons_interrupt_is_their_attach_and_an_agents_its_own_verb() {
             let (app, home) = fleet().await;
             let mut ids = vec![];
             for handle in ["nathan", "dana"] {
@@ -1572,13 +1598,18 @@ mod tests {
             }
             let owner = crate::people::Owner::Person(ids[0].clone());
             crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
-            let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"triage@*\", can: start }\n";
+            let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"triage@*\", can: interrupt }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             let e = interrupt_as_person(&app, "default", "person:dana", "review@home").await.unwrap_err();
             assert!(e.message.contains("person:dana may not attach"), "{}", e.message);
             let e =
                 act_session(&app, "default", "laptop", act("triage", l::SessionAction::Interrupt)).await.unwrap_err();
             assert!(e.message.contains("deny[0]"), "{}", e.message);
+            for spoof in ["person:nathan", "service:quietdeck", "x@other"] {
+                let e =
+                    act_session(&app, "default", "laptop", act(spoof, l::SessionAction::Interrupt)).await.unwrap_err();
+                assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{spoof}");
+            }
             assert!(home.served.lock().await.is_empty());
 
             let done = interrupt_as_person(&app, "default", "person:nathan", "review@home").await.unwrap();
@@ -1599,7 +1630,7 @@ mod tests {
             let carried = |who: &str, verb: &str| {
                 log.iter().any(|(s, v, r)| s == who && v == verb && r == "carried out: press Esc to interrupt it")
             };
-            assert!(carried("person:nathan", "attach") && carried("planning@laptop", "start"), "{log:?}");
+            assert!(carried("person:nathan", "attach") && carried("planning@laptop", "interrupt"), "{log:?}");
         }
 
         fn handoff(caller: &str, from: &str, id: &str) -> l::SessionHandoff {

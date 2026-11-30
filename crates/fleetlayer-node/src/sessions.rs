@@ -93,6 +93,9 @@ pub struct Registry {
     /// What the node typed into sessions for people lately (session ID, the text without spaces, who, when), so a
     /// message the agent queued can say who sent it.
     said: std::sync::Mutex<std::collections::VecDeque<(String, String, String, Timestamp)>>,
+    /// One lock per session for whatever presses keys in it (an answer, a command, a say, an interrupt, send now), so
+    /// two never interleave (two interrupts would make Esc Esc, Claude Code's rewind picker).
+    keys: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Default for Registry {
@@ -102,6 +105,7 @@ impl Default for Registry {
             changes: broadcast::channel(1024).0,
             aliases: Default::default(),
             said: Default::default(),
+            keys: Default::default(),
         }
     }
 }
@@ -294,7 +298,8 @@ impl Registry {
                     entry.updated_at = info.updated_at.or(entry.updated_at);
                     let deliverable = entry.meta.deliverable;
                     // What the harness reports (a blocked prompt, background work) isn't the manager's to replace.
-                    let (prompt, background) = (entry.meta.prompt.take(), entry.meta.background.take());
+                    let (prompt, background, queued) =
+                        (entry.meta.prompt.take(), entry.meta.background.take(), entry.meta.queued.take());
                     let mut turn = entry.meta.turn.take();
                     take_turn(&mut turn, meta.turn.clone());
                     entry.meta = meta;
@@ -310,6 +315,7 @@ impl Registry {
                     };
                     entry.meta.prompt = prompt;
                     entry.meta.background = background;
+                    entry.meta.queued = queued;
                     entry.ended = None;
                 }
                 Role::Harness => {
@@ -337,6 +343,10 @@ impl Registry {
                     if meta.background.is_some() {
                         entry.meta.background = meta.background.clone();
                     }
+                    if let Some(mut q) = meta.queued.clone() {
+                        self.label_queued(&info.session_id, &mut q);
+                        entry.meta.queued = Some(q);
+                    }
                     take_turn(&mut entry.meta.turn, meta.turn.clone());
                     entry.meta.started_at = meta.started_at.or(entry.meta.started_at);
                     if entry.manager.is_none() {
@@ -356,6 +366,7 @@ impl Registry {
                     s.harness_plugin = None;
                     s.meta.deliverable = None;
                     s.meta.prompt = None;
+                    s.meta.queued = None;
                 }
                 _ => {}
             }
@@ -390,6 +401,7 @@ impl Registry {
             if s.harness_plugin.as_deref() == Some(plugin) {
                 s.harness_plugin = None;
                 s.meta.deliverable = None;
+                s.meta.queued = None;
             }
             s.manager.is_some() || s.harness_plugin.is_some() || s.ended.is_some()
         });
@@ -438,6 +450,16 @@ impl Registry {
         drop(sessions);
         self.emit(Change::Updated { session });
         true
+    }
+
+    /// The lock for pressing keys in session `session_id`.
+    pub fn keys_lock(&self, session_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut keys = self.keys.lock().expect("keys");
+        // Locks nobody holds or waits for can go, so the map doesn't grow with every session ever seen.
+        if keys.len() > 256 {
+            keys.retain(|_, l| std::sync::Arc::strong_count(l) > 1);
+        }
+        keys.entry(session_id.to_string()).or_default().clone()
     }
 
     /// The node typed `text` into session `session_id` for `from` (`person:<handle>`): if the agent queues it, the
@@ -803,6 +825,29 @@ mod tests {
         r.renamed("herdr", "@p1", "real").await;
         assert!(r.get("@p1").await.is_none());
         assert_eq!(r.get("real").await.unwrap().meta.named, Some(true));
+    }
+
+    /// The harness's list carries the queue, labelled with who the node typed it for; the manager's relist keeps it;
+    /// the plugin going away takes it off.
+    #[tokio::test]
+    async fn queued_messages_come_from_the_harness_list_and_outlast_a_managers_relist() {
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![pane_named()]).await;
+        r.note_said("2a8e", "From the phone: look at the footer", "person:nathan");
+        let mut cc = claude_code();
+        cc.meta.as_mut().unwrap().insert(
+            meta_key::SESSION.into(),
+            json!({"harness": "claude", "deliverable": true, "queued": [
+                {"text": "From the phone: look at  the footer", "at": "2026-11-30T03:00:00Z"},
+                {"text": "typed in the terminal", "at": "2026-11-30T03:00:01Z"}]}),
+        );
+        r.replace("claude-code", Role::Harness, vec![cc]).await;
+        let q = r.get("2a8e").await.unwrap().meta.queued.unwrap();
+        assert_eq!((q[0].from.as_deref(), q[1].from.as_deref()), (Some("person:nathan"), None));
+        r.replace("herdr", Role::Manager, vec![pane_named()]).await;
+        assert_eq!(r.get("2a8e").await.unwrap().meta.queued.map(|q| q.len()), Some(2), "the manager's relist keeps it");
+        r.plugin_gone("claude-code").await;
+        assert_eq!(r.get("2a8e").await.unwrap().meta.queued, None);
     }
 
     /// herdr's pane before it ties it to the session's ID.

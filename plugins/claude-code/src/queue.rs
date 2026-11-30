@@ -8,7 +8,8 @@
 //! person's, so they hold their place in the order but aren't reported.
 //!
 //! Each running session's transcript is followed from where it was last read, every second; a change to the person's
-//! queued messages goes to the node as `meta.queued`.
+//! queued messages goes to the node as `meta.queued`. A turn that starts with a queued message's text (a `user` line)
+//! takes it off too, which puts right a queue whose first read began after one of its `enqueue` lines.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Read, Seek, SeekFrom};
@@ -38,8 +39,17 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// One transcript line (already parsed); anything but a queue line is ignored.
+    /// One transcript line (already parsed); anything but a queue line or a person's prompt is ignored.
     pub fn apply(&mut self, line: &Value) {
+        if line.get("type").and_then(Value::as_str) == Some("user") {
+            // A turn that starts with a queued message: it's been taken, whatever the queue lines said.
+            if let Some(t) = line.pointer("/message/content").and_then(content_text)
+                && let Some(i) = self.items.iter().position(|x| x.text.as_deref() == Some(t.as_str()))
+            {
+                self.items.remove(i);
+            }
+            return;
+        }
         if line.get("type").and_then(Value::as_str) != Some("queue-operation") {
             return;
         }
@@ -79,7 +89,7 @@ impl Queue {
             .iter()
             .filter_map(|i| {
                 let t = i.text.as_deref()?.trim();
-                (!t.is_empty() && !t.starts_with('<')).then(|| QueuedMessage {
+                (!t.is_empty() && !claude_codes_own(t)).then(|| QueuedMessage {
                     text: t.to_string(),
                     at: i.at,
                     from: None,
@@ -87,6 +97,23 @@ impl Queue {
             })
             .collect()
     }
+}
+
+/// Whether a queued item is one Claude Code queues itself (a task's notification, another session's message, a
+/// command's output), wrapped in one of its own tags, rather than something a person typed.
+fn claude_codes_own(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('<') else { return false };
+    let tag: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    const OWN: &[&str] = &[
+        "task-notification",
+        "cross-session-message",
+        "teammate-message",
+        "system-reminder",
+        "user-prompt-submit-hook",
+        "channel-message",
+    ];
+    const PREFIXES: &[&str] = &["command-", "local-command-", "bash-"];
+    OWN.contains(&tag.as_str()) || PREFIXES.iter().any(|p| tag.starts_with(p))
 }
 
 /// A queue line's `content`: text, or a list of blocks whose text parts are joined.
@@ -114,6 +141,8 @@ struct Followed {
     queue: Queue,
     /// What was last reported.
     reported: Option<Vec<QueuedMessage>>,
+    /// Inside a line too long to read: skipped up to its end.
+    skipping: bool,
 }
 
 /// Every running session's queue.
@@ -156,8 +185,14 @@ impl Follower {
     }
 
     /// A session's queued messages as last reported.
+    #[cfg(test)]
     pub fn get(&self, id: &str) -> Option<Vec<QueuedMessage>> {
         self.sessions.get(id).and_then(|f| f.reported.clone())
+    }
+
+    /// Every running session's queued messages as last reported.
+    pub fn all(&self) -> std::collections::HashMap<String, Vec<QueuedMessage>> {
+        self.sessions.iter().filter_map(|(id, f)| Some((id.clone(), f.reported.clone()?))).collect()
     }
 }
 
@@ -185,17 +220,35 @@ fn read_new(path: &PathBuf, f: &mut Followed) -> std::io::Result<()> {
         let mut skip = Vec::new();
         at += r.read_until(b'\n', &mut skip)? as u64;
     }
+    let start = at;
     let mut line = Vec::new();
     loop {
         line.clear();
         let n = r.read_until(b'\n', &mut line)?;
-        // Only whole lines: one still being written is read next time.
-        if n == 0 || line.last() != Some(&b'\n') {
+        let whole = line.last() == Some(&b'\n');
+        // The rest of a line too long to read: dropped up to its end, or wholly while it hasn't ended in this read.
+        if f.skipping {
+            at += n as u64;
+            if whole {
+                f.skipping = false;
+                continue;
+            }
+            break;
+        }
+        // Only whole lines: one still being written is read next time. One that fills a whole read can't be a queue
+        // line worth reading: skip it, or it would hold the transcript up for good.
+        if n == 0 || !whole {
+            if at == start && n > 0 && n as u64 >= READ_MAX - (start - f.offset) {
+                at += n as u64;
+                f.skipping = true;
+            }
             break;
         }
         at += n as u64;
-        // Most lines aren't queue lines: skip them without parsing.
-        if line.windows(17).any(|w| w == b"\"queue-operation\"")
+        // Most lines are neither queue lines nor a person's prompt: skip them without parsing.
+        let has = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+        let prompt = has(b"\"type\":\"user\"") && !has(b"\"tool_result\"");
+        if (has(b"\"queue-operation\"") || prompt)
             && let Ok(v) = serde_json::from_slice::<Value>(&line)
         {
             f.queue.apply(&v);
@@ -248,6 +301,45 @@ mod tests {
         // Lines that aren't queue lines don't count.
         q.apply(&json!({"type": "user", "message": {"content": "hi"}}));
         assert!(q.shown().is_empty());
+    }
+
+    #[test]
+    fn only_claude_codes_own_tags_are_hidden_and_a_turn_takes_its_message() {
+        let mut q = Queue::default();
+        q.apply(&op("enqueue", Some("<div> is misaligned on the login page"), "2026-11-30T02:00:00Z"));
+        q.apply(&op("enqueue", Some("<local-command-stdout>ok</local-command-stdout>"), "2026-11-30T02:00:01Z"));
+        q.apply(&op("enqueue", Some("<cross-session-message from-name=\"x\">hi"), "2026-11-30T02:00:02Z"));
+        q.apply(&op("enqueue", Some("ship it"), "2026-11-30T02:00:03Z"));
+        assert_eq!(texts(&q), ["<div> is misaligned on the login page", "ship it"]);
+        // A first read that missed the enqueue of what's dequeued: the turn's own prompt puts it right.
+        q.apply(&json!({"type": "user", "message": {"content": "ship it"}}));
+        assert_eq!(texts(&q), ["<div> is misaligned on the login page"]);
+        q.apply(&json!({"type": "user", "message": {"content": [{"type": "text", "text": "<div> is misaligned on the login page"}]}}));
+        assert!(q.shown().is_empty());
+    }
+
+    #[test]
+    fn a_line_too_long_to_read_is_skipped_not_stuck_on() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("s.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        writeln!(file, "{}", json!({"type": "user", "message": {"content": "start"}})).unwrap();
+        file.flush().unwrap();
+        let mut f = Follower::default();
+        let running = vec![("s".to_string(), None)];
+        let find = |_: &str| Some(path.clone());
+        f.poll(&running, find);
+        // A tool result bigger than one read, then a queued message.
+        let big = "x".repeat((READ_MAX + READ_MAX / 2) as usize);
+        writeln!(file, "{}", json!({"type": "user", "message": {"content": big}})).unwrap();
+        writeln!(file, "{}", op("enqueue", Some("after the big one"), "2026-11-30T02:00:01Z")).unwrap();
+        file.flush().unwrap();
+        let mut got = vec![];
+        for _ in 0..4 {
+            got.extend(f.poll(&running, find));
+        }
+        assert_eq!(got.last().unwrap().1[0].text, "after the big one");
     }
 
     #[test]

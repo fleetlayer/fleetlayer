@@ -84,6 +84,19 @@ pub(crate) async fn here(
     caller: &str,
 ) -> Result<SessionActed, RpcError> {
     let session = crate::deliver::resolve(node, name).await?;
+    // Whatever presses keys holds the session's lock, and then reads the session again: another act may have changed
+    // it (an interrupt that stopped it) while this one waited.
+    let _keys = match action {
+        SessionAction::Close => None,
+        _ => {
+            let lock = node.registry.keys_lock(&session.session_id);
+            let held = tokio::time::timeout(Duration::from_secs(20), lock.lock_owned())
+                .await
+                .map_err(|_| busy(format!("something else is pressing keys in {name} now: try again in a moment")))?;
+            Some(held)
+        }
+    };
+    let session = node.registry.get(&session.session_id).await.unwrap_or(session);
     let manager = session
         .manager
         .clone()
@@ -130,7 +143,7 @@ pub(crate) async fn here(
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
-            type_in(&peer, &session, &command, false).await?;
+            type_in(node, &peer, &session, &command, false).await?;
             tracing::info!(
                 session = %session.session_id, tab = ?session.tab(), %caller, %command, "typed a slash command"
             );
@@ -156,9 +169,9 @@ pub(crate) async fn here(
             }
             // Claude Code queues what's typed while it works, as it does for the person typing ahead.
             let queues = session.meta.harness.as_deref().unwrap_or("claude") == "claude";
-            node.registry.note_said(&session.session_id, &text, caller);
             let working = session.meta.status == Some(ext::Status::Working);
-            type_in(&peer, &session, &text, queues).await?;
+            type_in(node, &peer, &session, &text, queues).await?;
+            node.registry.note_said(&session.session_id, &text, caller);
             tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, working, "typed what a person said");
             if working { "queued" } else { "said" }
         }
@@ -210,13 +223,28 @@ fn busy(message: String) -> RpcError {
 /// Type `text` into an idle session with an empty input line (or a working one, with `while_working`: the agent
 /// queues it), and press Enter once the line reads back as it. Text of several lines goes in as one bracketed paste:
 /// its newlines stay in the input box.
+///
+/// While it works a prompt can show at any moment, and keys meant for the input box would answer it (Enter picks the
+/// highlighted option, a digit picks that option). So, while it works: text starting with a digit is refused; the
+/// session's state is read again from the registry right before the first key and right before Enter, and a prompt
+/// there stops it; and the last read of the screen must show no menu and still offer "esc to interrupt" below the
+/// input box. What's left is the moment between that last read and Enter.
 async fn type_in(
+    node: &Node,
     peer: &fleetlayer_plugin::Peer,
     session: &Session,
     text: &str,
     while_working: bool,
 ) -> Result<(), RpcError> {
     let name = session.tab().unwrap_or(&session.session_id);
+    let working = session.meta.status == Some(ext::Status::Working);
+    let harness = session.meta.harness.as_deref().unwrap_or("claude");
+    if working && while_working && text.trim_start().starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(RpcError::invalid_params(format!(
+            "{name} is working, and a message starting with a digit could pick an option of a prompt that shows in \
+             the same moment: start it with a word, or send it once it's idle"
+        )));
+    }
     match session.meta.status {
         Some(ext::Status::Idle | ext::Status::Done) => {}
         Some(ext::Status::Working) if while_working => {}
@@ -264,6 +292,7 @@ async fn type_in(
         Some(rest) => pasted_reads_as(l, first, rest),
         None => reads_as(l, text),
     };
+    no_prompt_now(node, &session.session_id, name).await?;
     peer.request_within::<_, Value>(
         ext::method::SESSION_KEYS,
         &keys(vec![KeyStep::Text(first.to_string())]),
@@ -271,7 +300,8 @@ async fn type_in(
     )
     .await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
-    let mut line = input_line(&screen(peer, session.manager_session_id(), true).await?);
+    let mut shown = screen(peer, session.manager_session_id(), true).await?;
+    let mut line = input_line(&shown);
     let mut paste_failed = None;
     // The first line has to be there letter for letter: a placeholder in its place isn't proof of anything.
     if let Some(rest) = &rest
@@ -288,7 +318,15 @@ async fn type_in(
         // ours at its end comes out.
         paste_failed = pasted.err();
         tokio::time::sleep(Duration::from_millis(400)).await;
-        line = input_line(&screen(peer, session.manager_session_id(), true).await?);
+        shown = screen(peer, session.manager_session_id(), true).await?;
+        line = input_line(&shown);
+    }
+    // A prompt drew while typing: nothing more is pressed, not even backspaces, which would go to its menu.
+    if menu_showing(&shown) || (line.is_none() && working) {
+        return Err(busy(format!(
+            "a prompt or menu showed in {name} while typing, so Enter wasn't pressed and nothing else was: look at \
+             the session"
+        )));
     }
     // Read again right before Enter: only a line that is exactly what was typed is submitted. A grey suggestion can
     // still be drawn after it (Claude Code clears it only once the first key lands), and isn't part of the line.
@@ -329,12 +367,35 @@ async fn type_in(
              started typing there): Enter wasn't pressed and {what}, so look at the session"
         )));
     }
+    // Still working: it has to still offer to be interrupted below its box (no prompt took over), unless the registry
+    // says it has gone idle since. Then the registry once more, right before Enter.
+    if working {
+        let idle_now = node.registry.get(&session.session_id).await.is_some_and(|s| {
+            matches!(s.meta.status, Some(ext::Status::Idle | ext::Status::Done)) && s.meta.blocked_prompt().is_none()
+        });
+        if !idle_now && !offers_interrupt(&shown, harness) {
+            return Err(busy(format!(
+                "{name} stopped showing that it's working while the text went in, so Enter wasn't pressed: look at \
+                 the session (the text is in its input box)"
+            )));
+        }
+    }
+    no_prompt_now(node, &session.session_id, name).await?;
     peer.request_within::<_, Value>(
         ext::method::SESSION_KEYS,
         &keys(vec![KeyStep::Key("enter".into())]),
         Duration::from_secs(10),
     )
     .await?;
+    Ok(())
+}
+
+/// Refuse when the session, as the registry knows it now (not as it was when the act began), waits on a prompt.
+async fn no_prompt_now(node: &Node, session_id: &str, name: &str) -> Result<(), RpcError> {
+    let now = node.registry.get(session_id).await;
+    if now.is_some_and(|s| s.meta.status == Some(ext::Status::Blocked) || s.meta.blocked_prompt().is_some()) {
+        return Err(busy(format!("{name} is waiting on a prompt now, so nothing more was pressed: answer it first")));
+    }
     Ok(())
 }
 
@@ -431,13 +492,8 @@ async fn send_now(
     }
     let shown = screen(peer, session.manager_session_id(), true).await?;
     stoppable(&shown, harness).map_err(|why| busy(format!("{name} {why}")))?;
-    // What the harness reports, or (a plugin that doesn't follow the queue) Claude Code's own hint beside a queued
-    // message.
-    let queued = match &session.meta.queued {
-        Some(q) => !q.is_empty(),
-        None => shown.to_lowercase().contains("to send now"),
-    };
-    if !queued {
+    // What the harness plugin reports: words on the screen alone could be anyone's.
+    if !session.meta.queued.as_ref().is_some_and(|q| !q.is_empty()) {
         return Err(busy(format!("{name} has no message queued, so there's nothing to send now")));
     }
     let mut changes = node.registry.subscribe();
@@ -463,6 +519,26 @@ async fn send_now(
     Ok(tokio::time::timeout(STOP_WAIT, wait).await.unwrap_or(false))
 }
 
+/// Whether the screen offers to interrupt the agent where the agent itself draws that: in Claude Code's footer, below
+/// its input box (text above it, the conversation, could quote the words); for another harness, in its last few lines.
+fn offers_interrupt(shown: &str, harness: &str) -> bool {
+    let plain = styled_lines(shown).iter().map(|l| l.iter().map(|c| c.ch).collect::<String>()).collect::<Vec<_>>();
+    let (hints, _) = interrupt_keys(harness);
+    let lines: Vec<&String> = if harness == "claude" {
+        let rule = |l: &&String| l.trim_start().starts_with("────────");
+        match plain.iter().rposition(|l| rule(&l)) {
+            Some(bottom) => plain[bottom + 1..].iter().collect(),
+            None => return false,
+        }
+    } else {
+        plain.iter().rev().filter(|l| !l.trim().is_empty()).take(6).collect()
+    };
+    lines.iter().any(|l| {
+        let l = l.to_lowercase();
+        hints.iter().any(|h| l.contains(h))
+    })
+}
+
 /// What a harness shows while Esc would stop its turn, and the keys that do: one Esc, or two for OpenCode (its first
 /// press asks for a second). From each harness's own source (Claude Code 2.1, Codex, Gemini CLI 0.73, OpenCode 2.4,
 /// pi 1.7, 30 Nov 2026).
@@ -482,12 +558,8 @@ pub(crate) fn stoppable(shown: &str, harness: &str) -> Result<(), String> {
     if menu_showing(shown) {
         return Err("is showing a menu or dialog: Esc would answer it, so nothing was pressed".into());
     }
-    let plain = styled_lines(shown).iter().map(|l| l.iter().map(|c| c.ch).collect::<String>()).collect::<Vec<_>>();
-    let (hints, _) = interrupt_keys(harness);
-    let bottom: Vec<String> =
-        plain.iter().rev().filter(|l| !l.trim().is_empty()).take(30).map(|l| l.to_lowercase()).collect();
-    if !bottom.iter().any(|l| hints.iter().any(|h| l.contains(h))) {
-        return Err(format!("doesn't show \"{}\" now, so nothing was pressed", hints[0]));
+    if !offers_interrupt(shown, harness) {
+        return Err(format!("doesn't show \"{}\" now, so nothing was pressed", interrupt_keys(harness).0[0]));
     }
     if harness == "claude" {
         match input_line(shown) {
@@ -1165,5 +1237,233 @@ mod tests {
         // Another permission prompt with other options is not this one.
         assert!(!showing(&perm, PLAN, &parse_menu(PLAN)));
         assert!(!showing(&perm, "❯ ", &[]));
+    }
+}
+
+/// The acts against a fake session manager: the screens it shows, in turn, and every key it was asked to press.
+#[cfg(test)]
+mod live_tests {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use fleetlayer_plugin::{Handler, Peer};
+    use fleetlayer_protocol::acp::{SessionInfo, SessionInfoTag, SessionInfoUpdate};
+    use fleetlayer_protocol::ext::{self, QueuedMessage, SessionMeta, Status, meta_key};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::sessions::Role;
+
+    /// What a key press does to the session, as the registry sees it (a prompt showing, the turn ending).
+    type OnKey = Box<dyn Fn(&ext::KeyStep) -> Option<SessionMeta> + Send + Sync>;
+
+    struct Fake {
+        screens: Mutex<VecDeque<String>>,
+        pressed: Mutex<Vec<ext::KeyStep>>,
+        on_key: Mutex<Option<OnKey>>,
+        node: Arc<Node>,
+    }
+
+    #[async_trait]
+    impl Handler for Fake {
+        async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+            match method {
+                ext::method::SESSION_SCREEN => {
+                    let mut s = self.screens.lock().unwrap();
+                    let text =
+                        if s.len() > 1 { s.pop_front().unwrap() } else { s.front().cloned().unwrap_or_default() };
+                    Ok(json!({"text": text}))
+                }
+                ext::method::SESSION_KEYS => {
+                    let k: ext::SessionKeys = serde_json::from_value(p).unwrap();
+                    for step in k.steps {
+                        let change = self.on_key.lock().unwrap().as_ref().and_then(|f| f(&step));
+                        self.pressed.lock().unwrap().push(step);
+                        if let Some(meta) = change {
+                            set(&self.node, meta).await;
+                        }
+                    }
+                    Ok(json!({}))
+                }
+                _ => Err(RpcError::method_not_found(method)),
+            }
+        }
+    }
+
+    struct Quiet;
+    #[async_trait]
+    impl Handler for Quiet {
+        async fn request(&self, _peer: &Peer, method: &str, _p: Value) -> Result<Value, RpcError> {
+            Err(RpcError::method_not_found(method))
+        }
+    }
+
+    async fn set(node: &Node, meta: SessionMeta) {
+        let u = SessionInfoUpdate {
+            session_update: SessionInfoTag::SessionInfoUpdate,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
+        };
+        node.registry.update("herdr", "s1", &u).await;
+    }
+
+    /// A node with session `s1` (`review`, Claude Code) in `status`, and a fake manager showing `screens`.
+    async fn setup(
+        status: Status,
+        queued: Option<Vec<QueuedMessage>>,
+        screens: &[String],
+    ) -> (Arc<Node>, Arc<Fake>, Peer, Session) {
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        std::mem::forget(d);
+        let meta = SessionMeta {
+            harness: Some("claude".into()),
+            tab: Some("review".into()),
+            status: Some(status),
+            ..Default::default()
+        };
+        let info = SessionInfo {
+            session_id: "s1".into(),
+            cwd: None,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
+        };
+        node.registry.replace("herdr", Role::Manager, vec![info]).await;
+        // The queue is the harness's to report, as an update (a manager's list doesn't carry it).
+        if queued.is_some() {
+            set(&node, SessionMeta { queued, ..Default::default() }).await;
+        }
+        let fake = Arc::new(Fake {
+            screens: Mutex::new(screens.iter().cloned().collect()),
+            pressed: Mutex::default(),
+            on_key: Mutex::default(),
+            node: node.clone(),
+        });
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let (peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Quiet));
+        let _ = fleetlayer_plugin::connect(br, bw, fake.clone());
+        let session = node.registry.get("s1").await.unwrap();
+        (node, fake, peer, session)
+    }
+
+    fn screen_with(input: &str, footer: &str) -> String {
+        let rule = "─".repeat(60);
+        format!("✻ Working… (3s)\n{rule} review ─\n{input}\n{rule}\n  ⏵⏵ bypass permissions on{footer}\n")
+    }
+    fn working(input: &str) -> String {
+        screen_with(input, " · esc to interrupt")
+    }
+    const DIALOG: &str =
+        " Bash command\n rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel\n";
+
+    fn keys(f: &Fake) -> Vec<String> {
+        f.pressed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|k| match k {
+                ext::KeyStep::Key(k) => format!("key:{k}"),
+                ext::KeyStep::Text(t) => format!("text:{t}"),
+                ext::KeyStep::Paste(t) => format!("paste:{t}"),
+            })
+            .collect()
+    }
+
+    fn roles() -> ext::SessionManagerRole {
+        ext::SessionManagerRole { keys: true, interrupt: true, ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn a_say_while_it_works_is_typed_and_submitted_for_claude_code_to_queue() {
+        let (node, fake, peer, s) =
+            setup(Status::Working, None, &[working("❯ "), working("❯ From the phone: also the footer")]).await;
+        type_in(&node, &peer, &s, "From the phone: also the footer", true).await.unwrap();
+        assert_eq!(keys(&fake), ["text:From the phone: also the footer", "key:enter"]);
+    }
+
+    #[tokio::test]
+    async fn a_say_while_it_works_never_answers_a_prompt_that_shows_meanwhile() {
+        // A digit would pick an option: refused before any key.
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
+        let e = type_in(&node, &peer, &s, "2 more things: the footer", true).await.unwrap_err();
+        assert_eq!(e.code, code::INVALID_PARAMS);
+        assert!(keys(&fake).is_empty());
+
+        // A permission dialog draws while the text goes in: no Enter, and no backspaces into its menu.
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), DIALOG.to_string()]).await;
+        let e = type_in(&node, &peer, &s, "and the footer", true).await.unwrap_err();
+        assert_eq!(e.code, code::BUSY);
+        assert_eq!(keys(&fake), ["text:and the footer"]);
+
+        // The hook says it's blocked on a prompt right after the text went in, though the screen read back fine.
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), working("❯ and the footer")]).await;
+        *fake.on_key.lock().unwrap() = Some(Box::new(|k| {
+            matches!(k, ext::KeyStep::Text(_))
+                .then(|| SessionMeta { status: Some(Status::Blocked), ..Default::default() })
+        }));
+        let e = type_in(&node, &peer, &s, "and the footer", true).await.unwrap_err();
+        assert_eq!(e.code, code::BUSY);
+        assert_eq!(keys(&fake), ["text:and the footer"]);
+
+        // The footer stopped offering an interrupt (something else took the screen): no Enter.
+        let (node, fake, peer, s) =
+            setup(Status::Working, None, &[working("❯ "), screen_with("❯ and the footer", "")]).await;
+        let e = type_in(&node, &peer, &s, "and the footer", true).await.unwrap_err();
+        assert_eq!(e.code, code::BUSY);
+        assert!(!keys(&fake).contains(&"key:enter".to_string()));
+
+        // A command is never typed while it works.
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
+        assert_eq!(type_in(&node, &peer, &s, "/compact", false).await.unwrap_err().code, code::BUSY);
+        assert!(keys(&fake).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_presses_esc_once_and_answers_when_the_session_is_idle() {
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
+        *fake.on_key.lock().unwrap() =
+            Some(Box::new(|_| Some(SessionMeta { status: Some(Status::Idle), ..Default::default() })));
+        assert!(interrupt(&node, &peer, &roles(), &s).await.unwrap());
+        assert_eq!(keys(&fake), ["key:esc"]);
+
+        // Still working five seconds on (it took a queued message straight in): pressed, not stopped.
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
+        assert!(!interrupt(&node, &peer, &roles(), &s).await.unwrap());
+        assert_eq!(keys(&fake), ["key:esc"]);
+
+        // Idle, at a dialog, or someone typing: nothing pressed.
+        for (status, screen) in [
+            (Status::Idle, screen_with("❯ ", "")),
+            (Status::Working, format!("{}{DIALOG}", working("❯ "))),
+            (Status::Working, working("❯ wait")),
+            (Status::Blocked, working("❯ ")),
+        ] {
+            let (node, fake, peer, s) = setup(status, None, &[screen]).await;
+            assert_eq!(interrupt(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
+            assert!(keys(&fake).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn send_now_needs_a_queued_message_and_presses_claude_codes_key() {
+        let q = vec![QueuedMessage { text: "look at the footer".into(), at: jiff::Timestamp::now(), from: None }];
+        let (node, fake, peer, s) = setup(Status::Working, Some(q), &[working("❯ ")]).await;
+        *fake.on_key.lock().unwrap() =
+            Some(Box::new(|_| Some(SessionMeta { queued: Some(vec![]), ..Default::default() })));
+        assert!(send_now(&node, &peer, &roles(), &s).await.unwrap());
+        assert_eq!(keys(&fake), ["key:ctrl+x ctrl+s"]);
+
+        // Nothing queued (or not known), even with Claude Code's hint on screen: nothing pressed.
+        for queued in [Some(vec![]), None] {
+            let screen = working("❯ ").replace("✻ Working", "❯ hi\n  ⎿  Queued · ctrl+enter to send now\n✻ Working");
+            let (node, fake, peer, s) = setup(Status::Working, queued, &[screen]).await;
+            assert_eq!(send_now(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
+            assert!(keys(&fake).is_empty());
+        }
     }
 }

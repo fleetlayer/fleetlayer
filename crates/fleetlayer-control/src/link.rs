@@ -809,19 +809,8 @@ impl Handler for FromNode {
             | l::method::SESSION_INTERRUPT
             | l::method::SESSION_SEND_NOW => {
                 let r: l::SessionActRequest = params(p)?;
-                let expect = match method {
-                    l::method::SESSION_CLOSE => "close",
-                    l::method::SESSION_COMMAND => "command",
-                    l::method::SESSION_INTERRUPT | l::method::SESSION_SEND_NOW => "start",
-                    _ => "answer",
-                };
-                let carries = match method {
-                    l::method::SESSION_INTERRUPT => matches!(r.action, l::SessionAction::Interrupt),
-                    l::method::SESSION_SEND_NOW => matches!(r.action, l::SessionAction::SendNow),
-                    _ => !matches!(r.action, l::SessionAction::Interrupt | l::SessionAction::SendNow),
-                };
-                if r.action.verb() != expect || !carries {
-                    return Err(RpcError::invalid_params(format!("{method} carries action {expect}")));
+                if !carries(method, &r.action) {
+                    return Err(RpcError::invalid_params(format!("{method} can't carry action {}", r.action.verb())));
                 }
                 answer(&crate::route::act_session(app, tenant, &self.node, r).await?)
             }
@@ -1111,6 +1100,20 @@ fn publisher(node: &str, caller: Option<&str>) -> Result<(String, String), RpcEr
     }
 }
 
+/// Whether a node's act request names the action its method is for (a `link/session_close` that carries a say, or an
+/// interrupt sent as a close, is refused).
+fn carries(method: &str, action: &l::SessionAction) -> bool {
+    use l::SessionAction as A;
+    matches!(
+        (method, action),
+        (l::method::SESSION_CLOSE, A::Close)
+            | (l::method::SESSION_ANSWER, A::Answer { .. })
+            | (l::method::SESSION_COMMAND, A::Command { .. })
+            | (l::method::SESSION_INTERRUPT, A::Interrupt)
+            | (l::method::SESSION_SEND_NOW, A::SendNow)
+    )
+}
+
 #[cfg(test)]
 mod sync_tests {
     use super::*;
@@ -1173,5 +1176,22 @@ mod sync_tests {
                 ("file-sync/b".to_string(), "server".to_string(), "laptop".to_string())
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod act_tests {
+    use super::*;
+
+    #[test]
+    fn a_link_act_request_carries_only_its_own_action() {
+        use l::SessionAction as A;
+        assert!(carries(l::method::SESSION_INTERRUPT, &A::Interrupt));
+        assert!(carries(l::method::SESSION_SEND_NOW, &A::SendNow));
+        assert!(carries(l::method::SESSION_CLOSE, &A::Close));
+        assert!(!carries(l::method::SESSION_CLOSE, &A::Interrupt));
+        assert!(!carries(l::method::SESSION_INTERRUPT, &A::SendNow));
+        assert!(!carries(l::method::SESSION_COMMAND, &A::Say { text: "yes".into() }));
+        assert!(!carries(l::method::SESSION_ANSWER, &A::Close));
     }
 }

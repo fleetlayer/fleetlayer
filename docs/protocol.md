@@ -296,15 +296,19 @@ for messages and attach: any agent on a node can `/clear` a sibling session, so 
 node of its own.
 
 **Stop and send now.** `fleetlayer session interrupt <session>` (`node/session_interrupt` `{to, why?}`; across nodes
-`link/session_interrupt`, verb `start`) stops the session's turn the way the person's Esc does, and `fleetlayer session
-send-now <session>` (`node/session_send_now`; across nodes `link/session_send_now`, verb `start`) has it read the
+`link/session_interrupt`, verb `interrupt`, asked for each press by default) stops the session's turn the way the person's Esc does, and `fleetlayer session
+send-now <session>` (`node/session_send_now`; across nodes `link/session_send_now`, verb `interrupt`) has it read the
 messages it has queued now, the way Claude Code's send-now key does (`ctrl+x ctrl+s`, also `ctrl+enter`): what it's
 running carries on in the background. For a person they're `POST /v1/sessions/interrupt` and `POST
 /v1/sessions/send-now` `{to}`, below, checked as their `attach`. Both act only while the session is working, and are
 refused with `-32012` while it's idle, blocked on a prompt, showing a menu or dialog (Esc there would answer it:
 that's `answer`'s job), or someone is typing in it. Before the key goes in, the node reads the screen: it must show
 the harness's own hint near its bottom (`esc to interrupt`; Gemini CLI's `esc to cancel`; OpenCode's `esc interrupt`,
-which takes Esc twice), no numbered menu, and for Claude Code an empty input box. Send now is for Claude Code only (no
+which takes Esc twice) where the harness draws it (Claude Code: in the footer below its input box; others: in their
+last few lines), no numbered menu, and for Claude Code an empty input box. Only Claude Code's input box is read, so
+for the other agents Fleetlayer can't tell whether someone is typing: Esc there never approves anything, but it can
+clear a draft. Keys never interleave: an answer, a command, a say, an interrupt and a send-now each hold the
+session's own lock while they press anything, and read its state again once they have it. Send now is for Claude Code only (no
 other harness has such a key; stop instead), and needs a message in its queue (`meta.queued`, below). An interrupt
 answers once the session reads as anything but working, or after five seconds: `done` is `stopped` (it's idle: say
 what's waiting now) or `interrupted` (still working, usually on a message it had queued, which Claude Code reads at
@@ -323,7 +327,11 @@ person's turn.
 **Saying something, as the person.** `POST /v1/sessions/say` types text into a session and submits it, as the
 person's own input, with the same empty-input checks as a command: while it's idle, or, in Claude Code, while it
 works, where Claude Code queues it (`done` is then `queued`, and it shows in `meta.queued`). Anywhere else a say
-while it works is refused with `-32012` and tried again later. This is the person speaking: an agent
+while it works is refused with `-32012` and tried again later. While it works a prompt can show at any moment, and
+keys meant for the box would answer it, so a say into a working session is refused when its text starts with a
+digit (a digit picks a prompt's option), reads the session's state again right before the first key and right
+before Enter, and presses Enter only when the box reads back as the text with no menu on screen and the footer still
+offers `esc to interrupt`. When a prompt shows while it types, nothing more is pressed, not even backspaces. This is the person speaking: an agent
 treats it as an instruction from them (an approval, a decision), which is why only a person can do it. It takes a
 delegate token acting for a signed-in person (`Fleetlayer-Person`, as the dashboard sends), is checked as that
 person's `attach` on the session, and is audited as them with the exact text. No node, plugin, agent or service can

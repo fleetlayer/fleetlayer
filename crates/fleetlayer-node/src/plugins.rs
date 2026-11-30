@@ -374,6 +374,30 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
     }
 }
 
+/// The most queued messages kept on a session, and the most characters of each: what a person typed ahead, not a
+/// document.
+const QUEUED_MOST: usize = 20;
+const QUEUED_TEXT_MAX: usize = 4000;
+
+/// A harness's queued messages (`meta.queued`), made fit to leave the node: at most [`QUEUED_MOST`] of them, each cut
+/// to [`QUEUED_TEXT_MAX`] characters, with delivered secrets redacted as in a transcript read.
+fn tidy_queued(node: &Node, meta: &mut Option<fleetlayer_protocol::acp::Meta>) {
+    let queued = meta
+        .as_mut()
+        .and_then(|m| m.get_mut(fleetlayer_protocol::ext::meta_key::SESSION))
+        .and_then(|s| s.get_mut("queued"))
+        .and_then(Value::as_array_mut);
+    let Some(q) = queued else { return };
+    q.truncate(QUEUED_MOST);
+    for item in q.iter_mut() {
+        if let Some(t) = item.get("text").and_then(Value::as_str) {
+            let cut: String = t.chars().take(QUEUED_TEXT_MAX).collect();
+            let clean = crate::secrets::scrub(node, &cut, "a message queued in a session").into_owned();
+            item["text"] = json!(clean);
+        }
+    }
+}
+
 /// Read a plugin's sessions again. Answers, for a harness, the sessions the node listed without its channel that the
 /// list gave it back (`Registry::replace`).
 pub async fn relist(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Vec<String> {
@@ -381,9 +405,12 @@ pub async fn relist(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Vec<String>
     let roles = plugin.roles().await;
     let role = if roles.session_manager.is_some() { Role::Manager } else { Role::Harness };
     match peer.request::<_, ListSessionsResponse>(acp::method::SESSION_LIST, &ListSessionsRequest::default()).await {
-        Ok(list) => {
+        Ok(mut list) => {
             if plugin.inner.lock().await.failing.take().is_some() {
                 tracing::info!(plugin = plugin.name(), "session/list works again");
+            }
+            for info in &mut list.sessions {
+                tidy_queued(node, &mut info.meta);
             }
             node.registry.replace(plugin.name(), role, list.sessions).await
         }
@@ -719,7 +746,10 @@ impl Handler for FromPlugin {
         let (node, plugin) = (self.node.clone(), self.plugin.clone());
         match method {
             acp::method::SESSION_UPDATE => {
-                let Ok(n) = serde_json::from_value::<SessionNotification>(p) else { return };
+                let Ok(mut n) = serde_json::from_value::<SessionNotification>(p) else { return };
+                if let SessionUpdate::Info(u) = &mut n.update {
+                    tidy_queued(&node, &mut u.meta);
+                }
                 if let SessionUpdate::Info(u) = &n.update
                     && !node.registry.update(plugin.name(), &n.session_id, u).await
                 {

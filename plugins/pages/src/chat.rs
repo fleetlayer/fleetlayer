@@ -938,7 +938,8 @@ impl Chat {
                         Ok(())
                     })
                     .await;
-                // It's working on it now; the next one waits for it to be idle again.
+                // It's working now (on this message, or still on what it was doing, with this one queued). The next
+                // waiting message is tried at once: it queues behind this one, or waits if the session turns it away.
                 if let Some(mut s) = self.seen(&to) {
                     s.status = "working".into();
                     self.statuses.lock().unwrap_or_else(|e| e.into_inner()).insert(to.clone(), s);

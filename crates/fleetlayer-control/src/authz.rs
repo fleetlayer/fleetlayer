@@ -69,9 +69,9 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::SESSION_CLOSE, Some("close")),
     (m::SESSION_ANSWER, Some("answer")),
     (m::SESSION_COMMAND, Some("command")),
-    // An agent interrupts another node's session only where it could start one (`route::act_as`).
-    (m::SESSION_INTERRUPT, Some("start")),
-    (m::SESSION_SEND_NOW, Some("start")),
+    // Each press asked for by default, with the session named (`route::act_as`).
+    (m::SESSION_INTERRUPT, Some("interrupt")),
+    (m::SESSION_SEND_NOW, Some("interrupt")),
     (m::TOOLS, None),
     // About the caller's own session only, decided item by item without asking (`me.rs`).
     (m::ME, None),

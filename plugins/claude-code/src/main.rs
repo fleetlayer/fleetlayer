@@ -52,8 +52,8 @@ struct Plugin {
     /// What each session is blocked on, from the hooks.
     tracker: std::sync::Mutex<hooks::Tracker>,
     hooks_started: Mutex<bool>,
-    /// Each running session's queued messages, from its transcript.
-    queues: std::sync::Mutex<queue::Follower>,
+    /// Each running session's queued messages, from its transcript, as last read (`follow_queues` reads them).
+    queued: std::sync::Mutex<std::collections::HashMap<String, Vec<ext::QueuedMessage>>>,
 }
 
 impl Plugin {
@@ -142,7 +142,7 @@ impl Handler for Shared {
                             turn: waiting.as_ref().and_then(|w| w.turn.clone()),
                             background: waiting.and_then(|w| w.background),
                             started_at: r.started_at.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok()),
-                            queued: plugin.queues.lock().expect("queues").get(&r.session_id),
+                            queued: plugin.queued.lock().expect("queued").get(&r.session_id).cloned(),
                             ..Default::default()
                         };
                         SessionInfo {
@@ -346,18 +346,23 @@ async fn watch(plugin: Arc<Plugin>, peer: Peer) {
 
 /// Follow each running session's transcript for its queued messages, every second, and say when they change.
 async fn follow_queues(plugin: Arc<Plugin>, peer: Peer) {
+    // Only this task reads the transcripts; the list answers from the snapshot it leaves.
+    let mut follower = Some(queue::Follower::default());
     while !peer.is_closed() {
         if let (Ok(regs), Ok(dir)) = (plugin.deliverable().await, plugin.dir().await) {
             let running: Vec<_> = regs
                 .into_iter()
                 .map(|r| (r.session_id, r.started_at.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())))
                 .collect();
-            let p = plugin.clone();
-            let changed = tokio::task::spawn_blocking(move || {
-                p.queues.lock().expect("queues").poll(&running, |id| socket::transcript(&dir, id))
+            let mut f = follower.take().unwrap_or_default();
+            let (f, changed) = tokio::task::spawn_blocking(move || {
+                let changed = f.poll(&running, |id| socket::transcript(&dir, id));
+                (f, changed)
             })
             .await
             .unwrap_or_default();
+            *plugin.queued.lock().expect("queued") = f.all();
+            follower = Some(f);
             for (session, queued) in changed {
                 let meta = SessionMeta { queued: Some(queued), ..Default::default() };
                 let n = SessionNotification {

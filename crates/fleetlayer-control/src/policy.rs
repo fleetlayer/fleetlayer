@@ -37,6 +37,7 @@ pub const VERBS: &[&str] = &[
     "answer",
     "close",
     "command",
+    "interrupt",
     "sign_in",
     "admin",
     "write",
@@ -210,6 +211,8 @@ pub fn default_ask() -> Vec<AskRule> {
         rule(&["start", "attach", "answer", "close"], "10m"),
         // Each slash command typed into a session, with the command in front of the person.
         rule(&["command"], "once"),
+        // Each Esc or send-now pressed in another session for an agent, with the session in front of the person.
+        rule(&["interrupt"], "once"),
         rule(&["use_tool", "sync", "admin", "write", "connect"], "30d"),
         // Each run of a shared command on another machine, with the program and arguments it will run in front of
         // the person.

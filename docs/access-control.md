@@ -87,8 +87,9 @@ person it names (`POST /v1/sessions/resume`
 `{node, sessionId}`): checked as their `start` and `read` on `<sessionId>@<node>`, like any resume, rate-limited the same
 way, and audited as them. They stop a session's turn (`POST /v1/sessions/interrupt` `{to}`, the person's Esc) and have
 it read its queued messages now (`POST /v1/sessions/send-now`), checked as that person's `attach`: what they could do
-at its terminal. An agent or a service does the same only where it could start a session (`start`), and the node
-presses nothing while a prompt, menu or someone's typing shows.
+at its terminal. An agent or a service does the same with `interrupt` on the session, asked for each press by
+default (the person sees `press Esc in review@home to stop its turn`), and the node presses nothing while a prompt
+or menu shows, or (in Claude Code) someone is typing.
 
 For the same reason, a node always sees, messages and drives its own sessions with no policy check: a message to a
 session on the same node is delivered straight to it, and so is `fleetlayer attach`. `message`, `read` and `attach`
@@ -154,7 +155,8 @@ audit:
 Verbs: `message`, `use_tool`, `call` (one tool call through [the MCP gate](#the-mcp-gate)), `run` (one run of a
 [shared command](guides/shared-commands.md), on `command:<name>@<node>`), `sync`, `read` (the fleet view, summaries, catch-ups; a node that may read nothing of
 another, not even `-@<node>`, doesn't see that node in the fleet view at all), `subscribe`, `publish`, and
-`start` (start, resume, interrupt or send-now a session on another node), `close` (close one), `answer` (answer the prompt a
+`start` (start or resume a session on another node), `interrupt` (stop its turn with its Esc, or press Claude Code's
+send now, asked for each press by default), `close` (close one), `answer` (answer the prompt a
 session is blocked on: a question, a plan, or a permission prompt, which approves what it asks), `command` (type an
 allowlisted slash command such as `/compact` into an idle session, asked for each command `for: once` by default),
 and `attach` (type into a session's terminal;

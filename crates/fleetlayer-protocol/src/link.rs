@@ -117,11 +117,11 @@ pub mod method {
     /// Node → control plane: type an allowlisted slash command into an idle session on another node, after
     /// `command` on `<session>@<node>`. `SessionActRequest` (action `command`) → `SessionActed`.
     pub const SESSION_COMMAND: &str = "link/session_command";
-    /// Node → control plane: interrupt a working session on another node (its Esc), after `start` on
+    /// Node → control plane: interrupt a working session on another node (its Esc), after `interrupt` on
     /// `<session>@<node>`. `SessionActRequest` (action `interrupt`) → `SessionActed`.
     pub const SESSION_INTERRUPT: &str = "link/session_interrupt";
     /// Node → control plane: have a working session on another node read its queued messages now (Claude Code's send
-    /// now), after `start` on `<session>@<node>`. `SessionActRequest` (action `send_now`) → `SessionActed`.
+    /// now), after `interrupt` on `<session>@<node>`. `SessionActRequest` (action `send_now`) → `SessionActed`.
     pub const SESSION_SEND_NOW: &str = "link/session_send_now";
     /// Control plane → node: close, answer, interrupt or type into one of its sessions for a caller. `SessionActServe` → `SessionActed`.
     pub const SESSION_ACT_SERVE: &str = "link/session_act_serve";
@@ -1127,7 +1127,8 @@ pub enum SessionAction {
     /// Stop its turn the way the person's Esc does: one press of its interrupt key, only while it's working, never
     /// while a prompt, menu or dialog shows (Esc would answer it) or someone is typing in it. A message the session's
     /// harness queued meanwhile is read at once; a message waiting elsewhere (a device, a page) goes once it's idle.
-    /// For a signed-in person it's their `attach` (`POST /v1/sessions/interrupt`); for an agent or a service, `start`.
+    /// For a signed-in person it's their `attach` (`POST /v1/sessions/interrupt`); for an agent or a service, the
+    /// `interrupt` verb, asked for each press by default.
     Interrupt,
     /// Have it read the messages it queued now, the way Claude Code's send-now key does (ctrl+x ctrl+s; ctrl+enter):
     /// running work carries on in the background. Only while it works with a message queued, no prompt or menu
@@ -1177,15 +1178,15 @@ impl SessionAction {
             SessionAction::Answer { .. } => "answer",
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",
-            SessionAction::Interrupt | SessionAction::SendNow => "start",
+            SessionAction::Interrupt | SessionAction::SendNow => "interrupt",
         }
     }
 
-    /// The access policy's verb for it when `caller` asks: a person's interrupt is their `attach` (they could press
-    /// Esc in its terminal), anyone else's is `start`.
-    pub fn verb_for(&self, caller: &str) -> &'static str {
+    /// The verb when a signed-in person asks, through the control plane's own routes: a person's interrupt or send
+    /// now is their `attach` (they could press the key in its terminal), as a say is.
+    pub fn person_verb(&self) -> &'static str {
         match self {
-            SessionAction::Interrupt | SessionAction::SendNow if caller.starts_with("person:") => "attach",
+            SessionAction::Interrupt | SessionAction::SendNow => "attach",
             _ => self.verb(),
         }
     }
