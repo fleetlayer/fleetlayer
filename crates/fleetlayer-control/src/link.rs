@@ -938,6 +938,16 @@ impl Handler for FromNode {
                 }
                 answer(&crate::authz::access_check(app, &self.node, &req).await?)
             }
+            l::method::ENDPOINTS => {
+                let caller = p.get("caller").and_then(Value::as_str).map_or_else(|| self.me(), str::to_string);
+                self.own(&caller)?;
+                crate::hooks::endpoints_for(app, tenant, &caller).await
+            }
+            l::method::ENDPOINT_CONFIG => {
+                let r: l::EndpointConfigRequest = params(p)?;
+                self.own(&r.caller)?;
+                crate::hooks::endpoint_config(app, tenant, &r).await
+            }
             l::method::PAGES_OPEN => answer(&crate::pages::open(app, tenant, &self.node, params(p)?).await?),
             l::method::PAGES_CHAT => answer(&crate::pages::chat(app, tenant, &self.node, params(p)?).await?),
             l::method::ROLE_ACTIVATE => {

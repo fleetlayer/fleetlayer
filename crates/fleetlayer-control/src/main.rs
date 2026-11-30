@@ -14,6 +14,7 @@ mod authz;
 mod db;
 mod devices;
 mod directory;
+mod endpoint_config;
 mod handoffs;
 mod hooks;
 mod link;
@@ -23,6 +24,7 @@ mod parents;
 mod people;
 mod policy;
 mod policy_files;
+mod readers;
 mod readings;
 mod route;
 mod sends;
@@ -537,6 +539,55 @@ enum InviteCommand {
     },
 }
 
+/// A change to an endpoint's settings; with none given, they're shown.
+#[derive(clap::Args, Debug, Default)]
+struct ConfigArgs {
+    /// Start from no settings.
+    #[arg(long)]
+    clear: bool,
+    /// auto, generic, github, alertmanager, sentry or circleci.
+    #[arg(long)]
+    reader: Option<String>,
+    /// Keep only deliveries where `<path>=<value>[|<value>…]` (or `!=`); repeat for more. Replaces the filters.
+    #[arg(long = "filter")]
+    filters: Vec<String>,
+    /// Remove every filter.
+    #[arg(long, conflicts_with = "filters")]
+    no_filters: bool,
+    /// The subject template, `{<path>}` filled from the body (an empty string removes it).
+    #[arg(long)]
+    subject: Option<String>,
+    /// The summary template.
+    #[arg(long)]
+    summary: Option<String>,
+    /// The repeat-key template: events with the same key arrive once.
+    #[arg(long)]
+    repeat_key: Option<String>,
+}
+
+impl ConfigArgs {
+    fn change(self) -> endpoint_config::ConfigChange {
+        endpoint_config::ConfigChange {
+            clear: self.clear,
+            reader: self.reader,
+            filters: if self.no_filters { Some(vec![]) } else { (!self.filters.is_empty()).then_some(self.filters) },
+            subject: self.subject,
+            summary: self.summary,
+            repeat_key: self.repeat_key,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.clear
+            && !self.no_filters
+            && self.reader.is_none()
+            && self.filters.is_empty()
+            && self.subject.is_none()
+            && self.summary.is_none()
+            && self.repeat_key.is_none()
+    }
+}
+
 #[derive(Subcommand)]
 enum EndpointCommand {
     /// Add an endpoint and print its path (with its secret, shown once).
@@ -545,13 +596,19 @@ enum EndpointCommand {
         label: String,
         #[arg(long)]
         channel: String,
-        /// A file holding the secret GitHub signs deliveries with (the webhook's "Secret"): requests whose
-        /// X-Hub-Signature-256 doesn't verify are refused.
+        /// A file holding the secret the sender signs deliveries with (GitHub's webhook "Secret", a Sentry
+        /// integration's client secret, a CircleCI webhook's secret): deliveries without a signature that verifies
+        /// are refused.
         #[arg(long)]
-        github_secret_file: Option<PathBuf>,
-        /// Deliver every action of a GitHub workflow run (requested, in_progress), not only completed ones.
+        secret_file: Option<PathBuf>,
+        /// Deliver every action of a GitHub workflow run (requested, in_progress), not only completed ones, and
+        /// CircleCI's successes, not only failures.
         #[arg(long)]
         all_actions: bool,
+        /// The reader: auto (by each delivery's headers and shape, the default), generic, github, alertmanager,
+        /// sentry or circleci.
+        #[arg(long)]
+        reader: Option<String>,
     },
     /// Remove an endpoint: its URL stops working at once. The events it brought in stay.
     Remove {
@@ -562,13 +619,20 @@ enum EndpointCommand {
     Rotate {
         id: String,
     },
-    /// Set an existing endpoint's GitHub signing secret from a file, or remove it with --clear.
+    /// Set an existing endpoint's signing secret from a file, or remove it with --clear.
     Secret {
         id: String,
         #[arg(long, conflicts_with = "clear", required_unless_present = "clear")]
-        github_secret_file: Option<PathBuf>,
+        secret_file: Option<PathBuf>,
         #[arg(long)]
         clear: bool,
+    },
+    /// Show or change an endpoint's reader, filters and templates (`fleetlayer endpoint config` for agents).
+    Config {
+        /// Its ID or label.
+        endpoint: String,
+        #[command(flatten)]
+        change: ConfigArgs,
     },
     List,
 }
@@ -899,23 +963,50 @@ async fn main() -> anyhow::Result<()> {
             println!("Removed {name}; its token no longer works.");
             Ok(())
         }
-        Command::Endpoint { command: EndpointCommand::Add { label, channel, github_secret_file, all_actions } } => {
-            let github = github_secret_file.as_deref().map(read_github_secret).transpose()?;
-            let (e, secret) = db::add_endpoint(&db, t, &label, &channel, github.as_deref(), all_actions).await?;
+        Command::Endpoint { command: EndpointCommand::Add { label, channel, secret_file, all_actions, reader } } => {
+            let signing = secret_file.as_deref().map(read_signing_secret).transpose()?;
+            let config = endpoint_config::ConfigChange { reader, ..Default::default() }.apply_to(&Default::default())?;
+            let (e, secret) = db::add_endpoint(&db, t, &label, &channel, signing.as_deref(), all_actions).await?;
+            db::set_endpoint_config(&db, t, &e.id, &config).await?;
             println!("/hooks/{}/{secret}", e.id);
             eprintln!(
                 "Endpoint {label} posts to channel {channel}. The path above holds its secret and isn't shown again."
             );
             Ok(())
         }
-        Command::Endpoint { command: EndpointCommand::Secret { id, github_secret_file, clear } } => {
-            let github =
-                if clear { None } else { github_secret_file.as_deref().map(read_github_secret).transpose()? };
-            anyhow::ensure!(db::set_github_secret(&db, t, &id, github.as_deref()).await?, "no endpoint {id}");
+        Command::Endpoint { command: EndpointCommand::Secret { id, secret_file, clear } } => {
+            let signing = if clear { None } else { secret_file.as_deref().map(read_signing_secret).transpose()? };
+            let e = db::find_endpoint(&db, t, &id).await?;
+            db::set_signing_secret(&db, t, &e.id, signing.as_deref()).await?;
             println!(
                 "{}",
-                if clear { "GitHub signatures are no longer checked." } else { "GitHub signatures are checked." }
+                if clear {
+                    "Signatures are no longer checked.".to_string()
+                } else {
+                    format!(
+                        "Deliveries must now be signed with that secret (senders that sign: {}).",
+                        readers::signing_senders()
+                    )
+                }
             );
+            Ok(())
+        }
+        Command::Endpoint { command: EndpointCommand::Config { endpoint, change } } => {
+            let e = db::find_endpoint(&db, t, &endpoint).await?;
+            let config = if change.is_empty() {
+                e.config
+            } else {
+                let c = change.change().apply_to(&e.config)?;
+                db::set_endpoint_config(&db, t, &e.id, &c).await?;
+                c
+            };
+            let lines = config.describe();
+            if lines.is_empty() {
+                println!("{}: no settings (each delivery is read by its headers and shape).", e.label);
+            }
+            for l in lines {
+                println!("{l}");
+            }
             Ok(())
         }
         Command::Endpoint { command: EndpointCommand::Rotate { id } } => {
@@ -936,8 +1027,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Endpoint { command: EndpointCommand::List } => {
             for e in db::endpoints(&db, t).await? {
-                let signed = if e.github_secret.is_some() { "  signed" } else { "" };
-                println!("{:<18} {:<20} {:<12} {} events{signed}", e.id, e.label, e.channel, e.event_count);
+                let signed = if e.signed { "  signed" } else { "" };
+                let reader = e.config.reader.map(|r| format!("  {}", r.name())).unwrap_or_default();
+                println!("{:<18} {:<20} {:<12} {} events{signed}{reader}", e.id, e.label, e.channel, e.event_count);
             }
             Ok(())
         }
@@ -1690,7 +1782,7 @@ fn reads_only(c: &Command) -> bool {
 }
 
 /// A GitHub signing secret from a file: its text, trimmed, not empty.
-fn read_github_secret(path: &std::path::Path) -> anyhow::Result<String> {
+fn read_signing_secret(path: &std::path::Path) -> anyhow::Result<String> {
     let s = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
     let s = s.trim().to_string();
     anyhow::ensure!(!s.is_empty(), "{} is empty", path.display());

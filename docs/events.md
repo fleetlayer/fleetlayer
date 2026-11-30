@@ -36,6 +36,54 @@ fleetlayer unwatch <id>
 - A watch takes the place of polling and of "check back later" loops: an agent waiting for another to finish, or for
   a run to complete, sets one and carries on.
 
+## Webhooks: a sender's deliveries as events
+
+A webhook endpoint turns another service's deliveries into events on one channel (`fleetlayer-control endpoint add
+--label <l> --channel <c>` prints its URL once: the path holds a secret). A **reader** turns each delivery into
+events, recognised by its headers and shape:
+
+| Reader | Recognised by | Each event |
+|---|---|---|
+| `github` | `X-GitHub-Event` | `github.<event>`, subject `<owner/repo>@<branch>` ([CI results](guides/ci-results.md)) |
+| `alertmanager` | its body (`version`, `groupKey`, `alerts[]`), or `?kind=alertmanager` | one per alert, `alertmanager.alert`, subject the alert's name |
+| `sentry` | `Sentry-Hook-Resource`, or the legacy webhook's body | `sentry.alert` (an issue alert), `sentry.issue` (an issue created, resolved, assigned…), `sentry.<resource>` for the rest; subject the project's slug |
+| `circleci` | `circleci-event-type`, or its body | `circleci.workflow-completed`, `circleci.job-completed`; subject `<owner/repo>@<branch>`; failures only by default |
+| `generic` | anything else | `webhook` (or `?kind=`), summary from a `summary`, `text`, `message` or `title` field, or the text |
+
+What each one reads, and how to point a sender at it: [Monitoring](guides/monitoring.md#6-route-each-alert-to-the-session-that-owns-the-service).
+
+**Settings, no code.** Each endpoint can pin its reader, keep only the deliveries it wants, and say how events read:
+
+```sh
+fleetlayer endpoint config circleci --filter workflow.status=failed --filter pipeline.vcs.branch=main
+fleetlayer endpoint config uptime --reader generic \
+  --subject '{monitor.name}' --summary '{monitor.name} is {status}: {msg}' --repeat-key '{monitor.id}:{status}'
+fleetlayer endpoint config uptime                 # show them
+fleetlayer endpoint config uptime --clear         # remove them
+fleetlayer endpoints                              # the endpoints you may read, with their settings
+```
+
+- A filter is `<path>=<value>[|<value>…]` or `<path>!=…`, a path into the delivery's JSON body as the sender sent it
+  (`pipeline.vcs.branch`, `alerts.0.status`). Every filter must match, or the delivery is dropped. A missing value is
+  empty, so `level!=info` keeps a body without a `level`.
+- A template is text with `{<path>}` placeholders filled from the body, and `{$date}` (today, UTC). It replaces the
+  reader's subject, summary or repeat key; a summary or subject that fills to nothing keeps the reader's.
+- The **repeat key** is the event's dedupe key: events with the same key on a channel arrive once, for as long as
+  events are kept. `{issue.id}:{$date}` lets the same thing through once a day.
+- `--reader auto` goes back to recognising each delivery. `--filter` replaces the filters, `--no-filters` removes
+  them; a template given as `''` is removed.
+- A CircleCI endpoint without filters of its own passes on failures only (`failed`, `error`, `unauthorized`); give it
+  filters (`--filter workflow.status=success|failed`) or `endpoint add --all-actions` to hear successes too.
+- Changing them takes `write` on `endpoint:<label>` in the [access policy](access-control.md), seeing them `read`; no
+  person approves each change. The person's own `fleetlayer-control endpoint config` does the same with no policy.
+
+**Signatures.** `endpoint add --secret-file <f>` (or `endpoint secret <id> --secret-file <f>` later) stores the secret
+the sender signs deliveries with, and from then on a delivery without a signature that verifies is refused with a 401.
+GitHub (`X-Hub-Signature-256`), Sentry (`Sentry-Hook-Signature`, the integration's client secret) and CircleCI
+(`circleci-signature`, its v1) sign theirs; an endpoint with a pinned reader takes only its sender's signature.
+Alertmanager, Gatus and most monitors don't sign, so their endpoints rely on the secret in the URL. The secret is read
+from a file, never a command line, and never shown again ([Credentials](credentials.md)).
+
 ## Session status: `session.status`
 
 The control plane puts an event on the `session.status` channel each time a session's status changes, on any node:

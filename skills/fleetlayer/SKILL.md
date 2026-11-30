@@ -149,6 +149,28 @@ fleetlayer unsubscribe infrastructure-alerts
   what started it: a person, a message, a scheduler entry or nothing seen), goes idle or done, gets blocked on a
   prompt, or goes away. The subject is `<tab>@<node>`.
 
+## Webhook endpoints: what a sender's deliveries become
+
+Services post webhooks to endpoints the person creates, each feeding one channel. GitHub, Alertmanager, Sentry
+(subject: the project slug) and CircleCI (subject: `<owner/repo>@<branch>`, failures only) are read by built-in
+readers; anything else generically. When you own an endpoint (the policy lets you `write` `endpoint:<label>`), shape
+its events yourself, no release or approval needed:
+
+```sh
+fleetlayer endpoints                                              # the endpoints you may see, with their settings
+fleetlayer endpoint config circleci --filter pipeline.vcs.branch=main --filter 'workflow.status=failed|error'
+fleetlayer endpoint config uptime --subject '{monitor.name}' --summary '{monitor.name} is {status}: {msg}'
+fleetlayer endpoint config uptime --repeat-key '{monitor.id}:{$date}'   # the same key arrives once
+fleetlayer endpoint config uptime --clear
+```
+
+- Paths read the delivery's JSON body as sent (`pipeline.vcs.branch`, `alerts.0.status`); filters are
+  `<path>=<a>|<b>` or `<path>!=…`, all must match. `--reader auto|generic|github|alertmanager|sentry|circleci` pins
+  the reader. Built-in readers send a short body, not the delivery: the sender's documented payload names the paths, or
+  `--reader generic` for a while puts the whole body in each event (`fleetlayer events --all --peek --channel <c>`).
+- Endpoints, their URLs and their signing secrets are the person's (`fleetlayer-control endpoint add`); you never see
+  a URL. Ask them for a new endpoint when you need one.
+
 ## Watches: tell me once when something happens
 
 Instead of checking back on another session or waiting for an event in a loop, set a watch. You get one message

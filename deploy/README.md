@@ -62,8 +62,10 @@ Run admin commands from the same image as the server. A read-only volume mount i
 SQLite in WAL mode needs its `-shm` file writable even to read.
 
 - `node add <name>`: enrol a node; prints its token once. `node list`, `node remove <name>`.
-- `endpoint add --label <l> --channel <c> [--github-secret-file <f>]`: a webhook endpoint; prints `/hooks/<id>/<secret>`
-  once. `endpoint list`; `endpoint secret <id> --github-secret-file <f>|--clear` sets GitHub's signing secret;
+- `endpoint add --label <l> --channel <c> [--secret-file <f>] [--reader <r>]`: a webhook endpoint; prints
+  `/hooks/<id>/<secret>` once. `endpoint list`; `endpoint secret <id|label> --secret-file <f>|--clear` sets the secret
+  its sender signs with (GitHub, Sentry, CircleCI); `endpoint config <id|label>` shows or changes its reader, filters
+  and templates (`docs/events.md`);
   `endpoint remove <id>` deletes an endpoint and its secrets (its URL answers 404; the events it brought in stay);
   `endpoint rotate <id>` gives it a new path secret, printed once, keeping its signing secret, and the old URL stops
   working at once (deliveries until the sender is repointed fail; GitHub can redeliver them). For no gap at all, add a

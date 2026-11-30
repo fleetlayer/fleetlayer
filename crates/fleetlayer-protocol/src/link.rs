@@ -169,6 +169,24 @@ pub mod method {
     /// `wss://` to `ws://`), links there, and saves it to node.yaml once the move is confirmed; until then, the old
     /// address stays its fallback.
     pub const MOVED: &str = "link/moved";
+    /// Node → control plane: the webhook endpoints the caller may `read` (`endpoint:<label>`), without their secrets.
+    /// `{caller?}` → `{endpoints}`.
+    pub const ENDPOINTS: &str = "link/endpoints";
+    /// Node → control plane: show or change one endpoint's reader, filters and templates, as the caller, which needs
+    /// `write` on `endpoint:<label>` to change them (`read` to show). `EndpointConfigRequest` → `{endpoint, config}`.
+    pub const ENDPOINT_CONFIG: &str = "link/endpoint_config";
+}
+
+/// `link/endpoint_config`: the endpoint (its ID or label) and the change; with no change, the settings are shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointConfigRequest {
+    pub endpoint: String,
+    /// Who asks: `<tab>@<node>` of one of the node's sessions, or `-@<node>`.
+    pub caller: String,
+    /// `ConfigChange` (the control plane's): `clear`, `reader`, `filters`, `subject`, `summary`, `repeatKey`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

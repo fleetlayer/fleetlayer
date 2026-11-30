@@ -1,8 +1,9 @@
 //! The webhook receiver, on its own listener so only it needs to face the internet (behind a Cloudflare Tunnel or
 //! similar, for a self-hosted control plane). `POST /hooks/<endpoint id>/<secret>` turns the request into an event
 //! on the endpoint's channel. It answers 200 whatever happens next, so a sender's own failure alerts don't pile up; a
-//! wrong ID or secret is a 404, and a GitHub signature that doesn't verify (when the endpoint has a GitHub secret) is
-//! a 401.
+//! wrong ID or secret is a 404, and a delivery without a signature that verifies (when the endpoint has a signing
+//! secret) is a 401. The readers: GitHub's, Alertmanager's and the generic one here, Sentry's and CircleCI's in
+//! `readers.rs`; an endpoint's filters and templates in `endpoint_config.rs`.
 //!
 //! GitHub workflow runs also match subscriptions to their commit (`<owner/repo>@<sha>`), besides their branch, so the
 //! session that pushed a commit to a shared branch hears its own results. The runs of each commit are tracked for a
@@ -20,13 +21,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use fleetlayer_protocol::ext::Event;
 use fleetlayer_protocol::rpc::RpcError;
-use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
-use sha2::Sha256;
 use tokio::sync::Mutex;
 
 use crate::App;
 use crate::db::{self, CommitRun, Subscription};
+use crate::readers::{self, Reader, header};
 
 const MAX_BODY: usize = 256 * 1024;
 /// Events from one endpoint in a minute before the rest are dropped (a sender in a loop).
@@ -78,10 +78,15 @@ async fn receive(
             return StatusCode::OK;
         }
     };
-    if let Some(secret) = &endpoint.github_secret
-        && !signature_ok(secret, header(&headers, "x-hub-signature-256"), &body)
+    // An endpoint with a signing secret takes only deliveries signed with it, by the sender its reader reads.
+    if let Some(signing) = &endpoint.signing_secret
+        && !readers::signature_ok(signing, endpoint.config.reader, &headers, &body)
     {
-        tracing::warn!(endpoint = %endpoint.label, "a request whose GitHub signature doesn't verify; refused");
+        tracing::warn!(
+            endpoint = %endpoint.label,
+            "a delivery without a signature that verifies (senders that sign: {}); refused",
+            readers::signing_senders()
+        );
         return StatusCode::UNAUTHORIZED;
     }
     if !app.hook_limits.allow(&id).await {
@@ -89,8 +94,7 @@ async fn receive(
         return StatusCode::OK;
     }
     let _ = db::endpoint_hit(&app.db, &id).await;
-    let events = alertmanager_events(&endpoint.channel, &query, &body)
-        .unwrap_or_else(|| vec![to_event(&endpoint.channel, &headers, &query, &body)]);
+    let events = read(&endpoint, &headers, &query, &body);
     let source = format!("{} webhook", endpoint.label);
     // Deliver in the background, in order: the sender gets its 200 at once.
     tokio::spawn(async move {
@@ -104,14 +108,32 @@ async fn receive(
     StatusCode::OK
 }
 
-/// GitHub's `X-Hub-Signature-256`: `sha256=<hex HMAC-SHA256 of the body>`.
-fn signature_ok(secret: &str, given: Option<&str>, body: &[u8]) -> bool {
-    let Some(sig) = given.and_then(|g| g.strip_prefix("sha256=")).and_then(|h| hex::decode(h).ok()) else {
-        return false;
+/// Read a delivery as events: by the endpoint's reader, or the one its headers and shape call for; only when it passes
+/// the endpoint's filters; with its templates applied. A CircleCI endpoint with no filter of its own passes on only
+/// failures (and pings), unless it delivers every action.
+pub fn read(endpoint: &db::Endpoint, headers: &HeaderMap, query: &HashMap<String, String>, body: &[u8]) -> Vec<Event> {
+    let config = &endpoint.config;
+    let reader = config.reader.unwrap_or_else(|| Reader::detect(headers, query, body));
+    let json: Option<Value> = serde_json::from_slice(body).ok();
+    if !config.keeps(json.as_ref()) {
+        return vec![];
+    }
+    let ch = endpoint.channel.as_str();
+    let read = match reader {
+        Reader::Alertmanager => alertmanager_events(ch, query, body, true),
+        Reader::Sentry => readers::sentry_events(ch, headers, query, body),
+        Reader::Circleci => readers::circleci_events(ch, headers, query, body),
+        Reader::Github => Some(vec![to_event(ch, headers, query, body)]),
+        Reader::Generic => Some(vec![generic_event(ch, headers, query, body)]),
     };
-    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key length");
-    m.update(body);
-    m.verify_slice(&sig).is_ok()
+    let mut events = read.unwrap_or_else(|| vec![generic_event(ch, headers, query, body)]);
+    if reader == Reader::Circleci && config.filters.is_empty() && !endpoint.all_actions {
+        events.retain(|e| !e.kind.starts_with("circleci.") || readers::circleci_default_keep(e));
+    }
+    for e in &mut events {
+        config.apply(&endpoint.id, json.as_ref(), e);
+    }
+    events
 }
 
 async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Event, source: String) {
@@ -216,14 +238,9 @@ pub async fn subscribe(app: &App, tenant: &str, s: &Subscription) -> Result<Valu
     )
 }
 
-fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    h.get(name).and_then(|v| v.to_str().ok())
-}
-
 /// Read a webhook as an event: GitHub's by its headers, anything else generically.
 pub fn to_event(channel: &str, headers: &HeaderMap, query: &HashMap<String, String>, body: &[u8]) -> Event {
     let json: Option<Value> = serde_json::from_slice(body).ok();
-    let body_value = json.clone().unwrap_or_else(|| Value::String(String::from_utf8_lossy(body).into_owned()));
     if let (Some(kind), Some(j)) = (header(headers, "x-github-event"), json.as_ref()) {
         let (subject, summary) = github(kind, j);
         // Only what a session needs, never GitHub's raw payload: it's long, and full of URLs (a ping's includes the
@@ -243,6 +260,14 @@ pub fn to_event(channel: &str, headers: &HeaderMap, query: &HashMap<String, Stri
             body: body_value,
         };
     }
+    generic_event(channel, headers, query, body)
+}
+
+/// Any webhook, generically: its `summary`, `text`, `message` or `title` field, else its text; the kind, subject and
+/// repeat key from the query, headers or fields.
+pub fn generic_event(channel: &str, headers: &HeaderMap, query: &HashMap<String, String>, body: &[u8]) -> Event {
+    let json: Option<Value> = serde_json::from_slice(body).ok();
+    let body_value = json.clone().unwrap_or_else(|| Value::String(String::from_utf8_lossy(body).into_owned()));
     let field = |k: &str| json.as_ref().and_then(|j| j.get(k)).and_then(Value::as_str).map(str::to_string);
     let summary = field("summary")
         .or_else(|| field("text"))
@@ -271,12 +296,18 @@ pub fn to_event(channel: &str, headers: &HeaderMap, query: &HashMap<String, Stri
 /// per alert, `[FIRING] HighMemory (warning, talira): Memory above 90%`. The subject is `?subject=` when given, else
 /// the label `?subject_label=` names (default `alertname`), so an owner subscribes to the alerts it owns. The dedupe
 /// key is the alert's fingerprint, status and start, so Alertmanager repeating a firing alert reaches nobody twice,
-/// while its resolution, or the same alert firing again later, does. None for anything else.
-pub fn alertmanager_events(channel: &str, query: &HashMap<String, String>, body: &[u8]) -> Option<Vec<Event>> {
+/// while its resolution, or the same alert firing again later, does. None for anything else, unless `pinned` (the
+/// endpoint's reader is Alertmanager's), when any body with `alerts[]` is read as alerts.
+pub fn alertmanager_events(
+    channel: &str,
+    query: &HashMap<String, String>,
+    body: &[u8],
+    pinned: bool,
+) -> Option<Vec<Event>> {
     let j: Value = serde_json::from_slice(body).ok()?;
     let alerts = j.get("alerts")?.as_array()?;
     let by_body = j.get("version").is_some() && j.get("groupKey").is_some();
-    if !by_body && query.get("kind").map(String::as_str) != Some("alertmanager") {
+    if !by_body && !pinned && query.get("kind").map(String::as_str) != Some("alertmanager") {
         return None;
     }
     let text = |v: &Value, path: &[&str]| -> Option<String> {
@@ -426,6 +457,39 @@ fn workflow_run_body(j: &Value) -> Option<Value> {
     }))
 }
 
+/// `link/endpoints`: the endpoints `caller` may `read` (`endpoint:<label>`), without their secrets.
+pub async fn endpoints_for(app: &App, tenant: &str, caller: &str) -> Result<Value, RpcError> {
+    let mut out = vec![];
+    for e in db::endpoints(&app.db, tenant).await.map_err(RpcError::internal)? {
+        if crate::authz::may_read(app, tenant, caller, &format!("endpoint:{}", e.label)).await {
+            out.push(e);
+        }
+    }
+    Ok(json!({"endpoints": out}))
+}
+
+/// `link/endpoint_config`: show an endpoint's settings (`read` on `endpoint:<label>`), or change them (`write`).
+pub async fn endpoint_config(
+    app: &App,
+    tenant: &str,
+    r: &fleetlayer_protocol::link::EndpointConfigRequest,
+) -> Result<Value, RpcError> {
+    let e =
+        db::find_endpoint(&app.db, tenant, &r.endpoint).await.map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    let target = format!("endpoint:{}", e.label);
+    let Some(change) = &r.change else {
+        crate::authz::check(app, tenant, &r.caller, "read", &target).await?;
+        return Ok(json!({"endpoint": e}));
+    };
+    crate::authz::check(app, tenant, &r.caller, "write", &target).await?;
+    let change: crate::endpoint_config::ConfigChange =
+        serde_json::from_value(change.clone()).map_err(RpcError::invalid_params)?;
+    let config = change.apply_to(&e.config).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    db::set_endpoint_config(&app.db, tenant, &e.id, &config).await.map_err(RpcError::internal)?;
+    tracing::info!(endpoint = %e.label, caller = %r.caller, settings = ?config.describe(), "endpoint settings changed");
+    Ok(json!({"endpoint": db::Endpoint { config, ..e }}))
+}
+
 /// A commit message's title, at most 100 characters.
 fn first_line(m: &str) -> String {
     let line = m.lines().next().unwrap_or_default().trim();
@@ -502,7 +566,7 @@ mod tests {
             {"status":"resolved","labels":{"alertname":"PodCrashLooping","severity":"critical"},
              "annotations":{"description":"web restarted 5 times"},"startsAt":"2026-11-25T07:00:00Z","fingerprint":"def"}]}"#;
         let q = HashMap::new();
-        let e = alertmanager_events("alerts", &q, body).unwrap();
+        let e = alertmanager_events("alerts", &q, body, false).unwrap();
         assert_eq!(e.len(), 2);
         assert_eq!(e[0].summary, "[FIRING] HighMemory (warning, talira): Memory above 90% on app-1");
         assert_eq!(e[1].summary, "[RESOLVED] PodCrashLooping (critical): web restarted 5 times");
@@ -514,20 +578,26 @@ mod tests {
         assert_eq!(e[0].body["labels"]["namespace"], "talira");
 
         let by_label = HashMap::from([("subject_label".to_string(), "namespace".to_string())]);
-        assert_eq!(alertmanager_events("alerts", &by_label, body).unwrap()[0].subject.as_deref(), Some("talira"));
+        assert_eq!(
+            alertmanager_events("alerts", &by_label, body, false).unwrap()[0].subject.as_deref(),
+            Some("talira")
+        );
         let fixed = HashMap::from([("subject".to_string(), "monitoring".to_string())]);
-        assert_eq!(alertmanager_events("alerts", &fixed, body).unwrap()[1].subject.as_deref(), Some("monitoring"));
+        assert_eq!(
+            alertmanager_events("alerts", &fixed, body, false).unwrap()[1].subject.as_deref(),
+            Some("monitoring")
+        );
     }
 
     #[test]
     fn only_alertmanagers_body_or_kind_is_read_as_alerts() {
         let q = HashMap::new();
         let other = br#"{"alerts":[{"status":"firing"}],"text":"from something else"}"#;
-        assert!(alertmanager_events("alerts", &q, other).is_none(), "alerts[] alone isn't enough");
+        assert!(alertmanager_events("alerts", &q, other, false).is_none(), "alerts[] alone isn't enough");
         let asked = HashMap::from([("kind".to_string(), "alertmanager".to_string())]);
-        assert_eq!(alertmanager_events("alerts", &asked, other).unwrap().len(), 1);
-        assert!(alertmanager_events("alerts", &asked, b"not json").is_none());
-        assert!(alertmanager_events("alerts", &q, br#"{"message":"backup failed"}"#).is_none());
+        assert_eq!(alertmanager_events("alerts", &asked, other, false).unwrap().len(), 1);
+        assert!(alertmanager_events("alerts", &asked, b"not json", false).is_none());
+        assert!(alertmanager_events("alerts", &q, br#"{"message":"backup failed"}"#, false).is_none());
     }
 
     const SHA: &str = "1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d";
@@ -634,15 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn github_signatures_and_commit_subjects() {
-        // GitHub's documented example: secret "It's a Secret to Everybody", payload "Hello, World!".
-        let sig = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17";
-        assert!(signature_ok("It's a Secret to Everybody", Some(sig), b"Hello, World!"));
-        assert!(!signature_ok("another secret", Some(sig), b"Hello, World!"));
-        assert!(!signature_ok("It's a Secret to Everybody", Some(sig), b"Hello, World?"));
-        assert!(!signature_ok("It's a Secret to Everybody", None, b"Hello, World!"));
-        assert!(!signature_ok("It's a Secret to Everybody", Some("sha1=abc"), b"Hello, World!"));
-
+    fn commit_subjects() {
         assert_eq!(commit_subject(&format!("o/r@{SHA}")), Some(("o/r", SHA)));
         assert_eq!(commit_subject("o/r@main"), None);
         assert_eq!(commit_subject("o/r@1a2b3c4"), None, "a short sha isn't a commit subscription");
@@ -823,6 +885,67 @@ mod tests {
             let left = db::subscriptions(&app.db, "default").await.unwrap();
             assert_eq!(left, vec![branch], "the commit's ended, the branch's stays");
         }
+    }
+
+    fn endpoint(config: crate::endpoint_config::EndpointConfig, all_actions: bool) -> db::Endpoint {
+        db::Endpoint {
+            id: "ep1".into(),
+            label: "circleci".into(),
+            channel: "ci".into(),
+            created_at: 0,
+            event_count: 0,
+            last_event_at: None,
+            signing_secret: None,
+            signed: false,
+            all_actions,
+            config,
+        }
+    }
+
+    #[test]
+    fn reading_a_delivery_picks_its_reader_then_filters_and_fills_templates() {
+        let fixture =
+            |n: &str| std::fs::read(format!("{}/src/fixtures/webhooks/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let q = HashMap::new();
+        let h = HeaderMap::new();
+        let failed = fixture("circleci-workflow-completed.json");
+        let mut passed: Value = serde_json::from_slice(&failed).unwrap();
+        passed["workflow"]["status"] = json!("success");
+        let passed = passed.to_string().into_bytes();
+
+        // By default a CircleCI endpoint passes on failures only, unless it delivers every action.
+        let plain = endpoint(Default::default(), false);
+        assert_eq!(read(&plain, &h, &q, &failed)[0].kind, "circleci.workflow-completed");
+        assert!(read(&plain, &h, &q, &passed).is_empty());
+        assert_eq!(read(&endpoint(Default::default(), true), &h, &q, &passed).len(), 1);
+
+        // Its own filters replace that default; its templates replace the reader's subject, summary and repeat key.
+        let config = crate::endpoint_config::ConfigChange {
+            filters: Some(vec!["pipeline.vcs.branch=main".into(), "workflow.status!=canceled".into()]),
+            summary: Some("{workflow.name} {workflow.status} (#{pipeline.number})".into()),
+            repeat_key: Some("{workflow.id}".into()),
+            ..Default::default()
+        }
+        .apply_to(&Default::default())
+        .unwrap();
+        let ep = endpoint(config, false);
+        let e = read(&ep, &h, &q, &passed);
+        assert_eq!(e.len(), 1, "a success passes the endpoint's own filters");
+        assert_eq!(e[0].summary, "nightly success (#130)");
+        assert_eq!(e[0].subject.as_deref(), Some("example-org/app@main"), "the reader's subject stays");
+        assert_eq!(e[0].dedupe_key.as_deref(), Some("ep1:fda08377-fe7e-46b1-8992-3a7aaecac9c3"));
+        let mut other: Value = serde_json::from_slice(&failed).unwrap();
+        other["pipeline"]["vcs"]["branch"] = json!("feature");
+        assert!(read(&ep, &h, &q, other.to_string().as_bytes()).is_empty());
+
+        // A pinned reader wins over detection: generic reads a GitHub-looking delivery as plain JSON.
+        let generic = crate::endpoint_config::ConfigChange { reader: Some("generic".into()), ..Default::default() }
+            .apply_to(&Default::default())
+            .unwrap();
+        let mut gh = HeaderMap::new();
+        gh.insert("x-github-event", "push".parse().unwrap());
+        let e = read(&endpoint(generic, false), &gh, &q, br#"{"message":"hello"}"#);
+        assert_eq!((e[0].kind.as_str(), e[0].summary.as_str()), ("webhook", "hello"));
     }
 
     #[test]

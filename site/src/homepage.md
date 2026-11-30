@@ -63,7 +63,9 @@ credentials) and `fleetlayer` (the command line).
   anywhere.
 - **Agents that message each other**: `fleetlayer msg send --to api@laptop "the staging deploy is done"`, on one
   machine or across machines, delivered through the agent's own channel and labelled with who sent it.
-- **Webhooks that find the right agent**: a CI failure goes to the session that wrote the branch.
+- **Webhooks that find the right agent**: a CI failure goes to the session that wrote the branch, a Sentry error to
+  the session that owns the project. GitHub, CircleCI, Sentry and Alertmanager are read as they are; any other sender
+  takes filters and templates.
 - **Your own accounts, on your own machines**: each of your Claude accounts' usage, visible to every session; year-long
   tokens reach each machine sealed to its own key; sign-ins stay on a machine you control.
 - **Separate users, separate rules**: run several nodes and herdr instances on the same machine or VM, each under its

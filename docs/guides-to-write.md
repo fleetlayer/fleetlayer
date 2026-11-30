@@ -717,10 +717,21 @@ managers, machines that sleep.
   the agent subscribed are sent at once. Footguns: GitHub's workflow run payload has no job list (the message names
   the workflow; the agent runs `gh run view --log-failed`), and a workflow chained by `on: workflow_run` starts after
   the others finished. Written: `docs/guides/ci-results.md`.
-- **CircleCI results the same way.** CircleCI's webhooks (`workflow-completed`, `job-completed`) have their own payload:
-  project slug, branch, `pipeline.vcs.revision` for the commit, and a signature in `circleci-signature` (`v1=<hex
-  HMAC-SHA256>`). Not parsed yet: add it to the control plane's hooks once the GitHub path has run for a while, mapping
-  to the same `<repo>@<branch>` and `<repo>@<sha>` subjects so `--commit` works unchanged.
+- **CircleCI results and Sentry errors without code.** CircleCI's webhooks (`workflow-completed`, `job-completed`) and
+  Sentry's (an internal integration's issue alerts and issue events, or the older per-project Webhooks integration)
+  carry none of the fields a generic reader looks for. Solved with built-in readers (`crates/fleetlayer-control/src/readers.rs`):
+  CircleCI's subject is `<owner/repo>@<branch>` like GitHub's (a GitHub App or GitLab project's slug is opaque, so the
+  repository comes from the pipeline's repository URL), failures only by default; Sentry's subject is the project slug,
+  which an issue alert carries only inside the event's API URL (`/projects/<org>/<slug>/`), and the same issue reaches
+  its owner once a day. Footguns: Sentry's alert body carries the stack, request and user (user input): the event keeps
+  only the title, level, culprit, environment, release and links. CircleCI's signature header lists several versions
+  (`v1=…,v2=…`): check only v1, its latest, to avoid a downgrade. A sender nobody built a reader for gets per-endpoint
+  filters and templates (`fleetlayer endpoint config`). Not done: `--commit` subscriptions for CircleCI (`<repo>@<sha>`
+  with its runs tracked) are GitHub's only. Written: `docs/guides/monitoring.md` (Sentry, CircleCI), `docs/events.md`.
+- **Signing secrets are the one secret the control plane keeps.** Checking a webhook's HMAC needs the secret in clear,
+  so the control plane keeps each endpoint's signing secret (Nathan, 1 Dec 2026, for every sender that signs: GitHub,
+  Sentry, CircleCI). Each can only forge a delivery to its own endpoint. They're read from a file at `endpoint add` or
+  `endpoint secret`, never a command line, and never shown. Written: `docs/credentials.md`, `docs/events.md`.
 - **Agents elsewhere reading your Mac's screenshots and downloads.** `fleetlayer-shared-folders`, a read-only MCP server shared
   as a node tool (`fleetlayer mcp shared-folders@<mac>`). Footguns: macOS privacy protection (TCC) keeps the node's
   LaunchAgent, and every tool it starts, out of ~/Downloads, ~/Desktop and ~/Documents until its person allows the node

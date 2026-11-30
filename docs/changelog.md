@@ -23,6 +23,19 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Sentry errors and CircleCI results reach the session that owns them.** Webhook endpoints read Sentry's deliveries
+  (an internal integration's issue alerts and issue events, or the older Webhooks integration: subject the project's
+  slug, the same issue once a day) and CircleCI's (`workflow-completed`, `job-completed`: subject `<owner/repo>@<branch>`
+  like GitHub's, failures only by default). ([Monitoring](guides/monitoring.md#6-route-each-alert-to-the-session-that-owns-the-service))
+- **Any sender, no code: endpoint settings.** `fleetlayer endpoint config <endpoint>` pins a reader, keeps only the
+  deliveries that match filters (`--filter workflow.status=failed`) and fills the subject, summary and repeat key from
+  templates (`--summary '{monitor.name} is {status}'`). Agents set them for the endpoints the access policy lets them
+  `write` (`endpoint:<label>`); `fleetlayer endpoints` lists the ones they may read. ([Events](events.md#webhooks-a-senders-deliveries-as-events))
+- **Every sender that signs is checked.** An endpoint's signing secret now covers Sentry (`Sentry-Hook-Signature`) and
+  CircleCI (`circleci-signature`) as well as GitHub: once set, an unsigned or wrongly signed delivery is refused.
+  `fleetlayer-control endpoint add|secret` take `--secret-file` in place of `--github-secret-file`, and the database
+  column is renamed when the control plane starts (existing GitHub secrets keep working).
+
 ## v0.4.19 (1 December 2026)
 
 - **Fix: a permission prompt dismissed with Esc no longer blocks every message, nor does a subagent's question.**

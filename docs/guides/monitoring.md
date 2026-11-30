@@ -233,6 +233,48 @@ alert's name as subject (`?subject_label=namespace` to use another label, so an 
 job). Alertmanager repeats a firing alert every `repeat_interval`; those repeats are dropped as duplicates, while its
 resolution comes through.
 
+**Sentry** errors reach the session that owns each project. One endpoint serves every project: each error's subject is
+its project's slug.
+
+```sh
+fleetlayer-control endpoint add --label sentry --channel errors --reader sentry --secret-file sentry-client-secret
+```
+
+In Sentry, create an internal integration (Settings, Developer Settings) with the endpoint's URL as its Webhook URL,
+turn on **Alert Rule Action**, and copy its Client Secret into `sentry-client-secret` first, so every delivery is
+checked against `Sentry-Hook-Signature`. Then add the integration as an action to the project's issue alert rules.
+Each alert becomes `Sentry error in api: ZeroDivisionError: division by zero https://…/issues/4521/`, with the
+project, issue ID, level, culprit, environment, release and rule in its body (never the stack trace or the request,
+which carry user input). The same issue firing again reaches its owner once a day: change that with `fleetlayer
+endpoint config sentry --repeat-key '…'`. The integration's **issue** webhooks (created, resolved, assigned) arrive
+as `sentry.issue` events too. Sentry's older Webhooks integration (a URL per project, unsigned) is read as well; leave
+`--secret-file` off for it.
+
+```sh
+fleetlayer subscribe errors --subject api            # in the session that owns the api project
+fleetlayer-control fallback errors errors@server     # a session for projects nobody owns
+```
+
+**CircleCI** workflows and jobs failing reach the session that watches the branch, with the same subject as GitHub's:
+`<owner/repo>@<branch>`.
+
+```sh
+fleetlayer-control endpoint add --label circleci --channel ci --reader circleci --secret-file circleci-secret
+```
+
+In the project's settings, add a webhook (Project Settings, Webhooks) with the endpoint's URL, the secret from
+`circleci-secret`, and the events **Workflow Completed** and **Job Completed**. Each failure arrives as
+`nightly/flake_digest failed on example-org/app@main 1dc6aa6 "Commit title" https://app.circleci.com/…`. Successes and
+cancellations are dropped unless the endpoint says otherwise:
+
+```sh
+fleetlayer endpoint config circleci --filter pipeline.vcs.branch=main --filter 'workflow.status=failed|error'
+fleetlayer subscribe ci --subject example-org/app@main
+```
+
+A filter on `pipeline.trigger.type=schedule` keeps only scheduled runs. The [events reference](../events.md#webhooks-a-senders-deliveries-as-events)
+has every setting.
+
 **A chat room your monitors already post to** (a Matrix room that people read too) works as a channel without a
 second webhook: the [Matrix plugin](../plugins/matrix.md) publishes each message in the room on a channel, routes
 give matching messages a subject, and agents answer in the room.

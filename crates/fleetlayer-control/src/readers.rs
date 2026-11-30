@@ -1,0 +1,581 @@
+//! Built-in webhook readers beside GitHub's, Alertmanager's and the generic one in `hooks.rs`: Sentry's and CircleCI's,
+//! which senders' own formats get recognised, plus the signature check for every sender that signs its deliveries. Each
+//! reader turns one delivery into events; `hooks::receive` picks the reader (the endpoint's, or by the delivery's
+//! headers and shape), checks the signature when the endpoint has a signing secret, then applies the endpoint's config
+//! (`endpoint_config.rs`).
+
+use std::collections::HashMap;
+
+use axum::http::HeaderMap;
+use fleetlayer_protocol::ext::Event;
+use hmac::{Hmac, KeyInit, Mac};
+use serde_json::{Value, json};
+use sha2::Sha256;
+
+/// Which reader turns a delivery into events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reader {
+    Generic,
+    Github,
+    Alertmanager,
+    Sentry,
+    Circleci,
+}
+
+impl Reader {
+    pub const NAMES: &[&str] = &["generic", "github", "alertmanager", "sentry", "circleci"];
+
+    pub fn parse(s: &str) -> Option<Reader> {
+        Some(match s {
+            "generic" => Reader::Generic,
+            "github" => Reader::Github,
+            "alertmanager" => Reader::Alertmanager,
+            "sentry" => Reader::Sentry,
+            "circleci" => Reader::Circleci,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Reader::Generic => "generic",
+            Reader::Github => "github",
+            Reader::Alertmanager => "alertmanager",
+            Reader::Sentry => "sentry",
+            Reader::Circleci => "circleci",
+        }
+    }
+
+    /// The reader for a delivery an endpoint hasn't pinned one for: by the sender's headers, else by its body.
+    pub fn detect(headers: &HeaderMap, query: &HashMap<String, String>, body: &[u8]) -> Reader {
+        if header(headers, "x-github-event").is_some() {
+            return Reader::Github;
+        }
+        if header(headers, "sentry-hook-resource").is_some() {
+            return Reader::Sentry;
+        }
+        if header(headers, "circleci-event-type").is_some() {
+            return Reader::Circleci;
+        }
+        if query.get("kind").map(String::as_str) == Some("alertmanager") {
+            return Reader::Alertmanager;
+        }
+        let Ok(j) = serde_json::from_slice::<Value>(body) else { return Reader::Generic };
+        if j.get("alerts").is_some_and(Value::is_array) && j.get("version").is_some() && j.get("groupKey").is_some() {
+            return Reader::Alertmanager;
+        }
+        if is_sentry_legacy(&j) {
+            return Reader::Sentry;
+        }
+        if is_circleci(&j) {
+            return Reader::Circleci;
+        }
+        Reader::Generic
+    }
+}
+
+pub(crate) fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    h.get(name).and_then(|v| v.to_str().ok())
+}
+
+// ---------------------------------------------------------------- signatures
+
+/// The HMAC-SHA256 of `body` under `secret`.
+fn hmac_sha256(secret: &str, body: &[u8]) -> Hmac<Sha256> {
+    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key length");
+    m.update(body);
+    m
+}
+
+/// Whether `hex` is the HMAC-SHA256 of `body` under `secret`, compared in constant time.
+fn hex_hmac_ok(secret: &str, hex_sig: &str, body: &[u8]) -> bool {
+    let Ok(sig) = hex::decode(hex_sig.trim()) else { return false };
+    hmac_sha256(secret, body).verify_slice(&sig).is_ok()
+}
+
+/// The signature headers each sender uses, all an HMAC-SHA256 of the body under the endpoint's signing secret:
+/// GitHub's `X-Hub-Signature-256: sha256=<hex>`, Sentry's `Sentry-Hook-Signature: <hex>` and CircleCI's
+/// `circleci-signature: v1=<hex>[,v2=…]` (only v1, its latest, is checked).
+const SIGNATURE_HEADERS: &[(&str, Reader)] = &[
+    ("x-hub-signature-256", Reader::Github),
+    ("sentry-hook-signature", Reader::Sentry),
+    ("circleci-signature", Reader::Circleci),
+];
+
+/// Whether a delivery to an endpoint with a signing secret is signed with it. A pinned reader accepts only its own
+/// sender's header; otherwise any sender's header that verifies does (each proves the sender holds the secret). No
+/// signature at all, or a reader whose sender doesn't sign (generic, Alertmanager), is a refusal: an endpoint with a
+/// secret takes only signed deliveries.
+pub fn signature_ok(secret: &str, pinned: Option<Reader>, headers: &HeaderMap, body: &[u8]) -> bool {
+    SIGNATURE_HEADERS.iter().filter(|(_, r)| pinned.is_none_or(|p| p == *r)).any(|(name, r)| {
+        let Some(given) = header(headers, name) else { return false };
+        match r {
+            Reader::Github => given.strip_prefix("sha256=").is_some_and(|h| hex_hmac_ok(secret, h, body)),
+            Reader::Circleci => given
+                .split(',')
+                .filter_map(|p| p.trim().split_once('='))
+                .find(|(v, _)| *v == "v1")
+                .is_some_and(|(_, h)| hex_hmac_ok(secret, h, body)),
+            _ => hex_hmac_ok(secret, given, body),
+        }
+    })
+}
+
+/// Which senders sign, for messages: `github, sentry, circleci`.
+pub fn signing_senders() -> String {
+    SIGNATURE_HEADERS.iter().map(|(_, r)| r.name()).collect::<Vec<_>>().join(", ")
+}
+
+// ---------------------------------------------------------------- shared helpers
+
+fn one_line(s: &str, max: usize) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max { one } else { format!("{}…", one.chars().take(max - 1).collect::<String>()) }
+}
+
+fn web_url(u: Option<&str>) -> Option<&str> {
+    u.filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+}
+
+/// Today's date in UTC, `2026-12-01`: a repeat key that lets the same thing through once a day.
+fn today() -> String {
+    jiff::Timestamp::now().strftime("%Y-%m-%d").to_string()
+}
+
+fn insert_some(out: &mut serde_json::Map<String, Value>, k: &str, v: Option<Value>) {
+    if let Some(v) = v.filter(|v| !v.is_null()) {
+        out.insert(k.into(), v);
+    }
+}
+
+// ---------------------------------------------------------------- Sentry
+
+/// The legacy webhooks integration's body: the issue's ID, its project, the rules that fired and the event.
+fn is_sentry_legacy(j: &Value) -> bool {
+    j.get("project_slug").is_some() && j.get("triggering_rules").is_some() && j.get("event").is_some()
+}
+
+/// The project slug in a Sentry API URL, `…/api/0/projects/<org>/<slug>/events/…`.
+fn slug_from_api_url(url: &str) -> Option<String> {
+    let rest = url.split("/projects/").nth(1)?;
+    let mut parts = rest.split('/');
+    let (_org, slug) = (parts.next()?, parts.next()?);
+    (!slug.is_empty()).then(|| slug.to_string())
+}
+
+/// A tag's value from a Sentry event's `tags`, a list of `[key, value]` pairs (or `{key, value}` objects).
+fn sentry_tag<'a>(event: &'a Value, key: &str) -> Option<&'a str> {
+    event.get("tags")?.as_array()?.iter().find_map(|t| match t {
+        Value::Array(kv) if kv.first().and_then(Value::as_str) == Some(key) => kv.get(1).and_then(Value::as_str),
+        Value::Object(o) if o.get("key").and_then(Value::as_str) == Some(key) => o.get("value").and_then(Value::as_str),
+        _ => None,
+    })
+}
+
+/// Sentry's deliveries: an issue alert (the integration platform's `event_alert`, or the legacy webhooks
+/// integration's body), an issue changing (`issue`), and any other resource generically. The subject is the project's
+/// slug (`?subject=` overrides it), the summary the issue's title, and the repeat key the issue's ID and the day, so
+/// an issue that keeps firing reaches its owner once a day. None when the body isn't JSON.
+pub fn sentry_events(
+    channel: &str,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    body: &[u8],
+) -> Option<Vec<Event>> {
+    let j: Value = serde_json::from_slice(body).ok()?;
+    let resource = header(headers, "sentry-hook-resource");
+    let s = |v: &Value, p: &str| v.pointer(p).and_then(Value::as_str).map(str::to_string);
+    let mut out = serde_json::Map::new();
+    let (kind, subject, summary, dedupe) = match resource {
+        None | Some("event_alert") => {
+            // The integration platform's issue alert carries the event under data.event; the legacy body is the issue
+            // with the event beside it.
+            let legacy = resource.is_none();
+            let event = if legacy { j.get("event")? } else { j.pointer("/data/event")? };
+            let issue = if legacy { s(&j, "/id") } else { s(event, "/issue_id") };
+            let project = if legacy {
+                s(&j, "/project_slug").or_else(|| s(&j, "/project"))
+            } else {
+                event.get("url").and_then(Value::as_str).and_then(slug_from_api_url).or_else(|| {
+                    event.get("project").map(|p| p.as_str().map(str::to_string).unwrap_or_else(|| p.to_string()))
+                })
+            };
+            let title = s(event, "/title")
+                .or_else(|| s(&j, "/message").filter(|m| !m.is_empty()))
+                .or_else(|| s(event, "/message").filter(|m| !m.is_empty()))
+                .unwrap_or_else(|| "an error".into());
+            let level = s(event, "/level").or_else(|| s(&j, "/level")).unwrap_or_else(|| "error".into());
+            let url = if legacy { s(&j, "/url") } else { s(event, "/web_url") };
+            let url = web_url(url.as_deref()).map(str::to_string);
+            let rule = if legacy {
+                j.pointer("/triggering_rules/0").and_then(Value::as_str).map(str::to_string)
+            } else {
+                s(&j, "/data/triggered_rule")
+            };
+            let mut summary =
+                format!("Sentry {level} in {}: {}", project.as_deref().unwrap_or("a project"), one_line(&title, 200));
+            if let Some(u) = &url {
+                summary.push_str(&format!(" {u}"));
+            }
+            insert_some(&mut out, "project", project.clone().map(Value::from));
+            insert_some(&mut out, "issueId", issue.clone().map(Value::from));
+            out.insert("title".into(), json!(one_line(&title, 500)));
+            out.insert("level".into(), json!(level));
+            insert_some(&mut out, "culprit", s(event, "/culprit").or_else(|| s(&j, "/culprit")).map(Value::from));
+            insert_some(&mut out, "environment", sentry_tag(event, "environment").map(Value::from));
+            insert_some(&mut out, "release", sentry_tag(event, "release").map(Value::from));
+            insert_some(&mut out, "platform", s(event, "/platform").map(Value::from));
+            insert_some(&mut out, "eventId", s(event, "/event_id").map(Value::from));
+            insert_some(&mut out, "rule", rule.map(Value::from));
+            insert_some(&mut out, "url", url.map(Value::from));
+            let dedupe = issue.map(|i| format!("sentry:{i}:{}", today()));
+            ("sentry.alert".to_string(), project, summary, dedupe)
+        }
+        Some("issue") => {
+            let issue = j.pointer("/data/issue")?;
+            let action = s(&j, "/action").unwrap_or_else(|| "changed".into());
+            let project = s(issue, "/project/slug");
+            let title = s(issue, "/title").unwrap_or_else(|| "an issue".into());
+            let level = s(issue, "/level");
+            let url = web_url(s(issue, "/web_url").or_else(|| s(issue, "/permalink")).as_deref()).map(str::to_string);
+            let mut summary = format!("Sentry issue {action} in {}", project.as_deref().unwrap_or("a project"));
+            if let Some(l) = &level {
+                summary.push_str(&format!(" ({l})"));
+            }
+            summary.push_str(&format!(": {}", one_line(&title, 200)));
+            if let Some(u) = &url {
+                summary.push_str(&format!(" {u}"));
+            }
+            let id = s(issue, "/id");
+            insert_some(&mut out, "project", project.clone().map(Value::from));
+            insert_some(&mut out, "issueId", id.clone().map(Value::from));
+            insert_some(&mut out, "shortId", s(issue, "/shortId").map(Value::from));
+            out.insert("action".into(), json!(action));
+            out.insert("title".into(), json!(one_line(&title, 500)));
+            insert_some(&mut out, "level", level.map(Value::from));
+            insert_some(&mut out, "status", s(issue, "/status").map(Value::from));
+            insert_some(&mut out, "culprit", s(issue, "/culprit").map(Value::from));
+            insert_some(&mut out, "count", issue.get("count").cloned());
+            insert_some(&mut out, "url", url.map(Value::from));
+            let dedupe = id.map(|i| format!("sentry:issue:{i}:{action}:{}", today()));
+            ("sentry.issue".to_string(), project, summary, dedupe)
+        }
+        Some(other) => {
+            // installation, metric_alert, error, comment and the rest: what happened, without the payload.
+            let action = s(&j, "/action").unwrap_or_else(|| "sent".into());
+            let title = s(&j, "/data/description_title")
+                .or_else(|| s(&j, "/data/metric_alert/title"))
+                .or_else(|| s(&j, "/data/error/title"));
+            let mut summary = format!("Sentry {other} {action}");
+            if let Some(t) = &title {
+                summary.push_str(&format!(": {}", one_line(t, 200)));
+            }
+            out.insert("resource".into(), json!(other));
+            out.insert("action".into(), json!(action));
+            insert_some(&mut out, "title", title.map(Value::from));
+            let dedupe = header(headers, "request-id").map(|r| format!("sentry:request:{r}"));
+            (format!("sentry.{other}"), None, summary, dedupe)
+        }
+    };
+    Some(vec![Event {
+        channel: channel.into(),
+        kind,
+        subject: query.get("subject").cloned().or(subject),
+        at: jiff::Timestamp::now(),
+        dedupe_key: dedupe,
+        summary,
+        body: Value::Object(out),
+    }])
+}
+
+// ---------------------------------------------------------------- CircleCI
+
+fn is_circleci(j: &Value) -> bool {
+    let t = j.get("type").and_then(Value::as_str);
+    matches!(t, Some("workflow-completed" | "job-completed" | "ping")) && j.get("webhook").is_some()
+}
+
+/// `owner/repo` for a CircleCI project: from a GitHub or Bitbucket slug (`gh/owner/repo`, `github/owner/repo`), else
+/// the repository URL's path, else the project's name.
+fn circleci_project(j: &Value) -> Option<String> {
+    let s = |p: &str| j.pointer(p).and_then(Value::as_str);
+    if let Some(slug) = s("/project/slug") {
+        let mut parts = slug.splitn(2, '/');
+        if let (Some(vcs), Some(rest)) = (parts.next(), parts.next())
+            && matches!(vcs, "gh" | "github" | "bb" | "bitbucket")
+        {
+            return Some(rest.to_string());
+        }
+    }
+    let url =
+        s("/pipeline/vcs/origin_repository_url").or_else(|| s("/pipeline/vcs/target_repository_url")).or_else(|| {
+            j.pointer("/pipeline/trigger_parameters")?
+                .as_object()?
+                .values()
+                .find_map(|v| v.get("web_url").or_else(|| v.get("repo_url")).and_then(Value::as_str))
+        });
+    if let Some(u) = url {
+        // https://github.com/owner/repo(.git), git@gitlab.com:owner/repo.git
+        let path = u.split_once("://").map_or(u, |(_, r)| r);
+        let path = path.split_once(['/', ':']).map(|(_, p)| p).unwrap_or_default();
+        let path = path.trim_end_matches('/').trim_end_matches(".git");
+        if path.contains('/') {
+            return Some(path.to_string());
+        }
+    }
+    s("/project/name").map(str::to_string)
+}
+
+/// The statuses a CircleCI reader passes on when the endpoint sets no filter of its own: failures, not successes or
+/// cancellations.
+pub const CIRCLECI_FAILURES: &[&str] = &["failed", "error", "unauthorized", "infrastructure_fail", "timedout"];
+
+/// CircleCI's outbound webhooks: `workflow-completed` and `job-completed`. The subject is `<project>@<branch>` (like
+/// GitHub's), the summary `<workflow>[/<job>] <status> on <subject> <sha> "<commit title>" <url>`, the repeat key
+/// CircleCI's delivery ID. None when the body isn't JSON.
+pub fn circleci_events(
+    channel: &str,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    body: &[u8],
+) -> Option<Vec<Event>> {
+    let j: Value = serde_json::from_slice(body).ok()?;
+    let s = |p: &str| j.pointer(p).and_then(Value::as_str);
+    let kind = header(headers, "circleci-event-type").or_else(|| s("/type")).unwrap_or("webhook").to_string();
+    let project = circleci_project(&j);
+    let branch = s("/pipeline/vcs/branch").or_else(|| s("/pipeline/trigger_parameters/git/branch"));
+    let subject = match (&project, branch) {
+        (Some(p), Some(b)) => Some(format!("{p}@{b}")),
+        (Some(p), None) => Some(p.clone()),
+        _ => None,
+    };
+    if kind == "ping" {
+        return Some(vec![Event {
+            channel: channel.into(),
+            kind: "circleci.ping".into(),
+            subject: query.get("subject").cloned().or(subject),
+            at: jiff::Timestamp::now(),
+            dedupe_key: s("/id").map(|i| format!("circleci:{i}")),
+            summary: "CircleCI's webhook ping: the webhook reaches Fleetlayer".into(),
+            body: Value::Null,
+        }]);
+    }
+    let job = s("/job/name");
+    let status = s("/job/status").or_else(|| s("/workflow/status")).unwrap_or("completed");
+    let workflow = s("/workflow/name").unwrap_or("workflow");
+    let sha = s("/pipeline/vcs/revision")
+        .or_else(|| s("/pipeline/trigger_parameters/git/checkout_sha"))
+        .or_else(|| s("/pipeline/trigger_parameters/gitlab/checkout_sha"));
+    let commit = s("/pipeline/vcs/commit/subject").or_else(|| {
+        j.pointer("/pipeline/trigger_parameters")?
+            .as_object()?
+            .values()
+            .find_map(|v| v.get("commit_title").and_then(Value::as_str))
+    });
+    let url = match (web_url(s("/workflow/url")), j.pointer("/job/number").and_then(Value::as_i64)) {
+        (Some(w), Some(n)) if job.is_some() => Some(format!("{}/jobs/{n}", w.trim_end_matches('/'))),
+        (Some(w), _) => Some(w.to_string()),
+        _ => None,
+    };
+    let what = match job {
+        Some(jb) => format!("{workflow}/{jb}"),
+        None => workflow.to_string(),
+    };
+    let mut summary = format!("{what} {status}");
+    match (&subject, branch) {
+        (Some(subj), _) => summary.push_str(&format!(" on {subj}")),
+        (None, Some(b)) => summary.push_str(&format!(" on {b}")),
+        _ => {}
+    }
+    if let Some(sha) = sha {
+        summary.push_str(&format!(" {}", &sha[..sha.len().min(7)]));
+    }
+    if let Some(c) = commit {
+        summary.push_str(&format!(" \"{}\"", one_line(c, 100)));
+    }
+    if let Some(u) = &url {
+        summary.push_str(&format!(" {u}"));
+    }
+    let mut out = serde_json::Map::new();
+    out.insert("event".into(), json!(kind));
+    insert_some(&mut out, "project", project.map(Value::from));
+    insert_some(&mut out, "branch", branch.map(Value::from));
+    insert_some(&mut out, "sha", sha.map(Value::from));
+    insert_some(&mut out, "commit", commit.map(|c| Value::from(one_line(c, 100))));
+    out.insert("workflow".into(), json!(workflow));
+    insert_some(&mut out, "job", job.map(Value::from));
+    out.insert("status".into(), json!(status));
+    insert_some(&mut out, "pipeline", j.pointer("/pipeline/number").cloned());
+    insert_some(&mut out, "url", url.map(Value::from));
+    Some(vec![Event {
+        channel: channel.into(),
+        kind: format!("circleci.{kind}"),
+        subject: query.get("subject").cloned().or(subject),
+        at: jiff::Timestamp::now(),
+        dedupe_key: s("/id").map(|i| format!("circleci:{i}")),
+        summary,
+        body: Value::Object(out),
+    }])
+}
+
+/// Whether a CircleCI event is one the reader passes on by default: a failure, or a ping.
+pub fn circleci_default_keep(e: &Event) -> bool {
+    e.kind == "circleci.ping"
+        || e.body.get("status").and_then(Value::as_str).is_some_and(|s| CIRCLECI_FAILURES.contains(&s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = format!("{}/src/fixtures/webhooks/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(*k, v.parse().unwrap());
+        }
+        h
+    }
+
+    fn sign(secret: &str, body: &[u8]) -> String {
+        hex::encode(hmac_sha256(secret, body).finalize().into_bytes())
+    }
+
+    #[test]
+    fn a_sentry_issue_alert_names_its_project_issue_and_rule() {
+        let body = fixture("sentry-event-alert.json");
+        let h = headers(&[("sentry-hook-resource", "event_alert")]);
+        assert_eq!(Reader::detect(&h, &HashMap::new(), &body), Reader::Sentry);
+        let e = sentry_events("errors", &h, &HashMap::new(), &body).unwrap();
+        assert_eq!(e.len(), 1);
+        let e = &e[0];
+        assert_eq!(e.kind, "sentry.alert");
+        assert_eq!(e.subject.as_deref(), Some("front-end"), "the slug from the event's API URL");
+        assert_eq!(
+            e.summary,
+            "Sentry error in front-end: ReferenceError: heck is not defined \
+             https://sentry.io/organizations/example-org/issues/1117540176/events/e4874d664c3540c1a32eab185f12c5ab/"
+        );
+        assert_eq!(e.dedupe_key.as_deref(), Some(format!("sentry:1117540176:{}", today()).as_str()));
+        assert_eq!(e.body["rule"], "Very Important Alert!");
+        assert_eq!(e.body["environment"], "production");
+        assert!(
+            e.body.get("exception").is_none() && e.body.get("request").is_none(),
+            "no stack or request: {}",
+            e.body
+        );
+        let q = HashMap::from([("subject".to_string(), "talira".to_string())]);
+        assert_eq!(sentry_events("errors", &h, &q, &body).unwrap()[0].subject.as_deref(), Some("talira"));
+    }
+
+    #[test]
+    fn sentrys_legacy_webhook_body_is_known_by_its_shape() {
+        let body = fixture("sentry-legacy.json");
+        let h = HeaderMap::new();
+        assert_eq!(Reader::detect(&h, &HashMap::new(), &body), Reader::Sentry);
+        let e = &sentry_events("errors", &h, &HashMap::new(), &body).unwrap()[0];
+        assert_eq!(e.kind, "sentry.alert");
+        assert_eq!(e.subject.as_deref(), Some("api"));
+        assert_eq!(
+            e.summary,
+            "Sentry error in api: ZeroDivisionError: division by zero \
+             https://example-org.sentry.io/issues/4521/?referrer=webhooks_plugin"
+        );
+        assert_eq!(e.dedupe_key.as_deref(), Some(format!("sentry:4521:{}", today()).as_str()));
+        assert_eq!(e.body["rule"], "Send a notification for new issues");
+        assert_eq!(e.body["culprit"], "app.views.divide");
+    }
+
+    #[test]
+    fn a_sentry_issue_change_says_what_happened() {
+        let body = fixture("sentry-issue.json");
+        let h = headers(&[("sentry-hook-resource", "issue")]);
+        let e = &sentry_events("errors", &h, &HashMap::new(), &body).unwrap()[0];
+        assert_eq!(e.kind, "sentry.issue");
+        assert_eq!(e.subject.as_deref(), Some("python"));
+        assert_eq!(
+            e.summary,
+            "Sentry issue created in python (fatal): Error generated by a worker https://example-org.sentry.io/issues/1234567890/"
+        );
+        assert_eq!(e.body["shortId"], "PYTHON-Y");
+        let other = br#"{"action":"created","data":{"installation":{"uuid":"x"}}}"#;
+        let h = headers(&[("sentry-hook-resource", "installation"), ("request-id", "r1")]);
+        let e = &sentry_events("errors", &h, &HashMap::new(), other).unwrap()[0];
+        assert_eq!((e.kind.as_str(), e.summary.as_str()), ("sentry.installation", "Sentry installation created"));
+        assert_eq!(e.dedupe_key.as_deref(), Some("sentry:request:r1"));
+    }
+
+    #[test]
+    fn a_circleci_workflow_names_its_project_branch_and_commit() {
+        let body = fixture("circleci-workflow-completed.json");
+        let h = headers(&[("circleci-event-type", "workflow-completed")]);
+        assert_eq!(Reader::detect(&h, &HashMap::new(), &body), Reader::Circleci);
+        assert_eq!(Reader::detect(&HeaderMap::new(), &HashMap::new(), &body), Reader::Circleci, "or by its body");
+        let e = &circleci_events("ci", &h, &HashMap::new(), &body).unwrap()[0];
+        assert_eq!(e.kind, "circleci.workflow-completed");
+        assert_eq!(e.subject.as_deref(), Some("example-org/app@main"));
+        assert_eq!(
+            e.summary,
+            "nightly failed on example-org/app@main 1dc6aa6 \"Description of change\" \
+             https://app.circleci.com/pipelines/github/example-org/app/130/workflows/fda08377-fe7e-46b1-8992-3a7aaecac9c3"
+        );
+        assert_eq!(e.dedupe_key.as_deref(), Some("circleci:3888f21b-eaa7-38e3-8f3d-75a63bba8895"));
+        assert!(circleci_default_keep(e));
+        assert!(e.body.get("author").is_none() && !e.body.to_string().contains("example.com"), "{}", e.body);
+    }
+
+    #[test]
+    fn a_circleci_job_on_a_github_app_project_uses_the_repository_url() {
+        let body = fixture("circleci-job-completed-app.json");
+        let h = headers(&[("circleci-event-type", "job-completed")]);
+        let e = &circleci_events("ci", &h, &HashMap::new(), &body).unwrap()[0];
+        assert_eq!(e.subject.as_deref(), Some("example-org/hello-world@main"));
+        assert!(
+            e.summary.starts_with("build/flake_digest success on example-org/hello-world@main 850a151 \"Update README.md\" https://app.circleci.com/"),
+            "{}",
+            e.summary
+        );
+        assert!(e.summary.ends_with("/jobs/7"), "{}", e.summary);
+        assert!(!circleci_default_keep(e), "a success isn't passed on by default");
+    }
+
+    #[test]
+    fn signatures_of_every_sender_that_signs() {
+        // CircleCI's documented example: secret "secret", body "foo".
+        let h =
+            headers(&[("circleci-signature", "v1=773ba44693c7553d6ee20f61ea5d2757a9a4f4a44d2841ae4e95b52e4cd62db4")]);
+        assert!(signature_ok("secret", None, &h, b"foo"));
+        assert!(signature_ok("secret", Some(Reader::Circleci), &h, b"foo"));
+        assert!(!signature_ok("secret", Some(Reader::Sentry), &h, b"foo"), "a pinned reader takes only its header");
+        assert!(!signature_ok("secret", None, &h, b"food"));
+        let h = headers(&[(
+            "circleci-signature",
+            "v2=abc,v1=773ba44693c7553d6ee20f61ea5d2757a9a4f4a44d2841ae4e95b52e4cd62db4",
+        )]);
+        assert!(signature_ok("secret", None, &h, b"foo"), "v1 among others");
+        let h =
+            headers(&[("circleci-signature", "v2=773ba44693c7553d6ee20f61ea5d2757a9a4f4a44d2841ae4e95b52e4cd62db4")]);
+        assert!(!signature_ok("secret", None, &h, b"foo"), "only v1 is read");
+        // CircleCI's table: "hello world" under "secret"
+        assert_eq!(sign("secret", b"hello world"), "734cc62f32841568f45715aeb9f4d7891324e6d948e4c6c60c0621cdac48623a");
+
+        let body = fixture("sentry-event-alert.json");
+        let h = headers(&[("sentry-hook-signature", &sign("client-secret", &body))]);
+        assert!(signature_ok("client-secret", Some(Reader::Sentry), &h, &body));
+        assert!(!signature_ok("another", None, &h, &body));
+        // GitHub's documented example
+        let h = headers(&[(
+            "x-hub-signature-256",
+            "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17",
+        )]);
+        assert!(signature_ok("It's a Secret to Everybody", None, &h, b"Hello, World!"));
+        assert!(!signature_ok("It's a Secret to Everybody", Some(Reader::Generic), &h, b"Hello, World!"));
+        assert!(!signature_ok("x", None, &HeaderMap::new(), b"anything"), "unsigned is refused");
+        assert!(!signature_ok("secret", None, &headers(&[("sentry-hook-signature", "zz")]), b"foo"));
+    }
+}

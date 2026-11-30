@@ -38,20 +38,20 @@ plane's machine:
 
 ```sh
 openssl rand -hex 32 > github-secret
-fleetlayer-control endpoint add --label github --channel ci --github-secret-file github-secret
+fleetlayer-control endpoint add --label github --channel ci --secret-file github-secret
 # prints /hooks/<id>/<secret>, once
 ```
 
 The path includes a secret, so treat the whole URL like a password; keep it and the signing secret in your password
-manager. With `--github-secret-file`, a request must also carry GitHub's signature of its body
+manager. With `--secret-file`, a request must also carry GitHub's signature of its body
 (`X-Hub-Signature-256`) made with that secret, or it's refused. `fleetlayer-control endpoint secret <id>
---github-secret-file …` adds one to an endpoint you already have.
+--secret-file …` adds one to an endpoint you already have.
 
 **If the URL leaks** (it ended up in a log, a screenshot or a chat), give the endpoint a new one. 
 `fleetlayer-control endpoint list` shows each endpoint's ID, and `endpoint rotate <id>` prints a new
-`/hooks/<id>/<secret>` once. The old URL answers 404 at once, and the label, channel and GitHub signing secret stay.
+`/hooks/<id>/<secret>` once. The old URL answers 404 at once, and the label, channel, signing secret and settings stay.
 Deliveries fail until GitHub has the new URL; its Recent Deliveries tab can send them again. For no gap at all, add a
-second endpoint with the same `--github-secret-file`, repoint GitHub to it, then `endpoint remove <old id>`.
+second endpoint with the same `--secret-file`, repoint GitHub to it, then `endpoint remove <old id>`.
 
 To repoint a webhook with `gh`, send the whole config, because a `PATCH` of `config` replaces all of it, then ask
 GitHub to ping it:
@@ -192,7 +192,7 @@ can't add one.
   subscribed to; it must be exactly `<owner/repo>@<branch>`, or `<owner/repo>@<full 40-character sha>` (a short sha
   matches nothing: use `--commit`). Events nobody subscribed to go to the fallback, if there is one.
 - **GitHub shows 401:** the signature didn't verify: the webhook's Secret in GitHub and the endpoint's
-  `--github-secret-file` differ. Set them to the same value.
+  `--secret-file` differ. Set them to the same value.
 - **A commit subscription never ends:** a workflow started by another workflow (`on: workflow_run`) that begins after
   the others finished starts a new wait, and one whose `requested` event never arrived isn't known to be pending, so it
   ends early. Either way the subscription is gone after a day.

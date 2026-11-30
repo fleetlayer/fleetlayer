@@ -5,7 +5,8 @@
 //! Subjects (`who`) are `<tab>@<node>`, `-@<node>`, `plugin:<name>@<node>` or `person:<handle>`; targets (`to`) are
 //! those, or `tool:<name>@<node>`, `command:<name>@<node>`, `sync:<bundle>@<node>`, `channel:<name>`, `service:<name>[/<owner>/…]`,
 //! `page:<space>/<path>`, `app:<space>/<name>`, `host:<name>[:<port>]` (an internet host a role's agents may
-//! `connect` to, asked by the egress plugin). `*` matches any run of characters; `group:<name>` names a group of
+//! `connect` to, asked by the egress plugin), `endpoint:<label>` (a webhook endpoint whose settings an agent may `read`
+//! or `write`). `*` matches any run of characters; `group:<name>` names a group of
 //! patterns, `team:<name>` a team of the tenant (with its sub-teams), `role:admin` its admins, `owned-by:person:<h>` and
 //! `owned-by:team:<t>` what someone owns, `owner` (in `to`) whatever the subject's owner owns, and `outside` an agent
 //! that isn't a member of the tenant deciding. A pattern matches people only if it says so (`person:…`, `team:…`,
@@ -424,8 +425,8 @@ fn term(var: &str, t: &str, groups: &BTreeMap<String, Vec<String>>) -> anyhow::R
     }
     anyhow::ensure!(
         valid_pattern(t),
-        "{t:?} isn't <tab>@<node>, person:/team:/role:…, tool:/sync:/channel:/service:/page:/app:/host:…, group:…, \
-         owned-by:…, owner, outside or *"
+        "{t:?} isn't <tab>@<node>, person:/team:/role:…, tool:/sync:/channel:/service:/page:/app:/host:/endpoint:…, \
+         group:…, owned-by:…, owner, outside or *"
     );
     if let Some(h) = t.strip_prefix("person:") {
         anyhow::ensure!(valid_slug_pattern(h), "{t:?}: {h:?} isn't a handle");
@@ -439,7 +440,7 @@ fn term(var: &str, t: &str, groups: &BTreeMap<String, Vec<String>>) -> anyhow::R
 pub fn valid_pattern(p: &str) -> bool {
     p == "*"
         || (p.contains('@') && !p.starts_with("person:"))
-        || ["channel:", "group:", "person:", "service:", "page:", "app:", "host:"]
+        || ["channel:", "group:", "person:", "service:", "page:", "app:", "host:", "endpoint:"]
             .iter()
             .any(|k| p.starts_with(k) && p.len() > k.len())
 }

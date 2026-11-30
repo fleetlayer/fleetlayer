@@ -219,6 +219,27 @@ impl Local {
                 };
                 peer.request::<_, Value>(m, &p).await
             }
+            "node/endpoints" | "node/endpoint_config" => {
+                let peer =
+                    node.link.peer().await.ok_or_else(|| {
+                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
+                    })?;
+                // As the calling session, or the node's shell when it isn't one.
+                let c =
+                    self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+                let caller = c.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                let caller = format!("{caller}@{}", node.name);
+                if method == "node/endpoints" {
+                    return peer.request::<_, Value>(l::method::ENDPOINTS, &json!({"caller": caller})).await;
+                }
+                let endpoint = p["endpoint"].as_str().ok_or_else(|| RpcError::invalid_params("endpoint"))?;
+                let req = l::EndpointConfigRequest {
+                    endpoint: endpoint.to_string(),
+                    caller,
+                    change: p.get("change").filter(|c| !c.is_null()).cloned(),
+                };
+                peer.request::<_, Value>(l::method::ENDPOINT_CONFIG, &req).await
+            }
             "node/watch" | "node/unwatch" | "node/watches" => {
                 let peer =
                     node.link.peer().await.ok_or_else(|| {

@@ -81,6 +81,10 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::ROLE_DEACTIVATE, None),
     (m::ROLE_WINDOWS, None),
     (m::WINDOW_CLOSED, None),
+    // Only the endpoints the caller may `read` (`endpoint:<label>`).
+    (m::ENDPOINTS, Some("read")),
+    // `write` on `endpoint:<label>` to change, `read` to show (`endpoint_admin::config`).
+    (m::ENDPOINT_CONFIG, Some("write")),
 ];
 
 #[derive(Default)]

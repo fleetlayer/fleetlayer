@@ -1,0 +1,23 @@
+{
+  "id": "4521",
+  "project": "api",
+  "project_name": "API",
+  "project_slug": "api",
+  "logger": null,
+  "level": "error",
+  "culprit": "app.views.divide",
+  "message": "ZeroDivisionError: division by zero",
+  "url": "https://example-org.sentry.io/issues/4521/?referrer=webhooks_plugin",
+  "triggering_rules": ["Send a notification for new issues"],
+  "event": {
+    "event_id": "9fe0a1b2c3d4e5f60718293a4b5c6d7e",
+    "id": "9fe0a1b2c3d4e5f60718293a4b5c6d7e",
+    "level": "error",
+    "platform": "python",
+    "title": "ZeroDivisionError: division by zero",
+    "culprit": "app.views.divide",
+    "exception": {"values": [{"type": "ZeroDivisionError", "value": "division by zero"}]},
+    "request": {"url": "https://api.example.com/divide", "data": {"a": "1", "b": "0"}},
+    "tags": [["environment", "staging"], ["release", "api@1.4.2"], ["level", "error"]]
+  }
+}

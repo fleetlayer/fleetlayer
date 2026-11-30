@@ -39,6 +39,7 @@ agents they limit can't change.
 | A shared command | `command:<name>@<node>` | `command:rack-gateway-run@laptop` |
 | A sync bundle | `sync:<bundle>@<node>` | `sync:file-sync/skills@laptop` |
 | A channel | `channel:<name>` | `channel:ci` |
+| A webhook endpoint's settings (`read` to see them, `write` to change them) | `endpoint:<label>` | `endpoint:sentry` |
 | A group | `group:<name>` | `group:untrusted-input` |
 | A person, a team, the admins | `person:<handle>`, `team:<name>`, `role:admin` | `person:sam` |
 | A web service, or someone's data in it | `service:<name>[/<owner>/<path>]` | `service:mail/sam/inbox` |

@@ -566,11 +566,19 @@ pub struct Endpoint {
     pub created_at: i64,
     pub event_count: i64,
     pub last_event_at: Option<i64>,
-    /// GitHub's signing secret (X-Hub-Signature-256); never shown.
+    /// The secret the sender signs deliveries with (GitHub, Sentry, CircleCI); never shown.
     #[serde(skip)]
-    pub github_secret: Option<String>,
-    /// Deliver every action of a workflow run, not only `completed`.
+    pub signing_secret: Option<String>,
+    /// Whether it has one, for listings.
+    pub signed: bool,
+    /// Deliver every action of a workflow run, not only `completed`, and CircleCI's successes.
     pub all_actions: bool,
+    /// Its reader, filters and templates.
+    pub config: crate::endpoint_config::EndpointConfig,
+}
+
+fn endpoint_config(raw: Option<String>) -> crate::endpoint_config::EndpointConfig {
+    raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default()
 }
 
 /// Add a webhook endpoint: returns it and its secret, shown once.
@@ -579,7 +587,7 @@ pub async fn add_endpoint(
     tenant: &str,
     label: &str,
     channel: &str,
-    github_secret: Option<&str>,
+    signing_secret: Option<&str>,
     all_actions: bool,
 ) -> anyhow::Result<(Endpoint, String)> {
     if let Err(e) = crate::route::outside_publish_allowed(channel) {
@@ -588,7 +596,7 @@ pub async fn add_endpoint(
     let (id, secret) = (new_id(), new_secret());
     let now = now_ms();
     sqlx::query(
-        "INSERT INTO endpoints (tenant, id, secret_hash, label, channel, created_at, github_secret, all_actions)
+        "INSERT INTO endpoints (tenant, id, secret_hash, label, channel, created_at, signing_secret, all_actions)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
@@ -597,7 +605,7 @@ pub async fn add_endpoint(
     .bind(label)
     .bind(channel)
     .bind(now)
-    .bind(github_secret)
+    .bind(signing_secret)
     .bind(all_actions)
     .execute(db)
     .await?;
@@ -608,16 +616,18 @@ pub async fn add_endpoint(
         created_at: now,
         event_count: 0,
         last_event_at: None,
-        github_secret: github_secret.map(str::to_string),
+        signing_secret: signing_secret.map(str::to_string),
+        signed: signing_secret.is_some(),
         all_actions,
+        config: Default::default(),
     };
     Ok((e, secret))
 }
 
 pub async fn endpoints(db: &Db, tenant: &str) -> anyhow::Result<Vec<Endpoint>> {
     let rows = sqlx::query(
-        "SELECT id, label, channel, created_at, event_count, last_event_at, github_secret, all_actions FROM endpoints
-         WHERE tenant = ? ORDER BY label",
+        "SELECT id, label, channel, created_at, event_count, last_event_at, signing_secret, all_actions, config
+         FROM endpoints WHERE tenant = ? ORDER BY label",
     )
     .bind(tenant)
     .fetch_all(db)
@@ -631,8 +641,10 @@ pub async fn endpoints(db: &Db, tenant: &str) -> anyhow::Result<Vec<Endpoint>> {
             created_at: r.get(3),
             event_count: r.get(4),
             last_event_at: r.get(5),
-            github_secret: r.get(6),
+            signing_secret: r.get(6),
+            signed: r.get::<Option<String>, _>(6).is_some(),
             all_actions: r.get(7),
+            config: endpoint_config(r.get(8)),
         })
         .collect())
 }
@@ -640,8 +652,8 @@ pub async fn endpoints(db: &Db, tenant: &str) -> anyhow::Result<Vec<Endpoint>> {
 /// The endpoint an incoming webhook names, if its secret matches: (tenant, endpoint).
 pub async fn endpoint_for(db: &Db, id: &str, secret: &str) -> anyhow::Result<Option<(String, Endpoint)>> {
     let row = sqlx::query(
-        "SELECT tenant, id, label, channel, created_at, event_count, last_event_at, secret_hash, github_secret, all_actions
-         FROM endpoints WHERE id = ?",
+        "SELECT tenant, id, label, channel, created_at, event_count, last_event_at, secret_hash, signing_secret, all_actions,
+         config FROM endpoints WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(db)
@@ -661,8 +673,10 @@ pub async fn endpoint_for(db: &Db, id: &str, secret: &str) -> anyhow::Result<Opt
             created_at: r.get(4),
             event_count: r.get(5),
             last_event_at: r.get(6),
-            github_secret: r.get(8),
+            signing_secret: r.get(8),
+            signed: r.get::<Option<String>, _>(8).is_some(),
             all_actions: r.get(9),
+            config: endpoint_config(r.get(10)),
         },
     )))
 }
@@ -674,8 +688,8 @@ pub async fn remove_endpoint(db: &Db, tenant: &str, id: &str) -> anyhow::Result<
     Ok(r.rows_affected() > 0)
 }
 
-/// Give an endpoint a new path secret, returned once; the old URL stops working at once. Its ID, label, channel and
-/// GitHub signing secret stay. None when there's no such endpoint.
+/// Give an endpoint a new path secret, returned once; the old URL stops working at once. Its ID, label, channel,
+/// signing secret and settings stay. None when there's no such endpoint.
 pub async fn rotate_endpoint(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<String>> {
     let secret = new_secret();
     let r = sqlx::query("UPDATE endpoints SET secret_hash = ? WHERE tenant = ? AND id = ?")
@@ -687,9 +701,40 @@ pub async fn rotate_endpoint(db: &Db, tenant: &str, id: &str) -> anyhow::Result<
     Ok((r.rows_affected() > 0).then_some(secret))
 }
 
-/// Set or clear an endpoint's GitHub signing secret. False when there's no such endpoint.
-pub async fn set_github_secret(db: &Db, tenant: &str, id: &str, secret: Option<&str>) -> anyhow::Result<bool> {
-    let r = sqlx::query("UPDATE endpoints SET github_secret = ? WHERE tenant = ? AND id = ?")
+/// The endpoint `name` names in a tenant: its ID, or its label when exactly one endpoint has it.
+pub async fn find_endpoint(db: &Db, tenant: &str, name: &str) -> anyhow::Result<Endpoint> {
+    let all = endpoints(db, tenant).await?;
+    if let Some(e) = all.iter().find(|e| e.id == name) {
+        return Ok(e.clone());
+    }
+    let mut by_label = all.into_iter().filter(|e| e.label == name);
+    match (by_label.next(), by_label.next()) {
+        (Some(e), None) => Ok(e),
+        (Some(_), Some(_)) => anyhow::bail!("more than one endpoint is labelled {name}: name it by its ID"),
+        _ => anyhow::bail!("no endpoint {name} (endpoint list)"),
+    }
+}
+
+/// Store an endpoint's settings. False when there's no such endpoint.
+pub async fn set_endpoint_config(
+    db: &Db,
+    tenant: &str,
+    id: &str,
+    c: &crate::endpoint_config::EndpointConfig,
+) -> anyhow::Result<bool> {
+    let raw = (!c.is_empty()).then(|| serde_json::to_string(c)).transpose()?;
+    let r = sqlx::query("UPDATE endpoints SET config = ? WHERE tenant = ? AND id = ?")
+        .bind(raw)
+        .bind(tenant)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// Set or clear an endpoint's signing secret. False when there's no such endpoint.
+pub async fn set_signing_secret(db: &Db, tenant: &str, id: &str, secret: Option<&str>) -> anyhow::Result<bool> {
+    let r = sqlx::query("UPDATE endpoints SET signing_secret = ? WHERE tenant = ? AND id = ?")
         .bind(secret)
         .bind(tenant)
         .bind(id)
@@ -1146,14 +1191,23 @@ mod tests {
         assert!(add_event(&db, DEFAULT_TENANT, &ev, "test").await.unwrap().is_none());
 
         // Rotated: the old path secret stops working, the new one works, the signing secret stays.
-        set_github_secret(&db, DEFAULT_TENANT, &e.id, Some("signing")).await.unwrap();
+        set_signing_secret(&db, DEFAULT_TENANT, &e.id, Some("signing")).await.unwrap();
+        let config = crate::endpoint_config::EndpointConfig {
+            filters: vec!["workflow.status=failed".into()],
+            ..Default::default()
+        };
+        assert!(set_endpoint_config(&db, DEFAULT_TENANT, &e.id, &config).await.unwrap());
+        assert_eq!(find_endpoint(&db, DEFAULT_TENANT, "github").await.unwrap().config, config, "found by its label");
+        assert!(find_endpoint(&db, DEFAULT_TENANT, "nope").await.is_err());
         let (e, secret) = {
             let new = rotate_endpoint(&db, DEFAULT_TENANT, &e.id).await.unwrap().unwrap();
             assert!(endpoint_for(&db, &e.id, &secret).await.unwrap().is_none(), "the old URL is dead");
             (e, new)
         };
         let (_, rotated) = endpoint_for(&db, &e.id, &secret).await.unwrap().unwrap();
-        assert_eq!(rotated.github_secret.as_deref(), Some("signing"));
+        assert_eq!(rotated.signing_secret.as_deref(), Some("signing"));
+        assert_eq!(rotated.config, config, "its settings stay too");
+        assert!(rotated.signed);
         assert!(rotate_endpoint(&db, DEFAULT_TENANT, "nope").await.unwrap().is_none());
 
         // Removed: its URL stops working, and the events it brought in stay.

@@ -256,8 +256,9 @@ const description = site.summary;
           <li>
             <h3>Webhooks that find the right agent</h3>
             <p>
-              A CI failure goes to the session that wrote the branch, which already knows the code, instead of waking a
-              fresh agent with no context.
+              A CI failure goes to the session that wrote the branch, which already knows the code, and a Sentry error
+              to the session that owns the project, instead of waking a fresh agent with no context. GitHub, CircleCI,
+              Sentry and Alertmanager are read as they are; any other sender takes filters and templates.
             </p>
           </li>
           <li>

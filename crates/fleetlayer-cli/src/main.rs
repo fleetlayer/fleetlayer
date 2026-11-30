@@ -162,6 +162,13 @@ enum Command {
     Watch(WatchArgs),
     /// This node's sessions' watches.
     Watches,
+    /// The webhook endpoints you may read: each one's label, channel, reader and settings (never its URL).
+    Endpoints,
+    /// A webhook endpoint's settings: which reader reads its deliveries, filters and templates.
+    Endpoint {
+        #[command(subcommand)]
+        command: EndpointCommand,
+    },
     /// Remove a watch before it fires.
     Unwatch {
         /// Its ID (`w_…`), from `fleetlayer watch` or `fleetlayer watches`.
@@ -1435,6 +1442,55 @@ fn fleet_tree(v: &Value) -> String {
     out
 }
 
+#[derive(Subcommand)]
+enum EndpointCommand {
+    /// Show an endpoint's settings, or change them (needs `write` on `endpoint:<label>`).
+    Config {
+        /// Its label or ID (`fleetlayer endpoints`).
+        endpoint: String,
+        /// Start from no settings.
+        #[arg(long)]
+        clear: bool,
+        /// auto (by each delivery's headers and shape), generic, github, alertmanager, sentry or circleci.
+        #[arg(long)]
+        reader: Option<String>,
+        /// Keep only deliveries where `<path>=<value>[|<value>…]` (or `!=`), a path into the JSON body like
+        /// `workflow.status`; repeat for more, all must match. Replaces the filters.
+        #[arg(long = "filter")]
+        filters: Vec<String>,
+        /// Remove every filter.
+        #[arg(long, conflicts_with = "filters")]
+        no_filters: bool,
+        /// The subject template: `{<path>}` filled from the body, `{$date}` today (an empty string removes it).
+        #[arg(long)]
+        subject: Option<String>,
+        /// The summary template.
+        #[arg(long)]
+        summary: Option<String>,
+        /// The repeat-key template: events with the same key arrive once.
+        #[arg(long)]
+        repeat_key: Option<String>,
+    },
+}
+
+/// One endpoint's settings, a line each.
+fn endpoint_settings(e: &Value) -> Vec<String> {
+    let c = &e["config"];
+    let mut out = vec![];
+    if let Some(r) = c["reader"].as_str() {
+        out.push(format!("reader: {r}"));
+    }
+    for f in c["filters"].as_array().into_iter().flatten() {
+        out.push(format!("filter: {}", f.as_str().unwrap_or_default()));
+    }
+    for (k, name) in [("subject", "subject"), ("summary", "summary"), ("repeatKey", "repeat key")] {
+        if let Some(v) = c[k].as_str() {
+            out.push(format!("{name}: {v}"));
+        }
+    }
+    out
+}
+
 fn caller() -> Value {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     json!({
@@ -1867,6 +1923,64 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     v["expiresAt"].as_str().unwrap_or("?"),
                     v["id"].as_str().unwrap_or("?")
                 );
+            }
+        }
+        Command::Endpoints => {
+            let v: Value = peer.request("node/endpoints", &json!({"caller": caller()})).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            let list = v["endpoints"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("No endpoints you may read.");
+            }
+            for e in list {
+                let signed = if e["signed"].as_bool() == Some(true) { "  signed" } else { "" };
+                println!(
+                    "{:<20} {:<12} {} events{signed}",
+                    e["label"].as_str().unwrap_or("?"),
+                    e["channel"].as_str().unwrap_or("?"),
+                    e["eventCount"].as_i64().unwrap_or(0)
+                );
+                for l in endpoint_settings(&e) {
+                    println!("    {l}");
+                }
+            }
+        }
+        Command::Endpoint {
+            command:
+                EndpointCommand::Config { endpoint, clear, reader, filters, no_filters, subject, summary, repeat_key },
+        } => {
+            let unchanged = !clear
+                && !no_filters
+                && reader.is_none()
+                && filters.is_empty()
+                && subject.is_none()
+                && summary.is_none()
+                && repeat_key.is_none();
+            let change = (!unchanged).then(|| {
+                json!({"clear": clear, "reader": reader,
+                    "filters": if no_filters { Some(vec![]) } else { (!filters.is_empty()).then_some(filters) },
+                    "subject": subject, "summary": summary, "repeatKey": repeat_key})
+            });
+            let v: Value = peer
+                .request("node/endpoint_config", &json!({"endpoint": endpoint, "change": change, "caller": caller()}))
+                .await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            let e = &v["endpoint"];
+            let lines = endpoint_settings(e);
+            if lines.is_empty() {
+                println!(
+                    "{}: no settings (each delivery is read by its headers and shape).",
+                    e["label"].as_str().unwrap_or("?")
+                );
+            }
+            for l in lines {
+                println!("{l}");
             }
         }
         Command::Watches => {
