@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.16 (1 December 2026)
+
 - **Edit a message that's waiting in a working session's queue.** `POST /v1/sessions/withdraw` with a queued
   message's ID now takes it back out of Claude Code's queue and answers its text, for the person to change and send
   again (the phone's Edit). Claude Code takes queued messages out only all together, so the node empties the input box
