@@ -171,24 +171,46 @@ fn result_of(line: &[u8], call: &str) -> bool {
 fn read_agent(path: &PathBuf, agent: &str, f: &mut Followed) -> std::io::Result<()> {
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
-    let offset = match f.agents.get(agent) {
-        Some(&o) if o <= len => o,
-        _ => len.saturating_sub(FIRST_READ),
+    let known = f.agents.get(agent).copied();
+    let (offset, mut skipping) = match known {
+        Some((o, skipping)) if o <= len => (o, skipping),
+        // A first read starts near the end, inside a line unless at the very start.
+        _ => {
+            let o = len.saturating_sub(FIRST_READ);
+            (o, o > 0)
+        }
     };
     if offset == len {
-        f.agents.insert(agent.to_string(), offset);
+        f.agents.insert(agent.to_string(), (offset, skipping));
         return Ok(());
     }
     file.seek(SeekFrom::Start(offset))?;
     let mut buf = Vec::new();
     file.take(READ_MAX).read_to_end(&mut buf)?;
-    // Only whole lines; starting mid-line (a first read), the partial one is skipped.
-    let end = buf.iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1);
-    let mut lines = buf[..end].split(|&c| c == b'\n').filter(|l| !l.is_empty());
-    if offset > 0 && !f.agents.contains_key(agent) {
-        lines.next();
+    let mut start = 0;
+    // The rest of a line too long to read (or one a first read began inside): dropped up to its end.
+    if skipping {
+        match buf.iter().position(|&c| c == b'\n') {
+            Some(i) => {
+                start = i + 1;
+                skipping = false;
+            }
+            None => {
+                f.agents.insert(agent.to_string(), (offset + buf.len() as u64, true));
+                return Ok(());
+            }
+        }
     }
-    for line in lines {
+    // Only whole lines. One that fills a whole read is skipped, or it would hold the transcript up for good.
+    let end = match buf[start..].iter().rposition(|&c| c == b'\n') {
+        Some(i) => start + i + 1,
+        None if buf.len() as u64 >= READ_MAX => {
+            f.agents.insert(agent.to_string(), (offset + buf.len() as u64, true));
+            return Ok(());
+        }
+        None => start,
+    };
+    for line in buf[start..end].split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
         let has = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
         if has(b"\"type\":\"assistant\"") && has(b"\"tool_use\"") && line.len() <= CALL_LINE_MAX {
             note_calls(f, line);
@@ -197,8 +219,13 @@ fn read_agent(path: &PathBuf, agent: &str, f: &mut Followed) -> std::io::Result<
             note_results(f, line);
         }
     }
-    f.agents.insert(agent.to_string(), offset + end as u64);
+    f.agents.insert(agent.to_string(), (offset + end as u64, skipping));
     Ok(())
+}
+
+/// When the result of tool call `call` was read, if it was.
+fn result_seen(f: &Followed, call: &str) -> Option<Timestamp> {
+    f.results.iter().rev().find(|(r, _)| r == call).map(|(_, at)| *at)
 }
 
 /// The tool calls in an assistant line, kept as the session's latest.
@@ -226,7 +253,7 @@ fn note_results(f: &mut Followed, line: &[u8]) {
         if let Ok(id) = std::str::from_utf8(&rest[..end])
             && id.starts_with("toolu_")
         {
-            f.results.push_back(id.to_string());
+            f.results.push_back((id.to_string(), Timestamp::now()));
             while f.results.len() > CALLS_KEPT * 2 {
                 f.results.pop_front();
             }
@@ -268,10 +295,11 @@ struct Followed {
     /// The latest tool calls the agent made (`toolu_…`, tool, input), newest last, for a permission prompt whose hook
     /// doesn't name its call (Claude Code's PermissionRequest has no `tool_use_id`, seen on 2.1.332).
     calls: VecDeque<(String, String, Value)>,
-    /// The latest tool calls that have their result.
-    results: VecDeque<String>,
-    /// Subagents' transcripts read for a prompt one of them raised: where the next read of each starts.
-    agents: BTreeMap<String, u64>,
+    /// The latest tool calls that have their result, with when the follower read it.
+    results: VecDeque<(String, Timestamp)>,
+    /// Subagents' transcripts read for a prompt one of them raised: where the next read of each starts, and whether
+    /// it's inside a line too long to read.
+    agents: BTreeMap<String, (u64, bool)>,
 }
 
 /// How many recent tool calls, and results, are kept per session.
@@ -281,12 +309,22 @@ const CALLS_KEPT: usize = 32;
 const CALL_LINE_MAX: usize = 1 << 20;
 
 /// What a poll found: the sessions whose queued messages changed, with them; the sessions whose watched prompt tool
-/// call has its result, with the call; and the sessions whose permission prompt was matched to its tool call, with
-/// the call and whether its result is in already.
-pub type Polled = (Vec<(String, Vec<QueuedMessage>)>, Vec<(String, String)>, Vec<(String, String, bool)>);
+/// call has its result, with the call; and the permission prompts matched to their tool call ([`Matched`]).
+pub type Polled = (Vec<(String, Vec<QueuedMessage>)>, Vec<(String, String)>, Vec<Matched>);
 
-/// A permission prompt to match to its tool call: the tool's name and input, as the hook gave them.
-pub type Unmatched = std::collections::HashMap<String, (String, Value)>;
+/// A permission prompt to match to its tool call, per session: the tool's name and input as the hook gave them, and
+/// the prompt's id and when it was raised.
+pub type Unmatched = std::collections::HashMap<String, (String, Value, String, Timestamp)>;
+
+/// A permission prompt matched to its tool call: the session, the call, whether its result is in already (read after
+/// the prompt was raised), and the prompt's id, so only that same prompt takes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Matched {
+    pub session: String,
+    pub call: String,
+    pub done: bool,
+    pub prompt: String,
+}
 
 /// Every running session's queue.
 #[derive(Debug, Default)]
@@ -340,21 +378,30 @@ impl Follower {
             if let Some(s) = started {
                 f.queue.since(*s);
             }
-            // A prompt a subagent raised: its call and result are in the subagent's own transcript.
+            // A prompt a subagent raised: its call and result are in the subagent's own transcript. Only that
+            // subagent's is followed, and only while its prompt waits.
+            f.agents.retain(|a, _| agents.get(id) == Some(a));
             if let Some(agent) = agents.get(id) {
                 let file = p.with_extension("").join("subagents").join(format!("agent-{agent}.jsonl"));
                 if let Err(e) = read_agent(&file, agent, f) {
                     tracing::debug!("reading {} for its tool calls: {e}", file.display());
                 }
-                if f.watch.as_ref().is_some_and(|w| f.results.contains(w)) {
+                if f.watch.as_ref().is_some_and(|w| result_seen(f, w).is_some()) {
                     f.answered = true;
                 }
             }
-            // The latest call of that tool with that very input: the permission prompt is about it.
-            if let Some((name, input)) = unmatched.get(id)
-                && let Some((call, _, _)) = f.calls.iter().rev().find(|(_, n, i)| n == name && i == input)
+            // The latest call of that tool with that very input, leaving out any whose result was read before the
+            // prompt was raised: an earlier identical call (the new one's line may not be written yet). With none,
+            // the next poll tries again.
+            if let Some((name, input, prompt, at)) = unmatched.get(id)
+                && let Some((call, _, _)) = f
+                    .calls
+                    .iter()
+                    .rev()
+                    .find(|(c, n, i)| n == name && i == input && result_seen(f, c).is_none_or(|seen| seen >= *at))
             {
-                matched.push((id.clone(), call.clone(), f.results.contains(call)));
+                let done = result_seen(f, call).is_some();
+                matched.push(Matched { session: id.clone(), call: call.clone(), done, prompt: prompt.clone() });
             }
             if f.answered
                 && let Some(call) = f.watch.clone()
@@ -576,51 +623,82 @@ mod tests {
         assert_eq!(got.last().unwrap().1[0].text, "after the big one");
     }
 
-    /// A permission prompt's hook names no tool call: it's the latest call of that tool with that input in the
-    /// transcript, reported with whether its result is in already (dismissed before the match).
+    fn call_line(id: &str, cmd: &str) -> Value {
+        json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": cmd}}]}})
+    }
+
+    fn result_line(id: &str) -> Value {
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": true,
+            "content": "The user doesn't want to proceed with this tool use."}]}})
+    }
+
+    fn unmatched(cmd: &str, at: Timestamp) -> Unmatched {
+        Unmatched::from([("s".to_string(), ("Bash".to_string(), json!({"command": cmd}), "p-1".to_string(), at))])
+    }
+
+    fn matched(
+        f: &mut Follower,
+        path: &std::path::Path,
+        u: &Unmatched,
+        agents: &std::collections::HashMap<String, String>,
+    ) -> Vec<Matched> {
+        let running = vec![("s".to_string(), None)];
+        let p = path.to_path_buf();
+        f.poll_watching(&running, |_| Some(p.clone()), &std::collections::HashMap::new(), u, agents).2
+    }
+
+    fn m(call: &str, done: bool) -> Matched {
+        Matched { session: "s".into(), call: call.into(), done, prompt: "p-1".into() }
+    }
+
+    /// A permission prompt's hook names no tool call: it's the latest call of that tool with that very input in the
+    /// transcript, reported with the prompt's id.
     #[test]
     fn a_permission_prompt_is_matched_to_its_tool_call_by_tool_and_input() {
         use std::io::Write;
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("s.jsonl");
         let mut file = std::fs::File::create(&path).unwrap();
-        let call = |id: &str, cmd: &str| {
-            json!({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": cmd, "description": "d"}}]}})
-        };
-        writeln!(file, "{}", call("toolu_1", "touch x")).unwrap();
-        writeln!(file, "{}", call("toolu_2", "ls")).unwrap();
-        writeln!(file, "{}", call("toolu_3", "touch x")).unwrap();
+        for (id, cmd) in [("toolu_1", "touch x"), ("toolu_2", "ls"), ("toolu_3", "touch x")] {
+            writeln!(file, "{}", call_line(id, cmd)).unwrap();
+        }
         file.flush().unwrap();
         let mut f = Follower::default();
-        let running = vec![("s".to_string(), None)];
-        let find = |_: &str| Some(path.clone());
         let none = std::collections::HashMap::new();
-        let unmatched = Unmatched::from([(
-            "s".to_string(),
-            ("Bash".to_string(), json!({"command": "touch x", "description": "d"})),
-        )]);
-        let (_, _, matched) = f.poll_watching(&running, find, &none, &unmatched, &none);
-        assert_eq!(matched, [("s".to_string(), "toolu_3".to_string(), false)], "the latest call with that input");
-        // Another tool, or other input: no match.
-        let other = Unmatched::from([("s".to_string(), ("Bash".to_string(), json!({"command": "rm x"})))]);
-        assert!(f.poll_watching(&running, find, &none, &other, &none).2.is_empty());
-        // Dismissed already: its result is in.
-        writeln!(
-            file,
-            "{}",
-            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_3", "is_error": true,
-                "content": "The user doesn't want to proceed with this tool use."}]}})
-        )
-        .unwrap();
+        let at = Timestamp::now();
+        assert_eq!(matched(&mut f, &path, &unmatched("touch x", at), &none), [m("toolu_3", false)]);
+        assert!(matched(&mut f, &path, &unmatched("rm x", at), &none).is_empty(), "other input: none");
+        // Dismissed before the match was taken: its result is in, read after the prompt was raised.
+        writeln!(file, "{}", result_line("toolu_3")).unwrap();
         file.flush().unwrap();
-        assert_eq!(
-            f.poll_watching(&running, find, &none, &unmatched, &none).2,
-            [("s".to_string(), "toolu_3".to_string(), true)]
-        );
+        assert_eq!(matched(&mut f, &path, &unmatched("touch x", at), &none), [m("toolu_3", true)]);
     }
 
-    /// A subagent's prompt: its call and result are in the subagent's own transcript, read while the prompt waits.
+    /// The same command ran (and got its result) before; this prompt's own call isn't written yet. The earlier call is
+    /// never taken for it (its result was read before the prompt was raised): no match until the new call's line is.
+    #[test]
+    fn an_earlier_identical_call_with_its_result_is_never_matched() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("s.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        writeln!(file, "{}", call_line("toolu_1", "cargo test")).unwrap();
+        writeln!(file, "{}", result_line("toolu_1")).unwrap();
+        file.flush().unwrap();
+        let mut f = Follower::default();
+        let none = std::collections::HashMap::new();
+        assert!(matched(&mut f, &path, &Unmatched::new(), &none).is_empty(), "read before any prompt");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let at = Timestamp::now();
+        assert!(matched(&mut f, &path, &unmatched("cargo test", at), &none).is_empty(), "the old call isn't taken");
+        writeln!(file, "{}", call_line("toolu_2", "cargo test")).unwrap();
+        file.flush().unwrap();
+        assert_eq!(matched(&mut f, &path, &unmatched("cargo test", at), &none), [m("toolu_2", false)]);
+    }
+
+    /// A subagent's prompt: its call and result are in the subagent's own transcript, read while the prompt waits;
+    /// a file that isn't there yet is read once it is, and a line too long to read is skipped, not stuck on.
     #[test]
     fn a_subagents_prompt_is_followed_in_its_own_transcript() {
         use std::io::Write;
@@ -628,38 +706,45 @@ mod tests {
         let path = d.path().join("s.jsonl");
         std::fs::write(&path, "").unwrap();
         let dir = d.path().join("s").join("subagents");
+        let mut f = Follower::default();
+        let agents = std::collections::HashMap::from([("s".to_string(), "a1".to_string())]);
+        let at = Timestamp::now();
+        assert!(matched(&mut f, &path, &unmatched("touch sub.txt", at), &agents).is_empty(), "no file yet");
         std::fs::create_dir_all(&dir).unwrap();
         let mut sub = std::fs::File::create(dir.join("agent-a1.jsonl")).unwrap();
-        writeln!(
-            sub,
-            "{}",
-            json!({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "id": "toolu_9", "name": "Bash", "input": {"command": "touch sub.txt"}}]}})
-        )
-        .unwrap();
+        // A line longer than a whole read, then the call.
+        let big = format!("{{\"type\":\"user\",\"content\":\"{}\"}}", "x".repeat(READ_MAX as usize + 10));
+        writeln!(sub, "{big}").unwrap();
+        writeln!(sub, "{}", call_line("toolu_9", "touch sub.txt")).unwrap();
         sub.flush().unwrap();
-        let mut f = Follower::default();
+        let mut found = vec![];
+        for _ in 0..4 {
+            found = matched(&mut f, &path, &unmatched("touch sub.txt", at), &agents);
+            if !found.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(found, [m("toolu_9", false)]);
+        // Watched from then on: its result in the subagent's transcript is reported once.
         let running = vec![("s".to_string(), None)];
         let find = |_: &str| Some(path.clone());
-        let none = std::collections::HashMap::new();
-        let agents = std::collections::HashMap::from([("s".to_string(), "a1".to_string())]);
-        let unmatched = Unmatched::from([("s".to_string(), ("Bash".to_string(), json!({"command": "touch sub.txt"})))]);
-        let (_, _, matched) = f.poll_watching(&running, find, &none, &unmatched, &agents);
-        assert_eq!(matched, [("s".to_string(), "toolu_9".to_string(), false)]);
-        // Watched from then on: its result in the subagent's transcript is reported once.
         let watch = std::collections::HashMap::from([("s".to_string(), "toolu_9".to_string())]);
         assert!(f.poll_watching(&running, find, &watch, &Unmatched::new(), &agents).1.is_empty());
-        writeln!(
-            sub,
-            "{}",
-            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_9"}]}})
-        )
-        .unwrap();
+        writeln!(sub, "{}", result_line("toolu_9")).unwrap();
         sub.flush().unwrap();
         assert_eq!(
             f.poll_watching(&running, find, &watch, &Unmatched::new(), &agents).1,
             [("s".to_string(), "toolu_9".to_string())]
         );
+        // The prompt gone, the subagent's transcript is let go.
+        f.poll_watching(
+            &running,
+            find,
+            &std::collections::HashMap::new(),
+            &Unmatched::new(),
+            &std::collections::HashMap::new(),
+        );
+        assert!(f.sessions["s"].agents.is_empty());
     }
 
     /// A prompt's tool call gets its result (a question answered, or dismissed with Esc): the follower says so once.

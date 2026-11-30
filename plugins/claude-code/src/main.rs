@@ -381,9 +381,9 @@ async fn follow_queues(plugin: Arc<Plugin>, peer: Peer) {
             .await
             .unwrap_or_default();
             // A permission prompt matched to its tool call: watched from now on, or gone already when its result is in.
-            for (session, call, done) in matched {
-                if plugin.tracker.lock().expect("tracker").matched(&session, &call) && done {
-                    answered.push((session, call));
+            for m in matched {
+                if plugin.tracker.lock().expect("tracker").matched(&m.session, &m.call, &m.prompt) && m.done {
+                    answered.push((m.session, m.call));
                 }
             }
             for (session, call) in answered {

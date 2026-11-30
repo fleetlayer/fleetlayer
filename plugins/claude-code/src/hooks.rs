@@ -176,20 +176,26 @@ impl Tracker {
             .collect()
     }
 
-    /// Each session's permission prompt whose tool call isn't known yet: its tool and input.
+    /// Each session's permission prompt whose tool call isn't known yet: its tool and input, its id and when it was
+    /// raised.
     pub fn unmatched(&self) -> crate::queue::Unmatched {
         self.sessions
             .iter()
-            .filter(|(_, w)| w.prompt.is_some() && w.tool_use.is_none())
-            .filter_map(|(s, w)| Some((s.clone(), w.call.clone()?)))
+            .filter(|(_, w)| w.tool_use.is_none())
+            .filter_map(|(s, w)| {
+                let p = w.prompt.as_ref()?;
+                let (name, input) = w.call.clone()?;
+                Some((s.clone(), (name, input, p.id.clone(), p.at)))
+            })
             .collect()
     }
 
-    /// The transcript follower found the tool call session `session`'s permission prompt is about: from now on its
-    /// result clears the prompt, as for a question. True when it was taken.
-    pub fn matched(&mut self, session: &str, tool_use: &str) -> bool {
+    /// The transcript follower found the tool call session `session`'s permission prompt `prompt` is about: from now
+    /// on its result clears the prompt, as for a question. Taken only while that same prompt shows (another may have
+    /// replaced it during the poll). True when it was taken.
+    pub fn matched(&mut self, session: &str, tool_use: &str, prompt: &str) -> bool {
         let Some(w) = self.sessions.get_mut(session) else { return false };
-        if w.prompt.is_none() || w.tool_use.is_some() || w.call.is_none() {
+        if w.prompt.as_ref().is_none_or(|p| p.id != prompt) || w.tool_use.is_some() || w.call.is_none() {
             return false;
         }
         w.tool_use = Some(tool_use.to_string());
@@ -267,9 +273,20 @@ impl Tracker {
                 }
             }
             "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
+                // Only that prompt's own call: by its id when known, else (a permission prompt not matched yet) the
+                // same agent, tool and input. Another call of the same tool (a subagent's, allowed without asking)
+                // never clears it.
+                let agent = v["agent_id"].as_str();
                 let done = w.prompt.as_ref().is_some_and(|p| {
-                    tool_use.is_some_and(|t| t == p.id)
-                        || (p.kind == PromptKind::Permission && p.tool.as_ref().is_some_and(|t| t.name == tool))
+                    let known = w.tool_use.as_deref().or((p.kind != PromptKind::Permission).then_some(p.id.as_str()));
+                    match (known, tool_use) {
+                        (Some(k), Some(t)) => k == t,
+                        _ => {
+                            p.kind == PromptKind::Permission
+                                && w.agent.as_deref() == agent
+                                && w.call.as_ref().is_some_and(|(n, i)| n == tool && *i == v["tool_input"])
+                        }
+                    }
                 });
                 if done {
                     w.prompt = None;
@@ -492,12 +509,19 @@ mod tests {
         assert_eq!(p.kind, PromptKind::Permission);
         assert!(p.id.starts_with("p-"));
         assert_eq!(p.tool.unwrap().input["command"], "touch x");
-        t.event(&ev("PostToolUse", json!({"tool_name": "Bash", "tool_use_id": "toolu_9"})), now);
+        // The hook carries the call's input, as Claude Code's does: the same tool and input clear it.
+        t.event(
+            &ev(
+                "PostToolUse",
+                json!({"tool_name": "Bash", "tool_use_id": "toolu_9", "tool_input": {"command": "touch x"}}),
+            ),
+            now,
+        );
         assert_eq!(t.get("s1").unwrap().prompt, None);
         // A second request for the same command is a new prompt with a new ID.
         t.event(&ask, now);
         let first = t.get("s1").unwrap().prompt.clone().unwrap().id;
-        t.event(&ev("PermissionDenied", json!({"tool_name": "Bash"})), now);
+        t.event(&ev("PermissionDenied", json!({"tool_name": "Bash", "tool_input": {"command": "touch x"}})), now);
         t.event(&ask, now + jiff::SignedDuration::from_secs(1));
         assert_ne!(t.get("s1").unwrap().prompt.clone().unwrap().id, first);
         t.event(&ev("UserPromptSubmit", json!({"prompt": "no"})), now);
@@ -614,14 +638,73 @@ mod tests {
             "tool_input": input, "agent_id": "a1", "agent_type": "general-purpose"});
         assert_eq!(t.event(&ask, now).as_deref(), Some("s"));
         assert!(t.watched().is_empty(), "no call to watch yet");
-        assert_eq!(t.unmatched().get("s"), Some(&("Bash".to_string(), input.clone())));
+        let (name, got, prompt, at) = t.unmatched()["s"].clone();
+        assert_eq!((name.as_str(), &got, at), ("Bash", &input, now));
         assert_eq!(t.agents().get("s").map(String::as_str), Some("a1"));
-        assert!(t.matched("s", "toolu_9"));
-        assert!(!t.matched("s", "toolu_8"), "once");
+        assert!(!t.matched("s", "toolu_9", "p-other"), "only for the prompt the match was made for");
+        assert!(t.matched("s", "toolu_9", &prompt));
+        assert!(!t.matched("s", "toolu_8", &prompt), "once");
         assert!(t.unmatched().is_empty());
         assert_eq!(t.watched().get("s").map(String::as_str), Some("toolu_9"));
         assert!(t.answered("s", "toolu_9"));
         assert!(t.get("s").unwrap().prompt.is_none());
         assert!(t.agents().is_empty());
+    }
+
+    /// A newer prompt replaced the one a poll matched: the match isn't taken for it.
+    #[test]
+    fn a_match_made_for_a_replaced_prompt_is_not_taken() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        let ask = |cmd: &str| {
+            json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+            "tool_input": {"command": cmd}})
+        };
+        t.event(&ask("touch a"), now);
+        let (_, _, first, _) = t.unmatched()["s"].clone();
+        t.event(&ask("touch b"), now + jiff::SignedDuration::from_secs(1));
+        assert!(!t.matched("s", "toolu_a", &first));
+        assert!(t.get("s").unwrap().prompt.is_some() && t.watched().is_empty());
+    }
+
+    /// Only the prompt's own call clears it: another subagent's call of the same tool (allowed without asking), or
+    /// the same tool with other input, never does.
+    #[test]
+    fn a_permission_prompt_is_cleared_only_by_its_own_call() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        let input = json!({"command": "touch sub.txt"});
+        t.event(
+            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+            "tool_input": input, "agent_id": "a1"}),
+            now,
+        );
+        let post = |agent: &str, tool_use: Option<&str>, cmd: &str| {
+            let mut v = json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                "tool_input": {"command": cmd}, "agent_id": agent});
+            if let Some(id) = tool_use {
+                v["tool_use_id"] = json!(id);
+            }
+            v
+        };
+        t.event(&post("a2", Some("toolu_other"), "touch sub.txt"), now);
+        assert!(t.get("s").unwrap().prompt.is_some(), "another subagent's call");
+        t.event(&post("a1", None, "ls"), now);
+        assert!(t.get("s").unwrap().prompt.is_some(), "other input");
+        // Matched to its call: only that call's id clears it.
+        let (_, _, prompt, _) = t.unmatched()["s"].clone();
+        assert!(t.matched("s", "toolu_9", &prompt));
+        t.event(&post("a1", Some("toolu_8"), "touch sub.txt"), now);
+        assert!(t.get("s").unwrap().prompt.is_some(), "an identical call, but not this one");
+        t.event(&post("a1", Some("toolu_9"), "touch sub.txt"), now);
+        assert!(t.get("s").unwrap().prompt.is_none());
+        // Not matched yet: the same agent, tool and input clear it.
+        t.event(
+            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+            "tool_input": input, "agent_id": "a1"}),
+            now,
+        );
+        t.event(&post("a1", Some("toolu_10"), "touch sub.txt"), now);
+        assert!(t.get("s").unwrap().prompt.is_none());
     }
 }

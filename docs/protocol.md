@@ -260,7 +260,10 @@ to clear. Each runs the plugin's own binary by a path that doesn't depend on the
 No hook reports a prompt dismissed with Esc, so the plugin also watches the transcript for the result of the prompt's
 tool call (answered, or rejected with "The user doesn't want to proceed with this tool use") and clears the prompt
 then. `PermissionRequest` names no tool call (no `tool_use_id`, Claude Code 2.1.332), so a permission prompt is
-matched to the latest call of that tool with that very input in the transcript. A subagent's prompt (the hook carries
+matched to the latest call of that tool with that very input in the transcript, never one whose result was in before
+the prompt showed (an earlier identical call), and taken only while that same prompt shows. Only the prompt's own call
+clears it: by its id once matched, else the same agent, tool and input, never another subagent's call of the same
+tool. A subagent's prompt (the hook carries
 its `agent_id`) is followed in the subagent's own transcript, `<session>/subagents/agent-<agent_id>.jsonl`, where its
 call and result are written.
 
