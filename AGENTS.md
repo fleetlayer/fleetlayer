@@ -18,6 +18,12 @@ hostnames, tokens, private repo names, customer data or anything from Nathan's p
   which can do no more than forge a delivery to its own endpoint. Don't add another exception without asking Nathan.
 - **Build on ACP, don't fork it.** Extensions use ACP's own rules: `_meta` keys and `_`-prefixed methods under the
   `fleetlayer.dev/` namespace. Never add fields at the root of an ACP type.
+- **Agents' permissions are the person's choice.** Everything works with agents in their harness's normal modes
+  (Claude Code's default, auto and plan modes, with its permission prompts, which Fleetlayer shows and lets the person
+  answer from anywhere). Bypass mode, `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` and turning approvals off
+  are options a person enables for agents they trust, per role or per node, never defaults and never needed for a
+  feature to work. Nothing Fleetlayer installs may quietly switch off an option the person enabled (Nathan, 1 Dec 2026,
+  after Fleetlayer's PermissionRequest hook disabled the bypass switch).
 - **Simple first, depth when it's needed.** Nobody should have to learn what SSO, OpenID, tenants or teams are to get
   started. One person starts with one tenant, one team and the built-in sign-in, created for them and never named in
   the interface. The moment they need a second team, a second tenant or their company's sign-in provider, it's already
