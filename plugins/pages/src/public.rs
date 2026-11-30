@@ -181,6 +181,10 @@ fn source(cfg: &SpaceConfig, folder: &str) -> Option<(RefKind, String)> {
 }
 
 fn page(app: &App, token: &str) -> Response {
+    // The page takes a sending slot while it's read and rendered, like its files.
+    let Ok(_slot) = SENDING.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "5")], "busy").into_response();
+    };
     let Some((s, cfg)) = shared(app, token) else { return not_found() };
     let Some((kind, src)) = source(cfg, &s.folder) else { return not_found() };
     if kind == RefKind::Html {
@@ -293,6 +297,12 @@ async fn file_of(app: &App, token: &str, rest: &str, headers: &HeaderMap) -> Res
     if !refs.contains(rel) {
         return not_found();
     }
+    // An SVG opened on its own is an XML document, where a namespaced or entity-built element can set a referrer
+    // policy the HTML-minded `neutralize` doesn't see: only an image may load one (a page's <img>, a stylesheet's
+    // url()), never a frame or a tab.
+    if kind == "image/svg+xml" && headers.get("sec-fetch-dest").and_then(|v| v.to_str().ok()) != Some("image") {
+        return not_found();
+    }
     let Some((f, m)) = space::open_beneath(&cfg.dir, &format!("{}/{rest}", s.folder)) else { return not_found() };
     let mut res = if kind.starts_with("text/html") || kind == "image/svg+xml" {
         // Small and text: read whole, so a referrer policy of its own can be taken out (see `neutralize`).
@@ -301,13 +311,19 @@ async fn file_of(app: &App, token: &str, rest: &str, headers: &HeaderMap) -> Res
         if m.len() > render::MAX_SOURCE || f.take(render::MAX_SOURCE).read_to_string(&mut text).is_err() {
             return not_found();
         }
+        // And as a backstop, an SVG with a document type, entities or a namespaced meta isn't served at all.
+        let lower = text.to_ascii_lowercase();
+        if kind == "image/svg+xml"
+            && (lower.contains("<!doctype") || lower.contains("<!entity") || lower.contains(":meta"))
+        {
+            return not_found();
+        }
         drop(permit);
         (StatusCode::OK, neutralize(&text)).into_response()
     } else {
-        // A reader too slow to take the file in a generous time (30 seconds, plus a second for each 32 KB) is cut
-        // off, so slow readers can't keep every slot.
-        let deadline = std::time::Duration::from_secs(30 + m.len() / (32 * 1024));
-        web::file_body(f, m.len(), headers, Some((permit, deadline)))
+        // A reader that takes nothing for 30 seconds, or takes far too long over what it asked for, is cut off, so
+        // slow readers can't keep every slot.
+        web::file_body(f, m.len(), headers, Some(web::SendLimits { permit, stall: std::time::Duration::from_secs(30) }))
     };
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
@@ -416,7 +432,12 @@ fn safe_meta(attrs: &[(String, String)]) -> bool {
         "fleetlayer-session",
     ];
     let mut name = None;
+    let mut seen = BTreeSet::new();
     for (k, v) in attrs {
+        // Browsers keep an attribute's first value, a reader of the last one would keep the other: refuse repeats.
+        if !seen.insert(k.as_str()) {
+            return false;
+        }
         if v.contains('&') {
             return false;
         }
@@ -492,6 +513,10 @@ mod tests {
         send(app, Request::get(path).body(Body::empty()).unwrap()).await
     }
 
+    async fn get_image(app: &Arc<App>, path: &str) -> Response {
+        send(app, Request::get(path).header("sec-fetch-dest", "image").body(Body::empty()).unwrap()).await
+    }
+
     async fn body(r: Response) -> String {
         String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap()
     }
@@ -514,7 +539,9 @@ mod tests {
         assert!(!b.contains("Sign out") && !b.contains("/_/logout") && !b.contains("data-chat"));
         // Its own image (an SVG with a script in it), sandboxed.
         let img = b.split(r#"<img src=""#).nth(1).unwrap().split('"').next().unwrap().replace("&amp;", "&");
-        let r = get(&app, &format!("{at}{img}")).await;
+        // Opened on its own (no Sec-Fetch-Dest: image), an SVG isn't served; as an image it is.
+        assert_eq!(get(&app, &format!("{at}{img}")).await.status(), StatusCode::NOT_FOUND);
+        let r = get_image(&app, &format!("{at}{img}")).await;
         assert_eq!(r.status(), StatusCode::OK, "{at}{img}");
         let csp = r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
         assert!(csp.starts_with("sandbox ") && csp.contains("script-src 'none'"), "{csp}");
@@ -764,6 +791,37 @@ mod tests {
         assert_eq!(refs.len(), MAX_REFS);
     }
 
+    #[tokio::test]
+    async fn an_svg_is_served_only_as_an_image_and_never_with_a_doctype_entities_or_a_namespaced_meta() {
+        let (app, d) = app();
+        let dir = d.path().join(QA);
+        let svgs = [
+            (
+                "ns.svg",
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><h:meta xmlns:h="http://www.w3.org/1999/xhtml" name="referrer" content="unsafe-url"/></svg>"#,
+            ),
+            (
+                "ent.svg",
+                r#"<!DOCTYPE svg [<!ENTITY m "<meta name='referrer' content='unsafe-url'/>">]><svg xmlns="http://www.w3.org/2000/svg">&m;</svg>"#,
+            ),
+            ("ok.svg", r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>"#),
+        ];
+        let mut md = String::from("# QA\n\nS.\n\n");
+        for (name, src) in svgs {
+            std::fs::write(dir.join(name), src).unwrap();
+            md.push_str(&format!("![{name}]({name})\n"));
+        }
+        std::fs::write(dir.join("index.md"), md).unwrap();
+        let at = share(&app, QA);
+        assert_eq!(get_image(&app, &format!("{at}ns.svg")).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(get_image(&app, &format!("{at}ent.svg")).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(get_image(&app, &format!("{at}ok.svg")).await.status(), StatusCode::OK);
+        for dest in ["document", "iframe", "object"] {
+            let req = Request::get(format!("{at}ok.svg")).header("sec-fetch-dest", dest).body(Body::empty()).unwrap();
+            assert_eq!(send(&app, req).await.status(), StatusCode::NOT_FOUND, "{dest}");
+        }
+    }
+
     #[test]
     fn noindex_goes_into_the_head_only() {
         assert_eq!(with_noindex("<p>x</p>"), "<p>x</p>");
@@ -785,6 +843,8 @@ mod tests {
         assert!(neutralize(r#"<meta name="viewport" content="width=device-width">"#).starts_with("<meta "));
         assert!(neutralize(r#"<meta name="referrer" content="no-referrer">"#).starts_with("<x-meta "));
         assert!(neutralize(r#"<meta name=x-unknown content=y>"#).starts_with("<x-meta "));
+        // A repeated attribute: browsers keep the first value.
+        assert!(neutralize(r#"<meta name="referrer" name="viewport" content="unsafe-url">"#).starts_with("<x-meta "));
         assert_eq!(
             neutralize(r#"<meta name="&#114;eferrer" content=x>"#),
             r#"<x-meta name="&#114;eferrer" content=x>"#

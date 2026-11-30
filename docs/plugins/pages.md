@@ -242,7 +242,9 @@ through a tunnel or proxy. It serves only shared pages:
   plain text, HTML), inside the page's folder. A log left beside the page that it doesn't link isn't served, whatever
   its name. Never `index.md` itself, hidden (`.`) or private (`_`) files, scripts, JSON or other data, and nothing from
   another folder. Links to other pages in the space don't work there. Files stream, with byte ranges (videos play in
-  Safari), up to 64 at once.
+  Safari), up to 64 at once, and a reader that takes nothing for 30 seconds is cut off. An SVG is served only to load
+  as an image (`Sec-Fetch-Dest: image`, a page's `<img>` or a stylesheet's `url()`), never opened on its own, and not
+  at all if it has a document type, entities or a namespaced `meta`.
 - **No symbolic links**: the page's folder, its `index.md` or `index.html`, and every file are opened part by part
   without following a link, so an agent that can write the page can't make the link show a file outside it (the
   service's keys, its state). The private app doesn't follow symbolic links under a space's folder either: a page
@@ -442,7 +444,8 @@ and the state is tied to the browser that started the sign-in by a cookie. The I
   no-referrer` and `X-Content-Type-Options: nosniff`.
 - A page's own files are served with `Content-Security-Policy: sandbox allow-same-origin; script-src 'none'` (plus
   limits on where styles, images and fonts come from), so an SVG or an HTML file opened directly can't run anything.
-  Paths are checked inside the space's folder, symbolic links included.
+  Files are opened inside the space's folder part by part, never through a symbolic link (a linked file is a problem
+  on the page and isn't served).
 - Markdown is rendered with raw HTML turned into text and links limited to safe schemes.
 - Shared pages are served only by the public listener, with no sign-in and no scripts ([Sharing a page with a
   link](#sharing-a-page-with-a-link)); the private site never answers a share link. Share requests, like chat requests,

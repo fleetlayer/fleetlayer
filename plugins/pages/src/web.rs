@@ -1731,15 +1731,18 @@ async fn file(
     res
 }
 
+/// Limits on sending one file, for the public listener: a slot of a limit on how many files are sent at once, held
+/// until the file is sent or given up on, and how long a reader may take nothing before it's cut off.
+pub(crate) struct SendLimits {
+    pub permit: tokio::sync::SemaphorePermit<'static>,
+    pub stall: Duration,
+}
+
 /// A file's contents, streamed rather than read into memory, answering one byte range (`Range: bytes=a-b`, which
-/// Safari needs to play a video) with 206. `hold` is a slot of a limit on how many files are sent at once, kept
-/// until the body has been sent, and the time after which the body is cut off.
-pub(crate) fn file_body(
-    f: std::fs::File,
-    len: u64,
-    headers: &HeaderMap,
-    hold: Option<(tokio::sync::SemaphorePermit<'static>, Duration)>,
-) -> Response {
+/// Safari needs to play a video) with 206. With `limits`, the file is read by a task of its own that holds the slot
+/// and gives up when the reader takes nothing for `stall`, or takes longer than 30 seconds plus a second for each
+/// 32 KB being sent: the slot and the file are let go then, whatever the connection does.
+pub(crate) fn file_body(f: std::fs::File, len: u64, headers: &HeaderMap, limits: Option<SendLimits>) -> Response {
     use futures::StreamExt;
     use std::io::{Seek, SeekFrom};
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| byte_range(r, len));
@@ -1757,14 +1760,28 @@ pub(crate) fn file_body(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     let reader = tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(f), count);
-    let deadline = hold.as_ref().map(|(_, d)| *d);
-    let stream = tokio_util::io::ReaderStream::new(reader).map(move |chunk| {
-        let _held = &hold;
-        chunk
-    });
-    let body = match deadline {
-        Some(d) => axum::body::Body::from_stream(stream.take_until(tokio::time::sleep(d))),
-        None => axum::body::Body::from_stream(stream),
+    let body = match limits {
+        None => axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(reader)),
+        Some(SendLimits { permit, stall }) => {
+            let total = Duration::from_secs(30 + count / (32 * 1024));
+            let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<axum::body::Bytes>>(1);
+            tokio::spawn(async move {
+                let _slot = permit;
+                let started = tokio::time::Instant::now();
+                let mut chunks = tokio_util::io::ReaderStream::new(reader);
+                while let Some(chunk) = chunks.next().await {
+                    let left = total.saturating_sub(started.elapsed());
+                    if left.is_zero()
+                        || !matches!(tokio::time::timeout(stall.min(left), tx.send(chunk)).await, Ok(Ok(())))
+                    {
+                        break;
+                    }
+                }
+            });
+            axum::body::Body::from_stream(futures::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|c| (c, rx))
+            }))
+        }
     };
     let mut res = Response::new(body);
     let h = res.headers_mut();
@@ -3022,5 +3039,30 @@ pub(crate) mod tests {
             .unwrap();
         req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))));
         assert_eq!(router(plain.clone()).oneshot(req).await.unwrap().status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_stops_taking_a_file_lets_its_slot_go_and_a_range_sends_only_its_bytes() {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("big.bin");
+        std::fs::write(&path, vec![7u8; 256 * 1024]).unwrap();
+        // Nobody reads the body: the slot comes back once the reader has stalled.
+        let limits = SendLimits { permit: SLOTS.try_acquire().unwrap(), stall: Duration::from_millis(100) };
+        let res = file_body(std::fs::File::open(&path).unwrap(), 256 * 1024, &HeaderMap::new(), Some(limits));
+        assert_eq!(SLOTS.available_permits(), 0);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(SLOTS.available_permits(), 1, "a stalled body gives its slot back");
+        drop(res);
+        // A range of a big file sends just those bytes, and the slot comes back when it's done.
+        let mut h = HeaderMap::new();
+        h.insert(header::RANGE, HeaderValue::from_static("bytes=1000-1009"));
+        let limits = SendLimits { permit: SLOTS.try_acquire().unwrap(), stall: Duration::from_secs(30) };
+        let res = file_body(std::fs::File::open(&path).unwrap(), 256 * 1024, &h, Some(limits));
+        assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+        let got = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(got.len(), 10);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(SLOTS.available_permits(), 1);
     }
 }

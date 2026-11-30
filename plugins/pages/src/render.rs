@@ -152,7 +152,11 @@ fn check_local(
         problems.push(Problem::new(format!("The {what} {dest} points at a hidden file, which isn't served.")));
         return None;
     }
-    match std::fs::metadata(space.join(rel)) {
+    match std::fs::symlink_metadata(space.join(rel)) {
+        Ok(m) if m.file_type().is_symlink() => {
+            problems.push(Problem::new(format!("The {what} {dest} is a symbolic link, which isn't served.")));
+            None
+        }
         Ok(m) => {
             if image && m.len() > MAX_IMAGE {
                 problems.push(Problem::new(format!(
@@ -1160,5 +1164,14 @@ mod tests {
         assert!(!h.contains("javascript:"));
         assert!(!h.contains("<img"));
         assert!(h.contains("[image: pic]"), "{h}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_image_is_a_problem() {
+        let d = space();
+        std::os::unix::fs::symlink(d.path().join("p/img/a.jpg"), d.path().join("p/img/linked.jpg")).unwrap();
+        let r = markdown("# T\n\nS.\n\n![x](img/linked.jpg)\n", d.path(), Path::new("p"));
+        assert!(r.problems.iter().any(|p| p.message.contains("is a symbolic link")), "{:?}", r.problems);
     }
 }
