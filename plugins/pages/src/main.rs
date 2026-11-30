@@ -277,6 +277,49 @@ async fn beat(hb: &Heartbeat, problems: &[String]) {
     }
 }
 
+/// Subscribe page chats to `session.status`. The plugin can start before its node links to the control plane (and
+/// the node never says when it does), so an answer that may change ("isn't linked now", busy, no answer in time) is
+/// tried again, waiting `first` and then twice as long each time up to `most`. The control plane keeps the
+/// subscription once made, so a relink doesn't need it again. A refusal (no `event.subscribe` grant) is final: the
+/// chats read the fleet every 10 seconds instead. True once subscribed.
+async fn follow_statuses(peer: Peer, first: Duration, most: Duration) -> bool {
+    use fleetlayer_protocol::rpc::code;
+    let mut wait = first;
+    let mut said = false;
+    loop {
+        let r = peer
+            .request_within::<_, Value>(
+                ext::method::EVENT_SUBSCRIBE,
+                &json!({"channel": "session.status"}),
+                Duration::from_secs(15),
+            )
+            .await;
+        let e = match r {
+            Ok(_) => {
+                tracing::info!("page chats follow session.status");
+                return true;
+            }
+            Err(e) => e,
+        };
+        if !matches!(e.code, code::NOT_HERE | code::BUSY | code::RATE_LIMITED | code::INTERNAL_ERROR) {
+            tracing::warn!(
+                "page chats can't subscribe to session.status ({}): statuses update every 10 seconds instead",
+                e.message
+            );
+            return false;
+        }
+        if !said {
+            tracing::warn!(
+                "page chats can't subscribe to session.status yet ({}): statuses update every 10 seconds until they can; trying again",
+                e.message
+            );
+            said = true;
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(most);
+    }
+}
+
 fn loopback_if_any(a: SocketAddr) -> SocketAddr {
     if a.ip().is_unspecified() { SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), a.port()) } else { a }
 }
@@ -315,20 +358,7 @@ async fn run(built: Built, peer: Option<Peer>) -> anyhow::Result<()> {
         peer.notify(ext::method::PAGES_SPACES, &json!({ "spaces": spaces }));
         if let Some(chat) = app.chat.clone() {
             // Status changes as they happen; the fleet is read too, so without the grant it's only slower.
-            match peer
-                .request_within::<_, Value>(
-                    ext::method::EVENT_SUBSCRIBE,
-                    &json!({"channel": "session.status"}),
-                    Duration::from_secs(15),
-                )
-                .await
-            {
-                Ok(_) => tracing::info!("page chats follow session.status"),
-                Err(e) => tracing::warn!(
-                    "page chats can't subscribe to session.status ({}): statuses update every 10 seconds instead",
-                    e.message
-                ),
-            }
+            tokio::spawn(follow_statuses(peer.clone(), Duration::from_secs(1), Duration::from_secs(60)));
             tokio::spawn(chat.run(app.clone()));
         }
     }
@@ -564,6 +594,60 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A node that isn't linked for its first `unlinked` subscribes, then takes them; or refuses them all.
+    struct Node {
+        calls: AtomicUsize,
+        unlinked: usize,
+        refuse: bool,
+    }
+
+    #[async_trait]
+    impl Handler for Node {
+        async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+            assert_eq!((method, &p["channel"]), (ext::method::EVENT_SUBSCRIBE, &json!("session.status")));
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.refuse {
+                Err(RpcError::refused("event.subscribe isn't granted to plugin pages in node.yaml"))
+            } else if n < self.unlinked {
+                Err(RpcError::not_here("agents isn't linked to a control plane now; try again later"))
+            } else {
+                Ok(json!({}))
+            }
+        }
+    }
+
+    fn plugin_to(node: Arc<Node>) -> Peer {
+        struct Nothing;
+        #[async_trait]
+        impl Handler for Nothing {
+            async fn request(&self, _: &Peer, method: &str, _: Value) -> Result<Value, RpcError> {
+                Err(RpcError::method_not_found(method))
+            }
+        }
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let ((ar, aw), (br, bw)) = (tokio::io::split(a), tokio::io::split(b));
+        let (plugin, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Nothing));
+        let _ = fleetlayer_plugin::connect(br, bw, node);
+        plugin
+    }
+
+    #[tokio::test]
+    async fn page_chats_subscribe_to_statuses_once_the_node_links() {
+        let node = Arc::new(Node { calls: AtomicUsize::new(0), unlinked: 3, refuse: false });
+        let ms = Duration::from_millis(1);
+        assert!(follow_statuses(plugin_to(node.clone()), ms, ms * 4).await);
+        assert_eq!(node.calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn a_refused_subscribe_isnt_tried_again() {
+        let node = Arc::new(Node { calls: AtomicUsize::new(0), unlinked: 0, refuse: true });
+        let ms = Duration::from_millis(1);
+        assert!(!follow_statuses(plugin_to(node.clone()), ms, ms).await);
+        assert_eq!(node.calls.load(Ordering::SeqCst), 1);
+    }
 
     fn cfg(public: Value, home: &Path) -> Config {
         let space = home.join("space");
