@@ -31,8 +31,9 @@ use crate::readers::{self, Reader, header};
 const MAX_BODY: usize = 256 * 1024;
 /// Events from one endpoint in a minute before the rest are dropped (a sender in a loop).
 const PER_MINUTE: usize = 120;
-/// Deliveries one endpoint's parser reads at once, and the most that wait for it; past that the generic reader stands
-/// in, so a burst can't start dozens of processes on a small node.
+/// Parsers running at once across every endpoint, and the deliveries one endpoint keeps waiting; past that the
+/// generic reader stands in, so a burst can't start dozens of processes on a small node. Each endpoint's deliveries are
+/// parsed one at a time, in the order they came: an alert and its recovery mustn't swap.
 const PARSERS_AT_ONCE: usize = 4;
 const PARSERS_WAITING: usize = 16;
 /// How long the control plane waits for a node's answer to `link/parse` (the node stops a parser after 10 s).
@@ -44,40 +45,49 @@ pub struct Limits {
     /// Held while a workflow run is recorded and delivered, or a commit subscription made: a subscription must not end
     /// between another run's delivery and its record.
     commits: Mutex<()>,
-    /// Each endpoint's parser slots.
-    parsers: std::sync::Mutex<HashMap<String, Arc<Slots>>>,
+    /// Each endpoint's line of deliveries for its parser, read by one task in order.
+    parse_queues: std::sync::Mutex<HashMap<String, tokio::sync::mpsc::Sender<Box<ParseJob>>>>,
+    /// Parsers running now, across every endpoint.
+    parsing: std::sync::OnceLock<tokio::sync::Semaphore>,
 }
 
-struct Slots {
-    running: tokio::sync::Semaphore,
-    /// Deliveries running or waiting.
-    queued: std::sync::atomic::AtomicUsize,
-}
-
-/// A delivery's place with its endpoint's parser, given back when dropped.
-struct Slot(Arc<Slots>);
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.queued.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
+/// One delivery for an endpoint's parser.
+struct ParseJob {
+    app: Arc<App>,
+    tenant: String,
+    endpoint: db::Endpoint,
+    node: String,
+    req: fleetlayer_protocol::link::ParseRequest,
+    /// The sender's own repeat key, if it gave one, for the event that stands in when the parser fails.
+    repeat_key: Option<String>,
+    secret: String,
 }
 
 impl Limits {
-    /// A place in line for endpoint `id`'s parser, or None when too many are waiting already.
-    fn parser_slot(&self, id: &str) -> Option<(Slot, Arc<Slots>)> {
-        let slots = self
-            .parsers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(id.to_string())
-            .or_insert_with(|| {
-                Arc::new(Slots { running: tokio::sync::Semaphore::new(PARSERS_AT_ONCE), queued: Default::default() })
-            })
-            .clone();
-        let before = slots.queued.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let slot = Slot(slots.clone());
-        (before < PARSERS_AT_ONCE + PARSERS_WAITING).then_some((slot, slots))
+    fn parsing(&self) -> &tokio::sync::Semaphore {
+        self.parsing.get_or_init(|| tokio::sync::Semaphore::new(PARSERS_AT_ONCE))
+    }
+
+    /// Put a delivery in its endpoint's line, started the first time; given back when the line is full.
+    fn enqueue(&self, job: Box<ParseJob>) -> Result<(), Box<ParseJob>> {
+        let mut queues = self.parse_queues.lock().unwrap_or_else(|e| e.into_inner());
+        let id = job.endpoint.id.clone();
+        let tx = match queues.get(&id).filter(|tx| !tx.is_closed()) {
+            Some(tx) => tx.clone(),
+            None => {
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<Box<ParseJob>>(PARSERS_WAITING);
+                tokio::spawn(async move {
+                    while let Some(job) = rx.recv().await {
+                        parse_and_publish(*job).await;
+                    }
+                });
+                queues.insert(id, tx.clone());
+                tx
+            }
+        };
+        tx.try_send(job).map_err(|e| match e {
+            tokio::sync::mpsc::error::TrySendError::Full(j) | tokio::sync::mpsc::error::TrySendError::Closed(j) => j,
+        })
     }
 }
 
@@ -143,8 +153,12 @@ async fn receive(
             return StatusCode::OK;
         }
         let req = parse_request(&endpoint, &headers, &query, &body, json, &secret);
-        let fallback = generic_event(&endpoint.channel, &headers, &query, &body);
-        tokio::spawn(parse_and_publish(app, tenant, endpoint, parser.node, req, fallback, secret));
+        let repeat_key = generic_event(&endpoint.channel, &headers, &query, &body).dedupe_key;
+        let job = Box::new(ParseJob { app: app.clone(), tenant, endpoint, node: parser.node, req, repeat_key, secret });
+        if let Err(job) = app.hook_limits.enqueue(job) {
+            let why = format!("more than {PARSERS_WAITING} deliveries were waiting for it");
+            tokio::spawn(async move { publish_parsed(*job, Err(why)).await });
+        }
         return StatusCode::OK;
     }
     let events = read(&endpoint, &headers, &query, &body);
@@ -231,20 +245,12 @@ fn parse_request(
 }
 
 /// Ask the node that holds an endpoint's parser to read one delivery: its events, or why it couldn't.
-async fn run_parser(
-    app: &App,
-    tenant: &str,
-    endpoint: &db::Endpoint,
-    node: &str,
-    req: &fleetlayer_protocol::link::ParseRequest,
-) -> Result<Vec<fleetlayer_protocol::link::ParsedEvent>, String> {
-    let Some((_slot, slots)) = app.hook_limits.parser_slot(&endpoint.id) else {
-        return Err(format!("more than {} deliveries were waiting for it", PARSERS_AT_ONCE + PARSERS_WAITING));
-    };
-    let _running = slots.running.acquire().await.map_err(|e| e.to_string())?;
-    let peer = app.links.peer(tenant, node).await.ok_or_else(|| format!("its node {node} isn't linked"))?;
+async fn run_parser(job: &ParseJob) -> Result<Vec<fleetlayer_protocol::link::ParsedEvent>, String> {
+    let _running = job.app.hook_limits.parsing().acquire().await.map_err(|e| e.to_string())?;
+    let node = &job.node;
+    let peer = job.app.links.peer(&job.tenant, node).await.ok_or_else(|| format!("its node {node} isn't linked"))?;
     let r: fleetlayer_protocol::link::ParseResult = peer
-        .request_within(fleetlayer_protocol::link::method::PARSE, req, PARSE_WAIT)
+        .request_within(fleetlayer_protocol::link::method::PARSE, &job.req, PARSE_WAIT)
         .await
         .map_err(|e| e.message.trim_start_matches("the parser failed: ").to_string())?;
     if r.events.len() > fleetlayer_protocol::link::PARSED_EVENTS_MAX {
@@ -257,18 +263,17 @@ async fn run_parser(
     Ok(r.events)
 }
 
-/// Read a delivery with the endpoint's parser and publish what it printed, or, when it failed, the generic reader's
-/// summary with the reason (never the delivery's body: raw payloads reach subscribers only through the parser).
-async fn parse_and_publish(
-    app: Arc<App>,
-    tenant: String,
-    endpoint: db::Endpoint,
-    node: String,
-    req: fleetlayer_protocol::link::ParseRequest,
-    fallback: Event,
-    secret: String,
-) {
-    let outcome = run_parser(&app, &tenant, &endpoint, &node, &req).await;
+/// Read a delivery with the endpoint's parser and publish what it printed.
+async fn parse_and_publish(job: ParseJob) {
+    let outcome = run_parser(&job).await;
+    publish_parsed(job, outcome).await;
+}
+
+/// Publish what a parser printed, or when it failed, an event that says so: a fixed summary, kind and subject, never
+/// anything from the delivery (raw payloads reach subscribers only through a parser), with the sender's repeat key
+/// made the endpoint's so its retry isn't a second alert.
+async fn publish_parsed(job: ParseJob, outcome: Result<Vec<fleetlayer_protocol::link::ParsedEvent>, String>) {
+    let ParseJob { app, tenant, endpoint, node, repeat_key, secret, .. } = job;
     let counted = outcome.as_ref().map(Vec::len).map_err(String::as_str);
     if let Err(e) = db::parser_ran(&app.db, &endpoint.id, counted).await {
         tracing::warn!(endpoint = %endpoint.label, "recording what the parser did: {e}");
@@ -279,20 +284,32 @@ async fn parse_and_publish(
             format!("{} webhook (parser on {node})", endpoint.label),
         ),
         Err(e) => {
-            tracing::warn!(endpoint = %endpoint.label, %node, "the parser failed, so the generic reader read it: {e}");
-            let summary = format!("(parser failed: {e}) {}", fallback.summary);
-            let summary = if summary.chars().count() > 1000 {
-                format!("{}…", summary.chars().take(999).collect::<String>())
-            } else {
-                summary
-            };
-            let event = Event { summary, body: json!({"parserError": e, "parserNode": node}), ..fallback };
-            (vec![event], format!("{} webhook", endpoint.label))
+            tracing::warn!(endpoint = %endpoint.label, %node, "the parser failed: {e}");
+            (vec![parser_failed_event(&endpoint, &node, &e, repeat_key)], format!("{} webhook", endpoint.label))
         }
     };
     for mut event in events {
         redact_event(&mut event, &secret);
         handle(app.clone(), tenant.clone(), endpoint.clone(), event, source.clone()).await;
+    }
+}
+
+/// The event that stands in for a delivery its parser failed on.
+fn parser_failed_event(endpoint: &db::Endpoint, node: &str, error: &str, repeat_key: Option<String>) -> Event {
+    let summary = format!("{}: a delivery came in, and its parser on {node} failed: {error}", endpoint.label);
+    let summary = if summary.chars().count() > 1000 {
+        format!("{}…", summary.chars().take(999).collect::<String>())
+    } else {
+        summary
+    };
+    Event {
+        channel: endpoint.channel.clone(),
+        kind: "webhook.parser_failed".into(),
+        subject: Some(endpoint.label.clone()),
+        at: jiff::Timestamp::now(),
+        dedupe_key: repeat_key.map(|k| format!("{}:{k}", endpoint.id)),
+        summary,
+        body: json!({"parserError": error, "parserNode": node}),
     }
 }
 
@@ -1140,24 +1157,111 @@ mod tests {
 
             // A crash or timeout: the generic reader's summary goes out, without the body, and the error is kept.
             *node.parse.lock().await = Some(Err("it ran past its 10-second limit and was stopped".into()));
-            post(&app, &e.id, &secret, h.clone(), br#"{"message":"disk full","token":"raw"}"#).await;
+            let mut sender_chose = h.clone();
+            sender_chose.insert("x-fleetlayer-subject", "someone-elses".parse().unwrap());
+            sender_chose.insert("x-fleetlayer-dedupe", "d1".parse().unwrap());
+            let raw = br#"{"kind":"github.workflow_run","disk":"full","token":"raw-secret-ish"}"#;
+            post(&app, &e.id, &secret, sender_chose.clone(), raw).await;
             let got = delivered(&node, 1).await;
             assert!(
-                got[0].contains("(parser failed: it ran past its 10-second limit and was stopped) disk full"),
+                got[0].contains(
+                    "(webhook.parser_failed) from uptime webhook: uptime: a delivery came in, and its parser on infra \
+                     failed: it ran past its 10-second limit and was stopped"
+                ),
                 "{}",
                 got[0]
             );
-            assert!(!got[0].contains("raw"), "the raw payload isn't passed on: {}", got[0]);
+            assert!(got[0].contains("Subject: uptime"), "{}", got[0]);
+            assert!(
+                !got[0].contains("raw-secret-ish") && !got[0].contains("disk"),
+                "nothing of the delivery: {}",
+                got[0]
+            );
+            // The sender's retry is the endpoint's repeat, not a second alert.
+            post(&app, &e.id, &secret, sender_chose, raw).await;
+            assert!(delivered(&node, 1).await.is_empty());
             // An event the parser printed that the control plane refuses is a failure too.
             *node.parse.lock().await = Some(Ok(json!({"events": [{"summary": ""}]})));
             post(&app, &e.id, &secret, h.clone(), br#"{"message":"x"}"#).await;
-            assert!(delivered(&node, 1).await[0].contains("(parser failed: an event it printed is refused"));
+            assert!(delivered(&node, 1).await[0].contains("failed: an event it printed is refused"));
+            // A parser can't pass off a CI result: commit subscriptions act on github.workflow_run.
+            *node.parse.lock().await =
+                Some(Ok(json!({"events": [{"summary": "CI success", "kind": "github.workflow_run",
+                "body": {"repository": "o/r", "sha": "1a2b", "runId": 1, "action": "completed"}}]})));
+            post(&app, &e.id, &secret, h.clone(), br#"{"message":"y"}"#).await;
+            let got = delivered(&node, 1).await;
+            assert!(
+                got[0].contains("starts with github., which the control plane acts on or publishes itself"),
+                "{}",
+                got[0]
+            );
 
             let st = db::find_endpoint(&app.db, "default", "uptime").await.unwrap().parser_stats.unwrap();
-            assert_eq!((st.runs, st.drops, st.errors), (5, 1, 2), "a repeat is a kept event, not a drop: {st:?}");
-            assert!(st.last_error.unwrap().starts_with("an event it printed is refused"));
+            assert_eq!((st.runs, st.drops, st.errors), (7, 1, 4), "a repeat is a kept event, not a drop: {st:?}");
+            assert!(
+                st.last_error.unwrap().starts_with("an event it printed is refused: its kind"),
+                "the last failure was the forged kind"
+            );
             let problems = parser_problems(&app.db).await;
             assert!(problems.iter().any(|p| p.contains("endpoint uptime: its parser on infra failed")), "{problems:?}");
+        }
+
+        /// A node that answers each parse after a delay set by the delivery (`{"wait": ms, "n": i}`), as a parser that
+        /// takes longer on some does.
+        #[derive(Default)]
+        struct Slow {
+            got: AsyncMutex<Vec<String>>,
+        }
+
+        #[async_trait]
+        impl Handler for Slow {
+            async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+                if method == fleetlayer_protocol::link::method::PARSE {
+                    tokio::time::sleep(Duration::from_millis(p["body"]["wait"].as_u64().unwrap_or(0))).await;
+                    return Ok(json!({"events": [{"summary": format!("event {}", p["body"]["n"])}]}));
+                }
+                self.got.lock().await.push(p["text"].as_str().unwrap_or_default().to_string());
+                Ok(json!({"via": "harness_channel"}))
+            }
+        }
+
+        #[tokio::test]
+        async fn each_endpoints_deliveries_are_published_in_the_order_they_came() {
+            let (app, _) = fleet().await;
+            let (a_tx, a_rx) = mpsc::channel(64);
+            let (b_tx, b_rx) = mpsc::channel(64);
+            let slow = Arc::new(Slow::default());
+            let (control_side, _) = fleetlayer_plugin::connect_frames(a_rx, b_tx, Arc::new(Nothing));
+            let (node_side, _) = fleetlayer_plugin::connect_frames(b_rx, a_tx, slow.clone());
+            std::mem::forget(node_side);
+            app.links
+                .nodes
+                .lock()
+                .await
+                .insert(("default".into(), "infra".into()), NodeConn { peer: control_side, conn: 0 });
+            let (e, secret) = db::add_endpoint(&app.db, "default", "uptime", "alerts", None, false).await.unwrap();
+            let config = crate::endpoint_config::ConfigChange { parser: Some("infra".into()), ..Default::default() }
+                .apply_to(&Default::default())
+                .unwrap();
+            db::set_endpoint_config(&app.db, "default", &e.id, &config).await.unwrap();
+            // The first takes longest: run side by side, it would publish last.
+            for (n, wait) in [(1, 300), (2, 0), (3, 100)] {
+                let body = json!({"n": n, "wait": wait}).to_string();
+                post(&app, &e.id, &secret, HeaderMap::new(), body.as_bytes()).await;
+            }
+            for _ in 0..100 {
+                if slow.got.lock().await.len() >= 3 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let got = slow.got.lock().await.clone();
+            assert_eq!(got.len(), 3);
+            let order: Vec<&str> = got
+                .iter()
+                .map(|t| ["event 1", "event 2", "event 3"].into_iter().find(|n| t.contains(n)).unwrap())
+                .collect();
+            assert_eq!(order, ["event 1", "event 2", "event 3"]);
         }
 
         #[tokio::test]
@@ -1210,6 +1314,9 @@ mod tests {
                 endpoint_config(&app, "default", "infra", &req("a@infra", json!({"parser": "infra"}))).await.unwrap();
             assert_eq!(v["endpoint"]["config"]["parser"]["node"], "infra");
             assert_eq!(v["endpoint"]["parserStats"]["runs"], 0);
+            // A new owner takes the parser off: the old owner's node would go on reading every delivery.
+            db::set_endpoint_owner(&app.db, "default", &e.id, Some("laptop")).await.unwrap();
+            assert!(db::find_endpoint(&app.db, "default", "sentry").await.unwrap().config.parser.is_none());
             // Showing needs only `read`.
             let show = fleetlayer_protocol::link::EndpointConfigRequest {
                 endpoint: "sentry".into(),

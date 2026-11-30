@@ -34,12 +34,13 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Agents write parsers for any other sender.** A program in any language that reads a delivery on stdin and prints
   its events: `fleetlayer endpoint parser test` runs it on a sample, `set` attaches it, `show` says what it read,
   dropped and failed on. It runs on the node of the agent that attached it, never in the control plane; the sender gets
-  its answer first, four run at once per endpoint, and a failure sends the generic reader's summary marked
-  `(parser failed: …)`. The control plane's `/healthz` reports a parser that failed within the hour or dropped every
+  its answer first, each endpoint's deliveries are parsed in order, four parsers run at once, and a delivery a parser
+  fails on becomes a `webhook.parser_failed` event saying why, with nothing from the delivery. The control plane's `/healthz` reports a parser that failed within the hour or dropped every
   delivery for a day. ([Write a parser](guides/webhook-parsers.md))
 - **Endpoints have an owner.** Only agents on an endpoint's owner node (`fleetlayer-control endpoint add --owner`,
-  `endpoint owner`) change its settings or attach a parser, besides `write` on `endpoint:<label>`. Endpoint labels are
-  now unique (letters, digits, `-`, `_`, `.`), since the policy grants by label.
+  `endpoint owner`) change its settings or attach a parser, besides `write` on `endpoint:<label>`; a new owner takes
+  the old one's parser off. Endpoint labels are now unique whatever their case (letters, digits, `-`, `_`, `.`),
+  since the policy grants by label: a database with two the same renames the later one `<label>-<id>`.
 - **Fix:** Alertmanager's filters and templates read each alert, so a repeat-key template no longer drops all but the
   first alert of a batch; a repeat-key template whose path is missing keeps the reader's key; a CircleCI revision that
   isn't plain ASCII no longer stops the delivery; any valid `v1=` in `circleci-signature` is accepted; Sentry's repeat

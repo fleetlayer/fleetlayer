@@ -180,8 +180,8 @@ fleetlayer endpoint config uptime --clear
   fleetlayer endpoint parser unset uptime
   ```
 
-  Always test before `set`. A parser that fails is replaced by the generic reader's summary marked `(parser failed:
-  …)`; check `parser show` after changing it. Leave `repeatKey` out unless the sender repeats itself, and keep user
+  Always test before `set`. A delivery it fails on becomes a `webhook.parser_failed` event saying why; check
+  `parser show` after changing it. Kinds `github.*`, `session.*`, `access.*` and `fleetlayer.*` are refused. Leave `repeatKey` out unless the sender repeats itself, and keep user
   input out of `body` unless it's needed. Examples: `examples/webhook-parsers/` in the Fleetlayer repo.
 - Endpoints, their URLs, owners and signing secrets are the person's (`fleetlayer-control endpoint add`, `endpoint owner`); you never see
   a URL. "belongs to node …" or "has no owner" means asking them to make your node its owner.

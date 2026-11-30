@@ -901,19 +901,24 @@ sender ──POST──▶ control plane: path secret, signature, rate limit, fi
   ```
 
   `summary` (one line, up to 1000 characters) is required; `subject`, `kind` (letters, digits, `.`, `_`, `-`;
-  `webhook` when left out) and `repeatKey` are one line of up to 200 characters; `body` is any JSON up to 64 KiB. Any
+  `webhook` when left out; never `github.*`, `session.*`, `access.*` or `fleetlayer.*`, which the control plane acts
+  on or publishes itself) and `repeatKey` are one line of up to 200 characters; `body` is any JSON up to 64 KiB. Any
   other field is refused (a parser can't choose a channel). At most 50 events, 1 MiB of output. **Printing nothing
   drops the delivery.**
 - **What the control plane does with them:** checks each again, publishes it on the endpoint's channel from source
   `<label> webhook (parser on <node>)`, makes its repeat key the endpoint's (`<endpoint id>:<key>`), and replaces the
   path secret wherever it appears. Like every webhook event, it reaches sessions as outside data.
 - **When it fails** (its node isn't linked, it can't start, exits non-zero, runs too long, prints too much or a line
-  that isn't an event), the generic reader's summary goes out in its place, `(parser failed: <why>) <summary>`, with
-  `{parserError, parserNode}` as its body and never the delivery's body: raw payloads reach subscribers only through
-  a parser. The endpoint keeps a count of deliveries read, dropped and failed, and the last error
+  that isn't an event, or an event that's refused), a `webhook.parser_failed` event goes out in its place: subject the
+  endpoint's label, summary `<label>: a delivery came in, and its parser on <node> failed: <why>`, body `{parserError,
+  parserNode}`, and nothing from the delivery (raw payloads reach subscribers only through a parser), its repeat key
+  the sender's own made the endpoint's, so a retry isn't a second alert. The endpoint keeps a count of deliveries read, dropped and failed, and the last error
   (`fleetlayer endpoint parser show`, `fleetlayer endpoints`).
-- **Limits:** four deliveries per endpoint run at once and sixteen more wait; past that the generic reader stands in,
-  so a burst can't start dozens of processes on a small node.
+- **Order and limits:** an endpoint's deliveries are parsed one at a time, in the order they came, so an alert and
+  its recovery never swap; four parsers run at once across all endpoints, so a burst can't start dozens of processes
+  on a small node. Sixteen deliveries wait per endpoint; past that each gets a `webhook.parser_failed` event.
+- **A new owner** (`fleetlayer-control endpoint owner`) takes the parser off: the old owner's node would go on
+  reading every delivery.
 - **Health:** the control plane's `/healthz` reports degraded while an endpoint's parser failed within the last hour,
   or when it has had deliveries for a day and dropped every one (a parser that prints nothing silences its alerts).
 

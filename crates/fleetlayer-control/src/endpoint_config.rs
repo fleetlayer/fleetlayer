@@ -81,8 +81,8 @@ impl EndpointConfig {
     /// settings that would refuse every delivery: an endpoint with a signing secret (`signed`) pinned to a reader
     /// whose sender doesn't sign.
     pub fn validate_for(&self, signed: bool) -> anyhow::Result<()> {
+        // Checked with a parser too: the parser can be taken off later, and the reader would refuse everything then.
         if signed
-            && self.parser.is_none()
             && let Some(r) = self.reader
             && !Reader::signs(r)
         {

@@ -19,6 +19,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// The most a parser may print on stdout, and the stderr kept for its error.
 const STDOUT_MAX: usize = 1 << 20;
 const STDERR_KEPT: usize = 2000;
+/// How much of stderr is held while it runs (the end of it).
+const STDERR_READ: usize = 64 * 1024;
 /// The file's name in its folder.
 pub const FILE: &str = "parser";
 /// What a parser's environment keeps; everything else is cleared.
@@ -34,8 +36,9 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// Copy `src` in as the parser for endpoint `id`, executable by this user only. Answers where it went.
-pub fn install(home: &Path, id: &str, src: &Path) -> anyhow::Result<PathBuf> {
+/// Copy `src` in beside endpoint `id`'s parser, executable by this user only, without replacing it yet: answers the
+/// staged file, which [`commit`] makes the parser and [`discard`] removes.
+pub fn stage(home: &Path, id: &str, src: &Path) -> anyhow::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     anyhow::ensure!(valid_id(id), "{id:?} isn't an endpoint ID");
     let meta = std::fs::metadata(src).map_err(|e| anyhow::anyhow!("{}: {e}", src.display()))?;
@@ -44,12 +47,26 @@ pub fn install(home: &Path, id: &str, src: &Path) -> anyhow::Result<PathBuf> {
     let d = dir(home, id);
     std::fs::create_dir_all(&d)?;
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
-    let tmp = d.join(format!(".{FILE}.new"));
-    std::fs::copy(src, &tmp)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))?;
+    let staged = d.join(format!(".{FILE}.staged"));
+    std::fs::copy(src, &staged)?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700))?;
+    Ok(staged)
+}
+
+/// Make the staged file endpoint `id`'s parser (one rename: a delivery sees the old one or the new one).
+pub fn commit(home: &Path, id: &str) -> anyhow::Result<PathBuf> {
+    let d = dir(home, id);
     let to = d.join(FILE);
-    std::fs::rename(&tmp, &to)?;
+    std::fs::rename(d.join(format!(".{FILE}.staged")), &to)?;
     Ok(to)
+}
+
+/// Remove a staged file the control plane refused; the parser that was there stays.
+pub fn discard(home: &Path, id: &str) {
+    let d = dir(home, id);
+    let _ = std::fs::remove_file(d.join(format!(".{FILE}.staged")));
+    // A folder made only for the refused one goes too.
+    let _ = std::fs::remove_dir(&d);
 }
 
 /// Remove endpoint `id`'s parser folder; false when there was none.
@@ -91,50 +108,68 @@ pub async fn run(
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let mut stdout = child.stdout.take().ok_or("no stdout")?;
     let mut stderr = child.stderr.take().ok_or("no stderr")?;
+    let kill_group = move || {
+        if let Some(pid) = pid {
+            let _ =
+                nix::sys::signal::kill(nix::unistd::Pid::from_raw(-(pid as i32)), nix::sys::signal::Signal::SIGKILL);
+        }
+    };
     let work = async {
         // A parser that never reads stdin mustn't block the write: it's written beside the reads.
         let write = async {
             let _ = stdin.write_all(&input).await;
             drop(stdin);
         };
+        // Both pipes are read to the end whatever their size, keeping only what fits, so a chatty parser never blocks
+        // on a full pipe.
         let read_out = async {
-            let mut buf = vec![];
+            let (mut buf, mut over) = (vec![], false);
             let mut chunk = [0u8; 8192];
             loop {
                 match stdout.read(&mut chunk).await {
                     Ok(0) | Err(_) => break,
+                    Ok(n) if !over && buf.len() + n <= STDOUT_MAX => buf.extend_from_slice(&chunk[..n]),
+                    Ok(_) => over = true,
+                }
+            }
+            (buf, over)
+        };
+        let read_err = async {
+            let mut buf: Vec<u8> = vec![];
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stderr.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
                     Ok(n) => {
                         buf.extend_from_slice(&chunk[..n]);
-                        if buf.len() > STDOUT_MAX {
-                            return Err(format!("it printed more than {STDOUT_MAX} bytes"));
+                        if buf.len() > STDERR_READ {
+                            buf.drain(..buf.len() - STDERR_READ);
                         }
                     }
                 }
             }
-            Ok(buf)
-        };
-        let read_err = async {
-            let mut buf = vec![];
-            let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut buf).await;
             buf
         };
-        let ((), out, err) = tokio::join!(write, read_out, read_err);
-        let status = child.wait().await.map_err(|e| e.to_string())?;
-        Ok::<_, String>((status, out, err))
+        // When it exits, whatever it left running goes too: that closes the pipes a helper held open.
+        let waiter = async {
+            let st = child.wait().await;
+            kill_group();
+            st
+        };
+        let ((), out, err, status) = tokio::join!(write, read_out, read_err, waiter);
+        Ok::<_, String>((status.map_err(|e| e.to_string())?, out, err))
     };
     let (status, out, err) = match tokio::time::timeout(timeout, work).await {
         Ok(r) => r?,
         Err(_) => {
-            if let Some(pid) = pid {
-                let _ = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(-(pid as i32)),
-                    nix::sys::signal::Signal::SIGKILL,
-                );
-            }
+            kill_group();
             return Err(format!("it ran past its {}-second limit and was stopped", timeout.as_secs().max(1)));
         }
     };
-    let out = out?;
+    let (out, over) = out;
+    if over {
+        return Err(format!("it printed more than {STDOUT_MAX} bytes"));
+    }
     if !status.success() {
         let err = String::from_utf8_lossy(&err);
         let tail: String = err.trim().chars().rev().take(STDERR_KEPT).collect::<Vec<_>>().into_iter().rev().collect();
@@ -232,21 +267,20 @@ pub async fn local(node: &Node, peer: &fleetlayer_plugin::Peer, caller: &str, p:
     let shown: Value = peer.request(method::ENDPOINT_CONFIG, &config(None)).await?;
     let id = shown["endpoint"]["id"].as_str().ok_or_else(|| RpcError::internal("no endpoint ID"))?.to_string();
     let held_here = || dir(&node.home, &id).join(FILE);
-    let was_here = shown["endpoint"]["config"]["parser"]["node"].as_str() == Some(node.name.as_str());
     match p["action"].as_str() {
         Some("set") => {
             let file = p["file"].as_str().ok_or_else(|| RpcError::invalid_params("file"))?;
-            let to = install(&node.home, &id, Path::new(file)).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            // Staged first: the live parser is replaced only once the control plane agrees.
+            stage(&node.home, &id, Path::new(file)).map_err(|e| RpcError::invalid_params(e.to_string()))?;
             match peer.request::<_, Value>(method::ENDPOINT_CONFIG, &config(Some(json!({"parser": node.name})))).await {
                 Ok(mut v) => {
+                    let to = commit(&node.home, &id).map_err(|e| RpcError::internal(e.to_string()))?;
                     tracing::info!(endpoint = %endpoint, %caller, "a webhook parser was attached here");
                     v["installed"] = json!(to);
                     Ok(v)
                 }
                 Err(e) => {
-                    if !was_here {
-                        let _ = remove(&node.home, &id);
-                    }
+                    discard(&node.home, &id);
                     Err(e)
                 }
             }
@@ -370,16 +404,49 @@ echo "{\"summary\":\"from $FLEETLAYER_ENDPOINT in $(basename "$PWD")\",\"body\":
         assert!(got[0].summary.starts_with("nightly failed on example-org/app@main 1dc6aa6 \"Description of change\""));
     }
 
+    #[tokio::test]
+    async fn chatty_parsers_and_helpers_left_behind_never_hold_it_up() {
+        let d = tempfile::tempdir().unwrap();
+        // 1 MiB of stderr would fill the pipe if it weren't read to the end.
+        let chatty = script(d.path(), "chatty", r#"head -c 1048576 /dev/zero >&2; echo '{"summary":"ok"}'"#);
+        assert_eq!(run(&chatty, d.path(), &request(), TIMEOUT).await.unwrap()[0].summary, "ok");
+        // Past the stdout cap: the right error, as soon as it ends, not at the timeout.
+        let loud = script(d.path(), "loud", "head -c 2000000 /dev/zero | tr '\\0' 'x'");
+        let t = std::time::Instant::now();
+        assert_eq!(run(&loud, d.path(), &request(), TIMEOUT).await.unwrap_err(), "it printed more than 1048576 bytes");
+        assert!(t.elapsed() < Duration::from_secs(5));
+        // A helper it started and left holding stdout is stopped when it exits.
+        let mark = d.path().join("still-running");
+        let helper = script(
+            d.path(),
+            "helper",
+            &format!(r#"(sleep 3; touch {}) & echo '{{"summary":"done"}}'"#, mark.display()),
+        );
+        let t = std::time::Instant::now();
+        assert_eq!(run(&helper, d.path(), &request(), TIMEOUT).await.unwrap()[0].summary, "done");
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        assert!(!mark.exists(), "the helper was killed with its group");
+    }
+
     #[test]
     fn install_and_remove_keep_to_the_endpoints_folder() {
         let home = tempfile::tempdir().unwrap();
         let src = home.path().join("p.py");
         std::fs::write(&src, "print()").unwrap();
-        let to = install(home.path(), "abc123", &src).unwrap();
+        stage(home.path(), "abc123", &src).unwrap();
+        let to = commit(home.path(), "abc123").unwrap();
         assert_eq!(to, home.path().join(".local/state/fleetlayer/parsers/abc123/parser"));
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o700);
-        assert!(install(home.path(), "../x", &src).is_err());
+        assert!(stage(home.path(), "../x", &src).is_err());
+        // A refused replacement leaves the live parser as it was.
+        let newer = home.path().join("new.py");
+        std::fs::write(&newer, "print('new')").unwrap();
+        stage(home.path(), "abc123", &newer).unwrap();
+        discard(home.path(), "abc123");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "print()");
+        assert!(!to.with_file_name(".parser.staged").exists());
         assert!(remove(home.path(), "abc123").unwrap());
         assert!(!remove(home.path(), "abc123").unwrap());
     }

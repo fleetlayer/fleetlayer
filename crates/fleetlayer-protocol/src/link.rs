@@ -234,6 +234,9 @@ pub const PARSED_EVENTS_MAX: usize = 50;
 pub const PARSED_SUMMARY_MAX: usize = 1000;
 pub const PARSED_FIELD_MAX: usize = 200;
 pub const PARSED_BODY_MAX: usize = 64 * 1024;
+/// Kinds a parser may not use: those the control plane acts on (a `github.workflow_run` ends commit subscriptions) or
+/// publishes itself.
+pub const PARSED_KINDS_REFUSED: &[&str] = &["github.", "session.", "access.", "fleetlayer."];
 
 impl ParsedEvent {
     /// Why this event can't be published, if it can't.
@@ -255,6 +258,13 @@ impl ParsedEvent {
             && !k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         {
             return Some(format!("its kind {k:?} has characters other than letters, digits, '.', '_' and '-'"));
+        }
+        if let Some(k) = &self.kind
+            && let Some(p) = PARSED_KINDS_REFUSED.iter().find(|p| k.starts_with(**p))
+        {
+            return Some(format!(
+                "its kind {k:?} starts with {p}, which the control plane acts on or publishes itself"
+            ));
         }
         if let Some(b) = &self.body
             && b.to_string().len() > PARSED_BODY_MAX

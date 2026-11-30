@@ -653,7 +653,7 @@ pub async fn add_endpoint(
         "an endpoint's label is letters, digits, '-', '_' and '.': {label:?}"
     );
     anyhow::ensure!(
-        !endpoints(db, tenant).await?.iter().any(|e| e.label == label),
+        !endpoints(db, tenant).await?.iter().any(|e| e.label.eq_ignore_ascii_case(label)),
         "an endpoint is already labelled {label}: labels name endpoints in the access policy, so each is unique"
     );
     let (id, secret) = (new_id(), new_secret());
@@ -795,8 +795,18 @@ pub async fn set_endpoint_config(
     Ok(true)
 }
 
-/// Set or clear the node whose agents may change an endpoint's settings. False when there's no such endpoint.
+/// Set or clear the node whose agents may change an endpoint's settings. A parser on another node is taken off: it
+/// was the old owner's to attach, and its node would go on reading every delivery. False when there's no such
+/// endpoint.
 pub async fn set_endpoint_owner(db: &Db, tenant: &str, id: &str, owner: Option<&str>) -> anyhow::Result<bool> {
+    let Ok(e) = find_endpoint(db, tenant, id).await else { return Ok(false) };
+    if let Some(p) = &e.config.parser
+        && owner != Some(p.node.as_str())
+    {
+        let config = crate::endpoint_config::EndpointConfig { parser: None, ..e.config.clone() };
+        set_endpoint_config(db, tenant, id, &config).await?;
+        tracing::info!(endpoint = %e.label, node = %p.node, "the endpoint changed owner, so its parser was taken off");
+    }
     let r = sqlx::query("UPDATE endpoints SET owner = ? WHERE tenant = ? AND id = ?")
         .bind(owner)
         .bind(tenant)
@@ -1281,7 +1291,16 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
+        // Two labels that differ only in case, as nothing stopped before.
+        sqlx::query(
+            "INSERT INTO endpoints (tenant, id, secret_hash, label, channel, created_at) VALUES ('default', 'ep2', 'x', 'GitHub', 'ci', 0)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
         sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let labels: Vec<String> = endpoints(&db, DEFAULT_TENANT).await.unwrap().into_iter().map(|e| e.label).collect();
+        assert_eq!(labels, ["GitHub-ep2", "github"], "the later one is renamed, so the unique index holds");
         let (_, e) = endpoint_for(&db, "ep1", "path").await.unwrap().unwrap();
         assert_eq!(e.signing_secret.as_deref(), Some("signing"));
         assert!(e.signed && e.config.is_empty() && e.owner.is_none());

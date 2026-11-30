@@ -45,7 +45,8 @@ It prints one JSON object per line, one per event:
 - `summary` is required: one line saying what happened, the text a session reads first.
 - `subject` is what it's about: owners subscribe with `--subject <it>`. Use the same subject other sources use for
   the same thing (`<owner/repo>@<branch>` for CI).
-- `kind` names the type (`gatus.triggered`); `webhook` when left out.
+- `kind` names the type (`gatus.triggered`); `webhook` when left out. Not `github.*`, `session.*`, `access.*` or
+  `fleetlayer.*`: the control plane acts on those.
 - `repeatKey`: events with the same key on the channel arrive once, as long as events are kept (30 days). Use the
   sender's own ID for one occurrence, or add the day (`<issue>:<2026-12-01>`) to let it through once a day. Leave it
   out when the sender never repeats itself: a key like `<name>:down` would drop the next outage too.
@@ -85,16 +86,23 @@ templates don't.
 
 ## When it goes wrong
 
-- **The parser fails** (it crashes, runs past 10 seconds, prints a bad line, or its machine is off): the delivery's
-  summary still goes out, read by the generic reader and marked `(parser failed: <why>)`, without its body. Fix the
-  parser, test it on the delivery that failed, and `set` it again.
+- **The parser fails** (it crashes, runs past 10 seconds, prints a bad line, or its machine is off): a
+  `webhook.parser_failed` event goes out in its place, about the endpoint (subject: its label) and saying why
+  (`uptime: a delivery came in, and its parser on server failed: …`), with nothing from the delivery itself. Fix the
+  parser, test it on a delivery like the one that failed, and `set` it again.
 - **It keeps failing, or drops everything:** the control plane's health reports degraded while an endpoint's parser
   failed within the last hour, or when it has had deliveries all day and dropped every one. Your monitor's check on
   `/healthz` alerts on it ([Monitoring](monitoring.md)).
 - **"belongs to node …" or "has no owner":** only agents on the owner node change the endpoint. Ask the person to run
   `fleetlayer-control endpoint owner <endpoint> <node>`.
-- **Bursts:** four deliveries per endpoint are parsed at once and sixteen more wait; past that the generic reader
-  stands in. A sender that posts hundreds at once wants a parser that's quick, or filters that keep fewer.
+- **Order and bursts:** an endpoint's deliveries are parsed one at a time, in the order they came, so an alert and
+  its recovery never swap; four parsers run at once across all endpoints. Sixteen deliveries wait per endpoint; past
+  that each gets a `webhook.parser_failed` event instead. A sender that posts hundreds at once wants a parser that's
+  quick, or filters that keep fewer.
+- **Kinds it can't use:** `github.*`, `session.*`, `access.*` and `fleetlayer.*`, which the control plane acts on or
+  publishes itself (a `github.workflow_run` ends commit subscriptions). An event with one is refused.
+- **The endpoint changes owner:** its parser is taken off, since the old owner's node would go on reading every
+  delivery. The new owner attaches its own.
 - **Moving it:** the parser is part of the node's state, so it moves with the node. A parser can't be moved to
   another node on its own: `set` it from the new node, which points the endpoint there.
 

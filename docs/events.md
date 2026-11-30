@@ -89,7 +89,7 @@ fleetlayer endpoints                              # the endpoints you may read, 
 **A parser, when settings aren't enough.** An agent on the owner node writes a program in any language that reads
 each delivery and prints its events, tests it on a sample and attaches it, with no release:
 `fleetlayer endpoint parser test|set|show|unset`. It runs on that node, never in the control plane; the sender gets
-its answer first, and a parser that fails is replaced by the generic reader's summary. The guide: [Write a parser for
+its answer first, and a delivery a parser fails on becomes a `webhook.parser_failed` event saying why. The guide: [Write a parser for
 a webhook sender](guides/webhook-parsers.md); the protocol: [Webhook parsers](protocol.md#webhook-parsers-a-node-reads-a-delivery-for-an-endpoint).
 
 **Signatures.** `endpoint add --secret-file <f>` (or `endpoint secret <id> --secret-file <f>` later) stores the secret
