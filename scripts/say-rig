@@ -84,7 +84,8 @@ class Rig:
             sh("fleetlayer", "session", "close", self.to, check=False)
 
     def status(self):
-        for s in json.loads(sh("fleetlayer", "sessions", "--json")).get("sessions", []):
+        listed = json.loads(sh("fleetlayer", "sessions", "--json"))
+        for s in listed.get("sessions", []) if isinstance(listed, dict) else listed:
             m = s.get("meta", {})
             if m.get("tab") == self.tab and m.get("running", True):
                 self.session_id = s.get("sessionId") or self.session_id
@@ -291,8 +292,8 @@ def main():
     names = ["idle", "working", "turn-end", "focused", "typing", "long", "prompt", "repeat"]
     chosen = names if a.scenario == "all" else a.scenario.split(",")
     rig = Rig(a)
-    rig.start()
     try:
+        rig.start()
         for r in range(a.rounds):
             for name in chosen:
                 print(f"round {r + 1}: {name}")
