@@ -420,7 +420,8 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   text an item cut. Secrets are redacted and anything past 1 MiB is cut, as in a transcript read. 404 when no
   record starts at `at`.
 - `GET /v1/sessions/subagents?to=…` → `{sessionId, subagents: [{agentId, description?, kind?, startedAt?,
-  updatedAt?, finished}]}`: the agents the session started that have conversations of their own, newest first,
+  updatedAt?, finished}]}`: the agents the session started that have conversations of their own, newest first (by
+  when each began, or when it last grew if that isn't known), at most 2000,
   checked as the person's `read` like its timeline. `description` is the few words the harness recorded about the
   task (secrets redacted) and `kind` the sort of agent; `finished` is the harness's own word, so one that isn't
   finished and hasn't grown for a while (`updatedAt`) was most likely stopped. Each one's conversation is the

@@ -471,7 +471,8 @@ fn view_icon(v: &Value) -> Result<Value, String> {
 
 /// A session as a view names it: `<tab or session ID>@<node>`, nothing a path or a control character could hide in.
 fn view_session(name: &str) -> Result<(), String> {
-    let ok = crate::route::split_target(name).is_some() && name.len() <= 300 && !name.chars().any(char::is_control);
+    let hidden = |c: char| c.is_control() || fleetlayer_protocol::plain::is_hidden(c);
+    let ok = crate::route::split_target(name).is_some() && name.len() <= 300 && !name.chars().any(hidden);
     if ok { Ok(()) } else { Err(format!("{name:?} isn't <session>@<node>")) }
 }
 
@@ -561,7 +562,7 @@ pub async fn get_view(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiRes
 pub struct PutView {
     view: Value,
     /// The `rev` this change was made from. When theirs has moved on since (another device changed it), nothing is
-    /// saved and the answer is 409 with the view as it is now.
+    /// saved and the answer is 409: the device reads the view again and makes its change on top of it.
     #[serde(default)]
     rev: Option<i64>,
 }
@@ -570,34 +571,51 @@ pub struct PutView {
 pub async fn put_view(State(app): State<Arc<App>>, headers: HeaderMap, Json(p): Json<PutView>) -> ApiResult {
     let device = needed(&app, &headers).await?;
     let new = clean_view(&p.view).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let mut tx = app.db.begin().await.map_err(internal)?;
-    let have: Option<i64> = sqlx::query_scalar("SELECT rev FROM person_views WHERE tenant = ? AND person = ?")
+    // One statement, so two saves at once can't both read the same `rev`: the second finds it moved on and changes
+    // nothing. A view never saved has `rev` 0.
+    let moved = || (StatusCode::CONFLICT, "the view changed on another device: read it again".to_string());
+    let doc = new.to_string();
+    let rev: Option<i64> = match p.rev {
+        None => sqlx::query_scalar(
+            "INSERT INTO person_views (tenant, person, rev, doc, updated_at) VALUES (?, ?, 1, ?, ?)
+             ON CONFLICT (tenant, person) DO UPDATE SET rev = person_views.rev + 1, doc = excluded.doc,
+             updated_at = excluded.updated_at RETURNING rev",
+        )
         .bind(DEFAULT_TENANT)
         .bind(&device.person)
-        .fetch_optional(&mut *tx)
+        .bind(&doc)
+        .bind(now_ms())
+        .fetch_optional(&app.db)
         .await
-        .map_err(internal)?;
-    let have = have.unwrap_or(0);
-    if p.rev.is_some_and(|rev| rev != have) {
-        return Err((StatusCode::CONFLICT, "the view changed on another device: read it again".into()));
-    }
-    sqlx::query(
-        "INSERT INTO person_views (tenant, person, rev, doc, updated_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (tenant, person) DO UPDATE SET rev = excluded.rev, doc = excluded.doc,
-         updated_at = excluded.updated_at",
-    )
-    .bind(DEFAULT_TENANT)
-    .bind(&device.person)
-    .bind(have + 1)
-    .bind(new.to_string())
-    .bind(now_ms())
-    .execute(&mut *tx)
-    .await
-    .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
+        .map_err(internal)?,
+        Some(0) => sqlx::query_scalar(
+            "INSERT INTO person_views (tenant, person, rev, doc, updated_at) VALUES (?, ?, 1, ?, ?)
+             ON CONFLICT (tenant, person) DO NOTHING RETURNING rev",
+        )
+        .bind(DEFAULT_TENANT)
+        .bind(&device.person)
+        .bind(&doc)
+        .bind(now_ms())
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?,
+        Some(from) => sqlx::query_scalar(
+            "UPDATE person_views SET rev = rev + 1, doc = ?, updated_at = ?
+             WHERE tenant = ? AND person = ? AND rev = ? RETURNING rev",
+        )
+        .bind(&doc)
+        .bind(now_ms())
+        .bind(DEFAULT_TENANT)
+        .bind(&device.person)
+        .bind(from)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?,
+    };
+    let rev = rev.ok_or_else(moved)?;
     // Their other devices show it at once.
     app.links.fleet_touched();
-    Ok(Json(json!({"rev": have + 1, "view": new})))
+    Ok(Json(json!({"rev": rev, "view": new})))
 }
 
 // ---------------------------------------------------------------- routes
@@ -764,11 +782,22 @@ pub async fn get_subagents(
     let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;
+    subagents_answer(&q.to, &chunk)
+}
+
+/// A node's answer about a session's subagents as the device gets it: the newest first, by when each began or, for
+/// one whose start isn't known, when it last grew. 409 for a node that answered with something else.
+fn subagents_answer(to: &str, chunk: &fleetlayer_protocol::link::TranscriptChunk) -> ApiResult {
     if chunk.format != fleetlayer_protocol::link::TRANSCRIPT_SUBAGENTS {
-        return Err((StatusCode::CONFLICT, format!("{}'s node is too old to list subagents: update it", q.to)));
+        return Err((StatusCode::CONFLICT, format!("{to}'s node is too old to list subagents: update it")));
     }
-    let mut subagents = chunk_items(&chunk)?;
-    subagents.sort_by(|a, b| b["startedAt"].as_str().cmp(&a["startedAt"].as_str()));
+    let mut subagents = chunk_items(chunk)?;
+    // Times as instants: two ways of writing the same moment sort as one.
+    let at = |v: &Value| {
+        let time = |key: &str| v[key].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok());
+        time("startedAt").or_else(|| time("updatedAt"))
+    };
+    subagents.sort_by_key(|a| std::cmp::Reverse(at(a)));
     Ok(Json(json!({"sessionId": chunk.session_id, "subagents": subagents})))
 }
 
@@ -1128,6 +1157,43 @@ mod tests {
     }
 
     #[test]
+    fn subagents_come_newest_first_and_an_old_nodes_answer_is_refused() {
+        use base64::Engine;
+        let chunk = |format: &str, lines: &str| fleetlayer_protocol::link::TranscriptChunk {
+            session_id: "s1".into(),
+            format: format.into(),
+            size: 0,
+            offset: 0,
+            next: 0,
+            data: base64::engine::general_purpose::STANDARD.encode(lines),
+            cut: 0,
+            skipped: 0,
+            epoch: None,
+        };
+        let lines = concat!(
+            r#"{"agentId":"a1","startedAt":"2026-11-28T10:00:00Z","finished":true}"#,
+            "\n",
+            r#"{"agentId":"a2","updatedAt":"2026-11-28T12:00:00Z","finished":false}"#,
+            "\n",
+            r#"{"agentId":"a3","startedAt":"2026-11-28T13:00:00+02:00","finished":false}"#,
+            "\n",
+            r#"{"agentId":"a4","finished":false}"#,
+            "\n",
+        );
+        let Json(v) =
+            subagents_answer("api@laptop", &chunk(fleetlayer_protocol::link::TRANSCRIPT_SUBAGENTS, lines)).unwrap();
+        let ids: Vec<&str> =
+            v["subagents"].as_array().unwrap().iter().map(|a| a["agentId"].as_str().unwrap()).collect();
+        // One with no start sorts by when it last grew; one with no time at all comes last.
+        assert_eq!(ids, ["a2", "a3", "a1", "a4"]);
+        assert_eq!(v["sessionId"], "s1");
+        // A node from before the listing reads the transcript instead: none of it is passed on.
+        let e = subagents_answer("api@laptop", &chunk("claude-jsonl", "{\"type\":\"user\"}\n")).unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT);
+        assert!(e.1.contains("too old") && !e.1.contains("user"), "{}", e.1);
+    }
+
+    #[test]
     fn a_view_is_kept_only_in_a_shape_every_client_can_draw() {
         let good = json!({
             "icons": {"finances@laptop": {"text": "$", "colour": "#2DD4BF", "onclick": "x"}, "api@laptop": {"icon": "rocket"}},
@@ -1145,7 +1211,18 @@ mod tests {
         // An emoji written with a joiner and a colour selector is one character to a person.
         let heart = json!({"icons": {"a@b": {"text": "\u{2764}\u{fe0f}\u{200d}\u{1f525}"}}});
         assert!(clean_view(&heart).is_ok());
+        let groups = |n: usize| json!({"groups": (0..n).map(|i| json!({"id": format!("g{i}"), "label": "x"})).collect::<Vec<_>>()});
+        assert!(clean_view(&groups(VIEW_GROUPS)).is_ok());
+        assert!(clean_view(&groups(VIEW_GROUPS + 1)).unwrap_err().contains("groups"));
+        // More than a view may hold, though every part of it is well formed.
+        let many: Vec<String> = (0..VIEW_GROUP_SESSIONS).map(|i| format!("{}{i}@node", "s".repeat(280))).collect();
+        let big = json!({"groups": [{"id": "g1", "label": "x", "sessions": many}]});
+        assert!(clean_view(&big).unwrap_err().contains("more than a view may hold"));
+        let over: Vec<String> = (0..=VIEW_GROUP_SESSIONS).map(|i| format!("s{i}@node")).collect();
+        assert!(clean_view(&json!({"groups": [{"id": "g1", "label": "x", "sessions": over}]})).is_err());
         for bad in [
+            json!({"icons": {"fin\u{202e}ances@laptop": {"text": "$"}}}),
+            json!({"icons": {"fin\u{200b}ances@laptop": {"text": "$"}}}),
             json!({"icons": {"finances": {"text": "$"}}}),
             json!({"icons": {"a@b": {"text": "$", "icon": "x"}}}),
             json!({"icons": {"a@b": {"icon": "../x"}}}),
@@ -1188,6 +1265,19 @@ mod tests {
             crate::api::get_fleet(State(app.clone()), h.clone(), Query(Default::default())).await.unwrap();
         assert_eq!((&fleet["view"], &fleet["viewRev"]), (&saved["view"], &json!(1)));
         assert_ne!(fleet["etag"], before, "their other devices hear of it");
+        // Two devices save at once from the same view: one is kept, the other is told to read it again.
+        let (a, b) = tokio::join!(
+            put(h.clone(), json!({"view": {"icons": {"api@laptop": {"text": "A"}}}, "rev": 1})),
+            put(h.clone(), json!({"view": {"icons": {"api@laptop": {"text": "B"}}}, "rev": 1})),
+        );
+        let (kept, refused): (Vec<_>, Vec<_>) = [a, b].into_iter().partition(Result::is_ok);
+        assert_eq!((kept.len(), refused.len()), (1, 1));
+        assert_eq!(refused[0].as_ref().unwrap_err().0, StatusCode::CONFLICT);
+        let Json(saved) = kept.into_iter().next().unwrap().unwrap();
+        assert_eq!(saved["rev"], 2);
+        // One that names no `rev` replaces whatever is there.
+        let Json(saved) = put(h.clone(), json!({"view": view})).await.unwrap();
+        assert_eq!(saved["rev"], 3);
         // A change made from a view that has moved on isn't saved.
         let e = put(h.clone(), json!({"view": {}, "rev": 0})).await.unwrap_err();
         assert_eq!(e.0, StatusCode::CONFLICT);

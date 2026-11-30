@@ -114,39 +114,65 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
 /// know subagents. What each was asked is redacted like a transcript's lines.
 async fn subagents_here(node: &Node, name: &str) -> Result<TranscriptChunk, RpcError> {
     use fleetlayer_protocol::rpc::code;
-    let session = crate::deliver::resolve(node, name).await?;
-    let list: Vec<ext::Subagent> = match session.harness_plugin.as_deref().and_then(|p| node.plugin(p)) {
-        Some(plugin) => match plugin.peer().await {
-            Some(peer) => {
-                let ask = json!({"sessionId": session.session_id});
-                match peer
-                    .request_within::<_, Value>(ext::method::HARNESS_SUBAGENTS, &ask, Duration::from_secs(10))
-                    .await
-                {
-                    Ok(v) => serde_json::from_value(v["subagents"].clone()).unwrap_or_default(),
-                    Err(e) if e.code == code::METHOD_NOT_FOUND => vec![],
-                    Err(e) => return Err(e),
+    let ask = |id: &str| json!({"sessionId": id});
+    let (session_id, list): (String, Vec<ext::Subagent>) = match crate::deliver::resolve(node, name).await {
+        Ok(session) => {
+            let none =
+                || RpcError::refused(format!("{name} on {} has no harness plugin that knows its subagents", node.name));
+            let plugin_name = session.harness_plugin.clone().ok_or_else(none)?;
+            let plugin = node.plugin(&plugin_name).ok_or_else(none)?;
+            let peer =
+                plugin.peer().await.ok_or_else(|| RpcError::refused(format!("plugin {plugin_name} isn't running")))?;
+            let id = session.session_id;
+            let question = ask(&id);
+            let asked =
+                peer.request_within::<_, Value>(ext::method::HARNESS_SUBAGENTS, &question, Duration::from_secs(10));
+            let list = match asked.await {
+                Ok(v) => serde_json::from_value(v["subagents"].clone()).unwrap_or_default(),
+                // A harness with no subagents: its plugin doesn't know the question.
+                Err(e) if e.code == code::METHOD_NOT_FOUND => vec![],
+                Err(e) => return Err(e),
+            };
+            (id, list)
+        }
+        // A session that ended, by its ID, as its transcript is read: asked of every harness plugin that knows
+        // transcripts, and the first that has any answers.
+        Err(e) if !is_session_id(name) => return Err(e),
+        Err(_) => {
+            let mut list = vec![];
+            for p in &node.plugins {
+                if !p.roles().await.harness.is_some_and(|h| h.transcripts) {
+                    continue;
+                }
+                let Some(peer) = p.peer().await else { continue };
+                let question = ask(name);
+                let asked =
+                    peer.request_within::<_, Value>(ext::method::HARNESS_SUBAGENTS, &question, Duration::from_secs(10));
+                if let Ok(v) = asked.await {
+                    list = serde_json::from_value::<Vec<ext::Subagent>>(v["subagents"].clone()).unwrap_or_default();
+                    if !list.is_empty() {
+                        break;
+                    }
                 }
             }
-            None => vec![],
-        },
-        None => vec![],
+            (name.to_string(), list)
+        }
     };
     let scrubber = node.secrets.scrubber();
     let mut hits = vec![];
+    let agents = tidy_subagents(list, |text| {
+        let (out, h) = scrubber.scrub(text);
+        hits.extend(h);
+        out.into_owned()
+    });
     let mut data = vec![];
-    for mut agent in list.into_iter().take(2000) {
-        if let Some(d) = agent.description.take() {
-            let (out, h) = scrubber.scrub(&d);
-            hits.extend(h);
-            agent.description = Some(out.into_owned());
-        }
+    for agent in agents {
         data.extend(serde_json::to_vec(&agent).map_err(|e| RpcError::internal(e.to_string()))?);
         data.push(b'\n');
     }
     node.secrets.report(&hits, &format!("the subagents of {name} on {}", node.name));
     Ok(TranscriptChunk {
-        session_id: session.session_id,
+        session_id,
         format: l::TRANSCRIPT_SUBAGENTS.to_string(),
         size: 0,
         offset: 0,
@@ -156,6 +182,31 @@ async fn subagents_here(node: &Node, name: &str) -> Result<TranscriptChunk, RpcE
         skipped: 0,
         epoch: None,
     })
+}
+
+/// A plugin's list of subagents as it leaves the node. Each one's words are redacted whole (`scrub`), then made one
+/// plain line and cut to a few words: cutting first could leave half a secret that no longer matches. An ID that
+/// isn't hex digits or a time that isn't one is dropped, and each ID is listed once.
+fn tidy_subagents(list: Vec<ext::Subagent>, mut scrub: impl FnMut(&str) -> String) -> Vec<ext::Subagent> {
+    let mut plain = |text: Option<String>| {
+        let line: String = fleetlayer_protocol::plain::one_line(&scrub(&text?)).chars().take(200).collect();
+        Some(line.trim().to_string()).filter(|l| !l.is_empty())
+    };
+    let time = |text: Option<String>| text?.parse::<jiff::Timestamp>().ok().map(|t| t.to_string());
+    let mut seen = std::collections::HashSet::new();
+    let mut out = vec![];
+    for mut agent in list.into_iter().take(2000) {
+        let id_ok = (1..=64).contains(&agent.agent_id.len()) && agent.agent_id.bytes().all(|b| b.is_ascii_hexdigit());
+        if !id_ok || !seen.insert(agent.agent_id.clone()) {
+            continue;
+        }
+        agent.description = plain(agent.description.take());
+        agent.kind = plain(agent.kind.take());
+        agent.started_at = time(agent.started_at.take());
+        agent.updated_at = time(agent.updated_at.take());
+        out.push(agent);
+    }
+    out
 }
 
 /// One (redacted) line of a transcript as its timeline items, one a line: only those of `kinds`, when given.
@@ -1026,6 +1077,36 @@ fn excerpt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagents_leave_the_node_redacted_whole_then_cut() {
+        let secret = "tok_0123456789abcdef";
+        // The secret starts before the 200th character and ends after it: cut first, its start would get out.
+        let long = format!("{}{secret} and the rest", "x".repeat(190));
+        let agent = |id: &str, description: &str| ext::Subagent {
+            agent_id: id.into(),
+            description: Some(description.into()),
+            kind: Some(format!("Explore {secret}")),
+            started_at: Some("2026-11-28T10:03:07.639Z".into()),
+            updated_at: Some(secret.into()),
+            finished: false,
+        };
+        let list = vec![
+            agent("a9", &long),
+            agent("a9", "the same one again"),
+            agent("../a9", "not an ID"),
+            agent("b7", "Fix \u{202e}the\nbuild"),
+        ];
+        let out = tidy_subagents(list, |text| text.replace(secret, "[redacted]"));
+        assert_eq!(out.iter().map(|a| a.agent_id.as_str()).collect::<Vec<_>>(), ["a9", "b7"]);
+        let all = serde_json::to_string(&out).unwrap();
+        assert!(!all.contains("tok_"), "{all}");
+        assert_eq!(out[0].description.as_ref().map(|d| d.chars().count()), Some(200));
+        assert!(out[0].description.as_deref().unwrap().ends_with("[redacted]"));
+        assert_eq!(out[0].kind.as_deref(), Some("Explore [redacted]"));
+        assert_eq!((out[0].started_at.as_deref(), &out[0].updated_at), (Some("2026-11-28T10:03:07.639Z"), &None));
+        assert_eq!(out[1].description.as_deref(), Some("Fix <U+202E>the<U+000A>build"));
+    }
 
     fn file(text: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
