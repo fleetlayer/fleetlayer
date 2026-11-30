@@ -17,7 +17,9 @@ managers, machines that sleep.
 - **Giving every agent an MCP server without touching its config.** Each harness takes a server for one session
   differently, and most keep nothing across a resume: Claude Code `--mcp-config '<json>'` (added to the person's
   servers; a `--resume` must pass it again), Codex `-c mcp_servers.<name>.command="…"` and `.args=[…]` (TOML values,
-  again on `codex resume`), OpenCode only through the `OPENCODE_CONFIG_CONTENT` environment variable, pi (1.x, MCP
+  again on `codex resume`; Codex passes a stdio server only HOME, PATH, USER and a few others, so `.env_vars=[…]`
+  names what the server needs, `XDG_RUNTIME_DIR` included, and its 60-second `tool_timeout_sec` is too short for
+  slow tools), OpenCode only through the `OPENCODE_CONFIG_CONTENT` environment variable, pi (1.x, MCP
   built in) through an extension file passed with `-e`, oh-my-pi through `--plugin-dir` with a `.mcp.json`; Gemini CLI
   and Cursor's CLI have no per-session way (Gemini's settings-path variables skip files not owned by root). Claude Code
   defers MCP tools by default: the model sees only their names and the server's `instructions` (at most 4,096

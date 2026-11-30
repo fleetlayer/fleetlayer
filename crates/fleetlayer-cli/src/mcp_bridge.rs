@@ -61,7 +61,8 @@ impl Answers {
         }
         self.map.insert(key, answer);
         if let Some(p) = &self.path {
-            let tmp = p.with_extension("tmp");
+            // One temporary file per process: every session's relay keeps the same file.
+            let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
             let _ = p
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)

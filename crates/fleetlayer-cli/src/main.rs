@@ -729,8 +729,12 @@ async fn open_own(socket: &std::path::Path) -> Result<(mcp_bridge::Reader, mcp_b
         .map_err(|e| format!("can't reach the node's tools socket {} ({e})", socket.display()))?;
     let (r, mut w) = stream.into_split();
     let c = caller();
-    let req =
-        json!({"mcp": fleetlayer_protocol::mcp::SERVER_NAME, "sessionId": c["sessionId"], "address": c["address"]});
+    // The relay outlives a /clear, which gives the conversation a new session ID while its environment keeps the old
+    // one; its address (the session manager's pane) stays right, so it names the session alone when there is one.
+    let session_id = if c["address"].is_null() { c["sessionId"].clone() } else { Value::Null };
+    let leases = std::env::var("FLEETLAYER_LEASES").ok().filter(|l| !l.is_empty());
+    let req = json!({"mcp": fleetlayer_protocol::mcp::SERVER_NAME, "sessionId": session_id, "address": c["address"],
+        "leases": leases});
     w.write_all(format!("{req}\n").as_bytes()).await.map_err(|e| e.to_string())?;
     let mut r = BufReader::new(r);
     let mut line = String::new();

@@ -314,6 +314,17 @@ fn cli_path() -> String {
         .unwrap_or_else(|| "fleetlayer".into())
 }
 
+/// What `fleetlayer mcp serve` reads from the session's environment, which Codex doesn't pass a stdio server unless
+/// named: where the node's socket is, the session's address (the session manager's pane) and its leases authority.
+const CODEX_MCP_ENV: [&str; 6] = [
+    "FLEETLAYER_SESSION_ADDRESS",
+    "HERDR_PANE_ID",
+    "FLEETLAYER_SOCKET",
+    "FLEETLAYER_INSTANCE",
+    "XDG_RUNTIME_DIR",
+    "FLEETLAYER_LEASES",
+];
+
 /// The arguments that give a session Fleetlayer's own MCP tools (`fleetlayer mcp serve`, `crate::mcp_server`) for the
 /// harnesses that take an MCP server on the command line, added to the person's own servers. Nothing for the rest
 /// (`docs/harnesses.md`).
@@ -327,14 +338,17 @@ fn mcp_args(harness: &str, cli: &str) -> Vec<String> {
             vec!["--mcp-config".into(), config.to_string()]
         }
         // TOML values, through Codex's config overrides.
+        // TOML values, through Codex's config overrides, again on every resume. Codex gives a stdio server only a short
+        // list of environment variables, so the ones the relay needs to find its node and name its session are passed
+        // on by name; and it gives a call 60 seconds, less than a start or a lease's wait in line can take.
         "codex" => {
             let cli = serde_json::Value::String(cli.to_string()).to_string();
-            vec![
-                "-c".into(),
-                format!("mcp_servers.{name}.command={cli}"),
-                "-c".into(),
-                format!("mcp_servers.{name}.args=[\"mcp\", \"serve\"]"),
-            ]
+            let vars = serde_json::to_string(&CODEX_MCP_ENV).unwrap_or_default();
+            ["command", "args", "env_vars", "tool_timeout_sec"]
+                .into_iter()
+                .zip([cli, "[\"mcp\", \"serve\"]".into(), vars, "900".into()])
+                .flat_map(|(k, v)| ["-c".to_string(), format!("mcp_servers.{name}.{k}={v}")])
+                .collect()
         }
         _ => vec![],
     }
@@ -682,15 +696,10 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(&claude[1]).unwrap();
         assert_eq!(config["mcpServers"]["fleetlayer"]["command"], "/opt/fl/fleetlayer");
         assert_eq!(config["mcpServers"]["fleetlayer"]["args"], serde_json::json!(["mcp", "serve"]));
-        assert_eq!(
-            mcp_args("codex", "/opt/fl/fleetlayer"),
-            [
-                "-c",
-                "mcp_servers.fleetlayer.command=\"/opt/fl/fleetlayer\"",
-                "-c",
-                "mcp_servers.fleetlayer.args=[\"mcp\", \"serve\"]"
-            ]
-        );
+        let codex = mcp_args("codex", "/opt/fl/fleetlayer");
+        assert_eq!(codex.iter().filter(|a| *a == "-c").count(), 4);
+        assert!(codex.contains(&"mcp_servers.fleetlayer.command=\"/opt/fl/fleetlayer\"".to_string()));
+        assert!(codex.contains(&"mcp_servers.fleetlayer.tool_timeout_sec=900".to_string()));
         assert!(mcp_args("aider", "fleetlayer").is_empty());
         assert_eq!(agent_args("claude", &[], "t", Some("s1")).unwrap().join(" "), "--name t --resume s1");
         assert_eq!(agent_args("codex", &["--x".into()], "t", Some("s1")).unwrap().join(" "), "--x resume s1");
@@ -859,5 +868,32 @@ mod tests {
         assert!(check_tab("a@b").is_err());
         assert!(check_tab(" ").is_err());
         assert!(check_tab("a\nb").is_err());
+    }
+
+    /// The Codex arguments as Codex itself reads them, where Codex is installed (skipped elsewhere).
+    #[test]
+    fn codex_reads_the_server_it_is_given() {
+        let installed = std::process::Command::new("codex")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("codex"));
+        if !installed {
+            eprintln!("codex isn't installed here: skipped");
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new("codex")
+            .args(mcp_args("codex", "/opt/fl/fleetlayer"))
+            .args(["mcp", "get", "fleetlayer", "--json"])
+            .env("HOME", home.path())
+            .env("CODEX_HOME", home.path().join(".codex"))
+            .output()
+            .unwrap();
+        let v: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        assert_eq!(v["transport"]["command"], "/opt/fl/fleetlayer");
+        assert_eq!(v["transport"]["args"], serde_json::json!(["mcp", "serve"]));
+        assert_eq!(v["transport"]["env_vars"], serde_json::json!(CODEX_MCP_ENV));
+        assert_eq!(v["tool_timeout_sec"], 900.0);
     }
 }

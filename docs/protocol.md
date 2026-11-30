@@ -1053,15 +1053,19 @@ Not part of the plugin protocol either: how `fleetlayer mcp serve` reaches the n
 ([mcp.md](mcp.md) says what the tools do).
 
 - The client connects to the node's tools socket (`node.tools.sock` beside `node.sock`, mode 0600) and writes one
-  line: `{"mcp": "fleetlayer", "sessionId": <id or null>, "address": <address or null>}`, the same caller fields every
-  `fleetlayer` command sends from the session's environment (`CLAUDE_CODE_SESSION_ID`, `FLEETLAYER_SESSION_ADDRESS` or
-  `HERDR_PANE_ID`). They're trusted exactly as the CLI's are: only the node's Unix user can open the socket, and any
-  of its processes could claim them.
+  line: `{"mcp": "fleetlayer", "sessionId": <id or null>, "address": <address or null>, "leases": <$FLEETLAYER_LEASES
+  or null>}`, the same caller fields every `fleetlayer` command sends from the session's environment
+  (`CLAUDE_CODE_SESSION_ID`, `FLEETLAYER_SESSION_ADDRESS` or `HERDR_PANE_ID`; the relay sends the session ID only when
+  there's no address, since a `/clear` changes it under a running relay). They're trusted exactly as the CLI's are:
+  only the node's Unix user can open the socket, and any of its processes could claim them. `leases` only picks the
+  lease tools' default authority.
 - The node answers `{"ok": true}` (or `{"error": "…"}`), and the connection then carries MCP: one JSON-RPC message per
-  line, `initialize`, `tools/list`, `tools/call` and `ping`. Calls run side by side.
+  line, `initialize`, `tools/list`, `tools/call` and `ping` (a batch is answered with an error). Calls run side by
+  side; `notifications/cancelled` stops one, and hanging up stops them all.
 - Each tool call becomes the local-socket request the same CLI command makes (`node/transcript_read`,
   `_fleetlayer.dev/message/send`...), with that caller. The lease tools open the leases authority's shared tool on the
-  caller's behalf (`link/tool_open`), as `fleetlayer lease` does. A refusal is a result with `isError: true` and the
+  caller's behalf (`link/tool_open`), as `fleetlayer lease` does, with the lease's reason (or what the call does) as
+  the reason the access rules may ask for. A refusal is a result with `isError: true` and the
   node's words; text is cut at 48 KiB.
 - The tool definitions are `crates/fleetlayer-protocol/mcp-tools.json`, generated from the CLI's command definitions
   (`crates/fleetlayer-cli/src/mcp_tools.rs`, whose test fails when they differ).
