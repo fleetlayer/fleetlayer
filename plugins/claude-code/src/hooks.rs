@@ -151,13 +151,15 @@ pub struct Waiting {
 #[derive(Debug, Default)]
 pub struct Tracker {
     sessions: HashMap<String, Waiting>,
-    /// Per session, the latest tool calls a hook said finished (`PostToolUse`, `PostToolUseFailure`,
+    /// Per session, the tool calls a hook said finished in the last hour (`PostToolUse`, `PostToolUseFailure`,
     /// `PermissionDenied` carry `tool_use_id`), and when: a permission prompt raised after one is never about it.
     finished: HashMap<String, std::collections::VecDeque<(String, Timestamp)>>,
 }
 
-/// How many finished tool calls are kept per session.
-const FINISHED_KEPT: usize = 64;
+/// How long, and how many of, the finished tool calls are kept per session: long enough for any prompt that could
+/// follow (parallel subagents finish many calls between one subagent's two prompts), bounded all the same.
+const FINISHED_FOR: jiff::SignedDuration = jiff::SignedDuration::from_hours(1);
+const FINISHED_MOST: usize = 4096;
 
 impl Tracker {
     pub fn get(&self, session: &str) -> Option<&Waiting> {
@@ -284,7 +286,9 @@ impl Tracker {
                 if let Some(id) = tool_use {
                     let f = self.finished.entry(session.clone()).or_default();
                     f.push_back((id.to_string(), now));
-                    while f.len() > FINISHED_KEPT {
+                    while f.front().is_some_and(|(_, at)| now.duration_since(*at) > FINISHED_FOR)
+                        || f.len() > FINISHED_MOST
+                    {
                         f.pop_front();
                     }
                 }
@@ -740,5 +744,29 @@ mod tests {
             now + jiff::SignedDuration::from_secs(1),
         );
         assert_eq!(t.unmatched()["s"].4, ["toolu_1"]);
+    }
+
+    /// Finished calls are kept for an hour (however many), then let go.
+    #[test]
+    fn finished_calls_are_kept_for_an_hour() {
+        let t0 = Timestamp::now();
+        let mut t = Tracker::default();
+        let post = |id: &str| {
+            json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_use_id": id, "tool_input": {"command": "x"}})
+        };
+        t.event(&post("toolu_old"), t0);
+        for n in 0..200 {
+            t.event(&post(&format!("toolu_{n}")), t0 + jiff::SignedDuration::from_mins(30));
+        }
+        t.event(&post("toolu_new"), t0 + jiff::SignedDuration::from_mins(61));
+        t.event(
+            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+            "tool_input": {"command": "y"}}),
+            t0 + jiff::SignedDuration::from_mins(62),
+        );
+        let finished = &t.unmatched()["s"].4;
+        assert_eq!(finished.len(), 201, "the 200 from half an hour in, and the newest");
+        assert!(!finished.contains(&"toolu_old".to_string()));
     }
 }
