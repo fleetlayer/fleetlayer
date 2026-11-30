@@ -90,9 +90,9 @@ pub struct Registry {
     /// ID, then the harness's ID and the plugin that said so. A harness whose agent the manager doesn't recognise (Gemini
     /// CLI in herdr) knows its pane from the agent's environment, so the two reports join up.
     aliases: std::sync::Mutex<std::collections::HashMap<String, (String, String)>>,
-    /// What the node typed into sessions for people lately (session ID, the text without spaces, who, when), so a
-    /// message the agent queued can say who sent it.
-    said: std::sync::Mutex<std::collections::VecDeque<(String, String, String, Timestamp)>>,
+    /// What the node typed into sessions for people lately, so a message the agent queued can say who sent it (and
+    /// which of their messages it is), and a withdraw can take it back out of the queue.
+    said: std::sync::Mutex<std::collections::VecDeque<Said>>,
     /// One lock per session for whatever presses keys in it (an answer, a command, a say, an interrupt, send now), so
     /// two never interleave (two interrupts would make Esc Esc, Claude Code's rewind picker).
     keys: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
@@ -108,6 +108,21 @@ impl Default for Registry {
             keys: Default::default(),
         }
     }
+}
+
+/// A say the node typed into a session for a person.
+#[derive(Debug, Clone)]
+pub struct Said {
+    pub session_id: String,
+    /// The text as a queued message shows it ([`crate::plugins::queued_text`]), without spaces: what's matched.
+    key: String,
+    /// Exactly what was typed.
+    pub typed: String,
+    /// Who said it (`person:<handle>`).
+    pub from: String,
+    /// The message's ID on the node (`<person>/<messageId>`), when the device gave one.
+    pub id: Option<String>,
+    at: Timestamp,
 }
 
 /// How long, and how many of, the node's says are remembered for labelling queued messages.
@@ -462,24 +477,67 @@ impl Registry {
         keys.entry(session_id.to_string()).or_default().clone()
     }
 
-    /// The node typed `text` into session `session_id` for `from` (`person:<handle>`): if the agent queues it, the
-    /// queued message names them.
-    pub fn note_said(&self, session_id: &str, text: &str, from: &str) {
+    /// The node typed `typed` into session `session_id` for `from` (`person:<handle>`), as message `id` when its
+    /// device gave one; `shown` is the text as a queued message shows it ([`crate::plugins::queued_text`]). If the
+    /// agent queues it, the queued message names them. A message typed again (put back in the queue) keeps one record.
+    pub fn note_said(&self, session_id: &str, shown: &str, typed: &str, from: &str, id: Option<&str>) {
         let mut said = self.said.lock().expect("said");
         let now = Timestamp::now();
-        said.retain(|(_, _, _, at)| now.duration_since(*at) < SAID_KEEP);
-        said.push_back((session_id.into(), squash(text), from.into(), now));
+        said.retain(|s| now.duration_since(s.at) < SAID_KEEP && (id.is_none() || s.id.as_deref() != id));
+        said.push_back(Said {
+            session_id: session_id.into(),
+            key: squash(shown),
+            typed: typed.into(),
+            from: from.into(),
+            id: id.map(str::to_string),
+            at: now,
+        });
         while said.len() > SAID_MOST {
             said.pop_front();
         }
     }
 
-    /// Name who sent each queued message the node typed (the latest say of the same text into the session).
-    fn label_queued(&self, session_id: &str, queued: &mut [ext::QueuedMessage]) {
+    /// Whether the node typed message `id` into session `session_id` (and still remembers it).
+    pub fn has_said(&self, session_id: &str, id: &str) -> bool {
+        self.said.lock().expect("said").iter().any(|s| s.session_id == session_id && s.id.as_deref() == Some(id))
+    }
+
+    /// Forget message `id`'s say (it was taken back out of the queue).
+    pub fn forget_said(&self, id: &str) {
+        self.said.lock().expect("said").retain(|s| s.id.as_deref() != Some(id));
+    }
+
+    /// The node's say behind each of a session's queued messages, in the same order, or None for one it didn't type
+    /// (typed in the terminal). The same text queued `m` times is the latest `m` says of it, oldest first.
+    pub fn said_for(&self, session_id: &str, queued: &[ext::QueuedMessage]) -> Vec<Option<Said>> {
         let said = self.said.lock().expect("said");
-        for q in queued.iter_mut().filter(|q| q.from.is_none()) {
-            let text = squash(&q.text);
-            q.from = said.iter().rev().find(|(s, t, _, _)| s == session_id && *t == text).map(|(_, _, f, _)| f.clone());
+        let mut out = vec![None; queued.len()];
+        let mut done = std::collections::HashSet::new();
+        for q in queued {
+            let key = squash(&q.text);
+            if !done.insert(key.clone()) {
+                continue;
+            }
+            let items: Vec<usize> = (0..queued.len()).filter(|&i| squash(&queued[i].text) == key).collect();
+            let says: Vec<&Said> = said.iter().filter(|s| s.session_id == session_id && s.key == key).collect();
+            // The latest says, matched to the latest items; earlier items with no say left are the terminal's.
+            for (item, say) in items.iter().rev().zip(says.iter().rev()) {
+                out[*item] = Some((*say).clone());
+            }
+        }
+        out
+    }
+
+    /// Name who sent each queued message the node typed, and which of their messages it is.
+    fn label_queued(&self, session_id: &str, queued: &mut [ext::QueuedMessage]) {
+        let said = self.said_for(session_id, queued);
+        for (q, said) in queued.iter_mut().zip(said) {
+            if q.from.is_none()
+                && let Some(said) = said
+            {
+                q.message_id = said.id.as_deref().and_then(|id| id.split_once('/')).map(|(_, m)| m.to_string());
+                q.from = Some(said.from);
+            }
         }
     }
 
@@ -638,14 +696,45 @@ mod tests {
     #[tokio::test]
     async fn a_queued_message_the_node_typed_names_who_said_it() {
         let r = Registry::default();
-        r.note_said("s1", "From the phone: look at\nthe login page", "person:nathan");
-        r.note_said("s2", "elsewhere", "person:dana");
-        let q = |text: &str| ext::QueuedMessage { text: text.into(), at: Timestamp::now(), from: None };
+        let t = "From the phone: look at\nthe login page";
+        r.note_said("s1", t, t, "person:nathan", Some("person:nathan/message-1"));
+        r.note_said("s2", "elsewhere", "elsewhere", "person:dana", None);
+        let q =
+            |text: &str| ext::QueuedMessage { text: text.into(), at: Timestamp::now(), from: None, message_id: None };
         let mut queued = vec![q("From the phone: look at the login page"), q("typed in the terminal"), q("elsewhere")];
         r.label_queued("s1", &mut queued);
         assert_eq!(queued[0].from.as_deref(), Some("person:nathan"));
+        assert_eq!(queued[0].message_id.as_deref(), Some("message-1"), "the device's own ID, not the node's key");
         assert_eq!(queued[1].from, None);
         assert_eq!(queued[2].from, None, "said into another session");
+    }
+
+    #[test]
+    fn the_same_text_queued_twice_is_the_latest_says_of_it_in_order() {
+        let r = Registry::default();
+        let q =
+            |text: &str| ext::QueuedMessage { text: text.into(), at: Timestamp::now(), from: None, message_id: None };
+        // An older "yes" that went in long ago, then two that are queued now.
+        r.note_said("s1", "yes", "yes", "person:nathan", Some("person:nathan/message-1"));
+        r.note_said("s1", "no", "no", "person:nathan", Some("person:nathan/message-2"));
+        r.note_said("s1", "yes", "yes", "person:nathan", Some("person:nathan/message-3"));
+        r.note_said("s1", "yes", "yes", "person:nathan", Some("person:nathan/message-4"));
+        let said = r.said_for("s1", &[q("yes"), q("typed"), q("yes")]);
+        let ids: Vec<_> = said.iter().map(|s| s.as_ref().and_then(|s| s.id.clone())).collect();
+        assert_eq!(ids, [Some("person:nathan/message-3".into()), None, Some("person:nathan/message-4".into())]);
+        // A queued "yes" more than the node typed: the oldest is the terminal's.
+        let said = r.said_for("s1", &[q("yes"), q("yes"), q("yes"), q("yes")]);
+        assert!(said[0].is_none());
+        // Typed again under the same ID (put back in the queue): one record, the newest.
+        r.note_said("s1", "yes", "yes", "person:nathan", Some("person:nathan/message-3"));
+        let said = r.said_for("s1", &[q("yes"), q("yes")]);
+        let ids: Vec<_> = said.iter().map(|s| s.as_ref().and_then(|s| s.id.clone())).collect();
+        assert_eq!(ids, [Some("person:nathan/message-4".into()), Some("person:nathan/message-3".into())]);
+        r.forget_said("person:nathan/message-3");
+        assert_eq!(
+            r.said_for("s1", &[q("yes")])[0].as_ref().and_then(|s| s.id.clone()).as_deref(),
+            Some("person:nathan/message-4")
+        );
     }
 
     use super::*;
@@ -833,7 +922,8 @@ mod tests {
     async fn queued_messages_come_from_the_harness_list_and_outlast_a_managers_relist() {
         let r = Registry::default();
         r.replace("herdr", Role::Manager, vec![pane_named()]).await;
-        r.note_said("2a8e", "From the phone: look at the footer", "person:nathan");
+        let t = "From the phone: look at the footer";
+        r.note_said("2a8e", t, t, "person:nathan", None);
         let mut cc = claude_code();
         cc.meta.as_mut().unwrap().insert(
             meta_key::SESSION.into(),

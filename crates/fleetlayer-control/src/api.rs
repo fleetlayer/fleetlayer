@@ -1345,6 +1345,12 @@ pub struct PostWithdraw {
 /// session's input box and didn't submit (`left`, or its outcome unknown): the node takes its text back out, and the
 /// ID is never sent again. From the person's own device. `{done}`: `withdrawn`, `gone` (not in the box any more) or
 /// `nothing` (nothing of it was typed). 409 `delivered` when it went in, `in_flight` while a try is on its way.
+///
+/// A message that was queued (its say answered `queued`) is taken back out of Claude Code's queue, to be edited:
+/// `{done: "unqueued", text, others?}`, where `others` are the person's other queued messages that couldn't be put
+/// back in after it. The node refuses with nothing changed (409, `data.reason`) when it can't do that safely: `read`
+/// (Claude Code took it in), `not_only_yours`, `has_pictures`, `unchecked`, `too_many`, `typing`, `prompt`,
+/// `queue_changed`; `queue_in_box` when the messages went back into the input line and stayed there.
 pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json(w): Json<PostWithdraw>) -> ApiResult {
     let device = crate::devices::of(&app, &headers)
         .await?
@@ -1361,7 +1367,11 @@ pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json
         Some((target, _)) if target != w.to => {
             return Err((StatusCode::BAD_REQUEST, "this messageId was for another session".into()));
         }
-        Some((_, "sent")) => return conflict("delivered", "it was delivered already"),
+        Some((_, "sent"))
+            if !crate::sends::was_queued(&app.db, tenant, &device.person, &w.message_id).await.map_err(internal)? =>
+        {
+            return conflict("delivered", "it was delivered already");
+        }
         Some((_, "sending" | "sending_left")) => {
             return conflict("in_flight", "a try of it is on its way: wait for its answer");
         }
@@ -1373,6 +1383,18 @@ pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json
     // its own, so a phone that hangs up still has it recorded.
     let (app2, who, person) = (app.clone(), device.who(), device.person.clone());
     let task = tokio::spawn(async move {
+        if known.as_ref().is_some_and(|(_, state)| state == "sent") {
+            let node_id = format!("{person}/{}", w.message_id);
+            let acted = crate::route::withdraw_as_person(&app2, tenant, &who, &w.to, &node_id).await?;
+            if acted.done == "unqueued" {
+                crate::sends::mark_unqueued(&app2.db, tenant, &person, &w.message_id)
+                    .await
+                    .map_err(|e| fleetlayer_protocol::rpc::RpcError::internal(e.to_string()))?;
+                return Ok(json!({"done": "unqueued", "text": acted.text, "others": acted.others}));
+            }
+            // The node has no say of it in its queue any more (it went in).
+            return Ok(json!({"done": "delivered"}));
+        }
         let done = match known {
             None => "nothing".to_string(),
             Some(_) => {
@@ -1385,15 +1407,15 @@ pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json
             .map_err(|e| fleetlayer_protocol::rpc::RpcError::internal(e.to_string()))?;
         // A retry that went in meanwhile: it was delivered after all.
         if !marked {
-            return Ok("delivered".to_string());
+            return Ok(json!({"done": "delivered"}));
         }
-        Ok::<_, fleetlayer_protocol::rpc::RpcError>(done)
+        Ok::<_, fleetlayer_protocol::rpc::RpcError>(json!({"done": done}))
     });
-    let done = task.await.map_err(|e| internal(e.into()))?.map_err(rpc_status)?;
-    if done == "delivered" {
+    let answer = task.await.map_err(|e| internal(e.into()))?.map_err(rpc_status)?;
+    if answer["done"] == "delivered" {
         return conflict("delivered", "it was delivered already");
     }
-    Ok(Json(json!({"done": done})))
+    Ok(Json(answer))
 }
 
 #[derive(Debug, serde::Deserialize)]

@@ -1242,6 +1242,13 @@ managers, machines that sleep.
   `plugins/claude-code/src/queue.rs` (the queue from the transcript), `docs/protocol.md` ("Stop and send now",
   "Queued messages"), `docs/harnesses.md`. The guide to write: using Stop, queued messages and Send now from the
   phone and pages, and what each harness supports.
+- **Editing one queued message** (found 1 Dec 2026): Up with messages queued puts all of them back in the input box,
+  one line each, and writes a `popAll` line per message (with its text); nothing takes out just one. Claude Code's own
+  queued items stay queued. The messages stay in the box when the turn ends (they aren't sent), and Up on an empty
+  queue brings back history instead (Down puts the box back). So taking one out means: only when the box shows the dim
+  hint, Up, check the box holds exactly the queued texts, backspace them out, type the others back in with Enter each.
+  Only safe when every queued message is the same person's (re-typing someone else's would put it under the editor's
+  name). Lives in `crates/fleetlayer-node/src/act.rs` (`unqueue`) and `docs/protocol.md` ("Editing a queued message").
 
 - **Testing an iOS chat screen without a phone in hand.** An agent can compile and install an app but can't see or
   touch the device, so every behaviour bug (text left in the input after send, a scroll that stops short, a tab bar

@@ -244,7 +244,8 @@ fleetlayer session send-now review@server    # Claude Code: it reads what's queu
 On another node both are the `interrupt` verb, which asks the person for each press by default.
 
 `meta.queued` in `fleetlayer sessions --json` lists the person's messages a Claude Code session has queued while it
-works (`text`, `at`, `from` when sent through Fleetlayer); they're taken in at its next step without anyone acting.
+works (`text`, `at`, and `from` and `messageId` when sent through Fleetlayer); they're taken in at its next step
+without anyone acting. Only the person who said one can take it back out to edit (their app's Edit); agents can't.
 
 Answering a permission prompt approves what it asks. A prompt that's no longer showing is refused (`-32015`); look
 again rather than retrying. These ask the person first on another node by default.

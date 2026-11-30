@@ -436,6 +436,10 @@ pub struct QueuedMessage {
     /// Who said it through Fleetlayer (`person:<handle>`), when the node typed it; absent when typed in the terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// The `messageId` its sender's device gave it, when the node typed it for a person: what a withdraw names to
+    /// take it back out of the queue (`POST /v1/sessions/withdraw`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 /// An event delivered to a plugin that subscribes to its channel: the event as published, never rendered as text.

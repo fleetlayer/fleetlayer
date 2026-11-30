@@ -1274,6 +1274,12 @@ pub struct SessionActed {
     pub tab: Option<String>,
     /// `closed`, `answered` or `typed`.
     pub done: String,
+    /// A withdraw that took a message back out of the queue (`unqueued`): its text, for the person to edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The same person's other queued messages that couldn't be put back in the queue after it, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<String>,
 }
 
 /// Which part of a transcript to read: from byte `offset`, or the last `tail` bytes (starting at a line; when no whole

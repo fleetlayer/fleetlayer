@@ -188,6 +188,26 @@ pub async fn mark(db: &Db, tenant: &str, person: &str, id: &str, target: &str, t
     Ok(r.rows_affected() > 0)
 }
 
+/// Whether message `id` was delivered into a working session's queue (its say answered `queued`), so a withdraw may
+/// still take it back out.
+pub async fn was_queued(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::Result<bool> {
+    let row = sqlx::query(
+        "SELECT result FROM device_sends WHERE tenant = ? AND person = ? AND message_id = ? AND state = 'sent'",
+    )
+    .bind(tenant)
+    .bind(person)
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    let result: Option<String> = row.and_then(|r| r.get(0));
+    Ok(result.and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok()).is_some_and(|v| v["done"] == "queued"))
+}
+
+/// A queued message the node took back out of the queue: `withdrawn`, so its ID is never sent again.
+pub async fn mark_unqueued(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::Result<()> {
+    set_state_from(db, tenant, person, id, "sent", "withdrawn").await
+}
+
 /// Give `id` back: nothing was sent (a condition failed before asking the node), so the same ID may be tried again.
 pub async fn release(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM device_sends WHERE tenant = ? AND person = ? AND message_id = ? AND state = 'sending'")
@@ -373,6 +393,14 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         finish(&db, t, "p1", "message-7", &Ok(json!({"done": "said"}))).await.unwrap();
         assert!(matches!(waiter.await.unwrap(), Begin::Sent(_)), "the repeat got the retry's answer");
+        // Only a message that went into a queue can still be taken back out.
+        assert!(!was_queued(&db, t, "p1", "message-7").await.unwrap());
+        assert_eq!(begin(&db, t, "p1", "message-8", "api@laptop").await.unwrap(), Begin::Send);
+        finish(&db, t, "p1", "message-8", &Ok(json!({"node": "laptop", "done": "queued"}))).await.unwrap();
+        assert!(was_queued(&db, t, "p1", "message-8").await.unwrap());
+        mark_unqueued(&db, t, "p1", "message-8").await.unwrap();
+        assert_eq!(begin(&db, t, "p1", "message-8", "api@laptop").await.unwrap(), Begin::Gone("withdrawn".into()));
+        assert!(!was_queued(&db, t, "p1", "message-8").await.unwrap(), "taken out once");
         // A withdraw never turns a delivered message into a withdrawn one.
         assert!(!mark(&db, t, "p1", "message-7", "api@laptop", "withdrawn").await.unwrap());
         // Withdrawn by the person.

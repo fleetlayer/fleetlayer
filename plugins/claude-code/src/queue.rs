@@ -2,8 +2,8 @@
 //!
 //! When the person types ahead (or a say goes in) while Claude Code is working, it queues the message and writes a
 //! `queue-operation` line to the session's transcript: `enqueue` with the text, then `dequeue` when a turn starts with
-//! it, or `remove` (with the text and a reason, such as `absorbed_mid_turn` when Claude takes it in at the next tool
-//! result). Replaying those lines gives the queue as it stands. Claude Code queues its own items there too (a task's
+//! it, `remove` (with the text and a reason, such as `absorbed_mid_turn` when Claude takes it in at the next tool
+//! result), or `popAll` (one per message, with its text) when Up takes them back into the input box. Replaying those lines gives the queue as it stands. Claude Code queues its own items there too (a task's
 //! notification, another session's message): those are wrapped in a tag, have no text, or both, and aren't the
 //! person's, so they hold their place in the order but aren't reported.
 //!
@@ -65,7 +65,9 @@ impl Queue {
             Some("dequeue") => {
                 self.items.pop_front();
             }
-            Some("remove") => {
+            // `popAll`: the person pressed Up and the queued messages went back into the input box, one line each
+            // (seen on Claude Code 2.1.332). Only the items named go: anything else stays queued.
+            Some("remove" | "popAll") => {
                 let i = match &text {
                     Some(t) => self.items.iter().position(|x| x.text.as_deref() == Some(t)),
                     None => (!self.items.is_empty()).then_some(0),
@@ -93,6 +95,7 @@ impl Queue {
                     text: t.to_string(),
                     at: i.at,
                     from: None,
+                    message_id: None,
                 })
             })
             .collect()
@@ -353,6 +356,22 @@ mod tests {
         // Lines that aren't queue lines don't count.
         q.apply(&json!({"type": "user", "message": {"content": "hi"}}));
         assert!(q.shown().is_empty());
+    }
+
+    #[test]
+    fn up_takes_the_named_messages_back_into_the_box_and_leaves_the_rest() {
+        let mut q = Queue::default();
+        q.apply(&op("enqueue", Some("queued item 1"), "2026-11-30T11:37:47Z"));
+        q.apply(&op("enqueue", Some("<task-notification>\n<task-id>b1</task-id>"), "2026-11-30T11:37:48Z"));
+        q.apply(&op("enqueue", Some("queued item 2"), "2026-11-30T11:37:49Z"));
+        // As written on 30 Nov 2026 when Up was pressed: one popAll per message, with its text.
+        q.apply(&op("popAll", Some("queued item 1"), "2026-11-30T11:37:53Z"));
+        q.apply(&op("popAll", Some("queued item 2"), "2026-11-30T11:37:53Z"));
+        assert!(q.shown().is_empty());
+        assert_eq!(q.items.len(), 1, "an item no popAll named is still queued");
+        // Typed back in, they queue again in order.
+        q.apply(&op("enqueue", Some("queued item 2"), "2026-11-30T11:37:55Z"));
+        assert_eq!(texts(&q), ["queued item 2"]);
     }
 
     #[test]

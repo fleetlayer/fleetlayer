@@ -208,12 +208,35 @@ pub(crate) async fn here(
                 "a person's say"
             );
             r?;
-            node.registry.note_said(&session.session_id, &crate::plugins::queued_text(node, &text, false), caller);
+            let shown = crate::plugins::queued_text(node, &text, false);
+            node.registry.note_said(&session.session_id, &shown, &text, caller, id.as_deref());
             if working { "queued" } else { "said" }
         }
         // Only from the control plane, for the person whose message it was.
         SessionAction::Withdraw { id } => {
-            let done = withdraw(node, &peer, &session, &id).await?;
+            let done = match withdraw(node, &peer, &session, &id).await? {
+                "nothing" => {
+                    let (text, others) = unqueue(node, &peer, &session, &id, caller, deadline).await?;
+                    match text {
+                        Some(text) => {
+                            tracing::info!(
+                                session = %session.session_id, tab = ?session.tab(), %caller, others = others.len(),
+                                "took a say back out of the queue"
+                            );
+                            return Ok(SessionActed {
+                                node: node.name.clone(),
+                                session_id: session.session_id.clone(),
+                                tab: session.tab().map(str::to_string),
+                                done: "unqueued".into(),
+                                text: Some(text),
+                                others,
+                            });
+                        }
+                        None => "nothing",
+                    }
+                }
+                done => done,
+            };
             tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, done, "withdrew a say");
             done
         }
@@ -223,6 +246,8 @@ pub(crate) async fn here(
         session_id: session.session_id.clone(),
         tab: session.tab().map(str::to_string),
         done: done.into(),
+        text: None,
+        others: vec![],
     })
 }
 
@@ -574,6 +599,204 @@ async fn withdraw(
              letter), so nothing was taken out: clear it there"
         )),
     ))
+}
+
+/// The most queued messages an edit takes out and puts back.
+const UNQUEUE_MOST: usize = 5;
+/// The hint Claude Code draws in its empty input box while messages are queued (2.1.332).
+const QUEUED_HINT: &str = "Press up to edit queued messages";
+
+/// Take message `id` back out of Claude Code's queue, for the person who said it (a withdraw of a message that was
+/// queued, not left in the box): its text, and any of their other queued messages that couldn't be put back after it.
+/// `(None, [])` when the node has no say of that message in this session.
+///
+/// Claude Code takes queued messages out only all at once: Up puts every one back in the input box, one line each
+/// (`popAll` in the transcript). So the box is emptied, and the others are typed back in, in their order, each with
+/// Enter (queued again while it works; the first starts a turn if the turn ended meanwhile). It goes only when nothing
+/// can be someone else's or be lost on the way, and nothing is pressed otherwise:
+/// - every queued message is a say of this person's that the node typed (another's words would be typed back in under
+///   theirs), each one line, short enough to read back letter for letter, with no pictures, not starting with a digit
+///   (it could pick a prompt's option), and at most [`UNQUEUE_MOST`];
+/// - no prompt or menu shows, the box is empty and shows Claude Code's hint that messages are queued;
+/// - after Up, the box holds exactly those messages, one line each. Anything else (history, when the turn ended and
+///   Claude took the queue first) is put back with Down, and nothing more is pressed.
+async fn unqueue(
+    node: &Node,
+    peer: &fleetlayer_plugin::Peer,
+    session: &Session,
+    id: &str,
+    caller: &str,
+    deadline: std::time::Instant,
+) -> Result<(Option<String>, Vec<String>), RpcError> {
+    let name = session.tab().unwrap_or(&session.session_id);
+    let sid = &session.session_id;
+    let refuse = |reason: &str, message: String| Err(why(reason, busy(message)));
+    let now = node.registry.get(sid).await.unwrap_or_else(|| session.clone());
+    let queued = now.meta.queued.clone().unwrap_or_default();
+    let said = node.registry.said_for(sid, &queued);
+    let Some(at) = said.iter().position(|s| s.as_ref().is_some_and(|s| s.id.as_deref() == Some(id))) else {
+        // Not queued (any more): Claude Code read it, or the node never typed it here.
+        if !node.registry.has_said(sid, id) {
+            return Ok((None, vec![]));
+        }
+        return refuse("read", format!("{name} has already read this message, so it can't be taken back"));
+    };
+    if now.meta.harness.as_deref() != Some("claude") {
+        return refuse(
+            "harness",
+            format!("only Claude Code's queue can be edited, so nothing was taken out of {name}"),
+        );
+    }
+    let mine: Vec<String> = match said
+        .iter()
+        .map(|s| s.as_ref().filter(|s| s.from == caller).map(|s| s.typed.clone()))
+        .collect::<Option<Vec<String>>>()
+    {
+        Some(mine) => mine,
+        None => {
+            return refuse(
+                "not_only_yours",
+                format!(
+                    "{name}'s queue holds messages that aren't yours, and taking one out means typing the rest back \
+                     in, so nothing was taken out"
+                ),
+            );
+        }
+    };
+    if mine.len() > UNQUEUE_MOST {
+        return refuse(
+            "too_many",
+            format!("{name} has more than {UNQUEUE_MOST} messages queued, so nothing was taken out"),
+        );
+    }
+    let pictures =
+        |t: &str| t.lines().any(|l| l.starts_with("Picture (kept for ") || l.starts_with("Pictures (kept for "));
+    if mine.iter().any(|t| pictures(t)) {
+        return refuse("has_pictures", format!("a queued message in {name} has pictures, so nothing was taken out"));
+    }
+    if mine.iter().any(|t| {
+        t.contains('\n')
+            || t.chars().count() >= 200
+            || backspaces(t).is_none()
+            || t.trim_start().starts_with(|c: char| c.is_ascii_digit())
+    }) {
+        return refuse(
+            "unchecked",
+            format!(
+                "a message queued in {name} is long, has several lines or starts with a digit, so it couldn't be typed \
+                 back in safely and nothing was taken out"
+            ),
+        );
+    }
+    if now.meta.status != Some(ext::Status::Working) {
+        return refuse("queue_changed", format!("{name} isn't working now, so its queue is on its way in"));
+    }
+    no_prompt_now(node, sid, name).await.map_err(|e| why("prompt", e))?;
+    let shown = screen(peer, session.manager_session_id(), true).await?;
+    if menu_showing(&shown) {
+        return refuse("prompt", format!("{name} is showing a menu, so nothing was taken out"));
+    }
+    match input_line(&shown).as_deref() {
+        Some("") => {}
+        Some(_) => {
+            return refuse(
+                "typing",
+                format!("there's unsent text in {name}'s input line, so nothing was taken out of its queue"),
+            );
+        }
+        None => return refuse("state_unknown", format!("{name} isn't showing its prompt, so nothing was taken out")),
+    }
+    let plain: String = styled_lines(&shown).iter().flat_map(|l| l.iter().map(|c| c.ch)).collect();
+    if !plain.contains(QUEUED_HINT) {
+        return refuse("queue_changed", format!("{name} doesn't show messages queued now, so nothing was taken out"));
+    }
+    in_time(deadline, name).map_err(|e| why("deadline", e))?;
+    let keys = |steps| ext::SessionKeys { session_id: session.manager_session_id().to_string(), steps };
+    let press = |k: &str| {
+        let k = keys(vec![KeyStep::Key(k.to_string())]);
+        async move { peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &k, Duration::from_secs(10)).await }
+    };
+    press("up").await?;
+    // The box, read until it holds every queued message (one line each), for up to two seconds.
+    let all = mine.join("\n");
+    let mut line = None;
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let shown = screen(peer, session.manager_session_id(), true).await?;
+        line = input_line(&shown).filter(|_| !menu_showing(&shown));
+        if line.as_deref().is_some_and(|l| wrapped_eq(l, &all)) {
+            break;
+        }
+    }
+    match line.as_deref() {
+        Some(l) if wrapped_eq(l, &all) => {}
+        // Nothing came into the box: nothing changed.
+        Some("") => return refuse("queue_changed", format!("{name}'s queue changed, so nothing was taken out")),
+        // Something with none of the queued messages in it (an earlier prompt from history: the queue was taken
+        // first): put back with Down.
+        Some(l) if !mine.iter().any(|t| squashed(l).contains(&squashed(t))) => {
+            press("down").await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let after = screen(peer, session.manager_session_id(), true).await?;
+            let what = if input_line(&after).as_deref() == Some("") {
+                "nothing was taken out"
+            } else {
+                "its input line holds text now: look at the session"
+            };
+            return refuse("queue_changed", format!("{name}'s queue changed under this, so {what}"));
+        }
+        _ => {
+            return refuse(
+                "queue_in_box",
+                format!(
+                    "{name}'s queued messages went back into its input line, but it then read something else: they're \
+                     still there, so send or clear them in its terminal"
+                ),
+            );
+        }
+    }
+    // Every queued message is in the box now and out of the queue: empty it, one backspace per character and line.
+    let n = backspaces(&all).unwrap_or(0);
+    let back = keys(vec![KeyStep::Key(vec!["backspace"; n].join(" "))]);
+    peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &back, Duration::from_secs(10)).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after = screen(peer, session.manager_session_id(), true).await?;
+    if input_line(&after).as_deref() != Some("") {
+        return refuse(
+            "queue_in_box",
+            format!(
+                "{name}'s queued messages went back into its input line and didn't all come out: send or clear what's \
+                 there in its terminal"
+            ),
+        );
+    }
+    let text = mine[at].clone();
+    node.registry.forget_said(id);
+    // The others go back in, in their order, each as its own message under its own ID.
+    let mut others = vec![];
+    for (i, typed) in mine.iter().enumerate().filter(|(i, _)| *i != at) {
+        if !others.is_empty() {
+            others.push(typed.clone());
+            continue;
+        }
+        // A turn it starts (the turn ended meanwhile) is this person's, as their say's was.
+        node.registry.note_turn(sid, turn_for(caller, "typed", jiff::Timestamp::now())).await;
+        let fresh = node.registry.get(sid).await.unwrap_or_else(|| session.clone());
+        let progress = Progress::default();
+        let r = type_in(node, peer, &fresh, typed, true, deadline, None, &progress, None, &[]).await;
+        match r {
+            Ok(()) => {
+                let shown = crate::plugins::queued_text(node, typed, false);
+                let id = said[i].as_ref().and_then(|s| s.id.clone());
+                node.registry.note_said(sid, &shown, typed, caller, id.as_deref());
+            }
+            Err(e) => {
+                tracing::warn!(session = %sid, error = %e.message, "a queued message couldn't be put back after an edit");
+                others.push(typed.clone());
+            }
+        }
+    }
+    Ok((Some(text), others))
 }
 
 /// Type `text` into an idle session with an empty input line (or a working one, with `while_working`: the agent
@@ -2514,7 +2737,12 @@ mod live_tests {
 
     #[tokio::test]
     async fn send_now_needs_a_queued_message_and_presses_claude_codes_key() {
-        let q = vec![QueuedMessage { text: "look at the footer".into(), at: jiff::Timestamp::now(), from: None }];
+        let q = vec![QueuedMessage {
+            text: "look at the footer".into(),
+            at: jiff::Timestamp::now(),
+            from: None,
+            message_id: None,
+        }];
         let (node, fake, peer, s) = setup(Status::Working, Some(q), &[working("❯ ")]).await;
         *fake.on_key.lock().unwrap() =
             Some(Box::new(|_| Some(SessionMeta { queued: Some(vec![]), ..Default::default() })));
@@ -2528,5 +2756,187 @@ mod live_tests {
             assert_eq!(send_now(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
             assert!(keys(&fake).is_empty());
         }
+    }
+
+    // ---- Taking a queued message back out (unqueue).
+
+    const ME: &str = "person:nathan";
+
+    /// Claude Code's empty box while messages are queued: its hint, dim.
+    fn hinted() -> String {
+        working("❯\u{a0}\u{1b}[0m\u{1b}[2mPress up to edit queued messages\u{1b}[0m")
+    }
+
+    /// The box after Up: each queued message on a line of its own.
+    fn popped(texts: &[&str]) -> String {
+        let mut lines = vec![format!("❯ {}", texts[0])];
+        lines.extend(texts[1..].iter().map(|t| format!("  {t}")));
+        working(&lines.join("\n"))
+    }
+
+    /// A session with `texts` queued, each a say of `from`'s that the node typed as message `m-<n>` (from 1).
+    async fn queued_setup(texts: &[&str], from: &[&str], screens: &[String]) -> (Arc<Node>, Arc<Fake>, Peer, Session) {
+        let q: Vec<QueuedMessage> = texts
+            .iter()
+            .map(|t| QueuedMessage { text: t.to_string(), at: jiff::Timestamp::now(), from: None, message_id: None })
+            .collect();
+        let (node, fake, peer, _) = setup(Status::Working, None, screens).await;
+        for (i, (t, f)) in texts.iter().zip(from).enumerate() {
+            if !f.is_empty() {
+                node.registry.note_said("s1", t, t, f, Some(&format!("{f}/m-{}", i + 1)));
+            }
+        }
+        set(&node, SessionMeta { queued: Some(q), ..Default::default() }).await;
+        let s = node.registry.get("s1").await.unwrap();
+        (node, fake, peer, s)
+    }
+
+    /// Up puts every queued message in the box; it's emptied, and the others are typed back in, in order, each with
+    /// Enter, under their own IDs. The edited one's text comes back.
+    #[tokio::test]
+    async fn an_edit_takes_one_message_out_and_queues_the_others_again_in_order() {
+        let texts = ["look at the footer", "and the header", "then ship it"];
+        let screens = [
+            hinted(),
+            popped(&texts),
+            working("❯ "),
+            working("❯ "),
+            working("❯ look at the footer"),
+            working("❯ "),
+            working("❯ then ship it"),
+        ];
+        let (node, fake, peer, s) = queued_setup(&texts, &[ME, ME, ME], &screens).await;
+        assert_eq!(s.meta.queued.as_ref().unwrap()[1].message_id.as_deref(), Some("m-2"), "labelled with its ID");
+        let (text, others) = unqueue(&node, &peer, &s, "person:nathan/m-2", ME, soon()).await.unwrap();
+        assert_eq!((text.as_deref(), others.len()), (Some("and the header"), 0));
+        let all = texts.join("\n");
+        assert_eq!(
+            keys(&fake),
+            [
+                "key:up".to_string(),
+                back(all.chars().count()),
+                "text:look at the footer".into(),
+                "key:enter".into(),
+                "text:then ship it".into(),
+                "key:enter".into(),
+            ]
+        );
+        assert!(!node.registry.has_said("s1", "person:nathan/m-2"), "the edited one is forgotten");
+        assert!(node.registry.has_said("s1", "person:nathan/m-1") && node.registry.has_said("s1", "person:nathan/m-3"));
+    }
+
+    /// One message queued: out, and nothing typed back.
+    #[tokio::test]
+    async fn an_edit_of_the_only_queued_message_types_nothing_back() {
+        let (node, fake, peer, s) =
+            queued_setup(&["look at the footer"], &[ME], &[hinted(), popped(&["look at the footer"]), working("❯ ")])
+                .await;
+        let (text, others) = unqueue(&node, &peer, &s, "person:nathan/m-1", ME, soon()).await.unwrap();
+        assert_eq!((text.as_deref(), others.len()), (Some("look at the footer"), 0));
+        assert_eq!(keys(&fake), ["key:up".to_string(), back(18)]);
+    }
+
+    /// Anything that might be someone else's words, or can't be typed back letter for letter: nothing pressed.
+    #[tokio::test]
+    async fn an_edit_is_refused_with_nothing_pressed_when_the_queue_isnt_all_the_persons_own() {
+        let cases: [(&[&str], &[&str], &str); 6] = [
+            // Typed in the terminal (no say of the node's behind it).
+            (&["look at the footer", "typed there"], &[ME, ""], "not_only_yours"),
+            // Another person's say.
+            (&["look at the footer", "mine"], &[ME, "person:dana"], "not_only_yours"),
+            (&["look at the footer", "Picture (kept for 30 days):"], &[ME, ME], "has_pictures"),
+            (&["look at the footer", "two\nlines"], &[ME, ME], "unchecked"),
+            (&["look at the footer", "2 is the one"], &[ME, ME], "unchecked"),
+            (&["a", "b", "c", "d", "e", "f"], &[ME, ME, ME, ME, ME, ME], "too_many"),
+        ];
+        for (texts, from, reason) in cases {
+            let (node, fake, peer, s) = queued_setup(texts, from, &[hinted()]).await;
+            let e = unqueue(&node, &peer, &s, "person:nathan/m-1", ME, soon()).await.unwrap_err();
+            assert_eq!(data(&e, "reason"), reason, "{texts:?}");
+            assert!(keys(&fake).is_empty(), "{texts:?}");
+        }
+    }
+
+    /// A message the node didn't type here is nothing to it; one it typed that isn't queued any more was read.
+    #[tokio::test]
+    async fn an_edit_of_a_message_claude_already_read_is_refused() {
+        let (node, fake, peer, s) = queued_setup(&["look at the footer"], &[ME], &[hinted()]).await;
+        assert_eq!(unqueue(&node, &peer, &s, "person:nathan/m-9", ME, soon()).await.unwrap(), (None, vec![]));
+        node.registry.note_said("s1", "earlier", "earlier", ME, Some("person:nathan/m-0"));
+        let e = unqueue(&node, &peer, &s, "person:nathan/m-0", ME, soon()).await.unwrap_err();
+        assert_eq!(data(&e, "reason"), "read");
+        assert!(keys(&fake).is_empty());
+    }
+
+    /// No hint in the box, text in it, or a menu: the queue may be gone or the box someone's, so nothing is pressed.
+    #[tokio::test]
+    async fn an_edit_presses_nothing_unless_the_box_is_empty_and_shows_the_queue_hint() {
+        for (screen, reason) in [
+            (working("❯ "), "queue_changed"),
+            (working("❯ half a thought"), "typing"),
+            (format!("{}{DIALOG}", hinted()), "prompt"),
+        ] {
+            let (node, fake, peer, s) = queued_setup(&["look at the footer"], &[ME], &[screen]).await;
+            let e = unqueue(&node, &peer, &s, "person:nathan/m-1", ME, soon()).await.unwrap_err();
+            assert_eq!(data(&e, "reason"), reason);
+            assert!(keys(&fake).is_empty());
+        }
+    }
+
+    /// The turn ended and Claude took the queue just before Up: Up brings back an earlier prompt from history instead.
+    /// Down puts the box back as it was, and nothing more is pressed.
+    #[tokio::test]
+    async fn an_edit_that_finds_history_instead_of_the_queue_puts_the_box_back() {
+        let mut screens = vec![hinted()];
+        screens.extend(std::iter::repeat_n(working("❯ an earlier prompt"), 8));
+        screens.push(working("❯ "));
+        let (node, fake, peer, s) = queued_setup(&["look at the footer"], &[ME], &screens).await;
+        let e = unqueue(&node, &peer, &s, "person:nathan/m-1", ME, soon()).await.unwrap_err();
+        assert_eq!(data(&e, "reason"), "queue_changed");
+        assert_eq!(keys(&fake), ["key:up", "key:down"]);
+        assert!(node.registry.has_said("s1", "person:nathan/m-1"), "still queued, still known");
+    }
+
+    /// The turn ends while the messages are out of the queue: the first typed back starts a turn of its own (an idle
+    /// box takes it with Enter), the next one goes after it. Same order, nothing lost.
+    #[tokio::test]
+    async fn an_edit_during_which_the_turn_ends_still_puts_the_others_back_in_order() {
+        let texts = ["look at the footer", "and the header", "then ship it"];
+        let idle = |input: &str| screen_with(input, "");
+        let screens = [
+            hinted(),
+            popped(&texts),
+            idle("❯ "),
+            idle("❯ "),
+            idle("❯ and the header"),
+            working("❯ "),
+            working("❯ then ship it"),
+        ];
+        let (node, fake, peer, s) = queued_setup(&texts, &[ME, ME, ME], &screens).await;
+        // The turn ends as the box is emptied.
+        *fake.on_key.lock().unwrap() = Some(Box::new(|k| {
+            matches!(k, ext::KeyStep::Key(k) if k.starts_with("backspace")).then(|| SessionMeta {
+                status: Some(Status::Idle),
+                queued: Some(vec![]),
+                ..Default::default()
+            })
+        }));
+        let (text, others) = unqueue(&node, &peer, &s, "person:nathan/m-1", ME, soon()).await.unwrap();
+        assert_eq!((text.as_deref(), others.len()), (Some("look at the footer"), 0));
+        let typed: Vec<String> = keys(&fake).into_iter().filter(|k| k.starts_with("text:")).collect();
+        assert_eq!(typed, ["text:and the header", "text:then ship it"]);
+    }
+
+    /// One that can't go back in (someone started typing in the box meanwhile): it and those after it come back to the
+    /// person with the edited one, never lost and never typed beside their text.
+    #[tokio::test]
+    async fn an_edit_whose_others_cant_go_back_returns_them_to_the_person() {
+        let texts = ["look at the footer", "and the header", "then ship it"];
+        let screens = [hinted(), popped(&texts), working("❯ "), working("❯ wait")];
+        let (node, fake, peer, s) = queued_setup(&texts, &[ME, ME, ME], &screens).await;
+        let (text, others) = unqueue(&node, &peer, &s, "person:nathan/m-1", ME, soon()).await.unwrap();
+        assert_eq!(text.as_deref(), Some("look at the footer"));
+        assert_eq!(others, ["and the header", "then ship it"]);
+        assert!(!keys(&fake).iter().any(|k| k.starts_with("text:")));
     }
 }

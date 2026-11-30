@@ -23,6 +23,15 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Edit a message that's waiting in a working session's queue.** `POST /v1/sessions/withdraw` with a queued
+  message's ID now takes it back out of Claude Code's queue and answers its text, for the person to change and send
+  again (the phone's Edit). Claude Code takes queued messages out only all together, so the node empties the input box
+  and types the person's other queued messages back in, in their order; it refuses with nothing changed whenever the
+  queue holds anything that isn't that person's own say, a prompt shows, or the queue changes under it. Queued messages
+  now carry their `messageId`.
+- **Fix: messages taken back into the input box with Up no longer show as queued.** The Claude Code plugin now reads
+  the transcript's `popAll` lines.
+
 ## v0.4.15 (30 November 2026)
 
 - **Fix: a question dismissed with Esc no longer blocks every message.** Claude Code tells no hook when a question,

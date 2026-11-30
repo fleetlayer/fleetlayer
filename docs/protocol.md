@@ -318,12 +318,25 @@ screens but takes ACP's `session/cancel` gets that for an interrupt, on the sess
 
 **Queued messages.** What the person types while Claude Code works, in its terminal or said through Fleetlayer, waits
 in Claude Code's own queue until it can take it in (at the next tool result, or when the turn ends). The harness
-plugin follows the queue in the transcript (`queue-operation` lines: `enqueue` with the text, then `dequeue` or
-`remove`) and reports it on the session as `meta.queued`: `[{text, at, from?}]`, oldest first, `[]` when empty,
-absent when the harness doesn't say. `from` is `person:<handle>` when the node typed it for someone; a message typed
-in the terminal has none. Claude Code's own queued items (a task's notification, another session's message) hold
-their place but aren't shown. When Claude takes a message in, it leaves the queue and shows in the timeline as the
-person's turn.
+plugin follows the queue in the transcript (`queue-operation` lines: `enqueue` with the text, then `dequeue`,
+`remove`, or `popAll` when Up takes the messages back into the input box) and reports it on the session as
+`meta.queued`: `[{text, at, from?, messageId?}]`, oldest first, `[]` when empty, absent when the harness doesn't say.
+`from` is `person:<handle>` when the node typed it for someone, and `messageId` the ID their device gave the message;
+a message typed in the terminal has neither. Claude Code's own queued items (a task's notification, another session's
+message) hold their place but aren't shown. When Claude takes a message in, it leaves the queue and shows in the
+timeline as the person's turn.
+
+**Editing a queued message.** `POST /v1/sessions/withdraw` with a queued message's `messageId` takes it back out of
+the queue, for the person to change and send again as a new message: `{done: "unqueued", text}`. Claude Code takes
+queued messages out only all together (Up puts them all back in the input box), so the node empties the box and types
+the others back in, in their order, each with Enter. It does this only when nothing can be lost or land under
+someone else's name, and otherwise answers 409 with nothing changed and `data.reason`: `read` (Claude Code took it in
+already), `not_only_yours` (a message in the queue isn't a say of this person's: one typed in the terminal, or another
+person's), `has_pictures`, `unchecked` (a queued message with several lines, 200 characters or more, or starting with
+a digit), `too_many` (more than 5 queued), `typing` (text in the box), `prompt`, `queue_changed` (the queue changed
+under it: the turn ended and Claude took it). If one of the others can't be typed back in, it and those after it come
+back in `others`, oldest first, for the person to send again; `queue_in_box` (rare) means the messages went back into
+the input box and stayed there.
 
 **Pictures with what's said (from v0.4.15).** `POST /v1/sessions/say` takes `images: [{mediaType, data}]` (`data`
 is the image's bytes as base64): at most 4, each a PNG or a JPEG of at most 5 MB, 8 MB together, from the
@@ -420,7 +433,9 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
 - `POST /v1/sessions/withdraw` `{to, messageId}` gives up a message of theirs that a say typed and left in the box:
   the node takes its text back out (only while the box holds exactly that text), and the ID is never sent again.
   `{done}`: `withdrawn`, `gone` (not in the box any more: sent or cleared in the terminal) or `nothing`; 409
-  `delivered` or `in_flight`. Checked as the person's `attach` and audited.
+  `delivered` or `in_flight`. For a message that was queued, it takes it back out of the queue to be edited:
+  `{done: "unqueued", text, others?}` or 409 with a reason ("Editing a queued message", above).
+  Checked as the person's `attach` and audited.
 - `POST /v1/sessions/interrupt` `{to}` stops the session's turn (the Stop button) and `POST /v1/sessions/send-now`
   `{to}` has it read its queued messages now (Send now), as above: checked as the person's `attach`, rate-limited
   like a say and audited as them. 200 with `{node, sessionId, tab, done}`; 409 (a `-32012` error) when it can't be
