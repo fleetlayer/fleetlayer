@@ -123,6 +123,7 @@ final class AppModel {
         Files.remove("connection")
         Files.remove("outbox")
         Files.remove("sent")
+        Files.remove("say-tries")
         savingDrafts?.cancel()
         drafts = [:]
         savingDrafts?.cancel()
@@ -138,7 +139,10 @@ final class AppModel {
         self.connection = connection
         self.client = client
         let saved = Files.load(Outbox.self, "outbox") ?? Outbox()
-        sender = Sender(client, outbox: saved) { Files.save($0, "outbox") }
+        let sender = Sender(client, outbox: saved) { Files.save($0, "outbox") }
+        self.sender = sender
+        // What each try at sending was answered, kept on the phone for finding a delivery problem.
+        Task { await sender.report { Files.save($0, "say-tries") } }
         outbox = saved
         sent = Files.load([SentMessage].self, "sent") ?? []
         link = .connecting

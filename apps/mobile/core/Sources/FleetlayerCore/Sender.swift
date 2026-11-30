@@ -7,6 +7,15 @@ public actor Sender<T: Transport> {
     private let client: Client<T>
     private let save: @Sendable (Outbox) async -> Void
     private var draining = false
+    /// The last tries, newest last: which message, when it went out, how long its answer took and what it was. For
+    /// finding out why a message didn't arrive or went out more than once; `tried` is told of each.
+    public private(set) var tries: [SayTry] = []
+    private var tried: (@Sendable ([SayTry]) async -> Void)?
+
+    /// Has every try reported as it's answered (the app writes them to a file).
+    public func report(_ tried: @escaping @Sendable ([SayTry]) async -> Void) {
+        self.tried = tried
+    }
 
     /// `outbox` is what was saved last time; `save` writes it to the phone's storage.
     public init(_ client: Client<T>, outbox: Outbox, save: @escaping @Sendable (Outbox) async -> Void) {
@@ -40,7 +49,11 @@ public actor Sender<T: Transport> {
         while let to = outbox.ready.first(where: { !later.contains($0) }), let message = outbox.next(for: to) {
             outbox.sending(message.id)
             await save(outbox)
+            let began = Date.now
             let outcome = await client.say(message)
+            tries.append(SayTry(id: message.id, to: to, at: began, took: Date.now.timeIntervalSince(began), outcome: "\(outcome)"))
+            if tries.count > 60 { tries.removeFirst(tries.count - 60) }
+            await tried?(tries)
             outbox.record(message.id, outcome)
             await save(outbox)
             switch outcome {
@@ -50,4 +63,13 @@ public actor Sender<T: Transport> {
         }
         return !later.isEmpty
     }
+}
+
+/// One try at sending a message, as the app saw it.
+public struct SayTry: Codable, Equatable, Sendable {
+    public var id: String
+    public var to: String
+    public var at: Date
+    public var took: TimeInterval
+    public var outcome: String
 }
