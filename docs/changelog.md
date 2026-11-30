@@ -23,6 +23,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A session's subagents, for a person's own device.** `GET /v1/sessions/subagents` lists the agents a Claude Code
+  session started (what each was asked, its kind, when it began and last grew, whether it's finished), checked as the
+  person's `read`; each one's conversation is the session's timeline with its `agentId`. Needs the node and its Claude
+  Code plugin from this release.
 - **Sign-in page: buttons look like buttons.** "Add this device" is a filled, full-width button, and the choices on
   the page are raised rows with an arrow.
 - **Share a page with a link.** A Share button in a page's bar makes an unguessable link that anyone can open without

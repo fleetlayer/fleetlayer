@@ -25,6 +25,9 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
     {
         return Err(RpcError::invalid_params("an agent ID is hex digits"));
     }
+    if range.subagents == Some(true) {
+        return subagents_here(node, name).await;
+    }
     let ask = |id: &str| json!({"sessionId": id, "agentId": range.agent_id});
     let (session_id, v): (String, Value) = match crate::deliver::resolve(node, name).await {
         Ok(session) => {
@@ -104,6 +107,52 @@ pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Resu
         cut: read.cut,
         skipped: read.skipped,
         epoch,
+    })
+}
+
+/// One of this node's sessions' subagents, one a line, as its harness plugin lists them: none when the plugin doesn't
+/// know subagents. What each was asked is redacted like a transcript's lines.
+async fn subagents_here(node: &Node, name: &str) -> Result<TranscriptChunk, RpcError> {
+    use fleetlayer_protocol::rpc::code;
+    let session = crate::deliver::resolve(node, name).await?;
+    let list: Vec<ext::Subagent> = match session.harness_plugin.as_deref().and_then(|p| node.plugin(p)) {
+        Some(plugin) => match plugin.peer().await {
+            Some(peer) => {
+                let ask = json!({"sessionId": session.session_id});
+                match peer.request_within::<_, Value>(ext::method::HARNESS_SUBAGENTS, &ask, Duration::from_secs(10)).await
+                {
+                    Ok(v) => serde_json::from_value(v["subagents"].clone()).unwrap_or_default(),
+                    Err(e) if e.code == code::METHOD_NOT_FOUND => vec![],
+                    Err(e) => return Err(e),
+                }
+            }
+            None => vec![],
+        },
+        None => vec![],
+    };
+    let scrubber = node.secrets.scrubber();
+    let mut hits = vec![];
+    let mut data = vec![];
+    for mut agent in list.into_iter().take(2000) {
+        if let Some(d) = agent.description.take() {
+            let (out, h) = scrubber.scrub(&d);
+            hits.extend(h);
+            agent.description = Some(out.into_owned());
+        }
+        data.extend(serde_json::to_vec(&agent).map_err(|e| RpcError::internal(e.to_string()))?);
+        data.push(b'\n');
+    }
+    node.secrets.report(&hits, &format!("the subagents of {name} on {}", node.name));
+    Ok(TranscriptChunk {
+        session_id: session.session_id,
+        format: l::TRANSCRIPT_SUBAGENTS.to_string(),
+        size: 0,
+        offset: 0,
+        next: 0,
+        data: base64::engine::general_purpose::STANDARD.encode(data),
+        cut: 0,
+        skipped: 0,
+        epoch: None,
     })
 }
 

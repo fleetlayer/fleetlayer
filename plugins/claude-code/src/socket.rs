@@ -224,6 +224,54 @@ pub fn subagent_transcript(claude_dir: &Path, session_id: &str, agent_id: &str) 
         .find(|p| p.is_file())
 }
 
+/// A session's subagents: each `agent-<agent id>.jsonl` under `<project>/<session id>/subagents`, with what its
+/// `agent-<agent id>.meta.json` says about it (`description`, `agentType`, `finished`), when its transcript began (its
+/// first line's `timestamp`) and when it last grew.
+pub fn subagents(claude_dir: &Path, session_id: &str) -> Vec<fleetlayer_protocol::ext::Subagent> {
+    use std::io::BufRead;
+    let mut out = vec![];
+    if !is_session_id(session_id) {
+        return out;
+    }
+    let Ok(projects) = std::fs::read_dir(claude_dir.join("projects")) else { return out };
+    for dir in projects.filter_map(|e| e.ok()).map(|e| e.path().join(session_id).join("subagents")) {
+        let Ok(agents) = std::fs::read_dir(&dir) else { continue };
+        for path in agents.filter_map(|e| e.ok()).map(|e| e.path()) {
+            let stem = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".jsonl"));
+            let Some(agent_id) = stem.and_then(|s| s.strip_prefix("agent-")).filter(|a| is_agent_id(a)) else { continue };
+            let meta: serde_json::Value = std::fs::read(dir.join(format!("agent-{agent_id}.meta.json")))
+                .ok()
+                .filter(|b| b.len() <= 64 * 1024)
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            // A few words about a task: anything longer isn't one.
+            let short = |key: &str| {
+                meta[key].as_str().map(|s| s.chars().take(200).collect::<String>()).filter(|s| !s.trim().is_empty())
+            };
+            let started_at = std::fs::File::open(&path).ok().and_then(|f| {
+                let mut line = vec![];
+                std::io::BufReader::new(std::io::Read::take(f, 256 * 1024)).read_until(b'\n', &mut line).ok()?;
+                let v: serde_json::Value = serde_json::from_slice(&line).ok()?;
+                v["timestamp"].as_str().filter(|t| t.len() <= 40).map(str::to_string)
+            });
+            let updated_at = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| jiff::Timestamp::try_from(t).ok())
+                .map(|t| t.round(jiff::Unit::Second).map(|t| t.to_string()).unwrap_or_else(|_| t.to_string()));
+            out.push(fleetlayer_protocol::ext::Subagent {
+                agent_id: agent_id.to_string(),
+                description: short("description"),
+                kind: short("agentType"),
+                started_at,
+                updated_at,
+                finished: meta["finished"].as_bool().unwrap_or(false),
+            });
+        }
+    }
+    out
+}
+
 /// A session's transcript: `~/.claude/projects/<project>/<session id>.jsonl`.
 pub fn transcript(claude_dir: &Path, session_id: &str) -> Option<PathBuf> {
     if !is_session_id(session_id) {
@@ -294,6 +342,34 @@ mod tests {
         assert_eq!(got, [(s1, None), (s1, Some("a9"))]);
         assert_eq!(subagent_transcript(dir.path(), s1, "a9"), Some(project.join(s1).join("subagents/agent-a9.jsonl")));
         assert_eq!(subagent_transcript(dir.path(), s1, "zz"), None);
+    }
+
+    #[test]
+    fn a_sessions_subagents_come_with_what_claude_code_recorded_about_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let s1 = "0b1c2d3e-0000-4000-8000-0000000000aa";
+        let agents = dir.path().join("projects").join("-srv-app").join(s1).join("subagents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("agent-a9.jsonl"), "{\"timestamp\":\"2026-11-28T10:03:07.639Z\"}\n{}\n").unwrap();
+        std::fs::write(
+            agents.join("agent-a9.meta.json"),
+            r#"{"agentType":"Explore","description":"Map the guides","finished":true}"#,
+        )
+        .unwrap();
+        // One still running, with nothing recorded about it yet, and files that aren't a subagent's.
+        std::fs::write(agents.join("agent-b7.jsonl"), "not json\n").unwrap();
+        std::fs::write(agents.join("agent-zz.jsonl"), "{}\n").unwrap();
+        std::fs::write(agents.join("notes.txt"), "").unwrap();
+        let mut list = subagents(dir.path(), s1);
+        list.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+        assert_eq!(list.iter().map(|a| a.agent_id.as_str()).collect::<Vec<_>>(), ["a9", "b7"]);
+        assert_eq!(list[0].description.as_deref(), Some("Map the guides"));
+        assert_eq!(list[0].kind.as_deref(), Some("Explore"));
+        assert_eq!(list[0].started_at.as_deref(), Some("2026-11-28T10:03:07.639Z"));
+        assert!(list[0].finished && list[0].updated_at.is_some());
+        assert!(!list[1].finished && list[1].description.is_none() && list[1].started_at.is_none());
+        assert!(subagents(dir.path(), "../-srv-app").is_empty());
+        assert!(subagents(dir.path(), "0b1c2d3e-0000-4000-8000-0000000000bb").is_empty());
     }
 
     #[test]

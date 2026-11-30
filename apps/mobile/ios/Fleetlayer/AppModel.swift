@@ -45,6 +45,8 @@ final class AppModel {
 
     private var client: Client<Network>?
     private var sender: Sender<Network>?
+    /// Each session's subagents, as last heard.
+    private(set) var subagents: [String: [Subagent]] = [:]
     private var following: Task<Void, Never>?
     private var sending: Task<Void, Never>?
 
@@ -152,7 +154,7 @@ final class AppModel {
         Task { _ = try? await client.mark(session, read: read, muted: muted) }
     }
 
-    func timeline(_ session: Session, _ request: FleetlayerCore.Timeline.Request) async throws(APIError) -> TimelinePage {
+    func timeline(_ session: Session, _ request: FleetlayerCore.Timeline.Request, agent: String? = nil) async throws(APIError) -> TimelinePage {
         guard let client else { throw .signedOut }
         // A small first page draws fast on any link; older pages come in bigger pieces as the reader scrolls up.
         let tail: UInt64? =
@@ -161,7 +163,7 @@ final class AppModel {
             case .before: 384 * 1024
             case .after: nil
             }
-        return try await client.timeline(session.address, request, tail: tail)
+        return try await client.timeline(session.address, request, tail: tail, agentId: agent)
     }
 
     func answer(_ session: Session, prompt: BlockedPrompt, _ answers: [PromptAnswer]) async -> String? {
@@ -197,6 +199,12 @@ final class AppModel {
             if case .conflict = error { return "It can't take it right now." }
             return error.isTemporary ? "Couldn't reach the session. Try again." : "Not allowed."
         }
+    }
+
+    /// Asks which agents a session started; keeps the last answer when this one fails.
+    func loadSubagents(_ session: Session) async {
+        guard let client, let list = try? await client.subagents(session.address) else { return }
+        if subagents[session.id] != list { subagents[session.id] = list }
     }
 
     // MARK: Outbox
@@ -274,31 +282,35 @@ struct ChatEntry: Identifiable, Equatable {
 }
 
 extension AppModel {
-    private func file(_ session: Session) -> String {
+    private func key(_ session: Session, _ agent: String?) -> String { agent.map { "\(session.id)#\($0)" } ?? session.id }
+
+    private func file(_ session: Session, _ agent: String? = nil) -> String {
+        let id = key(session, agent)
         // A file name from the session's ID: its letters and digits, and a checksum of the whole of it.
         var sum: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in session.id.utf8 { sum = (sum ^ UInt64(byte)) &* 0x100_0000_01b3 }
-        let safe = String(session.id.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.prefix(40))
+        for byte in id.utf8 { sum = (sum ^ UInt64(byte)) &* 0x100_0000_01b3 }
+        let safe = String(id.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.prefix(40))
         return "t-\(safe)-\(String(sum, radix: 16))"
     }
 
-    func conversation(_ session: Session) -> Conversation {
-        if let held = conversations[session.id] { return held }
-        let conversation = Conversation(id: session.id)
-        if let saved = Files.load(FleetlayerCore.Timeline.self, file(session)) {
+    func conversation(_ session: Session, agent: String? = nil) -> Conversation {
+        let id = key(session, agent)
+        if let held = conversations[id] { return held }
+        let conversation = Conversation(id: id)
+        if let saved = Files.load(FleetlayerCore.Timeline.self, file(session, agent)) {
             conversation.timeline = saved
             conversation.loaded = true
         }
-        conversations[session.id] = conversation
+        conversations[id] = conversation
         return conversation
     }
 
     /// Ask for what's new in a session's conversation (or its newest page, the first time) and keep it.
-    func refresh(_ session: Session) async throws(APIError) {
-        let conversation = conversation(session)
+    func refresh(_ session: Session, agent: String? = nil) async throws(APIError) {
+        let conversation = conversation(session, agent: agent)
         for _ in 0..<2 {
             let request: FleetlayerCore.Timeline.Request = conversation.timeline.next.map { .after($0) } ?? .newest
-            let page = try await timeline(session, request)
+            let page = try await timeline(session, request, agent: agent)
             var timeline = conversation.timeline
             let change = timeline.apply(page, for: request)
             if timeline != conversation.timeline { conversation.timeline = timeline }
@@ -306,25 +318,25 @@ extension AppModel {
             conversation.problem = nil
             // The transcript was replaced: what was held is gone, so ask for its newest page.
             if change == .reset, request != .newest { continue }
-            if change != .unchanged, change != .stale { keep(session, conversation) }
+            if change != .unchanged, change != .stale { keep(session, agent, conversation) }
             return
         }
     }
 
     /// Older history, a page at a time, as the reader nears the top.
-    func older(_ session: Session) async {
-        let conversation = conversation(session)
+    func older(_ session: Session, agent: String? = nil) async {
+        let conversation = conversation(session, agent: agent)
         guard !conversation.loadingOlder, conversation.timeline.hasOlder, let oldest = conversation.timeline.oldest else { return }
         conversation.loadingOlder = true
         defer { conversation.loadingOlder = false }
-        guard let page = try? await timeline(session, .before(oldest)) else { return }
+        guard let page = try? await timeline(session, .before(oldest), agent: agent) else { return }
         var timeline = conversation.timeline
         _ = timeline.apply(page, for: .before(oldest))
         conversation.timeline = timeline
     }
 
-    private func keep(_ session: Session, _ conversation: Conversation) {
-        let (name, newest) = (file(session), conversation.timeline.newest(250))
+    private func keep(_ session: Session, _ agent: String?, _ conversation: Conversation) {
+        let (name, newest) = (file(session, agent), conversation.timeline.newest(250))
         Task.detached(priority: .utility) { Files.save(newest, name) }
     }
 
@@ -345,8 +357,8 @@ extension AppModel {
         }
     }
 
-    func record(_ session: Session, of item: ItemID) async -> String? {
-        guard let client, let data = try? await client.record(session.address, of: item) else { return nil }
+    func record(_ session: Session, of item: ItemID, agent: String? = nil) async -> String? {
+        guard let client, let data = try? await client.record(session.address, of: item, agentId: agent) else { return nil }
         if let object = try? JSONSerialization.jsonObject(with: data),
             let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         {
@@ -356,9 +368,15 @@ extension AppModel {
     }
 
     /// Everything a session's conversation shows, top to bottom.
-    func entries(_ session: Session) -> [ChatEntry] {
-        let conversation = conversation(session)
+    func entries(_ session: Session, agent: String? = nil) -> [ChatEntry] {
+        let conversation = conversation(session, agent: agent)
         let items = conversation.timeline.items
+        if agent != nil {
+            // A subagent's conversation is only read: nothing is said in it from here.
+            var out: [ChatEntry] = []
+            if conversation.timeline.hasOlder, !items.isEmpty { out.append(ChatEntry(id: "older", kind: .older)) }
+            return out + conversationRows(items, open: conversation.open, all: settings.expandTools).map { ChatEntry(id: $0.id, kind: .row($0)) }
+        }
         let mine = sent.filter { $0.to == session.address }
         let pairs = pair(mine, with: items)
         var out: [ChatEntry] = []

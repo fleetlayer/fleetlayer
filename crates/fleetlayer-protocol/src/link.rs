@@ -1238,7 +1238,14 @@ pub struct TranscriptRange {
     /// `notice`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<String>>,
+    /// No transcript: the session's subagents instead ([`TRANSCRIPT_SUBAGENTS`]). Nothing else in the range applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<bool>,
 }
+
+/// The `format` of a chunk read with `subagents`: `data` is one subagent a line (`crate::ext::Subagent`), in no
+/// order. A node that doesn't know `subagents` answers with the transcript in its own format.
+pub const TRANSCRIPT_SUBAGENTS: &str = "fleetlayer-subagents";
 
 /// The `format` of a chunk read with `timeline`: `data` is one item a line, `{id, kind, at?, text?, cut?, from?,
 /// tool?: {id?, name?, summary?}, error?, images?}`. An item's `id` is `<its record's byte offset>.<its place in the

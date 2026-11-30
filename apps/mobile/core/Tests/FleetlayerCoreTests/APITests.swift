@@ -61,6 +61,18 @@ private func body(_ request: APIRequest) -> String {
                 == #"{"answers":[{"pick":2},{"picks":[1,3]},{"text":"later"}],"prompt":"p1","to":"planning@server"}"#)
         #expect(APIRequest.interrupt("planning@server").path == "v1/sessions/interrupt" && body(.interrupt("planning@server")) == #"{"to":"planning@server"}"#)
         #expect(APIRequest.sendNow("planning@server").path == "v1/sessions/send-now" && body(.sendNow("planning@server")) == #"{"to":"planning@server"}"#)
+        #expect(APIRequest.subagents("planning@server").path == "v1/sessions/subagents")
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        let at = { (ago: TimeInterval) in ISO8601DateFormatter().string(from: now.addingTimeInterval(-ago)) }
+        let agents = [
+            Subagent(agentId: "a1", description: "Old and done", startedAt: at(9000), updatedAt: at(8000), finished: true),
+            Subagent(agentId: "a2", kind: "Explore", startedAt: at(300), updatedAt: at(5)),
+            Subagent(agentId: "a3", startedAt: at(4000), updatedAt: at(3000)),
+            Subagent(agentId: "a4", startedAt: at(100), updatedAt: at(1), finished: true),
+        ]
+        #expect(agents.map { $0.running(now: now) } == [false, true, false, false], "one that stopped growing isn't running")
+        #expect(subagentOrder(agents, now: now).map(\.agentId) == ["a2", "a4", "a3", "a1"])
+        #expect(agents.map(\.name) == ["Old and done", "Explore", "a3", "a4"])
         #expect(body(.mark(planning, read: false)) == #"{"node":"server","read":false,"sessionId":"45be"}"#)
         #expect(body(.mark(planning, muted: true)) == #"{"muted":true,"node":"server","sessionId":"45be"}"#)
         #expect(body(.resume(planning)) == #"{"node":"server","sessionId":"45be"}"#)

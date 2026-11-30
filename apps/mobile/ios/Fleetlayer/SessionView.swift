@@ -8,6 +8,9 @@ struct SessionView: View {
     @State private var draft = ""
     @State private var looking: ToolRow?
     @State private var stopping = false
+    /// The subagent whose conversation is shown; nil: the session's own.
+    @State private var agent: String?
+    @State private var choosingAgent = false
     @State private var stopProblem: String?
     @FocusState private var typing: Bool
 
@@ -20,13 +23,16 @@ struct SessionView: View {
     }
 
     private func content(_ session: Session) -> some View {
-        let conversation = model.conversation(session)
-        let entries = model.entries(session)
+        let agent = agent
+        let conversation = model.conversation(session, agent: agent)
+        let entries = model.entries(session, agent: agent)
         let user = model.user(of: session)
-        return ChatList(entries: entries, animated: !model.settings.still, nearTop: { Task { await model.older(session) } }) { entry in
+        let agents = model.subagents[session.id] ?? []
+        return ChatList(entries: entries, animated: !model.settings.still, nearTop: { Task { await model.older(session, agent: agent) } }) { entry in
             EntryView(entry: entry, session: session, user: user, conversation: conversation, look: { looking = $0 })
                 .environment(model)
         }
+        .id(agent ?? "")
         .overlay {
             if entries.isEmpty {
                 if let problem = conversation.problem {
@@ -36,7 +42,17 @@ struct SessionView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { composer(session) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if !agents.isEmpty { agentBar(agents) }
+                // A subagent's conversation is only read.
+                if agent == nil { composer(session) }
+            }
+            .background(.bar)
+        }
+        .sheet(isPresented: $choosingAgent) {
+            AgentList(agents: agents, chosen: agent) { self.agent = $0 }
+        }
         .navigationTitle(session.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -56,8 +72,36 @@ struct SessionView: View {
                 }
             }
         }
-        .sheet(item: $looking) { ToolDetail(session: session, tool: $0, user: user) }
-        .task(id: session.id) { await follow(session) }
+        .sheet(item: $looking) { ToolDetail(session: session, agent: agent, tool: $0, user: user) }
+        .task(id: "\(session.id)#\(agent ?? "")") { await follow(session, agent) }
+    }
+
+    /// Which conversation is shown and how many subagents there are; opens the list of them.
+    private func agentBar(_ agents: [Subagent]) -> some View {
+        let running = agents.count { $0.running(now: .now) }
+        let shown = agent.flatMap { id in agents.first { $0.agentId == id } }
+        return HStack(spacing: 10) {
+            Button {
+                choosingAgent = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.branch").font(.caption)
+                    Text(shown?.name ?? "main").fontWeight(.medium).lineLimit(1)
+                    Text("· \(agents.count) subagent\(agents.count == 1 ? "" : "s")\(running > 0 ? ", \(running) running" : "")")
+                        .foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                    Image(systemName: "chevron.up").font(.caption2).foregroundStyle(.secondary)
+                }
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if agent != nil {
+                Button("main") { agent = nil }.buttonStyle(.bordered).controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     @ViewBuilder
@@ -87,7 +131,7 @@ struct SessionView: View {
                     } label: {
                         Image(systemName: "stop.circle.fill").resizable().frame(width: 38, height: 38)
                     }
-                    .tint(.red)
+                    .tint(Color(red: 0.72, green: 0.27, blue: 0.30))
                     .disabled(stopping)
                     .accessibilityLabel("Stop")
                 }
@@ -104,7 +148,6 @@ struct SessionView: View {
             .padding(.horizontal, 12)
         }
         .padding(.vertical, 8)
-        .background(.bar)
     }
 
     private func explain(_ problem: SayProblem) -> String {
@@ -117,14 +160,18 @@ struct SessionView: View {
     }
 
     /// Keeps the conversation up to date while it's on screen: quickly while the session works, slowly otherwise.
-    private func follow(_ session: Session) async {
+    private func follow(_ session: Session, _ agent: String?) async {
         if session.mark.unread { model.mark(session, read: true) }
         model.tidySent()
-        let conversation = model.conversation(session)
+        let conversation = model.conversation(session, agent: agent)
         var backoff = Backoff()
+        var round = 0
         while !Task.isCancelled {
+            // Which subagents there are changes slowly: asked on opening and every few rounds after.
+            if round % 5 == 0 { Task { await model.loadSubagents(session) } }
+            round += 1
             do throws(APIError) {
-                try await model.refresh(session)
+                try await model.refresh(session, agent: agent)
                 backoff.succeeded()
                 let working = model.session(id)?.status == .working
                 try? await Task.sleep(for: .seconds(working ? 1.5 : 4))
@@ -144,6 +191,65 @@ struct SessionView: View {
 
 extension ToolRow: @retroactive Identifiable {
     public var id: String { call.id.description }
+}
+
+/// A session's conversations: its own first, then its subagents, the running ones on top.
+private struct AgentList: View {
+    @Environment(\.dismiss) private var dismiss
+    let agents: [Subagent]
+    let chosen: String?
+    let choose: (String?) -> Void
+    @State private var search = ""
+
+    var body: some View {
+        let now = Date.now
+        let found = subagentOrder(agents, now: now).filter {
+            search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || ($0.kind ?? "").localizedCaseInsensitiveContains(search)
+        }
+        NavigationStack {
+            List {
+                if search.isEmpty {
+                    row(nil, "main", nil, state: nil)
+                }
+                ForEach(found) { agent in
+                    row(agent.agentId, agent.name, detail(agent, now), state: agent.running(now: now))
+                }
+            }
+            .searchable(text: $search)
+            .navigationTitle("Subagents")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func detail(_ agent: Subagent, _ now: Date) -> String {
+        let kind = agent.description == nil ? nil : agent.kind
+        let when = parseTime(agent.updatedAt).map { RelativeDateTimeFormatter().localizedString(for: $0, relativeTo: now) }
+        return [kind, agent.running(now: now) ? "running" : when].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func row(_ id: String?, _ name: String, _ detail: String?, state: Bool?) -> some View {
+        Button {
+            choose(id)
+            dismiss()
+        } label: {
+            HStack(spacing: 11) {
+                switch state {
+                case true?: MarkView(mark: .working, size: 10)
+                case false?: MarkView(mark: .read, size: 10)
+                case nil: Image(systemName: "bubble.left").font(.caption).frame(width: 10)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).foregroundStyle(.primary).lineLimit(2)
+                    if let detail, !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 0)
+                if id == chosen { Image(systemName: "checkmark").fontWeight(.semibold) }
+            }
+            .contentShape(Rectangle())
+        }
+    }
 }
 
 /// Shown for the moment before anything is known about a conversation: never a blank screen.
@@ -401,6 +507,7 @@ private struct ToolDetail: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let session: Session
+    let agent: String?
     let tool: ToolRow
     let user: String?
     @State private var input: String?
@@ -421,8 +528,8 @@ private struct ToolDetail: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .task {
-            input = await model.record(session, of: tool.call.id)
-            if let result = tool.result { output = await model.record(session, of: result.id) }
+            input = await model.record(session, of: tool.call.id, agent: agent)
+            if let result = tool.result { output = await model.record(session, of: result.id, agent: agent) }
         }
     }
 

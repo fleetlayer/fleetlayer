@@ -557,6 +557,35 @@ pub async fn get_timeline(
 }
 
 #[derive(Debug, serde::Deserialize)]
+pub struct SubagentsQuery {
+    /// `<tab or session ID>@<node>`.
+    to: String,
+}
+
+/// `GET /v1/sessions/subagents?to=<tab>@<node>`: the agents a session started that have conversations of their own (a
+/// device token, checked as the person's `read`, like its timeline). `{sessionId, subagents: [{agentId,
+/// description?, kind?, startedAt?, updatedAt?, finished}]}`, newest first; each one's conversation is the session's
+/// timeline with its `agentId`. None for a harness that has no subagents.
+pub async fn get_subagents(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(q): Query<SubagentsQuery>,
+) -> ApiResult {
+    let d = needed(&app, &headers).await?;
+    // A node that doesn't know `subagents` reads the transcript instead: asked for one line, and never passed on.
+    let range = fleetlayer_protocol::link::TranscriptRange { subagents: Some(true), lines: Some(1), ..Default::default() };
+    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
+        .await
+        .map_err(crate::api::rpc_status)?;
+    if chunk.format != fleetlayer_protocol::link::TRANSCRIPT_SUBAGENTS {
+        return Err((StatusCode::CONFLICT, format!("{}'s node is too old to list subagents: update it", q.to)));
+    }
+    let mut subagents = chunk_items(&chunk)?;
+    subagents.sort_by(|a, b| b["startedAt"].as_str().cmp(&a["startedAt"].as_str()));
+    Ok(Json(json!({"sessionId": chunk.session_id, "subagents": subagents})))
+}
+
+#[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordQuery {
     /// `<tab or session ID>@<node>`.

@@ -188,6 +188,18 @@ impl Handler for Shared {
                 };
                 answer(&json!({"path": path, "format": "claude-jsonl"}))
             }
+            ext::method::HARNESS_SUBAGENTS => {
+                let id = p
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::invalid_params("sessionId"))?
+                    .to_string();
+                let dir = plugin.dir().await?;
+                let list = tokio::task::spawn_blocking(move || socket::subagents(&dir, &id))
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?;
+                answer(&json!({"subagents": list}))
+            }
             ext::method::HARNESS_TRANSCRIPTS => {
                 let dir = plugin.dir().await?;
                 let list = tokio::task::spawn_blocking(move || socket::transcripts(&dir))

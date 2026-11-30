@@ -380,6 +380,13 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   (`at` is the first number of its `id`), as its harness wrote it, for a tool call's input, a result's output or
   text an item cut. Secrets are redacted and anything past 1 MiB is cut, as in a transcript read. 404 when no
   record starts at `at`.
+- `GET /v1/sessions/subagents?to=…` → `{sessionId, subagents: [{agentId, description?, kind?, startedAt?,
+  updatedAt?, finished}]}`: the agents the session started that have conversations of their own, newest first,
+  checked as the person's `read` like its timeline. `description` is the few words the harness recorded about the
+  task (secrets redacted) and `kind` the sort of agent; `finished` is the harness's own word, so one that isn't
+  finished and hasn't grown for a while (`updatedAt`) was most likely stopped. Each one's conversation is the
+  session's timeline with `agentId`. Empty for a harness with no subagents (only Claude Code's plugin lists them,
+  through `_fleetlayer.dev/harness/subagents` `{sessionId}` → `{subagents}`); 409 when the session's node is too old.
 - `GET /v1/devices` → `{devices: [{id, label, createdAt, lastUsedAt, current}]}`, and `DELETE /v1/devices/{id}`
   removes one of their own (its token stops at once).
 

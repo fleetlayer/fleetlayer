@@ -36,7 +36,8 @@ struct MarkSettings: View {
         @Bindable var model = model
         Form {
             Section {
-                ForEach(Self.marks, id: \.1) { mark, name in
+                // A mark that's switched off isn't one to colour.
+                ForEach(Self.marks.filter { $0.0 != .justFinished || model.settings.justFinished != nil }, id: \.1) { mark, name in
                     NavigationLink {
                         MarkColour(mark: mark, name: name)
                     } label: {

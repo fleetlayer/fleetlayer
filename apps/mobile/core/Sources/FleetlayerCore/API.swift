@@ -76,6 +76,11 @@ extension APIRequest {
     }
 
     /// The whole record an item came from (a tool call's input, a result's output, text an item cut).
+    /// The agents a session started that have conversations of their own.
+    public static func subagents(_ to: String) -> APIRequest {
+        APIRequest(path: "v1/sessions/subagents", query: [URLQueryItem(name: "to", value: to)])
+    }
+
     public static func record(_ to: String, of item: ItemID, agentId: String? = nil) -> APIRequest {
         var query = [URLQueryItem(name: "to", value: to), URLQueryItem(name: "at", value: String(item.offset))]
         if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
@@ -236,6 +241,11 @@ public struct Client<T: Transport>: Sendable {
     }
 
     /// The record an item came from, as its harness wrote it (JSON).
+    /// A session's subagents, newest first. `.conflict` from a node too old to list them.
+    public func subagents(_ to: String) async throws(APIError) -> [Subagent] {
+        try await get(SubagentsAnswer.self, .subagents(to)).subagents
+    }
+
     public func record(_ to: String, of item: ItemID, agentId: String? = nil) async throws(APIError) -> Data {
         try await raw(.record(to, of: item, agentId: agentId))
     }
@@ -326,3 +336,50 @@ public enum Interrupted: Equatable, Sendable {
 }
 
 private struct Acted: Decodable { var done: String }
+
+private struct SubagentsAnswer: Decodable { var subagents: [Subagent] }
+
+/// An agent a session started, with a conversation of its own.
+public struct Subagent: Codable, Equatable, Sendable, Identifiable {
+    public var agentId: String
+    /// What it was asked to do, in a few words.
+    public var description: String?
+    public var kind: String?
+    public var startedAt: String?
+    public var updatedAt: String?
+    public var finished: Bool?
+
+    public var id: String { agentId }
+
+    public init(
+        agentId: String, description: String? = nil, kind: String? = nil, startedAt: String? = nil,
+        updatedAt: String? = nil, finished: Bool? = nil
+    ) {
+        self.agentId = agentId
+        self.description = description
+        self.kind = kind
+        self.startedAt = startedAt
+        self.updatedAt = updatedAt
+        self.finished = finished
+    }
+
+    /// Still at work: not finished, and its conversation grew in the last ten minutes (one that stopped growing was
+    /// most likely stopped).
+    public func running(now: Date) -> Bool {
+        guard finished != true, let updated = parseTime(updatedAt) else { return false }
+        return now.timeIntervalSince(updated) < 600
+    }
+
+    /// The name to show: what it was asked, else its kind, else the start of its ID.
+    public var name: String { description ?? kind ?? String(agentId.prefix(8)) }
+}
+
+/// Running ones first, then the newest.
+public func subagentOrder(_ list: [Subagent], now: Date) -> [Subagent] {
+    list.enumerated().sorted { a, b in
+        let (ra, rb) = (a.element.running(now: now), b.element.running(now: now))
+        if ra != rb { return ra }
+        let (sa, sb) = (a.element.startedAt ?? "", b.element.startedAt ?? "")
+        return sa != sb ? sa > sb : a.offset < b.offset
+    }.map(\.element)
+}

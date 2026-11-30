@@ -37,6 +37,9 @@ pub mod method {
     /// Node → harness plugin: every transcript file it knows on this machine, its sessions' and their subagents'.
     /// `{}` → `{transcripts: [TranscriptFile]}`. Asked only of a plugin whose harness role says `list`.
     pub const HARNESS_TRANSCRIPTS: &str = "_fleetlayer.dev/harness/transcripts";
+    /// Node → harness plugin: one session's subagents. `{sessionId}` → `{subagents: [Subagent]}`. A plugin whose
+    /// harness has none doesn't know the method.
+    pub const HARNESS_SUBAGENTS: &str = "_fleetlayer.dev/harness/subagents";
     /// Node → harness plugin, before a session of its harness starts in `cwd`: get the folder ready (Claude Code: mark
     /// it trusted). `HarnessPrepare` → `{}`.
     pub const HARNESS_PREPARE: &str = "_fleetlayer.dev/harness/prepare";
@@ -278,6 +281,28 @@ pub struct TranscriptFile {
     pub path: String,
     /// `claude-jsonl`, `codex-jsonl`.
     pub format: String,
+}
+
+/// One subagent a session started: an agent with a conversation of its own, read with the session's transcript and
+/// this `agentId`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Subagent {
+    pub agent_id: String,
+    /// What it was asked to do, in a few words, as its harness recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The kind of agent (`Explore`, `general-purpose`), when its harness names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// When its conversation began and when it last grew (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// Its harness says it's done. One that isn't and hasn't grown for a while was most likely stopped.
+    #[serde(default)]
+    pub finished: bool,
 }
 
 /// `_fleetlayer.dev/harness/prepare`
