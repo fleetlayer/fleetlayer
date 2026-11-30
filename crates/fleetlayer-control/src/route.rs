@@ -373,8 +373,11 @@ pub async fn act_session(
     from_node: &str,
     r: l::SessionActRequest,
 ) -> Result<l::SessionActed, RpcError> {
-    // A node names its own sessions and plugins, never a person or a service.
-    if r.caller.starts_with("person:") || r.caller.starts_with("service:") || r.caller.contains('@') {
+    // A node names its own sessions (a tab), its plugins (`plugin:<name>`) or its shell (`-`), never a person, a
+    // service or anything else a rule could name (`page:`, `app:`, `host:`...).
+    let plugin = r.caller.strip_prefix("plugin:");
+    let plain = |c: &str| !c.is_empty() && !c.contains([':', '@']);
+    if !plugin.map_or(plain(&r.caller), plain) {
         return Err(RpcError::invalid_params(format!("{} isn't a caller a node can name", r.caller)));
     }
     let caller = format!("{}@{from_node}", r.caller);
@@ -1605,7 +1608,7 @@ mod tests {
             let e =
                 act_session(&app, "default", "laptop", act("triage", l::SessionAction::Interrupt)).await.unwrap_err();
             assert!(e.message.contains("deny[0]"), "{}", e.message);
-            for spoof in ["person:nathan", "service:quietdeck", "x@other"] {
+            for spoof in ["person:nathan", "service:quietdeck", "x@other", "page:personal/x", "plugin:a:b", ""] {
                 let e =
                     act_session(&app, "default", "laptop", act(spoof, l::SessionAction::Interrupt)).await.unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{spoof}");

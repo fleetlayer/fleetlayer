@@ -199,7 +199,8 @@ justify:                       # the agent must say why, in one line, and it goe
 
 Approvals are on by default: a policy that leaves `ask:` out asks before `start`, `attach`, `answer` and `close` (an
 approval holds 10 minutes), before each slash command typed into a session (`command`, `for: once`, showing the
-command), and
+command), before each Esc or send-now an agent presses in another session (`interrupt`, `for: once`, showing the
+session), and
 before each agent's first `use_tool`, `sync`, `admin`, `write` or `connect` to a target (it holds 30 days; one for
 `use_tool`, `sync` or `connect` renews while it's used, so it lapses only after 30 days unused), the safe start for a
 fleet you don't know yet. Each run of a [shared command](guides/shared-commands.md) (`run`) asks too, `for: once`:

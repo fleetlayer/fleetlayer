@@ -32,7 +32,8 @@ Most releases need only the installer or a node's own update. These need more, o
   (followed in the transcript, typed in the terminal or sent through Fleetlayer, with who sent it). `POST
   /v1/sessions/send-now` and `fleetlayer session send-now` press Claude Code's send-now key (`ctrl+x ctrl+s`): running
   work goes to the background and Claude reads the queued message at once. [Harnesses](harnesses.md) says what each
-  agent supports.
+  agent supports. A stored policy with its own `ask:` list doesn't ask for the new `interrupt`
+  verb until you add it there (`- { who: "*", can: interrupt, for: once }`); Fleetlayer's default `ask:` does.
 - **A person's own view of their fleet, kept on the control plane.** `GET` and `PUT /v1/me/view` keep an icon for a
   session (one or two characters or a named icon, with a background colour) and the person's own groups of sessions,
   the same on all their devices and readable only by them. A device's fleet carries it, so a change shows everywhere

@@ -379,9 +379,21 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
 const QUEUED_MOST: usize = 20;
 const QUEUED_TEXT_MAX: usize = 4000;
 
-/// A harness's queued messages (`meta.queued`), made fit to leave the node: at most [`QUEUED_MOST`] of them, each cut
-/// to [`QUEUED_TEXT_MAX`] characters, with delivered secrets redacted as in a transcript read.
-fn tidy_queued(node: &Node, meta: &mut Option<fleetlayer_protocol::acp::Meta>) {
+/// A queued message's text, made fit to leave the node: delivered secrets redacted (whole, before anything is cut, so
+/// none is left half there), then cut to [`QUEUED_TEXT_MAX`] characters. `report` raises the alert for what was
+/// redacted: only where the queue changed, not on every listing of it. The node's own says are tidied the same way
+/// for labelling, so the two compare.
+pub(crate) fn queued_text(node: &Node, text: &str, report: bool) -> String {
+    let (out, hits) = node.secrets.scrubber().scrub(text);
+    if report {
+        node.secrets.report(&hits, "a message queued in a session");
+    }
+    out.chars().take(QUEUED_TEXT_MAX).collect()
+}
+
+/// A harness's queued messages (`meta.queued`), made fit to leave the node: at most [`QUEUED_MOST`] of them, each
+/// tidied by [`queued_text`].
+fn tidy_queued(node: &Node, meta: &mut Option<fleetlayer_protocol::acp::Meta>, report: bool) {
     let queued = meta
         .as_mut()
         .and_then(|m| m.get_mut(fleetlayer_protocol::ext::meta_key::SESSION))
@@ -391,9 +403,7 @@ fn tidy_queued(node: &Node, meta: &mut Option<fleetlayer_protocol::acp::Meta>) {
     q.truncate(QUEUED_MOST);
     for item in q.iter_mut() {
         if let Some(t) = item.get("text").and_then(Value::as_str) {
-            let cut: String = t.chars().take(QUEUED_TEXT_MAX).collect();
-            let clean = crate::secrets::scrub(node, &cut, "a message queued in a session").into_owned();
-            item["text"] = json!(clean);
+            item["text"] = json!(queued_text(node, t, report));
         }
     }
 }
@@ -410,7 +420,7 @@ pub async fn relist(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Vec<String>
                 tracing::info!(plugin = plugin.name(), "session/list works again");
             }
             for info in &mut list.sessions {
-                tidy_queued(node, &mut info.meta);
+                tidy_queued(node, &mut info.meta, false);
             }
             node.registry.replace(plugin.name(), role, list.sessions).await
         }
@@ -748,7 +758,7 @@ impl Handler for FromPlugin {
             acp::method::SESSION_UPDATE => {
                 let Ok(mut n) = serde_json::from_value::<SessionNotification>(p) else { return };
                 if let SessionUpdate::Info(u) = &mut n.update {
-                    tidy_queued(&node, &mut u.meta);
+                    tidy_queued(&node, &mut u.meta, true);
                 }
                 if let SessionUpdate::Info(u) = &n.update
                     && !node.registry.update(plugin.name(), &n.session_id, u).await

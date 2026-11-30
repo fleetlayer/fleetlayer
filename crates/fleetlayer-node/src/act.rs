@@ -83,18 +83,15 @@ pub(crate) async fn here(
     action: SessionAction,
     caller: &str,
 ) -> Result<SessionActed, RpcError> {
+    // The control plane waits 35 s for an answer: past this, whoever asked has been told it failed, so nothing more is
+    // pressed for them.
+    let deadline = std::time::Instant::now() + ACT_DEADLINE;
     let session = crate::deliver::resolve(node, name).await?;
     // Whatever presses keys holds the session's lock, and then reads the session again: another act may have changed
     // it (an interrupt that stopped it) while this one waited.
     let _keys = match action {
         SessionAction::Close => None,
-        _ => {
-            let lock = node.registry.keys_lock(&session.session_id);
-            let held = tokio::time::timeout(Duration::from_secs(20), lock.lock_owned())
-                .await
-                .map_err(|_| busy(format!("something else is pressing keys in {name} now: try again in a moment")))?;
-            Some(held)
-        }
+        _ => Some(hold_keys(node, &session.session_id, name).await?),
     };
     let session = node.registry.get(&session.session_id).await.unwrap_or(session);
     let manager = session
@@ -143,7 +140,7 @@ pub(crate) async fn here(
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
-            type_in(node, &peer, &session, &command, false).await?;
+            type_in(node, &peer, &session, &command, false, deadline).await?;
             tracing::info!(
                 session = %session.session_id, tab = ?session.tab(), %caller, %command, "typed a slash command"
             );
@@ -170,8 +167,8 @@ pub(crate) async fn here(
             // Claude Code queues what's typed while it works, as it does for the person typing ahead.
             let queues = session.meta.harness.as_deref().unwrap_or("claude") == "claude";
             let working = session.meta.status == Some(ext::Status::Working);
-            type_in(node, &peer, &session, &text, queues).await?;
-            node.registry.note_said(&session.session_id, &text, caller);
+            type_in(node, &peer, &session, &text, queues, deadline).await?;
+            node.registry.note_said(&session.session_id, &crate::plugins::queued_text(node, &text, false), caller);
             tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, working, "typed what a person said");
             if working { "queued" } else { "said" }
         }
@@ -220,6 +217,31 @@ fn busy(message: String) -> RpcError {
     RpcError::new(code::BUSY, message)
 }
 
+/// How long an act may take on the node before nothing more is pressed: under the control plane's 35 s wait.
+const ACT_DEADLINE: Duration = Duration::from_secs(25);
+/// How long an act waits for another to finish pressing keys in the same session.
+const KEYS_WAIT: Duration = Duration::from_secs(5);
+
+/// Take the session's keys lock, waiting at most [`KEYS_WAIT`].
+pub(crate) async fn hold_keys(
+    node: &Node,
+    session_id: &str,
+    name: &str,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, RpcError> {
+    let lock = node.registry.keys_lock(session_id);
+    tokio::time::timeout(KEYS_WAIT, lock.lock_owned())
+        .await
+        .map_err(|_| busy(format!("something else is pressing keys in {name} now: try again in a moment")))
+}
+
+/// Refuse once the act's time is up: the caller has been told it failed.
+fn in_time(deadline: std::time::Instant, name: &str) -> Result<(), RpcError> {
+    if std::time::Instant::now() > deadline {
+        return Err(busy(format!("this took too long in {name}, so nothing more was pressed")));
+    }
+    Ok(())
+}
+
 /// Type `text` into an idle session with an empty input line (or a working one, with `while_working`: the agent
 /// queues it), and press Enter once the line reads back as it. Text of several lines goes in as one bracketed paste:
 /// its newlines stay in the input box.
@@ -235,14 +257,16 @@ async fn type_in(
     session: &Session,
     text: &str,
     while_working: bool,
+    deadline: std::time::Instant,
 ) -> Result<(), RpcError> {
     let name = session.tab().unwrap_or(&session.session_id);
     let working = session.meta.status == Some(ext::Status::Working);
     let harness = session.meta.harness.as_deref().unwrap_or("claude");
+    // Busy, not refused: it goes once the session is idle (a page's chat and the phone try again then).
     if working && while_working && text.trim_start().starts_with(|c: char| c.is_ascii_digit()) {
-        return Err(RpcError::invalid_params(format!(
+        return Err(busy(format!(
             "{name} is working, and a message starting with a digit could pick an option of a prompt that shows in \
-             the same moment: start it with a word, or send it once it's idle"
+             the same moment, so it goes once it's idle"
         )));
     }
     match session.meta.status {
@@ -292,6 +316,7 @@ async fn type_in(
         Some(rest) => pasted_reads_as(l, first, rest),
         None => reads_as(l, text),
     };
+    in_time(deadline, name)?;
     no_prompt_now(node, &session.session_id, name).await?;
     peer.request_within::<_, Value>(
         ext::method::SESSION_KEYS,
@@ -345,7 +370,8 @@ async fn type_in(
         });
         let (ours_last, n) = (ours.is_some(), ours.unwrap_or(0));
         let mut cleared = false;
-        if ours_last && n <= 2000 {
+        // Not into a prompt's menu.
+        if ours_last && n <= 2000 && no_prompt_now(node, &session.session_id, name).await.is_ok() {
             let back = keys(vec![KeyStep::Key(vec!["backspace"; n].join(" "))]);
             cleared = peer
                 .request_within::<_, Value>(ext::method::SESSION_KEYS, &back, Duration::from_secs(10))
@@ -367,10 +393,13 @@ async fn type_in(
              started typing there): Enter wasn't pressed and {what}, so look at the session"
         )));
     }
-    // Still working: it has to still offer to be interrupted below its box (no prompt took over), unless the registry
-    // says it has gone idle since. Then the registry once more, right before Enter.
-    if working {
-        let idle_now = node.registry.get(&session.session_id).await.is_some_and(|s| {
+    // Working (when it began, or now: a turn may have started while the text went in): it has to still offer to be
+    // interrupted below its box (no prompt took over), unless the registry says it's idle. Then the registry once
+    // more, and the time, right before Enter.
+    let now = node.registry.get(&session.session_id).await;
+    let working_now = now.as_ref().is_some_and(|s| s.meta.status == Some(ext::Status::Working));
+    if working || working_now {
+        let idle_now = now.as_ref().is_some_and(|s| {
             matches!(s.meta.status, Some(ext::Status::Idle | ext::Status::Done)) && s.meta.blocked_prompt().is_none()
         });
         if !idle_now && !offers_interrupt(&shown, harness) {
@@ -381,6 +410,7 @@ async fn type_in(
         }
     }
     no_prompt_now(node, &session.session_id, name).await?;
+    in_time(deadline, name)?;
     peer.request_within::<_, Value>(
         ext::method::SESSION_KEYS,
         &keys(vec![KeyStep::Key("enter".into())]),
@@ -1374,6 +1404,10 @@ mod live_tests {
             .collect()
     }
 
+    fn soon() -> std::time::Instant {
+        std::time::Instant::now() + Duration::from_secs(25)
+    }
+
     fn roles() -> ext::SessionManagerRole {
         ext::SessionManagerRole { keys: true, interrupt: true, ..Default::default() }
     }
@@ -1382,21 +1416,21 @@ mod live_tests {
     async fn a_say_while_it_works_is_typed_and_submitted_for_claude_code_to_queue() {
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), working("❯ From the phone: also the footer")]).await;
-        type_in(&node, &peer, &s, "From the phone: also the footer", true).await.unwrap();
+        type_in(&node, &peer, &s, "From the phone: also the footer", true, soon()).await.unwrap();
         assert_eq!(keys(&fake), ["text:From the phone: also the footer", "key:enter"]);
     }
 
     #[tokio::test]
     async fn a_say_while_it_works_never_answers_a_prompt_that_shows_meanwhile() {
-        // A digit would pick an option: refused before any key.
+        // A digit would pick an option: not now (it goes once it's idle), before any key.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
-        let e = type_in(&node, &peer, &s, "2 more things: the footer", true).await.unwrap_err();
-        assert_eq!(e.code, code::INVALID_PARAMS);
+        let e = type_in(&node, &peer, &s, "2 more things: the footer", true, soon()).await.unwrap_err();
+        assert_eq!(e.code, code::BUSY);
         assert!(keys(&fake).is_empty());
 
         // A permission dialog draws while the text goes in: no Enter, and no backspaces into its menu.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), DIALOG.to_string()]).await;
-        let e = type_in(&node, &peer, &s, "and the footer", true).await.unwrap_err();
+        let e = type_in(&node, &peer, &s, "and the footer", true, soon()).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert_eq!(keys(&fake), ["text:and the footer"]);
 
@@ -1406,20 +1440,20 @@ mod live_tests {
             matches!(k, ext::KeyStep::Text(_))
                 .then(|| SessionMeta { status: Some(Status::Blocked), ..Default::default() })
         }));
-        let e = type_in(&node, &peer, &s, "and the footer", true).await.unwrap_err();
+        let e = type_in(&node, &peer, &s, "and the footer", true, soon()).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert_eq!(keys(&fake), ["text:and the footer"]);
 
         // The footer stopped offering an interrupt (something else took the screen): no Enter.
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), screen_with("❯ and the footer", "")]).await;
-        let e = type_in(&node, &peer, &s, "and the footer", true).await.unwrap_err();
+        let e = type_in(&node, &peer, &s, "and the footer", true, soon()).await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert!(!keys(&fake).contains(&"key:enter".to_string()));
 
         // A command is never typed while it works.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
-        assert_eq!(type_in(&node, &peer, &s, "/compact", false).await.unwrap_err().code, code::BUSY);
+        assert_eq!(type_in(&node, &peer, &s, "/compact", false, soon()).await.unwrap_err().code, code::BUSY);
         assert!(keys(&fake).is_empty());
     }
 
@@ -1447,6 +1481,37 @@ mod live_tests {
             assert_eq!(interrupt(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
             assert!(keys(&fake).is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn past_its_deadline_a_say_presses_nothing_more() {
+        let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ ", "")]).await;
+        let gone = std::time::Instant::now() - Duration::from_secs(1);
+        assert_eq!(type_in(&node, &peer, &s, "the footer", true, gone).await.unwrap_err().code, code::BUSY);
+        assert!(keys(&fake).is_empty());
+    }
+
+    /// Two Stops at once, as a page's retries and the phone can send: the second waits for the first's lock, reads
+    /// the session again (idle by then), and presses nothing, so it never makes Esc Esc (Claude Code's rewind picker).
+    #[tokio::test]
+    async fn two_interrupts_at_once_press_esc_once() {
+        let (node, fake, peer, _) = setup(Status::Working, None, &[working("❯ ")]).await;
+        *fake.on_key.lock().unwrap() =
+            Some(Box::new(|_| Some(SessionMeta { status: Some(Status::Idle), ..Default::default() })));
+        let stop = || {
+            let (node, peer) = (node.clone(), peer.clone());
+            async move {
+                let _keys = hold_keys(&node, "s1", "review").await?;
+                let s = node.registry.get("s1").await.unwrap();
+                interrupt(&node, &peer, &roles(), &s).await
+            }
+        };
+        let (a, b) = tokio::join!(tokio::spawn(stop()), tokio::spawn(stop()));
+        let mut results = [a.unwrap(), b.unwrap()];
+        results.sort_by_key(|r| r.is_err());
+        assert!(results[0].as_ref().is_ok_and(|stopped| *stopped));
+        assert_eq!(results[1].as_ref().unwrap_err().code, code::BUSY);
+        assert_eq!(keys(&fake), ["key:esc"]);
     }
 
     #[tokio::test]
