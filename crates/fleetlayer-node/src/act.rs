@@ -414,13 +414,14 @@ fn why(reason: &str, mut e: RpcError) -> RpcError {
     e
 }
 
-/// The text a say with pictures types: the person's words, then a line saying the pictures are kept for a while, then
-/// the pictures' paths, pasted (`[Image #N]` in the box). The same for every try of a message.
+/// The text a say with pictures types: the person's words, then a `Picture:` line, then the pictures' paths, pasted
+/// (`[Image #N]` in the box). How long they're kept is in the fleetlayer skill, not repeated in every message. The same
+/// for every try of a message.
 fn with_kept_line(text: String, paths: &[std::path::PathBuf]) -> String {
     let line = match paths.len() {
         0 => return text,
-        1 => format!("Picture (kept for {} days):", crate::inbox::KEEP_DAYS),
-        _ => format!("Pictures (kept for {} days):", crate::inbox::KEEP_DAYS),
+        1 => "Picture:".to_string(),
+        _ => "Pictures:".to_string(),
     };
     if text.is_empty() { line } else { format!("{text}\n{line}") }
 }
@@ -2933,9 +2934,9 @@ mod live_tests {
     #[test]
     fn the_kept_line_is_the_same_for_every_try() {
         let one = [std::path::PathBuf::from("/inbox/s1/a-1.png")];
-        assert_eq!(with_kept_line(String::new(), &one), "Picture (kept for 30 days):");
+        assert_eq!(with_kept_line(String::new(), &one), "Picture:");
         let two = [one[0].clone(), one[0].clone()];
-        assert_eq!(with_kept_line("look".into(), &two), "look\nPictures (kept for 30 days):");
+        assert_eq!(with_kept_line("look".into(), &two), "look\nPictures:");
         assert_eq!(with_kept_line("look".into(), &[]), "look");
     }
 
@@ -3169,7 +3170,7 @@ mod live_tests {
             (&["look at the footer", "mine"], &[ME, "person:dana"], 0, "not_only_yours"),
             // One of Claude Code's own items (a task's notification) waits too: Up might take it.
             (&["look at the footer"], &[ME], 1, "not_only_yours"),
-            (&["look at the footer", "Picture (kept for 30 days):"], &[ME, ME], 0, "has_pictures"),
+            (&["look at the footer", "Picture:"], &[ME, ME], 0, "has_pictures"),
             (&["look at the footer", "two\nlines"], &[ME, ME], 0, "unchecked"),
             (&["look at the footer", "2 is the one"], &[ME, ME], 0, "unchecked"),
             (&["a", "b", "c", "d", "e", "f"], &[ME, ME, ME, ME, ME, ME], 0, "too_many"),

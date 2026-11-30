@@ -373,7 +373,7 @@ refused past 8,000 pixels a side or 16 million in all (read from its header, bef
 a node, turned the way its orientation says, and encoded again from its pixels alone (no metadata, nothing after its
 end), with the extension its type gives. A message's pictures are written once, so a retry pastes the same files, and files older than 30
 days are removed, never following a link (a removal that fails shows on the node's health). The text typed is the
-person's words, then a line `Pictures (kept for 30 days):`, then, once the text has read back, each picture's path
+person's words, then a line `Pictures:` (or `Picture:`), then, once the text has read back, each picture's path
 as a paste of its own, which Claude Code shows as `[Image #N]` and attaches; Enter goes only when the box reads back
 as the text and exactly one pill per picture. The node keeps the numbers of the pills it read back with what a say
 left, and finishes, takes back or withdraws only a box with exactly those (a picture the person dropped in is never

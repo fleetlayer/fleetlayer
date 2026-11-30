@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A message with pictures says just `Picture:` before them,** not `Picture (kept for 30 days):`: how long they're
+  kept is in the fleetlayer skill, not repeated in every message.
 - **Subscriptions that start their session.** `fleetlayer subscribe <channel> --subject <s> --start [--cwd <folder>]`:
   an event that comes while the session isn't running (closed, or its machine restarted) starts it, resuming its
   newest session in that folder or starting a fresh one, with the event as its first prompt. At most once in ten

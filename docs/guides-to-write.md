@@ -1337,7 +1337,7 @@ managers, machines that sleep.
   kept as fixtures. Lives in `crates/fleetlayer-node/src/act.rs` (`showing`) and `crates/fleetlayer-node/src/fixtures/`.
 
 - **Matching a message sent with pictures to the session's own copy.** The node types the words, then a line naming
-  the pictures (`Picture (kept for 30 days):[Image #12]`), so a client that pairs what it sent with the transcript by
+  the pictures (`Picture:[Image #12]`), so a client that pairs what it sent with the transcript by
   text sees two messages. Solved by leaving that last line out of a message's words, for pairing and for display, and
   showing the client's own copy of the pictures over it. Lives in `apps/mobile/core/Sources/FleetlayerCore/Conversation.swift`
   (`spoken`).
