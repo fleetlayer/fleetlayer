@@ -141,9 +141,10 @@ struct SessionView: View {
                             stopping = false
                         }
                     } label: {
-                        Image(systemName: "stop.circle.fill").resizable().frame(width: 38, height: 38)
+                        Image(systemName: "stop.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color(.systemGray), in: Circle())
                     }
-                    .tint(Color(red: 0.72, green: 0.27, blue: 0.30))
                     .disabled(stopping)
                     .accessibilityLabel("Stop")
                 }
