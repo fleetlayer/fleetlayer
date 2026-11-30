@@ -23,7 +23,8 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
 10. [What plugins can ask the node](#10-what-plugins-can-ask-the-node)
 11. [Installing and running plugins](#11-installing-and-running-plugins)
 12. [The node's link to the control plane](#12-the-nodes-link-to-the-control-plane)
-13. [Open questions](#13-open-questions)
+13. [The node's own MCP server](#13-the-nodes-own-mcp-server)
+14. [Open questions](#14-open-questions)
 
 ## 1. Transport and lifecycle
 
@@ -1046,7 +1047,26 @@ Not part of the plugin protocol, summarised here for context; [link.md](link.md)
 - The control plane holds no credentials. It sees session metadata, messages and events (the hosted plan's privacy
   terms say so) and only ciphertext for secrets.
 
-## 13. Open questions
+## 13. The node's own MCP server
+
+Not part of the plugin protocol either: how `fleetlayer mcp serve` reaches the node, for anyone writing another client
+([mcp.md](mcp.md) says what the tools do).
+
+- The client connects to the node's tools socket (`node.tools.sock` beside `node.sock`, mode 0600) and writes one
+  line: `{"mcp": "fleetlayer", "sessionId": <id or null>, "address": <address or null>}`, the same caller fields every
+  `fleetlayer` command sends from the session's environment (`CLAUDE_CODE_SESSION_ID`, `FLEETLAYER_SESSION_ADDRESS` or
+  `HERDR_PANE_ID`). They're trusted exactly as the CLI's are: only the node's Unix user can open the socket, and any
+  of its processes could claim them.
+- The node answers `{"ok": true}` (or `{"error": "…"}`), and the connection then carries MCP: one JSON-RPC message per
+  line, `initialize`, `tools/list`, `tools/call` and `ping`. Calls run side by side.
+- Each tool call becomes the local-socket request the same CLI command makes (`node/transcript_read`,
+  `_fleetlayer.dev/message/send`...), with that caller. The lease tools open the leases authority's shared tool on the
+  caller's behalf (`link/tool_open`), as `fleetlayer lease` does. A refusal is a result with `isError: true` and the
+  node's words; text is cut at 48 KiB.
+- The tool definitions are `crates/fleetlayer-protocol/mcp-tools.json`, generated from the CLI's command definitions
+  (`crates/fleetlayer-cli/src/mcp_tools.rs`, whose test fails when they differ).
+
+## 14. Open questions
 
 - **Attaching several clients to one session.** ACP models one client per agent process. Fleetlayer's
   session-manager role sidesteps that by never owning the session; if ACP's session-status or multi-client work lands,

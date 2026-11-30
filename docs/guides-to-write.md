@@ -14,6 +14,18 @@ managers, machines that sleep.
   session may use, so neither the skills nor the instructions keep a list that goes stale. Written:
   `docs/guides/agents-know-fleetlayer.md`. The node installs the skills itself from v0.3.9 (`crates/fleetlayer-node/src/skills.rs`,
   release tarballs' `skills/` from `scripts/collect-skills`), never over a folder a person made.
+- **Giving every agent an MCP server without touching its config.** Each harness takes a server for one session
+  differently, and most keep nothing across a resume: Claude Code `--mcp-config '<json>'` (added to the person's
+  servers; a `--resume` must pass it again), Codex `-c mcp_servers.<name>.command="…"` and `.args=[…]` (TOML values,
+  again on `codex resume`), OpenCode only through the `OPENCODE_CONFIG_CONTENT` environment variable, pi (1.x, MCP
+  built in) through an extension file passed with `-e`, oh-my-pi through `--plugin-dir` with a `.mcp.json`; Gemini CLI
+  and Cursor's CLI have no per-session way (Gemini's settings-path variables skip files not owned by root). Claude Code
+  defers MCP tools by default: the model sees only their names and the server's `instructions` (at most 4,096
+  characters), so the instructions say what each tool is for. It shows the model only a result's `content` text, and
+  writes a result over 50,000 characters to a file. Claude Code's channels (an MCP server pushing a message into the
+  session, `notifications/claude/channel`) need `--dangerously-load-development-channels` with an interactive
+  confirmation for any server not on Anthropic's allowlist, so Fleetlayer doesn't deliver messages through them yet.
+  Where it lives: `crates/fleetlayer-node/src/start.rs` (`mcp_args`), `docs/mcp.md`, `docs/harnesses.md`.
 - **One phone app for agents on many machines.** herdr's phone relay reaches the one herdr on its machine, so agents
   on a laptop, a server and a VPS meant a relay to install, pair and keep running on each. Solved with the herdr-fleet
   plugin, which serves herdr's own socket API for every herdr in the fleet (other machines as workspaces from `w1000`)

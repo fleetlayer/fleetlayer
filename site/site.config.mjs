@@ -31,6 +31,7 @@ export const pages = [
   { file: "trust", group: "Start here", label: "Installing and trusting it", description: "What installing Fleetlayer trusts, how to verify a release before you run it, how to control self-updates, and what each plugin can read." },
   { file: "dashboard", group: "Start here", label: "The dashboard", description: "The web page for people: every machine and session, what needs you, events, approvals and the rules in force, live." },
   { file: "harnesses", group: "Works with", label: "Harnesses", description: "What works with each agent: Claude Code, Codex, pi, OpenCode, Gemini CLI, Cursor's CLI and Aider, and how Fleetlayer reaches each one." },
+  { file: "mcp", group: "Works with", label: "MCP tools", description: "Give every agent session Fleetlayer's messages, sessions, transcripts, watches and leases as MCP tools, under the same access rules as the CLI." },
   { file: "rex", group: "Works with", label: "Rex", description: "Use Fleetlayer with Rex, Superlogical's terminal and session manager: Rex keeps your sessions, and Fleetlayer connects the agents in them." },
   { file: "guides/laptop", group: "Set up", label: "Start on your laptop", description: "Run everything on one Mac or Linux laptop with fleetlayer up, then grow from there." },
   { file: "guides/node-services", group: "Set up", label: "Add a machine", description: "Add a server, a second Mac or another Unix user to your fleet, as a node that runs as a service, updates itself and reports its health." },

@@ -124,9 +124,21 @@ impl Local {
     }
 }
 
+/// One local-socket request without a connection: what the node's MCP server (`crate::mcp_server`) calls, with the
+/// caller its connection named, so a tool call is answered exactly as the same CLI command is.
+pub(crate) async fn call(node: Arc<Node>, method: &str, p: Value) -> Result<Value, RpcError> {
+    Local { node }.handle(method, p).await
+}
+
 #[async_trait]
 impl Handler for Local {
     async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+        self.handle(method, p).await
+    }
+}
+
+impl Local {
+    async fn handle(&self, method: &str, p: Value) -> Result<Value, RpcError> {
         let node = &self.node;
         match method {
             "node/status" => {

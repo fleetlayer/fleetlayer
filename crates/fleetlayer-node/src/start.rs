@@ -296,8 +296,48 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
     let cwd = check_dir(&cwd, &node.home)?;
     let own = node.harnesses.get(&harness).map(|h| h.args.clone()).unwrap_or_default();
     let mut args = agent_args(&harness, &own, &tab, spec.resume.as_deref())?;
-    args.splice(own.len()..own.len(), model_args(&harness, spec.model.as_deref(), spec.effort.as_deref())?);
+    let mut ours = model_args(&harness, spec.model.as_deref(), spec.effort.as_deref())?;
+    if node.mcp_server {
+        ours.extend(mcp_args(&harness, &cli_path()));
+    }
+    args.splice(own.len()..own.len(), ours);
     Ok(Plan { tab, cwd, harness, args })
+}
+
+/// The `fleetlayer` CLI beside this node's binary (a release installs them together), else the one on `PATH`.
+fn cli_path() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join("fleetlayer")))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "fleetlayer".into())
+}
+
+/// The arguments that give a session Fleetlayer's own MCP tools (`fleetlayer mcp serve`, `crate::mcp_server`) for the
+/// harnesses that take an MCP server on the command line, added to the person's own servers. Nothing for the rest
+/// (`docs/harnesses.md`).
+fn mcp_args(harness: &str, cli: &str) -> Vec<String> {
+    let name = fleetlayer_protocol::mcp::SERVER_NAME;
+    match harness {
+        // Resuming doesn't keep --mcp-config, so it's given every time.
+        "claude" => {
+            let config = serde_json::json!({"mcpServers": {name: {"type": "stdio", "command": cli,
+                "args": ["mcp", "serve"]}}});
+            vec!["--mcp-config".into(), config.to_string()]
+        }
+        // TOML values, through Codex's config overrides.
+        "codex" => {
+            let cli = serde_json::Value::String(cli.to_string()).to_string();
+            vec![
+                "-c".into(),
+                format!("mcp_servers.{name}.command={cli}"),
+                "-c".into(),
+                format!("mcp_servers.{name}.args=[\"mcp\", \"serve\"]"),
+            ]
+        }
+        _ => vec![],
+    }
 }
 
 fn check_tab(tab: &str) -> Result<(), RpcError> {
@@ -637,6 +677,21 @@ mod tests {
     fn arguments_come_from_the_node_then_fleetlayer() {
         let own = vec!["--permission-mode".to_string(), "acceptEdits".to_string()];
         assert_eq!(agent_args("claude", &own, "t", None).unwrap().join(" "), "--permission-mode acceptEdits --name t");
+        let claude = mcp_args("claude", "/opt/fl/fleetlayer");
+        assert_eq!(claude[0], "--mcp-config");
+        let config: serde_json::Value = serde_json::from_str(&claude[1]).unwrap();
+        assert_eq!(config["mcpServers"]["fleetlayer"]["command"], "/opt/fl/fleetlayer");
+        assert_eq!(config["mcpServers"]["fleetlayer"]["args"], serde_json::json!(["mcp", "serve"]));
+        assert_eq!(
+            mcp_args("codex", "/opt/fl/fleetlayer"),
+            [
+                "-c",
+                "mcp_servers.fleetlayer.command=\"/opt/fl/fleetlayer\"",
+                "-c",
+                "mcp_servers.fleetlayer.args=[\"mcp\", \"serve\"]"
+            ]
+        );
+        assert!(mcp_args("aider", "fleetlayer").is_empty());
         assert_eq!(agent_args("claude", &[], "t", Some("s1")).unwrap().join(" "), "--name t --resume s1");
         assert_eq!(agent_args("codex", &["--x".into()], "t", Some("s1")).unwrap().join(" "), "--x resume s1");
         assert!(agent_args("codex", &[], "t", None).unwrap().is_empty());

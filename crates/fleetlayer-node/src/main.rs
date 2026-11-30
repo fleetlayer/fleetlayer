@@ -15,6 +15,7 @@ mod lazy;
 mod link;
 mod local;
 mod mcp_http;
+mod mcp_server;
 mod me;
 mod pages;
 mod plugins;
@@ -94,6 +95,8 @@ pub struct Node {
     pub harnesses: std::collections::BTreeMap<String, config::HarnessConfig>,
     /// The slash commands `fleetlayer session command` may type here (`session_commands:` in node.yaml).
     pub session_commands: Vec<String>,
+    /// Sessions started here get Fleetlayer's own MCP tools (`mcp_server:` in node.yaml).
+    pub mcp_server: bool,
     pub has_control: bool,
     /// The gateway's address, checked as part of the node's health.
     pub gateway: Option<String>,
@@ -142,6 +145,7 @@ impl Node {
             typing_fallback: false,
             harnesses: Default::default(),
             session_commands: config::default_session_commands(),
+            mcp_server: false,
             has_control: false,
             gateway: None,
             control: None,
@@ -255,6 +259,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         typing_fallback: cfg.typing_fallback,
         harnesses: cfg.harnesses.clone(),
         session_commands: cfg.session_commands.clone(),
+        mcp_server: cfg.mcp_server,
         has_control: cfg.control.is_some(),
         gateway: cfg.gateway.clone(),
         control: cfg.control.clone().map(|mut c| {

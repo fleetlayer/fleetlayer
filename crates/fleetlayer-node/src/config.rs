@@ -43,6 +43,10 @@ pub struct NodeConfig {
     /// started or resumed on this node gets, such as its permission mode. Only this file sets them; a caller can't.
     #[serde(default)]
     pub harnesses: std::collections::BTreeMap<String, HarnessConfig>,
+    /// Give every session started or resumed here Fleetlayer's own MCP tools (`fleetlayer mcp serve`, `docs/mcp.md`),
+    /// for the harnesses that take an MCP server per session. Default true.
+    #[serde(default = "yes")]
+    pub mcp_server: bool,
     /// The slash commands `fleetlayer session command` may type into this node's sessions, each exactly as written
     /// (no arguments). Default `[/compact, /clear]`; `[]` allows none.
     #[serde(default = "default_session_commands")]
