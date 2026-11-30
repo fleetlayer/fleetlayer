@@ -653,6 +653,9 @@ extension AppModel {
             switch try? await client.withdraw(message.to, messageId: id) {
             // Delivered after all: it's in the conversation, not here.
             case .clear, .delivered, .unqueued: forget(id)
+            case .tookOut(let with):
+                forget(id)
+                sayAgain(with, to: message.to)
             case .notYet(let why): change { $0.note(id, why ?? "It's being sent right now. Try again in a moment.") }
             case nil: change { $0.note(id, "Couldn't reach the fleet to take it back. Try again.") }
             }
@@ -680,10 +683,25 @@ extension AppModel {
             forget(id)
             edits[session.address] = pending?.text ?? shown
             return nil
+        case .tookOut(let with):
+            forget(id)
+            edits[session.address] = pending?.text ?? shown
+            sayAgain(with, to: session.address)
+            return nil
         // A fleet from before queued messages could be taken back: it's with the session, and stays there.
         case .clear, .delivered: return "The session already has it."
         case .notYet(let why): return why ?? "It can't be taken back right now."
         case nil: return "Couldn't reach the fleet."
+        }
+    }
+
+    /// Messages that came out of a session's input line with another one are said again, as they were.
+    private func sayAgain(_ ids: [String], to address: String) {
+        guard let session = fleet.sessions.first(where: { $0.address == address }) else { return }
+        for id in ids {
+            guard let text = sent.first(where: { $0.id == id })?.text ?? outbox.messages.first(where: { $0.id == id })?.text else { continue }
+            forget(id)
+            say(text, to: session)
         }
     }
 
@@ -702,6 +720,9 @@ extension AppModel {
                 switch try? await client.withdraw(stopped.to, messageId: stopped.id) {
                 case .clear: break
                 case .delivered, .unqueued: forget(stopped.id)
+                case .tookOut(let with):
+                    forget(stopped.id)
+                    sayAgain(with.filter { $0 != id }, to: stopped.to)
                 case .notYet(let why):
                     change { $0.note(id, why ?? "The message ahead is still being sent. Try again in a moment.") }
                     return

@@ -268,6 +268,9 @@ public enum Withdrawn: Equatable, Sendable {
     /// queue only comes out whole, so `others` are the texts of messages that came out with it and weren't put back:
     /// they're said again.
     case unqueued(String, others: [String])
+    /// Taken out of the session's input line, where it sat with other messages of the person's that had come out of
+    /// the queue together: those came out with it (their IDs), and are said again.
+    case tookOut(with: [String])
     /// Not yet: a try is still running, or a prompt or menu is in the way. The message stays, with the control
     /// plane's reason when it gave one, and the person asks again later.
     case notYet(String?)

@@ -345,6 +345,9 @@ public struct Client<T: Transport>: Sendable {
             if let done = try? JSONDecoder().decode(Unqueued.self, from: answer.body), done.done == "unqueued" {
                 return .unqueued(done.text ?? "", others: (done.others ?? []).map(\.text))
             }
+            if let done = try? JSONDecoder().decode(Unqueued.self, from: answer.body), done.done == "withdrawn", let with = done.with, !with.isEmpty {
+                return .tookOut(with: with)
+            }
             return .clear
         case 404: return .clear
         case 409:
@@ -353,6 +356,10 @@ public struct Client<T: Transport>: Sendable {
             if refusal?.error == "delivered" { return .delivered }
             // Left in the input line where the node can't check it: nothing more to take back from here.
             if refusal?.data?.reason == "left_unchecked" { return .clear }
+            // The queue came out and couldn't go back: the person's messages sit in the session's input line.
+            if let inBox = refusal?.data?.inBox, !inBox.isEmpty {
+                return .notYet(inBox.count == 1 ? "It's in the session's input line now. Edit it again to take it out." : "Your \(inBox.count) waiting messages are in the session's input line now. Edit one again to take them out.")
+            }
             return .notYet(refusal?.message)
         default: throw APIError(status: answer.status, body: answer.body) ?? .unreadable
         }
@@ -437,7 +444,9 @@ public enum Interrupted: Equatable, Sendable {
 /// A refusal: its code as `{error}`, or a JSON-RPC error's `message`.
 private struct Refusal: Decodable {
     struct Detail: Decodable {
+        struct Held: Decodable { var messageId: String }
         var reason: String?
+        var inBox: [Held]?
     }
     var error: String?
     var message: String?
@@ -451,6 +460,7 @@ private struct Unqueued: Decodable {
     var done: String?
     var text: String?
     var others: [Other]?
+    var with: [String]?
 }
 
 private struct SubagentsAnswer: Decodable { var subagents: [Subagent] }

@@ -253,6 +253,9 @@ private final class Line: @unchecked Sendable {
         #expect(try await withdrawn(404, "") == .clear)
         // Out of the session's queue, with its text to change.
         #expect(try await withdrawn(200, #"{"done":"unqueued","text":"Add a section"}"#) == .unqueued("Add a section", others: []))
+        #expect(try await withdrawn(200, #"{"done":"withdrawn","with":["m2","m3"]}"#) == .tookOut(with: ["m2", "m3"]))
+        #expect(try await withdrawn(200, #"{"done":"withdrawn"}"#) == .clear)
+        #expect(try await withdrawn(409, #"{"error":"queue_in_box","message":"x","data":{"inBox":[{"messageId":"m1","text":"a"},{"messageId":"m2","text":"b"}]}}"#) == .notYet("Your 2 waiting messages are in the session's input line now. Edit one again to take them out."))
         #expect(try await withdrawn(200, #"{"done":"unqueued","text":"a","others":[{"messageId":"m2","text":"b"}],"left":[{"messageId":"m3","text":"c"}]}"#) == .unqueued("a", others: ["b"]))
         #expect(try await withdrawn(409, #"{"error":"conflict","message":"It's being read.","data":{"reason":"read"}}"#) == .notYet("It's being read."))
         #expect(try await withdrawn(409, #"{"error":"delivered"}"#) == .delivered)
