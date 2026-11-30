@@ -84,6 +84,8 @@ Pages are private to the people who may read the space. A person can share one p
 someone outside (a client, a public bug report), make it fit for that first: nothing private in it or in
 anything it links, since the link shows the page live, with every file it refers to. Then ask your person to share it,
 giving the page's link. Never put a share link in a page, a commit or a public place yourself, even one they gave you.
+Change a shared page by editing its files in place: removing its folder (even to copy it back) stops the link for good,
+and the person has to share it again. Only files the page links to are shown, and never through a symbolic link.
 
 ## With no file sync
 

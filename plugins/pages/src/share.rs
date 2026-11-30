@@ -124,14 +124,26 @@ pub fn valid_token(t: &str) -> bool {
     t.len() == 43 && t.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
+/// Written to a fresh temporary file (never through a link planted at its name, never keeping an old file's mode),
+/// then moved into place.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("json.tmp");
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
     {
         let mut o = std::fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
+        o.write(true).create_new(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        std::io::Write::write_all(&mut o.open(&tmp)?, bytes)?;
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600).custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        }
+        let mut f = o.open(&tmp)?;
+        std::io::Write::write_all(&mut f, bytes)?;
+        f.sync_all()?;
     }
     std::fs::rename(&tmp, path)
 }
@@ -162,12 +174,23 @@ impl Shares {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
             Err(e) => anyhow::bail!("reading {}: {e}", path.display()),
         };
-        Ok(Shares {
+        // Links from before shares named their sharer's ID: never re-checked, and made with an older hash, so they open
+        // nothing. Drop them rather than show the page as shared.
+        let (list, old): (Vec<Share>, Vec<Share>) = list.into_iter().partition(|s| !s.sub.is_empty());
+        let shares = Shares {
             path,
             log: state.join("shares.log"),
             base_url: base_url.trim_end_matches('/').to_string(),
             list: Mutex::new(list),
-        })
+        };
+        if !old.is_empty() {
+            let kept = shares.list.lock().unwrap().clone();
+            shares.save(&kept)?;
+            for o in &old {
+                shares.record("unshare", o, "a link from before sharers were recorded");
+            }
+        }
+        Ok(shares)
     }
 
     /// Stops the links that `keep` says no (their folder is gone, their sharer lost the right), recorded `by` that.
@@ -317,6 +340,42 @@ mod tests {
         std::os::unix::fs::symlink(other.path().join("x.json"), d.path().join("shares.json")).unwrap();
         std::fs::write(other.path().join("x.json"), r#"{"shares":[]}"#).unwrap();
         assert!(Shares::open(d.path(), "https://share.example.com").is_err());
+    }
+
+    #[test]
+    fn links_without_a_sharer_s_id_are_dropped_when_the_store_opens() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("shares.json"),
+            r#"{"shares":[{"id":"a","hash":"h","space":"personal","folder":"p","by":"person:alice","at":1}]}"#,
+        )
+        .unwrap();
+        let s = Shares::open(d.path(), "https://share.example.com").unwrap();
+        assert!(s.for_page("personal", "p").is_none());
+        assert!(!std::fs::read_to_string(d.path().join("shares.json")).unwrap().contains(r#""id": "a""#));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_file_another_user_owns_stops_the_service() {
+        // /etc/passwd belongs to root: a test run as root (in a build container) can't show this.
+        if rustix::process::getuid().is_root() {
+            return;
+        }
+        let e = private_to_me(Path::new("/etc/passwd")).err().unwrap().to_string();
+        assert!(e.contains("belongs to another user"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_planted_at_the_temporary_file_s_name_is_not_written_through() {
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("victim"), "keep").unwrap();
+        let s = Shares::open(d.path(), "https://share.example.com").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("victim"), d.path().join("shares.json.tmp")).unwrap();
+        s.create("personal", "p", &alice(), None).unwrap();
+        assert_eq!(std::fs::read_to_string(outside.path().join("victim")).unwrap(), "keep");
     }
 
     #[test]

@@ -64,6 +64,10 @@ pub struct LoginKey {
 #[cfg(test)]
 pub type Decide = Box<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 
+/// A test's whole decision from the question.
+#[cfg(test)]
+pub type DecideFull = Box<dyn Fn(&AccessCheck) -> Result<AccessDecision, String> + Send + Sync>;
+
 /// Asks whether a person may do something.
 pub enum Checker {
     /// The node this plugin runs under (`_fleetlayer.dev/access/check`, grant `access.check`).
@@ -71,6 +75,9 @@ pub enum Checker {
     /// For tests: decides from the target alone.
     #[cfg(test)]
     Fixed(Decide),
+    /// For tests: the whole decision (pending, refused, not asked).
+    #[cfg(test)]
+    Full(DecideFull),
 }
 
 impl Checker {
@@ -96,6 +103,8 @@ impl Checker {
                 let q = if ask.can == "read" { ask.to.clone() } else { format!("{} {} {}", ask.who, ask.can, ask.to) };
                 f(&q).map(|allowed| AccessDecision { allowed, ..Default::default() })
             }
+            #[cfg(test)]
+            Checker::Full(f) => f(ask),
         }
     }
 }

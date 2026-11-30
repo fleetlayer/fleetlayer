@@ -868,12 +868,12 @@ pub(crate) fn is_asset(l: &str) -> bool {
 /// The largest `index.md` or `index.html` read, and the largest stylesheet or HTML file read for its references.
 pub const MAX_SOURCE: u64 = 4 * 1024 * 1024;
 
-/// Renders whatever is in a page's folder. The page's folder may be a link that stays inside the space, but its
-/// `index.md` or `index.html` is never a symbolic link: an agent that could write the folder could otherwise show a
-/// file only the pages service reads (its keys, its state).
+/// Renders whatever is in a page's folder. Neither the folder nor its `index.md` or `index.html` is read through a
+/// symbolic link: an agent that could write the space could otherwise show a file only the pages service reads (its
+/// keys, its state).
 pub fn page(space: &Path, page: &Path) -> Rendered {
-    let dir = crate::space::resolve(space, &page.to_string_lossy());
-    let read = |name: &str| dir.as_deref().and_then(|d| crate::space::read_beneath(d, name, MAX_SOURCE));
+    let folder = page.to_string_lossy();
+    let read = |name: &str| crate::space::read_beneath(space, &format!("{folder}/{name}"), MAX_SOURCE);
     if let Some(src) = read("index.md") {
         return markdown(&src, space, page);
     }

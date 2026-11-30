@@ -218,7 +218,8 @@ public bug report), share it: anyone with its link can see that page, and nothin
   replaces the old one (that stops working).
 - **Turning it off** stops the link at once. An expired link stops by itself, and so does a link whose page folder is
   removed (a folder made again later under the same name stays private) or whose sharer may no longer change the page
-  (checked every minute).
+  (checked every minute; an approval that's waiting or has lapsed doesn't count as losing it, only a refusal or a
+  plain no).
 - **It's the live page**, not a copy: an agent's change to the page shows on the link too. Share a page whose folder
   you're happy for anyone with the link to see as it changes; make a dated copy for a fixed version.
 - **Only a person shares**, signed in through Fleetlayer. Sharing is a `write` on `page:<space>/<folder>`, so by default
@@ -244,7 +245,10 @@ through a tunnel or proxy. It serves only shared pages:
   Safari), up to 64 at once.
 - **No symbolic links**: the page's folder, its `index.md` or `index.html`, and every file are opened part by part
   without following a link, so an agent that can write the page can't make the link show a file outside it (the
-  service's keys, its state). The private app doesn't follow a linked `index.md` or `index.html` either.
+  service's keys, its state). The private app doesn't follow symbolic links under a space's folder either: a page
+  folder, `index.md`, image or other file that is a link doesn't show.
+- **PDFs** open in the browser's viewer, outside the sandbox (viewers don't open in one). A PDF's own JavaScript can
+  read its address, the link included, so from a space marked `untrusted` a PDF is a download instead.
 - `/healthz`: `ok`, or 503 with no details when a space's folder or the shares file can't be read.
 
 Everything else answers the same 404, whether the token never existed, expired or was revoked. No sign-in, no space or
@@ -276,7 +280,9 @@ plugins:
 `public.base_url` is its own address, never the private site's, and `public.listen` its own port. `state_dir` must
 belong to the service's user, be writable by nobody else and sit outside every space's folder (whoever could write
 `shares.json` could add a link of their own), or the service won't start. With sharing on, the private site refuses
-a request that came through Cloudflare (it carries `CF-Connecting-IP`), in case the tunnel points at the wrong port. Point only that
+a request that came through Cloudflare (it carries `CF-Connecting-IP`), in case the tunnel points at the wrong port. If
+the private site is itself reached through Cloudflare (behind Cloudflare Access), set
+`public.private_behind_cloudflare: true` to turn that guard off. Point only that
 port at the internet, never `listen`. With Cloudflare: a tunnel (`cloudflared`) with one public hostname,
 `share.example.com`, to `http://127.0.0.1:7671`, and an uptime check on `https://share.example.com/healthz` from
 outside. Sharing needs `signin:` (only a person signed in through Fleetlayer shares), so `fleetlayer up`'s laptop

@@ -35,6 +35,9 @@ static SENDING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
 /// How many files a shared page may refer to, counting what its stylesheets and HTML files refer to.
 const MAX_REFS: usize = 500;
 
+/// How much of a page's stylesheets, SVGs and HTML files is read to find what they refer to, in all.
+const MAX_REF_BYTES: u64 = 16 * 1024 * 1024;
+
 pub fn router(app: Arc<App>) -> Router {
     Router::new().fallback(handle).layer(axum::middleware::map_response(headers)).with_state(app)
 }
@@ -55,7 +58,7 @@ const FILE_CSP: &str = "sandbox allow-same-origin allow-popups allow-popups-to-e
     media-src 'self'; frame-src 'self'; form-action 'none'; frame-ancestors 'self'; base-uri 'none'";
 
 /// A PDF: browsers' viewers don't open in a sandboxed document, and a PDF runs no page scripts there anyway.
-const PDF_CSP: &str = "default-src 'none'; frame-ancestors 'self'";
+const PDF_CSP: &str = "default-src 'none'; object-src 'self'; frame-ancestors 'self'";
 
 async fn headers(mut res: Response) -> Response {
     let h = res.headers_mut();
@@ -221,6 +224,7 @@ fn referenced(cfg: &SpaceConfig, folder: &str, kind: RefKind, src: &str) -> BTre
     let page = Path::new(folder);
     let mut seen = BTreeSet::new();
     let mut queue = render::local_refs(src, kind, page, page);
+    let mut budget = MAX_REF_BYTES;
     while let Some(r) = queue.pop() {
         if seen.len() >= MAX_REFS {
             break;
@@ -230,8 +234,11 @@ fn referenced(cfg: &SpaceConfig, folder: &str, kind: RefKind, src: &str) -> BTre
         }
         let ext = r.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
         if matches!(ext.as_str(), "css" | "html" | "htm" | "svg")
-            && let Some(text) = space::read_beneath(&cfg.dir, &page.join(&r).to_string_lossy(), render::MAX_SOURCE)
+            && budget > 0
+            && let Some(text) =
+                space::read_beneath(&cfg.dir, &page.join(&r).to_string_lossy(), render::MAX_SOURCE.min(budget))
         {
+            budget = budget.saturating_sub(text.len() as u64);
             let at = page.join(r.parent().unwrap_or(Path::new("")));
             queue.extend(render::local_refs(&text, RefKind::Html, &at, page));
         }
@@ -251,18 +258,42 @@ fn public_type(path: &Path) -> Option<&'static str> {
     }
 }
 
-async fn file_of(app: &App, token: &str, rest: &str, headers: &HeaderMap) -> Response {
-    let Some((s, cfg)) = shared(app, token) else { return not_found() };
-    let rel = Path::new(rest);
-    let Some(kind) = public_type(rel) else { return not_found() };
-    let Some((src_kind, src)) = source(cfg, &s.folder) else { return not_found() };
-    if !referenced(cfg, &s.folder, src_kind, &src).contains(rel) {
-        return not_found();
+/// [`referenced`], remembered per page folder until any file in it changes (its fingerprint, from the files' sizes
+/// and times, costs a few `stat` calls), so a page's files don't each cost reading the page and its stylesheets.
+fn referenced_cached(cfg: &SpaceConfig, folder: &str) -> Option<Arc<BTreeSet<PathBuf>>> {
+    type Cache = std::sync::Mutex<std::collections::HashMap<PathBuf, (String, Arc<BTreeSet<PathBuf>>)>>;
+    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    let dir = cfg.dir.join(folder);
+    let fp = space::fingerprint(&dir);
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((f, set)) = cache.lock().unwrap().get(&dir)
+        && *f == fp
+    {
+        return Some(set.clone());
     }
-    let Some((f, m)) = space::open_beneath(&cfg.dir, &format!("{}/{rest}", s.folder)) else { return not_found() };
+    let (kind, src) = source(cfg, folder)?;
+    let set = Arc::new(referenced(cfg, folder, kind, &src));
+    let mut c = cache.lock().unwrap();
+    if c.len() > 1000 {
+        c.clear();
+    }
+    c.insert(dir, (fp, set.clone()));
+    Some(set)
+}
+
+async fn file_of(app: &App, token: &str, rest: &str, headers: &HeaderMap) -> Response {
+    // The slot first: nothing below (finding the share, reading what the page refers to) runs past the limit.
     let Ok(permit) = SENDING.try_acquire() else {
         return (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "5")], "busy").into_response();
     };
+    let Some((s, cfg)) = shared(app, token) else { return not_found() };
+    let rel = Path::new(rest);
+    let Some(kind) = public_type(rel) else { return not_found() };
+    let Some(refs) = referenced_cached(cfg, &s.folder) else { return not_found() };
+    if !refs.contains(rel) {
+        return not_found();
+    }
+    let Some((f, m)) = space::open_beneath(&cfg.dir, &format!("{}/{rest}", s.folder)) else { return not_found() };
     let mut res = if kind.starts_with("text/html") || kind == "image/svg+xml" {
         // Small and text: read whole, so a referrer policy of its own can be taken out (see `neutralize`).
         use std::io::Read;
@@ -273,20 +304,29 @@ async fn file_of(app: &App, token: &str, rest: &str, headers: &HeaderMap) -> Res
         drop(permit);
         (StatusCode::OK, neutralize(&text)).into_response()
     } else {
-        web::file_body(f, m.len(), headers, Some(permit))
+        // A reader too slow to take the file in a generous time (30 seconds, plus a second for each 32 KB) is cut
+        // off, so slow readers can't keep every slot.
+        let deadline = std::time::Duration::from_secs(30 + m.len() / (32 * 1024));
+        web::file_body(f, m.len(), headers, Some((permit, deadline)))
     };
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     let csp = if kind == "application/pdf" { PDF_CSP } else { FILE_CSP };
     h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    // A PDF's own JavaScript (in the browser's viewer) can read its address, the link included: from a space whose
+    // agent reads outside input, a PDF is a download, never opened in the browser.
+    if kind == "application/pdf" && cfg.untrusted {
+        h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
+    }
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
     res
 }
 
 /// Served HTML and SVG with every way it could set its own referrer policy taken out, so a click on a link never
-/// tells another site the page's secret address: `referrerpolicy=` attributes are renamed, and a `<meta>` that
-/// names a referrer, uses `http-equiv`, or hides its words behind character references is turned into an unknown
-/// element. `Referrer-Policy: no-referrer` then holds.
+/// tells another site the page's secret address: `referrerpolicy=` attributes are renamed, and every `<meta>` other
+/// than a plain `charset` or a `name` from a short list (viewport, description, robots and the like, with no
+/// character references) becomes an unknown element. Tags are read the way a browser reads them, quotes included,
+/// so a `>` inside a quoted value doesn't end one early. `Referrer-Policy: no-referrer` then holds.
 fn neutralize(src: &str) -> String {
     let lower = src.to_ascii_lowercase();
     let mut out = String::with_capacity(src.len() + 16);
@@ -298,21 +338,95 @@ fn neutralize(src: &str) -> String {
             i += "referrerpolicy".len();
             continue;
         }
-        if rest.starts_with("<meta") && rest[5..].starts_with(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+        if rest.starts_with("<meta")
+            && rest[5..].starts_with(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+            && !safe_meta(&tag_attributes(&lower[i + 5..]))
         {
-            let end = rest.find('>').map_or(rest.len(), |e| e + 1);
-            let tag = &rest[..end];
-            if tag.contains("referrer") || tag.contains("http-equiv") || tag.contains('&') {
-                out.push_str("<x-meta");
-                i += 5;
-                continue;
-            }
+            out.push_str("<x-meta");
+            i += 5;
+            continue;
         }
         let c = src[i..].chars().next().unwrap_or_default();
         out.push(c);
         i += c.len_utf8().max(1);
     }
     out
+}
+
+/// The attributes of a tag whose name has been read, up to its real end: names lower-cased, values as written
+/// (quotes taken off). Like a browser: a quote opens a value only after `=`, and `>` ends the tag only outside one.
+fn tag_attributes(s: &str) -> Vec<(String, String)> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut attrs = vec![];
+    let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
+    loop {
+        while i < b.len() && (ws(b[i]) || b[i] == b'/') {
+            i += 1;
+        }
+        if i >= b.len() || b[i] == b'>' {
+            return attrs;
+        }
+        let start = i;
+        i += 1; // A name may start with `=` or a quote; it's still a name.
+        while i < b.len() && !ws(b[i]) && !matches!(b[i], b'/' | b'>' | b'=') {
+            i += 1;
+        }
+        let name = s[start..i].to_string();
+        while i < b.len() && ws(b[i]) {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < b.len() && b[i] == b'=' {
+            i += 1;
+            while i < b.len() && ws(b[i]) {
+                i += 1;
+            }
+            if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+                let q = b[i];
+                let v0 = i + 1;
+                i = v0;
+                while i < b.len() && b[i] != q {
+                    i += 1;
+                }
+                value = s[v0..i.min(b.len())].to_string();
+                i += 1;
+            } else {
+                let v0 = i;
+                while i < b.len() && !ws(b[i]) && b[i] != b'>' {
+                    i += 1;
+                }
+                value = s[v0..i].to_string();
+            }
+        }
+        attrs.push((name, value));
+    }
+}
+
+/// A `<meta>` that can't set a referrer policy, refresh the page or hide what it says.
+fn safe_meta(attrs: &[(String, String)]) -> bool {
+    const NAMES: &[&str] = &[
+        "viewport",
+        "description",
+        "robots",
+        "color-scheme",
+        "theme-color",
+        "author",
+        "generator",
+        "fleetlayer-session",
+    ];
+    let mut name = None;
+    for (k, v) in attrs {
+        if v.contains('&') {
+            return false;
+        }
+        match k.as_str() {
+            "charset" | "content" => {}
+            "name" => name = Some(v.trim()),
+            _ => return false,
+        }
+    }
+    name.is_none_or(|n| NAMES.contains(&n))
 }
 
 /// A mock-up's HTML with `<meta name="robots" content="noindex">` at the start of its `<head>`, when it has one (the
@@ -585,6 +699,71 @@ mod tests {
         assert_eq!(get(&app, &at).await.status(), StatusCode::NOT_FOUND);
     }
 
+    #[tokio::test]
+    async fn a_pdf_opens_without_the_sandbox_and_is_a_download_from_an_untrusted_space() {
+        let (app, d) = app();
+        std::fs::write(d.path().join(QA).join("report.pdf"), b"%PDF-1.4").unwrap();
+        std::fs::write(d.path().join(QA).join("index.md"), "# QA\n\nS.\n\n[the report](report.pdf)\n").unwrap();
+        let at = share(&app, QA);
+        let r = get(&app, &format!("{at}report.pdf")).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "application/pdf");
+        assert_eq!(r.headers()[header::CONTENT_SECURITY_POLICY], PDF_CSP);
+        assert!(!PDF_CSP.contains("sandbox") && PDF_CSP.contains("default-src 'none'"));
+        assert!(r.headers().get(header::CONTENT_DISPOSITION).is_none());
+        // The same space, marked untrusted.
+        let mut spaces = app.spaces.clone();
+        spaces.get_mut("personal").unwrap().untrusted = true;
+        let untrusted = Arc::new(App {
+            spaces,
+            auth: crate::auth::Auth::new(
+                Some(crate::auth::LoginKey::new("0123456789abcdef0123456789abcdef-key".into()).unwrap()),
+                None,
+                None,
+            )
+            .unwrap(),
+            trusted_proxies: vec![],
+            login_hint: None,
+            cache: space::Cache::default(),
+            base_url: None,
+            apps_domain: None,
+            broker: crate::apps::Broker::default(),
+            chat: None,
+            shares: app.shares.clone(),
+            private_behind_cloudflare: false,
+        });
+        let r = get(&untrusted, &format!("{at}report.pdf")).await;
+        assert_eq!(r.headers()[header::CONTENT_DISPOSITION], "attachment");
+    }
+
+    #[test]
+    fn what_a_page_refers_to_is_read_within_limits() {
+        let (app, d) = app();
+        let dir = d.path().join(QA);
+        // A stylesheet past the size limit isn't read, so what it names isn't reachable.
+        std::fs::write(
+            dir.join("index.html"),
+            r#"<title>T</title><link rel=stylesheet href="big.css"><img src="a.png">"#,
+        )
+        .unwrap();
+        std::fs::remove_file(dir.join("index.md")).unwrap();
+        let mut big = "body { background: url(hidden.png) }\n".to_string();
+        big.push_str(&" ".repeat(render::MAX_SOURCE as usize));
+        std::fs::write(dir.join("big.css"), big).unwrap();
+        let refs = referenced(
+            &app.spaces["personal"],
+            QA,
+            RefKind::Html,
+            &std::fs::read_to_string(dir.join("index.html")).unwrap(),
+        );
+        assert!(refs.contains(Path::new("big.css")) && refs.contains(Path::new("a.png")));
+        assert!(!refs.contains(Path::new("hidden.png")));
+        // At most MAX_REFS files, however many it names.
+        let many: String = (0..MAX_REFS + 50).map(|i| format!("<img src=\"i{i}.png\">")).collect();
+        let refs = referenced(&app.spaces["personal"], QA, RefKind::Html, &many);
+        assert_eq!(refs.len(), MAX_REFS);
+    }
+
     #[test]
     fn noindex_goes_into_the_head_only() {
         assert_eq!(with_noindex("<p>x</p>"), "<p>x</p>");
@@ -598,6 +777,14 @@ mod tests {
     #[test]
     fn a_referrer_policy_of_the_page_s_own_is_taken_out() {
         assert_eq!(neutralize("<META NAME=REFERRER content=unsafe-url>"), "<x-meta NAME=REFERRER content=unsafe-url>");
+        // A quoted '>' doesn't end the tag early.
+        let quoted = r#"<meta data-a="x>" name="referrer" content="unsafe-url">"#;
+        assert!(neutralize(quoted).starts_with("<x-meta "), "{}", neutralize(quoted));
+        let quoted = r#"<meta content='a>b' http-equiv="refresh">"#;
+        assert!(neutralize(quoted).starts_with("<x-meta "));
+        assert!(neutralize(r#"<meta name="viewport" content="width=device-width">"#).starts_with("<meta "));
+        assert!(neutralize(r#"<meta name="referrer" content="no-referrer">"#).starts_with("<x-meta "));
+        assert!(neutralize(r#"<meta name=x-unknown content=y>"#).starts_with("<x-meta "));
         assert_eq!(
             neutralize(r#"<meta name="&#114;eferrer" content=x>"#),
             r#"<x-meta name="&#114;eferrer" content=x>"#

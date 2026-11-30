@@ -41,6 +41,9 @@ pub struct App {
     pub chat: Option<Arc<chat::Chat>>,
     /// Pages shared with anyone who has the link, when `public:` is set (`share.rs`, `public.rs`).
     pub shares: Option<Arc<share::Shares>>,
+    /// The private site is meant to be reached through Cloudflare (Cloudflare Access in front of it), so its headers
+    /// aren't taken as a sign that the share tunnel points at the wrong port.
+    pub private_behind_cloudflare: bool,
 }
 
 type Ctx = State<Arc<App>>;
@@ -80,13 +83,16 @@ pub fn router(app: Arc<App>) -> Router {
 
 /// With sharing on, a request that came through Cloudflare (its `CF-Connecting-IP` or `CF-Ray` header) reaching the
 /// private site means the tunnel points at the wrong port: refuse it, and say so in the log, rather than put the
-/// private site on the internet.
+/// private site on the internet. `public.private_behind_cloudflare` turns this off for a private site that's meant to
+/// be reached through Cloudflare (behind Cloudflare Access).
 async fn not_through_the_tunnel(
     State(app): Ctx,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if app.shares.is_some() && (req.headers().contains_key("cf-connecting-ip") || req.headers().contains_key("cf-ray"))
+    if app.shares.is_some()
+        && !app.private_behind_cloudflare
+        && (req.headers().contains_key("cf-connecting-ip") || req.headers().contains_key("cf-ray"))
     {
         tracing::error!(
             "a request came through Cloudflare to the private pages site: point the tunnel at public.listen, never at listen"
@@ -1266,9 +1272,8 @@ async fn chat_post(
             if qt.is_empty() || qt.len() > chat::MAX_TEXT {
                 return json_error(StatusCode::BAD_REQUEST, "select less text to quote");
             }
-            let src = space::resolve(&g.cfg.dir, &folder)
-                .and_then(|d| space::read_beneath(&d, "index.md", render::MAX_SOURCE))
-                .unwrap_or_default();
+            let src =
+                space::read_beneath(&g.cfg.dir, &format!("{folder}/index.md"), render::MAX_SOURCE).unwrap_or_default();
             let span = q.src.split_once('-').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
             let Some(at) = span.and_then(|(a, b)| render::locate(&src, a, b, qt, q.offset)) else {
                 return json_error(StatusCode::CONFLICT, "The page changed since you selected that: select it again.");
@@ -1507,7 +1512,8 @@ async fn share_gate(
 }
 
 /// Run every minute: stops links whose page folder is gone (from a space that's there) and links whose sharer may no
-/// longer change the page, so a link never outlives the right that made it. A check that can't be made keeps the link.
+/// longer change the page, so a link never outlives the right that made it. A check that can't be made, or an answer
+/// that waits on an approval, keeps the link.
 pub async fn check_shares(app: &App) {
     let Some(shares) = &app.shares else { return };
     let mut gone = std::collections::BTreeSet::new();
@@ -1521,9 +1527,6 @@ pub async fn check_shares(app: &App) {
             gone.insert(s.id.clone());
             continue;
         }
-        if s.sub.is_empty() {
-            continue;
-        }
         let ask = fleetlayer_protocol::link::AccessCheck {
             tenant: s.tenant.clone(),
             who: s.sub.clone(),
@@ -1532,8 +1535,10 @@ pub async fn check_shares(app: &App) {
             peek: true,
             why: None,
         };
+        // Only a definite no: an approval that's waiting, has lapsed or was never asked for (a peek can't tell those
+        // from a no with approvals on) keeps the link.
         if let Ok(d) = app.auth.ask(ask).await
-            && !d.allowed
+            && (d.refused.is_some() || (!d.allowed && d.pending.is_none() && !d.not_asked))
         {
             lost.insert(s.id.clone());
         }
@@ -1710,17 +1715,10 @@ async fn file(
         Err(r) => return r,
     };
     let rel = format!("{folder}/{rest}");
-    let Some(path) = space::resolve(&cfg.dir, &rel) else { return not_found("There's no file by that name.") };
-    if path.is_dir() {
-        return not_found("That's a folder, not a file.");
-    }
-    let kind = content_type(&path);
-    let Some((f, m)) = std::fs::File::open(&path).ok().and_then(|f| f.metadata().ok().map(|m| (f, m))) else {
-        return not_found("That file can't be read.");
-    };
-    if !m.is_file() {
-        return not_found("That file can't be read.");
-    }
+    // Opened part by part without following a symbolic link: an agent that writes the space can't make a page's file
+    // show one outside it, even by swapping a link in between a check and the read.
+    let Some((f, m)) = space::open_beneath(&cfg.dir, &rel) else { return not_found("There's no file by that name.") };
+    let kind = content_type(Path::new(&rel));
     let mut res = file_body(f, m.len(), &headers, None);
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
@@ -1734,13 +1732,13 @@ async fn file(
 }
 
 /// A file's contents, streamed rather than read into memory, answering one byte range (`Range: bytes=a-b`, which
-/// Safari needs to play a video) with 206. `hold` is kept until the body has been sent (a slot of a limit on how many
-/// files are sent at once).
+/// Safari needs to play a video) with 206. `hold` is a slot of a limit on how many files are sent at once, kept
+/// until the body has been sent, and the time after which the body is cut off.
 pub(crate) fn file_body(
     f: std::fs::File,
     len: u64,
     headers: &HeaderMap,
-    hold: Option<tokio::sync::SemaphorePermit<'static>>,
+    hold: Option<(tokio::sync::SemaphorePermit<'static>, Duration)>,
 ) -> Response {
     use futures::StreamExt;
     use std::io::{Seek, SeekFrom};
@@ -1759,11 +1757,16 @@ pub(crate) fn file_body(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     let reader = tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(f), count);
+    let deadline = hold.as_ref().map(|(_, d)| *d);
     let stream = tokio_util::io::ReaderStream::new(reader).map(move |chunk| {
         let _held = &hold;
         chunk
     });
-    let mut res = Response::new(axum::body::Body::from_stream(stream));
+    let body = match deadline {
+        Some(d) => axum::body::Body::from_stream(stream.take_until(tokio::time::sleep(d))),
+        None => axum::body::Body::from_stream(stream),
+    };
+    let mut res = Response::new(body);
     let h = res.headers_mut();
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(count));
@@ -1898,6 +1901,7 @@ pub(crate) mod tests {
             broker: apps::Broker::default(),
             chat: None,
             shares: None,
+            private_behind_cloudflare: false,
         };
         (Arc::new(app), d)
     }
@@ -2091,6 +2095,7 @@ pub(crate) mod tests {
             broker: apps::Broker::default(),
             chat: None,
             shares: None,
+            private_behind_cloudflare: false,
         };
         (Arc::new(app), d)
     }
@@ -2349,6 +2354,7 @@ pub(crate) mod tests {
             broker: apps::Broker::default(),
             chat: None,
             shares: None,
+            private_behind_cloudflare: false,
         };
         (Arc::new(app), d, f)
     }
@@ -2556,6 +2562,7 @@ pub(crate) mod tests {
             broker: apps::Broker::default(),
             chat: Some(chat),
             shares: None,
+            private_behind_cloudflare: false,
         };
         (Arc::new(app), d, seen)
     }
@@ -2809,6 +2816,7 @@ pub(crate) mod tests {
             broker: apps::Broker::default(),
             chat: None,
             shares: Some(Arc::new(shares)),
+            private_behind_cloudflare: false,
         };
         (Arc::new(app), d)
     }
@@ -2949,6 +2957,51 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_link_stays_while_an_approval_waits_lapses_or_was_never_asked_and_stops_on_a_refusal() {
+        use fleetlayer_protocol::link::AccessDecision;
+        let (base, d) = app_with_shares();
+        for f in ["2026-11-20-pending", "2026-11-21-not-asked", "2026-11-22-refused", "2026-11-23-no"] {
+            std::fs::create_dir_all(d.path().join(f)).unwrap();
+        }
+        let checker = auth::Checker::Full(Box::new(|a: &fleetlayer_protocol::link::AccessCheck| {
+            assert!(a.peek, "the minute's check only looks");
+            Ok(match a.to.as_str() {
+                "page:personal/2026-11-20-pending" => {
+                    AccessDecision { pending: Some("ap_1".into()), ..Default::default() }
+                }
+                "page:personal/2026-11-21-not-asked" => AccessDecision { not_asked: true, ..Default::default() },
+                "page:personal/2026-11-22-refused" => {
+                    AccessDecision { refused: Some("ap_2".into()), ..Default::default() }
+                }
+                _ => AccessDecision::default(),
+            })
+        }));
+        let shares = base.shares.clone().unwrap();
+        let app = Arc::new(App {
+            spaces: base.spaces.clone(),
+            auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, Some(checker)).unwrap(),
+            trusted_proxies: vec![],
+            login_hint: None,
+            cache: Cache::default(),
+            base_url: Some("https://pages.example".into()),
+            apps_domain: None,
+            broker: apps::Broker::default(),
+            chat: None,
+            shares: Some(shares.clone()),
+            private_behind_cloudflare: false,
+        });
+        let alice = share::Sharer { by: "person:alice".into(), sub: "p_1".into(), tenant: "home".into() };
+        for f in ["2026-11-20-pending", "2026-11-21-not-asked", "2026-11-22-refused", "2026-11-23-no"] {
+            shares.create("personal", f, &alice, None).unwrap();
+        }
+        check_shares(&app).await;
+        assert!(shares.for_page("personal", "2026-11-20-pending").is_some());
+        assert!(shares.for_page("personal", "2026-11-21-not-asked").is_some());
+        assert!(shares.for_page("personal", "2026-11-22-refused").is_none());
+        assert!(shares.for_page("personal", "2026-11-23-no").is_none());
+    }
+
+    #[tokio::test]
     async fn with_sharing_on_a_request_through_the_tunnel_never_reaches_the_private_site() {
         let (app, _d) = app_with_shares();
         let alice = person(&app, "p_1").await;
@@ -2959,5 +3012,15 @@ pub(crate) mod tests {
             .unwrap();
         req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))));
         assert_eq!(router(app.clone()).oneshot(req).await.unwrap().status(), StatusCode::MISDIRECTED_REQUEST);
+        // Without sharing, Cloudflare's headers are nothing special.
+        let (plain, _d2) = tests::app();
+        let key = signed_in(&plain).await;
+        let mut req = Request::get("/personal/2026-11-27-qa/")
+            .header(header::COOKIE, format!("{}={key}", auth::COOKIE))
+            .header("cf-connecting-ip", "203.0.113.9")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))));
+        assert_eq!(router(plain.clone()).oneshot(req).await.unwrap().status(), StatusCode::OK);
     }
 }

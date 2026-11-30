@@ -86,6 +86,10 @@ struct Public {
     listen: SocketAddr,
     /// The address people open (`https://share.example.com`): the links start with it.
     base_url: String,
+    /// The private site is itself reached through Cloudflare (Cloudflare Access): don't refuse its requests for
+    /// carrying Cloudflare's headers.
+    #[serde(default)]
+    private_behind_cloudflare: bool,
 }
 
 /// The sign-in service, and this site's client there.
@@ -202,6 +206,7 @@ fn build(mut cfg: Config, home: &Path, peer: Option<&Peer>) -> anyhow::Result<Bu
         broker: apps::Broker::default(),
         chat,
         shares,
+        private_behind_cloudflare: cfg.public.as_ref().is_some_and(|p| p.private_behind_cloudflare),
     };
     let heartbeat = cfg.heartbeat.map(|h| Heartbeat { token_file: expand(home, &h.token_file), ..h });
     Ok(Built { app: Arc::new(app), listen: cfg.listen, public: cfg.public.map(|p| p.listen), heartbeat })
@@ -241,11 +246,14 @@ fn check_public(cfg: &Config, home: &Path, signed_in: bool) -> anyhow::Result<Op
         })
     };
     for (name, sp) in &cfg.spaces {
-        anyhow::ensure!(
-            !canon(&state).starts_with(canon(&sp.dir)),
-            "state_dir {} is inside space {name}'s folder, where agents write: put it elsewhere",
-            state.display()
-        );
+        for dir in std::iter::once(&sp.dir).chain(sp.apps.as_ref()) {
+            anyhow::ensure!(
+                !canon(&state).starts_with(canon(dir)),
+                "state_dir {} is inside space {name}'s folder {}, where agents write: put it elsewhere",
+                state.display(),
+                dir.display()
+            );
+        }
     }
     Ok(Some(Arc::new(share::Shares::open(&state, b)?)))
 }
