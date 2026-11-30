@@ -1350,7 +1350,9 @@ pub struct PostWithdraw {
 /// `{done: "unqueued", text, others?}`, where `others` are the person's other queued messages that couldn't be put
 /// back in after it. The node refuses with nothing changed (409, `data.reason`) when it can't do that safely: `read`
 /// (Claude Code took it in), `not_only_yours`, `has_pictures`, `unchecked`, `too_many`, `typing`, `prompt`,
-/// `queue_changed`; `queue_in_box` when the messages went back into the input line and stayed there.
+/// `queue_changed`; `queue_in_box` when the messages came out into the input line and stayed there. A refusal after the
+/// queue came out carries `data.returned` (every message of theirs that came out). 409 `unknown` when the node no
+/// longer knows the message (it restarted).
 pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json(w): Json<PostWithdraw>) -> ApiResult {
     let device = crate::devices::of(&app, &headers)
         .await?
@@ -1385,15 +1387,29 @@ pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json
     let task = tokio::spawn(async move {
         if known.as_ref().is_some_and(|(_, state)| state == "sent") {
             let node_id = format!("{person}/{}", w.message_id);
-            let acted = crate::route::withdraw_as_person(&app2, tenant, &who, &w.to, &node_id).await?;
-            if acted.done == "unqueued" {
-                crate::sends::mark_unqueued(&app2.db, tenant, &person, &w.message_id)
-                    .await
-                    .map_err(|e| fleetlayer_protocol::rpc::RpcError::internal(e.to_string()))?;
-                return Ok(json!({"done": "unqueued", "text": acted.text, "others": acted.others}));
-            }
-            // The node has no say of it in its queue any more (it went in).
-            return Ok(json!({"done": "delivered"}));
+            let internal = |e: anyhow::Error| fleetlayer_protocol::rpc::RpcError::internal(e.to_string());
+            return match crate::route::withdraw_as_person(&app2, tenant, &who, &w.to, &node_id).await {
+                Ok(acted) if acted.done == "unqueued" => {
+                    crate::sends::mark_from_sent(&app2.db, tenant, &person, &w.message_id, "withdrawn")
+                        .await
+                        .map_err(internal)?;
+                    crate::sends::mark_handed(&app2.db, tenant, &person, &json!(acted)).await.map_err(internal)?;
+                    Ok(json!({
+                        "done": "unqueued", "text": acted.text, "others": acted.others, "left": acted.left,
+                        "unknown": acted.unknown,
+                    }))
+                }
+                // The node doesn't know it (it restarted since): it may still be queued.
+                Ok(_) => Ok(json!({"done": "unknown"})),
+                // Refused, perhaps after the queue came out: what the node handed back is never sent under its ID
+                // again, and what it left in the box or may have queued is recorded as such.
+                Err(e) => {
+                    if let Some(d) = e.data.as_ref() {
+                        crate::sends::mark_handed(&app2.db, tenant, &person, d).await.map_err(internal)?;
+                    }
+                    Err(e)
+                }
+            };
         }
         let done = match known {
             None => "nothing".to_string(),
@@ -1414,6 +1430,12 @@ pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json
     let answer = task.await.map_err(|e| internal(e.into()))?.map_err(rpc_status)?;
     if answer["done"] == "delivered" {
         return conflict("delivered", "it was delivered already");
+    }
+    if answer["done"] == "unknown" {
+        return conflict(
+            "unknown",
+            "the node doesn't know this message any more (it restarted): it may still be queued",
+        );
     }
     Ok(Json(answer))
 }

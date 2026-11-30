@@ -68,6 +68,7 @@ class Rig:
         self.sent = []  # (marker, scenario) in the order the rig sent them, delivered or not
         self.outcomes = []  # (marker, outcome, detail)
         self.withdrawn = set()  # markers taken back out of the queue: they must never arrive
+        self.unknown = set()  # markers whose Enter got no answer: once or not at all
         self.session_id = None
 
     # ------------------------------------------------------------ the session
@@ -254,20 +255,32 @@ class Rig:
         time.sleep(60)
         go()
 
-    def withdraw(self, marker, mid, scenario):
-        """Take a queued message back out, as the phone's Edit does."""
+    def withdraw(self, marker, mid, scenario, ids=None):
+        """Take a queued message back out, as the phone's Edit does. `ids` maps the rig's message IDs to markers, for
+        the other messages the answer hands back: those never arrive (they're the person's to send again)."""
+        ids = ids or {}
         status, v = self.post("/v1/sessions/withdraw", {"to": self.to, "messageId": mid})
-        reason = (v.get("data") or {}).get("reason") or v.get("error")
+        data = v.get("data") or {}
+        reason = data.get("reason") or v.get("error")
+        # Handed back, or waiting in the box: not queued, so they never arrive. Unknown ones can go either way.
+        for key in ("others", "left", "returned"):
+            for h in (v.get(key) or []) + (data.get(key) or []):
+                self.withdrawn.add(ids.get(h.get("messageId"), "?"))
+        for h in (v.get("unknown") or []) + (data.get("unknown") or []):
+            self.unknown.add(ids.get(h.get("messageId"), "?"))
         if status == 200 and v.get("done") == "unqueued":
             self.withdrawn.add(marker)
             ok = (v.get("text") or "").startswith(marker)
             self.outcomes.append((marker, "taken out of the queue", "" if ok else f"with the wrong text: {v.get('text')!r}"))
             if not ok:
                 print(f"  {scenario}: the withdraw answered another message's text", file=sys.stderr)
-            if v.get("others"):
-                self.outcomes.append((marker, "others not put back", json.dumps(v["others"])))
+            for key in ("others", "left", "unknown"):
+                if v.get(key):
+                    self.outcomes.append((marker, f"{key} after the edit", json.dumps(v[key])))
         else:
             self.outcomes.append((marker, f"withdraw {status}", f"{v.get('done') or ''} {reason or ''}".strip()))
+            if data.get("returned"):
+                self.outcomes.append((marker, "handed back", json.dumps(data["returned"])))
         return status, v
 
     def queue_and_edit(self, n, take, scenario, sleep=25, edit_after=2):
@@ -285,7 +298,7 @@ class Rig:
             time.sleep(1)
         time.sleep(edit_after)
         marker, mid = queued[take]
-        return self.withdraw(marker, mid, scenario)
+        return self.withdraw(marker, mid, scenario, {m: k for k, m in queued})
 
     def edit(self):
         for n, take in ((1, 0), (2, 0), (3, 1)):
@@ -314,6 +327,8 @@ class Rig:
         for marker, scenario in self.sent:
             n = sum(p.count(marker) for p in prompts)
             want = 0 if marker in self.withdrawn else 1
+            if marker in self.unknown and n in (0, 1):
+                continue
             if n != want:
                 bad += 1
                 print(f"  {scenario}: {marker} arrived {n} times, not {want}", file=sys.stderr)

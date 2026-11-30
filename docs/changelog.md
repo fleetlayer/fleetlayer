@@ -27,8 +27,9 @@ Most releases need only the installer or a node's own update. These need more, o
   message's ID now takes it back out of Claude Code's queue and answers its text, for the person to change and send
   again (the phone's Edit). Claude Code takes queued messages out only all together, so the node empties the input box
   and types the person's other queued messages back in, in their order; it refuses with nothing changed whenever the
-  queue holds anything that isn't that person's own say, a prompt shows, or the queue changes under it. Queued messages
-  now carry their `messageId`.
+  queue holds anything that isn't that person's own say, a prompt shows, or the queue changes under it, and only the
+  transcript can say the queue came out. Anything taken out that can't go back comes back to the person, and its ID is
+  recorded so nothing is sent twice. Queued messages now carry their `messageId`.
 - **Fix: messages taken back into the input box with Up no longer show as queued.** The Claude Code plugin now reads
   the transcript's `popAll` lines.
 

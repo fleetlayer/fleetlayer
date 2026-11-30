@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
-use fleetlayer_protocol::ext::QueuedMessage;
+use fleetlayer_protocol::ext::{QueuePopped, QueueReport, QueuedMessage};
 use jiff::Timestamp;
 use serde_json::Value;
 
@@ -36,11 +36,25 @@ struct Item {
 #[derive(Debug, Default)]
 pub struct Queue {
     items: VecDeque<Item>,
+    /// The latest messages Up took back into the input box (a run of `popAll` lines), with the first one's time.
+    popped: Option<QueuePopped>,
+    /// Whether the last queue line was a `popAll` (the next one belongs to the same run).
+    popping: bool,
 }
 
 impl Queue {
     /// One transcript line (already parsed); anything but a queue line or a person's prompt is ignored.
     pub fn apply(&mut self, line: &Value) {
+        let pop = line.get("operation").and_then(Value::as_str) == Some("popAll");
+        if pop {
+            let text = line.get("content").and_then(content_text).unwrap_or_default();
+            let at = line.get("timestamp").and_then(Value::as_str).and_then(|t| t.parse().ok()).unwrap_or_default();
+            match self.popped.as_mut().filter(|_| self.popping) {
+                Some(p) => p.texts.push(text),
+                None => self.popped = Some(QueuePopped { at, texts: vec![text] }),
+            }
+        }
+        self.popping = pop;
         if line.get("type").and_then(Value::as_str) == Some("user") {
             // A turn that starts with a queued message: it's been taken, whatever the queue lines said.
             if let Some(t) = line.pointer("/message/content").and_then(content_text)
@@ -83,6 +97,27 @@ impl Queue {
     /// Forget what was queued before `start`: an earlier process's queue, which a new one never takes over.
     pub fn since(&mut self, start: Timestamp) {
         self.items.retain(|i| i.at >= start);
+    }
+
+    /// The queue for the node alone: the person's messages exactly as queued, how many of Claude Code's own items wait
+    /// beside them, and the latest messages Up took back into the box.
+    pub fn report(&self) -> QueueReport {
+        let mine = |i: &Item| i.text.as_deref().is_some_and(|t| !t.trim().is_empty() && !claude_codes_own(t.trim()));
+        QueueReport {
+            queued: self
+                .items
+                .iter()
+                .filter(|i| mine(i))
+                .map(|i| QueuedMessage {
+                    text: i.text.clone().unwrap_or_default(),
+                    at: i.at,
+                    from: None,
+                    message_id: None,
+                })
+                .collect(),
+            hidden: self.items.iter().filter(|i| !mine(i)).count() as u32,
+            popped: self.popped.clone(),
+        }
     }
 
     /// The person's queued messages, oldest first.
@@ -237,6 +272,11 @@ impl Follower {
         self.sessions.get(id).and_then(|f| f.reported.clone())
     }
 
+    /// Every running session's queue, for the node alone ([`Queue::report`]).
+    pub fn reports(&self) -> std::collections::HashMap<String, QueueReport> {
+        self.sessions.iter().map(|(id, f)| (id.clone(), f.queue.report())).collect()
+    }
+
     /// Every running session's queued messages as last reported.
     pub fn all(&self) -> std::collections::HashMap<String, Vec<QueuedMessage>> {
         self.sessions.iter().filter_map(|(id, f)| Some((id.clone(), f.reported.clone()?))).collect()
@@ -369,9 +409,17 @@ mod tests {
         q.apply(&op("popAll", Some("queued item 2"), "2026-11-30T11:37:53Z"));
         assert!(q.shown().is_empty());
         assert_eq!(q.items.len(), 1, "an item no popAll named is still queued");
+        let r = q.report();
+        assert_eq!((r.queued.len(), r.hidden), (0, 1));
+        let popped = r.popped.unwrap();
+        assert_eq!(popped.texts, ["queued item 1", "queued item 2"]);
+        assert_eq!(popped.at, "2026-11-30T11:37:53Z".parse().unwrap());
         // Typed back in, they queue again in order.
         q.apply(&op("enqueue", Some("queued item 2"), "2026-11-30T11:37:55Z"));
         assert_eq!(texts(&q), ["queued item 2"]);
+        // A later Up starts a run of its own.
+        q.apply(&op("popAll", Some("queued item 2"), "2026-11-30T11:38:10Z"));
+        assert_eq!(q.report().popped.unwrap().texts, ["queued item 2"]);
     }
 
     #[test]

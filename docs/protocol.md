@@ -329,14 +329,22 @@ timeline as the person's turn.
 **Editing a queued message.** `POST /v1/sessions/withdraw` with a queued message's `messageId` takes it back out of
 the queue, for the person to change and send again as a new message: `{done: "unqueued", text}`. Claude Code takes
 queued messages out only all together (Up puts them all back in the input box), so the node empties the box and types
-the others back in, in their order, each with Enter. It does this only when nothing can be lost or land under
+the others back in, in their order, each with Enter. Only the transcript is trusted to say the queue came out (a
+`popAll` run after the press): when Claude took the queue first, Up recalls the last prompt instead, which can read
+exactly like it, and that is put back with Down. The node does this only when nothing can be lost or land under
 someone else's name, and otherwise answers 409 with nothing changed and `data.reason`: `read` (Claude Code took it in
-already), `not_only_yours` (a message in the queue isn't a say of this person's: one typed in the terminal, or another
-person's), `has_pictures`, `unchecked` (a queued message with several lines, 200 characters or more, or starting with
-a digit), `too_many` (more than 5 queued), `typing` (text in the box), `prompt`, `queue_changed` (the queue changed
-under it: the turn ended and Claude took it). If one of the others can't be typed back in, it and those after it come
-back in `others`, oldest first, for the person to send again; `queue_in_box` (rare) means the messages went back into
-the input box and stayed there.
+already), `not_only_yours` (something in the queue isn't a say of this person's: one typed in the terminal, another
+person's, or Claude Code's own item, such as a task's notification), `has_pictures`, `unchecked` (a queued message with
+several lines, 200 characters or more, or starting with a digit), `too_many` (more than 5 queued), `typing` (text in
+the box), `prompt`, `queue_changed` (the queue changed under it: the turn ended and Claude took it). A queued message
+matches a say only if it was queued within 30 seconds of it, so a terminal "ok" is never taken for the person's.
+
+What becomes of the others is in the answer, each as `{messageId, text}`: `others` weren't typed back in (the person
+sends them again), `left` were typed back but a prompt stopped them before Enter (they wait in the box, and a withdraw
+or a retry of the same ID finds them), `unknown` had Enter pressed with no answer. Once the queue has come out, every
+refusal carries `data.returned`: all the person's messages that came out, which are in the input box and not queued
+any more (`queue_in_box`, or `prompt` when one showed). The control plane records each of these on its ID, so none is
+sent twice. 409 `unknown` when the node no longer knows the message (it restarted since): it may still be queued.
 
 **Pictures with what's said (from v0.4.15).** `POST /v1/sessions/say` takes `images: [{mediaType, data}]` (`data`
 is the image's bytes as base64): at most 4, each a PNG or a JPEG of at most 5 MB, 8 MB together, from the
@@ -434,7 +442,7 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   the node takes its text back out (only while the box holds exactly that text), and the ID is never sent again.
   `{done}`: `withdrawn`, `gone` (not in the box any more: sent or cleared in the terminal) or `nothing`; 409
   `delivered` or `in_flight`. For a message that was queued, it takes it back out of the queue to be edited:
-  `{done: "unqueued", text, others?}` or 409 with a reason ("Editing a queued message", above).
+  `{done: "unqueued", text, others?, left?, unknown?}` or 409 with a reason ("Editing a queued message", above).
   Checked as the person's `attach` and audited.
 - `POST /v1/sessions/interrupt` `{to}` stops the session's turn (the Stop button) and `POST /v1/sessions/send-now`
   `{to}` has it read its queued messages now (Send now), as above: checked as the person's `attach`, rate-limited
@@ -762,6 +770,13 @@ Two more help start sessions, each announced in the harness role (`"prepare": tr
   inside a trusted one. A failure stops the start.
 - `_fleetlayer.dev/harness/locate` `{sessionId}` → `{cwd, harness}`: where a stored session worked, for resuming it
   by its ID alone; `-32002` when the plugin doesn't know it.
+
+One more lets the node take a person's message back out of a queue ("Editing a queued message"):
+
+- `_fleetlayer.dev/harness/queue` `{sessionId}` → `{queued: [{text, at}], hidden, popped?: {at, texts}}`: one
+  session's queue as the transcript has it now, unredacted and for the node alone: the person's messages, how many of
+  the harness's own items wait beside them, and the latest messages Up took back into the box. Claude Code's plugin
+  answers it; the node asks only while taking a message back out.
 
 ## 6. Events: the event-source role
 

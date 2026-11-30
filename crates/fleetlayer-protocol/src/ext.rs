@@ -40,6 +40,9 @@ pub mod method {
     /// Node → harness plugin: one session's subagents. `{sessionId}` → `{subagents: [Subagent]}`. A plugin whose
     /// harness has none doesn't know the method.
     pub const HARNESS_SUBAGENTS: &str = "_fleetlayer.dev/harness/subagents";
+    /// Node → harness plugin: one session's queue as its transcript has it now, unredacted, for the node alone (taking
+    /// a message back out of it). `{sessionId}` → `QueueReport`. A plugin whose harness has no queue doesn't know it.
+    pub const HARNESS_QUEUE: &str = "_fleetlayer.dev/harness/queue";
     /// Node → harness plugin, before a session of its harness starts in `cwd`: get the folder ready (Claude Code: mark
     /// it trusted). `HarnessPrepare` → `{}`.
     pub const HARNESS_PREPARE: &str = "_fleetlayer.dev/harness/prepare";
@@ -440,6 +443,30 @@ pub struct QueuedMessage {
     /// take it back out of the queue (`POST /v1/sessions/withdraw`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+}
+
+/// A session's queue as its harness plugin reads it now (`_fleetlayer.dev/harness/queue`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueReport {
+    /// The person's queued messages, oldest first, exactly as queued (not redacted or cut).
+    pub queued: Vec<QueuedMessage>,
+    /// How many of the harness's own items are queued too (a task's notification, another session's message).
+    #[serde(default)]
+    pub hidden: u32,
+    /// The latest time queued messages went back into the input box (Claude Code's Up: `popAll`), with their texts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popped: Option<QueuePopped>,
+}
+
+/// Queued messages that went back into the input box together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuePopped {
+    /// When (the transcript's time of the first of them).
+    pub at: Timestamp,
+    /// Their texts, in order.
+    pub texts: Vec<String>,
 }
 
 /// An event delivered to a plugin that subscribes to its channel: the event as published, never rendered as text.

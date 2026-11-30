@@ -54,6 +54,8 @@ struct Plugin {
     hooks_started: Mutex<bool>,
     /// Each running session's queued messages, from its transcript, as last read (`follow_queues` reads them).
     queued: std::sync::Mutex<std::collections::HashMap<String, Vec<ext::QueuedMessage>>>,
+    /// Each running session's queue for the node alone (`_fleetlayer.dev/harness/queue`), as the last read left it.
+    queues: std::sync::Mutex<std::collections::HashMap<String, ext::QueueReport>>,
 }
 
 impl Plugin {
@@ -206,6 +208,15 @@ impl Handler for Shared {
                     .await
                     .map_err(|e| RpcError::internal(e.to_string()))?;
                 answer(&json!({"subagents": list}))
+            }
+            ext::method::HARNESS_QUEUE => {
+                let id =
+                    p.get("sessionId").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("sessionId"))?;
+                let report =
+                    plugin.queues.lock().expect("queues").get(id).cloned().ok_or_else(|| {
+                        RpcError::new(code::UNKNOWN_SESSION, format!("no queue read for session {id}"))
+                    })?;
+                answer(&serde_json::to_value(report).map_err(|e| RpcError::internal(e.to_string()))?)
             }
             ext::method::HARNESS_TRANSCRIPTS => {
                 let dir = plugin.dir().await?;
@@ -384,6 +395,7 @@ async fn follow_queues(plugin: Arc<Plugin>, peer: Peer) {
                 peer.notify(acp::method::SESSION_UPDATE, &n);
             }
             *plugin.queued.lock().expect("queued") = f.all();
+            *plugin.queues.lock().expect("queues") = f.reports();
             follower = Some(f);
             for (session, queued) in changed {
                 let meta = SessionMeta { queued: Some(queued), ..Default::default() };

@@ -203,9 +203,24 @@ pub async fn was_queued(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow
     Ok(result.and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok()).is_some_and(|v| v["done"] == "queued"))
 }
 
-/// A queued message the node took back out of the queue: `withdrawn`, so its ID is never sent again.
-pub async fn mark_unqueued(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::Result<()> {
-    set_state_from(db, tenant, person, id, "sent", "withdrawn").await
+/// A queued message's new state (`withdrawn` once the node took it back out of the queue, `left`, `unknown`), only
+/// from `sent`.
+pub async fn mark_from_sent(db: &Db, tenant: &str, person: &str, id: &str, to: &str) -> anyhow::Result<()> {
+    set_state_from(db, tenant, person, id, "sent", to).await
+}
+
+/// What an edit of a queued message did with the person's other messages, from the node's answer or refusal data:
+/// `returned` and `others` were handed back (`withdrawn`: never sent under their ID again), `left` were typed back
+/// and left in the box (`left`: a withdraw or a retry finds them), `unknown` had Enter pressed with no answer.
+pub async fn mark_handed(db: &Db, tenant: &str, person: &str, d: &serde_json::Value) -> anyhow::Result<()> {
+    for (key, to) in [("returned", "withdrawn"), ("others", "withdrawn"), ("left", "left"), ("unknown", "unknown")] {
+        for h in d[key].as_array().into_iter().flatten() {
+            if let Some(id) = h["messageId"].as_str().filter(|id| valid_id(id)) {
+                mark_from_sent(db, tenant, person, id, to).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Give `id` back: nothing was sent (a condition failed before asking the node), so the same ID may be tried again.
@@ -398,9 +413,20 @@ mod tests {
         assert_eq!(begin(&db, t, "p1", "message-8", "api@laptop").await.unwrap(), Begin::Send);
         finish(&db, t, "p1", "message-8", &Ok(json!({"node": "laptop", "done": "queued"}))).await.unwrap();
         assert!(was_queued(&db, t, "p1", "message-8").await.unwrap());
-        mark_unqueued(&db, t, "p1", "message-8").await.unwrap();
+        mark_from_sent(&db, t, "p1", "message-8", "withdrawn").await.unwrap();
         assert_eq!(begin(&db, t, "p1", "message-8", "api@laptop").await.unwrap(), Begin::Gone("withdrawn".into()));
         assert!(!was_queued(&db, t, "p1", "message-8").await.unwrap(), "taken out once");
+        // The others an edit handed back, left in the box or left unknown.
+        for (id, _) in [("message-9", 0), ("message-10", 0), ("message-11", 0)] {
+            assert_eq!(begin(&db, t, "p1", id, "api@laptop").await.unwrap(), Begin::Send);
+            finish(&db, t, "p1", id, &Ok(json!({"done": "queued"}))).await.unwrap();
+        }
+        let d = json!({"others": [{"messageId": "message-9", "text": "a"}], "left": [{"messageId": "message-10", "text": "b"}],
+                       "unknown": [{"messageId": "message-11", "text": "c"}]});
+        mark_handed(&db, t, "p1", &d).await.unwrap();
+        assert_eq!(state(&db, t, "p1", "message-9").await.unwrap().unwrap().1, "withdrawn");
+        assert_eq!(state(&db, t, "p1", "message-10").await.unwrap().unwrap().1, "left");
+        assert_eq!(state(&db, t, "p1", "message-11").await.unwrap().unwrap().1, "unknown");
         // A withdraw never turns a delivered message into a withdrawn one.
         assert!(!mark(&db, t, "p1", "message-7", "api@laptop", "withdrawn").await.unwrap());
         // Withdrawn by the person.

@@ -1244,9 +1244,11 @@ managers, machines that sleep.
   phone and pages, and what each harness supports.
 - **Editing one queued message** (found 1 Dec 2026): Up with messages queued puts all of them back in the input box,
   one line each, and writes a `popAll` line per message (with its text); nothing takes out just one. Claude Code's own
-  queued items stay queued. The messages stay in the box when the turn ends (they aren't sent), and Up on an empty
-  queue brings back history instead (Down puts the box back). So taking one out means: only when the box shows the dim
-  hint, Up, check the box holds exactly the queued texts, backspace them out, type the others back in with Enter each.
+  queued items might be taken too (not seen yet), so don't try while any wait. The messages stay in the box when the
+  turn ends (they aren't sent), and Up on an empty queue brings back history instead (Down puts the box back), which
+  can be the very same text: the screen can't tell the two apart, only the `popAll` lines can. So taking one out means:
+  only when the box shows the dim hint, Up, wait for a `popAll` run after the press, check the box holds exactly those
+  texts, backspace them out, type the others back in with Enter each, and hand back anything that can't go back.
   Only safe when every queued message is the same person's (re-typing someone else's would put it under the editor's
   name). Lives in `crates/fleetlayer-node/src/act.rs` (`unqueue`) and `docs/protocol.md` ("Editing a queued message").
 

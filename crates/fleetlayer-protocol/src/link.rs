@@ -1277,9 +1277,23 @@ pub struct SessionActed {
     /// A withdraw that took a message back out of the queue (`unqueued`): its text, for the person to edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// The same person's other queued messages that couldn't be put back in the queue after it, oldest first.
+    /// The same person's other queued messages, taken out with it, that weren't typed back in: theirs to send again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub others: Vec<String>,
+    pub others: Vec<HandedBack>,
+    /// Ones typed back in but left in the input box, Enter not pressed (a prompt showed): sent from there or withdrawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<HandedBack>,
+    /// Ones whose Enter was pressed with no answer: they may be queued again or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<HandedBack>,
+}
+
+/// One of a person's messages handed back to them: the ID their device gave it, and its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandedBack {
+    pub message_id: String,
+    pub text: String,
 }
 
 /// Which part of a transcript to read: from byte `offset`, or the last `tail` bytes (starting at a line; when no whole

@@ -128,6 +128,8 @@ pub struct Said {
 /// How long, and how many of, the node's says are remembered for labelling queued messages.
 const SAID_KEEP: SignedDuration = SignedDuration::from_hours(6);
 const SAID_MOST: usize = 500;
+/// How far apart a say and the queue line of what it typed can be.
+const SAID_NEAR: SignedDuration = SignedDuration::from_secs(30);
 
 fn squash(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
@@ -508,24 +510,24 @@ impl Registry {
     }
 
     /// The node's say behind each of a session's queued messages, in the same order, or None for one it didn't type
-    /// (typed in the terminal). The same text queued `m` times is the latest `m` says of it, oldest first.
+    /// (typed in the terminal). A message matches a say of the same text (as queued, or as typed) queued within
+    /// [`SAID_NEAR`] of it, each say at most once, oldest first: a terminal "ok" is never the person's "ok" from an
+    /// hour ago.
     pub fn said_for(&self, session_id: &str, queued: &[ext::QueuedMessage]) -> Vec<Option<Said>> {
         let said = self.said.lock().expect("said");
-        let mut out = vec![None; queued.len()];
-        let mut done = std::collections::HashSet::new();
-        for q in queued {
-            let key = squash(&q.text);
-            if !done.insert(key.clone()) {
-                continue;
-            }
-            let items: Vec<usize> = (0..queued.len()).filter(|&i| squash(&queued[i].text) == key).collect();
-            let says: Vec<&Said> = said.iter().filter(|s| s.session_id == session_id && s.key == key).collect();
-            // The latest says, matched to the latest items; earlier items with no say left are the terminal's.
-            for (item, say) in items.iter().rev().zip(says.iter().rev()) {
-                out[*item] = Some((*say).clone());
-            }
-        }
-        out
+        let mut used = vec![false; said.len()];
+        queued
+            .iter()
+            .map(|q| {
+                let text = squash(&q.text);
+                let near = |s: &Said| q.at.duration_since(s.at).abs() <= SAID_NEAR;
+                let i = said.iter().enumerate().position(|(i, s)| {
+                    !used[i] && s.session_id == session_id && (s.key == text || squash(&s.typed) == text) && near(s)
+                })?;
+                used[i] = true;
+                Some(said[i].clone())
+            })
+            .collect()
     }
 
     /// Name who sent each queued message the node typed, and which of their messages it is.
@@ -710,31 +712,32 @@ mod tests {
     }
 
     #[test]
-    fn the_same_text_queued_twice_is_the_latest_says_of_it_in_order() {
+    fn a_queued_message_is_a_say_only_of_the_same_text_queued_near_it() {
         let r = Registry::default();
+        let at = |secs: i64| Timestamp::now() + SignedDuration::from_secs(secs);
         let q =
-            |text: &str| ext::QueuedMessage { text: text.into(), at: Timestamp::now(), from: None, message_id: None };
-        // An older "yes" that went in long ago, then two that are queued now.
+            |text: &str, t: Timestamp| ext::QueuedMessage { text: text.into(), at: t, from: None, message_id: None };
         r.note_said("s1", "yes", "yes", "person:nathan", Some("person:nathan/message-1"));
         r.note_said("s1", "no", "no", "person:nathan", Some("person:nathan/message-2"));
         r.note_said("s1", "yes", "yes", "person:nathan", Some("person:nathan/message-3"));
-        r.note_said("s1", "yes", "yes", "person:nathan", Some("person:nathan/message-4"));
-        let said = r.said_for("s1", &[q("yes"), q("typed"), q("yes")]);
-        let ids: Vec<_> = said.iter().map(|s| s.as_ref().and_then(|s| s.id.clone())).collect();
-        assert_eq!(ids, [Some("person:nathan/message-3".into()), None, Some("person:nathan/message-4".into())]);
-        // A queued "yes" more than the node typed: the oldest is the terminal's.
-        let said = r.said_for("s1", &[q("yes"), q("yes"), q("yes"), q("yes")]);
-        assert!(said[0].is_none());
-        // Typed again under the same ID (put back in the queue): one record, the newest.
-        r.note_said("s1", "yes", "yes", "person:nathan", Some("person:nathan/message-3"));
-        let said = r.said_for("s1", &[q("yes"), q("yes")]);
-        let ids: Vec<_> = said.iter().map(|s| s.as_ref().and_then(|s| s.id.clone())).collect();
-        assert_eq!(ids, [Some("person:nathan/message-4".into()), Some("person:nathan/message-3".into())]);
-        r.forget_said("person:nathan/message-3");
+        let ids = |said: Vec<Option<Said>>| said.into_iter().map(|s| s.and_then(|s| s.id)).collect::<Vec<_>>();
+        // Two "yes" queued now: the two says of it, oldest first; the text typed in the terminal is nobody's.
         assert_eq!(
-            r.said_for("s1", &[q("yes")])[0].as_ref().and_then(|s| s.id.clone()).as_deref(),
-            Some("person:nathan/message-4")
+            ids(r.said_for("s1", &[q("yes", at(0)), q("typed", at(0)), q("yes", at(1))])),
+            [Some("person:nathan/message-1".into()), None, Some("person:nathan/message-3".into())]
         );
+        // A "yes" queued an hour later is the terminal's, not one of these says.
+        assert_eq!(ids(r.said_for("s1", &[q("yes", at(3600))])), [None]);
+        // Each say once: a third "yes" now has none left.
+        assert!(r.said_for("s1", &[q("yes", at(0)), q("yes", at(0)), q("yes", at(0))])[2].is_none());
+        // Typed again under the same ID (put back in the queue): one record.
+        r.note_said("s1", "yes", "yes", "person:nathan", Some("person:nathan/message-1"));
+        assert_eq!(
+            ids(r.said_for("s1", &[q("yes", at(0)), q("yes", at(0))])),
+            [Some("person:nathan/message-3".into()), Some("person:nathan/message-1".into())]
+        );
+        r.forget_said("person:nathan/message-3");
+        assert_eq!(ids(r.said_for("s1", &[q("yes", at(0))])), [Some("person:nathan/message-1".into())]);
     }
 
     use super::*;
@@ -928,8 +931,8 @@ mod tests {
         cc.meta.as_mut().unwrap().insert(
             meta_key::SESSION.into(),
             json!({"harness": "claude", "deliverable": true, "queued": [
-                {"text": "From the phone: look at  the footer", "at": "2026-11-30T03:00:00Z"},
-                {"text": "typed in the terminal", "at": "2026-11-30T03:00:01Z"}]}),
+                {"text": "From the phone: look at  the footer", "at": Timestamp::now().to_string()},
+                {"text": "typed in the terminal", "at": Timestamp::now().to_string()}]}),
         );
         r.replace("claude-code", Role::Harness, vec![cc]).await;
         let q = r.get("2a8e").await.unwrap().meta.queued.unwrap();
