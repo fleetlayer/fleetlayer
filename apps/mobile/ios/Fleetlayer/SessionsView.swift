@@ -140,7 +140,7 @@ struct SessionsView: View {
     }
 }
 
-private struct SessionRow: View {
+struct SessionRow: View {
     @Environment(AppModel.self) private var model
     let session: Session
     let now: Date

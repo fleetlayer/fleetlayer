@@ -14,6 +14,7 @@ struct FleetlayerApp: App {
                     ConnectView()
                 } else {
                     TabView {
+                        OverviewView().tabItem { Label("Fleet", systemImage: "square.grid.2x2") }
                         SessionsView().tabItem { Label("Sessions", systemImage: "bubble.left.and.text.bubble.right") }
                         MachinesView().tabItem { Label("Machines", systemImage: "desktopcomputer") }
                         SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
