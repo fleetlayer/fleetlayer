@@ -56,8 +56,9 @@ Rust builds, tests and clippy run on a build server, never on a laptop or the sm
 `scripts/on-dev check|clippy|test|build|fmt` (cargo arguments after the command), and `scripts/on-dev lock` after
 changing dependencies. The mobile app's core Swift package (`apps/mobile/core`, no Apple UI) tests there too, in a
 container: `scripts/on-dev swift-test`. The server's SSH host goes in `.dev-host` (gitignored) or `$FLEETLAYER_DEV_HOST`. The CLI's end-to-end tests start the real
-binaries, so run `scripts/on-dev build --workspace --bins` before `scripts/on-dev test` (which always tests the whole
-workspace), or they fail with "isn't built next to fleetlayer"; `--exclude fleetlayer-cli` skips them for a quick run.
+binaries, which `cargo test` doesn't rebuild: `scripts/on-dev test` (which always tests the whole workspace) builds them
+all first. Run with cargo directly, build them yourself (`cargo build --workspace --bins`), or the tests stop with
+"isn't built next to fleetlayer" or "is older than its sources"; `--exclude fleetlayer-cli` skips them for a quick run.
 
 ## Guides
 

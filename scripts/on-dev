@@ -4,7 +4,8 @@
 # its own target/), takes a build slot, then runs cargo pinned to CPUs 0-7 under nice, inside a memory scope.
 #
 #   scripts/on-dev fmt | check [args] | clippy [args] | test [args] | build [args]
-#       cargo fmt --check; cargo check; clippy --all-targets -D warnings; cargo test; cargo build.
+#       cargo fmt --check; cargo check; clippy --all-targets -D warnings; cargo test (after building every binary,
+#       which the CLI's end-to-end tests start); cargo build.
 #   scripts/on-dev format   run cargo fmt there and copy the formatted sources back
 #   scripts/on-dev lock     update Cargo.lock there (after changing dependencies) and copy it back
 #   plugins/matrix is a workspace of its own: pass --manifest-path plugins/matrix/Cargo.toml to check, clippy, test
@@ -27,7 +28,7 @@ hosts=${FLEETLAYER_DEV_HOST:-$(grep -v '^[[:space:]]*\(#\|$\)' "$dir/.dev-host" 
 [ -n "$hosts" ] || { echo "scripts/on-dev: set FLEETLAYER_DEV_HOST or write the build host to .dev-host" >&2; exit 2; }
 
 die() { echo "scripts/on-dev: $*" >&2; exit 1; }
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -gt 0 ] || usage
 cmd=$1; shift
 
@@ -120,7 +121,11 @@ case $cmd in
   check) sync; run cargo check -q --locked -j 4 --workspace --all-targets "$@" ;;
   clippy) sync; run cargo clippy -q --locked -j 4 --workspace --all-targets "$@" -- -D warnings ;;
   build) sync; run cargo build -q --locked -j 8 "$@" ;;
-  test) sync; run cargo test -q --locked -j 8 --workspace "$@" ;;
+  # The CLI's end-to-end tests start the real binaries, and cargo test rebuilds only the one under test: build them
+  # all first (a run on another workspace, --manifest-path, has none of them).
+  test) sync
+    case " $* " in *" --manifest-path "*) ;; *) run cargo build -q --locked -j 8 --workspace --bins ;; esac
+    run cargo test -q --locked -j 8 --workspace "$@" ;;
   format) sync; run cargo fmt --all; run cargo fmt --all --manifest-path plugins/matrix/Cargo.toml; rsync -a --no-owner --no-group --exclude=target --include='*/' --include='*.rs' --exclude='*' "$host:$remote/" "$dir/" ;;
   lock) sync; run cargo update -q "$@"; rsync -a "$host:$remote/Cargo.lock" "$dir/Cargo.lock"
     # The workspaces of their own (plugins/matrix): their lockfiles too.

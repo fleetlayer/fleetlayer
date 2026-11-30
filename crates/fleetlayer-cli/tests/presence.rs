@@ -8,20 +8,14 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 fn bin_dir() -> PathBuf {
-    let me = PathBuf::from(env!("CARGO_BIN_EXE_fleetlayer"));
-    let dir = me.parent().unwrap().to_path_buf();
-    for b in ["fleetlayer-control", "fleetlayer-node", "fleetlayer-presence"] {
-        assert!(
-            dir.join(b).is_file(),
-            "{b} isn't built next to fleetlayer: run `cargo build --workspace --bins` first"
-        );
-    }
-    dir
+    common::bin_dir(&["fleetlayer-control", "fleetlayer-node", "fleetlayer-presence"])
 }
 
 fn free_port() -> u16 {

@@ -2,6 +2,8 @@
 //! refusals come back as tool errors, and the tools listed are the ones in `mcp-tools.json`. Run it alone with
 //! `scripts/on-dev test -p fleetlayer-cli --test mcp -- --nocapture` (after `cargo build --workspace --bins`).
 
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -9,32 +11,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-/// The newest change under `dir`.
-fn newest(dir: &std::path::Path) -> std::time::SystemTime {
-    let mut t = std::time::UNIX_EPOCH;
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = e.path();
-        let m = if p.is_dir() { newest(&p) } else { e.metadata().and_then(|m| m.modified()).unwrap_or(t) };
-        t = t.max(m);
-    }
-    t
-}
-
 fn bin_dir() -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_BIN_EXE_fleetlayer")).parent().unwrap().to_path_buf();
-    let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    for b in ["fleetlayer-control", "fleetlayer-node"] {
-        assert!(
-            dir.join(b).is_file(),
-            "{b} isn't built next to fleetlayer: run `cargo build --workspace --bins` first"
-        );
-        // `cargo test` rebuilds only the binary under test (fleetlayer), never these: an old one fails strangely (an
-        // old node doesn't know the MCP server's first line).
-        let built = std::fs::metadata(dir.join(b)).and_then(|m| m.modified()).unwrap();
-        let sources = newest(&crates.join(b).join("src")).max(newest(&crates.join("fleetlayer-protocol/src")));
-        assert!(built >= sources, "{b} is older than its sources: run `cargo build --workspace --bins` first");
-    }
-    dir
+    common::bin_dir(&["fleetlayer-control", "fleetlayer-node"])
 }
 
 fn free_port() -> u16 {

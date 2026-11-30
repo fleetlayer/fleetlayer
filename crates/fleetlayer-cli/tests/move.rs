@@ -9,6 +9,8 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -17,22 +19,14 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 fn bin_dir() -> PathBuf {
-    let me = PathBuf::from(env!("CARGO_BIN_EXE_fleetlayer"));
-    let dir = me.parent().unwrap().to_path_buf();
-    for b in [
+    common::bin_dir(&[
         "fleetlayer-control",
         "fleetlayer-node",
         "fleetlayer-gateway",
         "fleetlayer-pages",
         "fleetlayer-signin",
         "fleetlayer-claude-auth-manager",
-    ] {
-        assert!(
-            dir.join(b).is_file(),
-            "{b} isn't built next to fleetlayer: run `cargo build --workspace --bins` first"
-        );
-    }
-    dir
+    ])
 }
 
 fn free_port() -> u16 {
