@@ -806,13 +806,21 @@ private struct PromptView: View {
                         sending = false
                     }
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(option.label).font(.subheadline.weight(.medium))
-                        if let d = option.description { Text(d).font(.caption).foregroundStyle(.secondary) }
+                    // A card of its own, not the system's bordered button: that one is a capsule, which a few lines
+                    // of description turn into an oval, and it tints and centres all its text.
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(option.label).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                        if let d = option.description { Text(d).font(.footnote).foregroundStyle(.secondary) }
                     }
+                    .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 12))
+                    .contentShape(RoundedRectangle(cornerRadius: 12))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
+                .opacity(sending ? 0.5 : 1)
                 .disabled(sending)
             }
         }
