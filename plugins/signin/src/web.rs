@@ -1303,20 +1303,20 @@ pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-/// The Fleetlayer mark (a graphite tile, the cells lit as an F), inline (the pages' policy loads no images).
-pub(crate) const MARK: &str = "<svg viewBox=\"0 0 32 32\" aria-hidden=\"true\">\
-     <rect width=\"32\" height=\"32\" rx=\"7\" fill=\"#f6f7fa\"/>\
+/// The Fleetlayer mark (a light tile, the cells lit as an F), inline (the pages' policy loads no images).
+pub(crate) const MARK: &str = "<svg viewBox=\"0 0 1024 1024\" aria-hidden=\"true\">\
+     <rect width=\"1024\" height=\"1024\" rx=\"224\" fill=\"#f6f7fa\"/>\
      <g fill=\"#2f5fe0\">\
-     <rect x=\"3\" y=\"3\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
-     <rect x=\"13\" y=\"3\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
-     <rect x=\"23\" y=\"3\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
-     <rect x=\"3\" y=\"13\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
-     <rect x=\"13\" y=\"13\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
-     <rect x=\"3\" y=\"23\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
+     <rect x=\"200\" y=\"200\" width=\"176\" height=\"176\" rx=\"40\"/>\
+     <rect x=\"424\" y=\"200\" width=\"176\" height=\"176\" rx=\"40\"/>\
+     <rect x=\"648\" y=\"200\" width=\"176\" height=\"176\" rx=\"40\"/>\
+     <rect x=\"200\" y=\"424\" width=\"176\" height=\"176\" rx=\"40\"/>\
+     <rect x=\"424\" y=\"424\" width=\"176\" height=\"176\" rx=\"40\"/>\
+     <rect x=\"200\" y=\"648\" width=\"176\" height=\"176\" rx=\"40\"/>\
      </g><g fill=\"#cfdcfa\">\
-     <rect x=\"23\" y=\"13\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
-     <rect x=\"13\" y=\"23\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
-     <rect x=\"23\" y=\"23\" width=\"8\" height=\"8\" rx=\"1.6\"/>\
+     <rect x=\"648\" y=\"424\" width=\"176\" height=\"176\" rx=\"40\"/>\
+     <rect x=\"424\" y=\"648\" width=\"176\" height=\"176\" rx=\"40\"/>\
+     <rect x=\"648\" y=\"648\" width=\"176\" height=\"176\" rx=\"40\"/>\
      </g></svg>";
 
 /// A status mark at the top of a card.
