@@ -492,31 +492,84 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
     }
 }
 
-@Suite struct SeveralWaitingOnASessionThatMovedOn {
-    @Test func sendingThemAnywayReleasesEveryOneInOrder() {
-        var box = Outbox()
-        for id in ["m1", "m2", "m3"] {
-            box.enqueue(OutboxMessage(id: id, to: "api@laptop", text: id, createdAt: .now, ifStatusChangedAt: "t1"))
-        }
-        box.enqueue(OutboxMessage(id: "o1", to: "web@laptop", text: "o1", createdAt: .now, ifStatusChangedAt: "t9"))
-        box.sending("m1")
-        box.record("m1", .movedOn)
-        // Held, the first keeps the others behind it.
-        #expect(box.next(for: "api@laptop") == nil)
-        box.sendAllAnyway(to: "api@laptop")
-        #expect(box.pending(for: "api@laptop").map(\.ifStatusChangedAt) == [nil, nil, nil])
-        #expect(box.next(for: "api@laptop")?.id == "m1")
-        // Another session's message keeps its condition.
-        #expect(box.pending(for: "web@laptop").first?.ifStatusChangedAt == "t9")
+@Suite struct DeliveryContract {
+    private func json(_ text: String) -> Data { Data(text.utf8) }
+    private func message(_ id: String, to: String = "api@laptop") -> OutboxMessage {
+        OutboxMessage(id: id, to: to, text: id, createdAt: .now, ifStatusChangedAt: nil)
     }
 
-    @Test func aMessageThatArrivesDoesntHoldTheOnesWrittenBehindIt() {
+    @Test func theControlPlanesAnswersBecomeOutcomes() {
+        #expect(SendOutcome(status: 200, body: json(#"{"done":"queued","repeat":true}"#)) == .sent)
+        let typing = #"{"code":-32012,"message":"someone is typing in api","data":{"typed":"none","reason":"typing"}}"#
+        #expect(SendOutcome(status: 409, body: json(typing)) == .tryLater("someone is typing in api"))
+        let left = #"{"code":-32012,"message":"the turn ended before Enter","data":{"typed":"left","reason":"screen_changed"}}"#
+        #expect(SendOutcome(status: 409, body: json(left)) == .tryLater("the turn ended before Enter", left: true))
+        let gone = #"{"error":"left_gone","message":"waited in api's input line too long, or was sent or cleared there"}"#
+        #expect(SendOutcome(status: 409, body: json(gone)) == .leftGone("waited in api's input line too long, or was sent or cleared there"))
+        #expect(SendOutcome(status: 409, body: json(#"{"error":"outcome_unknown"}"#)) == .outcomeUnknown)
+        #expect(SendOutcome(status: 403, body: json("not allowed")) == .refused("not allowed"))
+    }
+
+    @Test func aSayCarriesItsIDAndNoConditionOnTheSession() throws {
+        var m = message("m1")
+        m.ifStatusChangedAt = "2026-11-30T06:00:00Z"
+        let body = try #require(APIRequest.say(m).body)
+        let sent = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(sent["messageId"] as? String == "m1" && sent["ifStatusChangedAt"] == nil)
+    }
+
+    @Test func oneNotDeliveredYetIsTriedAgainUnderTheSameIDAndSaysWhy() {
         var box = Outbox()
-        for id in ["m1", "m2"] {
-            box.enqueue(OutboxMessage(id: id, to: "api@laptop", text: id, createdAt: .now, ifStatusChangedAt: "t1"))
-        }
+        box.enqueue(message("m1"))
         box.sending("m1")
-        box.record("m1", .sent)
-        #expect(box.pending(for: "api@laptop").map(\.ifStatusChangedAt) == [nil])
+        box.record("m1", .tryLater("the turn ended before Enter", left: true))
+        let m = box.next(for: "api@laptop")
+        #expect(m?.id == "m1" && m?.waiting == "the turn ended before Enter" && m?.left == true)
+        // Its text is in the input line: deleting it takes that back out first.
+        #expect(box.mustWithdraw("m1"))
+        box.sending("m1")
+        box.record("m1", .tryLater("someone is typing in api"))
+        #expect(!box.mustWithdraw("m1"))
+    }
+
+    @Test func oneWhoseTextIsGoneStopsAndGoesAgainOnlyUnderANewID() {
+        var box = Outbox()
+        box.enqueue(message("m1"))
+        box.enqueue(message("m2"))
+        box.sending("m1")
+        box.record("m1", .leftGone("waited too long"))
+        #expect(box.messages.first?.state == .held(.leftGone) && box.messages.first?.waiting == "waited too long")
+        // Never sent again or thrown away by itself, and the one behind waits.
+        #expect(box.ready.isEmpty && box.next(for: "api@laptop") == nil && box.stoppedAhead(of: "m2") == 1)
+        box.sendAnyway("m1", newID: "m1b")
+        #expect(box.next(for: "api@laptop")?.id == "m1b" && box.stoppedAhead(of: "m2") == 0)
+    }
+
+    @Test func aMessageBehindAStoppedOneCanGoFirst() {
+        var box = Outbox()
+        for id in ["m1", "m2", "m3"] { box.enqueue(message(id)) }
+        box.enqueue(message("o1", to: "web@laptop"))
+        box.sending("m1")
+        box.record("m1", .outcomeUnknown)
+        #expect(box.mustWithdraw("m1") && box.stoppedAhead(of: "m3") == 1 && box.stoppedAhead(of: "o1") == 0)
+        box.skipAhead("m3")
+        #expect(box.pending(for: "api@laptop").map(\.id) == ["m3", "m1", "m2"])
+        #expect(box.next(for: "api@laptop")?.id == "m3" && box.stoppedAhead(of: "m3") == 0)
+        // The other session's message stays where it was.
+        #expect(box.messages.map(\.id) == ["m3", "m1", "m2", "o1"])
+    }
+
+    @Test func anOutboxSavedWhileHeldForASessionThatMovedOnIsSimplySent() {
+        var box = Outbox()
+        box.enqueue(message("m1"))
+        box.sending("m1")
+        box.record("m1", .movedOn)
+        box.recover()
+        #expect(box.next(for: "api@laptop")?.id == "m1")
+    }
+
+    @Test func waitsGrowToAMinuteAndStayThere() {
+        var backoff = SayBackoff()
+        #expect((0..<7).map { _ in backoff.next() } == [2, 5, 10, 30, 60, 60, 60])
     }
 }

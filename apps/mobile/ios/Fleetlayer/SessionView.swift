@@ -490,59 +490,40 @@ private struct MineView: View {
     let state: OutboxMessage.State?
 
     var body: some View {
-        // Several messages waiting on a session that moved on are asked about once, under the last of them.
-        let pending = model.outbox.pending(for: message.to)
-        let movedOn = pending.contains { $0.state == .held(.movedOn) }
-        let last = pending.last?.id == message.id
         VStack(alignment: .trailing, spacing: 5) {
             Bubble(text: message.text)
-            if movedOn {
-                if last {
-                    let to = message.to
-                    let ids = pending.map(\.id)
-                    Text("The session moved on since you wrote \(ids.count == 1 ? "this" : "these")")
-                        .font(.caption).foregroundStyle(.orange)
-                    HStack(spacing: 10) {
-                        Button(ids.count == 1 ? "Discard" : "Discard all", role: .destructive) {
-                            for id in ids { model.discard(id) }
-                        }
-                        Button(ids.count == 1 ? "Send anyway" : "Send all") { model.change { $0.sendAllAnyway(to: to) } }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                }
-            } else {
-                status
-            }
+            status
         }
     }
 
     @ViewBuilder private var status: some View {
-        Group {
-            switch state {
-            case nil: EmptyView()
-            case .queued, .sending:
+        let held = model.outbox.messages.first { $0.id == message.id }
+        switch state {
+        case nil: EmptyView()
+        case .queued, .sending:
+            let ahead = model.outbox.stoppedAhead(of: message.id)
+            if ahead > 0 {
+                Text("Waiting behind \(ahead) message\(ahead == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                let id = message.id
+                Button("Send this first") { model.skipAhead(id) }.buttonStyle(.bordered).controlSize(.mini)
+            } else if let why = held?.waiting, message.at.timeIntervalSinceNow < -8 {
                 // Still waiting after a while, and the control plane said why: said, so nobody is left guessing.
-                if let why = model.outbox.messages.first(where: { $0.id == message.id })?.waiting,
-                    message.at.timeIntervalSinceNow < -8
-                {
-                    Text("Not delivered yet: \(why)").font(.caption).foregroundStyle(.secondary)
-                }
-            case .held(let why):
-                Text(why == .movedOn ? "The session moved on since you wrote this" : "It may or may not have been sent")
-                    .font(.caption).foregroundStyle(.orange)
-                actions(send: why == .movedOn ? "Send anyway" : "Send again")
-            case .failed(let why):
-                Text(why).font(.caption).foregroundStyle(.red)
-                actions(send: nil)
+                Text("Not delivered yet: \(why)").font(.caption).foregroundStyle(.secondary)
             }
+        case .held(let why):
+            Text(why == .leftGone ? (held?.waiting ?? "It wasn't sent") : "It may or may not have been sent")
+                .font(.caption).foregroundStyle(.orange).multilineTextAlignment(.trailing)
+            actions(send: "Send again")
+        case .failed(let why):
+            Text(why).font(.caption).foregroundStyle(.red).multilineTextAlignment(.trailing)
+            actions(send: nil)
         }
     }
 
     private func actions(send: String?) -> some View {
         HStack(spacing: 10) {
             let id = message.id
-            Button("Discard", role: .destructive) { model.discard(id) }
+            Button("Delete", role: .destructive) { model.discard(id) }
             if let send {
                 let fresh = OutboxMessage.newID()
                 Button(send) { model.change { $0.sendAnyway(id, newID: fresh) } }

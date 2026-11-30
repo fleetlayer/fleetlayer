@@ -51,7 +51,7 @@ private func body(_ request: APIRequest) -> String {
         #expect(say.method == "POST" && say.path == "v1/sessions/say")
         #expect(
             body(say)
-                == #"{"from":"the phone","ifStatusChangedAt":"2026-11-29T10:00:00Z","messageId":"m-0001-abcd","text":"yes, split it","to":"planning@server"}"#
+                == #"{"from":"the phone","messageId":"m-0001-abcd","text":"yes, split it","to":"planning@server"}"#
         )
         var anyway = message
         anyway.ifStatusChangedAt = nil

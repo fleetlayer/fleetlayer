@@ -94,9 +94,9 @@ extension APIRequest {
             var text: String
             var from = "the phone"
             var messageId: String
-            var ifStatusChangedAt: String?
         }
-        let body = Body(to: message.to, text: message.text, messageId: message.id, ifStatusChangedAt: message.ifStatusChangedAt)
+        // No condition on the session's state: a working session queues what's said to it.
+        let body = Body(to: message.to, text: message.text, messageId: message.id)
         return APIRequest(method: "POST", path: "v1/sessions/say", body: json(body))
     }
 
@@ -107,6 +107,15 @@ extension APIRequest {
     }
 
     /// Has a working session read what's queued in it now; its running work goes to the background.
+    /// Takes a message's own text back out of the session's input line, so the next one can go.
+    public static func withdraw(_ to: String, messageId: String) -> APIRequest {
+        struct Body: Encodable {
+            var to: String
+            var messageId: String
+        }
+        return APIRequest(method: "POST", path: "v1/sessions/withdraw", body: json(Body(to: to, messageId: messageId)))
+    }
+
     public static func sendNow(_ to: String) -> APIRequest {
         struct Body: Encodable { var to: String }
         return APIRequest(method: "POST", path: "v1/sessions/send-now", body: json(Body(to: to)))
@@ -285,6 +294,24 @@ public struct Client<T: Transport>: Sendable {
 
     /// Has a working session read what's queued in it now. `.conflict` when it isn't working, nothing is queued, it
     /// waits on a prompt or someone is typing in it.
+    /// Takes a message's text back out of its session's input line before the message is deleted. A control plane
+    /// from before this existed (404) has nothing to take back.
+    public func withdraw(_ to: String, messageId: String) async throws(APIError) -> Withdrawn {
+        let answer: (status: Int, body: Data)
+        do {
+            answer = try await transport.send(.withdraw(to, messageId: messageId))
+        } catch {
+            throw .unreachable
+        }
+        switch answer.status {
+        case 200..<300, 404: return .clear
+        case 409:
+            let code = (try? JSONDecoder().decode(Refusal.self, from: answer.body))?.error
+            return code == "in_flight" ? .inFlight : .delivered
+        default: throw APIError(status: answer.status, body: answer.body) ?? .unreadable
+        }
+    }
+
     public func sendNow(_ to: String) async throws(APIError) {
         _ = try await raw(.sendNow(to))
     }
@@ -360,6 +387,9 @@ public enum Interrupted: Equatable, Sendable {
     /// Esc went in but it's still working, usually on a message that was queued in it.
     case interrupted
 }
+
+/// A refusal's code, as `{error}`.
+private struct Refusal: Decodable { var error: String? }
 
 private struct Acted: Decodable { var done: String }
 

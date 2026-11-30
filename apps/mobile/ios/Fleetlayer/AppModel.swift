@@ -291,7 +291,7 @@ final class AppModel {
     func say(_ text: String, to session: Session) {
         let message = OutboxMessage(
             id: OutboxMessage.newID(), to: session.address, text: Sayable.normal(text), createdAt: .now,
-            ifStatusChangedAt: session.statusChangedAt)
+            ifStatusChangedAt: nil)
         // On screen at once, where it will stay.
         let after = conversation(session).timeline.items.last?.id
         sent.append(SentMessage(id: message.id, to: message.to, text: message.text, after: after, at: message.createdAt))
@@ -311,12 +311,12 @@ final class AppModel {
     private func send() {
         guard sending == nil, let sender else { return }
         sending = Task {
-            var backoff = Backoff()
+            var backoff = SayBackoff()
             while !Task.isCancelled {
                 let again = await sender.drain()
                 outbox = await sender.outbox
                 if !again { break }
-                try? await Task.sleep(for: .seconds(backoff.next(jitter: .random(in: 0...1))))
+                try? await Task.sleep(for: .seconds(backoff.next()))
             }
             sending = nil
             // Something queued while the last pass was finishing.
@@ -509,8 +509,44 @@ extension AppModel {
         if kept != sent { sent = kept }
     }
 
+    /// Deletes a message that hasn't been delivered. One whose text may sit in the session's input line has it
+    /// taken back out first, so the next message can go.
     func discard(_ id: String) {
+        guard let message = outbox.messages.first(where: { $0.id == id }), outbox.mustWithdraw(id), let client else {
+            forget(id)
+            return
+        }
+        Task {
+            switch try? await client.withdraw(message.to, messageId: id) {
+            // Delivered after all: it's in the conversation, not here.
+            case .clear, .delivered: forget(id)
+            case .inFlight: change { $0.note(id, "It's being sent right now. Try again in a moment.") }
+            case nil: change { $0.note(id, "Couldn't reach the fleet to take it back. Try again.") }
+            }
+        }
+    }
+
+    private func forget(_ id: String) {
         sent.removeAll { $0.id == id }
         change { $0.discard(id) }
+    }
+
+    /// Sends a message ahead of the stopped ones it waits behind. Their text is taken back out of the session's
+    /// input line first, where any was left: until then nothing else can be typed there.
+    func skipAhead(_ id: String) {
+        guard let me = outbox.messages.first(where: { $0.id == id }), let client else { return }
+        let ahead = outbox.messages.prefix { $0.id != id }.filter { $0.to == me.to && outbox.mustWithdraw($0.id) }
+        Task {
+            for stopped in ahead {
+                switch try? await client.withdraw(stopped.to, messageId: stopped.id) {
+                case .clear: break
+                case .delivered: forget(stopped.id)
+                case .inFlight, nil:
+                    change { $0.note(id, "The message ahead is still being sent. Try again in a moment.") }
+                    return
+                }
+            }
+            change { $0.skipAhead(id) }
+        }
     }
 }
