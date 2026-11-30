@@ -172,6 +172,15 @@ fn merge_unnamed(to: &mut Session, mut from: Session, manager_id: Option<String>
     to.merged = true;
 }
 
+/// A prompt from before the session last went idle or done is gone: answered, or dismissed with Esc, which Claude
+/// Code reports to no hook (so its plugin keeps listing it). Left in place, every say would wait on it for good.
+fn settle_prompt(meta: &mut SessionMeta) {
+    let (Some(Status::Idle | Status::Done), Some(changed)) = (meta.status, meta.status_changed_at) else { return };
+    if matches!(&meta.prompt, Some(Some(p)) if p.at < changed) {
+        meta.prompt = Some(None);
+    }
+}
+
 /// Whether two records say they run different agents (each names its harness, and they differ).
 fn other_agents(a: &Session, b: &Session) -> bool {
     a.meta.harness.as_deref().is_some_and(|x| b.meta.harness.as_deref().is_some_and(|y| x != y))
@@ -356,6 +365,9 @@ impl Registry {
                 }
             }
         }
+        for s in sessions.values_mut() {
+            settle_prompt(&mut s.meta);
+        }
         sessions.retain(|id, s| {
             if listed.contains(id) {
                 return true;
@@ -439,6 +451,7 @@ impl Registry {
         }
         let incoming = meta.turn.take();
         s.meta.merge(&meta);
+        settle_prompt(&mut s.meta);
         take_turn(&mut s.meta.turn, incoming);
         if u.title.is_some() {
             s.title = u.title.clone();
@@ -634,6 +647,37 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+
+    /// Seen on 30 Nov 2026 by the say rig: a question dismissed with Esc stayed as the session's prompt (no hook says
+    /// it went), so every say waited on it. Once the session is idle or done after the prompt appeared, it's gone,
+    /// even when the harness lists it again.
+    #[tokio::test]
+    async fn a_prompt_from_before_the_session_went_idle_is_gone() {
+        let r = Registry::default();
+        let t0 = Timestamp::now();
+        let at = |secs: i64| (t0 + SignedDuration::from_secs(secs)).to_string();
+        let blocked = info("a", "a", json!({"status": "blocked", "statusChangedAt": at(0)}));
+        r.replace("herdr", Role::Manager, vec![blocked]).await;
+        let prompt = json!({"id": "toolu_1", "kind": "question", "at": at(1), "source": "hook", "questions": []});
+        let harness = |p: &serde_json::Value| -> SessionInfo {
+            serde_json::from_value(json!({"sessionId": "a",
+                "_meta": {"fleetlayer.dev/session": {"harness": "claude", "deliverable": true, "prompt": p}}}))
+            .unwrap()
+        };
+        r.replace("claude-code", Role::Harness, vec![harness(&prompt)]).await;
+        assert!(r.get("a").await.unwrap().meta.blocked_prompt().is_some());
+        // Esc: the manager sees it done, later than the prompt.
+        let done = info("a", "a", json!({"status": "done", "statusChangedAt": at(5)}));
+        r.replace("herdr", Role::Manager, vec![done]).await;
+        assert!(r.get("a").await.unwrap().meta.blocked_prompt().is_none());
+        // The plugin lists it again: still gone.
+        r.replace("claude-code", Role::Harness, vec![harness(&prompt)]).await;
+        assert!(r.get("a").await.unwrap().meta.blocked_prompt().is_none());
+        // A new prompt after that counts.
+        let newer = json!({"id": "toolu_2", "kind": "question", "at": at(9), "source": "hook", "questions": []});
+        r.replace("claude-code", Role::Harness, vec![harness(&newer)]).await;
+        assert_eq!(r.get("a").await.unwrap().meta.blocked_prompt().map(|p| p.id.as_str()), Some("toolu_2"));
+    }
 
     #[tokio::test]
     async fn a_queued_message_the_node_typed_names_who_said_it() {
