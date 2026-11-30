@@ -1367,6 +1367,25 @@ managers, machines that sleep.
   prefix when it starts, and a request that answers after the switch is dropped. The other fleets are followed only
   enough to count the sessions waiting on the person. Lives in `apps/mobile/ios/Fleetlayer/Storage.swift` (`Account`,
   `Files.scope`) and `AppModel.swift` (`leave`, `enter`, `watchOthers`).
+- **One Swift core for an iPhone app and an Android app.** A second app in Kotlin would mean a second copy of every
+  rule (the outbox, the timeline, how sessions are arranged), drifting apart. Solved by building the Foundation-only
+  Swift package for Android with the official Swift SDK for Android, behind a facade of four JNI functions that take
+  and give JSON as UTF-8 bytes (never Java strings: "modified UTF-8" mangles emoji). Kotlin does the HTTP with its own
+  library, certificates and token; the core decides the requests and suspends until Kotlin answers. Footguns found:
+  - the Swift toolchain, its Android SDK and the NDK must match exactly, so their versions live in one file the
+    container build, the build script and CI all read;
+  - `FoundationNetworking` must stay out of the Android build: linked statically it brings libcurl, which wants a TLS
+    library that isn't there (`dlopen failed: cannot locate symbol "X509_free"`);
+  - a Swift trap (a force-unwrap, a precondition) is a native crash of the whole app, not a Kotlin exception, so the
+    facade answers bad input with an error and has a test that feeds it nonsense; the crash's message is in logcat and
+    the tombstone, but its Swift frames are named only from the unstripped library, so every release keeps those;
+  - it costs about 22 MB of download per ABI, nearly all ICU (Foundation's string comparison and formatting);
+  - the test runs on an emulator with no app at all: dex the Kotlin test and start it with `app_process`;
+  - Homebrew's `avdmanager` didn't see installed system images ("Valid system image paths are: null"); the one from
+    the SDK's own `cmdline-tools;latest` did.
+
+  Lives in `apps/mobile/android-core` (`README.md`, `versions.env`, `licenses/`) and `scripts/on-dev android-*`. Not
+  tested: inside a real app (its sandbox, loading the library by name), a device with 16 KB pages, a physical phone.
 
 ## Retrying a queued request without queueing it twice
 

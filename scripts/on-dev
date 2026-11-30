@@ -12,6 +12,14 @@
 #   and build it (fmt, format and lock cover it already).
 #   scripts/on-dev swift-test [args]   the mobile app's core Swift package (apps/mobile/core): swift test, in the
 #       swift:6.2 container (the host needs Docker, not a Swift toolchain)
+#   scripts/on-dev android-core [LINKING=static] [ANDROID_API=23]   the core's Kotlin facade (apps/mobile/android-core)
+#       cross-compiled for Android (arm64-v8a and x86_64) with the Swift SDK for Android, in a container built from its
+#       docker/Dockerfile at the versions in its versions.env; prints the libraries to ship, their sizes and JNI symbols
+#   scripts/on-dev android-test   the facade's Swift tests, then the facade built for Linux and called from a Kotlin
+#       test on a JVM
+#   scripts/on-dev android-fetch   copy what android-core and android-test built back to apps/mobile/android-core/out
+#       (then apps/mobile/android-core/scripts/android-device.sh runs the Kotlin test on an emulator or a phone)
+#   scripts/on-dev android-essentials   what the core uses that FoundationEssentials alone doesn't have
 #   scripts/on-dev sync     only copy the checkout there
 #   scripts/on-dev clean    delete this checkout's copy and target/ there
 #
@@ -28,13 +36,13 @@ hosts=${FLEETLAYER_DEV_HOST:-$(grep -v '^[[:space:]]*\(#\|$\)' "$dir/.dev-host" 
 [ -n "$hosts" ] || { echo "scripts/on-dev: set FLEETLAYER_DEV_HOST or write the build host to .dev-host" >&2; exit 2; }
 
 die() { echo "scripts/on-dev: $*" >&2; exit 1; }
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -gt 0 ] || usage
 cmd=$1; shift
 
 # Pick the host. A host whose heavy memory is '-' takes only light commands (fmt, check, clippy); heavy ones (build,
 # test, lock, sync, clean) go to the hosts that take them, picked the same way.
-case "$cmd" in fmt | format | check | clippy | swift-test) class=light ;; *) class=heavy ;; esac
+case "$cmd" in fmt | format | check | clippy | swift-test | android-core | android-test | android-essentials) class=light ;; *) class=heavy ;; esac
 candidates=$(printf '%s\n' "$hosts" | awk -v class="$class" 'class == "light" || $3 != "-"')
 [ -n "$candidates" ] || die "no build host in .dev-host takes $class commands"
 count=$(printf '%s\n' "$candidates" | wc -l)
@@ -74,7 +82,7 @@ run() {
   local slot
   slot=$(slot_helper)
   # fmt, check and clippy don't link: they take a light slot (more run at once); build and test take a heavy one.
-  case "$cmd" in fmt | format | check | clippy | swift-test) export FLEETLAYER_DEV_SLOT_CLASS=light ;; *) export FLEETLAYER_DEV_SLOT_CLASS=heavy ;; esac
+  case "$cmd" in fmt | format | check | clippy | swift-test | android-core | android-test | android-essentials) export FLEETLAYER_DEV_SLOT_CLASS=light ;; *) export FLEETLAYER_DEV_SLOT_CLASS=heavy ;; esac
   if [ -n "$slot" ]; then
     # Without a slot it doesn't build: unlimited builds are what the slots prevent. FLEETLAYER_DEV_SLOT=none skips it.
     slot_id=$(FLEETLAYER_LEASE_PID=$$ "$slot" acquire "fleetlayer on-dev $cmd ($(basename "$dir"))") || {
@@ -133,6 +141,17 @@ case $cmd in
       run cargo update -q --manifest-path "$m/Cargo.toml"; rsync -a "$host:$remote/$m/Cargo.lock" "$dir/$m/Cargo.lock"
     done ;;
   swift-test) sync; run docker run --rm --memory 6g --cpus 8 -v "$remote/apps/mobile/core:/w" -w /w swift:6.2 swift test "$@" ;;
+  # The image is built on the host from the Dockerfile (cached after the first time), at the versions in
+  # versions.env; .build and out/ stay in the checkout's copy there. Only android-core needs the Android SDK and NDK.
+  android-core | android-test | android-essentials) sync
+    target=jvm; [ "$cmd" = android-core ] && target=android
+    versions=$(sed -n 's/^\([A-Z_]*=.*\)$/--build-arg \1/p' "$dir/apps/mobile/android-core/versions.env")
+    # shellcheck disable=SC2086
+    run docker build -q $versions --target "$target" -t "fleetlayer-android-core-$target" apps/mobile/android-core/docker
+    run docker run --rm --memory 6g --cpus 8 -v "$remote/apps/mobile:/w" -w /w/android-core "fleetlayer-android-core-$target" "scripts/$cmd.sh" "$@" ;;
+  # What android-core and android-test built (the libraries per ABI, the Kotlin test's jar), copied back for a run
+  # on an emulator or a phone.
+  android-fetch) rsync -a --delete "$host:$remote/apps/mobile/android-core/out/" "$dir/apps/mobile/android-core/out/" ;;
   clean) ssh "$host" "rm -rf '$remote'" ;;
   *) die "unknown command $cmd" ;;
 esac

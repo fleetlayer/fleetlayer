@@ -1,6 +1,7 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
+// An Android app's HTTP is Kotlin's: FoundationNetworking (libcurl, and the TLS library it needs) stays out of it.
+#if canImport(FoundationNetworking) && !os(Android)
     import FoundationNetworking
 #endif
 
@@ -18,23 +19,30 @@ public struct APIRequest: Equatable, Sendable {
         self.body = body
     }
 
-    /// The request for a control plane at `base`, as the device with this token.
-    public func urlRequest(base: URL, token: String) -> URLRequest {
+    /// Its address at a control plane at `base`.
+    public func url(base: URL) -> URL {
         var parts = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
             parts.queryItems = query
             // URLComponents leaves "+" as it is, and a server reads it as a space.
             parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
-        var request = URLRequest(url: parts.url!)
-        request.httpMethod = method
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        if let body {
-            request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
-        return request
+        return parts.url!
     }
+
+    #if !os(Android)
+        /// The request for a control plane at `base`, as the device with this token.
+        public func urlRequest(base: URL, token: String) -> URLRequest {
+            var request = URLRequest(url: url(base: base))
+            request.httpMethod = method
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if let body {
+                request.httpBody = body
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            return request
+        }
+    #endif
 }
 
 extension APIRequest {

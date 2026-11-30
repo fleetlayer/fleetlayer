@@ -136,3 +136,25 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The Android build of the mobile app's core (apps/mobile/android-core) isn't in this repository as a binary, but an
+Android app built from it ships these libraries with it, unmodified, at the versions in
+apps/mobile/android-core/versions.env. Each one's licence text is in apps/mobile/android-core/licenses/:
+
+- The Swift standard library and runtime, with its concurrency, string processing, observation and synchronization
+  libraries (https://github.com/swiftlang/swift, https://github.com/swiftlang/swift-experimental-string-processing):
+  Apache License 2.0 with the Runtime Library Exception (licenses/swift.txt).
+- Foundation (https://github.com/swiftlang/swift-foundation and https://github.com/swiftlang/swift-corelibs-foundation):
+  Apache License 2.0 with the Runtime Library Exception (licenses/swift-foundation.txt,
+  licenses/swift-corelibs-foundation.txt).
+- ICU 76.1, as packaged by https://github.com/swiftlang/swift-foundation-icu (Apache License 2.0 with the Runtime
+  Library Exception, licenses/swift-foundation.txt). ICU itself (https://github.com/unicode-org/icu, Copyright
+  2016-2024 Unicode, Inc.) is under the Unicode License v3, and carries third-party data and code under the licences
+  listed with it (licenses/icu.txt).
+- libdispatch and its Blocks runtime (https://github.com/swiftlang/swift-corelibs-libdispatch): Apache License 2.0
+  with the Runtime Library Exception (licenses/swift-corelibs-libdispatch.txt).
+- libc++ from the Android NDK (https://github.com/llvm/llvm-project): Apache License 2.0 with LLVM Exceptions
+  (licenses/libcxx.txt).
+
+Its Kotlin side (apps/mobile/android-core/kotlin) depends on kotlinx.serialization and kotlinx.coroutines
+(https://github.com/Kotlin, Apache License 2.0), used unmodified as libraries.
