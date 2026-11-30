@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.21 (1 December 2026)
+
 - **A message with pictures says just `Picture:` before them,** not `Picture (kept for 30 days):`: how long they're
   kept is in the fleetlayer skill, not repeated in every message.
 - **Subscriptions that start their session.** `fleetlayer subscribe <channel> --subject <s> --start [--cwd <folder>]`:
