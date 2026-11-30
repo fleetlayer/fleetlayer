@@ -438,7 +438,7 @@ private struct QueuedView: View {
                 }
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 17))
                 .contextMenu {
-                    if let id, images.isEmpty {
+                    if let id, images.isEmpty, session.queueCanBeEdited {
                         Button("Edit", systemImage: "pencil") {
                             Task { problem = await model.edit(id, in: session, shown: text) }
                         }
@@ -447,7 +447,7 @@ private struct QueuedView: View {
                 // On the message alone: on the whole row it hid Send now from VoiceOver.
                 .accessibilityLabel("Queued: \(text)")
             }
-            if last, session.status == .working {
+            if last, session.status == .working, session.queueCanBeSentNow {
                 Button("Send now") {
                     sending = true
                     Task {
@@ -531,7 +531,7 @@ private struct Composer: View {
                 .padding(.top, 6)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                if Outgoing.offered(by: model.fleet.nodes.first { $0.name == session.node }?.version) {
+                if session.takesPictures ?? Outgoing.offered(by: model.fleet.nodes.first { $0.name == session.node }?.version) {
                     Menu {
                         Button("Photo Library", systemImage: "photo.on.rectangle") { picking = true }
                         if Camera.there { Button("Take Photo", systemImage: "camera") { camera = true } }
@@ -544,9 +544,17 @@ private struct Composer: View {
                     .accessibilityLabel("Add a picture")
                     .padding(.bottom, MessageField.under)
                 }
-                MessageField(text: $draft)
-                    .background { RoundedRectangle(cornerRadius: 19).fill(.fill.tertiary).padding(.bottom, MessageField.under) }
-                if session.status == .working {
+                if session.takesMessages {
+                    MessageField(text: $draft)
+                        .background { RoundedRectangle(cornerRadius: 19).fill(.fill.tertiary).padding(.bottom, MessageField.under) }
+                } else {
+                    // Its node can't type into this kind of session yet: said here, not found out by a refused message.
+                    Text("Messages go to this session from its terminal.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                        .padding(.bottom, MessageField.under)
+                }
+                if session.status == .working, session.canBeStopped {
                     Button {
                         stopping = true
                         stopProblem = nil
@@ -576,6 +584,8 @@ private struct Composer: View {
                     Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
                 }
                 .disabled(!sendable)
+                .opacity(session.takesMessages ? 1 : 0)
+                .accessibilityHidden(!session.takesMessages)
                 .accessibilityLabel("Send")
                 .padding(.bottom, MessageField.under)
             }
@@ -850,6 +860,7 @@ private struct PromptView: View {
         if single {
             ForEach(options) { option in
                 Button {
+                    guard session.promptsCanBeAnswered else { return }
                     sending = true
                     Task {
                         problem = await model.answer(session, prompt: prompt, [PromptAnswer(pick: option.n)])
@@ -871,7 +882,10 @@ private struct PromptView: View {
                 }
                 .buttonStyle(.plain)
                 .opacity(sending ? 0.5 : 1)
-                .disabled(sending)
+                .disabled(sending || !session.promptsCanBeAnswered)
+            }
+            if !session.promptsCanBeAnswered, !options.isEmpty {
+                Text("Answer this one in its terminal.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }

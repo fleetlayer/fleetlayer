@@ -293,6 +293,14 @@ nonisolated enum Demo {
                 deploy["meta"] = meta
             }
             sessions.append(deploy)
+            // One on a harness the node can read and stop but not type into.
+            var review = session("server", "review", "working", names.count + 3, 45)
+            if var meta = review["meta"] as? [String: Any] {
+                meta["harness"] = "pi"
+                meta["capabilities"] = ["interrupt": true, "prompts": ["kinds": ["question"]], "transcript": true]
+                review["meta"] = meta
+            }
+            sessions.append(review)
             return [
                 "etag": "e\(rev)",
                 "nodes": [

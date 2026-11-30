@@ -271,6 +271,17 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(field.value as? String, "for the first fleet", "the draft didn't come back with its fleet")
     }
 
+    func testASessionThatCantBeTypedIntoSaysSoAndCanStillBeStopped() {
+        app.navigationBars.buttons.firstMatch.tap()
+        let row = app.staticTexts["review"]
+        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(text("from its terminal").waitForExistence(timeout: 4), "nothing says it takes no messages")
+        XCTAssertFalse(app.textViews.firstMatch.exists, "a message box is offered for a session that takes none")
+        XCTAssertFalse(app.buttons["Add a picture"].exists)
+        XCTAssertTrue(app.buttons["Stop"].exists, "a working session that can be stopped has no Stop")
+    }
+
     func testClaudeUsageShowsEachAccountsAllowances() {
         app.navigationBars.buttons.firstMatch.tap()
         app.tabBars.buttons["Usage"].tap()

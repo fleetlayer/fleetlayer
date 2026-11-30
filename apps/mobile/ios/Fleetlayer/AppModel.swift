@@ -367,7 +367,7 @@ final class AppModel {
 
     /// Asks which agents a session started; keeps the last answer when this one fails.
     func loadSubagents(_ session: Session) async {
-        guard let client, let list = try? await client.subagents(session.address) else { return }
+        guard session.listsSubagents, let client, let list = try? await client.subagents(session.address) else { return }
         if subagents[session.id] != list { subagents[session.id] = list }
     }
 

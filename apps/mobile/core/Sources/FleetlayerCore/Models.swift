@@ -50,6 +50,8 @@ public struct Session: Equatable, Sendable, Identifiable {
     public var mark: SessionMark
     /// What's typed ahead in it and not yet taken in, oldest first; nil when its harness doesn't say.
     public var queued: [QueuedMessage]?
+    /// What its node would carry out for it; nil from a node that doesn't say yet (before 0.4.22).
+    public var capabilities: Capabilities?
 
     public var id: String { "\(sessionId)@\(node)" }
     /// The name a person knows it by: its tab, its title, or the start of its ID.
@@ -62,7 +64,7 @@ public struct Session: Equatable, Sendable, Identifiable {
         node: String, sessionId: String, title: String? = nil, cwd: String? = nil, harness: String? = nil,
         tab: String? = nil, order: Int? = nil, status: Status = .unknown, statusChangedAt: String? = nil,
         running: Bool = true, prompt: BlockedPrompt? = nil, summary: String? = nil, mark: SessionMark = .init(),
-        queued: [QueuedMessage]? = nil
+        queued: [QueuedMessage]? = nil, capabilities: Capabilities? = nil
     ) {
         self.node = node
         self.sessionId = sessionId
@@ -78,7 +80,68 @@ public struct Session: Equatable, Sendable, Identifiable {
         self.summary = summary
         self.mark = mark
         self.queued = queued
+        self.capabilities = capabilities
     }
+}
+
+/// What a session's node would carry out for it, by its harness, its session manager and the node's settings. A member
+/// that's missing, or false, isn't supported.
+public struct Capabilities: Decodable, Equatable, Sendable {
+    public struct Say: Decodable, Equatable, Sendable {
+        /// What happens to a message said while it works: it waits its turn, it's taken in at once, or it's refused.
+        public enum WhileWorking: String, Decodable, Sendable {
+            case queue, steer, wait
+            public init(from decoder: Decoder) throws {
+                self = WhileWorking(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .wait
+            }
+        }
+        public struct Pictures: Decodable, Equatable, Sendable {
+            public var max: Int?
+            public var maxBytes: Int?
+            public var totalBytes: Int?
+            public var types: [String]?
+        }
+        public var whileWorking: WhileWorking?
+        public var multiline: Bool?
+        public var pictures: Pictures?
+    }
+    public struct Queue: Decodable, Equatable, Sendable {
+        public var edit: Bool?
+        public var sendNow: Bool?
+    }
+    public struct Prompts: Decodable, Equatable, Sendable {
+        public struct Answer: Decodable, Equatable, Sendable {
+            public var multiSelect: Bool?
+            public var multiQuestion: Bool?
+            public var other: Bool?
+        }
+        public var kinds: [String]?
+        /// Missing: its prompts are shown, and answered in its terminal.
+        public var answer: Answer?
+    }
+    public var say: Say?
+    public var queue: Queue?
+    public var interrupt: Bool?
+    public var prompts: Prompts?
+    public var commands: Bool?
+    public var subagents: Bool?
+    public var transcript: Bool?
+}
+
+extension Session {
+    // With no capabilities at all (an older node) each of these answers as the app always behaved.
+
+    /// Whether a message can be said to it from here.
+    public var takesMessages: Bool { capabilities.map { $0.say != nil } ?? true }
+    /// Whether pictures can go with a message; nil when its node doesn't say, and its version decides.
+    public var takesPictures: Bool? { capabilities.map { $0.say?.pictures != nil } }
+    public var canBeStopped: Bool { capabilities.map { $0.interrupt == true } ?? true }
+    public var queueCanBeEdited: Bool { capabilities.map { $0.queue?.edit == true } ?? true }
+    public var queueCanBeSentNow: Bool { capabilities.map { $0.queue?.sendNow == true } ?? true }
+    /// Whether its prompts can be answered from here, or only read.
+    public var promptsCanBeAnswered: Bool { capabilities.map { $0.prompts?.answer != nil } ?? true }
+    public var listsSubagents: Bool { capabilities.map { $0.subagents == true } ?? true }
+    public var hasTranscript: Bool { capabilities.map { $0.transcript == true } ?? true }
 }
 
 /// A message waiting in a working session until the agent takes it in.
@@ -101,7 +164,7 @@ public struct QueuedMessage: Codable, Equatable, Sendable {
 extension Session: Decodable {
     private enum Keys: String, CodingKey { case node, sessionId, title, cwd, meta, summary, mark, ended }
     private enum MetaKeys: String, CodingKey {
-        case harness, tab, order, status, statusChangedAt, running, prompt, queued
+        case harness, tab, order, status, statusChangedAt, running, prompt, queued, capabilities
     }
     private enum SummaryKeys: String, CodingKey { case text, line, summary }
 
@@ -135,6 +198,7 @@ extension Session: Decodable {
             running = (try m.decodeIfPresent(Bool.self, forKey: .running) ?? true) && !ended
             prompt = (try? m.decodeIfPresent(BlockedPrompt.self, forKey: .prompt)) ?? nil
             queued = (try? m.decodeIfPresent([QueuedMessage].self, forKey: .queued)) ?? nil
+            capabilities = (try? m.decodeIfPresent(Capabilities.self, forKey: .capabilities)) ?? nil
         } else {
             harness = nil
             tab = nil
@@ -143,6 +207,7 @@ extension Session: Decodable {
             statusChangedAt = nil
             running = !ended
             prompt = nil
+            capabilities = nil
         }
     }
 }

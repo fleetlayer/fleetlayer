@@ -75,6 +75,28 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
 }
 
 @Suite struct WhatAMessageSays {
+    @Test func aSessionSaysWhatCanBeDoneWithIt() throws {
+        func session(_ meta: String) throws -> Session {
+            try JSONDecoder().decode(Session.self, from: Data(#"{"node":"n","sessionId":"s","meta":{\#(meta)}}"#.utf8))
+        }
+        // A node that doesn't say: everything as the app always behaved, and its version decides about pictures.
+        let old = try session(#""status":"idle""#)
+        #expect(old.takesMessages && old.canBeStopped && old.queueCanBeEdited && old.promptsCanBeAnswered && old.listsSubagents)
+        #expect(old.takesPictures == nil)
+        // One that says everything.
+        let full = try session(
+            #""capabilities":{"say":{"whileWorking":"queue","multiline":true,"pictures":{"max":4}},"queue":{"edit":true,"sendNow":true},"interrupt":true,"prompts":{"kinds":["question"],"answer":{"other":true}},"subagents":true,"transcript":true}"#)
+        #expect(full.takesMessages && full.takesPictures == true && full.queueCanBeSentNow && full.promptsCanBeAnswered && full.hasTranscript)
+        #expect(full.capabilities?.say?.whileWorking == .queue)
+        // One that can only be read and stopped: what's missing isn't offered.
+        let read = try session(#""capabilities":{"interrupt":true,"prompts":{"kinds":["question"]},"transcript":true}"#)
+        #expect(!read.takesMessages && read.takesPictures == false && !read.queueCanBeEdited && !read.promptsCanBeAnswered && !read.listsSubagents)
+        #expect(read.canBeStopped && read.hasTranscript)
+        // Nothing at all, and a word this version doesn't know.
+        #expect(try !session(#""capabilities":{}"#).canBeStopped)
+        #expect(try session(#""capabilities":{"say":{"whileWorking":"later"}}"#).capabilities?.say?.whileWorking == .wait)
+    }
+
     @Test func aPermissionPromptSaysWhatItWouldRun() throws {
         let json = """
             {"id":"p1","kind":"permission","tool":{"name":"Bash","input":{"command":"cd docs && make\\nls","description":"Build the docs"}},
