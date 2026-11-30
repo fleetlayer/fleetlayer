@@ -2707,6 +2707,8 @@ pub(crate) mod tests {
         let r = share_req(&app, "/_/share/personal/2026-11-27-qa/unshare", &bob, Some(&bob_tok), "").await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         assert!(app.shares.as_ref().unwrap().for_page("personal", "2026-11-27-qa").is_some());
+    }
+
     /// A fleet the chat can't read for two minutes is a problem on `/healthz`, and a read that works clears it.
     #[tokio::test]
     async fn a_fleet_the_chat_cant_read_shows_on_healthz() {
