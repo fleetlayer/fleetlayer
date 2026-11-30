@@ -49,6 +49,8 @@ public struct Session: Equatable, Sendable, Identifiable {
     /// The latest summary line, when the fleet makes them.
     public var summary: String?
     public var mark: SessionMark
+    /// What's typed ahead in it and not yet taken in, oldest first; nil when its harness doesn't say.
+    public var queued: [QueuedMessage]?
 
     public var id: String { "\(sessionId)@\(node)" }
     /// The name a person knows it by: its tab, its title, or the start of its ID.
@@ -60,7 +62,8 @@ public struct Session: Equatable, Sendable, Identifiable {
     public init(
         node: String, sessionId: String, title: String? = nil, cwd: String? = nil, harness: String? = nil,
         tab: String? = nil, order: Int? = nil, status: Status = .unknown, statusChangedAt: String? = nil,
-        running: Bool = true, prompt: BlockedPrompt? = nil, summary: String? = nil, mark: SessionMark = .init()
+        running: Bool = true, prompt: BlockedPrompt? = nil, summary: String? = nil, mark: SessionMark = .init(),
+        queued: [QueuedMessage]? = nil
     ) {
         self.node = node
         self.sessionId = sessionId
@@ -75,13 +78,28 @@ public struct Session: Equatable, Sendable, Identifiable {
         self.prompt = prompt
         self.summary = summary
         self.mark = mark
+        self.queued = queued
+    }
+}
+
+/// A message waiting in a working session until the agent takes it in.
+public struct QueuedMessage: Codable, Equatable, Sendable {
+    public var text: String
+    public var at: String?
+    /// `person:<handle>` when Fleetlayer typed it for someone; nil when it was typed in the terminal.
+    public var from: String?
+
+    public init(text: String, at: String? = nil, from: String? = nil) {
+        self.text = text
+        self.at = at
+        self.from = from
     }
 }
 
 extension Session: Decodable {
     private enum Keys: String, CodingKey { case node, sessionId, title, cwd, meta, summary, mark, ended }
     private enum MetaKeys: String, CodingKey {
-        case harness, tab, order, status, statusChangedAt, running, prompt
+        case harness, tab, order, status, statusChangedAt, running, prompt, queued
     }
     private enum SummaryKeys: String, CodingKey { case text, line, summary }
 
@@ -114,6 +132,7 @@ extension Session: Decodable {
             statusChangedAt = try m.decodeIfPresent(String.self, forKey: .statusChangedAt)
             running = (try m.decodeIfPresent(Bool.self, forKey: .running) ?? true) && !ended
             prompt = (try? m.decodeIfPresent(BlockedPrompt.self, forKey: .prompt)) ?? nil
+            queued = (try? m.decodeIfPresent([QueuedMessage].self, forKey: .queued)) ?? nil
         } else {
             harness = nil
             tab = nil

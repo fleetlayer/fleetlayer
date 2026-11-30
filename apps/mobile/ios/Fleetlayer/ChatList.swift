@@ -7,6 +7,7 @@ import UIKit
 /// while the reader is there, and keep the reader's place when older history arrives above or new messages below.
 struct ChatList<Cell: View>: UIViewRepresentable {
     let entries: [ChatEntry]
+    var animated = true
     /// The reader is near the top: older history is wanted.
     let nearTop: () -> Void
     @ViewBuilder let cell: (ChatEntry) -> Cell
@@ -76,7 +77,7 @@ struct ChatList<Cell: View>: UIViewRepresentable {
 
             if view.pinned {
                 // At the bottom: stay there. A new message slides in; anything else just appears.
-                source.apply(snapshot, animatingDifferences: grewAtEnd && view.window != nil)
+                source.apply(snapshot, animatingDifferences: grewAtEnd && parent.animated && view.window != nil)
                 view.setNeedsLayout()
                 return
             }

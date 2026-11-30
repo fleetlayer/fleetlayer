@@ -1,0 +1,185 @@
+import FleetlayerCore
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationStack {
+            Form {
+                Section {
+                    NavigationLink("Status marks") { MarkSettings() }
+                    Toggle("Expand tool calls", isOn: $model.settings.expandTools)
+                    Toggle("Disable all animations", isOn: $model.settings.still)
+                }
+                Section {
+                    Button("Disconnect", role: .destructive) { model.disconnect() }
+                } footer: {
+                    if let c = model.connection { Text("\(c.handle) · \(c.address.host() ?? "")") }
+                }
+            }
+            .navigationTitle("Settings")
+        }
+    }
+}
+
+/// How each status mark looks: a row per mark, drawn as it will be in the list.
+struct MarkSettings: View {
+    @Environment(AppModel.self) private var model
+    private static let marks: [(StatusMark, String)] = [
+        (.needsYou, "Needs you"), (.working, "Working"), (.justFinished, "Just finished"), (.unread, "Unread"),
+        (.read, "Read"), (.mutedIdle, "Muted or idle"),
+    ]
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                ForEach(Self.marks, id: \.1) { mark, name in
+                    NavigationLink {
+                        MarkColour(mark: mark, name: name)
+                    } label: {
+                        HStack(spacing: 12) {
+                            MarkView(mark: mark, size: 12)
+                            Text(name)
+                        }
+                    }
+                }
+            }
+            Section("Working") {
+                Picker("Working", selection: $model.settings.working) {
+                    Text("Pulse").tag(WorkingStyle.pulse)
+                    Text("Dot").tag(WorkingStyle.dot)
+                }
+                .pickerStyle(.segmented)
+            }
+            Section("Just finished") {
+                Picker("Just finished", selection: $model.settings.justFinished) {
+                    Text("Off").tag(Double?.none)
+                    Text("1 min").tag(Double?.some(60))
+                    Text("5 min").tag(Double?.some(300))
+                    Text("15 min").tag(Double?.some(900))
+                }
+                .pickerStyle(.segmented)
+            }
+            if model.settings.colours != MarkColours() {
+                Section {
+                    Button("Reset colours") { model.settings.colours = MarkColours() }
+                }
+            }
+        }
+        .navigationTitle("Status marks")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// One mark's colour: a grid to pick from, or any colour at all.
+private struct MarkColour: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var scheme
+    let mark: StatusMark
+    let name: String
+
+    var body: some View {
+        let current = model.settings.colour(of: mark, dark: scheme == .dark)
+        let standard = MarkColours.standard(mark, working: model.settings.working, dark: scheme == .dark)
+        Form {
+            Section {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 6), spacing: 14) {
+                    ForEach([standard] + MarkColours.palette.filter { $0 != standard }, id: \.self) { colour in
+                        Button {
+                            set(colour == standard ? nil : colour)
+                        } label: {
+                            Circle().fill(Color(colour))
+                                .overlay { Circle().strokeBorder(.primary.opacity(0.15)) }
+                                .overlay {
+                                    if colour == current { Circle().strokeBorder(.primary, lineWidth: 2.5).padding(-5) }
+                                }
+                                .aspectRatio(1, contentMode: .fit)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(colour.description)
+                        .accessibilityAddTraits(colour == current ? .isSelected : [])
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+            Section {
+                ColorPicker(
+                    "Custom",
+                    selection: Binding(
+                        get: { Color(current) },
+                        set: { if let hex = HexColour($0) { set(hex == standard ? nil : hex) } }),
+                    supportsOpacity: false)
+            }
+        }
+        .navigationTitle(name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 8) {
+                    MarkView(mark: mark, size: 11)
+                    Text(name).font(.headline)
+                }
+            }
+        }
+    }
+
+    private func set(_ colour: HexColour?) {
+        switch mark {
+        case .needsYou: model.settings.colours.needsYou = colour
+        case .working: model.settings.colours[working: model.settings.working] = colour
+        case .justFinished: model.settings.colours.justFinished = colour
+        case .unread: model.settings.colours.unread = colour
+        case .read: model.settings.colours.read = colour
+        case .mutedIdle, .stopped: model.settings.colours.mutedIdle = colour
+        }
+    }
+}
+
+extension HexColour {
+    init?(_ colour: Color) {
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        guard UIColor(colour).getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        let byte = { (v: CGFloat) in Int((min(max(v, 0), 1) * 255).rounded()) }
+        self.init(String(format: "#%02x%02x%02x", byte(r), byte(g), byte(b)))
+    }
+}
+
+/// The machines of the fleet and the nodes on each.
+struct MachinesView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let machines = Dictionary(grouping: model.fleet.nodes) { $0.machine ?? $0.name }
+        NavigationStack {
+            List {
+                ForEach(machines.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { machine in
+                    Section(machine) {
+                        ForEach(machines[machine] ?? []) { node in
+                            let count = model.fleet.sessions.count { $0.node == node.name }
+                            HStack(spacing: 10) {
+                                Circle().fill(node.online == false ? Color.secondary.opacity(0.4) : Color.green)
+                                    .frame(width: 9, height: 9)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(node.name)
+                                    Text([node.user, node.version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if node.online == false {
+                                    Text("Offline").font(.footnote).foregroundStyle(.secondary)
+                                } else if count > 0 {
+                                    Text("\(count)").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .overlay { if model.fleet.nodes.isEmpty { ContentUnavailableView("No machines", systemImage: "desktopcomputer") } }
+            .navigationTitle("Machines")
+        }
+    }
+}

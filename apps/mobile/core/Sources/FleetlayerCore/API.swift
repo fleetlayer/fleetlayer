@@ -101,6 +101,12 @@ extension APIRequest {
         return APIRequest(method: "POST", path: "v1/sessions/interrupt", body: json(Body(to: to)))
     }
 
+    /// Has a working session read what's queued in it now; its running work goes to the background.
+    public static func sendNow(_ to: String) -> APIRequest {
+        struct Body: Encodable { var to: String }
+        return APIRequest(method: "POST", path: "v1/sessions/send-now", body: json(Body(to: to)))
+    }
+
     public static func answer(_ to: String, prompt: String, answers: [PromptAnswer]) -> APIRequest {
         struct Body: Encodable {
             var to: String
@@ -247,6 +253,12 @@ public struct Client<T: Transport>: Sendable {
     /// Stops a working session's turn. `.conflict` when it isn't working, waits on a prompt or someone is typing in it.
     public func interrupt(_ to: String) async throws(APIError) -> Interrupted {
         return try await get(Acted.self, .interrupt(to)).done == "stopped" ? .stopped : .interrupted
+    }
+
+    /// Has a working session read what's queued in it now. `.conflict` when it isn't working, nothing is queued, it
+    /// waits on a prompt or someone is typing in it.
+    public func sendNow(_ to: String) async throws(APIError) {
+        _ = try await raw(.sendNow(to))
     }
 
     public func answer(_ to: String, prompt: String, answers: [PromptAnswer]) async throws(APIError) {

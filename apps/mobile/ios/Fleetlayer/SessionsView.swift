@@ -140,12 +140,7 @@ private struct ViewSheet: View {
                     choice("Alphabetical", order == .alphabetical) { order = .alphabetical }
                 }
                 Section {
-                    Button("Disconnect", role: .destructive) {
-                        model.disconnect()
-                        dismiss()
-                    }
-                } footer: {
-                    if let c = model.connection { Text("\(c.handle) · \(c.address.host() ?? "")") }
+                    NavigationLink("Status marks") { MarkSettings() }
                 }
             }
             .navigationTitle("View")

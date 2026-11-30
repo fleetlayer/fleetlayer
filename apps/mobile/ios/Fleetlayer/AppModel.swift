@@ -187,6 +187,18 @@ final class AppModel {
         }
     }
 
+    /// Has a working session read what's queued in it now.
+    func sendNow(_ session: Session) async -> String? {
+        guard let client else { return nil }
+        do {
+            try await client.sendNow(session.address)
+            return nil
+        } catch {
+            if case .conflict = error { return "It can't take it right now." }
+            return error.isTemporary ? "Couldn't reach the session. Try again." : "Not allowed."
+        }
+    }
+
     // MARK: Outbox
 
     func say(_ text: String, to session: Session) {
@@ -251,6 +263,8 @@ struct ChatEntry: Identifiable, Equatable {
         /// A message sent from here that the session's timeline doesn't show yet, with where it is in the outbox
         /// (nil: sent).
         case mine(SentMessage, OutboxMessage.State?)
+        /// A message waiting in the working session until the agent takes it in; `last` carries Send now.
+        case queued(String, last: Bool)
         case prompt(BlockedPrompt)
         case working
         case older
@@ -359,7 +373,18 @@ extension AppModel {
         }
         let shown = Set(pairs.values)
         let waiting = Dictionary(outbox.pending(for: session.address).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        for message in mine where !shown.contains(message.id) {
+        // What's queued in the session, in its order; one sent from here keeps its own row.
+        var lines = session.queued ?? []
+        var ahead: [ChatEntry] = []
+        var queuedMine = Set<String>()
+        for (n, line) in lines.enumerated() {
+            let text = spoken(line.text)
+            let own = mine.first { !shown.contains($0.id) && !queuedMine.contains($0.id) && waiting[$0.id] == nil && $0.text == text }
+            if let own { queuedMine.insert(own.id) }
+            ahead.append(ChatEntry(id: own.map { "sent-\($0.id)" } ?? "queued-\(n)-\(line.at ?? "")", kind: .queued(text, last: n == lines.count - 1)))
+        }
+        lines = []
+        for message in mine where !shown.contains(message.id) && !queuedMine.contains(message.id) {
             // Sent and not in the timeline yet; one that never turns up there stops being shown after a while.
             guard waiting[message.id] != nil || message.at.timeIntervalSinceNow > -600 else { continue }
             out.append(ChatEntry(id: "sent-\(message.id)", kind: .mine(message, waiting[message.id]?.state)))
@@ -371,7 +396,7 @@ extension AppModel {
         }
         if let prompt = session.prompt { out.append(ChatEntry(id: "prompt-\(prompt.id)", kind: .prompt(prompt))) }
         if session.status == .working { out.append(ChatEntry(id: "working", kind: .working)) }
-        return out
+        return out + ahead
     }
 
     /// Forget sent messages the timelines have had for a while, and ones that were discarded.

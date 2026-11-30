@@ -60,6 +60,7 @@ private func body(_ request: APIRequest) -> String {
             body(.answer("planning@server", prompt: "p1", answers: [PromptAnswer(pick: 2), PromptAnswer(picks: [1, 3]), PromptAnswer(text: "later")]))
                 == #"{"answers":[{"pick":2},{"picks":[1,3]},{"text":"later"}],"prompt":"p1","to":"planning@server"}"#)
         #expect(APIRequest.interrupt("planning@server").path == "v1/sessions/interrupt" && body(.interrupt("planning@server")) == #"{"to":"planning@server"}"#)
+        #expect(APIRequest.sendNow("planning@server").path == "v1/sessions/send-now" && body(.sendNow("planning@server")) == #"{"to":"planning@server"}"#)
         #expect(body(.mark(planning, read: false)) == #"{"node":"server","read":false,"sessionId":"45be"}"#)
         #expect(body(.mark(planning, muted: true)) == #"{"muted":true,"node":"server","sessionId":"45be"}"#)
         #expect(body(.resume(planning)) == #"{"node":"server","sessionId":"45be"}"#)

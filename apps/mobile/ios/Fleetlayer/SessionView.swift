@@ -23,7 +23,7 @@ struct SessionView: View {
         let conversation = model.conversation(session)
         let entries = model.entries(session)
         let user = model.user(of: session)
-        return ChatList(entries: entries, nearTop: { Task { await model.older(session) } }) { entry in
+        return ChatList(entries: entries, animated: !model.settings.still, nearTop: { Task { await model.older(session) } }) { entry in
             EntryView(entry: entry, session: session, user: user, conversation: conversation, look: { looking = $0 })
                 .environment(model)
         }
@@ -39,6 +39,7 @@ struct SessionView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { composer(session) }
         .navigationTitle(session.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 7) {
@@ -173,6 +174,7 @@ private struct EntryView: View {
         switch entry.kind {
         case .row(let row): line(row)
         case .mine(let message, let state): MineView(message: message, state: state)
+        case .queued(let text, let last): QueuedView(session: session, text: text, last: last)
         case .prompt(let prompt): PromptView(session: session, prompt: prompt)
         case .working: WorkingLine()
         case .older:
@@ -283,6 +285,45 @@ private struct ItemView: View {
     }
 }
 
+/// A message waiting in a working session: an outline, not yet a bubble. The last one can be pushed in now.
+private struct QueuedView: View {
+    @Environment(AppModel.self) private var model
+    let session: Session
+    let text: String
+    let last: Bool
+    @State private var sending = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(text)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 17)
+                        .strokeBorder(.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                }
+            if last, session.status == .working {
+                Button("Send now") {
+                    sending = true
+                    Task {
+                        problem = await model.sendNow(session)
+                        sending = false
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(sending)
+            }
+            if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 44)
+        .accessibilityLabel("Queued: \(text)")
+    }
+}
+
 /// A message sent from this phone that the session hasn't shown yet: already in its place, with a quiet word under
 /// it only when something needs saying.
 private struct MineView: View {
@@ -322,9 +363,19 @@ private struct MineView: View {
 
 /// Shown under the conversation while the agent works: a word with a light passing across it.
 private struct WorkingLine: View {
+    @Environment(AppModel.self) private var model
     @State private var across = false
 
     var body: some View {
+        if model.settings.still {
+            Text("Working…").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            moving
+        }
+    }
+
+    private var moving: some View {
         Text("Working…")
             .font(.subheadline.weight(.medium))
             .foregroundStyle(.secondary)

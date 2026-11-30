@@ -13,10 +13,16 @@ struct FleetlayerApp: App {
                 if model.connection == nil {
                     ConnectView()
                 } else {
-                    SessionsView()
+                    TabView {
+                        SessionsView().tabItem { Label("Sessions", systemImage: "bubble.left.and.text.bubble.right") }
+                        MachinesView().tabItem { Label("Machines", systemImage: "desktopcomputer") }
+                        SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
+                    }
                 }
             }
             .environment(model)
+            .transaction { if model.settings.still { $0.animation = nil } }
+            .onChange(of: model.settings.still, initial: true) { _, still in UIView.setAnimationsEnabled(!still) }
         }
     }
 }
@@ -149,10 +155,15 @@ struct MarkView: View {
 }
 
 private struct Pulse: View {
+    @Environment(AppModel.self) private var model
     let colour: Color
     @State private var out = false
 
     var body: some View {
+        if model.settings.still { Circle().fill(colour) } else { breathing }
+    }
+
+    private var breathing: some View {
         Circle().fill(colour)
             // Subtle and slow: the dot breathes, nothing spins or flashes.
             .opacity(out ? 0.45 : 1)

@@ -18,9 +18,12 @@ public struct ViewSettings: Codable, Equatable, Sendable {
 
     /// Whether a run of tool calls starts open, one call a line.
     public var expandTools = false
+    /// Nothing moves: no pulse, no sheen, no sliding rows or screens. Apart from the system's Reduce Motion, which only
+    /// swaps large movement for a fade.
+    public var still = false
 
     private enum CodingKeys: String, CodingKey {
-        case grouping, order, mode, modes, justFinished, working, colours, expandTools
+        case grouping, order, mode, modes, justFinished, working, colours, expandTools, still
     }
 
     public init() {}
@@ -37,6 +40,7 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         working = read(.working, .pulse)
         colours = read(.colours, MarkColours())
         expandTools = read(.expandTools, false)
+        still = read(.still, false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -48,6 +52,7 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         try c.encode(working, forKey: .working)
         try c.encode(colours, forKey: .colours)
         try c.encode(expandTools, forKey: .expandTools)
+        try c.encode(still, forKey: .still)
         // Written even when nil: a missing key means the default, a minute.
         if let justFinished {
             try c.encode(justFinished, forKey: .justFinished)
