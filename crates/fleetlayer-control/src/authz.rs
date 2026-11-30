@@ -61,6 +61,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::PAGES_OPEN, Some("write")),
     // `write` on `page:<space>/<folder>` for a reply, `read` for the history (`pages::chat`).
     (m::PAGES_CHAT, Some("write")),
+    // `share` on `page:<space>/<folder>` (`shares::from_session`).
+    (m::PAGES_SHARE, Some("share")),
     (m::SESSION_START, Some("start")),
     // `start` on the new session, and `read` on the old one when someone else hands it off (`handoffs::start`).
     (m::SESSION_HANDOFF, Some("start")),
@@ -848,7 +850,15 @@ async fn say_in(
             };
             return Ok(Some((say, vec![])));
         }
-        let d = p.decide_in(Some(scope), who, verb, target, reply).map_err(RpcError::internal)?;
+        let mut d = p.decide_in(Some(scope), who, verb, target, reply).map_err(RpcError::internal)?;
+        // Nothing decides it: a share may open it (a person's read of one page), never past a rule.
+        if d.unmatched
+            && let Some(why) =
+                crate::shares::opens(app, &p, scope, (who, verb, target)).await.map_err(RpcError::internal)?
+        {
+            d.allowed = true;
+            d.because = vec![why];
+        }
         let mut because = d.because.join(", ");
         // Inside a window, every decision names it, so the audit log shows what the window was used for.
         for (role, wid, ends) in crate::windows::open_for(&app.db, id, &p, who).await.map_err(RpcError::internal)? {
@@ -2005,6 +2015,7 @@ mod tests {
             m::PAGES_SPACES,
             m::PAGES_OPEN,
             m::PAGES_CHAT,
+            m::PAGES_SHARE,
             m::SESSION_START,
             m::SESSION_HANDOFF,
             m::HANDOFF_GET,

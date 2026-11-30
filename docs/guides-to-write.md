@@ -1381,3 +1381,22 @@ managers, machines that sleep.
   another process can follow or withdraw it by ID.
 - **Where it lives:** `plugins/leases/src/engine.rs` (`request_key`, `WAIT_GRACE`), `crates/fleetlayer-cli/src/lease.rs`,
   `docs/plugins/leases.md`.
+
+## A second control plane for a company, beside your own
+
+- **What:** someone already running Fleetlayer for themselves sets up a separate plane for their company (its own
+  people, policy, audit log, sign-in through the company's Google Workspace, pages on the company's domain), invites a
+  colleague, runs shared agent sessions both can chat to from their phones, and later joins the two planes
+  (federation). First done for a two-person company on a k3s VM it already ran, Dec 2026.
+- **How it's being solved:** the control plane as a k3s app (the release binary fetched and checksum-checked by an
+  init container, so no private registry is needed), and the plugins that must run under their own Unix users
+  (sign-in, pages, dashboard, Claude hub) plus the shared sessions on a separate small VM beside it, so no agent sits on
+  the machine holding the cluster's secrets. Everything tailnet only except two filtered tunnels (webhooks, pages shared
+  by link). Footguns so far: a phone's system Tailscale holds one tailnet at a time, so a person on two companies'
+  tailnets needs the app to connect to both itself; the tenant needs its slug before Google sign-in is configured
+  (`tenant rename default <slug>`); pushes into the new plane's pages work only from its own nodes until federation, so
+  a migration copies files onto the pages machine directly; `scripts/on-dev` takes its own build lease, so a session
+  that also holds one by hand deadlocks against itself. `node add` for a node that's already enrolled replaces its token, so a setup script must
+  skip nodes whose token it already stored, or the running node is locked out.
+- **Where the knowledge lives now:** the deployment's own runbook in the company's infrastructure repo; Fleetlayer's
+  guide to write: "A second control plane" (server-setup, sign-in, moving, phone), after the setup is finished.

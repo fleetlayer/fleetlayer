@@ -97,6 +97,9 @@ pub mod method {
     /// `fleetlayer pages chat`), after `write` (a reply) or `read` (the history) on `page:<space>/<folder>`.
     /// `PagesChat` → the pages plugin's answer.
     pub const PAGES_CHAT: &str = "link/pages_chat";
+    /// A session opens a page to a named person, ends that, or lists a page's shares (`fleetlayer pages share`).
+    /// `PagesShare` → `{share}`, `{pending, reason}`, `{ended}` or `{shares}`.
+    pub const PAGES_SHARE: &str = "link/pages_share";
     /// Control plane → node: pass a chat reply or history read to the pages plugin that hosts the space.
     /// `PagesChatServe` → the plugin's answer.
     pub const PAGES_CHAT_SERVE: &str = "link/pages_chat_serve";
@@ -706,6 +709,27 @@ pub struct PagesChat {
     /// The reply, Markdown. None reads the history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justification: Option<String>,
+}
+
+/// `link/pages_share`: a session shares a page with a person (`add`), stops (`remove`), or lists its shares (`list`).
+/// Decided as the session's `share` on `page:<space>/<folder>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagesShare {
+    /// `page:<space>/<folder>`.
+    pub to: String,
+    /// `add`, `remove` or `list`.
+    pub action: String,
+    /// The person's handle (`add`, `remove`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    /// RFC 3339: when the share ends by itself (`add`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// The calling session's name (its tab), or `-` for a shell.
+    pub caller: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
 }

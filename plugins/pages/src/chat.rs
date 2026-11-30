@@ -246,11 +246,11 @@ fn error_reason(body: &str) -> Option<String> {
     v["data"]["reason"].as_str().or(v["error"].as_str()).map(str::to_string)
 }
 
-/// An error answer's message: a JSON-RPC error's `message`, or the text.
+/// An error answer's message: a JSON-RPC error's `message`, the API's `error`, or the text.
 fn error_text(body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
-        .and_then(|v| v["message"].as_str().map(str::to_string))
+        .and_then(|v| v["message"].as_str().or(v["error"].as_str()).map(str::to_string))
         .unwrap_or_else(|| body.trim().chars().take(300).collect())
 }
 
@@ -341,6 +341,30 @@ impl Control {
     /// Resumes session `id` on `node` as the person `sub`.
     pub async fn resume(&self, sub: &str, node: &str, id: &str) -> Result<Value, String> {
         self.post("/v1/sessions/resume", sub, &json!({"node": node, "sessionId": id})).await.map_err(|(_, e)| e)
+    }
+
+    /// `GET path` as the person `sub` (`Fleetlayer-Person`): the JSON, or the HTTP status and why not.
+    pub async fn get_as(&self, path: &str, sub: &str) -> Result<Value, (u16, String)> {
+        let res = self
+            .http
+            .get(format!("{}{path}", self.url))
+            .bearer_auth(&self.token)
+            .header("Fleetlayer-Person", sub)
+            .send()
+            .await
+            .map_err(|e| (0, format!("the control plane didn't answer: {e}")))?;
+        let status = res.status().as_u16();
+        let text = res.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+        } else {
+            Err((status, error_text(&text)))
+        }
+    }
+
+    /// `POST path` as the person `sub`: the JSON (a 202's `pending` included), or the HTTP status and why not.
+    pub async fn post_as(&self, path: &str, sub: &str, body: &Value) -> Result<Value, (u16, String)> {
+        self.post(path, sub, body).await
     }
 
     /// Every node's sessions (`GET /v1/fleet`).

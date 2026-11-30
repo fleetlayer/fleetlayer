@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::App;
 
 /// A space or page name: lower-case letters, digits and hyphens.
-fn valid_name(s: &str) -> bool {
+pub(crate) fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 60
         && !s.starts_with('-')

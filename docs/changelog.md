@@ -32,6 +32,14 @@ Most releases need only the installer or a node's own update. These need more, o
   The control plane sends pictures only to a session that takes them, not to every node from v0.4.15.
 - **A message from the phone or a page to an agent Fleetlayer can't type into** (anything but Claude Code so far) is
   refused at once with the reason, instead of waiting as busy and never going in.
+- **Share a page with a person.** A private page can be opened to one named person of the fleet, the way a document is
+  shared: from the page's Share pane (People, beside Anyone with the link) or by an agent with `fleetlayer pages share
+  <space>/<folder> --with <handle> [--for 7d]` (`unshare`, `shares`). They sign in and read that page, and nothing else
+  in the space. `share` is a new verb of the access policy: people may share what they own, agents when a rule allows
+  it, and Fleetlayer's default `ask:` rules put each agent's share to its person. A share fills only the gap no rule
+  decides (a `deny` or `only` still refuses), lasts while its sharer may still share the page, is kept by the person's
+  ID, and is audited; `fleetlayer-control shares list|remove`, `GET|POST /v1/shares` and `link/pages_share`.
+  ([Shares](access-control.md#shares-one-page-opened-to-one-person))
 
 ## v0.4.21 (1 December 2026)
 

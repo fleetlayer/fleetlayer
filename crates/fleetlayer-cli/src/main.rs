@@ -601,6 +601,33 @@ enum PagesCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+    /// Open a page to a person (they sign in and read it; nothing else in the space), or extend a share. Prints the
+    /// page's address to send them. Your access rules decide; by default your person is asked first.
+    Share {
+        /// The page, `<space>/<folder>`.
+        page: String,
+        /// The person's handle.
+        #[arg(long)]
+        with: String,
+        /// How long it lasts (`1d`, `7d`, `30d`); default: until someone stops it.
+        #[arg(long = "for")]
+        hold: Option<String>,
+        /// Why, in one line (the person asked sees it, and the audit log keeps it). Default: $FLEETLAYER_WHY.
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
+    /// Stop sharing a page with a person.
+    Unshare {
+        /// The page, `<space>/<folder>`.
+        page: String,
+        #[arg(long)]
+        with: String,
+    },
+    /// Whom a page is shared with.
+    Shares {
+        /// The page, `<space>/<folder>`.
+        page: String,
+    },
     /// A page's chat so far, oldest first, with each quote in full and where it is in the page.
     Chat {
         /// The page, `<space>/<folder>`.
@@ -2235,6 +2262,45 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 println!("Posted in the chat of {page}.");
+            }
+        }
+        Command::Pages { command: PagesCommand::Share { page, with, hold, why } } => {
+            let until = match hold.as_deref() {
+                None => None,
+                Some(h) => Some(pages::until(h)?),
+            };
+            let v: Value = peer
+                .request(
+                    "node/pages_share",
+                    &json!({"page": page, "action": "add", "with": with, "until": until, "why": why, "caller": caller()}),
+                )
+                .await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else if let Some(id) = v["pending"].as_str() {
+                println!(
+                    "Waiting for your person to approve sharing {page} with {with} (request {id}). Run it again once they have."
+                );
+            } else {
+                println!("{}", pages::shared_text(&page, &v["share"]));
+            }
+        }
+        Command::Pages { command: PagesCommand::Unshare { page, with } } => {
+            let _: Value = peer
+                .request(
+                    "node/pages_share",
+                    &json!({"page": page, "action": "remove", "with": with, "caller": caller()}),
+                )
+                .await?;
+            println!("{page} is no longer shared with {with}.");
+        }
+        Command::Pages { command: PagesCommand::Shares { page } } => {
+            let v: Value =
+                peer.request("node/pages_share", &json!({"page": page, "action": "list", "caller": caller()})).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                print!("{}", pages::shares_text(&v));
             }
         }
         Command::Pages { command: PagesCommand::Chat { page, why } } => {

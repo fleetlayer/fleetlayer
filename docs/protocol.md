@@ -526,6 +526,12 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   done now; 403 when it isn't allowed, or send-now for a harness without the key.
 - `POST /v1/sessions/answer` `{to, prompt, answers}` answers a session's blocked prompt, checked as the person's
   `answer` on it and audited with what they picked; 409 when the prompt is gone.
+- `GET /v1/shares?to=page:<space>/<folder>` → `{shares, may_share}` (all of that page's shares for someone who may
+  share it, else only their own), `GET /v1/shares?with=me` → `{shares}` (the pages shared with them), `POST /v1/shares`
+  `{to, with, until?, why?}` → `{share}` or `{pending, reason}`, `POST /v1/shares/<id>/end` → `{ended}`, and `GET
+  /v1/shares/people?to=…` → `{people}` (whom they may open it to): opening one page to a named person, decided as
+  their `share` on it and audited ([Shares](access-control.md#shares-one-page-opened-to-one-person)). A share is
+  `{id, to, with: {id, handle, name}, by, at, until}`.
 - `POST /v1/sessions/mark` `{node, sessionId, read?, muted?}` → `{mark}`. `read: true` marks it read and `read:
   false` unread, each until the session next changes status; `muted` is for a long-running background session:
   never unread to them. With no mark, a session is unread when its status is `done` (a finished turn
@@ -609,8 +615,8 @@ added; `signin` is left out when the setting is absent, and is never worked out 
 five minutes.
 
 **Resuming, as the person.** `POST /v1/sessions/resume` `{node, sessionId}` resumes a stopped session by its ID for the
-person a delegate or `speak` token names (a `speak` token says and resumes as a person and reads the fleet, nothing
-else) (a page's chat does it when the person presses Resume). It's checked as their `start` and
+person a delegate or `speak` token names (a `speak` token says, resumes and shares pages as a person and reads the fleet,
+nothing else) (a page's chat does it when the person presses Resume). It's checked as their `start` and
 `read` on `<sessionId>@<node>` (a resume's target is the session ID, as for agents), limited like acting on a session,
 and audited as them; nothing is typed in, nobody is told when it's done, and the person isn't recorded as its parent. Answers like `link/session_start`:
 `{node, tab, address, sessionId, promptError}`.

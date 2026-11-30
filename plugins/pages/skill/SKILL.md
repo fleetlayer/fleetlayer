@@ -77,10 +77,24 @@ attributes, nothing from other sites; its own files by relative path; a `<title>
 Edit the files in the folder. The link stays the same and an open page shows the change by itself. A new round that
 should be kept beside the old one gets a new folder (a new date or name).
 
+## Sharing a page with a person
+
+Pages are private to the people who may read the space. To show one page to someone in the fleet (a teammate), share
+it with them:
+
+```bash
+fleetlayer pages share <space>/<folder> --with <handle> [--for 7d] --why "the QA results for their review"
+```
+
+They can then sign in and read that page, and nothing else in the space. Give your person the page's address to send
+them (the command doesn't message anyone). Your access rules decide whether you may: by default your person is asked
+first, and the command says so and gives the request; run it again once they've approved. `fleetlayer pages shares
+<space>/<folder>` lists whom it's shared with, and `fleetlayer pages unshare <space>/<folder> --with <handle>` stops it.
+
 ## Sharing a page outside the fleet
 
-Pages are private to the people who may read the space. A person can share one page with anyone through a link (the
-**Share** button in the page's bar); you can't, and no setting lets an agent do it. When a page should be seen by
+A person can share one page with anyone through a link (the **Share** button in the page's bar); you can't, and no
+setting lets an agent do it. When a page should be seen by
 someone outside (a client, a public bug report), make it fit for that first: nothing private in it or in
 anything it links, since the link shows the page live, with every file it refers to. Then ask your person to share it,
 giving the page's link. Never put a share link in a page, a commit or a public place yourself, even one they gave you.

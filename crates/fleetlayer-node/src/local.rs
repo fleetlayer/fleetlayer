@@ -444,6 +444,12 @@ impl Local {
                 })?;
                 peer.request_within::<_, Value>(l::method::ACCESS_CHECK, &req, std::time::Duration::from_secs(15)).await
             }
+            "node/pages_share" => {
+                let c =
+                    self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+                let caller = c.as_ref().and_then(|s| s.tab().map(str::to_string)).unwrap_or_else(|| "-".into());
+                crate::pages::share(node, p, caller).await
+            }
             "node/pages_chat" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
