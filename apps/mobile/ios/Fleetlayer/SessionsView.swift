@@ -193,6 +193,9 @@ struct SessionsView: View {
                 Text(model.viewProblem ?? "")
             }
             .navigationDestination(for: String.self) { SessionView(id: $0) }
+            // Set from the list, by where the person is going: the tabs come back as the conversation slides away,
+            // not after it has gone.
+            .toolbar(open.isEmpty ? .visible : .hidden, for: .tabBar)
             .sheet(item: $iconFor) { session in
                 let address = session.address
                 IconEditor(title: session.name, icon: model.view.icons[address]) { icon in

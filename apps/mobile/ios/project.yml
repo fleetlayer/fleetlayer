@@ -30,3 +30,21 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSFaceIDUsageDescription: Unlock Fleetlayer.
         TARGETED_DEVICE_FAMILY: "1"
+  FleetlayerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Fleetlayer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.mobile.uitests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Fleetlayer:
+    build:
+      targets:
+        Fleetlayer: all
+    test:
+      targets: [FleetlayerUITests]

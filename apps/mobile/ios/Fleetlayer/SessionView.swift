@@ -87,7 +87,6 @@ struct SessionView: View {
         }
         .navigationTitle(session.name)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 7) {

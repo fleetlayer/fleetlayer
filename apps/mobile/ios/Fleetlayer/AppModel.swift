@@ -251,6 +251,10 @@ final class AppModel {
     /// Has a working session read what's queued in it now.
     func sendNow(_ session: Session) async -> String? {
         guard let client else { return nil }
+        // Pressed before the message has reached the session: wait for it to get there first.
+        for _ in 0..<50 where !outbox.pending(for: session.address).isEmpty {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
         do {
             try await client.sendNow(session.address)
             return nil
@@ -564,6 +568,16 @@ extension AppModel {
         }
         if let prompt = session.prompt { out.append(ChatEntry(id: "prompt-\(prompt.id)", kind: .prompt(prompt))) }
         if session.status == .working { out.append(ChatEntry(id: "working", kind: .working)) }
+        // Send now sits under the last waiting message only, and is there as soon as the message is.
+        if !early.isEmpty {
+            ahead = ahead.map { entry in
+                if case .queued(let text, _) = entry.kind { return ChatEntry(id: entry.id, kind: .queued(text, last: false)) }
+                return entry
+            }
+            if case .queued(let text, _) = early[early.count - 1].kind {
+                early[early.count - 1] = ChatEntry(id: early[early.count - 1].id, kind: .queued(text, last: true))
+            }
+        }
         return out + ahead + early
     }
 

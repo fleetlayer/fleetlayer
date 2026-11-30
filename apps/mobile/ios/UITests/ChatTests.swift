@@ -1,0 +1,88 @@
+import XCTest
+
+/// The conversation screen, driven in the simulator against the made-up fleet (`-demo`).
+final class ChatTests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        let session = app.staticTexts["planning"]
+        XCTAssertTrue(session.waitForExistence(timeout: 15), "the sessions list never showed")
+        session.tap()
+        XCTAssertTrue(text("Answer 150.").waitForExistence(timeout: 10), "the conversation didn't open at its end")
+    }
+
+    private func text(_ part: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    private var field: XCUIElement { app.textViews.firstMatch }
+    private var latest: XCUIElement { app.buttons["Latest message"] }
+
+    private func onScreen(_ element: XCUIElement) -> Bool {
+        element.exists && app.windows.firstMatch.frame.intersects(element.frame) && element.frame.height > 0
+    }
+
+    func testSendingEmptiesTheBoxAndShowsTheMessageAtOnce() {
+        field.tap()
+        field.typeText("Is the cache warm?")
+        app.buttons["Send"].tap()
+        XCTAssertEqual(field.value as? String ?? "", "", "the sent text stayed in the box")
+        XCTAssertTrue(text("Is the cache warm?").waitForExistence(timeout: 1), "the sent message wasn't shown at once")
+        XCTAssertTrue(text("Done. You said: Is the cache warm?").waitForExistence(timeout: 6), "the answer never showed")
+        XCTAssertEqual(field.value as? String ?? "", "", "the sent text came back into the box")
+    }
+
+    func testATapInTheConversationPutsTheKeyboardAway() {
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        app.collectionViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "the keyboard stayed up")
+    }
+
+    func testTheButtonGoesAllTheWayToTheNewestMessage() {
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<4 { list.swipeDown(velocity: .fast) }
+        XCTAssertTrue(latest.waitForExistence(timeout: 3), "no button to go back to the newest message")
+        XCTAssertFalse(onScreen(text("Answer 150.")))
+        latest.tap()
+        let end = text("Answer 150.")
+        XCTAssertTrue(end.waitForExistence(timeout: 2))
+        // The last message ends above the message box, with nothing of it hidden.
+        XCTAssertLessThanOrEqual(end.frame.maxY, field.frame.minY, "the list stopped short of its end")
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 2), "the button stayed after reaching the end")
+    }
+
+    func testSendingWhileScrolledUpGoesBackToTheEnd() {
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<3 { list.swipeDown(velocity: .fast) }
+        XCTAssertTrue(latest.waitForExistence(timeout: 3))
+        field.tap()
+        field.typeText("Still there?")
+        app.buttons["Send"].tap()
+        let mine = text("Still there?")
+        XCTAssertTrue(mine.waitForExistence(timeout: 2))
+        XCTAssertLessThanOrEqual(mine.frame.maxY, field.frame.minY + 1, "the sent message isn't in view")
+    }
+
+    func testTheTabsAreHiddenInAConversationAndBackWithTheList() {
+        let tab = app.tabBars.buttons["Machines"]
+        XCTAssertFalse(tab.exists && tab.isHittable, "the tabs show inside a conversation")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(tab.waitForExistence(timeout: 1) && tab.isHittable, "the tabs came back late")
+    }
+
+    func testScrollingUpLoadsOlderMessages() {
+        let list = app.collectionViews.firstMatch
+        // The first page holds the last 96 items (asks 127 to 150); anything before came from an older page.
+        var found = false
+        for _ in 0..<40 where !found {
+            list.swipeDown(velocity: .fast)
+            found = text("(110)").exists
+        }
+        XCTAssertTrue(found, "older messages never loaded")
+    }
+}

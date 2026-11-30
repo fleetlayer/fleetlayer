@@ -34,6 +34,7 @@ struct ChatList<Cell: View>: UIViewRepresentable {
         // A tap anywhere in the conversation puts the keyboard away. Buttons and links under it still get the tap.
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
         tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
         view.addGestureRecognizer(tap)
         return view
     }
@@ -44,7 +45,7 @@ struct ChatList<Cell: View>: UIViewRepresentable {
         context.coordinator.jump(to: jump, in: view)
     }
 
-    final class Coordinator: NSObject, UICollectionViewDelegate {
+    final class Coordinator: NSObject, UICollectionViewDelegate, UIGestureRecognizerDelegate {
         var parent: ChatList
         private var source: UICollectionViewDiffableDataSource<Int, String>?
         private var held: [String: ChatEntry] = [:]
@@ -112,7 +113,12 @@ struct ChatList<Cell: View>: UIViewRepresentable {
         }
 
         @objc func tapped(_ tap: UITapGestureRecognizer) {
-            tap.view?.window?.endEditing(true)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+
+        /// Alongside the rows' own gestures, never instead of them or held back by them.
+        func gestureRecognizer(_ one: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
         }
 
         private var jumped = 0

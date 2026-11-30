@@ -1228,3 +1228,10 @@ managers, machines that sleep.
   `plugins/claude-code/src/queue.rs` (the queue from the transcript), `docs/protocol.md` ("Stop and send now",
   "Queued messages"), `docs/harnesses.md`. The guide to write: using Stop, queued messages and Send now from the
   phone and pages, and what each harness supports.
+
+- **Testing an iOS chat screen without a phone in hand.** An agent can compile and install an app but can't see or
+  touch the device, so every behaviour bug (text left in the input after send, a scroll that stops short, a tab bar
+  that comes back late) waited for the person to hit it. Solved with a made-up fleet served inside debug builds by a
+  `URLProtocol` (launch argument `-demo`: no control plane, no sign-in, saved state cleared) and XCUITest tests that
+  drive the conversation in the simulator. Lives in `apps/mobile/ios/Fleetlayer/Demo.swift` and
+  `apps/mobile/ios/UITests/`; run with `xcodebuild … -destination "id=<simulator>" test`.
