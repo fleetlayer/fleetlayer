@@ -33,6 +33,9 @@ public struct OutboxMessage: Codable, Equatable, Sendable, Identifiable {
     /// A try went out and no answer said what happened to it. Its words stay as they are until one does: the control
     /// plane may already hold this ID with them.
     public var unanswered = false
+    /// Why the last try didn't go through, when trying again later is right ("someone is typing in it"): shown under
+    /// a message that keeps waiting, so the person isn't left guessing.
+    public var waiting: String?
 
     public init(id: String, to: String, text: String, createdAt: Date, ifStatusChangedAt: String?, state: State = .queued) {
         self.id = id
@@ -52,8 +55,8 @@ public enum SendOutcome: Equatable, Sendable {
     /// The control plane says an earlier try's outcome isn't known (409 `outcome_unknown`): the person decides.
     case outcomeUnknown
     /// Nothing was typed and trying again later is right: the session is working, the node is offline, too many
-    /// requests. The ID is free again.
-    case tryLater
+    /// requests. The ID is free again. With the control plane's reason, when it gave one.
+    case tryLater(String?)
     /// No answer from the control plane (no connection, a timeout, a proxy's error). It may have the message: the
     /// same ID is sent again, and its answer says which.
     case noAnswer
@@ -75,9 +78,10 @@ public enum SendOutcome: Equatable, Sendable {
             case "moved_on": self = .movedOn
             case "outcome_unknown": self = .outcomeUnknown
             // Busy (it's working, or blocked on a prompt): nothing was typed.
-            default: self = .tryLater
+            default: self = .tryLater(text.isEmpty ? nil : String(text.prefix(200)))
             }
-        case 429, 503: self = .tryLater
+        case 503: self = .tryLater("its machine is offline")
+        case 429: self = .tryLater(nil)
         case 500..<600: self = .noAnswer
         default: self = .refused(text)
         }
@@ -123,10 +127,11 @@ public struct Outbox: Codable, Equatable, Sendable {
         case .sent: messages.removeAll { $0.id == id }
         case .movedOn: update(id) { $0.state = .held(.movedOn) }
         case .outcomeUnknown: update(id) { $0.state = .held(.outcomeUnknown) }
-        case .tryLater:
+        case .tryLater(let why):
             update(id) { m in
                 m.state = .queued
                 m.unanswered = false
+                m.waiting = why
             }
         case .noAnswer: update(id) { $0.state = .queued }
         case .refused(let why): update(id) { $0.state = .failed(why) }

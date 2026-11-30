@@ -43,7 +43,10 @@ public actor Sender<T: Transport> {
             let outcome = await client.say(message)
             outbox.record(message.id, outcome)
             await save(outbox)
-            if outcome == .tryLater || outcome == .noAnswer { later.insert(to) }
+            switch outcome {
+            case .tryLater, .noAnswer: later.insert(to)
+            default: break
+            }
         }
         return !later.isEmpty
     }

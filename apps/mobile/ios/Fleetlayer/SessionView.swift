@@ -6,12 +6,13 @@ struct SessionView: View {
     @Environment(AppModel.self) private var model
     let id: String
     @State private var looking: ToolRow?
-    @State private var stopping = false
     /// The subagent whose conversation is shown; nil: the session's own.
     @State private var agent: String?
     @State private var choosingAgent = false
-    @State private var stopProblem: String?
-    @FocusState private var typing: Bool
+    /// The reader has scrolled away from the newest message.
+    @State private var away = false
+    /// Raised to bring the list back to the newest message.
+    @State private var jump = 0
 
     var body: some View {
         if let session = model.session(id) {
@@ -27,7 +28,7 @@ struct SessionView: View {
         let entries = model.entries(session, agent: agent)
         let user = model.user(of: session)
         let agents = model.subagents[session.id] ?? []
-        return ChatList(entries: entries, animated: !model.settings.still, nearTop: { Task { await model.older(session, agent: agent) } }) { entry in
+        return ChatList(entries: entries, animated: !model.settings.still, away: $away, jump: jump, nearTop: { Task { await model.older(session, agent: agent) } }) { entry in
             EntryView(entry: entry, session: session, user: user, conversation: conversation, look: { looking = $0 })
                 .environment(model)
         }
@@ -53,11 +54,30 @@ struct SessionView: View {
                 }
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if away {
+                Button {
+                    jump += 1
+                } label: {
+                    Image(systemName: "chevron.down").font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 38, height: 38)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                }
+                .padding(.trailing, 12)
+                .padding(.bottom, 10)
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                .accessibilityLabel("Latest message")
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: away)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if !agents.isEmpty { agentBar(agents) }
                 // A subagent's conversation is only read.
-                if agent == nil { composer(session) }
+                if agent == nil { Composer(session: session).id(session.address) }
             }
             .background(.bar)
         }
@@ -115,66 +135,6 @@ struct SessionView: View {
         // The composer under it brings its own space above, so less below here keeps the line centred.
         .padding(.top, 11)
         .padding(.bottom, agent == nil ? 3 : 11)
-    }
-
-    @ViewBuilder
-    private func composer(_ session: Session) -> some View {
-        // Typed but not sent: the session's own, kept by the model so it's still here after leaving or a restart.
-        let key = session.address
-        let draft = model.drafts[key] ?? ""
-        let typed = Binding(get: { model.drafts[key] ?? "" }, set: { model.drafts[key] = $0.isEmpty ? nil : $0 })
-        let trouble = draft.isEmpty ? nil : Sayable.problem(draft)
-        VStack(alignment: .leading, spacing: 4) {
-            if let trouble, trouble != .empty {
-                Text(explain(trouble)).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
-            } else if let stopProblem {
-                Text(stopProblem).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message", text: typed, axis: .vertical)
-                    .lineLimit(1...6)
-                    .focused($typing)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 19))
-                if session.status == .working {
-                    Button {
-                        stopping = true
-                        stopProblem = nil
-                        Task {
-                            stopProblem = await model.stop(session)
-                            stopping = false
-                        }
-                    } label: {
-                        Image(systemName: "stop.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(.black)
-                            .frame(width: 38, height: 38)
-                            .background(Color(.systemGray), in: Circle())
-                    }
-                    .disabled(stopping)
-                    .accessibilityLabel("Stop")
-                }
-                Button {
-                    let text = draft
-                    model.drafts[key] = nil
-                    model.say(text, to: session)
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
-                }
-                .disabled(Sayable.problem(draft) != nil)
-                .accessibilityLabel("Send")
-            }
-            .padding(.horizontal, 12)
-        }
-        .padding(.vertical, 8)
-    }
-
-    private func explain(_ problem: SayProblem) -> String {
-        switch problem {
-        case .empty: ""
-        case .tooLong: "Too long to send."
-        case .unsayableCharacter: "It holds a character that can't be typed."
-        case .commandLine(let n): "Line \(n) starts with / or !, which would run as a command."
-        }
     }
 
     /// Keeps the conversation up to date while it's on screen: quickly while the session works, slowly otherwise.
@@ -448,6 +408,76 @@ private struct QueuedView: View {
     }
 }
 
+/// The message box. A view of its own, holding what's typed: a keystroke redraws this and nothing else, however long
+/// the conversation above it is.
+private struct Composer: View {
+    @Environment(AppModel.self) private var model
+    let session: Session
+    @State private var draft = ""
+    @State private var stopping = false
+    @State private var stopProblem: String?
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        let key = session.address
+        let trouble = draft.isEmpty ? nil : Sayable.problem(draft)
+        VStack(alignment: .leading, spacing: 4) {
+            if let trouble, trouble != .empty {
+                Text(explain(trouble)).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
+            } else if let stopProblem {
+                Text(stopProblem).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Message", text: $draft, axis: .vertical)
+                    .lineLimit(1...6)
+                    .focused($typing)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 19))
+                if session.status == .working {
+                    Button {
+                        stopping = true
+                        stopProblem = nil
+                        Task {
+                            stopProblem = await model.stop(session)
+                            stopping = false
+                        }
+                    } label: {
+                        Image(systemName: "stop.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(.black)
+                            .frame(width: 38, height: 38)
+                            .background(Color(.systemGray), in: Circle())
+                    }
+                    .disabled(stopping)
+                    .accessibilityLabel("Stop")
+                }
+                Button {
+                    let text = draft
+                    draft = ""
+                    model.say(text, to: session)
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
+                }
+                .disabled(Sayable.problem(draft) != nil)
+                .accessibilityLabel("Send")
+            }
+            .padding(.horizontal, 12)
+        }
+        .padding(.vertical, 8)
+        // Typed but not sent: the session's own, kept by the model so it's still here after leaving or a restart.
+        .onAppear { draft = model.drafts[key] ?? "" }
+        .onChange(of: draft) { model.drafts[key] = draft.isEmpty ? nil : draft }
+    }
+
+    private func explain(_ problem: SayProblem) -> String {
+        switch problem {
+        case .empty: ""
+        case .tooLong: "Too long to send."
+        case .unsayableCharacter: "It holds a character that can't be typed."
+        case .commandLine(let n): "Line \(n) starts with / or !, which would run as a command."
+        }
+    }
+}
+
 /// A message sent from this phone that the session hasn't shown yet: already in its place, with a quiet word under
 /// it only when something needs saying.
 private struct MineView: View {
@@ -459,7 +489,14 @@ private struct MineView: View {
         VStack(alignment: .trailing, spacing: 5) {
             Bubble(text: message.text)
             switch state {
-            case nil, .queued, .sending: EmptyView()
+            case nil: EmptyView()
+            case .queued, .sending:
+                // Still waiting after a while, and the control plane said why: said, so nobody is left guessing.
+                if let why = model.outbox.messages.first(where: { $0.id == message.id })?.waiting,
+                    message.at.timeIntervalSinceNow < -8
+                {
+                    Text("Not delivered yet: \(why)").font(.caption).foregroundStyle(.secondary)
+                }
             case .held(let why):
                 Text(why == .movedOn ? "The session moved on since you wrote this" : "It may or may not have been sent")
                     .font(.caption).foregroundStyle(.orange)

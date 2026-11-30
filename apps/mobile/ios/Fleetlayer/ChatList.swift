@@ -8,6 +8,10 @@ import UIKit
 struct ChatList<Cell: View>: UIViewRepresentable {
     let entries: [ChatEntry]
     var animated = true
+    /// Whether the reader has scrolled away from the newest message.
+    var away: Binding<Bool>?
+    /// Changes when the list should go back to the newest message.
+    var jump = 0
     /// The reader is near the top: older history is wanted.
     let nearTop: () -> Void
     @ViewBuilder let cell: (ChatEntry) -> Cell
@@ -31,6 +35,7 @@ struct ChatList<Cell: View>: UIViewRepresentable {
     func updateUIView(_ view: ChatCollectionView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.show(entries, in: view)
+        context.coordinator.jump(to: jump, in: view)
     }
 
     final class Coordinator: NSObject, UICollectionViewDelegate {
@@ -97,10 +102,31 @@ struct ChatList<Cell: View>: UIViewRepresentable {
             }
         }
 
+        private var jumped = 0
+        private var saidAway = false
+
+        /// Back to the newest message, and following it again.
+        func jump(to token: Int, in view: ChatCollectionView) {
+            guard token != jumped else { return }
+            jumped = token
+            view.pinned = true
+            view.setContentOffset(CGPoint(x: view.contentOffset.x, y: view.bottom), animated: parent.animated)
+            tell(away: false)
+        }
+
+        private func tell(away: Bool) {
+            guard away != saidAway, let binding = parent.away else { return }
+            saidAway = away
+            // Not in the middle of a view update.
+            DispatchQueue.main.async { binding.wrappedValue = away }
+        }
+
         func scrollViewDidScroll(_ scroll: UIScrollView) {
             guard let view = scroll as? ChatCollectionView else { return }
             // Only the reader's own finger decides whether the list follows new messages.
             if view.isTracking || view.isDragging || view.isDecelerating { view.pinned = view.atBottom }
+            // More than a screenful or so above the newest: somewhere worth a way back from.
+            tell(away: !view.pinned && view.contentOffset.y < view.bottom - 300)
             if view.contentOffset.y + view.adjustedContentInset.top < 900 { parent.nearTop() }
         }
 
@@ -116,7 +142,7 @@ final class ChatCollectionView: UICollectionView {
     /// height.
     var pinned = true
 
-    private var bottom: CGFloat {
+    var bottom: CGFloat {
         max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom)
     }
 
