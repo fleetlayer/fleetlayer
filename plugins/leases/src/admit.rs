@@ -5,7 +5,7 @@
 //!
 //! ```yaml
 //! admit:
-//!   machine: laptop          # whose capacity.host reading decides
+//!   machine: laptop          # whose capacity.host reading decides: its key (the hostname) or its node's name
 //!   node: laptop             # only trust that reading from this node (optional, recommended)
 //!   worst_state: busy        # ok or busy (default busy): strained and critical never admit
 //!   memory_free: 8G          # at least this available
@@ -191,16 +191,55 @@ fn too_old(r: &Value, fresh: SignedDuration, now: Timestamp) -> Option<String> {
     }
 }
 
+/// The capacity reading that decides for `a.machine`: the one keyed by that name, or else, when the machine is a
+/// node's name, the one machine that node reports (the capacity plugin keys its reading by hostname, which is often
+/// not the node's name). When there's none, the words say which machines do have readings.
+fn capacity_reading<'a>(a: &Admit, readings: &'a [Value]) -> Result<&'a Value, NoRoom> {
+    let m = &a.machine;
+    if let Some(r) = newest(readings, CAPACITY_KIND, m, a.node.as_deref()) {
+        return Ok(r);
+    }
+    let caps = || readings.iter().filter(|r| r["kind"].as_str() == Some(CAPACITY_KIND));
+    if a.node.as_ref().is_none_or(|n| n == m) {
+        let mut keys: Vec<&str> =
+            caps().filter(|r| r["node"].as_str() == Some(m)).filter_map(|r| r["key"].as_str()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        match keys[..] {
+            [key] => return Ok(newest(readings, CAPACITY_KIND, key, Some(m)).expect("a reading of that key")),
+            [] => {}
+            _ => {
+                return Err(NoRoom::Unknown(format!(
+                    "node {m} reports capacity for more than one machine ({}): name one as the kind's machine",
+                    keys.join(", ")
+                )));
+            }
+        }
+    }
+    let mut known: Vec<String> = caps()
+        .filter_map(|r| Some(format!("{} (node {})", r["key"].as_str()?, r["node"].as_str().unwrap_or("?"))))
+        .collect();
+    known.sort_unstable();
+    known.dedup();
+    let from = a.node.as_ref().map(|n| format!(" from node {n}")).unwrap_or_default();
+    Err(NoRoom::Unknown(if known.is_empty() {
+        format!(
+            "no capacity reading for {m}{from} (is the capacity plugin running there, and may the authority's node \
+             read it?)"
+        )
+    } else {
+        format!(
+            "no capacity reading for {m}{from}; machines with capacity readings: {} (the kind's machine is one of \
+             these, or its node's name)",
+            known.join(", ")
+        )
+    }))
+}
+
 /// Whether the kind may start a lease now: Ok, or why not, in words for the person and the agents waiting.
 pub fn room(a: &Admit, readings: &[Value], now: Timestamp) -> Result<(), NoRoom> {
     let m = &a.machine;
-    let from = a.node.as_ref().map(|n| format!(" from node {n}")).unwrap_or_default();
-    let r = newest(readings, CAPACITY_KIND, m, a.node.as_deref()).ok_or_else(|| {
-        NoRoom::Unknown(format!(
-            "no capacity reading for {m}{from} (is the capacity plugin running there, and may the authority's node \
-             read it?)"
-        ))
-    })?;
+    let r = capacity_reading(a, readings)?;
     if let Some(why) = too_old(r, a.fresh, now) {
         return Err(NoRoom::Unknown(format!("{m}'s capacity is unknown: {why}")));
     }
@@ -287,6 +326,48 @@ mod tests {
 
     fn short(s: &str) -> Result<(), NoRoom> {
         Err(NoRoom::Short(s.into()))
+    }
+
+    fn on(r: Value, key: &str, node: &str) -> Value {
+        let mut r = r;
+        r["key"] = json!(key);
+        r["node"] = json!(node);
+        r
+    }
+
+    #[test]
+    fn a_node_s_name_finds_the_one_machine_it_reports() {
+        let now = Timestamp::now();
+        let mut k = a();
+        k.presence = None;
+        (k.machine, k.node) = ("nathans-mac".into(), None);
+        // The capacity plugin keys by hostname; the node is named otherwise.
+        let mac = on(cap(now, "ok", 12, false), "macbook-pro-3", "nathans-mac");
+        let other = on(cap(now, "strained", 1, false), "pve", "pve");
+        assert_eq!(room(&k, &[other.clone(), mac.clone()], now), Ok(()));
+        // The same with the node named too.
+        k.node = Some("nathans-mac".into());
+        assert_eq!(room(&k, &[other.clone(), mac.clone()], now), Ok(()));
+        // A node reporting two machines is ambiguous.
+        let two = on(cap(now, "ok", 12, false), "vm-2", "nathans-mac");
+        let e = room(&k, &[mac.clone(), two], now).unwrap_err();
+        assert!(e.words().contains("more than one machine (macbook-pro-3, vm-2)"), "{e:?}");
+        // A name that's neither a reading's machine nor a node says which machines there are.
+        k.machine = "laptop".into();
+        k.node = None;
+        let e = room(&k, &[other, mac], now).unwrap_err();
+        assert_eq!(
+            e,
+            NoRoom::Unknown(
+                "no capacity reading for laptop; machines with capacity readings: macbook-pro-3 (node nathans-mac), \
+                 pve (node pve) (the kind's machine is one of these, or its node's name)"
+                    .into()
+            )
+        );
+        // A node named apart from the machine never falls back to another node's readings.
+        k.machine = "pve".into();
+        k.node = Some("nathans-mac".into());
+        assert!(matches!(room(&k, &[on(cap(now, "ok", 12, false), "pve", "pve")], now), Err(NoRoom::Unknown(_))));
     }
 
     #[test]

@@ -39,6 +39,9 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Page chats follow statuses after a late link.** A pages service that starts before its node links to the control
   plane now subscribes to `session.status` once the link comes up. Before, it gave up at start and read the fleet every
   10 seconds until its next restart.
+- **Leases: a kind's `admit.machine` can be its node's name.** The capacity plugin keys its reading by hostname
+  (`macbook-pro-3`), which often isn't the node's name (`laptop`); a node that reports one machine now matches by
+  its own name too. A machine that matches no reading says which machines do have readings.
 
 ## v0.4.20 (1 December 2026)
 

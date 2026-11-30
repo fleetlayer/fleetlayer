@@ -272,7 +272,7 @@ kinds:
   laptop-build:
     slots: 2
     admit:
-      machine: laptop        # the machine's name, as its capacity reading is keyed
+      machine: laptop        # the machine's capacity reading's key (its hostname), or its node's name
       node: laptop           # trust that reading only from this node (optional, recommended)
       worst_state: busy      # ok or busy (default busy): strained and critical never admit
       memory_free: 8G        # at least this available (K, M, G, T)
@@ -284,6 +284,10 @@ kinds:
       fresh: 2m              # a reading older than this means room is unknown (default 2m)
 ```
 
+- `machine` is the key of the machine's `capacity.host` reading, which the capacity plugin takes from the hostname
+  (a Mac's is often something like `macbook-pro-3`), or the name of its node when that node reports one machine.
+  With a name that matches neither, `fleetlayer lease list` says so under the kind and names the machines that do
+  have readings.
 - A waiting lease of the kind starts only when a slot is free **and** every rule holds on the newest readings. No
   reading, a stale one, or no presence reading for the person means room is unknown, and nothing starts either: it
   fails closed. Readings from any node but the named ones are ignored.
