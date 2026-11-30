@@ -291,6 +291,9 @@ final class AppModel {
 /// session shows what was there at once, and it's kept on disk, so the same is true after the app restarts.
 @Observable
 final class Conversation {
+    /// When the control plane last answered for it, and how long that answer took.
+    var heardAt: Date?
+    var took: Duration?
     let id: String
     var timeline = FleetlayerCore.Timeline()
     /// Whether anything has been heard about it yet, from the disk or the fleet.
@@ -349,12 +352,15 @@ extension AppModel {
         let conversation = conversation(session, agent: agent)
         for _ in 0..<2 {
             let request: FleetlayerCore.Timeline.Request = conversation.timeline.next.map { .after($0) } ?? .newest
+            let began = ContinuousClock.now
             let page = try await timeline(session, request, agent: agent)
             var timeline = conversation.timeline
             let change = timeline.apply(page, for: request)
             if timeline != conversation.timeline { conversation.timeline = timeline }
             conversation.loaded = true
             conversation.problem = nil
+            conversation.heardAt = .now
+            conversation.took = ContinuousClock.now - began
             // The transcript was replaced: what was held is gone, so ask for its newest page.
             if change == .reset, request != .newest { continue }
             if change != .unchanged, change != .stale { keep(session, agent, conversation) }

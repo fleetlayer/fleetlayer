@@ -33,6 +33,18 @@ struct SessionView: View {
                 .environment(model)
         }
         .id(agent ?? "")
+        .overlay(alignment: .top) {
+            if model.settings.debug {
+                let t = conversation.timeline
+                Text("\(t.items.count) items · newest \(t.items.last?.id.description ?? "none") · \(t.hasOlder ? "more above" : "from the start") · heard \(conversation.heardAt.map { $0.formatted(date: .omitted, time: .standard) } ?? "never")\(conversation.took.map { " in \(Int($0 / .milliseconds(1))) ms" } ?? "")\(conversation.problem.map { " · \($0)" } ?? "")")
+                    .font(.caption2.monospaced())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 6))
+                    .padding(.top, 4)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay {
             if entries.isEmpty {
                 if let problem = conversation.problem {

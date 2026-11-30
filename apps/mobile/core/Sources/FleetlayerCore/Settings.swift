@@ -23,9 +23,11 @@ public struct ViewSettings: Codable, Equatable, Sendable {
     public var still = false
     /// The groups folded shut, each as `<grouping>:<its heading>`.
     public var collapsed: Set<String> = []
+    /// A line over a conversation saying what the app holds of it, for finding out why something looks wrong.
+    public var debug = false
 
     private enum CodingKeys: String, CodingKey {
-        case grouping, order, mode, modes, justFinished, working, colours, expandTools, still, collapsed
+        case grouping, order, mode, modes, justFinished, working, colours, expandTools, still, collapsed, debug
     }
 
     public init() {}
@@ -44,6 +46,7 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         expandTools = read(.expandTools, false)
         still = read(.still, false)
         collapsed = read(.collapsed, [])
+        debug = read(.debug, false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -57,6 +60,7 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         try c.encode(expandTools, forKey: .expandTools)
         try c.encode(still, forKey: .still)
         try c.encode(collapsed.sorted(), forKey: .collapsed)
+        try c.encode(debug, forKey: .debug)
         // Written even when nil: a missing key means the default, a minute.
         if let justFinished {
             try c.encode(justFinished, forKey: .justFinished)

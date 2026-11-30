@@ -14,6 +14,9 @@ struct SettingsView: View {
                     Toggle("Disable all animations", isOn: $model.settings.still)
                 }
                 Section {
+                    Toggle("Show conversation details", isOn: $model.settings.debug)
+                }
+                Section {
                     Button("Disconnect", role: .destructive) { model.disconnect() }
                 } footer: {
                     if let c = model.connection { Text("\(c.handle) · \(c.address.host() ?? "")") }
