@@ -30,6 +30,12 @@ nonisolated enum Demo {
     nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
         private static let lock = NSLock()
         nonisolated(unsafe) private static var items: [[String: Any]] = DemoServer.history()
+        /// `docs` is always working: what's said to it waits in its queue until Send now.
+        nonisolated(unsafe) private static var docs: [[String: Any]] = [
+            ["id": "0.0", "kind": "user", "text": "Rewrite the install guide", "at": "2026-11-29T09:00:00Z"],
+            ["id": "1000.0", "kind": "assistant", "text": "On it. Reading the current guide first.", "at": "2026-11-29T09:00:20Z"],
+        ]
+        nonisolated(unsafe) private static var docsQueue: [[String: Any]] = []
         nonisolated(unsafe) private static var rev = 1
         nonisolated(unsafe) private static var working = false
         private static let step: UInt64 = 1000
@@ -89,12 +95,24 @@ nonisolated enum Demo {
                 }
                 return (200, Self.locked { Self.fleet() })
             case ("GET", "/v1/sessions/timeline"):
+                if query["to"]?.hasPrefix("docs@") == true, query["agentId"] == nil {
+                    return (200, Self.locked { Self.page(query, of: Self.docs, id: "docs-1") })
+                }
                 guard query["to"]?.hasPrefix("planning@") == true, query["agentId"] == nil else {
                     return (200, ["sessionId": "other", "epoch": "a", "size": 0, "offset": 0, "next": 0, "items": [Any]()])
                 }
-                return (200, Self.locked { Self.page(query) })
+                return (200, Self.locked { Self.page(query, of: Self.items, id: "planning-1") })
             case ("POST", "/v1/sessions/say"):
                 guard let text = body["text"] as? String else { return (400, ["error": "bad_request", "message": "no text"]) }
+                if (body["to"] as? String)?.hasPrefix("docs@") == true {
+                    // As slow as a real say to a far machine, then queued behind the session's work.
+                    Thread.sleep(forTimeInterval: 3)
+                    Self.locked {
+                        Self.docsQueue.append(["text": text, "at": Self.time(Date()), "from": "person:sam"])
+                        Self.rev += 1
+                    }
+                    return (200, ["delivered": true])
+                }
                 Self.locked {
                     Self.add("user", text)
                     Self.working = true
@@ -108,6 +126,16 @@ nonisolated enum Demo {
                     }
                 }
                 return (200, ["delivered": true])
+            case ("POST", "/v1/sessions/send-now"):
+                return Self.locked {
+                    guard !Self.docsQueue.isEmpty else { return (409, ["error": "conflict", "message": "Nothing is queued."]) }
+                    for line in Self.docsQueue {
+                        Self.docs.append(["id": "\(UInt64(Self.docs.count) * Self.step).0", "kind": "user", "text": line["text"] ?? "", "at": Self.time(Date())])
+                    }
+                    Self.docsQueue = []
+                    Self.rev += 1
+                    return (200, ["done": "sent"])
+                }
             case ("GET", "/v1/sessions/subagents"): return (200, ["subagents": [Any]()])
             case ("GET", "/v1/me/view"): return (200, ["rev": 0, "view": ["groups": [Any](), "icons": [String: Any]()]])
             case ("POST", "/v1/sessions/mark"): return (200, ["mark": ["unread": false, "muted": false]])
@@ -127,7 +155,7 @@ nonisolated enum Demo {
 
         private static func time(_ date: Date) -> String { date.formatted(.iso8601) }
 
-        private static func page(_ query: [String: String]) -> [String: Any] {
+        private static func page(_ query: [String: String], of items: [[String: Any]], id: String) -> [String: Any] {
             let size = UInt64(items.count) * step
             let tail = UInt64(query["tail"] ?? "") ?? 2 << 20
             var from: UInt64 = size > tail ? size - tail : 0
@@ -138,15 +166,16 @@ nonisolated enum Demo {
                 from = to > tail ? to - tail : 0
             }
             let slice = items[Int(from / step)..<Int(to / step)]
-            return ["sessionId": "planning-1", "epoch": "a", "size": size, "offset": from, "next": to, "items": Array(slice)]
+            return ["sessionId": id, "epoch": "a", "size": size, "offset": from, "next": to, "items": Array(slice)]
         }
 
         private static func fleet() -> [String: Any] {
             func session(_ node: String, _ tab: String, _ status: String, _ order: Int, _ ago: Double, unread: Bool = false) -> [String: Any] {
-                [
+                let queued: [[String: Any]] = tab == "docs" ? docsQueue : []
+                return [
                     "node": node, "sessionId": "\(tab)-1", "cwd": "/home/sam/\(tab)", "title": tab,
                     "meta": [
-                        "harness": "claude", "tab": tab, "order": order, "status": status, "running": true,
+                        "harness": "claude", "tab": tab, "order": order, "status": status, "running": true, "queued": queued,
                         "statusChangedAt": time(Date(timeIntervalSince1970: 1_795_946_400 - ago)),
                     ],
                     "mark": ["unread": unread, "muted": false],

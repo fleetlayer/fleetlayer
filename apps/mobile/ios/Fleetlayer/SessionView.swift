@@ -407,6 +407,8 @@ private struct QueuedView: View {
                     RoundedRectangle(cornerRadius: 17)
                         .strokeBorder(.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 }
+                // On the message alone: on the whole row it hid Send now from VoiceOver.
+                .accessibilityLabel("Queued: \(text)")
             if last, session.status == .working {
                 Button("Send now") {
                     sending = true
@@ -423,7 +425,6 @@ private struct QueuedView: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 44)
-        .accessibilityLabel("Queued: \(text)")
     }
 }
 

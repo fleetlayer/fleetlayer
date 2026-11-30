@@ -9,10 +9,31 @@ final class ChatTests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
-        let session = app.staticTexts["planning"]
+        guard !name.contains("Working") else { return }
+        open("planning")
+        XCTAssertTrue(text("Answer 150.").waitForExistence(timeout: 10), "the conversation didn't open at its end")
+    }
+
+    private func open(_ name: String) {
+        let session = app.staticTexts[name]
         XCTAssertTrue(session.waitForExistence(timeout: 15), "the sessions list never showed")
         session.tap()
-        XCTAssertTrue(text("Answer 150.").waitForExistence(timeout: 10), "the conversation didn't open at its end")
+    }
+
+    func testSaidToAWorkingSessionItWaitsWithSendNowFromTheStart() {
+        open("docs")
+        XCTAssertTrue(text("Reading the current guide").waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Add a section on proxies")
+        app.buttons["Send"].tap()
+        // Before the say has even been answered (the made-up fleet takes 3 seconds over it).
+        XCTAssertTrue(text("Queued: Add a section on proxies").waitForExistence(timeout: 1), "not drawn as waiting at once")
+        let now = app.buttons["Send now"]
+        XCTAssertTrue(now.waitForExistence(timeout: 1), "Send now came later than the message")
+        now.tap()
+        XCTAssertTrue(text("Queued: Add a section on proxies").waitForNonExistence(timeout: 8), "it stayed waiting after Send now")
+        XCTAssertTrue(text("Add a section on proxies").exists, "the message went missing")
+        XCTAssertFalse(text("It can't take it").exists)
     }
 
     private func text(_ part: String) -> XCUIElement {
