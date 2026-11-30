@@ -10,7 +10,53 @@ struct SessionsView: View {
     @State private var now = Date.now
     @State private var search = ""
     /// The search box has the keyboard.
-    @State private var searchOn = false
+    @FocusState private var searchOn: Bool
+
+    /// The search box and the view button, at the top of the screen. It's the screen's own, not the system's search
+    /// bar: that one sits under a large title, and leaving it slides the whole page down and snaps it back.
+    private var top: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search", text: $search)
+                    .focused($searchOn)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                if !search.isEmpty {
+                    Button {
+                        search = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear text")
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+            .onTapGesture { searchOn = true }
+            if searchOn || !search.isEmpty {
+                Button("Cancel") {
+                    search = ""
+                    searchOn = false
+                }
+            } else {
+                Button {
+                    choosingView = true
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease").font(.body.weight(.medium)).frame(width: 40, height: 40)
+                }
+                .accessibilityLabel("View")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .background(Color(.systemGroupedBackground))
+    }
 
     /// The section a dragged session is held over.
     @State private var target: String?
@@ -193,10 +239,10 @@ struct SessionsView: View {
                     ContentUnavailableView.search(text: search)
                 }
             }
-            .contentMargins(.top, searching ? 0 : nil, for: .scrollContent)
-            .searchable(text: $search, isPresented: $searchOn, placement: .navigationBarDrawer(displayMode: .always))
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
+            .contentMargins(.top, 4, for: .scrollContent)
+            .scrollDismissesKeyboard(.immediately)
+            .safeAreaInset(edge: .top, spacing: 0) { top }
+            .toolbar(.hidden, for: .navigationBar)
             .navigationTitle("Sessions")
             .alert(
                 "Not saved",
@@ -214,16 +260,6 @@ struct SessionsView: View {
                 let address = session.address
                 IconEditor(title: session.name, icon: model.view.icons[address]) { icon in
                     model.changeView { $0.icons[address] = icon }
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        choosingView = true
-                    } label: {
-                        Image(systemName: "line.3.horizontal.decrease")
-                    }
-                    .accessibilityLabel("View")
                 }
             }
             .sheet(isPresented: $choosingView) { ViewSheet().presentationDetents([.medium, .large]) }

@@ -120,17 +120,20 @@ final class ChatTests: XCTestCase {
 
     func testTypingInTheSearchBoxNarrowsTheSessionsByName() {
         app.navigationBars.buttons.firstMatch.tap()
-        let search = app.searchFields.firstMatch
+        let search = app.textFields["Search"]
         XCTAssertTrue(search.waitForExistence(timeout: 3), "no search box on Sessions")
         search.tap()
         XCTAssertFalse(text("Need you").exists, "the counts are still shown while searching")
         search.typeText("BILL")
         XCTAssertTrue(text("billing").waitForExistence(timeout: 2))
         XCTAssertFalse(app.staticTexts["planning"].exists, "a session that doesn't match is still listed")
-        search.buttons["Clear text"].tap()
+        app.buttons["Clear text"].tap()
         XCTAssertTrue(app.staticTexts["planning"].waitForExistence(timeout: 2), "clearing the box didn't bring the list back")
         search.typeText("zzz")
         XCTAssertTrue(text("No Results").waitForExistence(timeout: 2))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(text("Need you").waitForExistence(timeout: 2), "Cancel didn't bring the whole list back")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
     }
 
     func testATapInTheConversationPutsTheKeyboardAway() {
