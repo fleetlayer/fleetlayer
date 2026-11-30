@@ -246,7 +246,7 @@ managers, machines that sleep.
     watch prompts switches it off for every session on the machine: Fleetlayer's Claude Code plugin did from 27
     November to 1 December 2026, and sessions sat for hours on dangerous-rm prompts. To watch permission prompts
     without it: `Notification` with matcher `permission_prompt` (fires once a dialog has shown for 6 seconds,
-    "Claude needs your permission to use <Tool>", no `tool_use_id`; `CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS`
+    "Claude needs your permission" on 2.1.333 with no tool named and no `tool_use_id`; `CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS`
     turns it off), the unfinished `PreToolUse` call of that tool for its id, and the dialog on screen (title, `· from
     the <agent>` for a subagent, the command between dashed rules, the warning, the menu). Set it in
     the real environment where `claude` starts (the session manager's service unit), not settings.json's `env` (the

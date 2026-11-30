@@ -245,6 +245,10 @@ impl Tracker {
     /// The tool call `tool_use` of session `session` has its result in the transcript: its prompt is gone. True when
     /// that cleared one.
     pub fn answered(&mut self, session: &str, tool_use: &str) -> bool {
+        // Finished, however it went: a call dismissed with Esc gets no hook, so this is how it leaves the unfinished.
+        if let Some(p) = self.pending.get_mut(session) {
+            p.retain(|c| c.id != tool_use);
+        }
         let Some(w) = self.sessions.get_mut(session) else { return false };
         if w.prompt.is_none() || w.tool_use.as_deref() != Some(tool_use) {
             return false;
@@ -252,6 +256,14 @@ impl Tracker {
         w.prompt = None;
         w.tool_use = None;
         true
+    }
+
+    /// The main agent's turn ended or a new one began: none of its calls is still running (one cut off by an
+    /// interrupt never reports finishing). A subagent's can be.
+    fn main_calls_done(&mut self, session: &str) {
+        if let Some(p) = self.pending.get_mut(session) {
+            p.retain(|c| c.agent.is_some());
+        }
     }
 
     /// One hook event. Returns the session it changed, if it changed one.
@@ -335,9 +347,9 @@ impl Tracker {
                     w.call = tool_use.is_none().then(|| (tool.to_string(), v["tool_input"].clone()));
                 }
             }
-            // "Claude needs your permission to use Bash": a permission dialog has shown for a while. It's about one of
-            // the calls started and not finished; with one of that tool, the prompt knows its call, so its result
-            // clears it. With several (parallel calls of one tool) it can't tell which: the node's screen reading says
+            // "Claude needs your permission" (2.1.333; "… to use Bash" names the tool): a permission dialog has shown for
+            // 6 seconds. It's about one of the calls started and not finished (of that tool, when named); with one, the
+            // prompt knows its call, so its result clears it. With several (parallel calls of one tool) it can't tell which: the node's screen reading says
             // what the dialog shows, and the prompt goes when the dialog does.
             "Notification" if v["notification_type"] == "permission_prompt" => {
                 let asked = v["message"].as_str().and_then(|m| m.rsplit_once(" to use ")).map(|(_, t)| t.trim());
@@ -412,12 +424,14 @@ impl Tracker {
             // A new turn or the end of one takes the main agent's prompt with it, never a subagent's: a background or
             // fork agent can still be asking after the main agent has stopped.
             "UserPromptSubmit" => {
+                self.main_calls_done(&session);
                 if w.agent.is_none() {
                     w.prompt = None;
                 }
                 w.turn = Some(turn_of(v["prompt"].as_str().unwrap_or(""), now));
             }
             "Stop" => {
+                self.main_calls_done(&session);
                 if w.agent.is_none() {
                     w.prompt = None;
                 }
@@ -818,6 +832,54 @@ mod tests {
         t.event(&asks("Bash"), now);
         assert!(t.get("s").unwrap().prompt.is_some());
         t.event(&json!({"session_id": "s", "hook_event_name": "Stop", "background_tasks": []}), now);
+        assert!(t.get("s").unwrap().prompt.is_none());
+    }
+
+    /// The events Claude Code 2.1.333 really sent in default mode (captured with these hooks, 1 Dec 2026): the
+    /// notification says only "Claude needs your permission", 6 seconds after the call's PreToolUse. A background
+    /// subagent asked after the main agent's Stop, and its dismissal (Esc) fired no hook: its prompt stayed through the
+    /// next turn until its result showed in the subagent's transcript.
+    #[test]
+    fn real_default_mode_sequences() {
+        let t0 = Timestamp::now();
+        let at = |s: i64| t0 + jiff::SignedDuration::from_secs(s);
+        let e = |name: &str, extra: Value| {
+            let mut v = json!({"session_id": "s", "hook_event_name": name});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
+        let notified = e(
+            "Notification",
+            json!({"message": "Claude needs your permission", "notification_type": "permission_prompt"}),
+        );
+        let mut t = Tracker::default();
+        t.event(&e("UserPromptSubmit", json!({"prompt": "Use the Agent tool…"})), at(0));
+        t.event(&e("PreToolUse", json!({"tool_name": "Agent", "tool_use_id": "toolu_ag", "tool_input": {}})), at(4));
+        t.event(&e("PostToolUse", json!({"tool_name": "Agent", "tool_use_id": "toolu_ag"})), at(4));
+        t.event(&e("Stop", json!({"background_tasks": []})), at(6));
+        t.event(
+            &e(
+                "PreToolUse",
+                json!({"tool_name": "Bash", "tool_use_id": "toolu_sub", "agent_id": "a7127821",
+            "tool_input": {"command": "touch sub-accept.txt"}}),
+            ),
+            at(7),
+        );
+        t.event(&notified, at(13));
+        let w = t.get("s").unwrap();
+        assert_eq!((w.tool_use.as_deref(), w.agent.as_deref()), (Some("toolu_sub"), Some("a7127821")));
+        assert_eq!(t.agents().get("s").map(String::as_str), Some("a7127821"), "followed in its own transcript");
+        // Esc: no hook. The task notification's turn starts and stops; the prompt stays until its result is read.
+        t.event(&e("UserPromptSubmit", json!({"prompt": "<task-notification>…"})), at(61));
+        t.event(&e("Stop", json!({"background_tasks": []})), at(65));
+        assert!(t.get("s").unwrap().prompt.is_some());
+        assert!(t.answered("s", "toolu_sub"));
+
+        t.event(&e("UserPromptSubmit", json!({"prompt": "Run exactly this bash command…"})), at(82));
+        t.event(&e("PreToolUse", json!({"tool_name": "Bash", "tool_use_id": "toolu_main", "tool_input": {"command": "touch main-accept.txt"}})), at(84));
+        t.event(&notified, at(90));
+        assert_eq!(t.get("s").unwrap().prompt.as_ref().unwrap().id, "toolu_main");
+        t.event(&e("PostToolUse", json!({"tool_name": "Bash", "tool_use_id": "toolu_main"})), at(98));
         assert!(t.get("s").unwrap().prompt.is_none());
     }
 
