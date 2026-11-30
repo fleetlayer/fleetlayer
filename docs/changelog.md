@@ -23,9 +23,6 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
-- **Fix: a question dismissed with Esc no longer blocks every message.** Claude Code tells no hook when a question
-  or a permission prompt is dismissed with Esc, so the session kept it as its prompt and every say waited on it. Now a
-  prompt from before the session last went idle or done is gone.
 - **Fleetlayer's tools as MCP tools, in every session the node starts.** `fleetlayer mcp serve` gives a session twelve
   tools (`msg_send`, `sessions`, `fleet`, `me`, `transcript`, `watch`, `session_start`, `session_resume`,
   `lease_acquire`, `lease_release`, `lease_list`, `pages_reply`), served by the node as that session, under the same
