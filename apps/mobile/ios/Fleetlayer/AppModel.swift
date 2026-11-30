@@ -15,9 +15,7 @@ enum Link: Equatable {
 @Observable
 final class AppModel {
     private(set) var connection: Connection?
-    private(set) var fleet = Fleet() {
-        didSet { if fleet != oldValue { rearrange() } }
-    }
+    private(set) var fleet = Fleet()
     /// Sessions as the list shows them, worked out when the fleet or the view's settings change, not on every draw.
     private(set) var sections: [SessionSection] = []
     private(set) var loaded = false
@@ -160,7 +158,7 @@ final class AppModel {
         while !Task.isCancelled {
             do {
                 if let next = try await (loaded ? client.fleet(after: fleet) : client.fleet()) {
-                    Perf.time("fleet set") { fleet = next }
+                    take(next)
                     loaded = true
                     prefetch()
                 }
@@ -187,10 +185,20 @@ final class AppModel {
     /// The account that runs a session's node, whose home folder is shown as `~`.
     func user(of session: Session) -> String? { fleet.nodes.first { $0.name == session.node }?.user }
 
+    /// The fleet as just heard. Nothing is set that hasn't changed: every view that reads it would be drawn again.
+    private func take(_ next: Fleet) {
+        guard Perf.time("fleet compare", { next != fleet }) else { return }
+        Perf.time("fleet assign") { fleet = next }
+        rearrange()
+    }
+
     private func rearrange() {
-        sections = arrange(
-            fleet.sessions.filter(\.running), nodes: fleet.nodes, grouping: settings.grouping, order: settings.order,
-            view: view)
+        let next = Perf.time("arrange") {
+            arrange(
+                fleet.sessions.filter(\.running), nodes: fleet.nodes, grouping: settings.grouping, order: settings.order,
+                view: view)
+        }
+        if next != sections { Perf.time("sections assign") { sections = next } }
     }
 
     func mark(_ session: Session, read: Bool? = nil, muted: Bool? = nil) {

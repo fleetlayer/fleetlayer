@@ -25,6 +25,8 @@ struct ChatList<Cell: View>: UIViewRepresentable {
         let view = ChatCollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: list))
         view.backgroundColor = .clear
         view.keyboardDismissMode = .interactive
+        // A little air between the last message and the message box.
+        view.contentInset.bottom = 10
         view.alwaysBounceVertical = true
         view.allowsSelection = false
         view.delegate = context.coordinator
@@ -55,9 +57,12 @@ struct ChatList<Cell: View>: UIViewRepresentable {
                     case .working, .row(.fold), .row(.tool): 3
                     default: 7
                     }
+                // The working line sits right under what it follows.
+                let above: CGFloat = if case .working = entry.kind { 0 } else { gap }
                 cell.contentConfiguration = Perf.time("cell") { UIHostingConfiguration { self.parent.cell(entry) } }
                     .margins(.horizontal, 16)
-                    .margins(.vertical, gap)
+                    .margins(.top, above)
+                    .margins(.bottom, gap)
                 cell.backgroundConfiguration = .clear()
             }
             source = UICollectionViewDiffableDataSource<Int, String>(collectionView: view) { view, index, id in
@@ -110,8 +115,23 @@ struct ChatList<Cell: View>: UIViewRepresentable {
             guard token != jumped else { return }
             jumped = token
             view.pinned = true
-            view.setContentOffset(CGPoint(x: view.contentOffset.x, y: view.bottom), animated: parent.animated)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             tell(away: false)
+            // The same short glide however far up the reader is: the list jumps to a screen above the end, then
+            // eases the rest of the way. With Reduce Motion (or animations off) it's simply there.
+            guard parent.animated, !UIAccessibility.isReduceMotionEnabled else {
+                view.contentOffset.y = view.bottom
+                return
+            }
+            let start = max(view.contentOffset.y, view.bottom - view.bounds.height * 0.9)
+            if start > view.contentOffset.y {
+                view.contentOffset.y = start
+                view.layoutIfNeeded()
+            }
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                view.contentOffset.y = view.bottom
+                view.layoutIfNeeded()
+            }
         }
 
         private func tell(away: Bool) {
@@ -151,7 +171,7 @@ final class ChatCollectionView: UICollectionView {
     override func layoutSubviews() {
         Perf.time("list layout") { super.layoutSubviews() }
         // A conversation shorter than the screen sits at the bottom of it, above the message box.
-        let fixed = adjustedContentInset.top - contentInset.top + adjustedContentInset.bottom - contentInset.bottom
+        let fixed = adjustedContentInset.top - contentInset.top + adjustedContentInset.bottom
         let room = max(0, bounds.height - fixed - contentSize.height)
         if abs(contentInset.top - room) > 0.5 { contentInset.top = room }
         if pinned, !isTracking, !isDecelerating, abs(contentOffset.y - bottom) > 0.5 {
