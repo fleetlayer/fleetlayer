@@ -219,7 +219,7 @@
     const side = el("aside", "chat");
     side.setAttribute("aria-label", `Chat with ${session}`);
     side.innerHTML = `
-      <div class="chat-head"><div class="chat-who"><b></b><span class="status" data-s="gone"><span class="status-dot"></span><span class="status-label"></span></span></div>
+      <div class="chat-head"><div class="chat-who status" data-s="gone"><span class="status-dot"></span><b></b><span class="status-label"></span></div>
       <button class="btn btn-ghost icon-btn chat-close" type="button" aria-label="Close the chat">${icon("x")}</button></div>
       <div class="msgs" aria-live="polite"></div>
       <form class="composer"><div class="quoted-panel" hidden><span class="ql"><b>Quoted text:</b> <span class="qtext"></span></span><button class="x" type="button" aria-label="Remove the quote">${icon("x")}</button></div>
