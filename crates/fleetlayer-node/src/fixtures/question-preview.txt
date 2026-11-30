@@ -1,0 +1,58 @@
+❯ This is a test of the question form. Call the AskUserQuestion tool right now, and do nothing else first, with exactly one question, multiSelect false, header "Layout", question "Which layout should the basket label use?",
+  and two options, each with a preview: label "One line" with description "Name only." and preview "+--------+\n| Apples |\n+--------+", and label "Two lines" with description "Name and count." and preview "+--------+\n|
+  Apples |\n| 12     |\n+--------+"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Layout
+
+Which layout should the basket label use?
+
+❯ 1. One line                     ┌──────────────────────────────────────────┐
+  2. Two lines                    │ +--------+                               │
+                                  │ | Apples |                               │
+                                  │ +--------+                               │
+                                  └──────────────────────────────────────────┘
+
+                                  Notes: press n to add notes
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Chat about this
+
+Enter to select · ↑/↓ to navigate · n to add notes · Esc to cancel
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ask-preview ─

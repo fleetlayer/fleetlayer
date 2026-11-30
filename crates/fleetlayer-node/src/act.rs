@@ -2236,6 +2236,29 @@ mod tests {
         assert_eq!(keys(&keys_for(&plan, &plan_menu, &[feedback]).unwrap()), ["3", "text:shorter", "enter"]);
     }
 
+    /// Screens read from Claude Code 2.1.332 showing a question form, with the request that quotes the question
+    /// above each: one choice, several choices, and options with previews.
+    #[test]
+    fn a_question_form_on_a_real_screen_counts_as_showing() {
+        let asked = |text: &str, first: &str, multi: bool| {
+            let mut q = question(multi);
+            q.question = text.into();
+            q.options[0].label = first.into();
+            prompt(PromptKind::Question, vec![q])
+        };
+        let fruit = "Which fruit should go in the basket for the picnic on Saturday? (Context: the basket holds one kind only, it has to keep until the afternoon without a fridge, and two of the guests would rather not peel anything themselves.)";
+        let fruits = "Which fruits should go in the basket for the picnic on Saturday? (Context: the basket holds two kinds, they have to keep until the afternoon without a fridge, and two of the guests would rather not peel anything themselves.)";
+        let single = include_str!("fixtures/question-single.txt");
+        let multi = include_str!("fixtures/question-multi.txt");
+        let preview = include_str!("fixtures/question-preview.txt");
+        assert!(showing(&asked(fruit, "Apples (Recommended)", false), single, &[]));
+        assert!(showing(&asked(fruits, "Apples", true), multi, &[]));
+        assert!(showing(&asked("Which layout should the basket label use?", "One line", false), preview, &[]));
+        // Another form's question, though the request above quotes it, and this form with other options.
+        assert!(!showing(&asked(fruits, "Apples", true), single, &[]));
+        assert!(!showing(&asked(fruit, "Bananas", false), single, &[]));
+    }
+
     #[test]
     fn a_prompt_counts_as_showing_only_when_the_screen_says_so() {
         let single = prompt(PromptKind::Question, vec![question(false)]);

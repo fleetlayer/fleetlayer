@@ -1,0 +1,58 @@
+❯ This is a test of the question form. Call the AskUserQuestion tool right now, and do nothing else first, with exactly one question, multiSelect false, header "Fruit", question "Which fruit should go in the basket for the
+  picnic on Saturday? (Context: the basket holds one kind only, it has to keep until the afternoon without a fridge, and two of the guests would rather not peel anything themselves.)", and two options: label "Apples
+  (Recommended)" with description "They keep all day without a fridge and nobody has to peel them. The basket holds about a dozen, which is two each, and the shop on the corner has them every day of the week." and label
+  "Oranges" with description "Sweeter, but they need peeling."
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Fruit
+
+│ Which fruit should go in the basket for the picnic on Saturday? (Context: the basket holds one kind only, it has to keep until the afternoon without a fridge, and two of the guests would rather not peel anything
+│ themselves.)
+
+❯ 1. Apples (Recommended)
+     They keep all day without a fridge and nobody has to peel them. The basket holds about a dozen, which is two each, and the shop on the corner has them every day of the week.
+  2. Oranges
+     Sweeter, but they need peeling.
+  3. Type something.
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ask-single ─

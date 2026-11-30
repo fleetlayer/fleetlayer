@@ -1,0 +1,58 @@
+❯ This is a test of the question form. Call the AskUserQuestion tool right now, and do nothing else first, with exactly one question, multiSelect true, header "Fruit", question "Which fruits should go in the basket for the
+  picnic on Saturday? (Context: the basket holds two kinds, they have to keep until the afternoon without a fridge, and two of the guests would rather not peel anything themselves.)", and three options: label "Apples" with
+  description "They keep all day.", label "Oranges" with description "Sweeter, but they need peeling.", label "Pears" with description "Soft by the afternoon."
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Fruit  ✔ Submit  →
+
+│ Which fruits should go in the basket for the picnic on Saturday? (Context: the basket holds two kinds, they have to keep until the afternoon without a fridge, and two of the guests would rather not peel anything
+│ themselves.)
+
+❯ 1. [ ] Apples
+         They keep all day.
+  2. [ ] Oranges
+         Sweeter, but they need peeling.
+  3. [ ] Pears
+         Soft by the afternoon.
+  4. [ ] Type something
+     Submit
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ask-multi ─
