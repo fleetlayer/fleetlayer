@@ -151,7 +151,13 @@ pub struct Waiting {
 #[derive(Debug, Default)]
 pub struct Tracker {
     sessions: HashMap<String, Waiting>,
+    /// Per session, the latest tool calls a hook said finished (`PostToolUse`, `PostToolUseFailure`,
+    /// `PermissionDenied` carry `tool_use_id`), and when: a permission prompt raised after one is never about it.
+    finished: HashMap<String, std::collections::VecDeque<(String, Timestamp)>>,
 }
+
+/// How many finished tool calls are kept per session.
+const FINISHED_KEPT: usize = 64;
 
 impl Tracker {
     pub fn get(&self, session: &str) -> Option<&Waiting> {
@@ -185,7 +191,9 @@ impl Tracker {
             .filter_map(|(s, w)| {
                 let p = w.prompt.as_ref()?;
                 let (name, input) = w.call.clone()?;
-                Some((s.clone(), (name, input, p.id.clone(), p.at)))
+                let before = self.finished.get(s).into_iter().flatten().filter(|(_, at)| *at < p.at);
+                let finished = before.map(|(id, _)| id.clone()).collect();
+                Some((s.clone(), (name, input, p.id.clone(), p.at, finished)))
             })
             .collect()
     }
@@ -273,6 +281,13 @@ impl Tracker {
                 }
             }
             "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
+                if let Some(id) = tool_use {
+                    let f = self.finished.entry(session.clone()).or_default();
+                    f.push_back((id.to_string(), now));
+                    while f.len() > FINISHED_KEPT {
+                        f.pop_front();
+                    }
+                }
                 // Only that prompt's own call: by its id when known, else (a permission prompt not matched yet) the
                 // same agent, tool and input. Another call of the same tool (a subagent's, allowed without asking)
                 // never clears it.
@@ -302,6 +317,7 @@ impl Tracker {
             }
             "SessionEnd" => {
                 self.sessions.remove(&session);
+                self.finished.remove(&session);
                 return (before != Waiting::default()).then_some(session);
             }
             _ => {}
@@ -638,7 +654,7 @@ mod tests {
             "tool_input": input, "agent_id": "a1", "agent_type": "general-purpose"});
         assert_eq!(t.event(&ask, now).as_deref(), Some("s"));
         assert!(t.watched().is_empty(), "no call to watch yet");
-        let (name, got, prompt, at) = t.unmatched()["s"].clone();
+        let (name, got, prompt, at, _) = t.unmatched()["s"].clone();
         assert_eq!((name.as_str(), &got, at), ("Bash", &input, now));
         assert_eq!(t.agents().get("s").map(String::as_str), Some("a1"));
         assert!(!t.matched("s", "toolu_9", "p-other"), "only for the prompt the match was made for");
@@ -661,7 +677,7 @@ mod tests {
             "tool_input": {"command": cmd}})
         };
         t.event(&ask("touch a"), now);
-        let (_, _, first, _) = t.unmatched()["s"].clone();
+        let (_, _, first, _, _) = t.unmatched()["s"].clone();
         t.event(&ask("touch b"), now + jiff::SignedDuration::from_secs(1));
         assert!(!t.matched("s", "toolu_a", &first));
         assert!(t.get("s").unwrap().prompt.is_some() && t.watched().is_empty());
@@ -692,7 +708,7 @@ mod tests {
         t.event(&post("a1", None, "ls"), now);
         assert!(t.get("s").unwrap().prompt.is_some(), "other input");
         // Matched to its call: only that call's id clears it.
-        let (_, _, prompt, _) = t.unmatched()["s"].clone();
+        let (_, _, prompt, _, _) = t.unmatched()["s"].clone();
         assert!(t.matched("s", "toolu_9", &prompt));
         t.event(&post("a1", Some("toolu_8"), "touch sub.txt"), now);
         assert!(t.get("s").unwrap().prompt.is_some(), "an identical call, but not this one");
@@ -706,5 +722,23 @@ mod tests {
         );
         t.event(&post("a1", Some("toolu_10"), "touch sub.txt"), now);
         assert!(t.get("s").unwrap().prompt.is_none());
+    }
+
+    /// A permission prompt carries the calls a hook said finished before it was raised: never its own call.
+    #[test]
+    fn a_permission_prompt_carries_the_calls_that_finished_before_it() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        let post = |id: &str| {
+            json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_use_id": id, "tool_input": {"command": "cargo test"}, "agent_id": "a1"})
+        };
+        t.event(&post("toolu_1"), now);
+        t.event(
+            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+            "tool_input": {"command": "cargo test"}, "agent_id": "a1"}),
+            now + jiff::SignedDuration::from_secs(1),
+        );
+        assert_eq!(t.unmatched()["s"].4, ["toolu_1"]);
     }
 }

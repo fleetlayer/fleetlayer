@@ -319,9 +319,9 @@ const CALL_LINE_MAX: usize = 1 << 20;
 /// call has its result, with the call; and the permission prompts matched to their tool call ([`Matched`]).
 pub type Polled = (Vec<(String, Vec<QueuedMessage>)>, Vec<(String, String)>, Vec<Matched>);
 
-/// A permission prompt to match to its tool call, per session: the tool's name and input as the hook gave them, and
-/// the prompt's id and when it was raised.
-pub type Unmatched = std::collections::HashMap<String, (String, Value, String, Timestamp)>;
+/// A permission prompt to match to its tool call, per session: the tool's name and input as the hook gave them, the
+/// prompt's id and when it was raised, and the calls a hook said finished before that (never this prompt's).
+pub type Unmatched = std::collections::HashMap<String, (String, Value, String, Timestamp, Vec<String>)>;
 
 /// A permission prompt matched to its tool call: the session, the call, whether its result is in already (read after
 /// the prompt was raised), and the prompt's id, so only that same prompt takes it.
@@ -404,12 +404,10 @@ impl Follower {
             // The latest call of that tool with that very input, leaving out any whose result was read before the
             // prompt was raised: an earlier identical call (the new one's line may not be written yet). With none,
             // the next poll tries again.
-            if let Some((name, input, prompt, at)) = unmatched.get(id)
-                && let Some((call, _, _)) = f
-                    .calls
-                    .iter()
-                    .rev()
-                    .find(|(c, n, i)| n == name && i == input && result_seen(f, c).is_none_or(|seen| seen >= *at))
+            if let Some((name, input, prompt, at, finished)) = unmatched.get(id)
+                && let Some((call, _, _)) = f.calls.iter().rev().find(|(c, n, i)| {
+                    n == name && i == input && !finished.contains(c) && result_seen(f, c).is_none_or(|seen| seen >= *at)
+                })
             {
                 let done = result_seen(f, call).is_some();
                 matched.push(Matched { session: id.clone(), call: call.clone(), done, prompt: prompt.clone() });
@@ -645,7 +643,10 @@ mod tests {
     }
 
     fn unmatched(cmd: &str, at: Timestamp) -> Unmatched {
-        Unmatched::from([("s".to_string(), ("Bash".to_string(), json!({"command": cmd}), "p-1".to_string(), at))])
+        Unmatched::from([(
+            "s".to_string(),
+            ("Bash".to_string(), json!({"command": cmd}), "p-1".to_string(), at, vec![]),
+        )])
     }
 
     fn matched(
@@ -778,6 +779,41 @@ mod tests {
         writeln!(sub, "{}", call_line("toolu_2", "cargo test")).unwrap();
         sub.flush().unwrap();
         assert_eq!(matched(&mut f, &path, &unmatched("cargo test", at), &agents), [m("toolu_2", false)]);
+    }
+
+    /// The race the read timing can't close: a subagent's first prompt is cleared by its PostToolUse before the
+    /// follower read the call's result; the next prompt for the same command resumes reading, and that old result
+    /// reads as after it. The call is never matched all the same: a hook said it finished before this prompt.
+    #[test]
+    fn a_subagents_call_finished_before_the_prompt_is_never_matched() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("s.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let dir = d.path().join("s").join("subagents");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sub = std::fs::File::create(dir.join("agent-a1.jsonl")).unwrap();
+        writeln!(sub, "{}", call_line("toolu_1", "cargo test")).unwrap();
+        sub.flush().unwrap();
+        let mut f = Follower::default();
+        let agents = std::collections::HashMap::from([("s".to_string(), "a1".to_string())]);
+        let none = std::collections::HashMap::new();
+        // Prompt 1, read while it shows: toolu_1's call, no result yet.
+        assert_eq!(matched(&mut f, &path, &unmatched("cargo test", Timestamp::now()), &agents), [m("toolu_1", false)]);
+        // Cleared by its PostToolUse before the result was read; the subagent's transcript isn't read meanwhile.
+        writeln!(sub, "{}", result_line("toolu_1")).unwrap();
+        sub.flush().unwrap();
+        assert!(matched(&mut f, &path, &Unmatched::new(), &none).is_empty());
+        // Prompt 2, same command, raised before toolu_2's line is written: reading resumes and toolu_1's result reads
+        // as after it, but the hook said toolu_1 finished before the prompt.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let at = Timestamp::now();
+        let mut u = unmatched("cargo test", at);
+        u.get_mut("s").unwrap().4 = vec!["toolu_1".to_string()];
+        assert!(matched(&mut f, &path, &u, &agents).is_empty(), "toolu_1 finished before this prompt");
+        writeln!(sub, "{}", call_line("toolu_2", "cargo test")).unwrap();
+        sub.flush().unwrap();
+        assert_eq!(matched(&mut f, &path, &u, &agents), [m("toolu_2", false)]);
     }
 
     /// In a subagent's transcript already being followed: a line longer than a whole read is skipped (not stuck on),
