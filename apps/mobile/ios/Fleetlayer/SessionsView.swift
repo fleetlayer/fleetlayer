@@ -104,6 +104,10 @@ struct SessionsView: View {
                                 }
                             }
                             .swipeActions(edge: .leading) {
+                                // Read and unread are about a finished turn: a session that's working, or one
+                                // waiting on the person, has neither.
+                                let mark = statusMark(session, now: now, justFinished: model.settings.justFinished)
+                                if mark != .working && mark != .needsYou {
                                 Button {
                                     model.mark(session, read: session.mark.unread)
                                 } label: {
@@ -112,6 +116,7 @@ struct SessionsView: View {
                                         systemImage: session.mark.unread ? "circle" : "circle.fill")
                                 }
                                 .tint(Color(model.settings.colour(of: .unread, dark: scheme == .dark)))
+                                }
                             }
                             .swipeActions(edge: .trailing) {
                                 Button {

@@ -34,7 +34,7 @@ struct ChatList<Cell: View>: UIViewRepresentable {
 
     func updateUIView(_ view: ChatCollectionView, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.show(entries, in: view)
+        Perf.time("list update") { context.coordinator.show(entries, in: view) }
         context.coordinator.jump(to: jump, in: view)
     }
 
@@ -55,7 +55,7 @@ struct ChatList<Cell: View>: UIViewRepresentable {
                     case .working, .row(.fold), .row(.tool): 3
                     default: 7
                     }
-                cell.contentConfiguration = UIHostingConfiguration { self.parent.cell(entry) }
+                cell.contentConfiguration = Perf.time("cell") { UIHostingConfiguration { self.parent.cell(entry) } }
                     .margins(.horizontal, 16)
                     .margins(.vertical, gap)
                 cell.backgroundConfiguration = .clear()

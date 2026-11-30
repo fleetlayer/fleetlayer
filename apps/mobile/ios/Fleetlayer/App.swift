@@ -9,7 +9,10 @@ struct FleetlayerApp: App {
     /// Where the person was, so the app opens there again.
     @AppStorage(Place.tab) private var tab = 1
 
-    init() { Place.launch() }
+    init() {
+        Place.launch()
+        Perf.watch()
+    }
 
     var body: some Scene {
         WindowGroup {

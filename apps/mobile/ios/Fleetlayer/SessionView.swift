@@ -25,7 +25,7 @@ struct SessionView: View {
     private func content(_ session: Session) -> some View {
         let agent = agent
         let conversation = model.conversation(session, agent: agent)
-        let entries = model.entries(session, agent: agent)
+        let entries = Perf.time("entries") { model.entries(session, agent: agent) }
         let user = model.user(of: session)
         let agents = model.subagents[session.id] ?? []
         return ChatList(entries: entries, animated: !model.settings.still, away: $away, jump: jump, nearTop: { Task { await model.older(session, agent: agent) } }) { entry in
@@ -354,7 +354,7 @@ private struct ItemView: View {
         case .user: Bubble(text: spoken(item.text ?? ""))
         case .peer: Bubble(text: item.text ?? "", from: item.from, quiet: true)
         case .assistant:
-            let parts = ShownImage.parts(of: item.text ?? "")
+            let parts = Perf.time("message parts") { ShownImage.parts(of: item.text ?? "") }
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                     switch part {
@@ -380,6 +380,10 @@ private struct ItemView: View {
     }
 
     private func markdown(_ text: String) -> AttributedString {
+        Perf.time("markdown") { parsed(text) }
+    }
+
+    private func parsed(_ text: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
     }
@@ -430,13 +434,15 @@ private struct Composer: View {
     @Environment(AppModel.self) private var model
     let session: Session
     @State private var draft = ""
+    /// What was just sent, and when: the keyboard can put it back into the field well after it was emptied.
+    @State private var justSent: (text: String, at: Date)?
     @State private var stopping = false
     @State private var stopProblem: String?
     @FocusState private var typing: Bool
 
     var body: some View {
         let key = session.address
-        let trouble = draft.isEmpty ? nil : Sayable.problem(draft)
+        let trouble = Perf.time("composer") { draft.isEmpty ? nil : Sayable.problem(draft) }
         VStack(alignment: .leading, spacing: 4) {
             if let trouble, trouble != .empty {
                 Text(explain(trouble)).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
@@ -471,16 +477,7 @@ private struct Composer: View {
                     draft = ""
                     // Now, not when the view next hears of the change: a redraw in between must not bring it back.
                     model.drafts[key] = nil
-                    // The keyboard can put a pending correction back after the field is emptied: empty it again.
-                    Task {
-                        for wait in [60, 400] {
-                            try? await Task.sleep(for: .milliseconds(wait))
-                            if draft == text {
-                                draft = ""
-                                model.drafts[key] = nil
-                            }
-                        }
-                    }
+                    justSent = (text, .now)
                     model.say(text, to: session)
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
@@ -493,7 +490,16 @@ private struct Composer: View {
         .padding(.vertical, 8)
         // Typed but not sent: the session's own, kept by the model so it's still here after leaving or a restart.
         .onAppear { if draft.isEmpty { draft = model.drafts[key] ?? "" } }
-        .onChange(of: draft) { model.drafts[key] = draft.isEmpty ? nil : draft }
+        .onChange(of: draft) {
+            // The sent message, back in the field: the keyboard committed it late. It was sent, so it goes.
+            if let justSent, justSent.at.timeIntervalSinceNow > -15,
+                draft.trimmingCharacters(in: .whitespacesAndNewlines) == justSent.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            {
+                draft = ""
+                return
+            }
+            model.drafts[key] = draft.isEmpty ? nil : draft
+        }
     }
 
     private func explain(_ problem: SayProblem) -> String {
