@@ -96,7 +96,7 @@ that one person only, says, answers and resumes as them under the same checks an
 `read` allows. A `speak` token does the same for a service that only speaks for people (a page's chat): it says and
 resumes as the person it names, reads the fleet's sessions, and nothing else. Either token resumes a session for the
 person it names (`POST /v1/sessions/resume`
-`{node, sessionId}`): checked as their `start` and `read` on `<sessionId>@<node>`, like any resume, rate-limited the same
+`{node, sessionId}`): checked as their `start` on `<sessionId>@<node>`, like any resume, rate-limited the same
 way, and audited as them. They stop a session's turn (`POST /v1/sessions/interrupt` `{to}`, the person's Esc) and have
 it read its queued messages now (`POST /v1/sessions/send-now`), checked as that person's `attach`: what they could do
 at its terminal. An agent or a service does the same with `interrupt` on the session, asked for each press by

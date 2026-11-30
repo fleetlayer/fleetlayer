@@ -180,7 +180,7 @@ pub async fn start_session_via(
 }
 
 /// A signed-in person resumes a session by its ID (`POST /v1/sessions/resume`, a delegate token naming them, as a
-/// page's chat sends): checked as their `start` on `<session ID>@<node>` and `read` on it, like any resume, audited as
+/// page's chat sends): checked as their `start` on `<session ID>@<node>`, like any resume, audited as
 /// them. Nothing is typed in, and nobody is told when it's done: the person's page watches its status.
 pub async fn resume_as_person(
     app: &App,
@@ -304,9 +304,10 @@ pub fn start_spec(t: &l::SessionStart) -> (String, String) {
     (hash, detail)
 }
 
-/// `start` on `target` for `caller`, the approval bound to the whole spec. A resume is also checked as `start` and
-/// `read` on the session it resumes, under every name it goes by, whatever tab it's given. Answers the approvals to
-/// spend once the start is counted.
+/// `start` on `target` for `caller`, the approval bound to the whole spec. A resume is also checked as `start` on the
+/// session it resumes, under every name it goes by, whatever tab it's given. It isn't checked as `read`: resuming shows
+/// the caller nothing of the session, and its done notices carry the session's words only to a parent that may read it
+/// ([`crate::parents`]). Answers the approvals to spend once the start is counted.
 async fn check_start(
     app: &App,
     tenant: &str,
@@ -323,7 +324,6 @@ async fn check_start(
     // it's given: a new tab name never takes it outside what the caller may start.
     if let Some(id) = &t.spec.resume {
         let resumed = format!("{id}@{}", t.node);
-        crate::authz::check_why(app, tenant, caller, "read", &resumed, why).await?;
         let resumed_names = crate::authz::session_names(app, tenant, &resumed).await;
         let out = crate::authz::check_names(app, tenant, caller, "start", &resumed_names, Some(call()), why).await?;
         if let Some(e) = out.refusal {
@@ -1460,6 +1460,21 @@ mod tests {
             let e = start_session(&app, "default", "laptop", r).await.unwrap_err();
             assert!(e.message.contains("private@home") || e.message.contains("id-private"), "{}", e.message);
             assert!(home.served.lock().await.is_empty());
+        }
+
+        /// Resuming needs `start` on the session, not `read`: a runner that may start sessions but read none (Quietdeck's
+        /// card runner) resumes one.
+        #[tokio::test]
+        async fn a_resume_needs_start_on_the_session_not_read() {
+            let (app, home) = fleet().await;
+            let s = json!({"sessionId": "id-notes", "meta": {"tab": "notes", "running": false}, "ended": null});
+            crate::db::replace_sessions(&app.db, "default", "home", &[s]).await.unwrap();
+            let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"planning@laptop\", can: read, to: [\"notes@home\"] }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            let mut r = req("planning", "notes");
+            r.spec.resume = Some("id-notes".into());
+            start_session(&app, "default", "laptop", r).await.unwrap();
+            assert_eq!(home.served.lock().await.len(), 1);
         }
 
         /// A new tab name never takes a resume outside what the caller may start: the resumed session is decided as a

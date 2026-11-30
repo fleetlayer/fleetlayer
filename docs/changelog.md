@@ -23,6 +23,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Resuming a session needs only the right to start it.** It was also checked as reading the session, so a card
+  runner that may start sessions but read none (Quietdeck's, carrying out a resume the person approved) was refused.
+  Resuming shows the caller nothing, and a done notice carries the session's words only to a parent that may read it.
 - **Sentry errors and CircleCI results reach the session that owns them.** Webhook endpoints read Sentry's deliveries
   (an internal integration's issue alerts and issue events, or the older Webhooks integration: subject the project's
   slug, the same issue once a day) and CircleCI's (`workflow-completed`, `job-completed`: subject `<owner/repo>@<branch>`
