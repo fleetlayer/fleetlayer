@@ -88,6 +88,11 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
             #""capabilities":{"say":{"whileWorking":"queue","multiline":true,"pictures":{"max":4}},"queue":{"edit":true,"sendNow":true},"interrupt":true,"prompts":{"kinds":["question"],"answer":{"other":true}},"subagents":true,"transcript":true}"#)
         #expect(full.takesMessages && full.takesPictures == true && full.queueCanBeSentNow && full.promptsCanBeAnswered && full.hasTranscript)
         #expect(full.capabilities?.say?.whileWorking == .queue)
+        // How many pictures and how big: what it says, and the app's own limits where it doesn't.
+        #expect(old.mostPictures == 4 && old.pictureBytes == 2 << 20)
+        let two = try session(#""capabilities":{"say":{"pictures":{"max":2,"maxBytes":1000000,"totalBytes":3000000}}}"#)
+        #expect(two.mostPictures == 2 && two.pictureBytes == 1_000_000)
+        #expect(try session(#""capabilities":{"say":{"pictures":{"max":0}}}"#).mostPictures == 1)
         // One that can only be read and stopped: what's missing isn't offered.
         let read = try session(#""capabilities":{"interrupt":true,"prompts":{"kinds":["question"]},"transcript":true}"#)
         #expect(!read.takesMessages && read.takesPictures == false && !read.queueCanBeEdited && !read.promptsCanBeAnswered && !read.listsSubagents)

@@ -142,6 +142,13 @@ extension Session {
     public var promptsCanBeAnswered: Bool { capabilities.map { $0.prompts?.answer != nil } ?? true }
     public var listsSubagents: Bool { capabilities.map { $0.subagents == true } ?? true }
     public var hasTranscript: Bool { capabilities.map { $0.transcript == true } ?? true }
+    /// The most pictures one message to it may carry.
+    public var mostPictures: Int { max(1, capabilities?.say?.pictures?.max ?? SayImage.most) }
+    /// The most bytes one picture may be, so that as many as it takes always fit in one message.
+    public var pictureBytes: Int {
+        let pictures = capabilities?.say?.pictures
+        return max(1, min(pictures?.maxBytes ?? SayImage.maxBytes, (pictures?.totalBytes ?? SayImage.maxTotal) / mostPictures))
+    }
 }
 
 /// A message waiting in a working session until the agent takes it in.

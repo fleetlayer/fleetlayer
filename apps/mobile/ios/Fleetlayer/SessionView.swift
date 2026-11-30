@@ -51,6 +51,8 @@ struct SessionView: View {
             if entries.isEmpty {
                 if let problem = conversation.problem {
                     ContentUnavailableView(problem, systemImage: "exclamationmark.triangle")
+                } else if !session.hasTranscript {
+                    ContentUnavailableView("Its conversation stays in its terminal", systemImage: "terminal")
                 } else if !conversation.loaded {
                     Placeholder()
                 }
@@ -495,9 +497,10 @@ private struct Composer: View {
 
     private func attach(_ data: Data) async {
         reading += 1
-        let name = await Task.detached(priority: .userInitiated) { Outgoing.keep(data) }.value
+        let most = session.pictureBytes
+        let name = await Task.detached(priority: .userInitiated) { Outgoing.keep(data, most: most) }.value
         reading -= 1
-        if let name, attached.count < SayImage.most { attached.append(name) } else { stopProblem = "That picture can't be sent." }
+        if let name, attached.count < session.mostPictures { attached.append(name) } else { stopProblem = "That picture can't be sent." }
     }
 
     var body: some View {
@@ -540,7 +543,7 @@ private struct Composer: View {
                             .frame(width: 38, height: 38)
                             .background(.fill.tertiary, in: Circle())
                     }
-                    .disabled(attached.count >= SayImage.most)
+                    .disabled(attached.count >= session.mostPictures)
                     .accessibilityLabel("Add a picture")
                     .padding(.bottom, MessageField.under)
                 }
@@ -593,7 +596,7 @@ private struct Composer: View {
         }
         // No space under the row: the message box reaches down into it (`MessageField.under`).
         .padding(.top, 8)
-        .photosPicker(isPresented: $picking, selection: $picks, maxSelectionCount: max(1, SayImage.most - attached.count), matching: .images)
+        .photosPicker(isPresented: $picking, selection: $picks, maxSelectionCount: max(1, session.mostPictures - attached.count), matching: .images)
         .onChange(of: picks) {
             let chosen = picks
             guard !chosen.isEmpty else { return }

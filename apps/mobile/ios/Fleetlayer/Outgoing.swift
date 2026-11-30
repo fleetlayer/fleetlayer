@@ -24,8 +24,8 @@ nonisolated enum Outgoing {
     }
 
     /// Keeps a picked picture, returning the name it's kept under; nil when it isn't a picture.
-    static func keep(_ data: Data) -> String? {
-        guard let small = shrink(data) else { return nil }
+    static func keep(_ data: Data, most: Int = SayImage.maxTotal / SayImage.most) -> String? {
+        guard let small = shrink(data, most: most) else { return nil }
         let name = UUID().uuidString.lowercased() + ".jpg"
         do {
             try small.write(to: folder().appendingPathComponent(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -60,12 +60,11 @@ nonisolated enum Outgoing {
         }
     }
 
-    /// The picture as a JPEG of at most 2,048 points a side and a quarter of what one message may carry, so four
-    /// always fit. Drawn afresh, so nothing of the original's metadata (where it was taken, the camera) goes with it.
-    static func shrink(_ data: Data) -> Data? {
+    /// The picture as a JPEG of at most 2,048 points a side and `most` bytes (by default a quarter of what one message
+    /// may carry, so four always fit). Drawn afresh, so nothing of the original's metadata (where it was taken, the camera) goes with it.
+    static func shrink(_ data: Data, most: Int = SayImage.maxTotal / SayImage.most) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { return nil }
-        let most = SayImage.maxTotal / SayImage.most
-        for (side, quality) in [(2048, 0.85), (2048, 0.7), (1600, 0.7), (1280, 0.6), (1024, 0.5)] {
+        for (side, quality) in [(2048, 0.85), (2048, 0.7), (1600, 0.7), (1280, 0.6), (1024, 0.5), (768, 0.5)] {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: side, kCGImageSourceShouldCacheImmediately: true,
