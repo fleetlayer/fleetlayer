@@ -1796,12 +1796,21 @@ async fn answer(
 /// plan menu with the same options as when it was reported.
 fn showing(p: &BlockedPrompt, screen: &str, menu: &[PromptOption]) -> bool {
     match p.kind {
-        // A long question or label is wrapped over several lines, each after the form's side rule: compared without
-        // the white space and the rule, so the wrapping doesn't hide it.
+        // The form on screen now: a numbered menu with the cursor in it, and the question between the rule that
+        // opens the form and that menu. Text further up (the same question quoted in the conversation) doesn't
+        // count. A long question or label is wrapped over several lines, each after the form's side rule: compared
+        // without the white space and the rule, so the wrapping doesn't hide it.
         PromptKind::Question => p.questions.first().is_some_and(|q| {
+            if parse_menu(screen).is_empty() {
+                return false;
+            }
+            let lines: Vec<&str> = screen.lines().collect();
+            let Some(cursor) = lines.iter().rposition(|l| l.trim_start().starts_with('❯')) else { return false };
+            let rule = |l: &&str| l.trim().chars().count() >= 8 && l.trim().chars().all(|c| c == '─');
+            let top = lines[..cursor].iter().rposition(rule).map_or(0, |at| at + 1);
             let flat = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '│').collect::<String>();
-            let screen = flat(screen);
-            screen.contains(&flat(&q.question)) && q.options.first().is_none_or(|o| screen.contains(&flat(&o.label)))
+            flat(&lines[top..cursor].join("\n")).contains(&flat(&q.question))
+                && q.options.first().is_none_or(|o| flat(&lines[top..].join("\n")).contains(&flat(&o.label)))
         }),
         PromptKind::Permission | PromptKind::Plan => {
             !menu.is_empty() && (p.options.is_empty() || same_labels(&p.options, menu))
@@ -2236,8 +2245,12 @@ mod tests {
         let mut long = question(false);
         long.question = "How should the phone sign in? (Context: each gateway needs its own sign-in.)".into();
         let long = prompt(PromptKind::Question, vec![long]);
-        let wrapped = " ☐ Phone\n\n│ How should the phone sign in? (Context: each gateway needs its\n│ own sign-in.)\n\n❯ 1. O1\n  2. O2";
-        assert!(showing(&long, wrapped, &[]));
+        let rule = "────────────────────";
+        let form = "│ How should the phone sign in? (Context: each gateway needs its\n│ own sign-in.)\n\n❯ 1. O1\n  2. O2";
+        assert!(showing(&long, &format!("{rule}\n ☐ Phone\n\n{form}"), &[]));
+        // The question quoted in the conversation above another form, or with no menu under it, isn't this prompt.
+        assert!(!showing(&long, &format!("{form}\n{rule}\n ☐ Other\n│ Another one?\n❯ 1. O1\n  2. O2"), &[]));
+        assert!(!showing(&long, "│ How should the phone sign in? (Context: each gateway needs its\n│ own sign-in.)\n❯ ", &[]));
         assert!(!showing(&long, "│ How should the phone sign in?\n❯ 1. O1", &[]));
         let mut perm = prompt(PromptKind::Permission, vec![]);
         let menu = parse_menu(PERMISSION);
