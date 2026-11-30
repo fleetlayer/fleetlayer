@@ -11,12 +11,15 @@ public struct APIRequest: Equatable, Sendable {
     public var path: String
     public var query: [URLQueryItem]
     public var body: Data?
+    /// Headers of its own, beside the device's token (an approver key's signature).
+    public var headers: [String: String]
 
-    public init(method: String = "GET", path: String, query: [URLQueryItem] = [], body: Data? = nil) {
+    public init(method: String = "GET", path: String, query: [URLQueryItem] = [], body: Data? = nil, headers: [String: String] = [:]) {
         self.method = method
         self.path = path
         self.query = query
         self.body = body
+        self.headers = headers
     }
 
     /// Its address at a control plane at `base`.
@@ -31,11 +34,12 @@ public struct APIRequest: Equatable, Sendable {
     }
 
     #if !os(Android)
-        /// The request for a control plane at `base`, as the device with this token.
-        public func urlRequest(base: URL, token: String) -> URLRequest {
+        /// The request for a control plane at `base`, as the device with this token (none: only its own headers).
+        public func urlRequest(base: URL, token: String?) -> URLRequest {
             var request = URLRequest(url: url(base: base))
             request.httpMethod = method
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
             if let body {
                 request.httpBody = body
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -46,7 +50,7 @@ public struct APIRequest: Equatable, Sendable {
 }
 
 extension APIRequest {
-    private static func json(_ value: some Encodable) -> Data {
+    static func json(_ value: some Encodable) -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         // Only plain structs of strings, numbers and booleans are encoded here: it can't fail.
@@ -245,7 +249,7 @@ public struct Client<T: Transport>: Sendable {
         self.transport = transport
     }
 
-    private func raw(_ request: APIRequest) async throws(APIError) -> Data {
+    func raw(_ request: APIRequest) async throws(APIError) -> Data {
         let status: Int
         let body: Data
         do {
@@ -257,7 +261,7 @@ public struct Client<T: Transport>: Sendable {
         return body
     }
 
-    private func get<V: Decodable>(_ type: V.Type, _ request: APIRequest) async throws(APIError) -> V {
+    func get<V: Decodable>(_ type: V.Type, _ request: APIRequest) async throws(APIError) -> V {
         let body = try await raw(request)
         guard let value = try? JSONDecoder().decode(type, from: body) else { throw .unreadable }
         return value

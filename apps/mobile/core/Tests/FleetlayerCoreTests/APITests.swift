@@ -10,7 +10,7 @@ import Testing
 private struct Offline: Error {}
 
 /// Answers every request from a closure, and can be told there's no connection.
-private struct Scripted: Transport {
+struct Scripted: Transport {
     var answer: @Sendable (APIRequest) throws -> (Int, String)
 
     func send(_ request: APIRequest) async throws -> (status: Int, body: Data) {

@@ -1,0 +1,238 @@
+import Foundation
+
+// Approving what an agent asks for (a secret revealed, an action allowed) from a device that holds an approver key:
+// two keys that never leave the device, one that signs decisions to approve (behind Face ID or Touch ID) and one that
+// signs reads and refusals. The one rule everything here keeps: a request is fetched from the control plane by its
+// ID, shown from what came back, and signed from that same value. Text handed to the app by whoever opened it (an
+// argument, a link, an event) is never shown or signed.
+
+/// A request as the control plane holds it: what's shown, and what a decision signs.
+public struct Approval: Decodable, Equatable, Sendable, Identifiable {
+    public var id: String
+    /// Who asks: a session's address (`tab@node`).
+    public var from: String
+    public var verb: String
+    public var to: String
+    /// The asker's own words, or JSON of its own making. Never trusted, only shown.
+    public var detail: String?
+    /// How long an approval holds, in milliseconds; 0 for this once.
+    public var holdMs: Int64
+    public var createdAt: Int64
+    /// `pending`, `approved` or `denied`.
+    public var status: String
+
+    public var isPending: Bool { status == "pending" }
+
+    /// Whether `id` can be an approval's ID: letters, digits, `_` and `-`. Anything else (a path, a query) is refused
+    /// before it's put in an address.
+    public static func isID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 128
+            && id.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x5F || $0 == 0x2D }
+    }
+
+    /// How long an approval would hold, in words.
+    public var holds: String {
+        guard holdMs > 0 else { return "This once" }
+        let seconds = holdMs / 1000
+        func some(_ n: Int64, _ unit: String) -> String { "For \(n) \(unit)\(n == 1 ? "" : "s")" }
+        if seconds < 60 { return some(max(1, seconds), "second") }
+        if seconds < 3600 { return some(seconds / 60, "minute") }
+        if seconds < 86400 * 2 { return some(seconds / 3600, "hour") }
+        return some(seconds / 86400, "day")
+    }
+}
+
+/// `GET /v1/approvals/<id>`: the request and the control plane's plain line about it (made from `from`, `verb` and
+/// `to` alone).
+public struct ApprovalAnswer: Decodable, Equatable, Sendable {
+    public var request: Approval
+    public var line: String
+}
+
+/// One row of `GET /v1/approvals`. Enough for a list; a decision is always made on `GET /v1/approvals/<id>`.
+public struct ListedApproval: Decodable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var line: String
+    public var from: String
+    public var verb: String
+    public var to: String
+    public var createdAt: Int64?
+    public var expiresAt: Int64?
+    public var once: Bool?
+}
+
+/// What a request to reveal secrets says about itself in its detail.
+public struct RevealDetail: Decodable, Equatable, Sendable {
+    public var refs: [String]
+    public var command: String?
+    public var cwd: String?
+    public var why: String?
+
+    /// Nil when the detail isn't one of these.
+    public init?(_ detail: String?) {
+        guard let detail, let read = try? JSONDecoder().decode(Shape.self, from: Data(detail.utf8)), !read.refs.isEmpty else { return nil }
+        (refs, command, cwd, why) = (read.refs, read.command, read.cwd, read.why)
+    }
+
+    private struct Shape: Decodable {
+        var refs: [String]
+        var command: String?
+        var cwd: String?
+        var why: String?
+    }
+}
+
+extension ApprovalAnswer {
+    /// The line beside the Face ID or Touch ID prompt, from the fetched request alone: who wants what, and for a
+    /// reveal how many secrets, for which command and why. Cut to `most` characters (iOS shows about two lines).
+    public func reason(most: Int = 140) -> String {
+        let first = line.split(whereSeparator: \.isNewline).first.map(String.init) ?? line
+        var text = "\(request.from) wants: \(first)"
+        if let reveal = RevealDetail(request.detail) {
+            let count = reveal.refs.count
+            text += ". \(count) secret\(count == 1 ? "" : "s")"
+            if let command = reveal.command, !command.isEmpty { text += " to run \(command)" }
+            if let why = reveal.why, !why.isEmpty { text += ": \(why)" }
+        }
+        // One line, whatever the asker wrote.
+        text = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        return text.count > most ? String(text.prefix(max(1, most - 1))) + "…" : text
+    }
+}
+
+/// The exact bytes an approver key signs.
+public enum ApproverBytes {
+    /// A read of one request (`request` its ID) or of the list (`*`), at `at` (milliseconds since 1970, the same as
+    /// the `Fleetlayer-Approver-Time` header).
+    public static func read(key: String, request: String, at: Int64) -> Data {
+        Data("fleetlayer approver read v1\nkey \(key)\nrequest \(request)\nat \(at)\n".utf8)
+    }
+
+    /// A decision on a request, from the fetched request alone. `sha256` is the platform's (the core has no
+    /// cryptography of its own); the detail is hashed here so no caller can sign a hash of something else.
+    public static func decision(_ request: Approval, approve: Bool, sha256: (Data) -> Data) -> Data {
+        let detail = request.detail.map { sha256(Data($0.utf8)).map { hex($0) }.joined() } ?? "-"
+        let lines: [(String, String)] = [
+            ("id", request.id), ("decision", approve ? "approve" : "refuse"), ("from", request.from), ("verb", request.verb),
+            ("to", request.to), ("detail-sha256", detail), ("hold-ms", String(request.holdMs)),
+            ("created-at", String(request.createdAt)),
+        ]
+        return Data(("fleetlayer approval decision v1\n" + lines.map { "\($0) \($1.utf8.count):\($1)\n" }.joined()).utf8)
+    }
+
+    /// A public key's fingerprint as the person compares it: the first 16 hex digits of its SHA-256, in fours.
+    public static func fingerprint(of publicKey: Data, sha256: (Data) -> Data) -> String {
+        let digits = sha256(publicKey).prefix(8).map { hex($0) }.joined()
+        return stride(from: 0, to: digits.count, by: 4).map { at in
+            String(digits[digits.index(digits.startIndex, offsetBy: at)..<digits.index(digits.startIndex, offsetBy: min(at + 4, digits.count))])
+        }.joined(separator: " ")
+    }
+
+    private static func hex(_ byte: UInt8) -> String {
+        let digits = Array("0123456789abcdef")
+        return String([digits[Int(byte >> 4)], digits[Int(byte & 15)]])
+    }
+}
+
+/// A signature by one of this device's approver keys, as the headers of a request.
+public struct ApproverSignature: Equatable, Sendable {
+    /// The key's ID from enrolment (`apk_…`).
+    public var key: String
+    /// ASN.1 DER, as the Secure Enclave makes it.
+    public var signature: Data
+    /// For a read: the time that was signed.
+    public var at: Int64?
+
+    public init(key: String, signature: Data, at: Int64? = nil) {
+        (self.key, self.signature, self.at) = (key, signature, at)
+    }
+
+    var headers: [String: String] {
+        var out = ["Fleetlayer-Approver-Key": key, "Fleetlayer-Approver-Signature": signature.base64EncodedString()]
+        if let at { out["Fleetlayer-Approver-Time"] = String(at) }
+        return out
+    }
+}
+
+extension APIRequest {
+    /// The pending requests. Signed by the read key over `ApproverBytes.read(key:request: "*", at:)`, or unsigned
+    /// with the device's token.
+    public static func approvals(_ signature: ApproverSignature? = nil) -> APIRequest {
+        APIRequest(path: "v1/approvals", headers: signature?.headers ?? [:])
+    }
+
+    /// One request. Nil when `id` can't be an approval's ID.
+    public static func approval(_ id: String, _ signature: ApproverSignature? = nil) -> APIRequest? {
+        guard Approval.isID(id) else { return nil }
+        return APIRequest(path: "v1/approvals/\(id)", headers: signature?.headers ?? [:])
+    }
+
+    /// A decision, signed over `ApproverBytes.decision`. Never says for how long: a signed decision holds for what
+    /// the request asked.
+    public static func decide(_ id: String, approve: Bool, _ signature: ApproverSignature) -> APIRequest? {
+        struct Body: Encodable { var approve: Bool }
+        guard Approval.isID(id) else { return nil }
+        return APIRequest(method: "POST", path: "v1/approvals/\(id)", body: json(Body(approve: approve)), headers: signature.headers)
+    }
+
+    /// Enrols this device's two public keys (X9.63, 65 bytes each), as the device with its token.
+    public static func enrolApprover(name: String, signKey: Data, readKey: Data) -> APIRequest {
+        struct Body: Encodable {
+            var name: String
+            var signKey: String
+            var readKey: String
+        }
+        let body = Body(name: name, signKey: signKey.base64EncodedString(), readKey: readKey.base64EncodedString())
+        return APIRequest(method: "POST", path: "v1/approver_keys", body: json(body))
+    }
+
+    public static let approverKeys = APIRequest(path: "v1/approver_keys")
+
+    public static func removeApproverKey(_ id: String) -> APIRequest? {
+        guard Approval.isID(id) else { return nil }
+        return APIRequest(method: "DELETE", path: "v1/approver_keys/\(id)")
+    }
+}
+
+/// `POST /v1/approver_keys`: the key waits until its person approves request `request` with their passkey.
+public struct EnrolledApprover: Decodable, Equatable, Sendable {
+    public var id: String
+    public var request: String
+    public var signFingerprint: String?
+    public var readFingerprint: String?
+    public var message: String?
+}
+
+/// How a decision went.
+public enum Decided: Equatable, Sendable {
+    case done
+    /// No pending request of that ID: someone answered first, or it ran out. Nothing to show.
+    case answeredElsewhere
+}
+
+private struct ApprovalsAnswer: Decodable { var approvals: [ListedApproval] }
+
+extension Client {
+    public func approvals(_ signature: ApproverSignature? = nil) async throws(APIError) -> [ListedApproval] {
+        try await get(ApprovalsAnswer.self, .approvals(signature)).approvals
+    }
+
+    public func approval(_ id: String, _ signature: ApproverSignature? = nil) async throws(APIError) -> ApprovalAnswer {
+        guard let request = APIRequest.approval(id, signature) else { throw .notFound }
+        return try await get(ApprovalAnswer.self, request)
+    }
+
+    public func decide(_ id: String, approve: Bool, _ signature: ApproverSignature) async throws(APIError) -> Decided {
+        guard let request = APIRequest.decide(id, approve: approve, signature) else { throw .notFound }
+        do {
+            _ = try await raw(request)
+            return .done
+        } catch .notFound {
+            return .answeredElsewhere
+        }
+    }
+
+    public func enrolApprover(name: String, signKey: Data, readKey: Data) async throws(APIError) -> EnrolledApprover {
+        try await get(EnrolledApprover.self, .enrolApprover(name: name, signKey: signKey, readKey: readKey))
+    }
+}
