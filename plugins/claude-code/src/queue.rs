@@ -143,7 +143,14 @@ struct Followed {
     reported: Option<Vec<QueuedMessage>>,
     /// Inside a line too long to read: skipped up to its end.
     skipping: bool,
+    /// The prompt tool call being watched for (`toolu_…`), and whether its result has been seen.
+    watch: Option<String>,
+    answered: bool,
 }
+
+/// What a poll found: the sessions whose queued messages changed, with them, and the sessions whose watched prompt
+/// tool call has its result, with the call.
+pub type Polled = (Vec<(String, Vec<QueuedMessage>)>, Vec<(String, String)>);
 
 /// Every running session's queue.
 #[derive(Debug, Default)]
@@ -152,6 +159,7 @@ pub struct Follower {
 }
 
 impl Follower {
+    #[cfg(test)]
     /// Read what's new in each running session's transcript (`(session ID, process start)`; `find` finds a
     /// session's transcript, asked until it's found), forget sessions no longer running, and answer the sessions whose
     /// queued messages changed, with them.
@@ -160,12 +168,29 @@ impl Follower {
         running: &[(String, Option<Timestamp>)],
         find: impl Fn(&str) -> Option<PathBuf>,
     ) -> Vec<(String, Vec<QueuedMessage>)> {
+        self.poll_watching(running, find, &std::collections::HashMap::new()).0
+    }
+
+    /// [`Follower::poll`], also watching for the result of each session's prompt tool call in `watch` (session ID to
+    /// `toolu_…`): answers the sessions whose watched call has its result now, with the call.
+    pub fn poll_watching(
+        &mut self,
+        running: &[(String, Option<Timestamp>)],
+        find: impl Fn(&str) -> Option<PathBuf>,
+        watch: &std::collections::HashMap<String, String>,
+    ) -> Polled {
         self.sessions.retain(|id, _| running.iter().any(|(r, _)| r == id));
         let mut changed = vec![];
+        let mut answered = vec![];
         for (id, started) in running {
             let f = self.sessions.entry(id.clone()).or_default();
             if f.path.is_none() {
                 f.path = find(id);
+            }
+            let w = watch.get(id).cloned();
+            if f.watch != w {
+                f.watch = w;
+                f.answered = false;
             }
             let Some(p) = f.path.clone() else { continue };
             if let Err(e) = read_new(&p, f) {
@@ -175,13 +200,20 @@ impl Follower {
             if let Some(s) = started {
                 f.queue.since(*s);
             }
+            if f.answered
+                && let Some(call) = f.watch.clone()
+            {
+                answered.push((id.clone(), call));
+                f.answered = false;
+                f.watch = None;
+            }
             let now = f.queue.shown();
             if f.reported.as_ref() != Some(&now) {
                 f.reported = Some(now.clone());
                 changed.push((id.clone(), now));
             }
         }
-        changed
+        (changed, answered)
     }
 
     /// A session's queued messages as last reported.
@@ -247,6 +279,13 @@ fn read_new(path: &PathBuf, f: &mut Followed) -> std::io::Result<()> {
         at += n as u64;
         // Most lines are neither queue lines nor a person's prompt: skip them without parsing.
         let has = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+        // The result of the watched prompt's tool call (answered, or dismissed with Esc: either way it's gone).
+        if let Some(call) = &f.watch
+            && has(b"\"tool_result\"")
+            && has(format!("\"tool_use_id\":\"{call}\"").as_bytes())
+        {
+            f.answered = true;
+        }
         let prompt = has(b"\"type\":\"user\"") && !has(b"\"tool_result\"");
         if (has(b"\"queue-operation\"") || prompt)
             && let Ok(v) = serde_json::from_slice::<Value>(&line)
@@ -340,6 +379,50 @@ mod tests {
             got.extend(f.poll(&running, find));
         }
         assert_eq!(got.last().unwrap().1[0].text, "after the big one");
+    }
+
+    /// A prompt's tool call gets its result (a question answered, or dismissed with Esc): the follower says so once.
+    #[test]
+    fn the_result_of_a_watched_prompt_call_is_reported() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("s.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "AskUserQuestion"}]}})
+        )
+        .unwrap();
+        file.flush().unwrap();
+        let mut f = Follower::default();
+        let running = vec![("s".to_string(), None)];
+        let find = |_: &str| Some(path.clone());
+        let watch = std::collections::HashMap::from([("s".to_string(), "toolu_1".to_string())]);
+        assert!(f.poll_watching(&running, find, &watch).1.is_empty(), "no result yet");
+        writeln!(
+            file,
+            "{}",
+            json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": true,
+             "content": "The user doesn't want to proceed with this tool use."}]}})
+        )
+        .unwrap();
+        file.flush().unwrap();
+        assert_eq!(f.poll_watching(&running, find, &watch).1, [("s".to_string(), "toolu_1".to_string())]);
+        assert!(f.poll_watching(&running, find, &watch).1.is_empty(), "once");
+        // Another call's result isn't it.
+        let other = std::collections::HashMap::from([("s".to_string(), "toolu_2".to_string())]);
+        writeln!(
+            file,
+            "{}",
+            json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_9", "content": "x"}]}})
+        )
+        .unwrap();
+        file.flush().unwrap();
+        assert!(f.poll_watching(&running, find, &other).1.is_empty());
     }
 
     #[test]

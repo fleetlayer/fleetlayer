@@ -357,12 +357,32 @@ async fn follow_queues(plugin: Arc<Plugin>, peer: Peer) {
                 .map(|r| (r.session_id, r.started_at.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())))
                 .collect();
             let mut f = follower.take().unwrap_or_default();
-            let (f, changed) = tokio::task::spawn_blocking(move || {
-                let changed = f.poll(&running, |id| socket::transcript(&dir, id));
-                (f, changed)
+            // Each prompt's tool call, watched for its result: how a question dismissed with Esc (which no hook
+            // reports) leaves the session's prompt.
+            let watch = plugin.tracker.lock().expect("tracker").watched();
+            let (f, (changed, answered)) = tokio::task::spawn_blocking(move || {
+                let out = f.poll_watching(&running, |id| socket::transcript(&dir, id), &watch);
+                (f, out)
             })
             .await
             .unwrap_or_default();
+            for (session, call) in answered {
+                if !plugin.tracker.lock().expect("tracker").answered(&session, &call) {
+                    continue;
+                }
+                tracing::info!(%session, %call, "a prompt's tool call has its result: the prompt is gone");
+                let meta = SessionMeta { prompt: Some(None), ..Default::default() };
+                let n = SessionNotification {
+                    session_id: session,
+                    update: SessionUpdate::Info(SessionInfoUpdate {
+                        session_update: SessionInfoTag::SessionInfoUpdate,
+                        title: None,
+                        updated_at: None,
+                        meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
+                    }),
+                };
+                peer.notify(acp::method::SESSION_UPDATE, &n);
+            }
             *plugin.queued.lock().expect("queued") = f.all();
             follower = Some(f);
             for (session, queued) in changed {

@@ -72,6 +72,25 @@ fn session_id(a: &Agent) -> String {
     a.session_id.clone().unwrap_or_else(|| unnamed_session_id(&a.block))
 }
 
+/// When each block's agent last changed status, as this plugin saw it: a list reports that time, not the time of the
+/// list (a status change time of now on every list made a stale prompt look answered, and a person's message look
+/// written before the session moved on).
+static CHANGED: std::sync::Mutex<std::collections::BTreeMap<String, (Status, Timestamp)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The time `block`'s agent took on `status`: now, the first time it's seen with it.
+fn changed_at(block: &str, status: Status) -> Timestamp {
+    let mut seen = CHANGED.lock().unwrap_or_else(|e| e.into_inner());
+    match seen.get(block) {
+        Some((s, at)) if *s == status => *at,
+        _ => {
+            let now = Timestamp::now();
+            seen.insert(block.to_string(), (status, now));
+            now
+        }
+    }
+}
+
 fn session_info(a: &Agent) -> SessionInfo {
     let meta = SessionMeta {
         harness: Some(a.harness.clone()),
@@ -80,7 +99,7 @@ fn session_info(a: &Agent) -> SessionInfo {
         workspace: a.session_label.clone(),
         tab: a.tab.clone(),
         status: Some(a.status),
-        status_changed_at: Some(Timestamp::now()),
+        status_changed_at: Some(changed_at(&a.block, a.status)),
         running: Some(true),
         human_attached: a.human_attached,
         opens_in: Some("Rex".into()),
@@ -434,7 +453,7 @@ async fn handle(plugin: &Arc<Plugin>, s: &Settings, peer: &Peer, event: Event) {
                 &sid,
                 SessionMeta {
                     status: Some(status),
-                    status_changed_at: Some(Timestamp::now()),
+                    status_changed_at: Some(changed_at(&block, status)),
                     named,
                     ..Default::default()
                 },
@@ -536,6 +555,15 @@ mod tests {
         };
         let info = session_info(&a);
         assert_eq!(info.session_id, "@block:b");
+        // A later list of the same status reports when it changed, not when it was listed.
+        let first: SessionMeta = ext::get_meta(info.meta.as_ref(), meta_key::SESSION).unwrap().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let again: SessionMeta = ext::get_meta(session_info(&a).meta.as_ref(), meta_key::SESSION).unwrap().unwrap();
+        assert_eq!(first.status_changed_at, again.status_changed_at);
+        let working = Agent { status: Status::Working, ..a.clone() };
+        let moved: SessionMeta =
+            ext::get_meta(session_info(&working).meta.as_ref(), meta_key::SESSION).unwrap().unwrap();
+        assert!(moved.status_changed_at > first.status_changed_at);
         let meta: SessionMeta = ext::get_meta(info.meta.as_ref(), meta_key::SESSION).unwrap().unwrap();
         assert_eq!(meta.tab.as_deref(), Some("planning"));
         assert_eq!(meta.named, Some(false));

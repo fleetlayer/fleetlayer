@@ -137,6 +137,9 @@ pub struct Waiting {
     pub background: Option<Vec<BackgroundTask>>,
     /// The last prompt submitted, as a turn signal.
     pub turn: Option<Turn>,
+    /// The tool call the prompt is about (`toolu_…`), when the hook named one: its result in the transcript means the
+    /// prompt is gone, however it went (answered, or dismissed with Esc, which no hook reports).
+    pub tool_use: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -147,6 +150,27 @@ pub struct Tracker {
 impl Tracker {
     pub fn get(&self, session: &str) -> Option<&Waiting> {
         self.sessions.get(session)
+    }
+
+    /// Each session's prompt's tool call, for the transcript follower to watch for its result.
+    pub fn watched(&self) -> HashMap<String, String> {
+        self.sessions
+            .iter()
+            .filter(|(_, w)| w.prompt.is_some())
+            .filter_map(|(s, w)| Some((s.clone(), w.tool_use.clone()?)))
+            .collect()
+    }
+
+    /// The tool call `tool_use` of session `session` has its result in the transcript: its prompt is gone. True when
+    /// that cleared one.
+    pub fn answered(&mut self, session: &str, tool_use: &str) -> bool {
+        let Some(w) = self.sessions.get_mut(session) else { return false };
+        if w.prompt.is_none() || w.tool_use.as_deref() != Some(tool_use) {
+            return false;
+        }
+        w.prompt = None;
+        w.tool_use = None;
+        true
     }
 
     /// One hook event. Returns the session it changed, if it changed one.
@@ -170,6 +194,7 @@ impl Tracker {
                     options: vec![],
                     options_from: None,
                 });
+                w.tool_use = tool_use.map(str::to_string);
             }
             "PreToolUse" if tool == "ExitPlanMode" => {
                 w.prompt = Some(BlockedPrompt {
@@ -183,6 +208,7 @@ impl Tracker {
                     options: vec![],
                     options_from: None,
                 });
+                w.tool_use = tool_use.map(str::to_string);
             }
             "PermissionRequest" => {
                 // A question or a plan already showing is that same dialog.
@@ -200,6 +226,7 @@ impl Tracker {
                         options: vec![],
                         options_from: None,
                     });
+                    w.tool_use = tool_use.map(str::to_string);
                 }
             }
             "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
@@ -224,6 +251,9 @@ impl Tracker {
                 return (before != Waiting::default()).then_some(session);
             }
             _ => {}
+        }
+        if w.prompt.is_none() {
+            w.tool_use = None;
         }
         if w == before {
             return None;
@@ -333,6 +363,25 @@ fn background(tasks: &Value) -> Vec<BackgroundTask> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A question's tool call is kept with it, so its result in the transcript can clear it: how one dismissed with
+    /// Esc (which no hook reports) goes.
+    #[test]
+    fn a_prompts_tool_call_is_kept_and_its_result_clears_it() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        let ask = json!({"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "tool_use_id": "toolu_1", "tool_input": {"questions": []}});
+        assert_eq!(t.event(&ask, now), Some("s".into()));
+        assert_eq!(t.watched().get("s").map(String::as_str), Some("toolu_1"));
+        assert!(!t.answered("s", "toolu_9"), "another call's result");
+        assert!(t.get("s").unwrap().prompt.is_some());
+        assert!(t.answered("s", "toolu_1"));
+        assert!(t.get("s").unwrap().prompt.is_none());
+        assert!(t.watched().is_empty());
+        assert!(!t.answered("s", "toolu_1"), "once");
+    }
+
     use super::*;
 
     fn ev(event: &str, extra: Value) -> Value {
