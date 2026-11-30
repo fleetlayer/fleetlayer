@@ -222,6 +222,15 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(gap("billing"), gap("planning"), accuracy: 1, "an icon is still drawn with icons turned off")
     }
 
+    func testPicturesAreNotOfferedForASessionOnAnOlderNode() {
+        XCTAssertTrue(app.buttons["Add a picture"].waitForExistence(timeout: 3))
+        app.navigationBars.buttons.firstMatch.tap()
+        // On studio, whose node is 0.4.13.
+        text("search").tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Add a picture"].exists, "pictures are offered for a node that would refuse them")
+    }
+
     func testATapInTheConversationPutsTheKeyboardAway() {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))

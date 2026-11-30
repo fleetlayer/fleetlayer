@@ -521,7 +521,7 @@ private struct Composer: View {
                 .padding(.top, 6)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                if Outgoing.offered {
+                if Outgoing.offered(by: model.fleet.nodes.first { $0.name == session.node }?.version) {
                     Menu {
                         Button("Photo Library", systemImage: "photo.on.rectangle") { picking = true }
                         if Camera.there { Button("Take Photo", systemImage: "camera") { camera = true } }

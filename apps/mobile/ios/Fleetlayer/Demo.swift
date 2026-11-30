@@ -229,7 +229,7 @@ nonisolated enum Demo {
             return [
                 "etag": "e\(rev)",
                 "nodes": [
-                    ["name": "server", "machine": "server", "user": "sam", "version": "0.4.13", "online": true],
+                    ["name": "server", "machine": "server", "user": "sam", "version": "0.4.15", "online": true],
                     ["name": "studio", "machine": "studio", "user": "sam", "version": "0.4.13", "online": true],
                     ["name": "laptop", "machine": "laptop", "user": "sam", "version": "0.4.12", "online": false],
                 ],

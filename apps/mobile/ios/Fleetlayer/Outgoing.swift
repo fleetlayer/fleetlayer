@@ -6,8 +6,14 @@ import UniformTypeIdentifiers
 
 /// Pictures picked for a message: made small enough to send, and kept on the phone until the message is delivered.
 nonisolated enum Outgoing {
-    /// Pictures can go with a message: every node from 0.4.14 takes them, and an older one is refused with the reason.
-    static let offered = true
+    /// Whether a node of this version takes pictures with a message: from 0.4.15. An older one is refused by the
+    /// control plane, so the message box doesn't offer them there. A version that can't be read counts as new.
+    static func offered(by version: String?) -> Bool {
+        guard let version else { return false }
+        let parts = version.split(separator: "-")[0].split(separator: ".").map { Int($0) }
+        guard parts.count == 3, let major = parts[0], let minor = parts[1], let patch = parts[2] else { return true }
+        return (major, minor, patch) >= (0, 4, 15)
+    }
 
     private static var folder: URL {
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
