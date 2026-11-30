@@ -101,7 +101,7 @@ pub fn people(v: &Value, f: &Forms, me: Option<&str>, invite_link: Option<&str>)
     o.push_str(&sec_head("invite-h", "Invite someone", None, None));
     let _ = write!(
         o,
-        r#"<div class="list"><div class="row">{}{}<div class="row-body form-fields"><label class="field"><span class="label">Their handle</span><input class="input" name="handle" required pattern="[a-z0-9][a-z0-9._-]{{0,63}}" placeholder="sam" autocomplete="off" spellcheck="false"><span class="sub">What rules call them: person:sam.</span></label><label class="field"><span class="label">Role</span><select class="input" name="role"><option value="member">Member</option><option value="admin">Admin</option></select><span class="sub">Admins manage people and approve requests.</span></label></div><div class="row-end"><button class="btn btn-primary">{}Make an invite link</button></div></form></div></div>"#,
+        r#"<div class="list"><div class="row">{}{}<div class="row-body form-fields"><label class="field"><span class="label">Their handle</span><input class="input" name="handle" required pattern="[a-z0-9][a-z0-9._-]{{0,63}}" placeholder="sam" autocomplete="off" spellcheck="false"><span class="sub">What rules call them: person:sam.</span></label><label class="field"><span class="label">Role</span><select class="input" name="role"><option value="member">Member</option><option value="admin">Admin</option></select><span class="sub">Admins manage people and approve requests.</span></label></div><div class="row-end"><span class="label form-spacer" aria-hidden="true">&nbsp;</span><button class="btn btn-primary">{}Make an invite link</button></div></form></div></div>"#,
         tile("mail-plus", "accent"),
         f.open("invite"),
         icon("plus")
@@ -190,7 +190,7 @@ pub fn teams(v: &Value, f: &Forms) -> String {
     o.push_str(&sec_head("new-h", "Make a team", None, None));
     let _ = write!(
         o,
-        r#"<div class="list"><div class="row">{}{}<div class="row-body form-fields"><label class="field"><span class="label">Name</span><input class="input" name="team" required pattern="[a-z0-9][a-z0-9._-]{{0,63}}" placeholder="design" autocomplete="off" spellcheck="false"></label><label class="field"><span class="label">Inside</span><select class="input" name="parent"><option value="">No other team</option>{}</select></label></div><div class="row-end"><button class="btn btn-primary">{}Make the team</button></div></form></div>"#,
+        r#"<div class="list"><div class="row">{}{}<div class="row-body form-fields"><label class="field"><span class="label">Name</span><input class="input" name="team" required pattern="[a-z0-9][a-z0-9._-]{{0,63}}" placeholder="design" autocomplete="off" spellcheck="false"></label><label class="field"><span class="label">Inside</span><select class="input" name="parent"><option value="">No other team</option>{}</select></label></div><div class="row-end"><span class="label form-spacer" aria-hidden="true">&nbsp;</span><button class="btn btn-primary">{}Make the team</button></div></form></div>"#,
         tile("users-group", "accent"),
         f.open("team_add"),
         options(&team_names),
@@ -199,7 +199,7 @@ pub fn teams(v: &Value, f: &Forms) -> String {
     if !teams.is_empty() && !handles.is_empty() {
         let _ = write!(
             o,
-            r#"<div class="row">{}{}<input type="hidden" name="add" value="true"><div class="row-body form-fields"><label class="field"><span class="label">Put</span><select class="input" name="handle">{}</select></label><label class="field"><span class="label">in</span><select class="input" name="team">{}</select></label></div><div class="row-end"><button class="btn">Add to the team</button></div></form></div>"#,
+            r#"<div class="row">{}{}<input type="hidden" name="add" value="true"><div class="row-body form-fields"><label class="field"><span class="label">Put</span><select class="input" name="handle">{}</select></label><label class="field"><span class="label">in</span><select class="input" name="team">{}</select></label></div><div class="row-end"><span class="label form-spacer" aria-hidden="true">&nbsp;</span><button class="btn">Add to the team</button></div></form></div>"#,
             tile("user", ""),
             f.open("team_member"),
             options(&handles),

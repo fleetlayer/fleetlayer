@@ -32,6 +32,8 @@ Most releases need only the installer or a node's own update. These need more, o
   approved; a renamed session gets the event by its ID; a start survives a control plane restart. `fleetlayer session close` says when a
   subscription will start the session again, and `fleetlayer subscriptions` and `/healthz` show starts that fail.
   ([Events](events.md#subscriptions-that-start-their-session))
+- **Dashboard forms:** the button on the forms that add a link (Services), invite someone (People) and make or fill
+  a team (Teams) lines up with the inputs, not with their labels.
 
 ## v0.4.20 (1 December 2026)
 
