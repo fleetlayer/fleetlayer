@@ -2,41 +2,41 @@
 //! or proxy puts on the internet. It serves nothing else.
 //!
 //! - `GET /s/<token>/`: the shared page, rendered (Markdown) or as it is (a mock-up's `index.html`), with no scripts.
-//! - `GET /s/<token>/<file>`: one of that page's own files, of a type a page shows (images, CSS, fonts, PDF, video,
-//!   plain text, the mock-up's other HTML files), checked inside the page's folder, symbolic links included.
+//! - `GET /s/<token>/<file>`: a file the page refers to (its images; a mock-up's stylesheets, fonts and the files
+//!   they name), of a type a page shows, inside the page's folder. Files the page doesn't refer to aren't served,
+//!   whatever their name.
 //! - `GET /_/assets/pages.css` and `/_/assets/icon.svg`: the rendered page's style.
 //! - `GET /healthz`: 200 while the spaces and the shares file can be read, else 503, with no details.
 //!
 //! No sign-in, chat, apps, space or page lists, other folders or directory listings. An unknown, expired or revoked
-//! token, and everything else, gets the same 404. Every answer says not to index it, sends no referrer, isn't cached
-//! (so a revoked link stops at once, at a CDN too) and forbids scripts.
+//! token, any other method, a malformed address, and everything else get the same 404. Every answer says not to index
+//! it, sends no referrer, isn't cached (so a revoked link stops at once, at a CDN too) and forbids scripts.
+//!
+//! Files are opened part by part without following any symbolic link (`space::open_beneath`): an agent that can
+//! write a shared page can't make the link show a file outside it, even by swapping a link in mid-request.
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Path as UrlPath, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 
-use crate::render::{self, Kind};
+use crate::render::{self, RefKind};
 use crate::share::Share;
-use crate::space;
+use crate::space::{self, SpaceConfig};
 use crate::web::{self, App};
 
-type Ctx = State<Arc<App>>;
+/// How many files the public listener sends at once; past it, 503 until one finishes.
+static SENDING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+
+/// How many files a shared page may refer to, counting what its stylesheets and HTML files refer to.
+const MAX_REFS: usize = 500;
 
 pub fn router(app: Arc<App>) -> Router {
-    Router::new()
-        .route("/healthz", get(healthz))
-        .route("/_/assets/{name}", get(asset))
-        .route("/s/{token}", get(add_slash))
-        .route("/s/{token}/", get(page))
-        .route("/s/{token}/{*file}", get(file))
-        .fallback(not_found)
-        .layer(axum::middleware::map_response(headers))
-        .with_state(app)
+    Router::new().fallback(handle).layer(axum::middleware::map_response(headers)).with_state(app)
 }
 
 pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
@@ -48,10 +48,14 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> anyhow::
 const PAGE_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; \
     img-src 'self'; font-src 'self'; media-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 
-/// A mock-up and the page's files: sandboxed, no scripts, only the page's own files. Links may open new tabs.
+/// A mock-up and the page's files: sandboxed, no scripts, only the page's own files. Links may open new tabs; a
+/// mock-up may frame its own HTML files.
 const FILE_CSP: &str = "sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; default-src 'none'; \
     script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; \
-    media-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+    media-src 'self'; frame-src 'self'; form-action 'none'; frame-ancestors 'self'; base-uri 'none'";
+
+/// A PDF: browsers' viewers don't open in a sandboxed document, and a PDF runs no page scripts there anyway.
+const PDF_CSP: &str = "default-src 'none'; frame-ancestors 'self'";
 
 async fn headers(mut res: Response) -> Response {
     let h = res.headers_mut();
@@ -61,29 +65,55 @@ async fn headers(mut res: Response) -> Response {
     if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
         set(h, "content-security-policy", PAGE_CSP);
     }
+    if !h.contains_key(header::X_FRAME_OPTIONS) {
+        set(h, "x-frame-options", "DENY");
+    }
     set(h, "x-robots-tag", "noindex, nofollow, noarchive");
     set(h, "referrer-policy", "no-referrer");
     set(h, "x-content-type-options", "nosniff");
-    set(h, "x-frame-options", "DENY");
     set(h, "cross-origin-resource-policy", "same-origin");
     set(h, "cache-control", "private, no-store");
     h.remove(header::SET_COOKIE);
     res
 }
 
-async fn healthz(State(app): Ctx) -> Response {
+/// Every request: GET and HEAD only, routed by hand so that a miss of any kind is the same 404.
+async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        return not_found();
+    }
+    let path = req.uri().path().to_string();
+    match path.as_str() {
+        "/healthz" => return healthz(&app),
+        "/_/assets/pages.css" | "/_/assets/icon.svg" => {
+            return web::asset(axum::extract::Path(path.rsplit('/').next().unwrap_or_default().to_string())).await;
+        }
+        _ => {}
+    }
+    let Some(rest) = path.strip_prefix("/s/") else { return not_found() };
+    let (token, file) = match rest.split_once('/') {
+        Some((t, f)) => (t, Some(f)),
+        None => (rest, None),
+    };
+    if !crate::share::valid_token(token) {
+        return not_found();
+    }
+    match file {
+        None => (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, format!("/s/{token}/"))]).into_response(),
+        Some("") => page(&app, token),
+        Some(f) => match percent_decode(f) {
+            Some(f) => file_of(&app, token, &f, req.headers()).await,
+            None => not_found(),
+        },
+    }
+}
+
+fn healthz(app: &App) -> Response {
     let ok = app.problems().is_empty() && app.shares.as_ref().is_some_and(|s| s.readable());
     if ok {
         (StatusCode::OK, "ok").into_response()
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response()
-    }
-}
-
-async fn asset(UrlPath(name): UrlPath<String>) -> Response {
-    match name.as_str() {
-        "pages.css" | "icon.svg" => web::asset(UrlPath(name)).await,
-        _ => not_found().await,
     }
 }
 
@@ -95,50 +125,75 @@ const NOT_FOUND: &str = r#"<!doctype html>
 "#;
 
 /// The one answer for anything that isn't a live shared page or one of its files.
-async fn not_found() -> Response {
+fn not_found() -> Response {
     (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], NOT_FOUND).into_response()
 }
 
-async fn add_slash(UrlPath(token): UrlPath<String>) -> Response {
-    if !crate::share::valid_token(&token) {
-        return not_found().await;
+/// `%xx` decoded; None for a malformed escape, a NUL or text that isn't UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let v = u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?;
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
     }
-    Redirect::permanent(&format!("/s/{token}/")).into_response()
+    let s = String::from_utf8(out).ok()?;
+    (!s.contains('\0')).then_some(s)
 }
 
-/// The live share a token opens, and its page's folder, when both are there.
-fn shared(app: &App, token: &str) -> Option<(Share, std::path::PathBuf)> {
-    let s = app.shares.as_ref()?.find(token)?;
+/// The live share a token opens, with its space, when its page is still there. A page whose folder has gone (from a
+/// space that is itself there) loses its link, so a folder made again later under the same name isn't public.
+fn shared<'a>(app: &'a App, token: &str) -> Option<(Share, &'a SpaceConfig)> {
+    let shares = app.shares.as_ref()?;
+    let s = shares.find(token)?;
     let cfg = app.spaces.get(&s.space)?;
     if !space::valid_folder(&s.folder) {
         return None;
     }
-    let dir = space::resolve(&cfg.dir, &s.folder)?;
-    dir.is_dir().then_some((s, dir))
+    match std::fs::symlink_metadata(cfg.dir.join(&s.folder)) {
+        Ok(m) if m.is_dir() => Some((s, cfg)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && space::check(&s.space, cfg).is_ok() => {
+            if let Err(e) = shares.revoke(&s.space, &s.folder, "the page's folder is gone") {
+                tracing::error!("stopping the link of {}/{}: {e:#}", s.space, s.folder);
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
-async fn page(State(app): Ctx, UrlPath(token): UrlPath<String>) -> Response {
-    let Some((s, dir)) = shared(&app, &token) else { return not_found().await };
-    let cfg = &app.spaces[&s.space];
-    let mut r = render::page(&cfg.dir, Path::new(&s.folder));
-    match r.kind {
-        Kind::Html => match std::fs::read_to_string(dir.join("index.html")) {
-            Ok(src) => {
-                let mut res =
-                    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], with_noindex(&src)).into_response();
-                res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(FILE_CSP));
-                res
-            }
-            Err(_) => not_found().await,
-        },
-        Kind::Markdown => {
-            // Problems are for the page's author, in the private app.
-            r.problems.clear();
-            let date = space::folder_date(&s.folder).unwrap_or_default().to_string();
-            let content = web::page_content(&s.space, &s.folder, &r, &date, "");
-            let title = r.title.clone().unwrap_or_else(|| s.folder.clone());
-            let body = format!(
-                r#"<!doctype html>
+/// The page's source: `index.md` or `index.html`, never through a symbolic link.
+fn source(cfg: &SpaceConfig, folder: &str) -> Option<(RefKind, String)> {
+    if let Some(s) = space::read_beneath(&cfg.dir, &format!("{folder}/index.md"), render::MAX_SOURCE) {
+        return Some((RefKind::Markdown, s));
+    }
+    space::read_beneath(&cfg.dir, &format!("{folder}/index.html"), render::MAX_SOURCE).map(|s| (RefKind::Html, s))
+}
+
+fn page(app: &App, token: &str) -> Response {
+    let Some((s, cfg)) = shared(app, token) else { return not_found() };
+    let Some((kind, src)) = source(cfg, &s.folder) else { return not_found() };
+    if kind == RefKind::Html {
+        let mut res =
+            ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], with_noindex(&neutralize(&src))).into_response();
+        res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(FILE_CSP));
+        return res;
+    }
+    let mut r = render::markdown(&src, &cfg.dir, Path::new(&s.folder));
+    // Problems are for the page's author, in the private app.
+    r.problems.clear();
+    let date = space::folder_date(&s.folder).unwrap_or_default().to_string();
+    let content = web::page_content(&s.space, &s.folder, &r, &date, "");
+    let title = r.title.clone().unwrap_or_else(|| s.folder.clone());
+    let body = format!(
+        r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -155,12 +210,109 @@ async fn page(State(app): Ctx, UrlPath(token): UrlPath<String>) -> Response {
 </body>
 </html>
 "#,
-                t = web::esc(&title),
-            );
-            ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+        t = web::esc(&title),
+    );
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+}
+
+/// The files inside the page's folder that the page refers to, and those its stylesheets, SVGs and HTML files refer
+/// to in turn, relative to the folder.
+fn referenced(cfg: &SpaceConfig, folder: &str, kind: RefKind, src: &str) -> BTreeSet<PathBuf> {
+    let page = Path::new(folder);
+    let mut seen = BTreeSet::new();
+    let mut queue = render::local_refs(src, kind, page, page);
+    while let Some(r) = queue.pop() {
+        if seen.len() >= MAX_REFS {
+            break;
         }
-        Kind::Empty => not_found().await,
+        if !seen.insert(r.clone()) {
+            continue;
+        }
+        let ext = r.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if matches!(ext.as_str(), "css" | "html" | "htm" | "svg")
+            && let Some(text) = space::read_beneath(&cfg.dir, &page.join(&r).to_string_lossy(), render::MAX_SOURCE)
+        {
+            let at = page.join(r.parent().unwrap_or(Path::new("")));
+            queue.extend(render::local_refs(&text, RefKind::Html, &at, page));
+        }
     }
+    seen
+}
+
+/// The types of file a shared page may show. Scripts, data files and anything unknown stay private.
+fn public_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "svg" | "ico" | "css" | "html" | "htm" | "txt" | "log"
+        | "csv" | "diff" | "patch" | "pdf" | "mp4" | "webm" | "woff2" | "woff" | "ttf" | "otf" => {
+            Some(web::content_type(path))
+        }
+        _ => None,
+    }
+}
+
+async fn file_of(app: &App, token: &str, rest: &str, headers: &HeaderMap) -> Response {
+    let Some((s, cfg)) = shared(app, token) else { return not_found() };
+    let rel = Path::new(rest);
+    let Some(kind) = public_type(rel) else { return not_found() };
+    let Some((src_kind, src)) = source(cfg, &s.folder) else { return not_found() };
+    if !referenced(cfg, &s.folder, src_kind, &src).contains(rel) {
+        return not_found();
+    }
+    let Some((f, m)) = space::open_beneath(&cfg.dir, &format!("{}/{rest}", s.folder)) else { return not_found() };
+    let Ok(permit) = SENDING.try_acquire() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "5")], "busy").into_response();
+    };
+    let mut res = if kind.starts_with("text/html") || kind == "image/svg+xml" {
+        // Small and text: read whole, so a referrer policy of its own can be taken out (see `neutralize`).
+        use std::io::Read;
+        let mut text = String::new();
+        if m.len() > render::MAX_SOURCE || f.take(render::MAX_SOURCE).read_to_string(&mut text).is_err() {
+            return not_found();
+        }
+        drop(permit);
+        (StatusCode::OK, neutralize(&text)).into_response()
+    } else {
+        web::file_body(f, m.len(), headers, Some(permit))
+    };
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    let csp = if kind == "application/pdf" { PDF_CSP } else { FILE_CSP };
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    res
+}
+
+/// Served HTML and SVG with every way it could set its own referrer policy taken out, so a click on a link never
+/// tells another site the page's secret address: `referrerpolicy=` attributes are renamed, and a `<meta>` that
+/// names a referrer, uses `http-equiv`, or hides its words behind character references is turned into an unknown
+/// element. `Referrer-Policy: no-referrer` then holds.
+fn neutralize(src: &str) -> String {
+    let lower = src.to_ascii_lowercase();
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut i = 0;
+    while i < src.len() {
+        let rest = &lower[i..];
+        if rest.starts_with("referrerpolicy") {
+            out.push_str("data-x-referrerpolicy");
+            i += "referrerpolicy".len();
+            continue;
+        }
+        if rest.starts_with("<meta") && rest[5..].starts_with(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+        {
+            let end = rest.find('>').map_or(rest.len(), |e| e + 1);
+            let tag = &rest[..end];
+            if tag.contains("referrer") || tag.contains("http-equiv") || tag.contains('&') {
+                out.push_str("<x-meta");
+                i += 5;
+                continue;
+            }
+        }
+        let c = src[i..].chars().next().unwrap_or_default();
+        out.push(c);
+        i += c.len_utf8().max(1);
+    }
+    out
 }
 
 /// A mock-up's HTML with `<meta name="robots" content="noindex">` at the start of its `<head>`, when it has one (the
@@ -182,46 +334,25 @@ fn with_noindex(src: &str) -> String {
     src.to_string()
 }
 
-/// The types of file a shared page may show. The page's source (`index.md`), scripts, data files and anything
-/// unknown stay private.
-fn public_type(path: &Path) -> Option<&'static str> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-    match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "svg" | "ico" | "css" | "html" | "htm" | "txt" | "log"
-        | "csv" | "diff" | "patch" | "pdf" | "mp4" | "webm" | "woff2" | "woff" | "ttf" | "otf" => {
-            Some(web::content_type(path))
-        }
-        _ => None,
-    }
-}
-
-async fn file(State(app): Ctx, UrlPath((token, rest)): UrlPath<(String, String)>) -> Response {
-    let Some((_, dir)) = shared(&app, &token) else { return not_found().await };
-    // Inside the page's folder only: no hidden or private parts, no `..`, no symbolic link out of it.
-    let Some(path) = space::resolve(&dir, &rest) else { return not_found().await };
-    if !path.is_file() {
-        return not_found().await;
-    }
-    let Some(kind) = public_type(&path) else { return not_found().await };
-    let Ok(body) = tokio::fs::read(&path).await else { return not_found().await };
-    let mut res = (StatusCode::OK, body).into_response();
-    let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(FILE_CSP));
-    res
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::Body;
-    use axum::http::Request;
     use tower::ServiceExt;
+
+    const QA: &str = "2026-11-27-qa";
 
     fn app() -> (Arc<App>, tempfile::TempDir) {
         let (app, d) = web::tests::app_with_shares();
-        let page = d.path().join("2026-11-27-qa");
+        let page = d.path().join(QA);
+        std::fs::write(
+            page.join("index.md"),
+            "# QA round\n\nWhat it shows.\n\n![A](img/a.svg)\n\n[the log](notes.txt) [video](clip.mp4) [other page](../2026-11-25-private/)\n",
+        )
+        .unwrap();
         std::fs::write(page.join("notes.txt"), "plain notes").unwrap();
+        std::fs::write(page.join("clip.mp4"), b"0123456789").unwrap();
+        std::fs::write(page.join("unlinked.txt"), "a log nobody linked").unwrap();
         std::fs::write(page.join("data.json"), "{}").unwrap();
         std::fs::write(page.join(".secret"), "hidden").unwrap();
         std::fs::create_dir_all(page.join("_drafts")).unwrap();
@@ -229,18 +360,22 @@ mod tests {
         std::fs::create_dir_all(d.path().join("2026-11-25-private/img")).unwrap();
         std::fs::write(d.path().join("2026-11-25-private/index.md"), "# Private\n\nNot shared.\n").unwrap();
         std::fs::write(d.path().join("2026-11-25-private/img/b.png"), "png").unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(d.path().join("2026-11-25-private"), page.join("link")).unwrap();
         (app, d)
     }
 
     fn share(app: &App, folder: &str) -> String {
-        let (_, link) = app.shares.as_ref().unwrap().create("personal", folder, "person:alice", None).unwrap();
+        let who = crate::share::Sharer { by: "person:alice".into(), sub: "p_1".into(), tenant: "home".into() };
+        let (_, link) = app.shares.as_ref().unwrap().create("personal", folder, &who, None).unwrap();
         link.strip_prefix("https://share.example.com").unwrap().to_string()
     }
 
+    async fn send(app: &Arc<App>, req: Request) -> Response {
+        router(app.clone()).oneshot(req).await.unwrap()
+    }
+
     async fn get(app: &Arc<App>, path: &str) -> Response {
-        router(app.clone()).oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap()
+        send(app, Request::get(path).body(Body::empty()).unwrap()).await
     }
 
     async fn body(r: Response) -> String {
@@ -250,7 +385,7 @@ mod tests {
     #[tokio::test]
     async fn a_shared_page_renders_without_scripts_and_says_not_to_index_it() {
         let (app, _d) = app();
-        let at = share(&app, "2026-11-27-qa");
+        let at = share(&app, QA);
         let r = get(&app, &at).await;
         assert_eq!(r.status(), StatusCode::OK);
         let csp = r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_string();
@@ -263,11 +398,12 @@ mod tests {
         assert!(b.contains(r#"<meta name="robots" content="noindex, nofollow">"#));
         assert!(!b.contains("<script"), "{b}");
         assert!(!b.contains("Sign out") && !b.contains("/_/logout") && !b.contains("data-chat"));
-        // Its own image, sandboxed.
+        // Its own image (an SVG with a script in it), sandboxed.
         let img = b.split(r#"<img src=""#).nth(1).unwrap().split('"').next().unwrap().replace("&amp;", "&");
         let r = get(&app, &format!("{at}{img}")).await;
         assert_eq!(r.status(), StatusCode::OK, "{at}{img}");
-        assert!(r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().starts_with("sandbox"));
+        let csp = r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(csp.starts_with("sandbox ") && csp.contains("script-src 'none'"), "{csp}");
         assert_eq!(get(&app, &format!("{at}notes.txt")).await.status(), StatusCode::OK);
         assert_eq!(get(&app, "/_/assets/pages.css").await.status(), StatusCode::OK);
         assert_eq!(get(&app, "/_/assets/pages.js").await.status(), StatusCode::NOT_FOUND);
@@ -277,18 +413,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unshared_or_revoked_page_and_everything_else_is_the_same_404() {
+    async fn an_unshared_revoked_or_expired_page_and_every_other_miss_is_the_same_404() {
         let (app, _d) = app();
-        let at = share(&app, "2026-11-27-qa");
+        let at = share(&app, QA);
         let not_found = body(get(&app, "/nope").await).await;
         let unknown = format!("/s/{}/", "A".repeat(43));
-        for p in [unknown.as_str(), "/s/short/", "/", "/personal/", "/personal/2026-11-27-qa/", "/_/login", "/_/events"]
-        {
+        let bad = format!("{at}%zz");
+        let nul = format!("{at}notes%00.txt");
+        for p in [
+            unknown.as_str(),
+            "/s/short/",
+            "/",
+            "/personal/",
+            "/personal/2026-11-27-qa/",
+            "/_/login",
+            "/_/events",
+            &bad,
+            &nul,
+        ] {
             let r = get(&app, p).await;
             assert_eq!(r.status(), StatusCode::NOT_FOUND, "{p}");
             assert_eq!(body(r).await, not_found, "{p}");
         }
-        app.shares.as_ref().unwrap().revoke("personal", "2026-11-27-qa", "person:alice").unwrap();
+        for m in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
+            let r = send(&app, Request::builder().method(m.clone()).uri(&at).body(Body::empty()).unwrap()).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{m}");
+            assert_eq!(body(r).await, not_found, "{m}");
+        }
+        // Expired, end to end.
+        let token = at.trim_end_matches('/').rsplit('/').next().unwrap().to_string();
+        let shares = app.shares.as_ref().unwrap();
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(_d.path().join(".state/shares.json")).unwrap()).unwrap();
+        file["shares"][0]["expires"] = serde_json::json!(crate::share::now() - 1);
+        std::fs::write(_d.path().join(".state/shares.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+        let reopened = crate::share::Shares::open(&_d.path().join(".state"), "https://share.example.com").unwrap();
+        assert!(reopened.find(&token).is_none());
+        // Revoked.
+        assert!(shares.find(&token).is_some());
+        shares.revoke("personal", QA, "person:alice").unwrap();
         let r = get(&app, &at).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         assert_eq!(body(r).await, not_found);
@@ -296,10 +459,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_shared_page_s_own_files_are_reachable() {
+    async fn only_files_the_shared_page_refers_to_are_reachable() {
         let (app, _d) = app();
-        let at = share(&app, "2026-11-27-qa");
+        let at = share(&app, QA);
         for p in [
+            "unlinked.txt",
             "../2026-11-25-private/",
             "../2026-11-25-private/index.md",
             "../2026-11-25-private/img/b.png",
@@ -322,13 +486,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_shared_mock_up_is_served_sandboxed_with_no_scripts() {
+    async fn a_symlinked_index_page_folder_or_file_is_never_followed() {
         let (app, d) = app();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("key"), "# The login key\n\nsecret-key-material\n").unwrap();
+        std::fs::write(outside.path().join("key.html"), "<title>k</title>secret-key-material").unwrap();
+        // A page whose index.md is a link to a file only the service can read.
+        std::fs::create_dir_all(d.path().join("2026-11-28-md")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("key"), d.path().join("2026-11-28-md/index.md")).unwrap();
+        std::fs::create_dir_all(d.path().join("2026-11-28-html")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("key.html"), d.path().join("2026-11-28-html/index.html"))
+            .unwrap();
+        // A page folder that is itself a link out of the space.
+        std::fs::write(outside.path().join("index.md"), "# Outside\n\nsecret-key-material\n").unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.path().join("2026-11-28-dir")).unwrap();
+        for f in ["2026-11-28-md", "2026-11-28-html", "2026-11-28-dir"] {
+            let at = share(&app, f);
+            let r = get(&app, &at).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{f}");
+            assert!(!body(r).await.contains("secret-key-material"), "{f}");
+        }
+        // The private app's renderer doesn't follow a linked index.md either.
+        let r = render::page(d.path(), Path::new("2026-11-28-md"));
+        assert_eq!(r.kind, render::Kind::Empty);
+        // A referenced image that is a link out of the folder.
+        std::os::unix::fs::symlink(outside.path().join("key"), d.path().join(QA).join("shot.png")).unwrap();
+        std::fs::write(d.path().join(QA).join("index.md"), "# QA\n\nS.\n\n![x](shot.png)\n").unwrap();
+        let at = share(&app, QA);
+        assert_eq!(get(&app, &format!("{at}shot.png")).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_file_streams_and_answers_a_byte_range() {
+        let (app, _d) = app();
+        let at = share(&app, QA);
+        let r = get(&app, &format!("{at}clip.mp4")).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(body(r).await, "0123456789");
+        let req = Request::get(format!("{at}clip.mp4")).header(header::RANGE, "bytes=2-5").body(Body::empty()).unwrap();
+        let r = send(&app, req).await;
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 2-5/10");
+        assert_eq!(body(r).await, "2345");
+        let req = Request::get(format!("{at}clip.mp4")).header(header::RANGE, "bytes=-3").body(Body::empty()).unwrap();
+        assert_eq!(body(send(&app, req).await).await, "789");
+        let req = Request::get(format!("{at}clip.mp4")).header(header::RANGE, "bytes=20-").body(Body::empty()).unwrap();
+        assert_eq!(send(&app, req).await.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+
+    #[tokio::test]
+    async fn a_shared_mock_up_and_its_files_are_sandboxed_with_no_scripts_and_no_referrer_of_their_own() {
+        let (app, d) = app();
+        let dir = d.path().join("2026-11-26-mock");
         std::fs::write(
-            d.path().join("2026-11-26-mock/index.html"),
-            "<!doctype html><html><HEAD><title>Mock</title></HEAD><body><p>hi</p><script>alert(1)</script></body></html>",
+            dir.join("index.html"),
+            r#"<!doctype html><html><HEAD><title>Mock</title><meta name="referrer" content="unsafe-url"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="css/s.css"></HEAD><body><p>hi</p><a href="https://example.com" referrerPolicy="unsafe-url">out</a><iframe src="second.html"></iframe><script>alert(1)</script></body></html>"#,
         )
         .unwrap();
+        std::fs::create_dir_all(dir.join("css")).unwrap();
+        std::fs::write(dir.join("css/s.css"), "body { background: url('../bg.png') }").unwrap();
+        std::fs::write(dir.join("bg.png"), "png").unwrap();
+        std::fs::write(dir.join("second.html"), r#"<meta http-equiv="refresh" content="0;url=https://evil.example">"#)
+            .unwrap();
+        std::fs::write(dir.join("other.png"), "png").unwrap();
         let at = share(&app, "2026-11-26-mock");
         let r = get(&app, &at).await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -336,6 +557,32 @@ mod tests {
         assert!(csp.starts_with("sandbox ") && !csp.contains("allow-scripts") && csp.contains("script-src 'none'"));
         let b = body(r).await;
         assert!(b.starts_with(r#"<!doctype html><html><HEAD><meta name="robots" content="noindex, nofollow"><title>"#));
+        assert!(!b.to_ascii_lowercase().contains(r#"<meta name="referrer""#), "{b}");
+        assert!(b.contains(r#"<meta name="viewport""#), "{b}");
+        assert!(b.contains("data-x-referrerpolicy=") && !b.contains(" referrerPolicy="), "{b}");
+        // Its stylesheet, what the stylesheet names, and the HTML file it frames; not a file nothing names.
+        for f in ["css/s.css", "bg.png", "second.html"] {
+            let r = get(&app, &format!("{at}{f}")).await;
+            assert_eq!(r.status(), StatusCode::OK, "{f}");
+            assert!(r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().starts_with("sandbox "), "{f}");
+            if f == "second.html" {
+                assert!(!body(r).await.contains("<meta http-equiv"));
+            }
+        }
+        assert_eq!(get(&app, &format!("{at}other.png")).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_page_whose_folder_is_gone_loses_its_link() {
+        let (app, d) = app();
+        let at = share(&app, "2026-11-26-mock");
+        std::fs::remove_dir_all(d.path().join("2026-11-26-mock")).unwrap();
+        assert_eq!(get(&app, &at).await.status(), StatusCode::NOT_FOUND);
+        assert!(app.shares.as_ref().unwrap().for_page("personal", "2026-11-26-mock").is_none());
+        // Made again under the same name, it stays private.
+        std::fs::create_dir_all(d.path().join("2026-11-26-mock")).unwrap();
+        std::fs::write(d.path().join("2026-11-26-mock/index.html"), "<title>New</title>").unwrap();
+        assert_eq!(get(&app, &at).await.status(), StatusCode::NOT_FOUND);
     }
 
     #[test]
@@ -346,6 +593,17 @@ mod tests {
             with_noindex("<header></header><head lang=x>")
                 .ends_with(r#"<head lang=x><meta name="robots" content="noindex, nofollow">"#)
         );
+    }
+
+    #[test]
+    fn a_referrer_policy_of_the_page_s_own_is_taken_out() {
+        assert_eq!(neutralize("<META NAME=REFERRER content=unsafe-url>"), "<x-meta NAME=REFERRER content=unsafe-url>");
+        assert_eq!(
+            neutralize(r#"<meta name="&#114;eferrer" content=x>"#),
+            r#"<x-meta name="&#114;eferrer" content=x>"#
+        );
+        assert_eq!(neutralize("<meta charset=utf-8><metadata>"), "<meta charset=utf-8><metadata>");
+        assert_eq!(neutralize("<a ReferrerPolicy=origin>é</a>"), "<a data-x-referrerpolicy=origin>é</a>");
     }
 
     #[tokio::test]

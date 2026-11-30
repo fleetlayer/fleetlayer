@@ -26,6 +26,11 @@ pub struct Share {
     pub folder: String,
     /// Who shared it: `person:<handle>`, or the person's ID.
     pub by: String,
+    /// The sharer's ID (the sign-in's `sub`) and tenant: whose `write` on the page keeps the link alive.
+    #[serde(default)]
+    pub sub: String,
+    #[serde(default)]
+    pub tenant: String,
     /// When, in seconds since 1970.
     pub at: i64,
     /// When the link stops working, in seconds since 1970; never when absent.
@@ -52,12 +57,44 @@ pub struct Shares {
     list: Mutex<Vec<Share>>,
 }
 
+/// Who shares: their name for the log, their ID and tenant.
+#[derive(Debug, Clone)]
+pub struct Sharer {
+    pub by: String,
+    pub sub: String,
+    pub tenant: String,
+}
+
+/// `path` belongs to this service's user and nobody else may write it.
+fn private_to_me(path: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(path).map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
+        let me = rustix::process::getuid().as_raw();
+        anyhow::ensure!(!m.file_type().is_symlink(), "{} is a symbolic link: use the real path", path.display());
+        anyhow::ensure!(
+            m.uid() == me,
+            "{} belongs to another user (uid {}), so it could add links to any page: it must be this service's own",
+            path.display(),
+            m.uid()
+        );
+        anyhow::ensure!(
+            m.mode() & 0o022 == 0,
+            "{} can be written by others (mode {:o}), so they could add links to any page: chmod go-w it",
+            path.display(),
+            m.mode() & 0o7777
+        );
+    }
+    Ok(())
+}
+
 pub fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
 fn hash(token: &str) -> String {
-    hex::encode(Sha256::digest(format!("fleetlayer-pages-share:{token}").as_bytes()))
+    hex::encode(Sha256::digest(format!("fleetlayer-pages-share-link:{token}").as_bytes()))
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -107,9 +144,15 @@ impl Shares {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o700));
+            std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| anyhow::anyhow!("making {} private: {e}", state.display()))?;
         }
         let path = state.join("shares.json");
+        // Whoever can write the file can add a link of their own to any page: only this service's user may.
+        private_to_me(state)?;
+        if std::fs::symlink_metadata(&path).is_ok() {
+            private_to_me(&path)?;
+        }
         let list = match std::fs::read(&path) {
             Ok(b) => {
                 serde_json::from_slice::<File>(&b)
@@ -125,6 +168,29 @@ impl Shares {
             base_url: base_url.trim_end_matches('/').to_string(),
             list: Mutex::new(list),
         })
+    }
+
+    /// Stops the links that `keep` says no (their folder is gone, their sharer lost the right), recorded `by` that.
+    pub fn prune(&self, by: &str, keep: impl Fn(&Share) -> bool) -> anyhow::Result<usize> {
+        let mut list = self.list.lock().unwrap();
+        let now = now();
+        let (kept, gone): (Vec<Share>, Vec<Share>) = list.iter().cloned().partition(|s| s.live(now) && keep(s));
+        if gone.is_empty() {
+            return Ok(0);
+        }
+        self.save(&kept)?;
+        *list = kept;
+        drop(list);
+        for g in &gone {
+            self.record("unshare", g, by);
+        }
+        Ok(gone.len())
+    }
+
+    /// Every live share.
+    pub fn all(&self) -> Vec<Share> {
+        let now = now();
+        self.list.lock().unwrap().iter().filter(|s| s.live(now)).cloned().collect()
     }
 
     fn save(&self, list: &[Share]) -> anyhow::Result<()> {
@@ -155,7 +221,14 @@ impl Shares {
     }
 
     /// A new link for the page, replacing any it had (that one stops working). Returns the share and its link.
-    pub fn create(&self, space: &str, folder: &str, by: &str, days: Option<u32>) -> anyhow::Result<(Share, String)> {
+    pub fn create(
+        &self,
+        space: &str,
+        folder: &str,
+        who: &Sharer,
+        days: Option<u32>,
+    ) -> anyhow::Result<(Share, String)> {
+        let by = who.by.as_str();
         let token = base64url(&random(32));
         let at = now();
         let s = Share {
@@ -164,6 +237,8 @@ impl Shares {
             space: space.into(),
             folder: folder.into(),
             by: by.into(),
+            sub: who.sub.clone(),
+            tenant: who.tenant.clone(),
             at,
             expires: days.map(|d| at + i64::from(d.min(MAX_DAYS)) * 86_400),
         };
@@ -223,6 +298,38 @@ impl Shares {
 mod tests {
     use super::*;
 
+    pub(crate) fn alice() -> Sharer {
+        Sharer { by: "person:alice".into(), sub: "p_1".into(), tenant: "home".into() }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_folder_or_file_others_can_write_stops_the_service() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        Shares::open(d.path(), "https://share.example.com").unwrap();
+        std::fs::write(d.path().join("shares.json"), r#"{"shares":[]}"#).unwrap();
+        std::fs::set_permissions(d.path().join("shares.json"), std::fs::Permissions::from_mode(0o666)).unwrap();
+        let e = Shares::open(d.path(), "https://share.example.com").err().unwrap().to_string();
+        assert!(e.contains("can be written by others"), "{e}");
+        std::fs::remove_file(d.path().join("shares.json")).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(other.path().join("x.json"), d.path().join("shares.json")).unwrap();
+        std::fs::write(other.path().join("x.json"), r#"{"shares":[]}"#).unwrap();
+        assert!(Shares::open(d.path(), "https://share.example.com").is_err());
+    }
+
+    #[test]
+    fn prune_stops_the_links_it_is_told_to() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Shares::open(d.path(), "https://share.example.com").unwrap();
+        s.create("personal", "a", &alice(), None).unwrap();
+        s.create("personal", "b", &alice(), None).unwrap();
+        assert_eq!(s.prune("folder gone", |x| x.folder != "a").unwrap(), 1);
+        assert!(s.for_page("personal", "a").is_none() && s.for_page("personal", "b").is_some());
+        assert_eq!(s.for_page("personal", "b").unwrap().sub, "p_1");
+    }
+
     #[test]
     fn base64url_matches_the_standard_alphabet_without_padding() {
         assert_eq!(base64url(b""), "");
@@ -237,7 +344,7 @@ mod tests {
     fn a_share_is_kept_hashed_found_by_its_token_and_replaced_or_revoked() {
         let d = tempfile::tempdir().unwrap();
         let s = Shares::open(d.path(), "https://share.example.com/").unwrap();
-        let (a, link) = s.create("personal", "2026-11-30-qa", "person:alice", None).unwrap();
+        let (a, link) = s.create("personal", "2026-11-30-qa", &alice(), None).unwrap();
         assert!(link.starts_with("https://share.example.com/s/") && link.ends_with('/'), "{link}");
         let token = link.trim_end_matches('/').rsplit('/').next().unwrap().to_string();
         assert!(valid_token(&token), "{token}");
@@ -254,7 +361,7 @@ mod tests {
         let again = Shares::open(d.path(), "https://share.example.com").unwrap();
         assert_eq!(again.find(&token), Some(a));
         // A new link replaces the old one.
-        let (_, link2) = s.create("personal", "2026-11-30-qa", "person:alice", Some(7)).unwrap();
+        let (_, link2) = s.create("personal", "2026-11-30-qa", &alice(), Some(7)).unwrap();
         let token2 = link2.trim_end_matches('/').rsplit('/').next().unwrap().to_string();
         assert!(s.find(&token).is_none());
         assert!(s.find(&token2).unwrap().expires.is_some());
@@ -272,7 +379,7 @@ mod tests {
     fn an_expired_share_opens_nothing() {
         let d = tempfile::tempdir().unwrap();
         let s = Shares::open(d.path(), "https://share.example.com").unwrap();
-        let (_, link) = s.create("personal", "p", "person:alice", None).unwrap();
+        let (_, link) = s.create("personal", "p", &alice(), None).unwrap();
         let token = link.trim_end_matches('/').rsplit('/').next().unwrap().to_string();
         s.list.lock().unwrap()[0].expires = Some(now() - 1);
         assert!(s.find(&token).is_none());

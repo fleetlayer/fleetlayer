@@ -789,6 +789,41 @@ pub fn html(src: &str, space: &Path, page: &Path) -> Rendered {
     Rendered { kind: Kind::Html, title, summary: meta_description(src), body: String::new(), problems, front }
 }
 
+/// The files inside the page's folder that `src` refers to (Markdown links and images; `src=`, `href=` and `url()` in
+/// HTML, SVG and CSS), relative to the page's folder. `at` is the folder of the file `src` came from, relative to the
+/// space; `page` is the page's folder, relative to the space.
+pub fn local_refs(src: &str, kind: RefKind, at: &Path, page: &Path) -> Vec<PathBuf> {
+    let dests: Vec<String> = match kind {
+        RefKind::Markdown => {
+            let (_, off) = split_front(src);
+            Parser::new_ext(&src[off..], options())
+                .filter_map(|e| match e {
+                    Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+                        Some(dest_url.to_string())
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+        RefKind::Html => references(src),
+    };
+    dests
+        .iter()
+        .filter_map(|d| match classify(d, at) {
+            Dest::Local(rel) => rel.strip_prefix(page).ok().map(Path::to_path_buf),
+            _ => None,
+        })
+        .filter(|r| !r.as_os_str().is_empty())
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefKind {
+    Markdown,
+    /// HTML, SVG or CSS: anything `references` reads.
+    Html,
+}
+
 pub(crate) fn has_event_handler(lower: &str) -> bool {
     let b = lower.as_bytes();
     let mut i = 0;
@@ -830,15 +865,26 @@ pub(crate) fn is_asset(l: &str) -> bool {
     is_image(l) || matches!(ext(l), "css" | "woff" | "woff2" | "ttf" | "otf" | "js")
 }
 
-/// Renders whatever is in a page's folder.
+/// The largest `index.md` or `index.html` read, and the largest stylesheet or HTML file read for its references.
+pub const MAX_SOURCE: u64 = 4 * 1024 * 1024;
+
+/// Renders whatever is in a page's folder. The page's folder may be a link that stays inside the space, but its
+/// `index.md` or `index.html` is never a symbolic link: an agent that could write the folder could otherwise show a
+/// file only the pages service reads (its keys, its state).
 pub fn page(space: &Path, page: &Path) -> Rendered {
-    let dir = space.join(page);
-    if let Ok(src) = std::fs::read_to_string(dir.join("index.md")) {
+    let dir = crate::space::resolve(space, &page.to_string_lossy());
+    let read = |name: &str| dir.as_deref().and_then(|d| crate::space::read_beneath(d, name, MAX_SOURCE));
+    if let Some(src) = read("index.md") {
         return markdown(&src, space, page);
     }
-    if let Ok(src) = std::fs::read_to_string(dir.join("index.html")) {
+    if let Some(src) = read("index.html") {
         return html(&src, space, page);
     }
+    empty()
+}
+
+/// A folder with no page in it.
+pub fn empty() -> Rendered {
     Rendered {
         kind: Kind::Empty,
         title: None,

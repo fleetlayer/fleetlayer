@@ -589,6 +589,7 @@
           <p class="hint share-meta"></p>
           <div class="share-actions"><button class="btn btn-sm share-new" type="button">New link</button></div>
         </div>
+        <p class="hint share-untrusted" hidden>This space's agent reads outside input, so the page may hold text strangers wrote. Read it before you share it.</p>
         <p class="hint share-denied" hidden>Only someone who may change this page can share it.</p>
         <p class="field-error share-error" role="alert" hidden></p>
       </section>`;
@@ -605,6 +606,7 @@
     const meta = q(".share-meta");
     const denied = q(".share-denied");
     const error = q(".share-error");
+    const untrusted = q(".share-untrusted");
     let state = { shared: document.body.dataset.shared === "1", canShare: false };
     let url = null;
     let busy = false;
@@ -617,6 +619,7 @@
       days.disabled = busy || !state.canShare;
       on.hidden = !state.shared;
       denied.hidden = state.canShare || !!state.error;
+      untrusted.hidden = !state.untrusted || !!state.shared || !state.canShare;
       const link = state.shared && url;
       urlBox.closest(".link-row").hidden = !link;
       gone.hidden = !state.shared || !!link;

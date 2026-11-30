@@ -216,6 +216,50 @@ pub fn resolve(space_dir: &Path, rel: &str) -> Option<PathBuf> {
     full.starts_with(&root).then_some(full)
 }
 
+/// Opens the regular file `rel` under `root` without following any symbolic link: each part is opened relative to the
+/// folder before it (`openat` with `O_NOFOLLOW`), so swapping a part for a link between a check and the read doesn't
+/// help. Hidden and private parts are refused, like `resolve`. `root` itself is trusted (a space's folder).
+pub fn open_beneath(root: &Path, rel: &str) -> Option<(std::fs::File, std::fs::Metadata)> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let rel = Path::new(rel);
+    if !render::servable(rel) {
+        return None;
+    }
+    let parts: Vec<_> = rel.components().map(|c| c.as_os_str().to_owned()).collect();
+    let mut dir = open(root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    for (i, part) in parts.iter().enumerate() {
+        if i + 1 == parts.len() {
+            // Non-blocking, so a FIFO planted in the folder can't hang the request; it's refused below.
+            let fd = openat(
+                &dir,
+                part,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .ok()?;
+            let f = std::fs::File::from(fd);
+            let m = f.metadata().ok()?;
+            return m.is_file().then_some((f, m));
+        }
+        dir =
+            openat(&dir, part, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+                .ok()?;
+    }
+    None
+}
+
+/// A text file under `root`, read through [`open_beneath`], up to `max` bytes.
+pub fn read_beneath(root: &Path, rel: &str, max: u64) -> Option<String> {
+    use std::io::Read;
+    let (f, m) = open_beneath(root, rel)?;
+    if m.len() > max {
+        return None;
+    }
+    let mut s = String::new();
+    f.take(max).read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
 /// A folder name as a page name in a path segment: the same rules as space names plus dots and underscores inside.
 pub fn valid_folder(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('.') && !s.starts_with('_') && !s.contains('/') && !s.contains('\\') && s != ".."

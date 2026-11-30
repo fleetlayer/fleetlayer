@@ -180,32 +180,7 @@ fn build(mut cfg: Config, home: &Path, peer: Option<&Peer>) -> anyhow::Result<Bu
     };
     let checker = peer.map(|p| auth::Checker::Node(p.clone()));
     let state = cfg.state_dir.as_ref().map_or_else(|| home.join(".local/state/fleetlayer/pages"), |d| expand(home, d));
-    let shares = match &cfg.public {
-        Some(p) => {
-            anyhow::ensure!(
-                cfg.signin.is_some() && peer.is_some(),
-                "public: needs signin, under a node: only a person signed in through Fleetlayer shares a page"
-            );
-            let b = p.base_url.trim_end_matches('/');
-            let local = b.strip_prefix("http://").map(|h| h.split(['/', ':']).next().unwrap_or_default());
-            anyhow::ensure!(
-                b.starts_with("https://")
-                    || local.is_some_and(|h| h == "localhost" || h.ends_with(".localhost") || h == "127.0.0.1"),
-                "public.base_url must be https:// (plain http only on localhost)"
-            );
-            anyhow::ensure!(
-                b.split_once("://").is_some_and(|(_, h)| !h.is_empty() && !h.contains('/')),
-                "public.base_url is the site's address only (https://share.example.com), with no path"
-            );
-            anyhow::ensure!(
-                cfg.base_url.as_deref().map(|x| x.trim_end_matches('/')) != Some(b),
-                "public.base_url must be its own address, not the pages site's"
-            );
-            anyhow::ensure!(p.listen != cfg.listen, "public.listen must be a port of its own, not listen's");
-            Some(Arc::new(share::Shares::open(&state, b)?))
-        }
-        None => None,
-    };
+    let shares = check_public(&cfg, home, cfg.signin.is_some() && peer.is_some())?;
     let chat = match &cfg.control {
         Some(ctl) => {
             anyhow::ensure!(
@@ -230,6 +205,49 @@ fn build(mut cfg: Config, home: &Path, peer: Option<&Peer>) -> anyhow::Result<Bu
     };
     let heartbeat = cfg.heartbeat.map(|h| Heartbeat { token_file: expand(home, &h.token_file), ..h });
     Ok(Built { app: Arc::new(app), listen: cfg.listen, public: cfg.public.map(|p| p.listen), heartbeat })
+}
+
+/// The sharing store, when `public:` is set and its settings hold together. `signed_in`: people sign in through
+/// Fleetlayer, under a node (only a person shares).
+fn check_public(cfg: &Config, home: &Path, signed_in: bool) -> anyhow::Result<Option<Arc<share::Shares>>> {
+    let Some(p) = cfg.public.clone() else { return Ok(None) };
+    let p = &p;
+    let state = cfg.state_dir.as_ref().map_or_else(|| home.join(".local/state/fleetlayer/pages"), |d| expand(home, d));
+    anyhow::ensure!(
+        signed_in,
+        "public: needs signin, under a node: only a person signed in through Fleetlayer shares a page"
+    );
+    let b = p.base_url.trim_end_matches('/');
+    let local = b.strip_prefix("http://").map(|h| h.split(['/', ':']).next().unwrap_or_default());
+    anyhow::ensure!(
+        b.starts_with("https://")
+            || local.is_some_and(|h| h == "localhost" || h.ends_with(".localhost") || h == "127.0.0.1"),
+        "public.base_url must be https:// (plain http only on localhost)"
+    );
+    anyhow::ensure!(
+        b.split_once("://").is_some_and(|(_, h)| !h.is_empty() && !h.contains('/')),
+        "public.base_url is the site's address only (https://share.example.com), with no path"
+    );
+    anyhow::ensure!(
+        cfg.base_url.as_deref().map(|x| x.trim_end_matches('/')) != Some(b),
+        "public.base_url must be its own address, not the pages site's"
+    );
+    anyhow::ensure!(p.listen != cfg.listen, "public.listen must be a port of its own, not listen's");
+    // Agents write the spaces: the links' store must be out of their reach.
+    let canon = |d: &Path| {
+        d.canonicalize().unwrap_or_else(|_| match (d.parent(), d.file_name()) {
+            (Some(p), Some(n)) => p.canonicalize().map_or_else(|_| d.to_path_buf(), |p| p.join(n)),
+            _ => d.to_path_buf(),
+        })
+    };
+    for (name, sp) in &cfg.spaces {
+        anyhow::ensure!(
+            !canon(&state).starts_with(canon(&sp.dir)),
+            "state_dir {} is inside space {name}'s folder, where agents write: put it elsewhere",
+            state.display()
+        );
+    }
+    Ok(Some(Arc::new(share::Shares::open(&state, b)?)))
 }
 
 async fn beat(hb: &Heartbeat, problems: &[String]) {
@@ -309,6 +327,7 @@ async fn run(built: Built, peer: Option<Peer>) -> anyhow::Result<()> {
     let a = app.clone();
     tokio::spawn(async move {
         loop {
+            web::check_shares(&a).await;
             let problems = a.problems();
             for p in &problems {
                 tracing::warn!("{p}");
@@ -531,5 +550,49 @@ async fn main() {
             std::process::exit(2);
         }
         None => fleetlayer_plugin::serve_stdio(Arc::new(Shared(Arc::new(Plugin::default())))).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(public: Value, home: &Path) -> Config {
+        let space = home.join("space");
+        std::fs::create_dir_all(&space).unwrap();
+        std::fs::write(home.join("login"), "0123456789abcdef0123456789abcdef-key").unwrap();
+        serde_json::from_value(json!({
+            "listen": "127.0.0.1:7670",
+            "base_url": "https://pages.example",
+            "spaces": { "personal": { "dir": space } },
+            "login_file": home.join("login"),
+            "state_dir": home.join("state"),
+            "public": public,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn sharing_needs_sign_in_through_fleetlayer_and_its_own_address_and_port() {
+        let d = tempfile::tempdir().unwrap();
+        let ok = json!({ "listen": "127.0.0.1:7671", "base_url": "https://share.example.com" });
+        let e = build(cfg(ok, d.path()), d.path(), None).err().unwrap().to_string();
+        assert!(e.contains("needs signin"), "{e}");
+        let bad = [
+            (json!({ "listen": "127.0.0.1:7671", "base_url": "http://share.example.com" }), "https://"),
+            (json!({ "listen": "127.0.0.1:7671", "base_url": "https://share.example.com/x" }), "no path"),
+            (json!({ "listen": "127.0.0.1:7671", "base_url": "https://pages.example" }), "its own address"),
+            (json!({ "listen": "127.0.0.1:7670", "base_url": "https://share.example.com" }), "port of its own"),
+        ];
+        for (public, want) in bad {
+            let c = cfg(public, d.path());
+            // Past the sign-in requirement, to reach the other checks.
+            let e = check_public(&c, d.path(), true).err().unwrap().to_string();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        let mut c = cfg(json!({ "listen": "127.0.0.1:7671", "base_url": "https://share.example.com" }), d.path());
+        c.state_dir = Some(d.path().join("space/.state"));
+        let e = check_public(&c, d.path(), true).err().unwrap().to_string();
+        assert!(e.contains("inside space personal"), "{e}");
     }
 }

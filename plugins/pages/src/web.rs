@@ -73,7 +73,26 @@ pub fn router(app: Arc<App>) -> Router {
         .fallback(not_found_any)
         .layer(axum::middleware::map_response(security_headers))
         .layer(axum::middleware::from_fn_with_state(app.clone(), by_host))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), not_through_the_tunnel))
         .with_state(app)
+}
+
+/// With sharing on, a request that came through Cloudflare (its `CF-Connecting-IP` or `CF-Ray` header) reaching the
+/// private site means the tunnel points at the wrong port: refuse it, and say so in the log, rather than put the
+/// private site on the internet.
+async fn not_through_the_tunnel(
+    State(app): Ctx,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if app.shares.is_some() && (req.headers().contains_key("cf-connecting-ip") || req.headers().contains_key("cf-ray"))
+    {
+        tracing::error!(
+            "a request came through Cloudflare to the private pages site: point the tunnel at public.listen, never at listen"
+        );
+        return (StatusCode::MISDIRECTED_REQUEST, "This address isn't served here.").into_response();
+    }
+    next.run(req).await
 }
 
 /// Requests for an app's host go to the app; everything else is the pages site.
@@ -1246,7 +1265,9 @@ async fn chat_post(
             if qt.is_empty() || qt.len() > chat::MAX_TEXT {
                 return json_error(StatusCode::BAD_REQUEST, "select less text to quote");
             }
-            let src = std::fs::read_to_string(g.cfg.dir.join(&folder).join("index.md")).unwrap_or_default();
+            let src = space::resolve(&g.cfg.dir, &folder)
+                .and_then(|d| space::read_beneath(&d, "index.md", render::MAX_SOURCE))
+                .unwrap_or_default();
             let span = q.src.split_once('-').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
             let Some(at) = span.and_then(|(a, b)| render::locate(&src, a, b, qt, q.offset)) else {
                 return json_error(StatusCode::CONFLICT, "The page changed since you selected that: select it again.");
@@ -1396,6 +1417,10 @@ fn who(p: &auth::Person) -> String {
     p.handle.as_ref().map_or_else(|| p.sub.clone(), |h| format!("person:{h}"))
 }
 
+fn sharer(p: &auth::Person) -> share::Sharer {
+    share::Sharer { by: who(p), sub: p.sub.clone(), tenant: p.tenant.clone() }
+}
+
 /// Whether the person may share the page: `write` on it. Only a person reaches this (an agent never signs in to
 /// pages), and `peek` only looks; otherwise the decision, with `why`, goes in the control plane's audit log.
 async fn may_share(
@@ -1457,6 +1482,48 @@ async fn share_gate(
     Ok((shares, person))
 }
 
+/// Run every minute: stops links whose page folder is gone (from a space that's there) and links whose sharer may no
+/// longer change the page, so a link never outlives the right that made it. A check that can't be made keeps the link.
+pub async fn check_shares(app: &App) {
+    let Some(shares) = &app.shares else { return };
+    let mut gone = std::collections::BTreeSet::new();
+    let mut lost = std::collections::BTreeSet::new();
+    for s in shares.all() {
+        let Some(cfg) = app.spaces.get(&s.space) else { continue };
+        if space::check(&s.space, cfg).is_ok()
+            && std::fs::symlink_metadata(cfg.dir.join(&s.folder))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            gone.insert(s.id.clone());
+            continue;
+        }
+        if s.sub.is_empty() {
+            continue;
+        }
+        let ask = fleetlayer_protocol::link::AccessCheck {
+            tenant: s.tenant.clone(),
+            who: s.sub.clone(),
+            can: "write".into(),
+            to: format!("page:{}/{}", s.space, s.folder),
+            peek: true,
+            why: None,
+        };
+        if let Ok(d) = app.auth.ask(ask).await
+            && !d.allowed
+        {
+            lost.insert(s.id.clone());
+        }
+    }
+    for (ids, why) in [(&gone, "the page's folder is gone"), (&lost, "its sharer may no longer change the page")] {
+        if ids.is_empty() {
+            continue;
+        }
+        if let Err(e) = shares.prune(why, |s| !ids.contains(&s.id)) {
+            tracing::error!("stopping links ({why}): {e:#}");
+        }
+    }
+}
+
 fn share_json(s: Option<&share::Share>) -> serde_json::Value {
     let ts = |t: i64| jiff::Timestamp::from_second(t).ok().map(|t| t.to_string());
     match s {
@@ -1481,7 +1548,9 @@ async fn share_get(
     };
     let current = shares.for_page(&space, &folder);
     let mut out = share_json(current.as_ref());
-    out["mine"] = serde_json::json!(current.is_some_and(|s| s.by == who(&person)));
+    out["mine"] = serde_json::json!(current.is_some_and(|s| s.sub == person.sub));
+    // A space whose agent reads outside input: its pages may carry text strangers wrote.
+    out["untrusted"] = serde_json::json!(app.spaces[&space].untrusted);
     match may_share(&app, &person, &space, &folder, None).await {
         Ok(d) => out["canShare"] = serde_json::json!(d.allowed),
         Err(e) => {
@@ -1525,11 +1594,12 @@ async fn share_post(
             return json_error(StatusCode::SERVICE_UNAVAILABLE, "Your access can't be checked right now.");
         }
     }
-    match shares.create(&space, &folder, &who(&person), m.days) {
+    match shares.create(&space, &folder, &sharer(&person), m.days) {
         Ok((s, url)) => {
             let mut out = share_json(Some(&s));
             out["url"] = serde_json::json!(url);
             out["canShare"] = serde_json::json!(true);
+            out["mine"] = serde_json::json!(true);
             axum::Json(out).into_response()
         }
         Err(e) => {
@@ -1552,7 +1622,7 @@ async fn share_unshare(
     let Some(current) = shares.for_page(&space, &folder) else {
         return axum::Json(share_json(None)).into_response();
     };
-    if current.by != who(&person) {
+    if current.sub.is_empty() || current.sub != person.sub {
         let why = format!("Stop sharing {space}/{folder} with anyone who has the link");
         match may_share(&app, &person, &space, &folder, Some(why)).await {
             Ok(d) if d.allowed => {}
@@ -1621,11 +1691,13 @@ async fn file(
         return not_found("That's a folder, not a file.");
     }
     let kind = content_type(&path);
-    let body = match tokio::fs::read(&path).await {
-        Ok(b) => b,
-        Err(_) => return not_found("That file can't be read."),
+    let Some((f, m)) = std::fs::File::open(&path).ok().and_then(|f| f.metadata().ok().map(|m| (f, m))) else {
+        return not_found("That file can't be read.");
     };
-    let mut res = (StatusCode::OK, body).into_response();
+    if !m.is_file() {
+        return not_found("That file can't be read.");
+    }
+    let mut res = file_body(f, m.len(), &headers, None);
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(FILE_CSP));
@@ -1635,6 +1707,72 @@ async fn file(
         h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
     }
     res
+}
+
+/// A file's contents, streamed rather than read into memory, answering one byte range (`Range: bytes=a-b`, which
+/// Safari needs to play a video) with 206. `hold` is kept until the body has been sent (a slot of a limit on how many
+/// files are sent at once).
+pub(crate) fn file_body(
+    f: std::fs::File,
+    len: u64,
+    headers: &HeaderMap,
+    hold: Option<tokio::sync::SemaphorePermit<'static>>,
+) -> Response {
+    use futures::StreamExt;
+    use std::io::{Seek, SeekFrom};
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| byte_range(r, len));
+    if headers.contains_key(header::RANGE) && range.is_none() && len > 0 {
+        let mut res = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes */{len}")) {
+            res.headers_mut().insert(header::CONTENT_RANGE, v);
+        }
+        return res;
+    }
+    let (start, end) = range.unwrap_or((0, len.saturating_sub(1)));
+    let count = if len == 0 { 0 } else { end - start + 1 };
+    let mut f = f;
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let reader = tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(f), count);
+    let stream = tokio_util::io::ReaderStream::new(reader).map(move |chunk| {
+        let _held = &hold;
+        chunk
+    });
+    let mut res = Response::new(axum::body::Body::from_stream(stream));
+    let h = res.headers_mut();
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(count));
+    if range.is_some() {
+        *res.status_mut() = StatusCode::PARTIAL_CONTENT;
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")) {
+            res.headers_mut().insert(header::CONTENT_RANGE, v);
+        }
+    }
+    res
+}
+
+/// One range of `bytes=a-b`, `bytes=a-` or `bytes=-n` within a file of `len` bytes; None for anything else (several
+/// ranges, out of bounds).
+fn byte_range(r: &str, len: u64) -> Option<(u64, u64)> {
+    let spec = r.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || len == 0 {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    let (start, end) = if a.is_empty() {
+        let n: u64 = b.parse().ok()?;
+        if n == 0 {
+            return None;
+        }
+        (len.saturating_sub(n), len - 1)
+    } else {
+        let start: u64 = a.parse().ok()?;
+        let end = if b.is_empty() { len - 1 } else { b.parse::<u64>().ok()?.min(len - 1) };
+        (start, end)
+    };
+    (start <= end && start < len).then_some((start, end))
 }
 
 // ------------------------------------------------------------ live
@@ -2642,6 +2780,7 @@ pub(crate) mod tests {
         let url = made["url"].as_str().unwrap().to_string();
         assert!(url.starts_with("https://share.example.com/s/"), "{url}");
         assert_eq!(made["by"], "person:alice");
+        assert_eq!(made["mine"], true, "the pane says 'Shared by you' straight after sharing");
         assert!(made["expires"].is_string());
         // The link isn't shown again: only its hash is kept.
         let st = json(get(&app, "/_/share/personal/2026-11-27-qa", Some(&alice)).await).await;
@@ -2722,5 +2861,35 @@ pub(crate) mod tests {
         assert!(p.len() == 1 && p[0].contains("can't read the fleet") && p[0].contains("403"), "{p:?}");
         chat.read_fleet().await;
         assert!(app.problems().is_empty(), "{:?}", app.problems());
+    }
+
+    #[tokio::test]
+    async fn a_link_stops_when_its_sharer_loses_the_right_or_its_folder_goes() {
+        let (app, d) = app_with_shares();
+        let shares = app.shares.as_ref().unwrap();
+        let alice = share::Sharer { by: "person:alice".into(), sub: "p_1".into(), tenant: "home".into() };
+        let bob = share::Sharer { by: "person:bob".into(), sub: "p_2".into(), tenant: "home".into() };
+        shares.create("personal", "2026-11-27-qa", &alice, None).unwrap();
+        // Shared by someone who may no longer change it (the checker says p_2 may write nothing).
+        shares.create("personal", "2026-11-26-mock", &bob, None).unwrap();
+        check_shares(&app).await;
+        assert!(shares.for_page("personal", "2026-11-27-qa").is_some());
+        assert!(shares.for_page("personal", "2026-11-26-mock").is_none());
+        std::fs::remove_dir_all(d.path().join("2026-11-27-qa")).unwrap();
+        check_shares(&app).await;
+        assert!(shares.for_page("personal", "2026-11-27-qa").is_none());
+    }
+
+    #[tokio::test]
+    async fn with_sharing_on_a_request_through_the_tunnel_never_reaches_the_private_site() {
+        let (app, _d) = app_with_shares();
+        let alice = person(&app, "p_1").await;
+        let mut req = Request::get("/personal/2026-11-27-qa/")
+            .header(header::COOKIE, format!("{}={alice}", auth::COOKIE))
+            .header("cf-connecting-ip", "203.0.113.9")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))));
+        assert_eq!(router(app.clone()).oneshot(req).await.unwrap().status(), StatusCode::MISDIRECTED_REQUEST);
     }
 }
