@@ -118,6 +118,20 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(last.isHittable, "the subagent's conversation is there but nothing of it is on screen")
     }
 
+    func testTypingInTheSearchBoxNarrowsTheSessionsByName() {
+        app.navigationBars.buttons.firstMatch.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 3), "no search box on Sessions")
+        search.tap()
+        search.typeText("BILL")
+        XCTAssertTrue(text("billing").waitForExistence(timeout: 2))
+        XCTAssertFalse(app.staticTexts["planning"].exists, "a session that doesn't match is still listed")
+        search.buttons["Clear text"].tap()
+        XCTAssertTrue(app.staticTexts["planning"].waitForExistence(timeout: 2), "clearing the box didn't bring the list back")
+        search.typeText("zzz")
+        XCTAssertTrue(text("No Results").waitForExistence(timeout: 2))
+    }
+
     func testATapInTheConversationPutsTheKeyboardAway() {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))

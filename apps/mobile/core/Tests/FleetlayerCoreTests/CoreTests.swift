@@ -74,6 +74,24 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
     }
 }
 
+@Suite struct SearchingSessions {
+    private func session(_ tab: String) -> Session {
+        Session(node: "server", sessionId: tab, tab: tab)
+    }
+
+    @Test func keepsTheSessionsWhoseNameHoldsWhatWasTyped() {
+        let sections = [
+            SessionSection(title: "server", sessions: [session("Fleetlayer mobile"), session("docs")]),
+            SessionSection(title: "studio", sessions: [session("billing")]),
+        ]
+        let found = searched(sections, for: " MOB ")
+        #expect(found.map(\.title) == ["server"])
+        #expect(found.first?.sessions.map(\.name) == ["Fleetlayer mobile"])
+        #expect(searched(sections, for: "  ") == sections)
+        #expect(searched(sections, for: "zzz").isEmpty)
+    }
+}
+
 @Suite struct SessionLists {
     let nodes = [
         Node(name: "server", machine: "server"), Node(name: "server-triage", machine: "server"),

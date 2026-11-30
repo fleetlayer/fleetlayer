@@ -38,6 +38,20 @@ private func byName(_ a: String, _ b: String) -> ComparisonResult {
     a.compare(b, options: [.caseInsensitive, .numeric])
 }
 
+/// The sections with only the sessions whose name holds what was typed, whatever its case or accents; sections left
+/// with none are dropped. Nothing typed (or only spaces): everything.
+public func searched(_ sections: [SessionSection], for typed: String) -> [SessionSection] {
+    let wanted = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !wanted.isEmpty else { return sections }
+    return sections.compactMap { section in
+        var section = section
+        section.sessions = section.sessions.filter {
+            $0.name.range(of: wanted, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+        return section.sessions.isEmpty ? nil : section
+    }
+}
+
 /// The sessions arranged for the list. Groups come in name order, so the list keeps its shape as statuses change.
 public func arrange(
     _ sessions: [Session], nodes: [Node], grouping: Grouping, order: SessionOrder, view: FleetView? = nil

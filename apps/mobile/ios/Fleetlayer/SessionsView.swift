@@ -8,6 +8,7 @@ struct SessionsView: View {
     @State private var choosingView = false
     @State private var iconFor: Session?
     @State private var now = Date.now
+    @State private var search = ""
 
     /// The section a dragged session is held over.
     @State private var target: String?
@@ -51,7 +52,9 @@ struct SessionsView: View {
     }
 
     var body: some View {
-        NavigationStack(path: Place.path($open)) {
+        let searching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let sections = searched(model.sections, for: search)
+        return NavigationStack(path: Place.path($open)) {
             List {
                 if model.link == .waiting || model.link == .signedOut {
                     Label(
@@ -61,15 +64,16 @@ struct SessionsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 }
-                if model.loaded && !model.sections.isEmpty {
+                if model.loaded && !model.sections.isEmpty && !searching {
                     Section { counts }
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                         .listSectionSpacing(.compact)
                 }
-                ForEach(model.sections) { section in
+                ForEach(sections) { section in
                     let key = "\(model.settings.grouping.rawValue):\(section.id)"
-                    let folded = section.title != nil && model.settings.collapsed.contains(key)
+                    // A search looks inside folded sections too.
+                    let folded = section.title != nil && model.settings.collapsed.contains(key) && !searching
                     Section {
                         ForEach(folded ? [] : section.sessions) { session in
                             NavigationLink(value: session.id) {
@@ -167,7 +171,7 @@ struct SessionsView: View {
                     }
                 }
                 let offline = model.fleet.nodes.filter { $0.online == false }
-                if !offline.isEmpty {
+                if !offline.isEmpty && !searching {
                     Section("Offline") {
                         ForEach(offline) { node in
                             Label(node.name, systemImage: "wifi.slash").foregroundStyle(.secondary)
@@ -181,8 +185,13 @@ struct SessionsView: View {
                     ProgressView()
                 } else if model.loaded && model.sections.isEmpty {
                     ContentUnavailableView("No sessions", systemImage: "terminal")
+                } else if searching && sections.isEmpty {
+                    ContentUnavailableView.search(text: search)
                 }
             }
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always))
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
             .navigationTitle("Sessions")
             .alert(
                 "Not saved",
