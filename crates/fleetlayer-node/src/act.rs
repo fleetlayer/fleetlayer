@@ -214,7 +214,22 @@ pub(crate) async fn here(
         }
         // Only from the control plane, for the person whose message it was.
         SessionAction::Withdraw { id } => {
-            let done = match withdraw(node, &peer, &session, &id).await? {
+            let (done, with) = withdraw(node, &peer, &session, &id).await?;
+            if !with.is_empty() {
+                tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, done, others = with.len(), "withdrew a say");
+                return Ok(SessionActed {
+                    node: node.name.clone(),
+                    session_id: session.session_id.clone(),
+                    tab: session.tab().map(str::to_string),
+                    done: done.into(),
+                    text: None,
+                    others: vec![],
+                    left: vec![],
+                    unknown: vec![],
+                    with,
+                });
+            }
+            let done = match done {
                 "nothing" => {
                     let harness = match session.harness_plugin.as_deref().and_then(|h| node.plugin(h)) {
                         Some(p) => p.peer().await,
@@ -235,6 +250,7 @@ pub(crate) async fn here(
                                 others: u.others,
                                 left: u.left,
                                 unknown: u.unknown,
+                                with: vec![],
                             });
                         }
                         None => "nothing",
@@ -255,6 +271,7 @@ pub(crate) async fn here(
         others: vec![],
         left: vec![],
         unknown: vec![],
+        with: vec![],
     })
 }
 
@@ -572,11 +589,20 @@ async fn withdraw(
     peer: &fleetlayer_plugin::Peer,
     session: &Session,
     id: &str,
-) -> Result<&'static str, RpcError> {
+) -> Result<(&'static str, Vec<String>), RpcError> {
     let name = session.tab().unwrap_or(&session.session_id);
     let sid = &session.session_id;
-    let Some(l) = node.says.left(sid).filter(|l| l.id.as_deref() == Some(id)) else {
-        return Ok(if node.says.is_gone(id) { "gone" } else { "nothing" });
+    let Some(l) = node.says.left(sid).filter(|l| l.names(id)) else {
+        return Ok((if node.says.is_gone(id) { "gone" } else { "nothing" }, vec![]));
+    };
+    // The others in the box with it share its outcome.
+    let with: Vec<String> = l.ids().iter().filter(|i| *i != id).map(|i| device_id(i)).collect();
+    let resolved = || {
+        node.says.clear_left(sid);
+        for i in l.ids() {
+            node.says.set_gone(&i);
+        }
+        node.says.set_gone(id);
     };
     let shown = screen(peer, session.manager_session_id(), true).await?;
     let Some(line) = input_line(&shown).filter(|_| !menu_showing(&shown)) else {
@@ -587,17 +613,15 @@ async fn withdraw(
         ));
     };
     if line.is_empty() {
-        node.says.clear_left(sid);
-        node.says.set_gone(id);
-        return Ok("gone");
+        resolved();
+        return Ok(("gone", with));
     }
     if l.pills.len() == l.images
         && holds(&line, &l.text, &l.pills)
         && take_back(node, peer, session, &l.text, false, &l.pills).await
     {
-        node.says.clear_left(sid);
-        node.says.set_gone(id);
-        return Ok("withdrawn");
+        resolved();
+        return Ok(("withdrawn", with));
     }
     Err(why(
         "left_unchecked",
@@ -846,17 +870,19 @@ async fn unqueue(
     // From here a refusal leaves what came out where it is, in the box and not queued (`data.inBox`): never handed
     // back to be sent again beside it. One leftover record holds the box's text, under the edited message's ID (or the
     // first's), so a withdraw of it takes them all out and a later say isn't blocked for good.
-    let in_box = |reason: &str, message: String| {
+    let in_box_as = |reason: &str, message: String, text: &str| {
         let mut e = why(reason, busy(message));
         if let Some(d) = e.data.as_mut() {
             d["inBox"] = json!(handed(&out));
         }
         let key = out.iter().find(|&&i| i == at).or(out.first()).map(|&i| mine[i].0.clone());
-        if key.is_some() {
-            node.says.set_left(sid, key.as_deref(), &all, 0, &[]);
+        if let Some(key) = key {
+            let with: Vec<String> = out.iter().map(|&i| mine[i].0.clone()).filter(|k| *k != key).collect();
+            node.says.set_left_with(sid, &key, &with, text);
         }
         Err(e)
     };
+    let in_box = |reason: &str, message: String| in_box_as(reason, message, &all);
     let still = format!(
         "{name}'s queued messages came out into its input line, and nothing more was pressed: they're there, not \
          queued, so send or clear them there"
@@ -882,8 +908,11 @@ async fn unqueue(
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     let after = screen(peer, session.manager_session_id(), true).await?;
-    if input_line(&after).as_deref() != Some("") {
-        return in_box("queue_in_box", format!("{still} (not all of them came out of it)"));
+    match input_line(&after) {
+        Some(l) if l.is_empty() => {}
+        // What's left is what the backspaces didn't reach: the record is of that, as the box reads it now.
+        Some(l) => return in_box_as("queue_in_box", format!("{still} (not all of them came out of it)"), &l),
+        None => return in_box("queue_in_box", format!("{still} (not all of them came out of it)")),
     }
     // The box is empty, and what came out is in hand. The others go back in, in their order.
     let target = out.iter().position(|&i| i == at);
@@ -2670,15 +2699,15 @@ mod live_tests {
             &[screen_with("❯ Hello?", ""), screen_with("❯ Hello?", ""), screen_with("❯ ", "")],
         )
         .await;
-        assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap(), "nothing");
+        assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap().0, "nothing");
         node.says.set_left("s1", Some("m-1"), "Hello?", 0, &[]);
         // Another message's withdraw touches nothing.
-        assert_eq!(withdraw(&node, &peer, &s, "m-2").await.unwrap(), "nothing");
-        assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap(), "withdrawn");
+        assert_eq!(withdraw(&node, &peer, &s, "m-2").await.unwrap().0, "nothing");
+        assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap().0, "withdrawn");
         assert_eq!(keys(&fake), [back(6)]);
         // Not in the box any more: gone, and remembered as gone.
         node.says.set_left("s1", Some("m-3"), "Hello?", 0, &[]);
-        assert_eq!(withdraw(&node, &peer, &s, "m-3").await.unwrap(), "gone");
+        assert_eq!(withdraw(&node, &peer, &s, "m-3").await.unwrap().0, "gone");
         assert_eq!(node.says.left("s1"), None);
         assert!(node.says.is_gone("m-3"));
     }
@@ -3265,5 +3294,27 @@ mod live_tests {
         assert_eq!(data(&e, "reason"), "read");
         assert_eq!(keys(&fake), ["key:up".to_string(), back(14), "text:and the header".into(), "key:enter".into()]);
         assert!(node.registry.has_said("s1", "person:nathan/m-1"), "not forgotten: it went in");
+    }
+
+    /// Messages an edit left in the box together: a withdraw of any of them takes them all out and answers for all.
+    #[tokio::test]
+    async fn a_withdraw_of_any_message_left_in_the_box_together_takes_them_all_out() {
+        let all = "look at the footer\nand the header";
+        let (node, fake, peer, s) = setup(
+            Status::Idle,
+            None,
+            &[
+                screen_with("❯ look at the footer\n  and the header", ""),
+                screen_with("❯ look at the footer\n  and the header", ""),
+                screen_with("❯ ", ""),
+            ],
+        )
+        .await;
+        node.says.set_left_with("s1", "person:nathan/m-2", &["person:nathan/m-1".to_string()], all);
+        let (done, with) = withdraw(&node, &peer, &s, "person:nathan/m-1").await.unwrap();
+        assert_eq!((done, with), ("withdrawn", vec!["m-2".to_string()]));
+        assert_eq!(keys(&fake), [back(all.chars().count())]);
+        assert_eq!(node.says.left("s1"), None);
+        assert!(node.says.is_gone("person:nathan/m-1") && node.says.is_gone("person:nathan/m-2"));
     }
 }

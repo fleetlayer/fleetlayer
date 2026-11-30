@@ -1413,21 +1413,30 @@ pub async fn post_withdraw(State(app): State<Arc<App>>, headers: HeaderMap, Json
                 }
             };
         }
-        let done = match known {
-            None => "nothing".to_string(),
+        let (done, with) = match known {
+            None => ("nothing".to_string(), vec![]),
             Some(_) => {
                 let node_id = format!("{person}/{}", w.message_id);
-                crate::route::withdraw_as_person(&app2, tenant, &who, &w.to, &node_id).await?.done
+                let acted = crate::route::withdraw_as_person(&app2, tenant, &who, &w.to, &node_id).await?;
+                (acted.done, acted.with)
             }
         };
-        let marked = crate::sends::mark(&app2.db, tenant, &person, &w.message_id, &w.to, "withdrawn")
-            .await
-            .map_err(|e| fleetlayer_protocol::rpc::RpcError::internal(e.to_string()))?;
+        let internal = |e: anyhow::Error| fleetlayer_protocol::rpc::RpcError::internal(e.to_string());
+        let marked =
+            crate::sends::mark(&app2.db, tenant, &person, &w.message_id, &w.to, "withdrawn").await.map_err(internal)?;
+        // The others that waited in the box with it (an edit left them there) went the same way.
+        let state = if done == "gone" { "gone" } else { "withdrawn" };
+        for other in with.iter().filter(|id| crate::sends::valid_id(id)) {
+            crate::sends::mark(&app2.db, tenant, &person, other, &w.to, state).await.map_err(internal)?;
+        }
         // A retry that went in meanwhile: it was delivered after all.
         if !marked {
             return Ok(json!({"done": "delivered"}));
         }
-        Ok::<_, fleetlayer_protocol::rpc::RpcError>(json!({"done": done}))
+        if with.is_empty() {
+            return Ok(json!({"done": done}));
+        }
+        Ok::<_, fleetlayer_protocol::rpc::RpcError>(json!({"done": done, "with": with}))
     });
     let answer = task.await.map_err(|e| internal(e.into()))?.map_err(rpc_status)?;
     if answer["done"] == "delivered" {

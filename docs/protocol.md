@@ -345,8 +345,9 @@ sends them again), `left` were typed back but a prompt stopped them before Enter
 or a retry of the same ID finds them), `unknown` had Enter pressed with no answer. Once the queue has come out, a
 refusal (`queue_in_box`, or `prompt` when one showed) carries `data.inBox`: all the person's messages that came out.
 They're in the input box, not queued, and stay there for the terminal to send or clear: the app shows them as in its
-input line, with no resend. The node remembers the box's text as its leftover under the edited message's ID, so
-withdrawing that message takes them all out. The control plane records each of these on its ID (`in_box`, never sent
+input line, with no resend. The node remembers the box's text as one leftover holding all their IDs, so withdrawing
+any of them takes them all out, and the answer names the others in `with` (`{done: "withdrawn", with: [messageId]}`,
+or `gone` when they'd left the box already). The control plane records each of these on its ID (`in_box`, never sent
 again), so none is sent twice. 409 `unknown` when the node no longer knows the message (it restarted since): it may
 still be queued.
 

@@ -42,9 +42,23 @@ pub struct Left {
     #[serde(default)]
     pub pills: Vec<u32>,
     pub at: Timestamp,
+    /// Other messages whose text is in the same box with it (an edit of a queued message that left the queue's
+    /// messages there): a withdraw of any of them takes them all out, and answers for all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
 }
 
 impl Left {
+    /// Whether message `id` is this one or one of those in the box with it.
+    pub fn names(&self, id: &str) -> bool {
+        self.id.as_deref() == Some(id) || self.with.iter().any(|w| w == id)
+    }
+
+    /// Every message ID in the box.
+    pub fn ids(&self) -> Vec<String> {
+        self.id.iter().chain(self.with.iter()).cloned().collect()
+    }
+
     /// Whether a say of `text` under `id` is this same message.
     pub fn same(&self, id: Option<&str>, text: &str) -> bool {
         match (self.id.as_deref(), id) {
@@ -141,7 +155,29 @@ impl Says {
             Some(l) if l.same(id, text) => l.at,
             _ => Timestamp::now(),
         };
-        let left = Left { id: id.map(str::to_string), text: text.to_string(), images, pills: pills.to_vec(), at };
+        let left = Left {
+            id: id.map(str::to_string),
+            text: text.to_string(),
+            images,
+            pills: pills.to_vec(),
+            at,
+            with: vec![],
+        };
+        kept.left.insert(session_id.to_string(), left);
+        self.save(&kept);
+    }
+
+    /// Several messages' text left in the box together, `text` being all of it: kept under `id`, with the others.
+    pub fn set_left_with(&self, session_id: &str, id: &str, with: &[String], text: &str) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let left = Left {
+            id: Some(id.to_string()),
+            text: text.to_string(),
+            images: 0,
+            pills: vec![],
+            at: Timestamp::now(),
+            with: with.to_vec(),
+        };
         kept.left.insert(session_id.to_string(), left);
         self.save(&kept);
     }
@@ -170,6 +206,7 @@ impl Says {
             images: 0,
             pills: vec![],
             at: Timestamp::now() - ago,
+            with: vec![],
         };
         kept.left.insert(session_id.to_string(), l);
         self.save(&kept);

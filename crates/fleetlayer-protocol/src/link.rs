@@ -1286,6 +1286,10 @@ pub struct SessionActed {
     /// Ones whose Enter was pressed with no answer: they may be queued again or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<HandedBack>,
+    /// A withdraw of a message that waited in the input box with others (an edit left them there): their message IDs,
+    /// whose outcome is the same `done` (`withdrawn` or `gone`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
 }
 
 /// One of a person's messages handed back to them: the ID their device gave it, and its text.
