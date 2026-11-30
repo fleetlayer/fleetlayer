@@ -48,6 +48,8 @@ extension APIRequest {
     public static let me = APIRequest(path: "v1/me")
     public static let fleet = APIRequest(path: "v1/fleet")
     public static let devices = APIRequest(path: "v1/devices")
+    /// The newest readings about Claude accounts' usage, and the ones that name the accounts.
+    public static let usage = APIRequest(path: "v1/readings", query: [URLQueryItem(name: "kind", value: "claude.usage,claude.signin_age")])
 
     /// The fleet once it differs from the one `etag` named, waiting up to `wait` seconds (60 at most) for that.
     public static func fleet(unless etag: String, wait: Int) -> APIRequest {
@@ -254,6 +256,10 @@ public struct Client<T: Transport>: Sendable {
     }
 
     public func view() async throws(APIError) -> ViewAnswer { try await get(ViewAnswer.self, .view) }
+
+    public func usage() async throws(APIError) -> [AccountUsage] {
+        claudeUsage(from: try await get(ReadingsAnswer.self, .usage).readings)
+    }
 
     /// Saves the person's view. `.conflict` when another device changed it since `rev`: read it and try again.
     public func putView(_ view: FleetView, rev: Int?) async throws(APIError) -> ViewAnswer {

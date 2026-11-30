@@ -306,6 +306,12 @@ final class AppModel {
         }
     }
 
+    /// Each Claude account's usage, or nil when the fleet couldn't be asked.
+    func usage() async -> [AccountUsage]? {
+        guard let client else { return nil }
+        return try? await client.usage()
+    }
+
     // MARK: Icons
 
     /// A session's icon: its own (a saved picture, or the one kept with the fleet), else the first rule its name

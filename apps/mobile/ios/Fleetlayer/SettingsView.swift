@@ -9,6 +9,9 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    NavigationLink("Claude usage") { UsageView() }
+                }
+                Section {
                     NavigationLink("Status marks") { MarkSettings() }
                     NavigationLink("Icons") { IconSettings() }
                     Picker("Theme", selection: $model.settings.theme) {

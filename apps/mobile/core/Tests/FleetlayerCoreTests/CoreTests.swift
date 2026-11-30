@@ -85,6 +85,46 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
     }
 }
 
+@Suite struct ClaudeUsage {
+    private func readings(_ json: String) -> [UsageReading] {
+        try! JSONDecoder().decode(ReadingsAnswer.self, from: Data(json.utf8)).readings
+    }
+
+    @Test func eachFigureComesFromTheNewestReadingThatHasIt() {
+        let now = parseTime("2026-12-01T00:00:00Z")!
+        let accounts = claudeUsage(
+            from: readings(
+                #"""
+                {"readings":[
+                 {"kind":"claude.usage","key":"b","node":"n1","at":"2026-11-30T10:00:00Z","data":{"sevenDay":{"pct":10,"resetsAt":"2026-12-06T12:00:00Z"}}},
+                 {"kind":"claude.usage","key":"a","node":"n1","at":"2026-11-30T10:00:00.5Z","data":{"fiveHour":{"pct":40,"resetsAt":"2026-12-01T03:00:00Z"},"sevenDay":{"pct":20,"resetsAt":"2026-12-06T12:00:00.000Z"},"models":{"Fable":{"pct":5,"resetsAt":"2026-12-06T11:59:59.941794+00:00"}}}},
+                 {"kind":"claude.usage","key":"a","node":"n2","at":"2026-11-30T11:00:00Z","data":{"sevenDay":{"pct":24,"resetsAt":"2026-12-06T12:00:00Z"},"models":{"Fable":{"pct":8,"resetsAt":"2026-12-06T11:59:59.941794+00:00"}}}},
+                 {"kind":"claude.usage","key":"a","node":"n3","at":"2026-11-30T09:00:00Z","data":{"sevenDay":{"pct":1}}},
+                 {"kind":"claude.signin_age","key":"a","node":"hub","at":"2026-11-30T09:00:00Z","data":{"email":"sam@example.com","number":2,"tier":"max"}},
+                 {"kind":"claude.signin_age","key":"b","node":"hub","at":"2026-11-30T09:00:00Z","data":{"email":"alex@example.com","number":1}},
+                 {"kind":"claude.signin_age","key":"c","node":"hub","at":"2026-11-30T09:00:00Z","data":{"email":"unused@example.com","number":3}}
+                ]}
+                """#), now: now)
+        #expect(accounts.map(\.email) == ["alex@example.com", "sam@example.com"])
+        let sam = accounts[1]
+        #expect(sam.sevenDay?.percent == 24)
+        #expect(sam.fiveHour?.percent == 40)
+        #expect(sam.models.map(\.name) == ["Fable"])
+        #expect(sam.models[0].window.percent == 8)
+        #expect(sam.models[0].window.resets != nil)
+        #expect(sam.at == parseTime("2026-11-30T11:00:00Z"))
+    }
+
+    @Test func anAllowanceWhoseResetHasPassedHasStartedAgain() {
+        let now = parseTime("2026-12-01T04:00:00Z")!
+        let accounts = claudeUsage(
+            from: readings(#"{"readings":[{"kind":"claude.usage","key":"a","at":"2026-11-30T23:00:00Z","data":{"fiveHour":{"pct":90,"resetsAt":"2026-12-01T03:00:00Z"},"sevenDay":{"pct":140,"resetsAt":"2026-12-06T12:00:00Z"}}}]}"#),
+            now: now)
+        #expect(accounts[0].fiveHour == UsageWindow(percent: 0))
+        #expect(accounts[0].sevenDay?.percent == 100)
+    }
+}
+
 @Suite struct IconRules {
     @Test func theFirstRuleThatMatchesGivesTheIcon() {
         let rules = [

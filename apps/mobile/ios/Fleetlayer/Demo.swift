@@ -171,6 +171,19 @@ nonisolated enum Demo {
                 guard query["to"]?.hasPrefix("docs@") == true else { return (200, ["subagents": [Any]()]) }
                 let now = Self.time(Date())
                 return (200, ["subagents": [["agentId": "a1", "description": "Check the links", "kind": "general-purpose", "startedAt": now, "updatedAt": now]]])
+            case ("GET", "/v1/readings"):
+                let week = Self.time(Date().addingTimeInterval(4 * 86400))
+                return (
+                    200,
+                    [
+                        "readings": [
+                            ["kind": "claude.usage", "key": "a", "node": "server", "at": Self.time(Date()), "data": ["fiveHour": ["pct": 41, "resetsAt": Self.time(Date().addingTimeInterval(7200))], "sevenDay": ["pct": 63, "resetsAt": week], "models": ["Fable": ["pct": 92, "resetsAt": week]]]],
+                            ["kind": "claude.usage", "key": "b", "node": "server", "at": Self.time(Date()), "data": ["sevenDay": ["pct": 8, "resetsAt": week]]],
+                            ["kind": "claude.signin_age", "key": "a", "node": "server", "at": Self.time(Date()), "data": ["email": "sam@example.com", "number": 1]],
+                            ["kind": "claude.signin_age", "key": "b", "node": "server", "at": Self.time(Date()), "data": ["email": "sam.work@example.com", "number": 2]],
+                        ]
+                    ]
+                )
             case ("GET", "/v1/me/view"): return Self.locked { (200, ["rev": Self.viewRev, "view": Self.view]) }
             case ("PUT", "/v1/me/view"):
                 return Self.locked {

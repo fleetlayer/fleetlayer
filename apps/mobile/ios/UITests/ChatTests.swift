@@ -231,6 +231,16 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(app.buttons["Add a picture"].exists, "pictures are offered for a node that would refuse them")
     }
 
+    func testClaudeUsageShowsEachAccountsAllowances() {
+        app.navigationBars.buttons.firstMatch.tap()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["Claude usage"].tap()
+        XCTAssertTrue(text("sam@example.com").waitForExistence(timeout: 4))
+        XCTAssertTrue(text("sam.work@example.com").exists)
+        XCTAssertTrue(text("63%").exists, "the week's figure isn't shown")
+        XCTAssertTrue(text("92%").exists, "a model's figure isn't shown")
+    }
+
     func testATapInTheConversationPutsTheKeyboardAway() {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
