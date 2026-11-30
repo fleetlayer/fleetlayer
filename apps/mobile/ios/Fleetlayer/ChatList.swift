@@ -114,23 +114,26 @@ struct ChatList<Cell: View>: UIViewRepresentable {
         func jump(to token: Int, in view: ChatCollectionView) {
             guard token != jumped else { return }
             jumped = token
-            view.pinned = true
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             tell(away: false)
             // The same short glide however far up the reader is: the list jumps to a screen above the end, then
             // eases the rest of the way. With Reduce Motion (or animations off) it's simply there.
             guard parent.animated, !UIAccessibility.isReduceMotionEnabled else {
+                view.pinned = true
                 view.contentOffset.y = view.bottom
                 return
             }
+            // Not following the end until the glide is over: a list that follows snaps there on its next layout.
+            view.pinned = false
             let start = max(view.contentOffset.y, view.bottom - view.bounds.height * 0.9)
             if start > view.contentOffset.y {
                 view.contentOffset.y = start
                 view.layoutIfNeeded()
             }
-            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
                 view.contentOffset.y = view.bottom
-                view.layoutIfNeeded()
+            } completion: { _ in
+                if !view.isTracking, !view.isDragging { view.pinned = true }
             }
         }
 
