@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.11 (30 November 2026)
+
 - **Stop, queued messages and Send now.** A person can stop an agent's turn from anywhere, as Esc in its terminal would:
   `POST /v1/sessions/interrupt` (the phone's and pages chat's Stop button, checked as their `attach`) or `fleetlayer
   session interrupt` (a new verb, `interrupt`, from another node, asked for each press by default). It presses only
