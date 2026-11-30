@@ -31,6 +31,10 @@ struct ChatList<Cell: View>: UIViewRepresentable {
         view.allowsSelection = false
         view.delegate = context.coordinator
         context.coordinator.attach(view)
+        // A tap anywhere in the conversation puts the keyboard away. Buttons and links under it still get the tap.
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
+        tap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tap)
         return view
     }
 
@@ -105,6 +109,10 @@ struct ChatList<Cell: View>: UIViewRepresentable {
                 let y = frame.minY - gap
                 if abs(view.contentOffset.y - y) > 0.5 { view.contentOffset.y = y }
             }
+        }
+
+        @objc func tapped(_ tap: UITapGestureRecognizer) {
+            tap.view?.window?.endEditing(true)
         }
 
         private var jumped = 0
