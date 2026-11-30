@@ -126,22 +126,40 @@ struct ChatList<Cell: View>: UIViewRepresentable {
                 return
             }
             // Not following the end until the glide is over: a list that follows snaps there on its next layout.
-            let from = view.contentOffset.y
+            // One smooth run from where the reader is to the end, the same length however far that is. It's driven
+            // frame by frame, not handed to UIKit as one animation: the rows on the way are drawn as they pass, and
+            // the end (only known once its rows are measured) is aimed at afresh each frame.
             view.pinned = false
-            // The end is only known once the rows there have been measured: go there first, unseen, then step back
-            // up to where the glide starts.
-            for _ in 0..<3 {
-                view.contentOffset.y = view.bottom
-                view.layoutIfNeeded()
+            glide?.invalidate()
+            glideFrom = view.contentOffset.y
+            glideBegan = CACurrentMediaTime()
+            glideView = view
+            let link = CADisplayLink(target: self, selector: #selector(glideStep))
+            link.add(to: .main, forMode: .common)
+            glide = link
+        }
+
+        private var glide: CADisplayLink?
+        private var glideFrom: CGFloat = 0
+        private var glideBegan: CFTimeInterval = 0
+        private weak var glideView: ChatCollectionView?
+        private let glideTime: CFTimeInterval = 0.3
+
+        @objc private func glideStep(_ link: CADisplayLink) {
+            guard let view = glideView, !view.isTracking, !view.isDragging else {
+                // The reader took over.
+                link.invalidate()
+                glide = nil
+                return
             }
+            let t = min(1, (link.targetTimestamp - glideBegan) / glideTime)
+            // Ease out (cubic): quick away, settling gently at the end.
+            let eased = 1 - pow(1 - t, 3)
             let end = view.bottom
-            view.contentOffset.y = max(min(from, end), end - view.bounds.height * 0.9)
-            view.layoutIfNeeded()
-            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                view.contentOffset.y = end
-            } completion: { _ in
-                guard !view.isTracking, !view.isDragging else { return }
-                // Following the end again, wherever it is by now.
+            view.contentOffset.y = glideFrom + (end - glideFrom) * eased
+            if t >= 1 {
+                link.invalidate()
+                glide = nil
                 view.pinned = true
                 view.setNeedsLayout()
             }
