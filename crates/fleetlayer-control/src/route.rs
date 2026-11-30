@@ -414,12 +414,58 @@ pub async fn say_as_person(
     to: &str,
     text: &str,
     id: Option<&str>,
+    images: Vec<l::SayImage>,
 ) -> Result<l::SessionActed, RpcError> {
-    let text = l::sayable(text).map_err(RpcError::invalid_params)?;
+    let text = l::sayable_with(text, images.len()).map_err(RpcError::invalid_params)?;
+    say_images(&images).map_err(RpcError::invalid_params)?;
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    let action = l::SessionAction::Say { text, id: id.map(str::to_string) };
+    if !images.is_empty() {
+        // An older node would type the text and drop the pictures without a word: nothing is sent to one.
+        let version: Option<String> = sqlx::query_scalar("SELECT version FROM nodes WHERE tenant = ? AND name = ?")
+            .bind(tenant)
+            .bind(node)
+            .fetch_optional(&app.db)
+            .await
+            .map_err(RpcError::internal)?
+            .flatten();
+        if !version.as_deref().and_then(crate::me::parse_version).is_some_and(|v| v >= SAY_TAKES_IMAGES) {
+            return Err(RpcError::refused(format!("node {node} is too old to take pictures: update it")));
+        }
+    }
+    let action = l::SessionAction::Say { text, id: id.map(str::to_string), images };
     act_as(app, tenant, person, session, node, action, None, true).await
+}
+
+/// The first node version that takes pictures with a say.
+const SAY_TAKES_IMAGES: (u64, u64, u64) = (0, 4, 14);
+
+/// Each picture of a say as `(type, bytes)`, or why they can't be sent: at most [`l::SAY_IMAGES_MAX`], each a PNG,
+/// JPEG, GIF or WebP by its first bytes, within the sizes the link carries.
+pub(crate) fn say_images(images: &[l::SayImage]) -> Result<Vec<(&'static str, usize)>, String> {
+    use base64::Engine;
+    if images.len() > l::SAY_IMAGES_MAX {
+        return Err(format!("at most {} pictures with one message", l::SAY_IMAGES_MAX));
+    }
+    let mut out = Vec::new();
+    for (n, image) in images.iter().enumerate() {
+        // Before decoding: a string this long can't be a picture that fits.
+        if image.data.len() > l::SAY_IMAGE_MAX / 3 * 4 + 4 {
+            return Err(format!("picture {} is over {} MB", n + 1, l::SAY_IMAGE_MAX >> 20));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&image.data)
+            .map_err(|_| format!("picture {} isn't base64", n + 1))?;
+        if bytes.len() > l::SAY_IMAGE_MAX {
+            return Err(format!("picture {} is over {} MB", n + 1, l::SAY_IMAGE_MAX >> 20));
+        }
+        let kind = l::image_type(&bytes).ok_or_else(|| format!("picture {} isn't a PNG, JPEG, GIF or WebP", n + 1))?;
+        out.push((kind, bytes.len()));
+    }
+    if out.iter().map(|(_, n)| n).sum::<usize>() > l::SAY_IMAGES_TOTAL_MAX {
+        return Err(format!("the pictures of one message come to over {} MB", l::SAY_IMAGES_TOTAL_MAX >> 20));
+    }
+    Ok(out)
 }
 
 /// A signed-in person stops a session's turn, as their Esc in it would (`POST /v1/sessions/interrupt`): checked as
@@ -507,7 +553,13 @@ async fn act_as(
             Some(format!("answer prompt {prompt} with {}", serde_json::to_string(answers).unwrap_or_default()))
         }
         l::SessionAction::Command { command } => Some(format!("type {command}")),
-        l::SessionAction::Say { text, .. } => Some(format!("say {}", serde_json::to_string(text).unwrap_or_default())),
+        l::SessionAction::Say { text, images, .. } => {
+            let said = format!("say {}", serde_json::to_string(text).unwrap_or_default());
+            // Which pictures went with it, never their bytes.
+            let with: Vec<String> =
+                say_images(images).unwrap_or_default().iter().map(|(kind, n)| format!("{kind} {n} bytes")).collect();
+            Some(if with.is_empty() { said } else { format!("{said} with {}", with.join(", ")) })
+        }
         l::SessionAction::Interrupt => Some("press Esc to interrupt it".to_string()),
         l::SessionAction::SendNow => Some("press send now".to_string()),
         l::SessionAction::Withdraw { .. } => Some("take back what a say left in its input box".to_string()),
@@ -1562,7 +1614,7 @@ mod tests {
         #[tokio::test]
         async fn only_a_person_says_something_checked_as_their_attach() {
             let (app, home) = fleet().await;
-            let say = l::SessionAction::Say { text: "yes".into(), id: None };
+            let say = l::SessionAction::Say { text: "yes".into(), id: None, images: vec![] };
             let e = act_as_service(&app, "default", "quietdeck", "review@home", say, None).await.unwrap_err();
             assert!(e.message.contains("only a signed-in person"), "{}", e.message);
 
@@ -1577,12 +1629,14 @@ mod tests {
             let owner = crate::people::Owner::Person(ids[0].clone());
             crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
             crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
-            let e = say_as_person(&app, "default", "person:dana", "review@home", "yes", None).await.unwrap_err();
+            let e =
+                say_as_person(&app, "default", "person:dana", "review@home", "yes", None, vec![]).await.unwrap_err();
             assert!(e.message.contains("person:dana may not attach"), "{}", e.message);
             assert!(home.served.lock().await.is_empty());
-            let done = say_as_person(&app, "default", "person:nathan", "review@home", " Approved, go ahead ", None)
-                .await
-                .unwrap();
+            let done =
+                say_as_person(&app, "default", "person:nathan", "review@home", " Approved, go ahead ", None, vec![])
+                    .await
+                    .unwrap();
             assert_eq!(done.done, "said");
             let served = home.served.lock().await.clone();
             assert_eq!(
@@ -1600,11 +1654,38 @@ mod tests {
                     && r == "carried out: say \"Approved, go ahead\""),
                 "{log:?}"
             );
-            let e = say_as_person(&app, "default", "person:nathan", "review@home", "  ", None).await.unwrap_err();
+            let e =
+                say_as_person(&app, "default", "person:nathan", "review@home", "  ", None, vec![]).await.unwrap_err();
             assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS);
+            // Pictures: only real ones, only so many and so big, and never to a node that would drop them.
+            use base64::Engine;
+            let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+            let png = |n: usize| {
+                let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+                bytes.resize(n, 0);
+                l::SayImage { media_type: "image/png".into(), data: b64(&bytes) }
+            };
+            assert_eq!(say_images(&[png(100), png(200)]).unwrap(), vec![("png", 100), ("png", 200)]);
+            let named_png = l::SayImage { media_type: "image/png".into(), data: b64(b"#!/bin/sh\nrm -r ~") };
+            assert!(say_images(&[named_png]).unwrap_err().contains("isn't a PNG"));
+            assert!(say_images(&vec![png(100); 5]).unwrap_err().contains("at most 4"));
+            assert!(say_images(&[png(l::SAY_IMAGE_MAX + 1)]).unwrap_err().contains("over 5 MB"));
+            assert!(say_images(&vec![png(3 << 20); 3]).unwrap_err().contains("come to over 8 MB"));
+            let not64 = l::SayImage { media_type: "image/png".into(), data: "not base64!".into() };
+            assert!(say_images(&[not64]).unwrap_err().contains("isn't base64"));
+            assert_eq!(l::sayable_with("  ", 1).unwrap(), "");
+            assert!(l::sayable_with("  ", 0).is_err() && l::sayable_with("/clear", 1).is_err());
+            let before = home.served.lock().await.len();
+            let e = say_as_person(&app, "default", "person:nathan", "review@home", "look", None, vec![png(100)])
+                .await
+                .unwrap_err();
+            assert!(e.message.contains("too old to take pictures"), "{}", e.message);
+            assert_eq!(home.served.lock().await.len(), before, "nothing reaches a node that would drop the pictures");
             // Never a command or shell line, on any line.
             for text in ["yes\n/clear", "/clear", "!ls"] {
-                let e = say_as_person(&app, "default", "person:nathan", "review@home", text, None).await.unwrap_err();
+                let e = say_as_person(&app, "default", "person:nathan", "review@home", text, None, vec![])
+                    .await
+                    .unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{text:?}");
             }
             assert_eq!(home.served.lock().await.len(), 1);

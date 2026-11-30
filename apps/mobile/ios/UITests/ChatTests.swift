@@ -53,6 +53,11 @@ final class ChatTests: XCTestCase {
         app.buttons["Send"].tap()
         XCTAssertEqual(field.value as? String ?? "", "", "the sent text stayed in the box")
         XCTAssertTrue(text("Is the cache warm?").waitForExistence(timeout: 1), "the sent message wasn't shown at once")
+        // The session was idle: the message is never drawn as waiting, even once the session starts working on it.
+        for _ in 0..<6 {
+            XCTAssertFalse(text("Queued: Is the cache warm?").exists, "said to an idle session, it was drawn as waiting")
+            XCTAssertFalse(app.buttons["Send now"].exists)
+        }
         XCTAssertTrue(text("Done. You said: Is the cache warm?").waitForExistence(timeout: 6), "the answer never showed")
         XCTAssertEqual(field.value as? String ?? "", "", "the sent text came back into the box")
     }

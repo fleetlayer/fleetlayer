@@ -324,6 +324,12 @@ in the terminal has none. Claude Code's own queued items (a task's notification,
 their place but aren't shown. When Claude takes a message in, it leaves the queue and shows in the timeline as the
 person's turn.
 
+**Pictures with what's said (after v0.4.13).** `POST /v1/sessions/say` takes `images: [{mediaType, data}]` (`data`
+is the image's bytes as base64): at most 4, each a PNG, JPEG, GIF or WebP of at most 5 MB, 8 MB together, and `text`
+may then be empty. What a picture is comes from its first bytes, never from `mediaType`. The control plane checks all
+of this and sends nothing to a node older than v0.4.14, which would type the text and drop the pictures; the audit
+log records each picture's type and size, never its bytes. On the link they ride in `SessionAction::Say.images`.
+
 **Saying something, as the person.** `POST /v1/sessions/say` types text into a session and submits it, as the
 person's own input, with the same empty-input checks as a command: while it's idle, or, in Claude Code, while it
 works, where Claude Code queues it (`done` is then `queued`, and it shows in `meta.queued`). Anywhere else a say

@@ -209,7 +209,7 @@ fn target_of(d: &Dry, name: &str, node: &str, offline: bool) -> Option<MeTarget>
 }
 
 /// `0.3.9`, `0.3.9-rc.3` or `v0.3.10` as numbers; a pre-release counts as its release.
-fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
     let v = v.trim_start_matches('v');
     let core = v.split(['-', '+']).next()?;
     let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());

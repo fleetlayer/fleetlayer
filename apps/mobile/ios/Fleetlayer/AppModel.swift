@@ -305,10 +305,16 @@ final class AppModel {
 
     // MARK: Outbox
 
+    /// Messages said to a session while it was working.
+    private var saidWhileWorking = Set<String>()
+
     func say(_ text: String, to session: Session) {
         let message = OutboxMessage(
             id: OutboxMessage.newID(), to: session.address, text: Sayable.normal(text), createdAt: .now,
             ifStatusChangedAt: nil)
+        // Said while it was working, it will wait in the session's queue. Said while it was idle, it starts the
+        // session's turn, and the session turning to working then says nothing about this message.
+        if session.status == .working { saidWhileWorking.insert(message.id) }
         // On screen at once, where it will stay.
         let after = conversation(session).timeline.items.last?.id
         sent.append(SentMessage(id: message.id, to: message.to, text: message.text, after: after, at: message.createdAt))
@@ -553,7 +559,7 @@ extension AppModel {
             // start, not as delivered and then as waiting once the fleet says so.
             let state = waiting[message.id]?.state
             let onItsWay = state == nil || state == .sending || state == .queued
-            if session.status == .working, onItsWay, outbox.stoppedAhead(of: message.id) == 0,
+            if session.status == .working, saidWhileWorking.contains(message.id), onItsWay, outbox.stoppedAhead(of: message.id) == 0,
                 message.at.timeIntervalSinceNow > -8
             {
                 early.append(ChatEntry(id: "sent-\(message.id)", kind: .queued(message.text, last: false)))

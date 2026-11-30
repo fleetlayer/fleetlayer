@@ -1129,6 +1129,10 @@ pub enum SessionAction {
         /// in the input box, so a retry of this message finishes or finds it gone, and no other message touches it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// Pictures sent with it (at most [`SAY_IMAGES_MAX`]): the node writes each to the session's inbox and pastes
+        /// its path after the text, so the session's program attaches it. `text` may be empty when there are some.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<SayImage>,
     },
     /// Stop its turn the way the person's Esc does: one press of its interrupt key, only while it's working, never
     /// while a prompt, menu or dialog shows (Esc would answer it) or someone is typing in it. A message the session's
@@ -1148,6 +1152,37 @@ pub enum SessionAction {
 
 /// The longest text a person says in a session.
 pub const SAY_MAX: usize = 8000;
+/// The most pictures sent with one say.
+pub const SAY_IMAGES_MAX: usize = 4;
+/// The most bytes in one of them.
+pub const SAY_IMAGE_MAX: usize = 5 << 20;
+/// The most bytes in all of one say's pictures: as base64 they fit one frame of the link (16 MiB) with room to spare.
+pub const SAY_IMAGES_TOTAL_MAX: usize = 8 << 20;
+
+/// A picture sent with what a person says. Only PNG, JPEG, GIF and WebP, told by the first bytes ([`image_type`]):
+/// `media_type` is what the sender called it and decides nothing.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SayImage {
+    pub media_type: String,
+    /// The image's bytes, base64.
+    pub data: String,
+}
+
+impl std::fmt::Debug for SayImage {
+    /// Never the bytes: a logged action would carry megabytes.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SayImage({}, {} base64 bytes)", self.media_type, self.data.len())
+    }
+}
+
+/// [`sayable`], for a say with `images` pictures: with at least one, the text may be empty.
+pub fn sayable_with(text: &str, images: usize) -> Result<String, String> {
+    if images > 0 && text.trim().is_empty() {
+        return Ok(String::new());
+    }
+    sayable(text)
+}
 /// The most lines in it.
 pub const SAY_LINES_MAX: usize = 200;
 

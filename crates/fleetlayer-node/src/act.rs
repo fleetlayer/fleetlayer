@@ -162,8 +162,12 @@ pub(crate) async fn here(
             if taken { "sent_now" } else { "pressed" }
         }
         // Only from the control plane, for a signed-in person (`act` refuses it from anything on this node).
-        SessionAction::Say { text, id } => {
-            let text = sayable(&text)?;
+        SessionAction::Say { text, id, images } => {
+            let text = l::sayable_with(&text, images.len()).map_err(RpcError::invalid_params)?;
+            // Until the node writes them to the session's inbox and pastes them: nothing is typed without them.
+            if !images.is_empty() {
+                return Err(RpcError::refused(format!("node {} can't take pictures yet: update it", node.name)));
+            }
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
@@ -239,10 +243,6 @@ fn allowed_command(command: &str, allowed: &[String]) -> Result<String, RpcError
 
 /// A person's text, fit to type ([`l::sayable`]): no control characters, and no line that is a slash command or a
 /// shell line (`/…`, `!…`). Several lines are typed as one paste, so only the Enter after the read-back submits.
-fn sayable(text: &str) -> Result<String, RpcError> {
-    l::sayable(text).map_err(RpcError::invalid_params)
-}
-
 fn busy(message: String) -> RpcError {
     RpcError::new(code::BUSY, message)
 }
@@ -1408,6 +1408,7 @@ pub async fn fill_menus(node: std::sync::Arc<Node>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fleetlayer_protocol::link::sayable;
 
     const PERMISSION: &str = " Bash command\n touch /tmp/x\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /tmp from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n Esc to cancel · Tab to amend\n";
     const PLAN: &str = "   1. Create the file.\n   2. Verify it.\n  ───\n   Would you like to proceed?\n   ❯ 1. Yes, and use auto mode\n     2. Yes, manually approve edits\n     3. Tell Claude what to change\n        shift+tab to approve with this feedback\n   ctrl+g to edit in Vim ·\n";

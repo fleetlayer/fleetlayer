@@ -23,6 +23,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Pictures with what a person says (control plane and protocol; the node's side is still to come).**
+  `POST /v1/sessions/say` takes up to 4 pictures (`images: [{mediaType, data}]`, PNG, JPEG, GIF or WebP by their first
+  bytes, 5 MB each and 8 MB together), and its text may then be empty. Nothing is sent to a node that would drop them.
+
 ## v0.4.13 (30 November 2026)
 
 - **What a person says is delivered once, in order, or they're told why.** A say that leaves its text in a session's
