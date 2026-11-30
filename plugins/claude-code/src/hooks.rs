@@ -37,10 +37,16 @@ pub fn command(exe: &Path, home: &Path) -> String {
     }
 }
 
-/// The events it listens to, with their tool matcher (None: the event has none).
+/// The events it listens to, with their matcher (None: the event has none).
+///
+/// Never `PermissionRequest`: Claude Code switches `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` off in any
+/// session where a PermissionRequest hook is configured (seen on 2.1.332), and nothing Fleetlayer installs may switch
+/// off an option the person enabled. A permission prompt is seen instead from `Notification` (`permission_prompt`,
+/// sent once a prompt has shown for 6 seconds) with the call it's about from `PreToolUse`, and from the screen (the
+/// node reads the dialog).
 const EVENTS: &[(&str, Option<&str>)] = &[
-    ("PreToolUse", Some("AskUserQuestion|ExitPlanMode")),
-    ("PermissionRequest", Some("*")),
+    ("PreToolUse", Some("*")),
+    ("Notification", Some("permission_prompt")),
     ("PostToolUse", Some("*")),
     ("PostToolUseFailure", Some("*")),
     ("PermissionDenied", Some("*")),
@@ -48,6 +54,9 @@ const EVENTS: &[(&str, Option<&str>)] = &[
     ("Stop", None),
     ("SessionEnd", None),
 ];
+
+/// Events this plugin listened to in earlier versions: installing takes its entries out of them.
+const RETIRED: &[&str] = &["PermissionRequest"];
 
 /// The socket the plugin listens on and the hook writes to: `$FLEETLAYER_CLAUDE_HOOKS_SOCKET`, else under
 /// `$XDG_RUNTIME_DIR`, else `~/.local/state/fleetlayer/`.
@@ -107,6 +116,11 @@ fn edit(settings: &Path, want: Option<&str>) -> Result<bool, String> {
     let root = after.as_object_mut().ok_or_else(|| format!("{} isn't a JSON object", path.display()))?;
     let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
     let hooks = hooks.as_object_mut().ok_or_else(|| format!("hooks in {} isn't an object", path.display()))?;
+    for event in RETIRED {
+        if let Some(list) = hooks.get_mut(*event).and_then(Value::as_array_mut) {
+            list.retain(|e| !ours(e));
+        }
+    }
     for (event, matcher) in EVENTS {
         let list = hooks.entry(*event).or_insert_with(|| Value::Array(vec![]));
         let list = list.as_array_mut().ok_or_else(|| format!("hooks.{event} in {} isn't a list", path.display()))?;
@@ -148,9 +162,24 @@ pub struct Waiting {
     pub agent: Option<String>,
 }
 
+/// A tool call `PreToolUse` reported that hasn't finished yet: what a permission prompt can be about.
+#[derive(Debug, Clone, PartialEq)]
+struct Pending {
+    id: String,
+    tool: String,
+    input: Value,
+    agent: Option<String>,
+}
+
+/// The most unfinished calls kept per session: calls end with a PostToolUse, a failure or a denial, but one cut off
+/// (an interrupted turn) never does.
+const PENDING_MOST: usize = 64;
+
 #[derive(Debug, Default)]
 pub struct Tracker {
     sessions: HashMap<String, Waiting>,
+    /// Per session, the tool calls started and not finished, oldest first.
+    pending: HashMap<String, std::collections::VecDeque<Pending>>,
     /// Per session, the tool calls a hook said finished in the last hour (`PostToolUse`, `PostToolUseFailure`,
     /// `PermissionDenied` carry `tool_use_id`), and when: a permission prompt raised after one is never about it.
     finished: HashMap<String, std::collections::VecDeque<(String, Timestamp)>>,
@@ -233,6 +262,22 @@ impl Tracker {
         let tool_use = v["tool_use_id"].as_str();
         let before = self.sessions.get(&session).cloned().unwrap_or_default();
         let mut w = before.clone();
+        // Who the prompt is from: the event's own agent, except a notification's, which names none (its call does).
+        let mut agent = v["agent_id"].as_str().map(str::to_string);
+        if event == "PreToolUse"
+            && let Some(id) = tool_use
+        {
+            let p = self.pending.entry(session.clone()).or_default();
+            p.push_back(Pending {
+                id: id.to_string(),
+                tool: tool.to_string(),
+                input: v["tool_input"].clone(),
+                agent: agent.clone(),
+            });
+            while p.len() > PENDING_MOST {
+                p.pop_front();
+            }
+        }
         match event {
             "PreToolUse" if tool == "AskUserQuestion" => {
                 w.prompt = Some(BlockedPrompt {
@@ -245,6 +290,8 @@ impl Tracker {
                     plan: None,
                     options: vec![],
                     options_from: None,
+                    asked_by: None,
+                    warning: None,
                 });
                 w.tool_use = tool_use.map(str::to_string);
             }
@@ -259,9 +306,13 @@ impl Tracker {
                     plan: v["tool_input"]["plan"].as_str().map(str::to_string),
                     options: vec![],
                     options_from: None,
+                    asked_by: None,
+                    warning: None,
                 });
                 w.tool_use = tool_use.map(str::to_string);
             }
+            // Sessions started before this plugin stopped installing PermissionRequest still have that hook until they
+            // restart: their prompts arrive as before, matched to their call by tool and input.
             "PermissionRequest" => {
                 // A question or a plan already showing is that same dialog.
                 let same = w.prompt.as_ref().is_some_and(|p| p.kind != PromptKind::Permission)
@@ -277,12 +328,59 @@ impl Tracker {
                         plan: None,
                         options: vec![],
                         options_from: None,
+                        asked_by: None,
+                        warning: None,
                     });
                     w.tool_use = tool_use.map(str::to_string);
                     w.call = tool_use.is_none().then(|| (tool.to_string(), v["tool_input"].clone()));
                 }
             }
+            // "Claude needs your permission to use Bash": a permission dialog has shown for a while. It's about one of
+            // the calls started and not finished; with one of that tool, the prompt knows its call, so its result
+            // clears it. With several (parallel calls of one tool) it can't tell which: the node's screen reading says
+            // what the dialog shows, and the prompt goes when the dialog does.
+            "Notification" if v["notification_type"] == "permission_prompt" => {
+                let asked = v["message"].as_str().and_then(|m| m.rsplit_once(" to use ")).map(|(_, t)| t.trim());
+                let calls: Vec<&Pending> = self
+                    .pending
+                    .get(&session)
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| asked.is_none_or(|t| c.tool == t))
+                    .collect();
+                // A question or a plan showing is a dialog of its own; the prompt already raised for this call stays.
+                let showing = w.prompt.as_ref().is_some_and(|p| {
+                    p.kind != PromptKind::Permission
+                        || (w.tool_use.is_some() && calls.len() == 1 && w.tool_use.as_deref() == Some(&calls[0].id))
+                });
+                if !showing {
+                    let one = (calls.len() == 1).then(|| calls[0].clone());
+                    let name = one.as_ref().map(|c| c.tool.clone()).or(asked.map(str::to_string)).unwrap_or_default();
+                    let input = one.as_ref().map(|c| capped(&c.input)).unwrap_or(Value::Null);
+                    w.prompt = Some(BlockedPrompt {
+                        id: one.as_ref().map(|c| c.id.clone()).unwrap_or_else(|| made_up_id(&session, v, now)),
+                        kind: PromptKind::Permission,
+                        at: now,
+                        source: "hook".into(),
+                        questions: vec![],
+                        tool: (!name.is_empty()).then(|| PromptTool { name, input }),
+                        plan: None,
+                        options: vec![],
+                        options_from: None,
+                        asked_by: None,
+                        warning: None,
+                    });
+                    w.tool_use = one.as_ref().map(|c| c.id.clone());
+                    w.call = None;
+                    agent = one.and_then(|c| c.agent);
+                }
+            }
             "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
+                if let Some(id) = tool_use
+                    && let Some(p) = self.pending.get_mut(&session)
+                {
+                    p.retain(|c| c.id != id);
+                }
                 if let Some(id) = tool_use {
                     let f = self.finished.entry(session.clone()).or_default();
                     f.push_back((id.to_string(), now));
@@ -311,23 +409,30 @@ impl Tracker {
                     w.prompt = None;
                 }
             }
+            // A new turn or the end of one takes the main agent's prompt with it, never a subagent's: a background or
+            // fork agent can still be asking after the main agent has stopped.
             "UserPromptSubmit" => {
-                w.prompt = None;
+                if w.agent.is_none() {
+                    w.prompt = None;
+                }
                 w.turn = Some(turn_of(v["prompt"].as_str().unwrap_or(""), now));
             }
             "Stop" => {
-                w.prompt = None;
+                if w.agent.is_none() {
+                    w.prompt = None;
+                }
                 w.background = Some(background(&v["background_tasks"]));
             }
             "SessionEnd" => {
                 self.sessions.remove(&session);
                 self.finished.remove(&session);
+                self.pending.remove(&session);
                 return (before != Waiting::default()).then_some(session);
             }
             _ => {}
         }
         if w.prompt != before.prompt && w.prompt.is_some() {
-            w.agent = v["agent_id"].as_str().map(str::to_string);
+            w.agent = agent;
         }
         if w.prompt.is_none() {
             w.tool_use = None;
@@ -589,7 +694,9 @@ mod tests {
         let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(pre.len(), 2);
         assert_eq!(pre[0]["hooks"][0]["command"], "/usr/local/bin/guard");
-        assert_eq!(pre[1]["matcher"], "AskUserQuestion|ExitPlanMode");
+        assert_eq!(pre[1]["matcher"], "*");
+        assert_eq!(v["hooks"]["Notification"][0]["matcher"], "permission_prompt");
+        assert!(v["hooks"].get("PermissionRequest").is_none(), "never a PermissionRequest hook");
         assert_eq!(pre[1]["hooks"][0]["async"], true);
         assert!(v["hooks"]["Stop"][0].get("matcher").is_none());
         assert_eq!(pre[1]["hooks"][0]["command"], cmd);
@@ -601,6 +708,131 @@ mod tests {
         assert!(uninstall(&p).unwrap());
         let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert_eq!(v, theirs, "back to exactly what it was");
+    }
+
+    /// An install over an older one takes out its PermissionRequest hook (which switches off Claude Code's
+    /// CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS), leaving anyone else's.
+    #[test]
+    fn installing_takes_out_the_old_permission_request_hook() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let cmd = command(Path::new("/opt/fl/fleetlayer-claude-code"), Path::new("/home/a"));
+        let old = json!({"hooks": {"PermissionRequest": [
+            {"matcher": "*", "hooks": [{"type": "command", "command": cmd, "async": true, "timeout": 5}]},
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/local/bin/their-approver"}]}
+        ]}});
+        std::fs::write(&p, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(install(&p, &cmd).unwrap());
+        let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        let left = v["hooks"]["PermissionRequest"].as_array().unwrap();
+        assert_eq!((left.len(), &left[0]["hooks"][0]["command"]), (1, &json!("/usr/local/bin/their-approver")));
+        // Only ours: without theirs, the event goes altogether.
+        std::fs::write(
+            &p,
+            serde_json::to_vec(&json!({"hooks": {"PermissionRequest": [old["hooks"]["PermissionRequest"][0]]}}))
+                .unwrap(),
+        )
+        .unwrap();
+        install(&p, &cmd).unwrap();
+        let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert!(v["hooks"].get("PermissionRequest").is_none());
+    }
+
+    fn pre(id: &str, cmd: &str, agent: Option<&str>) -> Value {
+        let mut v = json!({"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+            "tool_use_id": id, "tool_input": {"command": cmd}});
+        if let Some(a) = agent {
+            v["agent_id"] = json!(a);
+        }
+        v
+    }
+
+    fn asks(tool: &str) -> Value {
+        json!({"session_id": "s", "hook_event_name": "Notification", "notification_type": "permission_prompt",
+            "message": format!("Claude needs your permission to use {tool}")})
+    }
+
+    /// A permission prompt from the notification: about the one call of that tool started and not finished, so it
+    /// knows that call (and the subagent that made it), and that call's result clears it.
+    #[test]
+    fn a_notification_names_the_one_unfinished_call_of_its_tool() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        t.event(&pre("toolu_r", "ls", None), now);
+        t.event(&json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "toolu_r"}), now);
+        t.event(&pre("toolu_1", "touch sub.txt", Some("a1")), now);
+        t.event(
+            &json!({"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_use_id": "toolu_2"}),
+            now,
+        );
+        assert_eq!(t.event(&asks("Bash"), now).as_deref(), Some("s"));
+        let w = t.get("s").unwrap();
+        let p = w.prompt.clone().unwrap();
+        assert_eq!(
+            (p.id.as_str(), p.kind, p.tool.as_ref().unwrap().input["command"].as_str()),
+            ("toolu_1", PromptKind::Permission, Some("touch sub.txt"))
+        );
+        assert_eq!((w.tool_use.as_deref(), w.agent.as_deref()), (Some("toolu_1"), Some("a1")));
+        assert_eq!(t.watched().get("s").map(String::as_str), Some("toolu_1"), "its result in the transcript clears it");
+        assert_eq!(t.event(&asks("Bash"), now), None, "the same dialog notified again: unchanged");
+        t.event(&json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "toolu_2"}), now);
+        assert!(t.get("s").unwrap().prompt.is_some(), "another call's result");
+        t.event(&json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "toolu_1", "agent_id": "a1"}), now);
+        assert!(t.get("s").unwrap().prompt.is_none());
+    }
+
+    /// Several unfinished calls of the tool (parallel calls): the prompt can't say which, so no call's result clears
+    /// it (the screen reading does, when the dialog goes).
+    #[test]
+    fn with_several_unfinished_calls_no_call_is_guessed() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        t.event(&pre("toolu_1", "cargo test", None), now);
+        t.event(&pre("toolu_2", "cargo build", None), now);
+        t.event(&asks("Bash"), now);
+        let w = t.get("s").unwrap();
+        let p = w.prompt.clone().unwrap();
+        assert_eq!((p.tool.as_ref().unwrap().name.as_str(), &p.tool.as_ref().unwrap().input), ("Bash", &Value::Null));
+        assert_eq!(w.tool_use, None);
+        assert!(p.id.starts_with("p-"));
+        t.event(&json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "toolu_1", "tool_input": {"command": "cargo test"}}), now);
+        assert!(t.get("s").unwrap().prompt.is_some());
+    }
+
+    /// A subagent's or fork agent's prompt outlives the main agent's turn: neither its Stop nor a new prompt takes it.
+    /// The main agent's own prompt goes with them, as before.
+    #[test]
+    fn a_subagents_prompt_outlives_the_main_agents_stop() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        t.event(&pre("toolu_1", "touch sub.txt", Some("a1")), now);
+        t.event(&asks("Bash"), now);
+        t.event(&json!({"session_id": "s", "hook_event_name": "Stop", "background_tasks": []}), now);
+        assert_eq!(t.get("s").unwrap().prompt.as_ref().map(|p| p.id.as_str()), Some("toolu_1"));
+        t.event(&json!({"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "what's up?"}), now);
+        assert!(t.get("s").unwrap().prompt.is_some());
+        t.event(&json!({"session_id": "s", "hook_event_name": "PermissionDenied", "tool_name": "Bash", "tool_use_id": "toolu_1"}), now);
+        assert!(t.get("s").unwrap().prompt.is_none());
+        // The main agent's.
+        t.event(&pre("toolu_3", "touch main.txt", None), now);
+        t.event(&asks("Bash"), now);
+        assert!(t.get("s").unwrap().prompt.is_some());
+        t.event(&json!({"session_id": "s", "hook_event_name": "Stop", "background_tasks": []}), now);
+        assert!(t.get("s").unwrap().prompt.is_none());
+    }
+
+    /// A question or a plan showing is its own dialog: a permission notification doesn't replace it.
+    #[test]
+    fn a_notification_never_replaces_a_question() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        t.event(
+            &json!({"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "tool_use_id": "toolu_q", "tool_input": {"questions": []}}),
+            now,
+        );
+        assert_eq!(t.event(&asks("AskUserQuestion"), now), None);
+        assert_eq!(t.get("s").unwrap().prompt.as_ref().unwrap().kind, PromptKind::Question);
     }
 
     #[test]

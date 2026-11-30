@@ -298,6 +298,8 @@ impl Tracker {
                     plan: None,
                     options: vec![],
                     options_from: None,
+                    asked_by: None,
+                    warning: None,
                 }))
             }
             ("BeforeAgent" | "AfterAgent" | "AfterTool" | "beforeSubmitPrompt" | "stop" | "SessionStart", _) => {

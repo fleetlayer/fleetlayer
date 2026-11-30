@@ -258,9 +258,11 @@ type into it, which also asks first; prefer a message.
 
 ## A session that's waiting on the person (from v0.3.10)
 
-A Claude Code or pi session blocked on a question, a permission prompt or a plan shows it in `fleetlayer sessions --json`
-as `meta.prompt` (`id`, `kind`, the questions and numbered options), and `meta.background` lists work it left running
-when it stopped. Answer one only when the person asked you to, or your instructions say you speak for them:
+A Claude Code or pi session blocked on a question, a permission prompt or a plan shows it in `fleetlayer sessions
+--json` as `meta.prompt` (`id`, `kind`, the questions and numbered options; for a permission prompt the tool and
+command, `askedBy` when a subagent asks and the dialog's `warning`), and `meta.background` lists work it left running
+when it stopped. A subagent's prompt can still show after the main agent's turn ended. Answer one only when the person
+asked you to, or your instructions say you speak for them:
 
 ```sh
 fleetlayer session answer review@server --prompt <meta.prompt.id> --pick 2              # one option

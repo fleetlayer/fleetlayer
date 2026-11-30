@@ -325,6 +325,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     tokio::spawn(inbox::keep_clean(node.home.clone()));
     tokio::spawn(gate::watch(node.clone()));
     tokio::spawn(act::fill_menus(node.clone()));
+    tokio::spawn(act::screen_prompts(node.clone()));
     let update = cfg.update.clone().unwrap_or(update::UpdateConfig { mode: None, every_hours: 6 });
     tokio::spawn(update::run(node.clone(), update));
     {

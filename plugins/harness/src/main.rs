@@ -748,6 +748,8 @@ fn to_prompt(v: &Value, at: jiff::Timestamp) -> Option<BlockedPrompt> {
         plan: v["plan"].as_str().map(str::to_string),
         options_from: (!options.is_empty()).then(|| "hook".to_string()),
         options,
+        asked_by: None,
+        warning: None,
     })
 }
 
