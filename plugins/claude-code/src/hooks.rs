@@ -52,6 +52,7 @@ const EVENTS: &[(&str, Option<&str>)] = &[
     ("PermissionDenied", Some("*")),
     ("UserPromptSubmit", None),
     ("Stop", None),
+    ("SubagentStop", None),
     ("SessionEnd", None),
 ];
 
@@ -304,6 +305,7 @@ impl Tracker {
                     options_from: None,
                     asked_by: None,
                     warning: None,
+                    tool_use_id: None,
                 });
                 w.tool_use = tool_use.map(str::to_string);
             }
@@ -320,6 +322,7 @@ impl Tracker {
                     options_from: None,
                     asked_by: None,
                     warning: None,
+                    tool_use_id: None,
                 });
                 w.tool_use = tool_use.map(str::to_string);
             }
@@ -342,6 +345,7 @@ impl Tracker {
                         options_from: None,
                         asked_by: None,
                         warning: None,
+                        tool_use_id: None,
                     });
                     w.tool_use = tool_use.map(str::to_string);
                     w.call = tool_use.is_none().then(|| (tool.to_string(), v["tool_input"].clone()));
@@ -381,6 +385,7 @@ impl Tracker {
                         options_from: None,
                         asked_by: None,
                         warning: None,
+                        tool_use_id: one.as_ref().map(|c| c.id.clone()),
                     });
                     w.tool_use = one.as_ref().map(|c| c.id.clone());
                     w.call = None;
@@ -425,17 +430,28 @@ impl Tracker {
             // fork agent can still be asking after the main agent has stopped.
             "UserPromptSubmit" => {
                 self.main_calls_done(&session);
-                if w.agent.is_none() {
+                if main_agents(&w) {
                     w.prompt = None;
                 }
                 w.turn = Some(turn_of(v["prompt"].as_str().unwrap_or(""), now));
             }
             "Stop" => {
                 self.main_calls_done(&session);
-                if w.agent.is_none() {
+                if main_agents(&w) {
                     w.prompt = None;
                 }
                 w.background = Some(background(&v["background_tasks"]));
+            }
+            // A subagent ended: none of its calls is still running, and no dialog of its can still show.
+            "SubagentStop" => {
+                if let Some(a) = v["agent_id"].as_str() {
+                    if let Some(p) = self.pending.get_mut(&session) {
+                        p.retain(|c| c.agent.as_deref() != Some(a));
+                    }
+                    if w.agent.as_deref() == Some(a) {
+                        w.prompt = None;
+                    }
+                }
             }
             "SessionEnd" => {
                 self.sessions.remove(&session);
@@ -461,6 +477,16 @@ impl Tracker {
         self.sessions.insert(session.clone(), w);
         Some(session)
     }
+}
+
+/// Whether the prompt showing is known to be the main agent's, so its turn ending (Stop, or a new prompt) takes it: a
+/// question, a plan, or a permission prompt whose call the main agent made. A permission prompt whose call couldn't
+/// be told (the notification named none, or several calls were running) may be a subagent's: the screen clears it.
+fn main_agents(w: &Waiting) -> bool {
+    w.agent.is_none()
+        && w.prompt
+            .as_ref()
+            .is_some_and(|p| p.kind != PromptKind::Permission || w.tool_use.is_some() || w.call.is_some())
 }
 
 /// What a submitted prompt's text says started the turn: background work's notice, a message delivered as text (a
@@ -811,6 +837,46 @@ mod tests {
         assert!(p.id.starts_with("p-"));
         t.event(&json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "toolu_1", "tool_input": {"command": "cargo test"}}), now);
         assert!(t.get("s").unwrap().prompt.is_some());
+    }
+
+    /// A prompt whose call couldn't be told may be a subagent's: neither the main agent's Stop nor a new turn (a
+    /// task's notification finishing another subagent) takes it. The screen does, when its dialog goes.
+    #[test]
+    fn a_prompt_without_its_call_outlives_the_turn() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        t.event(&pre("toolu_1", "cargo build", Some("a1")), now);
+        t.event(&pre("toolu_2", "rm -rf ./target", Some("a2")), now);
+        t.event(&asks("Bash"), now);
+        assert_eq!(t.get("s").unwrap().prompt.as_ref().unwrap().tool_use_id, None);
+        t.event(&json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "toolu_1", "agent_id": "a1"}), now);
+        t.event(
+            &json!({"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "<task-notification>…"}),
+            now,
+        );
+        t.event(&json!({"session_id": "s", "hook_event_name": "Stop", "background_tasks": []}), now);
+        assert!(t.get("s").unwrap().prompt.is_some());
+    }
+
+    /// A subagent that ends takes its unfinished calls with it (one dismissed with Esc reports nothing else), so a
+    /// later prompt isn't held ambiguous by them, and its own prompt goes.
+    #[test]
+    fn a_subagents_end_takes_its_calls_and_its_prompt() {
+        let now = Timestamp::now();
+        let mut t = Tracker::default();
+        t.event(&pre("toolu_1", "touch a", Some("a1")), now);
+        t.event(&pre("toolu_2", "touch b", Some("a2")), now);
+        t.event(&asks("Bash"), now);
+        t.event(&json!({"session_id": "s", "hook_event_name": "SubagentStop", "agent_id": "a1"}), now);
+        // a2 now asks again: one unfinished call, so it's known.
+        t.event(&json!({"session_id": "s", "hook_event_name": "PermissionDenied", "tool_name": "Bash", "tool_use_id": "toolu_2"}), now);
+        t.event(&pre("toolu_3", "touch b", Some("a2")), now);
+        t.event(&asks("Bash"), now + jiff::SignedDuration::from_secs(1));
+        let w = t.get("s").unwrap();
+        assert_eq!((w.tool_use.as_deref(), w.agent.as_deref()), (Some("toolu_3"), Some("a2")));
+        assert_eq!(w.prompt.as_ref().unwrap().tool_use_id.as_deref(), Some("toolu_3"));
+        t.event(&json!({"session_id": "s", "hook_event_name": "SubagentStop", "agent_id": "a2"}), now);
+        assert!(t.get("s").unwrap().prompt.is_none());
     }
 
     /// A subagent's or fork agent's prompt outlives the main agent's turn: neither its Stop nor a new prompt takes it.

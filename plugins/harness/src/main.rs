@@ -750,6 +750,7 @@ fn to_prompt(v: &Value, at: jiff::Timestamp) -> Option<BlockedPrompt> {
         options,
         asked_by: None,
         warning: None,
+        tool_use_id: None,
     })
 }
 

@@ -308,10 +308,10 @@ overseer agent speaking for them) can answer from anywhere:
   off the session's screen once it draws (`optionsFrom: "screen"`), since the agent's own report doesn't list them.
   A `permission` prompt also carries `askedBy` when a subagent asks ("the general-purpose agent", "the fork agent")
   and `warning` when the dialog shows one ("Claude Code can't be sure it read this command the way the shell will…"),
-  both read off the screen.
+  both read off the screen, and `toolUseId` when the harness could tell which tool call it's about.
 - `id` stays the same while the prompt shows and is new for every prompt. `source` is `hook` when the agent's own
-  hooks said so, `screen` for a permission prompt read off the terminal (its `id` starts `screen-`, a hash of what the
-  dialog says).
+  hooks said so, `screen` for a permission prompt backed only by the terminal (its `id` is `screen-<hash of what the
+  dialog says>-<n>`, new each time the dialog shows, so the same command asked again after a No is another prompt).
 - In a `session/update`, `"prompt": null` clears it and an absent `prompt` leaves it as it was. The harness's
   `session/list` is the whole truth: a session it lists with no prompt has none.
 - The prompt is visible to everyone who may read the session (the control plane keeps it with the session): a
@@ -332,7 +332,7 @@ the file replaced in one rename, through a symbolic link to the file it names, p
 file; `hooks: false` in its config takes them out): `PreToolUse` for every tool (a question or a plan from
 `AskUserQuestion` and `ExitPlanMode`; every other call is kept as started and not finished), `Notification` for
 `permission_prompt`, then `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `UserPromptSubmit`, `Stop` (with its
-`background_tasks`) and `SessionEnd` to clear. Never a `PermissionRequest` hook: Claude Code switches
+`background_tasks`), `SubagentStop` (a subagent's calls and prompt end with it) and `SessionEnd` to clear. Never a `PermissionRequest` hook: Claude Code switches
 `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` off in any session where one is configured, and nothing Fleetlayer
 installs may switch off an option the person enabled (an upgrade takes out the hook older versions installed). Each runs the plugin's own binary by a path that doesn't depend on the session's PATH (`"$HOME"/'.local/bin/fleetlayer-claude-code' hook` under the home folder, so a settings file shared between machines works on each; the absolute path elsewhere), asynchronously: it passes the event to the plugin's socket and exits
 0 with no output, so it never holds Claude up or changes what it does.
@@ -344,15 +344,18 @@ removal still asks):
   dialog off the screen every 2 seconds: the tool (`Bash command`), who asks (`· from the general-purpose agent`),
   the command, the warning and the menu, as a prompt with `source: "screen"`. That covers the seconds before Claude
   Code's notification, a subagent or fork agent asking after the main agent stopped, and a session whose notification
-  hooks are off (`CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS=1`). It goes when two reads in a row no longer
-  show that dialog; a plugin's clear doesn't take it.
+  hooks are off (`CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS=1`). It goes when two reads in a row show no
+  menu while the session isn't blocked (a menu it can't read isn't its going); a plugin's clear doesn't take it. A
+  read only writes over the prompt it started from, so a prompt cleared meanwhile isn't brought back.
 - **The hook, after 6 seconds.** Claude Code's `Notification` (`permission_prompt`) comes once a dialog has shown for
   6 seconds, with no tool call: "Claude needs your permission" (2.1.333), or "… to use Bash" naming the tool. The
   prompt is about the one call (of that tool, when named) started (`PreToolUse`) and not finished, so it knows that
   call's `tool_use_id` and, for a subagent's, its `agent_id`. With several such calls (parallel calls) it can't tell
-  which, and only the screen clears it.
-  A hook prompt for the same tool as the screen's prompt is that same dialog: it keeps the screen prompt's `id`, so an
-  answer on its way still lands, and the screen adds `askedBy` and `warning` to a hook's prompt. A session without a
+  which: neither the main agent's `Stop` nor a new turn clears it (it may be a subagent's), and the screen takes it
+  over as its own prompt.
+  A hook prompt that knows its call, for the same tool as the screen's prompt, is that same dialog: it keeps the screen
+  prompt's `id`, so an answer on its way still lands, and that call's end clears it. The screen adds `askedBy` and
+  `warning` to a hook's prompt when the dialog asks for that same call. A session without a
   screen the node can read gets the hook's prompt alone, 6 seconds late, and none with the notification hooks off.
 
 No hook reports a prompt dismissed with Esc, so the plugin also watches the transcript for the result of the prompt's
@@ -370,7 +373,10 @@ by tool and input in the transcript, as before.
 another node it goes through the control plane (`link/session_answer` → `link/session_act_serve`), checked as
 `answer` on `<session>@<node>`, asked by default, and written to the audit log with what was picked. The session's
 node then reads the screen, and refuses with `-32015` unless that same prompt shows (an answered or replaced prompt
-is never answered again; a prompt read off the screen only while the dialog there still reads to its `id`), and types the answer through its session manager: `_fleetlayer.dev/session/keys`
+is never answered again). A permission prompt gets a key only when it can be told from any dialog that replaced it:
+one read off the screen while the dialog there still reads to its `id`, a hook's that knows its call while the
+dialog asks for that call; one that knows neither waits (`-32012`, try again) until the screen reading takes it over.
+Then the node types the answer through its session manager: `_fleetlayer.dev/session/keys`
 `{sessionId, steps: [{key: "2"} | {text: "…"}]}`, with `_fleetlayer.dev/session/screen` `{sessionId, lines, ansi?}` →
 `{text, ansi?}` to read it (a manager announces both with `keys: true`). With `ansi: true` a manager that can sends
 the screen with its styles as escape sequences and answers `ansi: true` (herdr's `--format ansi`, tmux's

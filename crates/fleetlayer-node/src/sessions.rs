@@ -659,28 +659,65 @@ impl Registry {
         self.emit(Change::Updated { session });
     }
 
-    /// The permission prompt read off session `session_id`'s screen (`act::screen_prompts`), or none now: set only
-    /// while no hook gave one, and cleared only when it's still the screen's own.
-    pub async fn set_screen_prompt(&self, session_id: &str, prompt: Option<BlockedPrompt>) {
+    /// The permission prompt read off session `session_id`'s screen (`act::screen_tick`): written only while the
+    /// session's prompt is still `expected` (the one the read started from), so one cleared or replaced meanwhile
+    /// isn't brought back. No prompt, or one from the screen: it shows the screen's (a new showing replaces it). A
+    /// hook's that doesn't know its call: the screen's takes its place, as the screen's (a plugin's clear doesn't take
+    /// it). A hook's that knows its call, for that same call: it gets who asks and the warning. Returns the id of the
+    /// prompt that showing is now bound to, if any.
+    pub async fn set_screen_prompt(
+        &self,
+        session_id: &str,
+        expected: Option<&str>,
+        prompt: Option<BlockedPrompt>,
+        dialog: &crate::act::Dialog,
+    ) -> Option<String> {
         let mut sessions = self.sessions.write().await;
-        let Some(s) = sessions.get_mut(session_id) else { return };
+        let s = sessions.get_mut(session_id)?;
         let now = s.meta.blocked_prompt();
-        // What the prompt becomes: Some(Some(p)) shows p, Some(None) clears it, None leaves it.
-        let next: Option<Option<BlockedPrompt>> = match (prompt, now) {
-            (Some(new), None) => Some(Some(new)),
-            (Some(new), Some(old)) if old.source == "screen" => (old.id != new.id).then_some(Some(new)),
-            // A hook's permission prompt: the screen adds who asks and the warning, which the hook doesn't say.
-            (Some(new), Some(old)) if old.kind == PromptKind::Permission => {
+        if now.map(|p| p.id.as_str()) != expected {
+            return None;
+        }
+        let new = prompt?;
+        let next = match now {
+            None => new,
+            Some(old)
+                if old.source == "screen" || (old.kind == PromptKind::Permission && old.tool_use_id.is_none()) =>
+            {
+                if old.id == new.id {
+                    return Some(new.id);
+                }
+                new
+            }
+            Some(old) if old.kind == PromptKind::Permission && dialog.same_call(old) => {
                 let mut p = old.clone();
                 p.asked_by = p.asked_by.or(new.asked_by);
                 p.warning = p.warning.or(new.warning);
-                (p != *old).then_some(Some(p))
+                if p == *old {
+                    return Some(p.id);
+                }
+                p
             }
-            (None, Some(old)) if old.source == "screen" => Some(None),
-            _ => None,
+            Some(_) => return None,
         };
-        let Some(next) = next else { return };
-        s.meta.prompt = Some(next);
+        let id = next.id.clone();
+        s.meta.prompt = Some(Some(next));
+        let session = Box::new(s.clone());
+        drop(sessions);
+        self.emit(Change::Updated { session });
+        Some(id)
+    }
+
+    /// The screen no longer shows session `session_id`'s screen prompt: cleared, if it's still `expected` and still
+    /// the screen's.
+    pub async fn clear_screen_prompt(&self, session_id: &str, expected: Option<&str>) {
+        let mut sessions = self.sessions.write().await;
+        let Some(s) = sessions.get_mut(session_id) else { return };
+        let Some(now) = s.meta.blocked_prompt() else { return };
+        if Some(now.id.as_str()) != expected || now.source != "screen" {
+            return;
+        }
+        s.meta.prompt = Some(None);
         let session = Box::new(s.clone());
         drop(sessions);
         self.emit(Change::Updated { session });
@@ -826,33 +863,34 @@ impl Registry {
     }
 }
 
-/// A harness plugin's prompt update, against the prompt the session shows now. A permission prompt read off the
-/// screen is the screen's: a plugin's clear doesn't take it (the screen reading does, when the dialog goes), and a
-/// hook's permission prompt for the same tool is that same dialog, so it keeps the screen's id (an answer on its way
-/// still lands) and what the screen read (its menu, who asks, its warning).
+/// A harness plugin's prompt update, against the prompt the session shows now. A prompt the screen backs (`source:
+/// "screen"`) is the screen's: a plugin's clear doesn't take it (the screen reading does, when the dialog goes), nor
+/// does a hook's prompt that can't say its call. A hook's prompt that knows its call, for the same tool, is that same
+/// dialog: it keeps the screen's id (an answer on its way still lands) and what the screen read (its menu, who asks,
+/// its warning), and from then on that call's end clears it.
 fn over_screen_prompt(now: Option<&BlockedPrompt>, incoming: Option<BlockedPrompt>) -> Option<BlockedPrompt> {
     let Some(old) = now.filter(|p| p.source == "screen") else { return incoming };
-    match incoming {
-        None => Some(old.clone()),
-        Some(mut new) => {
-            let same_tool = new.kind == PromptKind::Permission
-                && new.tool.as_ref().is_none_or(|t| old.tool.as_ref().is_some_and(|o| o.name == t.name));
-            if same_tool {
-                new.id = old.id.clone();
-                new.at = old.at;
-                if new.options.is_empty() {
-                    new.options = old.options.clone();
-                    new.options_from = old.options_from.clone();
-                }
-                new.asked_by = new.asked_by.or_else(|| old.asked_by.clone());
-                new.warning = new.warning.or_else(|| old.warning.clone());
-                if new.tool.as_ref().is_none_or(|t| t.input.is_null()) {
-                    new.tool = old.tool.clone();
-                }
-            }
-            Some(new)
-        }
+    let Some(mut new) = incoming else { return Some(old.clone()) };
+    let same_tool = new.kind == PromptKind::Permission
+        && new.tool.as_ref().is_none_or(|t| old.tool.as_ref().is_some_and(|o| o.name == t.name));
+    if !same_tool {
+        return Some(new);
     }
+    if new.tool_use_id.is_none() {
+        return Some(old.clone());
+    }
+    new.id = old.id.clone();
+    new.at = old.at;
+    if new.options.is_empty() {
+        new.options = old.options.clone();
+        new.options_from = old.options_from.clone();
+    }
+    new.asked_by = new.asked_by.or_else(|| old.asked_by.clone());
+    new.warning = new.warning.or_else(|| old.warning.clone());
+    if new.tool.as_ref().is_none_or(|t| t.input.is_null()) {
+        new.tool = old.tool.clone();
+    }
+    Some(new)
 }
 
 #[cfg(test)]
