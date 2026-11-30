@@ -78,7 +78,7 @@ struct SessionView: View {
             VStack(spacing: 0) {
                 if !agents.isEmpty { agentBar(agents) }
                 // A subagent's conversation is only read.
-                if agent == nil { Composer(session: session).id(session.address) }
+                if agent == nil { Composer(session: session) { jump += 1 }.id(session.address) }
             }
             .background(.bar)
         }
@@ -433,6 +433,8 @@ private struct QueuedView: View {
 private struct Composer: View {
     @Environment(AppModel.self) private var model
     let session: Session
+    /// Called as a message is sent: the conversation goes back to its end.
+    var sent: () -> Void = {}
     @State private var draft = ""
     /// What was just sent, and when: the keyboard can put it back into the field well after it was emptied.
     @State private var justSent: (text: String, at: Date)?
@@ -476,6 +478,7 @@ private struct Composer: View {
                     model.drafts[key] = nil
                     justSent = (text, .now)
                     model.say(text, to: session)
+                    sent()
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
                 }
