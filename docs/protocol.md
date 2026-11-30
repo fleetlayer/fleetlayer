@@ -346,10 +346,11 @@ removal still asks):
   Code's notification, a subagent or fork agent asking after the main agent stopped, and a session whose notification
   hooks are off (`CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS=1`). It goes when two reads in a row no longer
   show that dialog; a plugin's clear doesn't take it.
-- **The hook, after 6 seconds.** Claude Code's `Notification` (`permission_prompt`, "Claude needs your permission to
-  use Bash") comes once a dialog has shown for 6 seconds and names only the tool. The prompt is about the one call of
-  that tool started (`PreToolUse`) and not finished, so it knows that call's `tool_use_id` and, for a subagent's, its
-  `agent_id`. With several such calls (parallel calls of one tool) it can't tell which, and only the screen clears it.
+- **The hook, after 6 seconds.** Claude Code's `Notification` (`permission_prompt`) comes once a dialog has shown for
+  6 seconds, with no tool call: "Claude needs your permission" (2.1.333), or "… to use Bash" naming the tool. The
+  prompt is about the one call (of that tool, when named) started (`PreToolUse`) and not finished, so it knows that
+  call's `tool_use_id` and, for a subagent's, its `agent_id`. With several such calls (parallel calls) it can't tell
+  which, and only the screen clears it.
   A hook prompt for the same tool as the screen's prompt is that same dialog: it keeps the screen prompt's `id`, so an
   answer on its way still lands, and the screen adds `askedBy` and `warning` to a hook's prompt. A session without a
   screen the node can read gets the hook's prompt alone, 6 seconds late, and none with the notification hooks off.
