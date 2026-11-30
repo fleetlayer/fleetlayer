@@ -274,13 +274,12 @@ struct SessionsView: View {
             .sheet(item: $iconFor) { session in
                 let address = session.address
                 let rest = model.fleet.sessions.filter { $0.address != address }
-                IconEditor(title: session.name, icon: model.view.icons[address], others: rest.map(\.name)) { icon in
-                    model.changeView { $0.icons[address] = icon }
+                let own = model.settings.imageIcons[address].map { IconChoice(image: $0) } ?? model.view.icons[address].map { IconChoice(icon: $0) }
+                IconEditor(title: session.name, icon: own, others: rest.map(\.name)) { icon in
+                    model.setIcon(icon, for: [address])
                 } saveOthers: { part, icon in
                     let to = rest.filter { $0.name.range(of: part, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
-                    model.changeView { view in
-                        for session in to { view.icons[session.address] = icon }
-                    }
+                    model.setIcon(icon, for: to.map(\.address))
                 }
             }
             .sheet(isPresented: $choosingView) { ViewSheet().presentationDetents([.medium, .large]) }
@@ -304,11 +303,11 @@ struct SessionRow: View {
     var body: some View {
         let mark = statusMark(session, now: now, justFinished: model.settings.justFinished)
         let compact = model.settings.size == .compact
-        let icon = model.view.icons[session.address]
+        let icon = model.icon(of: session)
         // With an icon, the mark and the icon sit at the row's middle, the icon as tall as the row's two lines.
         return HStack(alignment: icon == nil ? .firstTextBaseline : .center, spacing: compact ? 10 : 12) {
             MarkView(mark: mark, size: compact ? 9 : 10).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
-            if let icon { IconSquare(icon: icon, size: compact ? 34 : 40) }
+            if let icon { IconView(choice: icon, size: compact ? 34 : 40) }
             VStack(alignment: .leading, spacing: compact ? 1 : 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(session.name)
@@ -362,6 +361,7 @@ private struct ViewSheet: View {
                 }
                 Section {
                     NavigationLink("Status marks") { MarkSettings() }
+                    NavigationLink("Icons") { IconSettings() }
                 }
             }
             .navigationTitle("View")

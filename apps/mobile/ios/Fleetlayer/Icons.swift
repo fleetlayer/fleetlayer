@@ -39,24 +39,29 @@ struct IconSquare: View {
 /// Choosing an icon: one from the set or a letter or emoji, and the colour behind it.
 struct IconEditor: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
     let title: String
-    let icon: SessionIcon?
+    let icon: IconChoice?
+    /// Whether the saved pictures are offered (they stay on this phone; a group's icon is kept with the fleet).
+    var pictures = true
     /// The names of the other things this icon could go on too (sessions), when there are any.
     var others: [String] = []
-    let save: (SessionIcon?) -> Void
+    let save: (IconChoice?) -> Void
     /// Gives the icon to every other one whose name holds this.
-    var saveOthers: (String, SessionIcon) -> Void = { _, _ in }
+    var saveOthers: (String, IconChoice) -> Void = { _, _ in }
     @State private var text = ""
     @State private var name: String?
+    @State private var image: String?
     @State private var colour: HexColour?
     @State private var search = ""
     @State private var spreading = false
     @State private var contains = ""
 
-    private var chosen: SessionIcon? {
-        if let name { return SessionIcon(icon: name, colour: colour) }
+    private var chosen: IconChoice? {
+        if let image { return IconChoice(image: image) }
+        if let name { return IconChoice(icon: SessionIcon(icon: name, colour: colour)) }
         let typed = text.trimmingCharacters(in: .whitespaces)
-        return typed.isEmpty ? nil : SessionIcon(text: typed, colour: colour)
+        return typed.isEmpty ? nil : IconChoice(icon: SessionIcon(text: typed, colour: colour))
     }
 
     private func matching(_ part: String) -> [String] {
@@ -70,17 +75,55 @@ struct IconEditor: View {
             Form {
                 Section {
                     HStack(spacing: 16) {
-                        IconSquare(icon: chosen ?? SessionIcon(text: "", colour: colour), size: 52)
+                        IconView(choice: chosen ?? IconChoice(icon: SessionIcon(text: "", colour: colour)), size: 52)
                         TextField("Letter or emoji", text: $text)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             // One or two characters, as a person counts them. Typing one puts the set's icon down.
                             .onChange(of: text) {
                                 if text.count > 2 { text = String(text.prefix(2)) }
-                                if !text.isEmpty { name = nil }
+                                if !text.isEmpty { (name, image) = (nil, nil) }
                             }
                     }
                     .padding(.vertical, 4)
+                }
+                if pictures {
+                    Section {
+                        if !model.settings.pictures.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 12) {
+                                    ForEach(model.settings.pictures, id: \.self) { picture in
+                                        Button {
+                                            image = picture
+                                            (name, text) = (nil, "")
+                                        } label: {
+                                            IconView(choice: IconChoice(image: picture), size: 46)
+                                                .padding(3)
+                                                .overlay {
+                                                    if image == picture {
+                                                        RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor, lineWidth: 2.5)
+                                                    }
+                                                }
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("Picture")
+                                        .accessibilityAddTraits(image == picture ? .isSelected : [])
+                                        .contextMenu {
+                                            Button("Remove", systemImage: "trash", role: .destructive) {
+                                                if image == picture { image = nil }
+                                                model.removePicture(picture)
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        AddPicture { added in
+                            image = added
+                            (name, text) = (nil, "")
+                        }
+                    }
                 }
                 Section {
                     HStack(spacing: 7) {
@@ -110,7 +153,7 @@ struct IconEditor: View {
                             ForEach(row) { one in
                                 Button {
                                     name = one.n
-                                    text = ""
+                                    (text, image) = ("", nil)
                                 } label: {
                                     Text(one.glyph).font(.custom(font, fixedSize: 24))
                                         .frame(maxWidth: .infinity).frame(height: 40)
@@ -183,9 +226,10 @@ struct IconEditor: View {
             }
         }
         .onAppear {
-            text = icon?.text ?? ""
-            name = icon?.icon
-            colour = icon?.colour
+            text = icon?.icon?.text ?? ""
+            name = icon?.icon?.icon
+            colour = icon?.icon?.colour
+            image = icon?.image
         }
         .presentationDetents([.large])
     }
@@ -278,9 +322,138 @@ struct GroupsEditor: View {
         }
         .sheet(item: $iconFor) { group in
             let id = group.id
-            IconEditor(title: group.label, icon: group.icon) { icon in
+            IconEditor(title: group.label, icon: group.icon.map { IconChoice(icon: $0) }, pictures: false) { icon in
                 model.changeView { view in
-                    if let i = view.groups.firstIndex(where: { $0.id == id }) { view.groups[i].icon = icon }
+                    if let i = view.groups.firstIndex(where: { $0.id == id }) { view.groups[i].icon = icon?.icon }
+                }
+            }
+        }
+    }
+}
+
+/// Icons: whether they're shown, the rules that give them by name, and the saved pictures.
+struct IconSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var editing: IconRule?
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                Toggle("Show icons", isOn: $model.settings.showIcons)
+            }
+            Section("Rules") {
+                ForEach(model.settings.iconRules) { rule in
+                    Button {
+                        editing = rule
+                    } label: {
+                        HStack(spacing: 12) {
+                            IconView(choice: rule.icon, size: 30)
+                            Text("\(rule.match == .startsWith ? "Starts with" : "Contains") “\(rule.text)”").foregroundStyle(.primary)
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .onDelete { model.settings.iconRules.remove(atOffsets: $0) }
+                .onMove { model.settings.iconRules.move(fromOffsets: $0, toOffset: $1) }
+                Button {
+                    editing = IconRule(id: UUID().uuidString.lowercased(), match: .startsWith, text: "", icon: IconChoice())
+                } label: {
+                    Label("New rule", systemImage: "plus")
+                }
+            }
+            Section("Pictures") {
+                if !model.settings.pictures.isEmpty {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 5), spacing: 12) {
+                        ForEach(model.settings.pictures, id: \.self) { picture in
+                            IconView(choice: IconChoice(image: picture), size: 52)
+                                .contextMenu {
+                                    Button("Remove", systemImage: "trash", role: .destructive) { model.removePicture(picture) }
+                                }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                AddPicture()
+            }
+        }
+        .navigationTitle("Icons")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { if model.settings.iconRules.count > 1 { EditButton() } }
+        .sheet(item: $editing) { RuleEditor(rule: $0) }
+    }
+}
+
+/// One rule: which names it matches and the icon they get.
+private struct RuleEditor: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State var rule: IconRule
+    @State private var choosing = false
+
+    private var ready: Bool { !rule.text.isEmpty && (rule.icon.icon != nil || rule.icon.image != nil) }
+
+    private func keep() {
+        var rules = model.settings.iconRules
+        if let at = rules.firstIndex(where: { $0.id == rule.id }) { rules[at] = rule } else { rules.append(rule) }
+        model.settings.iconRules = rules
+    }
+
+    var body: some View {
+        let matching = model.fleet.sessions.filter { rule.matches($0.name) }
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Name", selection: $rule.match) {
+                        Text("Starts with").tag(IconRule.Match.startsWith)
+                        Text("Contains").tag(IconRule.Match.contains)
+                    }
+                    .pickerStyle(.segmented)
+                    TextField("Text", text: $rule.text)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    Button {
+                        choosing = true
+                    } label: {
+                        HStack {
+                            Text("Icon").foregroundStyle(.primary)
+                            Spacer()
+                            if rule.icon.icon != nil || rule.icon.image != nil { IconView(choice: rule.icon, size: 30) }
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } footer: {
+                    if !rule.text.isEmpty { Text(matching.isEmpty ? "No sessions" : "\(matching.count) session\(matching.count == 1 ? "" : "s")") }
+                }
+                Section {
+                    // A session with an icon of its own keeps it, until this puts the rule's in its place.
+                    Button("Apply to existing sessions") {
+                        keep()
+                        model.followRules(matching.map(\.address))
+                        dismiss()
+                    }
+                    .disabled(!ready || matching.isEmpty)
+                }
+            }
+            .navigationTitle("Rule")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        keep()
+                        dismiss()
+                    }
+                    .disabled(!ready)
+                }
+            }
+            .sheet(isPresented: $choosing) {
+                IconEditor(title: "Icon", icon: rule.icon.icon == nil && rule.icon.image == nil ? nil : rule.icon) { icon in
+                    rule.icon = icon ?? IconChoice()
                 }
             }
         }

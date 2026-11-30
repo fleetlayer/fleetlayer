@@ -17,6 +17,15 @@ public struct ViewSettings: Codable, Equatable, Sendable {
     /// Light, dark, or whatever the phone is set to.
     public var theme: Theme = .system
 
+    /// Icons are drawn. Off, every icon stays as it was set and none is shown.
+    public var showIcons = true
+    /// Icons given by a session's name, the first that matches. Kept on this phone.
+    public var iconRules: [IconRule] = []
+    /// Sessions (by address) whose icon is one of the saved pictures. Kept on this phone, as the pictures are.
+    public var imageIcons: [String: String] = [:]
+    /// The saved pictures, by file name, in the order they were added.
+    public var pictures: [String] = []
+
     /// Whether a run of tool calls starts open, one call a line.
     public var expandTools = false
     /// Nothing moves: no pulse, no sheen, no sliding rows or screens. Apart from the system's Reduce Motion, which only
@@ -29,6 +38,7 @@ public struct ViewSettings: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case grouping, order, justFinished, working, colours, expandTools, still, collapsed, debug, size, theme
+        case showIcons, iconRules, imageIcons, pictures
     }
 
     public init() {}
@@ -48,6 +58,10 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         debug = read(.debug, false)
         size = read(.size, .regular)
         theme = read(.theme, .system)
+        showIcons = read(.showIcons, true)
+        iconRules = read(.iconRules, [])
+        imageIcons = read(.imageIcons, [:])
+        pictures = read(.pictures, [])
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -62,6 +76,10 @@ public struct ViewSettings: Codable, Equatable, Sendable {
         try c.encode(debug, forKey: .debug)
         try c.encode(size, forKey: .size)
         try c.encode(theme, forKey: .theme)
+        try c.encode(showIcons, forKey: .showIcons)
+        try c.encode(iconRules, forKey: .iconRules)
+        try c.encode(imageIcons, forKey: .imageIcons)
+        try c.encode(pictures, forKey: .pictures)
         // Written even when nil: a missing key means the default, a minute.
         if let justFinished {
             try c.encode(justFinished, forKey: .justFinished)
@@ -69,6 +87,48 @@ public struct ViewSettings: Codable, Equatable, Sendable {
             try c.encodeNil(forKey: .justFinished)
         }
     }
+}
+
+/// What an icon is: one every client can draw (a letter, an emoji, an icon from the set), or one of the pictures
+/// saved on this phone.
+public struct IconChoice: Codable, Equatable, Sendable {
+    public var icon: SessionIcon?
+    public var image: String?
+
+    public init(icon: SessionIcon? = nil, image: String? = nil) {
+        self.icon = icon
+        self.image = image
+    }
+}
+
+/// An icon for every session whose name starts with, or holds, a text (whatever its case).
+public struct IconRule: Codable, Equatable, Sendable, Identifiable {
+    public enum Match: String, Codable, Sendable, CaseIterable {
+        case startsWith, contains
+    }
+
+    public var id: String
+    public var match: Match
+    public var text: String
+    public var icon: IconChoice
+
+    public init(id: String, match: Match, text: String, icon: IconChoice) {
+        self.id = id
+        self.match = match
+        self.text = text
+        self.icon = icon
+    }
+
+    public func matches(_ name: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let options: String.CompareOptions = match == .startsWith ? [.caseInsensitive, .diacriticInsensitive, .anchored] : [.caseInsensitive, .diacriticInsensitive]
+        return name.range(of: text, options: options) != nil
+    }
+}
+
+/// The rule that gives a session of this name its icon: the first in the list that matches.
+public func iconRule(for name: String, in rules: [IconRule]) -> IconRule? {
+    rules.first { $0.matches(name) }
 }
 
 /// How much room each session's row takes: compact fits about a third more on a screen.

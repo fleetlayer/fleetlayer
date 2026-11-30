@@ -306,6 +306,42 @@ final class AppModel {
         }
     }
 
+    // MARK: Icons
+
+    /// A session's icon: its own (a saved picture, or the one kept with the fleet), else the first rule its name
+    /// matches. None while icons are turned off.
+    func icon(of session: Session) -> IconChoice? {
+        guard settings.showIcons else { return nil }
+        if let image = settings.imageIcons[session.address] { return IconChoice(image: image) }
+        if let icon = view.icons[session.address] { return IconChoice(icon: icon) }
+        return iconRule(for: session.name, in: settings.iconRules)?.icon
+    }
+
+    /// Gives these sessions an icon of their own, or takes it away. A picture stays on this phone; the rest is kept
+    /// with the fleet.
+    func setIcon(_ choice: IconChoice?, for addresses: [String]) {
+        var changed = settings
+        for address in addresses { changed.imageIcons[address] = choice?.image }
+        settings = changed
+        let kept = choice?.image == nil ? choice?.icon : nil
+        changeView { view in
+            for address in addresses { view.icons[address] = kept }
+        }
+    }
+
+    /// These sessions drop their own icons, so the rules give them theirs.
+    func followRules(_ addresses: [String]) { setIcon(nil, for: addresses) }
+
+    /// Forgets a saved picture, and every icon and rule that used it.
+    func removePicture(_ name: String) {
+        var changed = settings
+        changed.pictures.removeAll { $0 == name }
+        changed.imageIcons = changed.imageIcons.filter { $0.value != name }
+        changed.iconRules.removeAll { $0.icon.image == name }
+        settings = changed
+        Task.detached(priority: .utility) { IconPictures.remove(name) }
+    }
+
     // MARK: Outbox
 
     /// Messages said to a session while it was working.

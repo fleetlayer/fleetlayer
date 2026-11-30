@@ -74,6 +74,29 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
     }
 }
 
+@Suite struct IconRules {
+    @Test func theFirstRuleThatMatchesGivesTheIcon() {
+        let rules = [
+            IconRule(id: "a", match: .startsWith, text: "ds ", icon: IconChoice(image: "logo.png")),
+            IconRule(id: "b", match: .contains, text: "Review", icon: IconChoice(icon: SessionIcon(icon: "eye"))),
+        ]
+        #expect(iconRule(for: "DS review", in: rules)?.id == "a")
+        #expect(iconRule(for: "pr review", in: rules)?.id == "b")
+        // Starts with, not holds; and a rule with no text matches nothing.
+        #expect(iconRule(for: "docs ds ", in: rules) == nil)
+        #expect(iconRule(for: "x", in: [IconRule(id: "c", match: .contains, text: "", icon: IconChoice())]) == nil)
+    }
+
+    @Test func settingsFromBeforeIconsStillLoad() throws {
+        let old = try JSONDecoder().decode(ViewSettings.self, from: Data(#"{"grouping":"machine"}"#.utf8))
+        #expect(old.showIcons && old.iconRules.isEmpty && old.pictures.isEmpty)
+        var new = ViewSettings()
+        new.iconRules = [IconRule(id: "a", match: .contains, text: "x", icon: IconChoice(image: "p.png"))]
+        new.showIcons = false
+        #expect(try JSONDecoder().decode(ViewSettings.self, from: JSONEncoder().encode(new)) == new)
+    }
+}
+
 @Suite struct SearchingSessions {
     private func session(_ tab: String) -> Session {
         Session(node: "server", sessionId: tab, tab: tab)

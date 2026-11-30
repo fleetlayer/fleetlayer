@@ -10,6 +10,7 @@ struct SettingsView: View {
             Form {
                 Section {
                     NavigationLink("Status marks") { MarkSettings() }
+                    NavigationLink("Icons") { IconSettings() }
                     Picker("Theme", selection: $model.settings.theme) {
                         Text("System").tag(Theme.system)
                         Text("Light").tag(Theme.light)

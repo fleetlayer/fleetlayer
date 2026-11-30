@@ -193,6 +193,35 @@ final class ChatTests: XCTestCase {
         XCTAssertGreaterThan(gap("docs"), gap("planning") + 30, "the icon didn't go on docs, whose name matches")
     }
 
+    func testARuleGivesItsIconToSessionsByNameAndIconsCanBeTurnedOff() {
+        app.navigationBars.buttons.firstMatch.tap()
+        func gap(_ name: String) -> CGFloat { app.staticTexts[name].frame.minX }
+        XCTAssertTrue(app.staticTexts["billing"].waitForExistence(timeout: 3))
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["Icons"].tap()
+        app.buttons["New rule"].tap()
+        let name = app.textFields["Text"]
+        XCTAssertTrue(name.waitForExistence(timeout: 3))
+        name.tap()
+        name.typeText("BILL")
+        app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Icon")).firstMatch.tap()
+        let rocket = app.buttons["rocket"]
+        XCTAssertTrue(rocket.waitForExistence(timeout: 3))
+        rocket.tap()
+        app.buttons["Save"].firstMatch.tap()
+        XCTAssertTrue(text("1 session").waitForExistence(timeout: 3), "the rule doesn't say how many sessions it matches")
+        app.buttons["Save"].firstMatch.tap()
+        XCTAssertTrue(text("Starts with “BILL”").waitForExistence(timeout: 3))
+        app.tabBars.buttons["Sessions"].tap()
+        XCTAssertTrue(app.staticTexts["billing"].waitForExistence(timeout: 3))
+        XCTAssertGreaterThan(gap("billing"), gap("planning") + 30, "the rule's icon isn't on billing")
+        app.tabBars.buttons["Settings"].tap()
+        app.switches["Show icons"].switches.firstMatch.tap()
+        app.tabBars.buttons["Sessions"].tap()
+        XCTAssertTrue(app.staticTexts["billing"].waitForExistence(timeout: 3))
+        XCTAssertEqual(gap("billing"), gap("planning"), accuracy: 1, "an icon is still drawn with icons turned off")
+    }
+
     func testATapInTheConversationPutsTheKeyboardAway() {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
