@@ -1,0 +1,67 @@
+name: macOS
+
+# The macOS-only tests, in a workflow of their own that runs only when the code they test changes: GitHub's hosted
+# macOS runners are often short (a job can wait 15 minutes and be cancelled unassigned), and a code push elsewhere
+# shouldn't wait on one or show a failure for it. The paths are those plugins and every workspace crate they use.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plugins/claude-auth-manager/**"
+      - "plugins/cookies/**"
+      - "plugins/matrix/**"
+      - "crates/fleetlayer-protocol/**"
+      - "crates/fleetlayer-plugin/**"
+      - "crates/fleetlayer-secrets/**"
+      - "crates/fleetlayer-oidc/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/macos.yml"
+  pull_request:
+    paths:
+      - "plugins/claude-auth-manager/**"
+      - "plugins/cookies/**"
+      - "plugins/matrix/**"
+      - "crates/fleetlayer-protocol/**"
+      - "crates/fleetlayer-plugin/**"
+      - "crates/fleetlayer-secrets/**"
+      - "crates/fleetlayer-oidc/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/macos.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # claude-auth-manager writes setup tokens into the macOS login keychain through /usr/bin/security, and
+  # fleetlayer-cookies reads a browser's key from it. This runs their tests on macOS, and the real-keychain tests against
+  # a throwaway keychain made the default (never a real login keychain).
+  macos-keychain:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: Make a throwaway keychain the default
+        run: |
+          security create-keychain -p ci ci.keychain-db
+          security set-keychain-settings ci.keychain-db
+          security unlock-keychain -p ci ci.keychain-db
+          security list-keychains -d user -s ci.keychain-db
+          security default-keychain -d user -s ci.keychain-db
+      - run: cargo test --locked -p fleetlayer-claude-auth-manager
+      - run: cargo test --locked -p fleetlayer-claude-auth-manager -- --ignored real_keychain
+      - run: cargo test --locked -p fleetlayer-cookies
+      # A Keychain prompt would wait forever on a runner: fail in minutes instead
+      - run: cargo test --locked -p fleetlayer-cookies -- --ignored real_keychain
+        timeout-minutes: 5
+      # The release builds fleetlayer-matrix for macOS too: find out here, not on the tag.
+      - run: cargo build --locked --manifest-path plugins/matrix/Cargo.toml
