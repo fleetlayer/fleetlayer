@@ -9,13 +9,30 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+/// The newest change under `dir`.
+fn newest(dir: &std::path::Path) -> std::time::SystemTime {
+    let mut t = std::time::UNIX_EPOCH;
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        let m = if p.is_dir() { newest(&p) } else { e.metadata().and_then(|m| m.modified()).unwrap_or(t) };
+        t = t.max(m);
+    }
+    t
+}
+
 fn bin_dir() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_BIN_EXE_fleetlayer")).parent().unwrap().to_path_buf();
+    let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     for b in ["fleetlayer-control", "fleetlayer-node"] {
         assert!(
             dir.join(b).is_file(),
             "{b} isn't built next to fleetlayer: run `cargo build --workspace --bins` first"
         );
+        // `cargo test` rebuilds only the binary under test (fleetlayer), never these: an old one fails strangely (an
+        // old node doesn't know the MCP server's first line).
+        let built = std::fs::metadata(dir.join(b)).and_then(|m| m.modified()).unwrap();
+        let sources = newest(&crates.join(b).join("src")).max(newest(&crates.join("fleetlayer-protocol/src")));
+        assert!(built >= sources, "{b} is older than its sources: run `cargo build --workspace --bins` first");
     }
     dir
 }
@@ -98,6 +115,7 @@ struct Client {
     child: std::process::Child,
     lines: std::sync::mpsc::Receiver<String>,
     next: u64,
+    said: std::sync::Arc<std::sync::Mutex<String>>,
 }
 
 impl Client {
@@ -108,7 +126,7 @@ impl Client {
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let out = child.stdout.take().unwrap();
@@ -118,7 +136,17 @@ impl Client {
                 let _ = tx.send(l);
             }
         });
-        Client { child, lines, next: 1 }
+        // What the relay says on stderr, for the failure message when it exits.
+        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let err = child.stderr.take().unwrap();
+        let keep = said.clone();
+        std::thread::spawn(move || {
+            for l in BufReader::new(err).lines().map_while(Result::ok) {
+                eprintln!("relay: {l}");
+                keep.lock().unwrap().push_str(&format!("{l}\n"));
+            }
+        });
+        Client { child, lines, next: 1, said }
     }
 
     fn notify(&mut self, method: &str) {
@@ -132,7 +160,17 @@ impl Client {
         let m = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         writeln!(self.child.stdin.as_mut().unwrap(), "{m}").unwrap();
         loop {
-            let line = self.lines.recv_timeout(Duration::from_secs(30)).expect("an answer within 30s");
+            let line = match self.lines.recv_timeout(Duration::from_secs(30)) {
+                Ok(l) => l,
+                Err(e) => panic!(
+                    "no answer to {method} ({}); the relay said: {:?}",
+                    match e {
+                        std::sync::mpsc::RecvTimeoutError::Disconnected => "the relay exited",
+                        std::sync::mpsc::RecvTimeoutError::Timeout => "nothing within 30s",
+                    },
+                    self.said.lock().unwrap()
+                ),
+            };
             let v: Value = serde_json::from_str(&line).unwrap();
             if v["id"] == id {
                 return v;

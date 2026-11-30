@@ -2246,11 +2246,16 @@ mod tests {
         long.question = "How should the phone sign in? (Context: each gateway needs its own sign-in.)".into();
         let long = prompt(PromptKind::Question, vec![long]);
         let rule = "────────────────────";
-        let form = "│ How should the phone sign in? (Context: each gateway needs its\n│ own sign-in.)\n\n❯ 1. O1\n  2. O2";
+        let form =
+            "│ How should the phone sign in? (Context: each gateway needs its\n│ own sign-in.)\n\n❯ 1. O1\n  2. O2";
         assert!(showing(&long, &format!("{rule}\n ☐ Phone\n\n{form}"), &[]));
         // The question quoted in the conversation above another form, or with no menu under it, isn't this prompt.
         assert!(!showing(&long, &format!("{form}\n{rule}\n ☐ Other\n│ Another one?\n❯ 1. O1\n  2. O2"), &[]));
-        assert!(!showing(&long, "│ How should the phone sign in? (Context: each gateway needs its\n│ own sign-in.)\n❯ ", &[]));
+        assert!(!showing(
+            &long,
+            "│ How should the phone sign in? (Context: each gateway needs its\n│ own sign-in.)\n❯ ",
+            &[]
+        ));
         assert!(!showing(&long, "│ How should the phone sign in?\n❯ 1. O1", &[]));
         let mut perm = prompt(PromptKind::Permission, vec![]);
         let menu = parse_menu(PERMISSION);
