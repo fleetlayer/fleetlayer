@@ -8,6 +8,22 @@ struct SessionsView: View {
     @State private var iconFor: Session?
     @State private var now = Date.now
 
+    /// The section a dragged session is held over.
+    @State private var target: String?
+
+    /// Sessions dragged onto a section of the person's own groups (or onto the ungrouped ones) move there.
+    private func drop(_ dropped: [String], on section: SessionSection) -> Bool {
+        guard model.settings.grouping == .custom else { return false }
+        let known = Set(model.fleet.sessions.map(\.address))
+        let moving = dropped.filter { known.contains($0) && model.view.group(of: $0)?.id != section.group }
+        guard !moving.isEmpty else { return false }
+        model.changeView { view in
+            for address in moving { view.move(address, to: section.group) }
+        }
+        target = nil
+        return true
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -27,6 +43,8 @@ struct SessionsView: View {
                             NavigationLink(value: session.id) {
                                 SessionRow(session: session, now: now, showsNode: model.settings.grouping == .none)
                             }
+                            .draggable(session.address)
+                            .dropDestination(for: String.self) { dropped, _ in drop(dropped, on: section) }
                             .contextMenu {
                                 Button {
                                     iconFor = session
@@ -98,6 +116,16 @@ struct SessionsView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityHint(folded ? "Expand" : "Collapse")
+                            .padding(.vertical, 4)
+                            .background(
+                                Color.accentColor.opacity(target == section.id ? 0.18 : 0),
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                            .dropDestination(for: String.self) { dropped, _ in
+                                drop(dropped, on: section)
+                            } isTargeted: { over in
+                                if over { target = section.id } else if target == section.id { target = nil }
+                            }
                         }
                     }
                 }
