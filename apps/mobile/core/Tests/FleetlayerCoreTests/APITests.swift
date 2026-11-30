@@ -239,3 +239,22 @@ private final class Line: @unchecked Sendable {
         #expect(line.sent == ["a1-000000"])
     }
 }
+
+@Suite struct TakingAMessageBack {
+    private func withdrawn(_ status: Int, _ body: String) async throws -> Withdrawn {
+        try await Client(Scripted { request in
+            #expect(request.path == "v1/sessions/withdraw")
+            return (status, body)
+        }).withdraw("api@laptop", messageId: "m1")
+    }
+
+    @Test func onlyDeliveredMeansItWentIn() async throws {
+        #expect(try await withdrawn(200, #"{"done":"withdrawn"}"#) == .clear)
+        #expect(try await withdrawn(404, "") == .clear)
+        #expect(try await withdrawn(409, #"{"error":"delivered"}"#) == .delivered)
+        #expect(try await withdrawn(409, #"{"error":"in_flight"}"#) == .notYet(nil))
+        let prompt = #"{"code":-32012,"message":"api is showing a prompt","data":{"reason":"prompt"}}"#
+        #expect(try await withdrawn(409, prompt) == .notYet("api is showing a prompt"))
+        await #expect(throws: APIError.self) { try await withdrawn(400, "another session's message") }
+    }
+}

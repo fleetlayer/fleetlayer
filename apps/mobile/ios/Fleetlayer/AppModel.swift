@@ -520,7 +520,7 @@ extension AppModel {
             switch try? await client.withdraw(message.to, messageId: id) {
             // Delivered after all: it's in the conversation, not here.
             case .clear, .delivered: forget(id)
-            case .inFlight: change { $0.note(id, "It's being sent right now. Try again in a moment.") }
+            case .notYet(let why): change { $0.note(id, why ?? "It's being sent right now. Try again in a moment.") }
             case nil: change { $0.note(id, "Couldn't reach the fleet to take it back. Try again.") }
             }
         }
@@ -541,8 +541,11 @@ extension AppModel {
                 switch try? await client.withdraw(stopped.to, messageId: stopped.id) {
                 case .clear: break
                 case .delivered: forget(stopped.id)
-                case .inFlight, nil:
-                    change { $0.note(id, "The message ahead is still being sent. Try again in a moment.") }
+                case .notYet(let why):
+                    change { $0.note(id, why ?? "The message ahead is still being sent. Try again in a moment.") }
+                    return
+                case nil:
+                    change { $0.note(id, "Couldn't reach the fleet. Try again.") }
                     return
                 }
             }

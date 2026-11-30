@@ -254,6 +254,7 @@ public enum Withdrawn: Equatable, Sendable {
     case clear
     /// It was delivered after all.
     case delivered
-    /// A try is still running: ask again in a moment.
-    case inFlight
+    /// Not yet: a try is still running, or a prompt or menu is in the way. The message stays, with the control
+    /// plane's reason when it gave one, and the person asks again later.
+    case notYet(String?)
 }

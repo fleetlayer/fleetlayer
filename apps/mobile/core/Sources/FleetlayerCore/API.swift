@@ -306,8 +306,9 @@ public struct Client<T: Transport>: Sendable {
         switch answer.status {
         case 200..<300, 404: return .clear
         case 409:
-            let code = (try? JSONDecoder().decode(Refusal.self, from: answer.body))?.error
-            return code == "in_flight" ? .inFlight : .delivered
+            // Only `delivered` means it went in. Anything else (a try still running, a prompt in the way) keeps it.
+            let refusal = try? JSONDecoder().decode(Refusal.self, from: answer.body)
+            return refusal?.error == "delivered" ? .delivered : .notYet(refusal?.message)
         default: throw APIError(status: answer.status, body: answer.body) ?? .unreadable
         }
     }
@@ -388,8 +389,11 @@ public enum Interrupted: Equatable, Sendable {
     case interrupted
 }
 
-/// A refusal's code, as `{error}`.
-private struct Refusal: Decodable { var error: String? }
+/// A refusal: its code as `{error}`, or a JSON-RPC error's `message`.
+private struct Refusal: Decodable {
+    var error: String?
+    var message: String?
+}
 
 private struct Acted: Decodable { var done: String }
 
