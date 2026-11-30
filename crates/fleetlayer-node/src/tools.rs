@@ -321,17 +321,23 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Why the page went, from the bridge's recent notes. A cancel by the person wins over everything (an agent must never
+/// be told to reopen after that). Otherwise the latest note decides, since the call failed because of the last thing
+/// that happened to a tab: a closed tab gives no explanation, a tab taken away and still open does. The node doesn't
+/// know which tab is the caller's current one, so a note about another of its tabs can still decide: its tab closed
+/// just after another was taken away gets nothing (the safe side); its tab taken away just after another closed
+/// gets the explanation it should.
 fn judge(notes: &[(u64, crate::browser_bridge::Note)], now: u64) -> Option<Gone> {
     use crate::browser_bridge::Note;
-    let recent = || notes.iter().filter(|(at, _)| now.saturating_sub(*at) <= NOTES_KEPT).map(|(_, n)| n);
-    if recent().any(|n| matches!(n, Note::Detached { reason, .. } if reason == "canceled_by_user")) {
+    let recent: Vec<&Note> =
+        notes.iter().filter(|(at, _)| now.saturating_sub(*at) <= NOTES_KEPT).map(|(_, n)| n).collect();
+    if recent.iter().any(|n| matches!(n, Note::Detached { reason, .. } if reason == "canceled_by_user")) {
         return Some(Gone::Cancelled);
     }
-    let closed: std::collections::HashSet<i64> =
-        recent().filter_map(|n| if let Note::Removed { tab } = n { Some(*tab) } else { None }).collect();
-    recent()
-        .any(|n| matches!(n, Note::Detached { tab, reason } if reason == "target_closed" && !closed.contains(tab)))
-        .then_some(Gone::TakenAway)
+    match recent.last()? {
+        Note::Detached { reason, .. } if reason == "target_closed" => Some(Gone::TakenAway),
+        _ => None,
+    }
 }
 
 /// A browser connection's bridge: the key its focus markers are made with, and how many it has made.
@@ -2153,6 +2159,11 @@ mod liveness_tests {
         });
         assert!(!f.lost_call(8).await.contains("Fleetlayer"));
         late.await.unwrap();
+        // One of its tabs taken away, then the one it was in closed: the latest note decides.
+        f.note(Note::Detached { tab: 1, reason: "target_closed".into() });
+        f.note(Note::Detached { tab: 2, reason: "target_closed".into() });
+        f.note(Note::Removed { tab: 2 });
+        assert!(!f.lost_call(11).await.contains("Fleetlayer"));
         // A note too old to be about this call.
         let old = Note::Detached { tab: 4, reason: "target_closed".into() }.line(now_secs() - NOTES_KEPT - 5);
         std::fs::write(&f.notes, format!("{}{old}\n", std::fs::read_to_string(&f.notes).unwrap())).unwrap();

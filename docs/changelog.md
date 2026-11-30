@@ -36,8 +36,8 @@ Most releases need only the installer or a node's own update. These need more, o
   closed while the tab stayed open. The browser bridge now keeps password managers' menus out of agents' tabs
   (1Password, LastPass, Bitwarden), and tells the node about each tab Chrome takes away. The node then tells the agent
   to open the page again, or, when the person cancelled Chrome's debugging of the tab, to ask them before going on.
-  Tabs Chrome took away close when the session leaves. The `tool.connections` reading counts them (`lostTabs`), and
-  three in an hour turn the node's health red.
+  The `tool.connections` reading counts the tabs taken away (`lostTabs`), and three in an hour turn the node's health
+  red.
 
 ## v0.4.9 (30 November 2026)
 

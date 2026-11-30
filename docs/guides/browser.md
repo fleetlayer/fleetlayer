@@ -242,7 +242,8 @@ gone ("Target page, context or browser has been closed", "No open pages availabl
   was taken away rather than closed, and that the agent should open the page again. Each one counts in the reading's
   `lostTabs` (the last hour), and three in an hour turn the node's health red. The bridge's log has a line for each
   (`Chrome detached the debugger from tab …`); another extension on those pages (a translation or writing helper) is
-  the usual cause. When the session's connection ends, the bridge closes those tabs, which nothing else can reach.
+  the usual cause. Those tabs stay in the session's group: nothing closes them, since you may have taken one over
+  (see Leftover tabs).
 - **You cancelled the debugging** (the bar Chrome shows across a debugged tab): the agent is told you stopped it, and
   to ask you before it goes on. The tab stays open for you, and it doesn't count as a problem.
 - **The tab was closed,** or the bridge saw nothing (a page's own script threw those words): the answer passes as
@@ -255,7 +256,9 @@ The same mechanism shares other things on the laptop: [your screenshots and down
 Each session's tabs live in a tab group named after it, and close when the session calls `browser_close`, when its
 connection ends, or when the laptop's node stops. A grey group is one whose session left without closing it: the
 extension greys a group when its connection ends and never closes tabs itself. You can close grey groups by
-hand (right-click the group, **Close group**); no session can reach them any more.
+hand (right-click the group, **Close group**); no session can reach them any more. A tab that Chrome took away from
+a session (see above) stays in its group too, even after the session closes its other tabs: no session can reach it,
+and Fleetlayer never closes it, because you may be using it. Close it when you're done with it.
 
 The laptop's node publishes a `tool.connections` reading for each shared tool: open connections, how many have used
 the tool, and `unfinishedCleanups`, the connections whose cleanup didn't finish (the server didn't answer in time) and
