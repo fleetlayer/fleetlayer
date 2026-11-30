@@ -1,3 +1,4 @@
+import UIKit
 import FleetlayerCore
 import Foundation
 import Observation
@@ -56,11 +57,38 @@ final class AppModel {
 
     /// Each session's subagents, as last heard.
     private(set) var subagents: [String: [Subagent]] = [:]
+    /// What's typed and not yet sent in each session, by `<tab or session ID>@<node>`: kept on the phone, so it's
+    /// there after leaving the session or restarting the app.
+    var drafts: [String: String] = [:] {
+        didSet {
+            guard drafts != oldValue else { return }
+            savingDrafts?.cancel()
+            let saved = drafts
+            // Once typing pauses, and one save at a time so an older one can't land last.
+            savingDrafts = Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                await Task.detached(priority: .utility) { Files.save(saved, "drafts") }.value
+            }
+        }
+    }
+    private var savingDrafts: Task<Void, Never>?
     private var following: Task<Void, Never>?
     private var sending: Task<Void, Never>?
 
     init() {
         settings = Files.load(ViewSettings.self, "settings") ?? ViewSettings()
+        drafts = Files.load([String: String].self, "drafts") ?? [:]
+        // Leaving the app mid-word: saved at once, not after the pause.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.connection != nil else { return }
+                self.savingDrafts?.cancel()
+                Files.save(self.drafts, "drafts")
+            }
+        }
         if let saved = Files.load(Connection.self, "connection"), let token = Keychain.token(for: saved.address) {
             start(saved, token: token)
         }
@@ -95,6 +123,10 @@ final class AppModel {
         Files.remove("connection")
         Files.remove("outbox")
         Files.remove("sent")
+        savingDrafts?.cancel()
+        drafts = [:]
+        savingDrafts?.cancel()
+        Files.remove("drafts")
         Files.removeAll(prefix: "t-")
         conversations = [:]
         sent = []

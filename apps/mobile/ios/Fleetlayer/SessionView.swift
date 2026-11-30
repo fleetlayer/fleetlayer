@@ -5,7 +5,6 @@ import SwiftUI
 struct SessionView: View {
     @Environment(AppModel.self) private var model
     let id: String
-    @State private var draft = ""
     @State private var looking: ToolRow?
     @State private var stopping = false
     /// The subagent whose conversation is shown; nil: the session's own.
@@ -118,6 +117,10 @@ struct SessionView: View {
 
     @ViewBuilder
     private func composer(_ session: Session) -> some View {
+        // Typed but not sent: the session's own, kept by the model so it's still here after leaving or a restart.
+        let key = session.address
+        let draft = model.drafts[key] ?? ""
+        let typed = Binding(get: { model.drafts[key] ?? "" }, set: { model.drafts[key] = $0.isEmpty ? nil : $0 })
         let trouble = draft.isEmpty ? nil : Sayable.problem(draft)
         VStack(alignment: .leading, spacing: 4) {
             if let trouble, trouble != .empty {
@@ -126,7 +129,7 @@ struct SessionView: View {
                 Text(stopProblem).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message", text: $draft, axis: .vertical)
+                TextField("Message", text: typed, axis: .vertical)
                     .lineLimit(1...6)
                     .focused($typing)
                     .padding(.horizontal, 14)
@@ -150,7 +153,7 @@ struct SessionView: View {
                 }
                 Button {
                     let text = draft
-                    draft = ""
+                    model.drafts[key] = nil
                     model.say(text, to: session)
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
