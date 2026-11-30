@@ -441,3 +441,38 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(Sayable.problem(Array(repeating: "x", count: 201).joined(separator: "\n")) == .tooLong)
     }
 }
+
+/// Opening a session draws what the phone kept of it before anything is asked of the fleet, so the work between
+/// reading the kept file and having rows to draw has to fit well inside the time nobody notices.
+@Suite struct OpeningASession {
+    /// As many items as are kept for a session: turns of a message, a run of tool calls, and an answer.
+    static let kept: [TimelineItem] = (0..<25).flatMap { turn -> [TimelineItem] in
+        let base = turn * 100
+        var items = [item("\(base).0", .user, String(repeating: "what about the export? ", count: 8))]
+        for call in 0..<4 {
+            let at = "2026-11-29T10:\(String(format: "%02d", turn)):0\(call)Z"
+            items.append(item("\(base + 10 + call * 2).0", .tool, tool: "t\(turn)-\(call)", at: at))
+            items.append(
+                item("\(base + 11 + call * 2).0", .result, String(repeating: "ok ", count: 200), tool: "t\(turn)-\(call)", at: at))
+        }
+        items.append(item("\(base + 90).0", .assistant, String(repeating: "Here is what I found. ", count: 40)))
+        return items
+    }
+
+    @Test func aKeptConversationIsReadAndLaidOutWellWithinATenthOfASecond() throws {
+        let data = try JSONEncoder().encode(Self.kept)
+        let clock = ContinuousClock()
+        var rows = 0
+        // The quickest of a few goes: a busy test machine's pauses aren't the code's.
+        let took = try (0..<5).map { _ in
+            try clock.measure {
+                let items = try JSONDecoder().decode([TimelineItem].self, from: data)
+                rows = conversationRows(items).count + conversationRows(items, all: true).count
+            }
+        }.min()!
+        #expect(Self.kept.count == 250)
+        // Folded: a message, a fold and an answer a turn. Opened: each fold's four calls too.
+        #expect(rows == 25 * 3 + 25 * 7)
+        #expect(took < .milliseconds(100), "reading and laying out 250 items took \(took)")
+    }
+}
