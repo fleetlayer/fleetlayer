@@ -123,6 +123,7 @@ final class ChatTests: XCTestCase {
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 3), "no search box on Sessions")
         search.tap()
+        XCTAssertFalse(text("Need you").exists, "the counts are still shown while searching")
         search.typeText("BILL")
         XCTAssertTrue(text("billing").waitForExistence(timeout: 2))
         XCTAssertFalse(app.staticTexts["planning"].exists, "a session that doesn't match is still listed")

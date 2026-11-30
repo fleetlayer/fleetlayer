@@ -9,6 +9,8 @@ struct SessionsView: View {
     @State private var iconFor: Session?
     @State private var now = Date.now
     @State private var search = ""
+    /// The search box has the keyboard.
+    @State private var searchOn = false
 
     /// The section a dragged session is held over.
     @State private var target: String?
@@ -52,7 +54,9 @@ struct SessionsView: View {
     }
 
     var body: some View {
-        let searching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let typed = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // From the moment the box is tapped: the sessions come up under it, with nothing between.
+        let searching = typed || searchOn
         let sections = searched(model.sections, for: search)
         return NavigationStack(path: Place.path($open)) {
             List {
@@ -73,7 +77,7 @@ struct SessionsView: View {
                 ForEach(sections) { section in
                     let key = "\(model.settings.grouping.rawValue):\(section.id)"
                     // A search looks inside folded sections too.
-                    let folded = section.title != nil && model.settings.collapsed.contains(key) && !searching
+                    let folded = section.title != nil && model.settings.collapsed.contains(key) && !typed
                     Section {
                         ForEach(folded ? [] : section.sessions) { session in
                             NavigationLink(value: session.id) {
@@ -185,11 +189,12 @@ struct SessionsView: View {
                     ProgressView()
                 } else if model.loaded && model.sections.isEmpty {
                     ContentUnavailableView("No sessions", systemImage: "terminal")
-                } else if searching && sections.isEmpty {
+                } else if typed && sections.isEmpty {
                     ContentUnavailableView.search(text: search)
                 }
             }
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always))
+            .contentMargins(.top, searching ? 0 : nil, for: .scrollContent)
+            .searchable(text: $search, isPresented: $searchOn, placement: .navigationBarDrawer(displayMode: .always))
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             .navigationTitle("Sessions")
