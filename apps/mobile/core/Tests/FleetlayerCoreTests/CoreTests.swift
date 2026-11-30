@@ -477,3 +477,17 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(took < .milliseconds(100), "reading and laying out 250 items took \(took)")
     }
 }
+
+@Suite struct KeepingAConversationSmall {
+    @Test func aLongConversationKeepsItsNewestItemsAndCanLoadTheRestAgain() {
+        var t = Timeline()
+        let items = (0..<700).map { TimelineItem(id: ItemID(offset: UInt64($0 / 2 * 10), index: $0 % 2), kind: .assistant, text: "\($0)") }
+        _ = t.apply(TimelinePage(sessionId: "s", epoch: "e1", size: 3500, offset: 0, next: 3500, items: items), for: .newest)
+        t.trim(over: 800, to: 300)
+        #expect(t.items.count == 700)
+        t.trim(over: 600, to: 301)
+        // Cut between records: both items of the record at the cut stay.
+        #expect(t.items.count == 302 && t.items.first?.id == ItemID(offset: 1990, index: 0))
+        #expect(t.hasOlder && t.items.last?.text == "699")
+    }
+}

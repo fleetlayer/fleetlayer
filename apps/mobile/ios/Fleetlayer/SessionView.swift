@@ -150,6 +150,8 @@ struct SessionView: View {
             round += 1
             do throws(APIError) {
                 try await model.refresh(session, agent: agent)
+                // Reading the newest: what's far above isn't held on to. Scrolled up, everything stays.
+                if !away { conversation.timeline.trim(over: 600, to: 300) }
                 backoff.succeeded()
                 let working = model.session(id)?.status == .working
                 try? await Task.sleep(for: .seconds(working ? 1.5 : 4))

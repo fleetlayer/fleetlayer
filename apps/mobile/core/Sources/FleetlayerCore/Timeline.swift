@@ -102,6 +102,13 @@ public struct Timeline: Equatable, Sendable, Codable {
         return items.count - held.count
     }
 
+    /// Keeps the newest `count` items or so once more than `limit` are held, cutting between records: a conversation
+    /// followed for hours doesn't keep growing, and what was dropped loads again on scrolling up.
+    public mutating func trim(over limit: Int, to count: Int) {
+        guard items.count > limit, count > 0, count < items.count else { return }
+        keep(from: items[items.count - count].id.offset)
+    }
+
     /// Drop what came before the record at `offset`; history then continues from there.
     mutating func keep(from offset: UInt64) {
         items.removeAll { $0.id.offset < offset }
