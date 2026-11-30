@@ -1,4 +1,5 @@
 import FleetlayerCore
+import PhotosUI
 import SwiftUI
 
 /// One session: its conversation, what it's asking, and a box to say something.
@@ -13,6 +14,7 @@ struct SessionView: View {
     @State private var away = false
     /// Raised to bring the list back to the newest message.
     @State private var jump = 0
+    @State private var barHeight: CGFloat = 0
 
     var body: some View {
         if let session = model.session(id) {
@@ -28,7 +30,7 @@ struct SessionView: View {
         let entries = Perf.time("entries") { model.entries(session, agent: agent) }
         let user = model.user(of: session)
         let agents = model.subagents[session.id] ?? []
-        return ChatList(entries: entries, animated: !model.settings.still, away: $away, jump: jump, nearTop: { Task { await model.older(session, agent: agent) } }) { entry in
+        return ChatList(entries: entries, animated: !model.settings.still, away: $away, jump: jump, bar: barHeight, nearTop: { Task { await model.older(session, agent: agent) } }) { entry in
             EntryView(entry: entry, session: session, agent: agent, user: user, conversation: conversation, look: { looking = $0 })
                 .environment(model)
         }
@@ -76,11 +78,19 @@ struct SessionView: View {
         .animation(.easeOut(duration: 0.15), value: away)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                if !agents.isEmpty { agentBar(agents) }
+                // Only while some are at work, or while one's conversation is open: the finished ones are in the menu.
+                if agents.contains(where: { $0.running(now: .now) }) || agent != nil { agentBar(agents) }
                 // A subagent's conversation is only read.
                 if agent == nil { Composer(session: session) { jump += 1 }.id(session.address) }
             }
             .background(.bar)
+            .background {
+                GeometryReader { bar in
+                    Color.clear
+                        .onAppear { barHeight = bar.size.height }
+                        .onChange(of: bar.size.height) { barHeight = bar.size.height }
+                }
+            }
         }
         .sheet(isPresented: $choosingAgent) {
             AgentList(agents: agents, chosen: agent) { self.agent = $0 }
@@ -98,6 +108,9 @@ struct SessionView: View {
                 @Bindable var model = model
                 Menu {
                     Toggle("Expand tool calls", isOn: $model.settings.expandTools)
+                    if !agents.isEmpty {
+                        Button("Subagents (\(agents.count))", systemImage: "arrow.triangle.branch") { choosingAgent = true }
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -118,7 +131,7 @@ struct SessionView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.branch").font(.caption)
                     Text(shown?.name ?? "main").fontWeight(.medium).lineLimit(1)
-                    Text("· \(agents.count) subagent\(agents.count == 1 ? "" : "s")\(running > 0 ? ", \(running) running" : "")")
+                    Text(running > 0 ? "· \(running) subagent\(running == 1 ? "" : "s") running" : "· subagent")
                         .foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
                     Image(systemName: "chevron.up").font(.caption2).foregroundStyle(.secondary)
                 }
@@ -261,7 +274,7 @@ private struct EntryView: View {
         switch entry.kind {
         case .row(let row): line(row)
         case .mine(let message, let state): MineView(message: message, state: state)
-        case .queued(let text, let last): QueuedView(session: session, text: text, last: last)
+        case .queued(let text, let last, let images): QueuedView(session: session, text: text, last: last, images: images)
         case .prompt(let prompt): PromptView(session: session, prompt: prompt)
         case .working: WorkingLine()
         case .older:
@@ -394,12 +407,15 @@ private struct QueuedView: View {
     let session: Session
     let text: String
     let last: Bool
+    var images: [String] = []
     @State private var sending = false
     @State private var problem: String?
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            Text(text)
+            OutgoingRow(names: images).opacity(0.6)
+            if !text.isEmpty {
+                Text(text)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 9)
@@ -409,6 +425,7 @@ private struct QueuedView: View {
                 }
                 // On the message alone: on the whole row it hid Send now from VoiceOver.
                 .accessibilityLabel("Queued: \(text)")
+            }
             if last, session.status == .working {
                 Button("Send now") {
                     sending = true
@@ -440,6 +457,27 @@ private struct Composer: View {
     @State private var justSent: (text: String, at: Date)?
     @State private var stopping = false
     @State private var stopProblem: String?
+    /// The pictures going with the message, by the names they're kept under.
+    @State private var attached: [String] = []
+    @State private var picks: [PhotosPickerItem] = []
+    @State private var picking = false
+    @State private var camera = false
+    @State private var reading = 0
+
+    /// Whether what's written and attached can be sent.
+    private var sendable: Bool {
+        if reading > 0 { return false }
+        if attached.isEmpty { return Sayable.problem(draft) == nil }
+        let problem = Sayable.problem(draft)
+        return problem == nil || problem == .empty
+    }
+
+    private func attach(_ data: Data) async {
+        reading += 1
+        let name = await Task.detached(priority: .userInitiated) { Outgoing.keep(data) }.value
+        reading -= 1
+        if let name, attached.count < SayImage.most { attached.append(name) } else { stopProblem = "That picture can't be sent." }
+    }
 
     var body: some View {
         let key = session.address
@@ -450,11 +488,43 @@ private struct Composer: View {
             } else if let stopProblem {
                 Text(stopProblem).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
             }
+            if !attached.isEmpty || reading > 0 {
+                HStack(spacing: 8) {
+                    ForEach(attached, id: \.self) { name in
+                        OutgoingThumb(name: name)
+                            .overlay(alignment: .topTrailing) {
+                                Button {
+                                    attached.removeAll { $0 == name }
+                                    Outgoing.remove(name)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, .black.opacity(0.6)).font(.system(size: 20))
+                                }
+                                .offset(x: 6, y: -6)
+                                .accessibilityLabel("Remove picture")
+                            }
+                    }
+                    if reading > 0 { ProgressView().frame(width: 64, height: 64) }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+            }
             HStack(alignment: .bottom, spacing: 8) {
+                if Outgoing.offered {
+                    Menu {
+                        Button("Photo Library", systemImage: "photo.on.rectangle") { picking = true }
+                        if Camera.there { Button("Take Photo", systemImage: "camera") { camera = true } }
+                    } label: {
+                        Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(.label))
+                            .frame(width: 38, height: 38)
+                            .background(.fill.tertiary, in: Circle())
+                    }
+                    .disabled(attached.count >= SayImage.most)
+                    .accessibilityLabel("Add a picture")
+                    .padding(.bottom, MessageField.under)
+                }
                 MessageField(text: $draft)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 19))
+                    .background { RoundedRectangle(cornerRadius: 19).fill(.fill.tertiary).padding(.bottom, MessageField.under) }
                 if session.status == .working {
                     Button {
                         stopping = true
@@ -470,6 +540,7 @@ private struct Composer: View {
                     }
                     .disabled(stopping)
                     .accessibilityLabel("Stop")
+                    .padding(.bottom, MessageField.under)
                 }
                 Button {
                     let text = draft
@@ -477,17 +548,34 @@ private struct Composer: View {
                     // Now, not when the view next hears of the change: a redraw in between must not bring it back.
                     model.drafts[key] = nil
                     justSent = (text, .now)
-                    model.say(text, to: session)
+                    model.say(text, to: session, images: attached)
+                    attached = []
                     sent()
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
                 }
-                .disabled(Sayable.problem(draft) != nil)
+                .disabled(!sendable)
                 .accessibilityLabel("Send")
+                .padding(.bottom, MessageField.under)
             }
             .padding(.horizontal, 12)
         }
-        .padding(.vertical, 8)
+        // No space under the row: the message box reaches down into it (`MessageField.under`).
+        .padding(.top, 8)
+        .photosPicker(isPresented: $picking, selection: $picks, maxSelectionCount: max(1, SayImage.most - attached.count), matching: .images)
+        .onChange(of: picks) {
+            let chosen = picks
+            guard !chosen.isEmpty else { return }
+            picks = []
+            Task {
+                for item in chosen {
+                    if let data = try? await item.loadTransferable(type: Data.self) { await attach(data) }
+                }
+            }
+        }
+        .fullScreenCover(isPresented: $camera) {
+            Camera { data in Task { await attach(data) } }.ignoresSafeArea()
+        }
         // Typed but not sent: the session's own, kept by the model so it's still here after leaving or a restart.
         .onAppear { if draft.isEmpty { draft = model.drafts[key] ?? "" } }
         .onChange(of: draft) {
@@ -521,7 +609,8 @@ private struct MineView: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 5) {
-            Bubble(text: message.text)
+            OutgoingRow(names: message.images ?? [])
+            if !message.text.isEmpty { Bubble(text: message.text) }
             status
         }
     }

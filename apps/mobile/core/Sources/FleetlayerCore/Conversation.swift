@@ -12,7 +12,11 @@ public struct SentMessage: Codable, Equatable, Sendable, Identifiable {
     public var after: ItemID?
     public var at: Date
 
-    public init(id: String, to: String, text: String, after: ItemID?, at: Date) {
+    /// Its pictures, as the outbox names them.
+    public var images: [String]?
+
+    public init(id: String, to: String, text: String, after: ItemID?, at: Date, images: [String]? = nil) {
+        self.images = images
         self.id = id
         self.to = to
         self.text = text

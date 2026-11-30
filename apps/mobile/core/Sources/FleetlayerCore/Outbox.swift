@@ -44,8 +44,14 @@ public struct OutboxMessage: Codable, Equatable, Sendable, Identifiable {
     /// The last try left this message's own text in the session's input line (the next try only presses Enter).
     /// Deleting it then takes the text back out first.
     public var left: Bool?
+    /// Its pictures: the names the app keeps them under on the phone. Their bytes are read when it's sent.
+    public var images: [String]?
 
-    public init(id: String, to: String, text: String, createdAt: Date, ifStatusChangedAt: String?, state: State = .queued) {
+    public init(
+        id: String, to: String, text: String, createdAt: Date, ifStatusChangedAt: String?, state: State = .queued,
+        images: [String]? = nil
+    ) {
+        self.images = images
         self.id = id
         self.to = to
         self.text = text

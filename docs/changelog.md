@@ -28,7 +28,7 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The mark in the site, docs, dashboard and sign-in headers** has the app icon's padding (the grid inset on its tile, rounded corners).
 
 - **Pictures with what a person says (control plane and protocol; the node's side is still to come).**
-  `POST /v1/sessions/say` takes up to 4 pictures (`images: [{mediaType, data}]`, PNG, JPEG, GIF or WebP by their first
+  `POST /v1/sessions/say` takes up to 4 pictures (`images: [{mediaType, data}]`, PNG or JPEG by their first
   bytes, 5 MB each and 8 MB together), and its text may then be empty. Nothing is sent to a node that would drop them.
 
 - **Fix: an `only` list or an allow rule by tab name works for a session.** A session was checked under its session ID

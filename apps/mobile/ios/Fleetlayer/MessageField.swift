@@ -10,6 +10,11 @@ struct MessageField: UIViewRepresentable {
     /// The most lines it grows to before it scrolls.
     var lines = 6
 
+    static let inset = UIEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
+    /// How far the text view reaches under the rounded box it's drawn in: a thumb aiming at the box often lands just
+    /// under it, and that strip is the text view's too.
+    static let under: CGFloat = 8
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
@@ -18,7 +23,9 @@ struct MessageField: UIViewRepresentable {
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
-        view.textContainerInset = .zero
+        // The space around the words is the text view's own, so a tap anywhere in the rounded box lands in it.
+        view.textContainerInset = MessageField.inset
+        view.textContainerInset.bottom += MessageField.under
         view.textContainer.lineFragmentPadding = 0
         view.isScrollEnabled = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -30,7 +37,8 @@ struct MessageField: UIViewRepresentable {
         hint.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(hint)
         NSLayoutConstraint.activate([
-            hint.leadingAnchor.constraint(equalTo: view.leadingAnchor), hint.topAnchor.constraint(equalTo: view.topAnchor),
+            hint.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: MessageField.inset.left),
+            hint.topAnchor.constraint(equalTo: view.topAnchor, constant: MessageField.inset.top),
         ])
         context.coordinator.hint = hint
         return view
@@ -48,14 +56,18 @@ struct MessageField: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? view.bounds.width
-        guard width > 0, width.isFinite else { return nil }
+        // Always an answer, never the text view's own idea of its size: that is one long line, and a row given it
+        // lets the words run out of the box. As wide as it's offered; asked how wide it could be, very.
+        let offered = proposal.width ?? view.bounds.width
+        guard offered > 0 else { return CGSize(width: 0, height: (view.font?.lineHeight ?? 20) + MessageField.inset.top + MessageField.inset.bottom + MessageField.under) }
+        let width = offered.isFinite ? offered : 4000
         let line = view.font?.lineHeight ?? 20
         let wanted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let most = line * CGFloat(lines)
+        let around = MessageField.inset.top + MessageField.inset.bottom + MessageField.under
+        let most = line * CGFloat(lines) + around
         let scrolls = wanted > most + 1
         if view.isScrollEnabled != scrolls { view.isScrollEnabled = scrolls }
-        return CGSize(width: width, height: min(max(wanted, line), most))
+        return CGSize(width: width, height: min(max(wanted, line + around), most))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {

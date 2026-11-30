@@ -103,7 +103,9 @@ nonisolated enum Demo {
                 }
                 return (200, Self.locked { Self.page(query, of: Self.items, id: "planning-1") })
             case ("POST", "/v1/sessions/say"):
-                guard let text = body["text"] as? String else { return (400, ["error": "bad_request", "message": "no text"]) }
+                let text = body["text"] as? String ?? ""
+                let pictures = (body["images"] as? [[String: Any]])?.count ?? 0
+                guard !text.isEmpty || pictures > 0 else { return (400, ["error": "bad_request", "message": "no text"]) }
                 if (body["to"] as? String)?.hasPrefix("docs@") == true {
                     // As slow as a real say to a far machine, then queued behind the session's work.
                     Thread.sleep(forTimeInterval: 3)
@@ -114,7 +116,7 @@ nonisolated enum Demo {
                     return (200, ["delivered": true])
                 }
                 Self.locked {
-                    Self.add("user", text)
+                    Self.add("user", pictures > 0 ? "\(text) [\(pictures) picture\(pictures == 1 ? "" : "s") received]" : text)
                     Self.working = true
                     Self.rev += 1
                 }

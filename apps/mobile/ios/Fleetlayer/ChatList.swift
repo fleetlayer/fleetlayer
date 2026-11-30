@@ -12,6 +12,9 @@ struct ChatList<Cell: View>: UIViewRepresentable {
     var away: Binding<Bool>?
     /// Changes when the list should go back to the newest message.
     var jump = 0
+    /// How tall the bar above the keyboard is (the message box): a drag down the list starts taking the keyboard
+    /// away when the finger reaches the bar's top, not the keyboard's.
+    var bar: CGFloat = 0
     /// The reader is near the top: older history is wanted.
     let nearTop: () -> Void
     @ViewBuilder let cell: (ChatEntry) -> Cell
@@ -42,6 +45,7 @@ struct ChatList<Cell: View>: UIViewRepresentable {
     func updateUIView(_ view: ChatCollectionView, context: Context) {
         context.coordinator.parent = self
         Perf.time("list update") { context.coordinator.show(entries, in: view) }
+        if view.keyboardLayoutGuide.keyboardDismissPadding != bar { view.keyboardLayoutGuide.keyboardDismissPadding = bar }
         context.coordinator.jump(to: jump, in: view)
     }
 

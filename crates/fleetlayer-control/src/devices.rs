@@ -1151,9 +1151,24 @@ mod tests {
         assert_eq!(e.0, StatusCode::UNAUTHORIZED);
         // Answering and saying get past the token to the session's node, which isn't linked.
         let say: crate::api::PostSay = serde_json::from_value(json!({"to": "api@laptop", "text": "hi"})).unwrap();
-        let e = crate::api::post_say(State(app.clone()), h.clone(), Json(say)).await.unwrap_err();
+        let e = crate::api::say_posted(app.clone(), h.clone(), say).await.unwrap_err();
         assert_ne!(e.0, StatusCode::UNAUTHORIZED);
         assert_ne!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        // A say's body: nobody unknown gets it read; a device may send its pictures' worth, anything else the usual
+        // 2 MB and no pictures.
+        let post =
+            |h: HeaderMap, body: Vec<u8>| crate::api::post_say(State(app.clone()), h, axum::body::Body::from(body));
+        let words =
+            |pad: usize| json!({"to": "api@laptop", "text": "hi", "from": "x".repeat(pad)}).to_string().into_bytes();
+        assert_eq!(post(bearer("nobody"), words(0)).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        assert_eq!(post(HeaderMap::new(), words(0)).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        assert_ne!(post(h.clone(), words(3 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(post(h.clone(), words(14 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(post(bearer(&delegate), words(3 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+        let pictured =
+            json!({"to": "api@laptop", "text": "hi", "images": [{"mediaType": "image/png", "data": "iVBORw0KGgo="}]});
+        let e = post(bearer(&delegate), pictured.to_string().into_bytes()).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("own device"), "{e:?}");
         let answer: PostAnswer =
             serde_json::from_value(json!({"to": "api@laptop", "prompt": "p1", "answers": [{"pick": 1}]})).unwrap();
         let e = post_answer(State(app.clone()), h.clone(), Json(answer)).await.unwrap_err();
@@ -1183,24 +1198,24 @@ mod tests {
             Json(serde_json::from_value::<crate::api::PostSay>(v).unwrap())
         };
         for _ in 0..2 {
-            let e = crate::api::post_say(State(app.clone()), h.clone(), say(json!({"messageId": "message-0001"})))
+            let e = crate::api::say_posted(app.clone(), h.clone(), say(json!({"messageId": "message-0001"})).0)
                 .await
                 .unwrap_err();
             assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{e:?}");
         }
-        let e = crate::api::post_say(State(app.clone()), h.clone(), say(json!({"messageId": "no"}))).await.unwrap_err();
+        let e = crate::api::say_posted(app.clone(), h.clone(), say(json!({"messageId": "no"})).0).await.unwrap_err();
         assert_eq!(e.0, StatusCode::BAD_REQUEST);
         // Written before the session moved on: not said, and the ID stays free.
         let stale = json!({"messageId": "message-0002", "ifStatusChangedAt": "2020-01-01T00:00:00Z"});
-        let e = crate::api::post_say(State(app.clone()), h.clone(), say(stale)).await.unwrap_err();
+        let e = crate::api::say_posted(app.clone(), h.clone(), say(stale).0).await.unwrap_err();
         assert!(e.0 == StatusCode::CONFLICT && e.1.contains("moved_on"), "{e:?}");
-        let e = crate::api::post_say(State(app.clone()), h.clone(), say(json!({"messageId": "message-0002"})))
+        let e = crate::api::say_posted(app.clone(), h.clone(), say(json!({"messageId": "message-0002"})).0)
             .await
             .unwrap_err();
         assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{e:?}");
         // Someone else's session is refused as that person's.
         let say: crate::api::PostSay = serde_json::from_value(json!({"to": "invoices@billing", "text": "hi"})).unwrap();
-        let e = crate::api::post_say(State(app.clone()), h.clone(), Json(say)).await.unwrap_err();
+        let e = crate::api::say_posted(app.clone(), h.clone(), say).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
     }
 

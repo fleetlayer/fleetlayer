@@ -348,3 +348,45 @@ private final class Line: @unchecked Sendable {
         #expect(try await client.withdraw("api@laptop", messageId: "m1") == .clear)
     }
 }
+
+@Suite struct PicturesWithAMessage {
+    private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4])
+
+    @Test func aSayCarriesItsPicturesAsBase64WithTheirKind() throws {
+        let message = OutboxMessage(id: "m-12345678", to: "planning@server", text: "", createdAt: .now, ifStatusChangedAt: nil, images: ["a.png"])
+        let image = try #require(SayImage(png))
+        let body = String(decoding: try #require(APIRequest.say(message, images: [image]).body), as: UTF8.self)
+        #expect(body.contains(#""images":[{"#) && body.contains(#""mediaType":"image\/png""#) && body.contains(png.base64EncodedString()))
+        #expect(!String(decoding: try #require(APIRequest.say(message).body), as: UTF8.self).contains("images"))
+        #expect(SayImage(Data("#!/bin/sh".utf8)) == nil)
+        #expect(SayImage(png + Data(count: SayImage.maxBytes)) == nil)
+    }
+
+    @Test func aMessageWhosePictureIsGoneIsNotSentWithoutIt() async {
+        let asked = Counter()
+        let client = Client(Scripted { _ in
+            asked.add()
+            return (200, #"{"done":"typed"}"#)
+        })
+        var outbox = Outbox()
+        outbox.enqueue(OutboxMessage(id: "m-12345678", to: "planning@server", text: "look", createdAt: .now, ifStatusChangedAt: nil, images: ["gone.png"]))
+        let sender = Sender(client, outbox: outbox) { _ in }
+        await sender.pictures { _ in nil }
+        await sender.drain()
+        #expect(asked.count == 0)
+        if case .failed(let why) = await sender.outbox.messages.first?.state { #expect(why.contains("picture")) } else { Issue.record("not failed") }
+    }
+
+    @Test func anOutboxSavedBeforePicturesStillLoads() throws {
+        let old = #"{"id":"m-12345678","to":"a@b","text":"hi","createdAt":0,"state":{"queued":{}},"unanswered":false}"#
+        let message = try JSONDecoder().decode(OutboxMessage.self, from: Data(old.utf8))
+        #expect(message.images == nil && message.text == "hi")
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var count: Int { lock.withLock { n } }
+    func add() { lock.withLock { n += 1 } }
+}

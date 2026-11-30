@@ -325,7 +325,8 @@ their place but aren't shown. When Claude takes a message in, it leaves the queu
 person's turn.
 
 **Pictures with what's said (after v0.4.13).** `POST /v1/sessions/say` takes `images: [{mediaType, data}]` (`data`
-is the image's bytes as base64): at most 4, each a PNG, JPEG, GIF or WebP of at most 5 MB, 8 MB together, and `text`
+is the image's bytes as base64): at most 4, each a PNG or a JPEG of at most 5 MB, 8 MB together, from the
+person's own device only, and `text`
 may then be empty. What a picture is comes from its first bytes, never from `mediaType`. The control plane checks all
 of this and sends nothing to a node older than v0.4.14, which would type the text and drop the pictures; the audit
 log records each picture's type and size, never its bytes. On the link they ride in `SessionAction::Say.images`.

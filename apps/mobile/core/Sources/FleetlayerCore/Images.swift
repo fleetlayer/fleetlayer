@@ -74,6 +74,24 @@ public struct ShownImage: Hashable, Sendable {
 }
 
 /// An image's type by its first bytes: the node's rule (`image_type`). Nothing else is decoded.
+/// A picture sent with a message: its bytes as base64, and what kind its first bytes say it is.
+public struct SayImage: Encodable, Equatable, Sendable {
+    public var mediaType: String
+    public var data: String
+
+    /// Nil for anything that isn't a PNG or a JPEG, or is over the size one picture may be.
+    public init?(_ bytes: Data) {
+        guard let type = imageType(of: bytes), type == "png" || type == "jpeg", bytes.count <= SayImage.maxBytes else { return nil }
+        mediaType = "image/\(type)"
+        data = bytes.base64EncodedString()
+    }
+
+    /// The most pictures with one message, the most bytes in one, and in all of a message's.
+    public static let most = 4
+    public static let maxBytes = 5 << 20
+    public static let maxTotal = 8 << 20
+}
+
 public func imageType(of data: Data) -> String? {
     let head = [UInt8](data.prefix(12))
     if head.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "png" }

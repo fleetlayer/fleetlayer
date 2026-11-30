@@ -1520,11 +1520,7 @@ async fn serve(
         .route("/v1/summaries", get(api::get_summaries))
         .route("/v1/sessions/{id}/catchup", axum::routing::post(api::post_catchup))
         .route("/v1/sessions/act", axum::routing::post(api::post_session_act))
-        // Room for a message's pictures (8 MB, as base64) on top of the usual 2 MB.
-        .route(
-            "/v1/sessions/say",
-            axum::routing::post(api::post_say).layer(axum::extract::DefaultBodyLimit::max(14 << 20)),
-        )
+        .route("/v1/sessions/say", axum::routing::post(api::post_say))
         .route("/v1/sessions/interrupt", axum::routing::post(api::post_interrupt))
         .route("/v1/sessions/send-now", axum::routing::post(api::post_send_now))
         .route("/v1/sessions/withdraw", axum::routing::post(api::post_withdraw))

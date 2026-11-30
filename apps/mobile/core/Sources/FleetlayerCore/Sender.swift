@@ -12,6 +12,23 @@ public actor Sender<T: Transport> {
     public private(set) var tries: [SayTry] = []
     private var tried: (@Sendable ([SayTry]) async -> Void)?
 
+    private var picture: (@Sendable (String) async -> Data?)?
+
+    /// How a message's pictures are read from the phone's storage, by the names the outbox holds.
+    public func pictures(_ read: @escaping @Sendable (String) async -> Data?) {
+        picture = read
+    }
+
+    /// A message's pictures, or nil when one can't be read or isn't a picture that can be sent.
+    private func read(_ names: [String]) async -> [SayImage]? {
+        var out: [SayImage] = []
+        for name in names {
+            guard let bytes = await picture?(name), let image = SayImage(bytes) else { return nil }
+            out.append(image)
+        }
+        return out
+    }
+
     /// Has every try reported as it's answered (the app writes them to a file).
     public func report(_ tried: @escaping @Sendable ([SayTry]) async -> Void) {
         self.tried = tried
@@ -50,7 +67,13 @@ public actor Sender<T: Transport> {
             outbox.sending(message.id)
             await save(outbox)
             let began = Date.now
-            let outcome = await client.say(message)
+            let outcome: SendOutcome
+            if let pictures = await read(message.images ?? []) {
+                outcome = await client.say(message, images: pictures)
+            } else {
+                // Never sent without them: the words alone would say something else.
+                outcome = .refused("A picture of this message is no longer on the phone.")
+            }
             tries.append(SayTry(id: message.id, to: to, at: began, took: Date.now.timeIntervalSince(began), outcome: "\(outcome)"))
             if tries.count > 60 { tries.removeFirst(tries.count - 60) }
             await tried?(tries)

@@ -62,6 +62,30 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(field.value as? String ?? "", "", "the sent text came back into the box")
     }
 
+    func testATapAnywhereInOrJustUnderTheMessageBoxStartsTyping() {
+        let keyboard = app.keyboards.firstMatch
+        // The box's left padding, its lower edge, and the strip under it (the field's frame takes the strip in).
+        for (dx, dy) in [(0.5, 0.97), (0.02, 0.4), (0.5, 0.8), (0.5, 0.5), (0.5, 0.5)] {
+            field.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: dy)).tap()
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 3), "a tap at \(dx), \(dy) of the box didn't start typing")
+            // On a message's words, where there's nothing to press.
+            text("Answer 150.").tap()
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
+            // Past the keyboard's own settling: a tap straight after it goes is a different question.
+            sleep(1)
+        }
+    }
+
+    func testALongLineWrapsInsideTheMessageBox() {
+        field.tap()
+        let one = field.frame
+        field.typeText("These words go on for a good deal longer than one line of the message box can hold, so they wrap.")
+        let grown = field.frame
+        XCTAssertEqual(grown.width, one.width, accuracy: 1, "the box changed width as the words were typed")
+        XCTAssertGreaterThan(grown.height, one.height + 10, "the box didn't grow a line: the words ran out of it")
+        XCTAssertLessThan(grown.maxX, app.buttons["Send"].frame.minX, "the box runs under the Send button")
+    }
+
     func testATapInTheConversationPutsTheKeyboardAway() {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
@@ -99,6 +123,25 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(tab.exists && tab.isHittable, "the tabs show inside a conversation")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(tab.waitForExistence(timeout: 1) && tab.isHittable, "the tabs came back late")
+    }
+
+    func testAPictureGoesWithAMessage() {
+        app.buttons["Add a picture"].tap()
+        app.buttons["Photo Library"].tap()
+        let photo = app.otherElements["photos_layout"].images.firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 10), "the photo library never showed")
+        // The system's picker, by where things are in it: the first photo of the grid, then the tick that finishes.
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.17, dy: 0.47)).tap()
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.165)).tap()
+        XCTAssertTrue(app.buttons["Remove picture"].waitForExistence(timeout: 10), "the picked picture isn't shown")
+        // A picture alone can be sent.
+        XCTAssertTrue(app.buttons["Send"].isEnabled)
+        field.tap()
+        field.typeText("What is this?")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.buttons["Remove picture"].waitForNonExistence(timeout: 2), "the picture stayed in the box")
+        XCTAssertTrue(text("What is this? [1 picture received]").waitForExistence(timeout: 6), "the picture didn't arrive with it")
     }
 
     func testScrollingUpLoadsOlderMessages() {

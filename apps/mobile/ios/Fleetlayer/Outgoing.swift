@@ -1,0 +1,149 @@
+import FleetlayerCore
+import ImageIO
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Pictures picked for a message: made small enough to send, and kept on the phone until the message is delivered.
+nonisolated enum Outgoing {
+    /// Whether the message box offers pictures. Off until nodes that take them are released: a say with pictures is
+    /// refused by every node before that.
+    static let offered = Demo.on
+
+    private static var folder: URL {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("outgoing", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// Keeps a picked picture, returning the name it's kept under; nil when it isn't a picture.
+    static func keep(_ data: Data) -> String? {
+        guard let small = shrink(data) else { return nil }
+        let name = UUID().uuidString.lowercased() + ".jpg"
+        do {
+            try small.write(to: folder.appendingPathComponent(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return name
+        } catch {
+            return nil
+        }
+    }
+
+    static func read(_ name: String) -> Data? {
+        // Only a name this file gave out: never a path.
+        guard !name.contains("/"), !name.hasPrefix(".") else { return nil }
+        return try? Data(contentsOf: folder.appendingPathComponent(name))
+    }
+
+    static func remove(_ name: String) {
+        guard !name.contains("/"), !name.hasPrefix(".") else { return }
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+    }
+
+    /// Removes pictures no message holds any more, once they're a day old (one being attached now is newer).
+    static func tidy(keeping: Set<String>) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for url in files where !keeping.contains(url.lastPathComponent) {
+            let changed = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if changed.timeIntervalSinceNow < -86400 { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    /// The picture as a JPEG of at most 2,048 points a side and a quarter of what one message may carry, so four
+    /// always fit. Drawn afresh, so nothing of the original's metadata (where it was taken, the camera) goes with it.
+    static func shrink(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { return nil }
+        let most = SayImage.maxTotal / SayImage.most
+        for (side, quality) in [(2048, 0.85), (2048, 0.7), (1600, 0.7), (1280, 0.6), (1024, 0.5)] {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: side, kCGImageSourceShouldCacheImmediately: true,
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            let out = NSMutableData()
+            guard let to = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(to, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+            guard CGImageDestinationFinalize(to) else { return nil }
+            if out.length <= most { return out as Data }
+        }
+        return nil
+    }
+
+    nonisolated(unsafe) private static let small = NSCache<NSString, UIImage>()
+
+    /// A small copy for showing in the message box and the conversation.
+    static func thumb(_ name: String) -> UIImage? {
+        if let held = small.object(forKey: name as NSString) { return held }
+        guard let data = read(name), let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 480,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let image = UIImage(cgImage: cg)
+        small.setObject(image, forKey: name as NSString)
+        return image
+    }
+}
+
+/// One of a message's pictures, small.
+struct OutgoingThumb: View {
+    let name: String
+    var side: CGFloat = 64
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10).fill(.fill.tertiary)
+            if let image { Image(uiImage: image).resizable().scaledToFill() }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .accessibilityLabel("Picture")
+        .task(id: name) {
+            let name = name
+            image = await Task.detached(priority: .userInitiated) { Outgoing.thumb(name) }.value
+        }
+    }
+}
+
+/// A message's pictures in the conversation, before the session shows its own copy.
+struct OutgoingRow: View {
+    let names: [String]
+
+    var body: some View {
+        if !names.isEmpty {
+            HStack(spacing: 6) { ForEach(names, id: \.self) { OutgoingThumb(name: $0, side: 96) } }
+        }
+    }
+}
+
+/// The camera, for one picture.
+struct Camera: UIViewControllerRepresentable {
+    static var there: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
+    let taken: (Data) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: Camera
+        init(_ parent: Camera) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let data = (info[.originalImage] as? UIImage)?.jpegData(compressionQuality: 0.9) { parent.taken(data) }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
+    }
+}

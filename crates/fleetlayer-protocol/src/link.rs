@@ -1159,8 +1159,8 @@ pub const SAY_IMAGE_MAX: usize = 5 << 20;
 /// The most bytes in all of one say's pictures: as base64 they fit one frame of the link (16 MiB) with room to spare.
 pub const SAY_IMAGES_TOTAL_MAX: usize = 8 << 20;
 
-/// A picture sent with what a person says. Only PNG, JPEG, GIF and WebP, told by the first bytes ([`image_type`]):
-/// `media_type` is what the sender called it and decides nothing.
+/// A picture sent with what a person says. Only PNG and JPEG, told by the first bytes ([`image_type`]). The control
+/// plane sets `media_type` to what it found (`image/png`, `image/jpeg`); the node still decides by the bytes alone.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SayImage {

@@ -421,22 +421,13 @@ pub async fn say_as_person(
     images: Vec<l::SayImage>,
 ) -> Result<l::SessionActed, RpcError> {
     let text = l::sayable_with(text, images.len()).map_err(RpcError::invalid_params)?;
-    say_images(&images).map_err(RpcError::invalid_params)?;
+    // The cheap checks only: the pictures themselves are looked at in `act_as`, once the person is known to be
+    // allowed and within their rate.
+    if images.len() > l::SAY_IMAGES_MAX {
+        return Err(RpcError::invalid_params(format!("at most {} pictures with one message", l::SAY_IMAGES_MAX)));
+    }
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    if !images.is_empty() {
-        // An older node would type the text and drop the pictures without a word: nothing is sent to one.
-        let version: Option<String> = sqlx::query_scalar("SELECT version FROM nodes WHERE tenant = ? AND name = ?")
-            .bind(tenant)
-            .bind(node)
-            .fetch_optional(&app.db)
-            .await
-            .map_err(RpcError::internal)?
-            .flatten();
-        if !version.as_deref().and_then(crate::me::parse_version).is_some_and(|v| v >= SAY_TAKES_IMAGES) {
-            return Err(RpcError::refused(format!("node {node} is too old to take pictures: update it")));
-        }
-    }
     let action = l::SessionAction::Say { text, id: id.map(str::to_string), images };
     act_as(app, tenant, person, session, node, action, None, true).await
 }
@@ -444,15 +435,16 @@ pub async fn say_as_person(
 /// The first node version that takes pictures with a say.
 const SAY_TAKES_IMAGES: (u64, u64, u64) = (0, 4, 14);
 
-/// Each picture of a say as `(type, bytes)`, or why they can't be sent: at most [`l::SAY_IMAGES_MAX`], each a PNG,
-/// JPEG, GIF or WebP by its first bytes, within the sizes the link carries.
-pub(crate) fn say_images(images: &[l::SayImage]) -> Result<Vec<(&'static str, usize)>, String> {
+/// Each picture of a say as `(type, bytes)`, or why they can't be sent: at most [`l::SAY_IMAGES_MAX`], each a PNG or
+/// a JPEG by its first bytes, within the sizes the link carries. What the sender called each (`media_type`) is
+/// replaced by what it is, so nothing unchecked reaches the node.
+pub(crate) fn say_images(images: &mut [l::SayImage]) -> Result<Vec<(&'static str, usize)>, String> {
     use base64::Engine;
     if images.len() > l::SAY_IMAGES_MAX {
         return Err(format!("at most {} pictures with one message", l::SAY_IMAGES_MAX));
     }
     let mut out = Vec::new();
-    for (n, image) in images.iter().enumerate() {
+    for (n, image) in images.iter_mut().enumerate() {
         // Before decoding: a string this long can't be a picture that fits.
         if image.data.len() > l::SAY_IMAGE_MAX / 3 * 4 + 4 {
             return Err(format!("picture {} is over {} MB", n + 1, l::SAY_IMAGE_MAX >> 20));
@@ -463,7 +455,10 @@ pub(crate) fn say_images(images: &[l::SayImage]) -> Result<Vec<(&'static str, us
         if bytes.len() > l::SAY_IMAGE_MAX {
             return Err(format!("picture {} is over {} MB", n + 1, l::SAY_IMAGE_MAX >> 20));
         }
-        let kind = l::image_type(&bytes).ok_or_else(|| format!("picture {} isn't a PNG, JPEG, GIF or WebP", n + 1))?;
+        let kind = l::image_type(&bytes)
+            .filter(|kind| matches!(*kind, "png" | "jpeg"))
+            .ok_or_else(|| format!("picture {} isn't a PNG or a JPEG", n + 1))?;
+        image.media_type = format!("image/{kind}");
         out.push((kind, bytes.len()));
     }
     if out.iter().map(|(_, n)| n).sum::<usize>() > l::SAY_IMAGES_TOTAL_MAX {
@@ -528,7 +523,7 @@ async fn act_as(
     caller: &str,
     session: &str,
     node: &str,
-    action: l::SessionAction,
+    mut action: l::SessionAction,
     why: Option<&str>,
     person: bool,
 ) -> Result<l::SessionActed, RpcError> {
@@ -551,17 +546,38 @@ async fn act_as(
         }
         _ => crate::authz::check_why(app, tenant, caller, verb, &target, why).await?,
     }
+    // A say's pictures, looked at only now: the person may say this here and is within their rate.
+    let mut pictures = Vec::new();
+    if let l::SessionAction::Say { images, .. } = &mut action
+        && !images.is_empty()
+    {
+        pictures = say_images(images).map_err(RpcError::invalid_params)?;
+        // An older node would type the text and drop the pictures without a word: nothing is sent to one. A failed
+        // lookup is a refusal too (nothing was typed, so the message can go again).
+        let version: Option<String> = sqlx::query_scalar("SELECT version FROM nodes WHERE tenant = ? AND name = ?")
+            .bind(tenant)
+            .bind(node)
+            .fetch_optional(&app.db)
+            .await
+            .map_err(|e| {
+                tracing::error!("reading node {node}'s version before sending it pictures: {e}");
+                RpcError::refused("the control plane can't check that node now: nothing was sent, try again")
+            })?
+            .flatten();
+        if !version.as_deref().and_then(crate::me::parse_version).is_some_and(|v| v >= SAY_TAKES_IMAGES) {
+            return Err(RpcError::refused(format!("node {node} is too old to take pictures: update it")));
+        }
+    }
     let typed = match &action {
         l::SessionAction::Close => None,
         l::SessionAction::Answer { prompt, answers } => {
             Some(format!("answer prompt {prompt} with {}", serde_json::to_string(answers).unwrap_or_default()))
         }
         l::SessionAction::Command { command } => Some(format!("type {command}")),
-        l::SessionAction::Say { text, images, .. } => {
+        l::SessionAction::Say { text, .. } => {
             let said = format!("say {}", serde_json::to_string(text).unwrap_or_default());
             // Which pictures went with it, never their bytes.
-            let with: Vec<String> =
-                say_images(images).unwrap_or_default().iter().map(|(kind, n)| format!("{kind} {n} bytes")).collect();
+            let with: Vec<String> = pictures.iter().map(|(kind, n)| format!("{kind} {n} bytes")).collect();
             Some(if with.is_empty() { said } else { format!("{said} with {}", with.join(", ")) })
         }
         l::SessionAction::Interrupt => Some("press Esc to interrupt it".to_string()),
@@ -582,10 +598,11 @@ async fn act_as(
             RpcError::refused("the control plane's audit log can't be written now, so nothing is typed")
         })?;
     }
-    let result = serve_act(app, tenant, caller, session, node, &action).await;
+    let press = matches!(action, l::SessionAction::Interrupt | l::SessionAction::SendNow);
+    // Moved, not copied: a say's pictures are megabytes.
+    let result = serve_act(app, tenant, caller, session, node, action).await;
     // A refusal that typed nothing doesn't count against a say or a command, so a person can try again; a refused
     // press does, so a loop of them stays under the limit (each writes audit rows).
-    let press = matches!(action, l::SessionAction::Interrupt | l::SessionAction::SendNow);
     if !press && result.as_ref().is_err_and(|e| e.code == fleetlayer_protocol::rpc::code::BUSY) {
         crate::authz::act_unrate(app, caller, &target);
     }
@@ -639,16 +656,16 @@ async fn serve_act(
     caller: &str,
     session: &str,
     node: &str,
-    action: &l::SessionAction,
+    action: l::SessionAction,
 ) -> Result<l::SessionActed, RpcError> {
-    let verb = match action {
+    let verb = match &action {
         l::SessionAction::Interrupt => "interrupt",
         l::SessionAction::SendNow => "send now in",
         _ => action.verb(),
     };
     let server =
         app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
-    let serve = l::SessionActServe { session: session.into(), action: action.clone(), caller: caller.into() };
+    let serve = l::SessionActServe { session: session.into(), action, caller: caller.into() };
 
     server.request_within(l::method::SESSION_ACT_SERVE, &serve, Duration::from_secs(35)).await.map_err(|e| {
         if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
@@ -1764,14 +1781,23 @@ mod tests {
                 bytes.resize(n, 0);
                 l::SayImage { media_type: "image/png".into(), data: b64(&bytes) }
             };
-            assert_eq!(say_images(&[png(100), png(200)]).unwrap(), vec![("png", 100), ("png", 200)]);
-            let named_png = l::SayImage { media_type: "image/png".into(), data: b64(b"#!/bin/sh\nrm -r ~") };
-            assert!(say_images(&[named_png]).unwrap_err().contains("isn't a PNG"));
-            assert!(say_images(&vec![png(100); 5]).unwrap_err().contains("at most 4"));
-            assert!(say_images(&[png(l::SAY_IMAGE_MAX + 1)]).unwrap_err().contains("over 5 MB"));
-            assert!(say_images(&vec![png(3 << 20); 3]).unwrap_err().contains("come to over 8 MB"));
-            let not64 = l::SayImage { media_type: "image/png".into(), data: "not base64!".into() };
-            assert!(say_images(&[not64]).unwrap_err().contains("isn't base64"));
+            let mut two = [png(100), png(200)];
+            two[0].media_type = "text/html; whatever the sender likes".repeat(100);
+            assert_eq!(say_images(&mut two).unwrap(), vec![("png", 100), ("png", 200)]);
+            assert_eq!(two[0].media_type, "image/png", "what it is, never what the sender called it");
+            let mut jpeg = [l::SayImage { media_type: String::new(), data: b64(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0]) }];
+            assert_eq!(say_images(&mut jpeg).unwrap(), vec![("jpeg", 6)]);
+            assert_eq!(jpeg[0].media_type, "image/jpeg");
+            let mut named_png = [l::SayImage { media_type: "image/png".into(), data: b64(b"#!/bin/sh\nrm -r ~") }];
+            assert!(say_images(&mut named_png).unwrap_err().contains("isn't a PNG"));
+            let mut gif = [l::SayImage { media_type: "image/gif".into(), data: b64(b"GIF89a\x01\x00\x01\x00") }];
+            assert!(say_images(&mut gif).unwrap_err().contains("isn't a PNG or a JPEG"));
+            assert!(say_images(&mut vec![png(100); 5]).unwrap_err().contains("at most 4"));
+            assert_eq!(say_images(&mut [png(l::SAY_IMAGE_MAX)]).unwrap(), vec![("png", l::SAY_IMAGE_MAX)]);
+            assert!(say_images(&mut [png(l::SAY_IMAGE_MAX + 1)]).unwrap_err().contains("over 5 MB"));
+            assert!(say_images(&mut vec![png(3 << 20); 3]).unwrap_err().contains("come to over 8 MB"));
+            let mut not64 = [l::SayImage { media_type: "image/png".into(), data: "not base64!".into() }];
+            assert!(say_images(&mut not64).unwrap_err().contains("isn't base64"));
             assert_eq!(l::sayable_with("  ", 1).unwrap(), "");
             assert!(l::sayable_with("  ", 0).is_err() && l::sayable_with("/clear", 1).is_err());
             let before = home.served.lock().await.len();
@@ -1780,6 +1806,24 @@ mod tests {
                 .unwrap_err();
             assert!(e.message.contains("too old to take pictures"), "{}", e.message);
             assert_eq!(home.served.lock().await.len(), before, "nothing reaches a node that would drop the pictures");
+            // A node that takes them gets them, named for what they are, and the audit says which went.
+            let set = sqlx::query("UPDATE nodes SET version = '0.4.14' WHERE tenant = 'default' AND name = 'home'");
+            assert_eq!(set.execute(&app.db).await.unwrap().rows_affected(), 1);
+            let mut sent = png(100);
+            sent.media_type = "text/html".into();
+            say_as_person(&app, "default", "person:nathan", "review@home", "", None, vec![sent]).await.unwrap();
+            let served = home.served.lock().await.clone();
+            assert_eq!(served.len(), before + 1);
+            let last = &served[before];
+            assert_eq!((last["text"].as_str(), last["images"][0]["mediaType"].as_str()), (Some(""), Some("image/png")));
+            let log: Vec<String> =
+                sqlx::query_scalar("SELECT reason FROM audit_log ORDER BY seq").fetch_all(&app.db).await.unwrap();
+            assert!(log.iter().any(|r| r == "carried out: say \"\" with png 100 bytes"), "{log:?}");
+            // Dana still isn't told anything about the node: her refusal is the access one, pictures or not.
+            let e = say_as_person(&app, "default", "person:dana", "review@home", "look", None, vec![png(100)])
+                .await
+                .unwrap_err();
+            assert!(e.message.contains("may not attach"), "{}", e.message);
             // Never a command or shell line, on any line.
             for text in ["yes\n/clear", "/clear", "!ls"] {
                 let e = say_as_person(&app, "default", "person:nathan", "review@home", text, None, vec![])
@@ -1787,7 +1831,7 @@ mod tests {
                     .unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{text:?}");
             }
-            assert_eq!(home.served.lock().await.len(), 1);
+            assert_eq!(home.served.lock().await.len(), 2);
         }
 
         /// A person's interrupt is their `attach` on the session, and audited as them; an agent's is `interrupt`, and a

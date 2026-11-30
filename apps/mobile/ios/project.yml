@@ -29,6 +29,7 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSFaceIDUsageDescription: Unlock Fleetlayer.
+        INFOPLIST_KEY_NSCameraUsageDescription: Take a picture to send to a session.
         TARGETED_DEVICE_FAMILY: "1"
   FleetlayerUITests:
     type: bundle.ui-testing
