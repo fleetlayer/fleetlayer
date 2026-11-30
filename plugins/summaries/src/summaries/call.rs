@@ -287,8 +287,19 @@ mod tests {
     async fn runs_a_fake_claude_with_the_account_env() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("claude");
-        std::fs::write(&script, "#!/bin/sh\nprompt=$(cat)\nprintf '{\"is_error\":false,\"result\":\"\",\"structured_output\":{\"catchup\":\"%s %s %s\"}}' \"$prompt\" \"$CLAUDE_ACCOUNT_ROTATOR_REFRESH\" \"${CLAUDE_CONFIG_DIR:-none}\"\n").unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // Installed by a child process, never written by this one: a test thread forking while this process held the
+        // file open for writing would leave that descriptor in its child, and running it fails with ETXTBSY.
+        let src = dir.path().join("claude.src");
+        std::fs::write(&src, "#!/bin/sh\nprompt=$(cat)\nprintf '{\"is_error\":false,\"result\":\"\",\"structured_output\":{\"catchup\":\"%s %s %s\"}}' \"$prompt\" \"$CLAUDE_ACCOUNT_ROTATOR_REFRESH\" \"${CLAUDE_CONFIG_DIR:-none}\"\n").unwrap();
+        assert!(
+            std::process::Command::new("install")
+                .args(["-m", "755"])
+                .arg(&src)
+                .arg(&script)
+                .status()
+                .unwrap()
+                .success()
+        );
         let cli = ClaudeCli {
             program: script,
             model: "sonnet".into(),

@@ -229,11 +229,19 @@ mod tests {
         assert_eq!(run(&["--no-first-run"]), "open -g -b com.google.Chrome", "no address: just bring Chrome up");
         // With a bridge named (a node sharing the browser), everything goes to it.
         let bridge = dir.join("bridge");
-        std::fs::write(&bridge, "#!/bin/sh\necho bridge \"$@\": $(tr '\\n' ' ')\n").unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bridge, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        // Installed by a child process, never written by this one: a test thread forking while this process held the
+        // file open for writing would leave that descriptor in its child, and running it fails with ETXTBSY.
+        let src = dir.join("bridge.src");
+        std::fs::write(&src, "#!/bin/sh\necho bridge \"$@\": $(tr '\\n' ' ')\n").unwrap();
+        assert!(
+            std::process::Command::new("install")
+                .args(["-m", "755"])
+                .arg(&src)
+                .arg(&bridge)
+                .status()
+                .unwrap()
+                .success()
+        );
         let bridged = |bridge: &std::path::Path| {
             let out = std::process::Command::new("/bin/sh")
                 .arg(&script)

@@ -1052,8 +1052,11 @@ mod tests {
         // The "browser": a script that records the page it was asked to open.
         let opened = dir.path().join("opened");
         let browser = dir.path().join("browser");
+        // Installed by a child process, never written by this one: a test thread forking while this process held the
+        // file open for writing would leave that descriptor in its child, and running it fails with ETXTBSY.
+        let src = dir.path().join("browser.src");
         std::fs::write(
-            &browser,
+            &src,
             format!(
                 "#!/bin/sh\nfor a in \"$@\"; do last=$a; done\necho \"$last\" > {}.tmp\nmv {}.tmp {}\n",
                 opened.display(),
@@ -1062,8 +1065,15 @@ mod tests {
             ),
         )
         .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            std::process::Command::new("install")
+                .args(["-m", "755"])
+                .arg(&src)
+                .arg(&browser)
+                .status()
+                .unwrap()
+                .success()
+        );
         // The relay.
         let relay = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let relay_port = relay.local_addr().unwrap().port();

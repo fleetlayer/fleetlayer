@@ -362,13 +362,17 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_broken_claude_is_local_and_a_rejected_token_is_not() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("fleetlayer-health-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let write = |name: &str, body: &str, mode: u32| {
             let p = dir.join(name);
-            std::fs::write(&p, body).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+            // Installed by a child process, never written by this one: a test thread forking while this process held
+            // the file open for writing would leave that descriptor in its child, and running it fails with ETXTBSY.
+            let src = dir.join(format!("{name}.src"));
+            std::fs::write(&src, body).unwrap();
+            let mut install = std::process::Command::new("install");
+            install.arg("-m").arg(format!("{mode:o}")).arg(&src).arg(&p);
+            assert!(install.status().unwrap().success());
             p.display().to_string()
         };
         let not_exec = Claude { bin: write("noexec", "#!/bin/sh\n", 0o644) };

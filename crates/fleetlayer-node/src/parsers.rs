@@ -356,11 +356,15 @@ pub async fn local(node: &Node, peer: &fleetlayer_plugin::Peer, caller: &str, p:
 mod tests {
     use super::*;
 
+    /// Installed by a child process, never written by this one: a test thread forking while this process held the file
+    /// open for writing would leave that descriptor in its child, and running the script fails with ETXTBSY.
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let p = dir.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let src = dir.join(format!("{name}.src"));
+        std::fs::write(&src, format!("#!/bin/sh\n{body}\n")).unwrap();
+        assert!(
+            std::process::Command::new("install").args(["-m", "700"]).arg(&src).arg(&p).status().unwrap().success()
+        );
         p
     }
 
