@@ -635,7 +635,11 @@ extension AppModel {
     /// Forget sent messages the timelines have had for a while, and ones that were discarded.
     func tidySent() {
         let pending = Set(outbox.messages.map(\.id))
-        let kept = sent.filter { pending.contains($0.id) || $0.at.timeIntervalSinceNow > -3600 }
+        // One with pictures is kept as long as its session keeps them (30 days): the phone's copy is the only one
+        // the conversation can show.
+        let kept = sent.filter {
+            pending.contains($0.id) || $0.at.timeIntervalSinceNow > ($0.images?.isEmpty == false ? -30 * 86400 : -3600)
+        }
         if kept != sent { sent = kept }
         // Pictures no message holds any more go from the phone.
         let held = Set(kept.flatMap { $0.images ?? [] }).union(outbox.messages.flatMap { $0.images ?? [] })
