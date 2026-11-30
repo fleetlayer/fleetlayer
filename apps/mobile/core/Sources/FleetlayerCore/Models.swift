@@ -3,11 +3,10 @@ import Foundation
 /// A time as the control plane writes it (RFC 3339, with or without fractions of a second).
 public func parseTime(_ text: String?) -> Date? {
     guard let text else { return nil }
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let d = f.date(from: text) { return d }
-    f.formatOptions = [.withInternetDateTime]
-    return f.date(from: text)
+    // Format styles, not a formatter: making a formatter costs a few hundred microseconds, and this is read for
+    // every session each time the list is sorted or drawn.
+    if let d = try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) { return d }
+    return try? Date(text, strategy: Date.ISO8601FormatStyle())
 }
 
 /// An agent's status, as its session manager reports it.

@@ -584,3 +584,22 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(!sameWords("a", ""))
     }
 }
+
+@Suite struct ReadingATime {
+    @Test func withAndWithoutFractionsOfASecond() {
+        let whole = Session(node: "n", sessionId: "s", statusChangedAt: "2026-11-29T10:00:00Z").changedAt
+        let part = Session(node: "n", sessionId: "s", statusChangedAt: "2026-11-29T10:00:00.250Z").changedAt
+        #expect(whole?.timeIntervalSince1970 == 1_795_946_400)
+        #expect(part?.timeIntervalSince1970 == 1_795_946_400.25)
+        #expect(Session(node: "n", sessionId: "s", statusChangedAt: "soon").changedAt == nil)
+    }
+
+    @Test func aHundredSessionsAreArrangedInAMoment() {
+        let sessions = (0..<100).map {
+            Session(node: "n\($0 % 4)", sessionId: "s\($0)", tab: "tab \($0)", statusChangedAt: "2026-11-29T10:\(String(format: "%02d", $0 % 60)):00.5Z")
+        }
+        let clock = ContinuousClock()
+        let took = clock.measure { _ = arrange(sessions, nodes: [], grouping: .node, order: .recent) }
+        #expect(took < .milliseconds(20), "\(took)")
+    }
+}

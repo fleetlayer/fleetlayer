@@ -116,6 +116,8 @@ struct ChatList<Cell: View>: UIViewRepresentable {
             jumped = token
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             tell(away: false)
+            // A flick still coasting is stopped where it is: otherwise it carries on after the glide.
+            view.setContentOffset(view.contentOffset, animated: false)
             // The same short glide however far up the reader is: the list jumps to a screen above the end, then
             // eases the rest of the way. With Reduce Motion (or animations off) it's simply there.
             guard parent.animated, !UIAccessibility.isReduceMotionEnabled else {

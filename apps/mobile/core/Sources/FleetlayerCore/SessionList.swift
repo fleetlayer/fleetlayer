@@ -43,6 +43,10 @@ public func arrange(
     _ sessions: [Session], nodes: [Node], grouping: Grouping, order: SessionOrder, view: FleetView? = nil
 ) -> [SessionSection] {
     let machines = Dictionary(nodes.map { ($0.name, $0.machine ?? $0.name) }, uniquingKeysWith: { a, _ in a })
+    // Each session's time is read once, not at every comparison.
+    let changed: [String: Date] =
+        order == .recent
+        ? Dictionary(sessions.map { ($0.id, $0.changedAt ?? .distantPast) }, uniquingKeysWith: { a, _ in a }) : [:]
     func before(_ a: Session, _ b: Session) -> Bool {
         switch order {
         case .manager:
@@ -51,7 +55,7 @@ public func arrange(
             let (x, y) = (a.order ?? Int.max, b.order ?? Int.max)
             if x != y { return x < y }
         case .recent:
-            let (x, y) = (a.changedAt ?? .distantPast, b.changedAt ?? .distantPast)
+            let (x, y) = (changed[a.id] ?? .distantPast, changed[b.id] ?? .distantPast)
             if x != y { return x > y }
         case .alphabetical:
             break
