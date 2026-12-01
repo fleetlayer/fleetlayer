@@ -227,30 +227,19 @@ pub async fn of(app: &App, tenant: &str, node: &str, session_id: &str, tab: Opti
     Some(p)
 }
 
-/// Who started the session `target` (`<tab>@<node>`, or its ID at the node) by its newest start, for the policy's
-/// `children`: read only, and only for a session listed now. A start recorded for the session that had the tab before
-/// isn't this one's (the record holds that session's ID), and a session resumed by someone else has a newer start.
-pub async fn starter_of(app: &App, tenant: &str, target: &str) -> Option<String> {
-    let (name, node) = target.rsplit_once('@')?;
-    if name.is_empty() || name == "-" || name.contains(':') {
-        return None;
-    }
-    let sessions = db::node_sessions(&app.db, tenant, node).await.ok()?;
-    let s = sessions.iter().find(|s| {
-        s["ended"].is_null() && (s["sessionId"].as_str() == Some(name) || s["meta"]["tab"].as_str() == Some(name))
-    })?;
-    let id = s["sessionId"].as_str()?;
-    let tab = s["meta"]["tab"].as_str();
+/// Who started the session `session_id` on `node`, by its newest start recorded under that ID, for the policy's
+/// `children` (`authz::child_fact`): read only. A start whose session ID isn't known yet matches nothing (so a tab
+/// opened later under the same name never becomes its child), and an ended session's start still counts.
+pub async fn started_by_id(app: &App, tenant: &str, node: &str, session_id: &str) -> Option<String> {
     sqlx::query_scalar(
-        "SELECT parent FROM session_parents WHERE tenant = ? AND child_node = ? AND started_at >= ?
-           AND (child_session_id = ? OR (child_session_id IS NULL AND child_tab = ?))
+        "SELECT parent FROM session_parents WHERE tenant = ? AND child_node = ? AND child_session_id = ?
+           AND started_at >= ?
          ORDER BY id DESC LIMIT 1",
     )
     .bind(tenant)
     .bind(node)
+    .bind(session_id)
     .bind(cutoff())
-    .bind(id)
-    .bind(tab)
     .fetch_optional(&app.db)
     .await
     .ok()?
