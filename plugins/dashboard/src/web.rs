@@ -276,6 +276,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/approvals/{id}", post(decide))
         .route("/_/approvals/{id}/confirm", get(confirm))
         .route("/_/windows/{role}/close", post(close_window))
+        .route("/_/approver_keys/{id}/remove", post(approver_key_remove))
         .route("/", get(page_overview))
         .route("/machines", get(page_machines))
         .route("/capacity", get(page_capacity))
@@ -654,6 +655,29 @@ async fn link_add(State(app): St, headers: HeaderMap, Form(f): Form<LinkForm>) -
     }
 }
 
+/// `POST /_/approver_keys/<id>/remove`: remove a device's approver key for good (one added by mistake, or not by them).
+async fn approver_key_remove(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+    Form(f): Form<CsrfForm>,
+) -> Response {
+    let v = match actor(&app, &headers, &f.csrf).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let path = format!("/v1/approver_keys/{}", form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>());
+    let done = match &app.source {
+        Source::Demo(_) => Ok(Value::Null),
+        Source::Control(c) => c.delete_for(&path, app.acting_as(&v)).await,
+    };
+    app.cache.forget().await;
+    match done {
+        Ok(_) => back(Some("/access"), "Removed that device: it approves nothing from now on."),
+        Err(e) => back(Some("/access"), &failed_words(&e)),
+    }
+}
+
 /// `POST /_/links/<name>/remove`.
 async fn link_remove(
     State(app): St,
@@ -990,7 +1014,22 @@ async fn confirm(
         return simple(
             StatusCode::FORBIDDEN,
             "Not from here",
-            r#"<p>Opening a role window from the dashboard needs you signed in as yourself, and the dashboard's delegate token.</p><a class="btn btn-block" href="/access">Back to Access</a>"#,
+            r#"<p>Approving this from the dashboard needs you signed in as yourself, and the dashboard's delegate token.</p><a class="btn btn-block" href="/access">Back to Access</a>"#,
+        );
+    }
+    // Anything but a window: the request as access control words it, with the agent's own text.
+    if !a.to.starts_with("window:") {
+        let line = a.line.clone().unwrap_or_else(|| format!("{} {} {}", a.from, a.verb, a.to));
+        return simple(
+            StatusCode::OK,
+            "Approve this request?",
+            &format!(
+                r#"<p>{}</p>{}<p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/access"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/access">Not now</a>"#,
+                esc(&line),
+                a.detail.as_deref().map(|d| format!(r#"<p class="why">{}</p>"#, esc(d))).unwrap_or_default(),
+                esc(&form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()),
+                esc(&v.csrf),
+            ),
         );
     }
     let what = a.to.strip_prefix("window:").unwrap_or(&a.to);

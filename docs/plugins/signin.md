@@ -251,7 +251,9 @@ clients:
   (`ai.example.app:/signin`), or an https address the app has claimed (a universal link), which no other app can
   take. Every other address stays https.
 - It always takes the person's own passkey, used in the last five minutes, whatever `max_age` it asks for: someone
-  signed in days ago, or through another provider, uses their passkey before a device gets a token that lasts.
+  signed in days ago, or through another provider, uses their passkey before a device gets a token that lasts. The
+  "Add this device" button then takes their passkey once more, for that yes: one used a few minutes earlier doesn't
+  count, so an agent driving their browser can't add a device on the back of a recent sign-in.
 - The app may send `device_label` with its token request (`Sam's iPhone`): what the person sees the device listed
   as. Without one it is `Phone`.
 - Who may sign in from it is the policy's `sign_in` on `service:phone`, as for any service. A device is added only

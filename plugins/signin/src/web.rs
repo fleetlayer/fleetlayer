@@ -33,6 +33,8 @@ const CEREMONY_MS: i64 = 5 * 60_000;
 /// A service that signs people in here (an OpenID Connect client), named as in the policy (`service:<name>`).
 /// How recently a person must have used their passkey for an app on their device to be signed in.
 const DEVICE_MAX_AGE_SECS: i64 = 300;
+/// How fresh the passkey behind adding a device must be: used for that "Add this device", not earlier.
+const DEVICE_ADD_FRESH_MS: i64 = 60_000;
 
 #[derive(Debug, Clone)]
 pub struct Client {
@@ -667,18 +669,26 @@ async fn authorize(
             let kept: Vec<&str> =
                 query.split('&').filter(|kv| !kv.is_empty() && !kv.starts_with("fleetlayer_confirm=")).collect();
             let href = format!("{path}?{}&fleetlayer_confirm={want}", kept.join("&"));
+            // Their passkey for this very yes: the button signs them in again, then comes back with it.
+            let add = format!("/login?return={}", form_urlencoded::byte_serialize(href.as_bytes()).collect::<String>());
             return page(
                 StatusCode::OK,
                 "Add this device?",
                 &format!(
                     "<p><b>{}</b> on this device will act as you in {}: read your sessions, send them messages and \
                      answer their prompts, until you remove the device.</p>\
-                     <a class=\"btn btn-primary btn-block\" href=\"{}\">Add this device</a>",
+                     <a class=\"btn btn-primary btn-block\" href=\"{}\">{KEY_ICON}Add this device with your passkey</a>",
                     esc(&client.name),
                     esc(&m.name),
-                    esc(&href)
+                    esc(&add)
                 ),
             );
+        }
+        // Their yes counts only with a passkey used for it, just now: not one from a few minutes ago, which an agent
+        // driving their browser could ride on.
+        if now_ms() - session.verified_at > DEVICE_ADD_FRESH_MS + MAX_AGE_SLACK_MS {
+            let ret: String = form_urlencoded::byte_serialize(here.as_bytes()).collect();
+            return Redirect::to(&format!("/login?return={ret}")).into_response();
         }
     }
     // Remember the service, so signing out reaches it.

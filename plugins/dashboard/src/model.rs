@@ -211,6 +211,10 @@ pub struct Approval {
     pub expires_at: Option<i64>,
     pub detail: Option<String>,
     pub once: bool,
+    /// Approved only by the person's own Touch ID, Face ID or passkey on it, never a plain click (a call a tool always
+    /// asks about, such as a 1Password reveal).
+    #[serde(default)]
+    pub strong: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -255,6 +259,22 @@ pub struct Tool {
     pub description: Option<String>,
     pub allow: Vec<String>,
     pub not_offered: Option<String>,
+}
+
+/// A device's key that approves requests with Touch ID or Face ID (`docs/approvals.md`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApproverKey {
+    pub id: String,
+    pub handle: String,
+    pub name: String,
+    pub node: String,
+    pub status: String,
+    pub sign_fingerprint: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+    /// A first key approves nothing until then (milliseconds).
+    pub usable_at: Option<i64>,
 }
 
 /// A link to a web service Fleetlayer doesn't run, added on the Services page.
@@ -308,6 +328,8 @@ pub struct Snapshot {
     pub tools: Vec<Tool>,
     /// Links to services Fleetlayer doesn't run (`/v1/links`).
     pub links: Vec<Link>,
+    /// The devices that approve requests with Touch ID or Face ID (`/v1/approver_keys`).
+    pub approver_keys: Vec<ApproverKey>,
     /// What couldn't be read, per part (`fleet`, `events`...), in words.
     pub errors: BTreeMap<&'static str, String>,
 }
@@ -468,6 +490,17 @@ impl Snapshot {
         self
     }
 
+    pub fn with_approver_keys(mut self, keys: Result<Value, Failed>) -> Snapshot {
+        match keys {
+            Ok(v) => self.approver_keys = serde_json::from_value(v["keys"].clone()).unwrap_or_default(),
+            Err(Failed::Missing(_)) => {}
+            Err(e) => {
+                self.errors.insert("approver keys", e.to_string());
+            }
+        }
+        self
+    }
+
     fn attach_status(&mut self) {
         for r in self.readings.iter().filter(|r| r.kind == "node.status") {
             if let Some(n) = self.nodes.iter_mut().find(|n| n.name == r.key && n.name == r.node)
@@ -553,7 +586,7 @@ impl Cache {
 async fn read(source: &Source) -> Snapshot {
     match source {
         Source::Control(c) => {
-            let (fleet, events, approvals, windows, readings, tools, links) = tokio::join!(
+            let (fleet, events, approvals, windows, readings, tools, links, keys) = tokio::join!(
                 c.get("/v1/fleet"),
                 c.get("/v1/events"),
                 c.get("/v1/approvals"),
@@ -561,8 +594,11 @@ async fn read(source: &Source) -> Snapshot {
                 c.get("/v1/readings"),
                 c.get("/v1/tools"),
                 c.get("/v1/links"),
+                c.get("/v1/approver_keys"),
             );
-            Snapshot::from_parts(fleet, events, approvals, windows, readings, tools).with_links(links)
+            Snapshot::from_parts(fleet, events, approvals, windows, readings, tools)
+                .with_links(links)
+                .with_approver_keys(keys)
         }
         Source::Demo(d) => d.snapshot(),
     }

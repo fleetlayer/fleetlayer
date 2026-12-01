@@ -429,25 +429,37 @@ pub async fn post_enrol_confirm(
             "confirm this request with your passkey first (it holds for 5 minutes)".into(),
         ));
     }
-    let entry = crate::audit::Entry {
-        decision: "approved".into(),
-        subject: by_whom.clone(),
-        verb: "approve".into(),
-        target: r.approval.clone(),
-        reason: format!(
-            "{} may enroll {to} (confirmed with a passkey, fingerprints matched)",
-            view["from"].as_str().unwrap_or("?")
-        ),
-    };
-    app.audit.record(&app.db, &tenant.id, entry).await.map_err(internal)?;
-    if !crate::approvers::activate(&app.db, &tenant.id, &k.id, &r.person, &r.approval).await.map_err(internal)? {
-        return Err((StatusCode::CONFLICT, format!("approver key {} lapsed: enrol the device again", k.id)));
+    match crate::approvers::confirm(&app.db, &tenant.id, &k.id, &r.approval, &r.person, true, None)
+        .await
+        .map_err(internal)?
+    {
+        crate::approvers::Step::Active { usable_at } => {
+            let entry = crate::audit::Entry {
+                decision: "approved".into(),
+                subject: by_whom.clone(),
+                verb: "approve".into(),
+                target: r.approval.clone(),
+                reason: format!(
+                    "{} may enroll {to} (confirmed with a passkey, fingerprints matched)",
+                    view["from"].as_str().unwrap_or("?")
+                ),
+            };
+            app.audit.record(&app.db, &tenant.id, entry).await.map_err(internal)?;
+            let d = crate::approvals::decide(&app.db, &tenant.id, &r.approval, true, None, &by_whom)
+                .await
+                .map_err(internal)?;
+            if let Some(d) = d {
+                crate::approvals::announce_decided(&app, &tenant.id, &r.approval, &d, true, &by_whom).await;
+            }
+            crate::approvers::announce_active(&app, &tenant.id, &k, usable_at).await;
+            Ok(Json(json!({"approval": r.approval, "enrolled": k.id, "usableAt": usable_at})))
+        }
+        // They have a device already: it confirms the new one, signed, before the new one counts.
+        crate::approvers::Step::Waiting(w) => Ok(Json(json!({"approval": r.approval, "waiting": w}))),
+        crate::approvers::Step::Gone => {
+            Err((StatusCode::CONFLICT, format!("approver key {} lapsed: enrol the device again", k.id)))
+        }
     }
-    let d = crate::approvals::decide(&app.db, &tenant.id, &r.approval, true, None, &by_whom).await.map_err(internal)?;
-    if let Some(d) = d {
-        crate::approvals::announce_decided(&app, &tenant.id, &r.approval, &d, true, &by_whom).await;
-    }
-    Ok(Json(json!({"approval": r.approval, "enrolled": k.id})))
 }
 
 #[derive(Deserialize)]

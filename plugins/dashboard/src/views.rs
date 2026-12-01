@@ -198,14 +198,14 @@ fn ask_title(a: &crate::model::Approval) -> String {
     format!(r#"<span title="{}">{}</span>"#, esc(&format!("{} {} {}", a.from, a.verb, a.to)), esc(&line))
 }
 
-fn approval_buttons(id: &str, verb: &str, c: &Ctx) -> String {
+fn approval_buttons(id: &str, verb: &str, strong: bool, c: &Ctx) -> String {
     if !c.can_act {
         return String::new();
     }
-    // Opening a role window or enrolling an approver key needs the approver's passkey for that very request
-    // (`docs/access-control.md`, `docs/approvals.md`): approving goes through the sign-in service's step-up page, and
-    // comes back to confirm.
-    if verb == "activate" || verb == "enroll" {
+    // Opening a role window, enrolling an approver key, or a request marked strong needs the approver's passkey for
+    // that very request (`docs/access-control.md`, `docs/approvals.md`): approving goes through the sign-in service's
+    // step-up page, and comes back to confirm. A plain click never approves those.
+    if verb == "activate" || verb == "enroll" || strong {
         let deny = format!(
             r#"<form class="row-actions" method="post" action="/_/approvals/{id}"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="back" value="{here}"><button class="btn btn-sm" name="decision" value="deny">Deny</button>{approve}</form>"#,
             id = esc(&enc(id)),
@@ -363,7 +363,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
                 ask_title(a),
                 esc(a.detail.as_deref().unwrap_or("")),
                 esc(&ago(a.created_at, now)),
-                approval_buttons(&a.id, &a.verb, c),
+                approval_buttons(&a.id, &a.verb, a.strong, c),
             );
         }
         for w in &windows {
@@ -761,7 +761,7 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
             esc(&sentence(a.detail.as_deref().unwrap_or(""))),
             a.expires_at.map(|e| format!(" Expires {}.", esc(&until(e, now)))).unwrap_or_default(),
             esc(&ago(a.created_at, now)),
-            approval_buttons(&a.id, &a.verb, c),
+            approval_buttons(&a.id, &a.verb, a.strong, c),
         );
     }
     if pending.is_empty() {
@@ -776,6 +776,47 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
         o.push_str(r#"<p class="hint">You can see these but not decide them here: that needs <code>admin</code> on the dashboard in the access policy, and the dashboard's delegate token (“The dashboard” in the docs).</p>"#);
     }
     o.push_str("</section>");
+
+    // The devices that approve with Touch ID or Face ID: a new one is listed here at once, and one nobody meant to add
+    // can be removed while its first ten minutes run.
+    if !s.approver_keys.is_empty() {
+        o.push_str(r#"<section aria-labelledby="keys-h">"#);
+        o.push_str(&sec_head("keys-h", "Approving devices", Some(s.approver_keys.len()), None));
+        o.push_str(r#"<div class="list">"#);
+        for k in &s.approver_keys {
+            let state = match (k.status.as_str(), k.usable_at) {
+                ("pending", _) => "Waiting for its person's passkey.".to_string(),
+                ("active", Some(u)) if u > now => {
+                    format!("New: approves from {}. Not yours? Remove it now.", until(u, now))
+                }
+                _ => k
+                    .last_used_at
+                    .map(|t| format!("Last used {}.", ago(t, now)))
+                    .unwrap_or_else(|| "Not used yet.".into()),
+            };
+            let remove = if c.can_act {
+                format!(
+                    r#"<form class="row-actions" method="post" action="/_/approver_keys/{}/remove"><input type="hidden" name="csrf" value="{}"><button class="btn btn-sm">Remove</button></form>"#,
+                    esc(&enc(&k.id)),
+                    esc(c.csrf)
+                )
+            } else {
+                String::new()
+            };
+            let _ = write!(
+                o,
+                r#"<div class="row">{}<div class="row-body"><p class="row-title">{} <span class="row-meta">person:{}, from {}</span></p><p class="row-sub">{} Fingerprint {}.</p></div><div class="row-end">{}</div></div>"#,
+                tile("key", if k.usable_at.is_some_and(|u| u > now) { "warn" } else { "" }),
+                esc(&k.name),
+                esc(&k.handle),
+                esc(&k.node),
+                esc(&state),
+                esc(&k.sign_fingerprint),
+                remove
+            );
+        }
+        o.push_str("</div></section>");
+    }
 
     o.push_str(r#"<section aria-labelledby="win-h">"#);
     o.push_str(&sec_head("win-h", "Admin windows", None, None));

@@ -96,6 +96,11 @@ Most releases need only the installer or a node's own update. These need more, o
   - Each device enrols itself over HTTPS with its own device sign-in, never through a node: Set up in the Mac app,
     Settings in the phone app. You approve it with your passkey, then "These match" once the sign-in page and the
     device show the same fingerprints. No token can enrol a key, and an unconfirmed one lapses after 15 minutes.
+  - A first device approves nothing for its first ten minutes and is listed at once on the dashboard's Access page,
+    where it can be removed. Every later device also needs a signed yes from one you already have.
+  - Calls a tool always asks about (a 1Password reveal) are approved only by Touch ID, Face ID or your passkey on that
+    request, never by a dashboard click or a token.
+  - Adding a device through the sign-in service now takes your passkey at that moment.
   - The new `approve-mac` plugin opens the Fleetlayer Approve app for each request. The app fetches the request
     itself by its ID, so nothing handed to it is ever shown or signed.
   - The first answer wins, and an `access.decided` event closes the others.
