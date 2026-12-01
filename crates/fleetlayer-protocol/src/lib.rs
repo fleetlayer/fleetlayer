@@ -10,6 +10,7 @@
 //! - [`names`]: matching typed names, for suggestions.
 
 pub mod acp;
+pub mod build;
 pub mod ext;
 pub mod link;
 pub mod local;

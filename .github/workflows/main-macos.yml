@@ -1,0 +1,81 @@
+# Every push to main: the macOS (Apple silicon) tarball the Release workflow makes, from that commit, signed like a
+# release when the signing secrets are set, as a workflow artifact named for the commit. It isn't a release and isn't
+# on the releases page: it's for a fleet that follows main (a deployer fetches it with
+# `gh run download <run> -n fleetlayer-<sha>-aarch64-apple-darwin`). Kept 14 days.
+name: main macOS build
+
+on:
+  push:
+    branches: [main]
+    paths: ["**", "!docs/**", "!site/**", "!plugins-directory/**", "!README.md", "!CONTRIBUTING.md"]
+
+permissions:
+  contents: read
+
+# A newer push to main replaces the build waiting before it; one already running finishes.
+concurrency:
+  group: main-macos
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      TARGET: aarch64-apple-darwin
+      FLEETLAYER_COMMIT: ${{ github.sha }}
+      BINARIES: >-
+        fleetlayer fleetlayer-node fleetlayer-control fleetlayer-herdr fleetlayer-rex fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-summaries
+        fleetlayer-file-sync fleetlayer-claude-auth-manager fleetlayer-claude-accounts fleetlayer-pages fleetlayer-gateway
+        fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-presence fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-matrix fleetlayer-slack fleetlayer-approve-mac
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: main-macos
+      # The same packages and steps as release.yml's build: keep the two in step.
+      - name: Build
+        run: >
+          cargo build --release --locked --target $TARGET
+          -p fleetlayer-cli -p fleetlayer-node -p fleetlayer-control
+          -p fleetlayer-herdr -p fleetlayer-rex -p fleetlayer-tmux -p fleetlayer-claude-code -p fleetlayer-harness -p fleetlayer-summaries -p fleetlayer-file-sync -p fleetlayer-claude-auth-manager -p fleetlayer-accounts -p fleetlayer-pages -p fleetlayer-gateway -p fleetlayer-signin -p fleetlayer-shared-folders -p fleetlayer-scheduler -p fleetlayer-leases -p fleetlayer-presence -p fleetlayer-capacity -p fleetlayer-spend -p fleetlayer-cookies -p fleetlayer-1password -p fleetlayer-egress -p fleetlayer-herdr-fleet -p fleetlayer-dashboard -p fleetlayer-slack -p fleetlayer-approve-mac
+      - name: Build fleetlayer-matrix
+        run: >
+          cargo build --release --locked --target $TARGET
+          --manifest-path plugins/matrix/Cargo.toml --target-dir target
+      - name: The build knows its commit
+        run: target/$TARGET/release/fleetlayer-node --version | grep -F "(${GITHUB_SHA:0:12})"
+      - name: Sign and notarise
+        env:
+          CODESIGN_CERTIFICATE: ${{ secrets.CODESIGN_CERTIFICATE }}
+          CODESIGN_CERTIFICATE_PASSWORD: ${{ secrets.CODESIGN_CERTIFICATE_PASSWORD }}
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: scripts/release/sign-macos.sh "target/$TARGET/release" $BINARIES
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=fleetlayer-${GITHUB_SHA}-$TARGET
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          mkdir -p "dist/$name"
+          for b in $BINARIES; do
+            cp "target/$TARGET/release/$b" "dist/$name/"
+          done
+          cp LICENSE NOTICE README.md "dist/$name/"
+          scripts/collect-skills "dist/$name/skills"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          retention-days: 14

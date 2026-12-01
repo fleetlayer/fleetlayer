@@ -26,6 +26,8 @@ jobs:
     # Notarising usually takes a few minutes, but Apple's queue can take much longer
     timeout-minutes: 90
     env:
+      # The commit every binary reports (`--version`, the node's hello, `/version`).
+      FLEETLAYER_COMMIT: ${{ github.sha }}
       BINARIES: >-
         fleetlayer fleetlayer-node fleetlayer-control fleetlayer-herdr fleetlayer-rex fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-summaries
         fleetlayer-file-sync fleetlayer-claude-auth-manager fleetlayer-claude-accounts fleetlayer-pages fleetlayer-gateway

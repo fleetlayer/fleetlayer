@@ -1300,7 +1300,11 @@ pub async fn healthz(
     }
     let ok = degraded.is_empty();
     let status = if !ok && q.contains_key("strict") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
-    Ok((status, Json(json!({"ok": ok, "linkedNodes": linked, "degraded": degraded}))))
+    Ok((
+        status,
+        Json(json!({"ok": ok, "linkedNodes": linked, "degraded": degraded,
+            "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit()})),
+    ))
 }
 
 /// `GET /v1/audit/verify` (admin token): check the audit chain and anchors in the server, so a scheduled check doesn't

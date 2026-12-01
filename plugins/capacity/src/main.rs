@@ -43,7 +43,7 @@ const FAILS_BEFORE_PROBLEM: u32 = 6;
 const STATUS_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Parser, Debug)]
-#[command(name = "fleetlayer-capacity", version, about = "How much room a machine has, as Fleetlayer readings")]
+#[command(name = "fleetlayer-capacity", version = fleetlayer_protocol::build::VERSION_LINE, about = "How much room a machine has, as Fleetlayer readings")]
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,

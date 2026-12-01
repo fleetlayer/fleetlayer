@@ -25,6 +25,24 @@ update:
 Set `mode: notify` on a machine where you want to choose the moment. Upgrading by hand, going back to the previous
 release, and where the files live are in [Set up a node that keeps running](guides/node-services.md#5-updates).
 
+## Which build is running
+
+Every binary knows the version and the commit it was built from: `fleetlayer-node --version` prints
+`fleetlayer-node 0.4.25 (abc1234def56)`, and so does every other program of Fleetlayer's. The control plane's
+`/healthz` and `/version` answer `{"version": "0.4.25", "commit": "abc1234def56"}`, the dashboard's `/version` the
+same (no sign-in needed), and `fleetlayer fleet --json` gives each node's `version` and `commit`. Release builds, CI's
+builds of main, `scripts/build-images` and `deploy/Dockerfile` set the commit (`FLEETLAYER_COMMIT` at build time); a
+build of your own says `unknown` unless you set it.
+
+## Following main
+
+Between releases the version stays the same, so a fleet that runs every commit of main (a staging fleet) tells one
+build from the next by its commit. Every push to main also builds the macOS (Apple silicon) tarball a release would
+have, signed and notarised like one when the signing secrets are set, as a workflow artifact named
+`fleetlayer-<commit>-aarch64-apple-darwin`, with its SHA-256, kept 14 days. It isn't a release and isn't on the
+releases page. Fetch it with `gh run download <run id> --repo fleetlayer/fleetlayer -n
+fleetlayer-<commit>-aarch64-apple-darwin`. The control plane's image comes from `scripts/build-images <commit>`.
+
 ## Check a release
 
 The installer and the node check each tarball's SHA-256 against `SHA256SUMS`, which catches a damaged download. Both

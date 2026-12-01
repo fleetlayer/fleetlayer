@@ -278,6 +278,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
     let hello = Hello {
         protocol: fleetlayer_protocol::PROTOCOL,
         version: env!("CARGO_PKG_VERSION").into(),
+        commit: fleetlayer_protocol::build::commit().map(String::from),
         machine: node.machine.clone(),
         user: node.user.clone(),
         public_key: Some(node.public_key.clone()),

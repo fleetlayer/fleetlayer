@@ -33,7 +33,7 @@ const PUBLISH_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Parser, Debug)]
-#[command(name = "fleetlayer-matrix", version, about = "Matrix rooms as Fleetlayer channels")]
+#[command(name = "fleetlayer-matrix", version = fleetlayer_protocol::build::VERSION_LINE, about = "Matrix rooms as Fleetlayer channels")]
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,

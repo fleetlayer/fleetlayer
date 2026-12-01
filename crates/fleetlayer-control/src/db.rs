@@ -184,13 +184,16 @@ pub async fn node_seen(
     machine: &str,
     user: &str,
     version: &str,
+    commit: Option<&str>,
 ) -> anyhow::Result<()> {
     sqlx::query(
-        "UPDATE nodes SET machine = ?, user_name = ?, version = ?, last_seen_at = ? WHERE tenant = ? AND name = ?",
+        "UPDATE nodes SET machine = ?, user_name = ?, version = ?, build_commit = ?, last_seen_at = ?
+         WHERE tenant = ? AND name = ?",
     )
     .bind(machine)
     .bind(user)
     .bind(version)
+    .bind(commit.filter(|c| c.len() <= 40 && c.chars().all(|x| x.is_ascii_hexdigit())))
     .bind(now_ms())
     .bind(tenant)
     .bind(name)
@@ -206,6 +209,8 @@ pub struct NodeRow {
     pub machine: Option<String>,
     pub user: Option<String>,
     pub version: Option<String>,
+    /// The commit its build was made from, when it said.
+    pub commit: Option<String>,
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
     pub public_key: Option<String>,
@@ -213,7 +218,8 @@ pub struct NodeRow {
 
 pub async fn nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<NodeRow>> {
     let rows = sqlx::query(
-        "SELECT name, machine, user_name, version, created_at, last_seen_at, public_key FROM nodes WHERE tenant = ? ORDER BY name",
+        "SELECT name, machine, user_name, version, created_at, last_seen_at, public_key, build_commit FROM nodes
+         WHERE tenant = ? ORDER BY name",
     )
     .bind(tenant)
     .fetch_all(db)
@@ -225,6 +231,7 @@ pub async fn nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<NodeRow>> {
             machine: r.get(1),
             user: r.get(2),
             version: r.get(3),
+            commit: r.get(7),
             created_at: r.get(4),
             last_seen_at: r.get(5),
             public_key: r.get(6),
@@ -1543,6 +1550,20 @@ pub async fn recent_events(db: &Db, tenant: &str, limit: i64) -> anyhow::Result<
 
 #[cfg(test)]
 mod tests {
+    /// A node's hello says which commit its build is from, and the fleet shows it; anything that isn't a commit is
+    /// dropped (sc-8599).
+    #[tokio::test]
+    async fn a_nodes_build_commit_is_kept_and_listed() {
+        let db = open_memory().await.unwrap();
+        enrol(&db, "default", "laptop").await.unwrap();
+        node_seen(&db, "default", "laptop", "m", "u", "0.4.25", Some("abc1234def56")).await.unwrap();
+        let n = &nodes(&db, "default").await.unwrap()[0];
+        assert_eq!((n.version.as_deref(), n.commit.as_deref()), (Some("0.4.25"), Some("abc1234def56")));
+        assert_eq!(serde_json::to_value(n).unwrap()["commit"], "abc1234def56");
+        node_seen(&db, "default", "laptop", "m", "u", "0.4.25", Some("<script>")).await.unwrap();
+        assert_eq!(nodes(&db, "default").await.unwrap()[0].commit, None);
+    }
+
     /// Migrations are numbered 1 upwards, each once, with no gaps: two sessions that each added the next number on
     /// their own branch collide once one rebases onto the other, and this fails until one takes the next free number
     /// (sc-8040; `scripts/check-migrations` also checks a push against what main had).

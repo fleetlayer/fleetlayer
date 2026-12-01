@@ -36,7 +36,7 @@ use fleetlayer_protocol::rpc::RpcError;
 use serde_json::{Value, json};
 
 #[derive(Parser)]
-#[command(name = "fleetlayer", version, about = "Fleetlayer: every agent session on every machine, connected")]
+#[command(name = "fleetlayer", version = fleetlayer_protocol::build::VERSION_LINE, about = "Fleetlayer: every agent session on every machine, connected")]
 struct Cli {
     /// The node's socket. Default: $FLEETLAYER_SOCKET, else the node's default.
     #[arg(long, global = true)]

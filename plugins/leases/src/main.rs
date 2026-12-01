@@ -44,7 +44,7 @@ use tokio::sync::Mutex;
 use crate::runner::{Authority, Paths};
 
 #[derive(Parser, Debug)]
-#[command(name = "fleetlayer-leases", version, about = "Leases and counted slots for agents across a fleet")]
+#[command(name = "fleetlayer-leases", version = fleetlayer_protocol::build::VERSION_LINE, about = "Leases and counted slots for agents across a fleet")]
 struct Args {
     /// The authority's state directory (default ~/.local/state/fleetlayer/leases).
     #[arg(long, global = true)]

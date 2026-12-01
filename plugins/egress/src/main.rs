@@ -51,7 +51,7 @@ use tokio::sync::Mutex;
 use crate::engine::{Answer, Asker, Engine};
 
 #[derive(Parser, Debug)]
-#[command(name = "fleetlayer-egress", version, about = "Network access per role: a host-name proxy, DNS and firewall")]
+#[command(name = "fleetlayer-egress", version = fleetlayer_protocol::build::VERSION_LINE, about = "Network access per role: a host-name proxy, DNS and firewall")]
 struct Args {
     /// The proxy, for the commands an agent runs (status, ask, why).
     #[arg(long, global = true, env = "FLEETLAYER_EGRESS_PROXY", default_value = "127.0.0.1:3128")]
