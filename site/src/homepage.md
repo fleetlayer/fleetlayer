@@ -43,14 +43,14 @@ them.
 
 - **Keep an agent that reads email away from the others' rights.** Run it as its own Unix user. What it passes on
   arrives marked as outside data. https://fleetlayer.ai/docs/guides/untrusted-input/
-- **Make risky steps wait for your yes.** Access rules decide which agent may message, start or take over which session,
+- **Make risky steps wait for your yes.** Access rules decide which agent may message, start or type into which session,
   and an audit log records who did what. https://fleetlayer.ai/docs/access-control/
 - **Secrets stay on your machines.** 1Password items reach only the roles you grant them to, and the control plane
   never stores them. https://fleetlayer.ai/docs/credentials/
 
 ## Keep everything you already use
 
-Fleetlayer attaches to the session manager you run now (herdr, tmux or Rex) and never takes a session over, so your
+Fleetlayer works with the session manager you run now (herdr, tmux or Rex), so your
 own terminal keeps working beside it. Your Claude sign-ins stay on your machines. Each piece is a separate program
 you can move to another machine or swap for something else. https://fleetlayer.ai/docs/concepts/
 

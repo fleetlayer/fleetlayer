@@ -12,8 +12,7 @@ What you need before you install Fleetlayer, what works with it today, and how t
   - [Rex](rex.md), Superlogical's terminal and session manager;
   - tmux, through [the tmux plugin](plugins/tmux.md).
 
-  Fleetlayer works with your session manager: it attaches to it and never takes it over, so your own terminals and apps
-  keep working beside it.
+  Fleetlayer works with your session manager, so your own terminals and apps keep working beside it.
 - **An outbound connection** from each machine to the control plane: a WebSocket over TLS, or plain on a private
   network. Each node keeps one outbound connection, so it works behind NAT with no port opened on its machine. The
   control plane itself needs one address its nodes can reach: on one laptop that's `localhost`; across machines, a

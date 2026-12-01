@@ -42,11 +42,11 @@ Everything this page says about Paseo comes from its public documentation, linke
 - **Your agents run on several machines and you want them to work as one fleet.** One control plane knows every
   session by a name that stays put (`api@laptop`), and any session can message any other on any machine
   ([Watch, steer and message](guides/day-to-day.md)).
-- **You want to keep your session manager.** Fleetlayer attaches to herdr, Rex or tmux and never takes it over, so the
+- **You want to keep your session manager.** Fleetlayer works with herdr, Rex or tmux, so the
   agent runs in its usual terminal and your own terminals and apps keep working beside it
   ([Requirements](requirements.md)).
 - **You want rules over what agents may do.** One access policy across every machine decides whom each agent may
-  message, which sessions it may start or take over and which tools it may call, with approvals for sensitive actions
+  message, which sessions it may start or type into and which tools it may call, with approvals for sensitive actions
   and an audit log ([Access control](access-control.md)).
 - **Some agents read untrusted text.** An agent that reads strangers' email runs as its own Unix user with its own
   node, and what it sends arrives marked as outside data ([An agent that reads strangers'
