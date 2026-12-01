@@ -494,6 +494,7 @@ impl Registry {
                         entry.meta.deliverable.or(deliverable)
                     };
                     entry.meta.prompt = prompt;
+                    startup_blocks(entry);
                     entry.meta.background = background;
                     entry.meta.queued = queued;
                     entry.ended = None;
@@ -691,6 +692,7 @@ impl Registry {
             }
         }
         s.meta.merge(&meta);
+        startup_blocks(s);
         settle_refused(s);
         take_turn(&mut s.meta.turn, incoming);
         if u.title.is_some() {
@@ -951,6 +953,7 @@ impl Registry {
             self.end_prompt(session_id, &old);
         }
         s.meta.prompt = Some(Some(p));
+        startup_blocks(s);
         let session = Box::new(s.clone());
         drop(sessions);
         self.emit(Change::Updated { session });
@@ -966,6 +969,10 @@ impl Registry {
         let now = now.clone();
         self.end_prompt(session_id, &now);
         s.meta.prompt = Some(None);
+        // Blocked only by its start-up screen (`startup_blocks`): idle, as its manager said, until it works.
+        if now.kind == PromptKind::Startup && s.meta.harness.as_deref().is_some_and(|h| h != "claude") {
+            set_status(s, Status::Idle);
+        }
         let session = Box::new(s.clone());
         drop(sessions);
         self.emit(Change::Updated { session });
@@ -1120,6 +1127,26 @@ impl Registry {
     }
 }
 
+/// A session at a start-up screen (its prompt read off the screen) waits for its person: blocked, though its manager
+/// may see an agent idle at a menu (Codex's hooks review, Gemini CLI's sign-in).
+fn startup_blocks(s: &mut Session) {
+    let shown = s.meta.blocked_prompt().filter(|p| p.kind == PromptKind::Startup && p.source == "screen").map(|p| p.at);
+    if let Some(at) = shown
+        && s.meta.status != Some(Status::Blocked)
+    {
+        // Since the screen was read: the same on every refresh of its manager's list.
+        s.meta.status = Some(Status::Blocked);
+        s.meta.status_changed_at = Some(at);
+    }
+}
+
+fn set_status(s: &mut Session, status: Status) {
+    if s.meta.status != Some(status) {
+        s.meta.status = Some(status);
+        s.meta.status_changed_at = Some(Timestamp::now());
+    }
+}
+
 /// A session no longer waiting on its person: the count of messages refused meanwhile goes.
 fn settle_refused(s: &mut Session) {
     if s.meta.refused_while_blocked.is_some()
@@ -1254,6 +1281,25 @@ mod tests {
         let mut meta = json!({"harness":"claude","address":format!("p-{id}"),"tab":tab,"status":"idle","running":true});
         meta.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         serde_json::from_value(json!({"sessionId":id,"title":tab,"_meta":{"fleetlayer.dev/session":meta}})).unwrap()
+    }
+
+    /// Codex at its hooks review screen reads as idle to its session manager: the start-up prompt read off its screen
+    /// makes it blocked, through every refresh of the manager's list, and idle again once the screen goes (sc-8651).
+    #[tokio::test]
+    async fn another_agent_at_a_start_up_screen_is_blocked_until_it_goes() {
+        let r = Registry::default();
+        let codex = || info("c1", "codex", json!({"harness": "codex"}));
+        r.replace("herdr", Role::Manager, vec![codex()]).await;
+        let p = crate::act::read_startup(crate::act::live_tests::CODEX_HOOKS).unwrap();
+        r.set_startup_prompt("c1", None, p.clone()).await;
+        let s = r.get("c1").await.unwrap();
+        assert_eq!((s.meta.status, s.meta.status_changed_at), (Some(Status::Blocked), Some(p.at)));
+        r.replace("herdr", Role::Manager, vec![codex()]).await;
+        let s = r.get("c1").await.unwrap();
+        assert_eq!((s.meta.status, s.meta.status_changed_at), (Some(Status::Blocked), Some(p.at)), "kept, and since");
+        r.clear_screen_prompt("c1", Some(&p.id)).await;
+        let s = r.get("c1").await.unwrap();
+        assert_eq!((s.meta.status, s.meta.blocked_prompt()), (Some(Status::Idle), None));
     }
 
     /// One agent session in two panes at once (resumed in a new tab while herdr revived it in its old one): a

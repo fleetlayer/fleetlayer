@@ -823,8 +823,9 @@ pub enum PromptKind {
     Question,
     Permission,
     Plan,
-    /// A screen the agent shows while it starts, before its session begins (Claude Code's folder trust): its question
-    /// and options, read off the terminal. Answered there (`fleetlayer attach`), not from elsewhere.
+    /// A screen the agent shows while it starts, before its session begins (Claude Code's folder trust, Codex's hooks
+    /// review, a sign-in): its question and options, read off the terminal. Answered there (`fleetlayer attach`), not
+    /// from elsewhere.
     Startup,
 }
 

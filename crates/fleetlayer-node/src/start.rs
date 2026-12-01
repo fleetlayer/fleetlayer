@@ -264,6 +264,9 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
     {
         node.registry.alias(name, id, &format!("start:{}", manager.name()));
     }
+    if let Some(why) = at_startup_screen(node, &peer, &plan.harness, session_id.as_deref()).await {
+        return Err(RpcError::refused(format!("{why}. The tab {} is left open for it", plan.tab)));
+    }
     let mut prompt_error = opened.prompt_error.clone();
     if through_harness && let Some(prompt) = spec.prompt.clone() {
         match session_id.clone() {
@@ -332,6 +335,28 @@ fn uuid_like() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
     format!("{}-{}", jiff::Timestamp::now().as_millisecond(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Why another agent than Claude Code, just opened, waits for a person: a start-up screen on its pane (Codex's hooks
+/// review or sign-in, Gemini CLI's sign-in), which its session manager takes for ready. The screen shows as the
+/// session's `startup` prompt at once. Claude Code's own are its session manager's to report (sc-8106).
+async fn at_startup_screen(
+    node: &Node,
+    peer: &fleetlayer_plugin::Peer,
+    harness: &str,
+    session_id: Option<&str>,
+) -> Option<String> {
+    if harness == "claude" {
+        return None;
+    }
+    let s = node.registry.get(session_id?).await?;
+    let shown = crate::act::screen(peer, s.manager_session_id(), false).await.ok()?;
+    let why = crate::act::startup_reason(&shown)?;
+    if let Some(p) = crate::act::read_startup(&shown) {
+        let expected = s.meta.blocked_prompt().map(|p| p.id.clone());
+        node.registry.set_startup_prompt(&s.session_id, expected.as_deref(), p).await;
+    }
+    Some(why)
 }
 
 /// What will run: the tab, folder, harness and the agent's arguments.

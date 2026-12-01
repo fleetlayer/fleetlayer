@@ -28,6 +28,11 @@ agent's own integration). Answering a blocked prompt from elsewhere (`fleetlayer
 Code, pi and Codex today; for the others you see what it waits on and answer in the terminal, or from anywhere with
 `fleetlayer attach`.
 
+A start-up screen that waits for a person shows as blocked, with a `startup` prompt answered in the terminal: Claude
+Code's folder trust, Codex's "Hooks need review" (a hook new or changed since it was trusted) and its sign-in, and
+Gemini CLI's sign-in question. `fleetlayer session start` that finds one fails with which screen and what to do,
+leaving the tab open for it.
+
 Each session says what Fleetlayer can do with it in its `capabilities` ([protocol](protocol.md#what-a-session-can-do-capabilities)):
 whether a person's message can be typed in (with several lines, with pictures, and what happens while it works), its
 queue, Stop, its prompts and whether they can be answered, slash commands, subagents, its transcript and the MCP

@@ -2004,7 +2004,7 @@ async fn answer(
     let prompt = session.meta.blocked_prompt().filter(|p| p.id == prompt_id).ok_or_else(gone)?.clone();
     if prompt.kind == PromptKind::Startup {
         return Err(RpcError::refused(
-            "a start-up screen (Claude Code's folder trust) is answered in its terminal: fleetlayer attach",
+            "a start-up screen (folder trust, hooks to review, a sign-in) is answered in its terminal: fleetlayer attach",
         ));
     }
     let shown = screen(peer, session.manager_session_id(), false).await?;
@@ -2279,7 +2279,8 @@ pub fn read_dialog(screen: &str) -> Option<Dialog> {
     Some(Dialog { id, tool, asked_by, description, command, warning, options })
 }
 
-/// Claude Code's folder trust screen, shown while it starts in a folder not trusted yet, as a `startup` prompt: the
+/// A start-up screen as a `startup` prompt: Codex's hooks review or sign-in, Gemini CLI's sign-in
+/// (`OTHER_STARTUPS`), or Claude Code's folder trust screen, shown while it starts in a folder not trusted yet: the
 /// folder, what it asks and its options (unnumbered: `❯ No, exit` / `Yes, I trust this folder`). Its id is the same
 /// for as long as the screen shows that folder. None for any other screen.
 ///
@@ -2297,6 +2298,116 @@ pub fn read_dialog(screen: &str) -> Option<Dialog> {
 ///  Enter to confirm · Esc to cancel
 /// ```
 pub fn read_startup(screen: &str) -> Option<BlockedPrompt> {
+    read_claude_trust(screen).or_else(|| read_other_startup(screen))
+}
+
+/// A start-up screen of another agent than Claude Code: what it is, the line that shows it, the question as the
+/// person reads it, and what to do when a start finds it (`startup_reason`).
+struct OtherStartup {
+    key: &'static str,
+    header: &'static str,
+    /// Every one of these on the screen makes it this screen (with a numbered menu after the first).
+    shows: &'static [&'static str],
+    question: &'static str,
+    /// What a start that finds it says to do; `{user}` is the node's Unix user.
+    todo: &'static str,
+}
+
+/// Codex's and Gemini CLI's screens that wait for a person before the agent takes a prompt (read off Codex 0.172 and
+/// Gemini CLI 0.71 panes).
+const OTHER_STARTUPS: &[OtherStartup] = &[
+    OtherStartup {
+        key: "codex-hooks",
+        header: "Hooks to review",
+        shows: &["Hooks need review", "Hooks can run outside the sandbox after you trust them."],
+        question: "Codex is starting and found hooks that are new or changed: they can run outside its sandbox once \
+                   trusted. Review or trust them, or continue without them.",
+        todo: "Codex is waiting for a person on its \"Hooks need review\" screen (hooks new or changed since they were \
+               last trusted): answer it in the tab (fleetlayer attach), or run codex there once as {user} and review \
+               them",
+    },
+    OtherStartup {
+        key: "codex-signin",
+        header: "Sign-in",
+        shows: &["Welcome to Codex, OpenAI's command-line coding agent", "Choose how you want to use Codex."],
+        question: "Codex isn't signed in here and asks how to sign in.",
+        todo: "Codex isn't signed in for {user} here: it shows its sign-in screen. Sign it in once (codex login as \
+               {user})",
+    },
+    OtherStartup {
+        key: "gemini-auth",
+        header: "Sign-in",
+        shows: &["How would you like to authenticate for this project?"],
+        question: "Gemini CLI isn't set up to sign in here and asks how to authenticate.",
+        todo: "Gemini CLI isn't signed in for {user} here: it asks how to authenticate. Run gemini once as {user} and \
+               pick how it signs in, or set GEMINI_API_KEY in its environment",
+    },
+];
+
+fn other_startup(screen: &str) -> Option<&'static OtherStartup> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    OTHER_STARTUPS.iter().find(|s| s.shows.iter().all(|m| lines.iter().any(|l| l.contains(m))))
+}
+
+/// What a start that finds its agent at a start-up screen says: which screen, and what to do. None for any other
+/// screen (Claude Code's own are read by its session manager, sc-8106).
+pub fn startup_reason(screen: &str) -> Option<String> {
+    let user = std::env::var("USER").unwrap_or_else(|_| "the node's user".into());
+    other_startup(screen).map(|s| s.todo.replace("{user}", &user))
+}
+
+/// The numbered options of a start-up menu: `› 1. Review hooks`, `2. Trust all…`, `● 2. Use Gemini API Key`, from
+/// the first numbered line to the last one in a row.
+fn numbered_options(lines: &[&str]) -> Vec<PromptOption> {
+    let numbered = |l: &str| {
+        let l = l.trim_start_matches(['›', '>', '●', '❯', '○']).trim();
+        let (n, label) = l.split_once(". ")?;
+        Some((n.parse::<u32>().ok()?, label.trim().to_string()))
+    };
+    let Some(first) = lines.iter().position(|l| numbered(l).is_some()) else { return vec![] };
+    lines[first..]
+        .iter()
+        .map_while(|l| numbered(l))
+        .enumerate()
+        .take_while(|(i, (n, _))| *n == *i as u32 + 1)
+        .map(|(_, (n, label))| PromptOption { n, label, description: None })
+        .collect()
+}
+
+/// Codex's and Gemini CLI's start-up screens (`OTHER_STARTUPS`) as a `startup` prompt, its options read off the menu.
+/// Its id is the same for as long as the screen shows.
+fn read_other_startup(screen: &str) -> Option<BlockedPrompt> {
+    let s = other_startup(screen)?;
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let at = lines.iter().position(|l| l.contains(s.shows[0]))?;
+    let options = numbered_options(&lines[at..]);
+    if options.len() < 2 {
+        return None;
+    }
+    Some(BlockedPrompt {
+        id: format!("{SCREEN_ID}{}", s.key),
+        kind: PromptKind::Startup,
+        at: jiff::Timestamp::now(),
+        source: "screen".into(),
+        questions: vec![ext::PromptQuestion {
+            header: s.header.into(),
+            question: s.question.into(),
+            multi_select: false,
+            options: options.clone(),
+            other: None,
+        }],
+        tool: None,
+        plan: None,
+        options,
+        options_from: Some("screen".into()),
+        asked_by: None,
+        warning: None,
+        tool_use_id: None,
+    })
+}
+
+/// Claude Code's folder trust screen (`read_startup`).
+fn read_claude_trust(screen: &str) -> Option<BlockedPrompt> {
     let lines: Vec<&str> = screen.lines().map(str::trim).collect();
     let asks = lines.iter().position(|l| {
         l.contains("Is this a project you created or one you trust?")
@@ -2493,7 +2604,14 @@ pub struct ScreenWatch {
     shown: Option<(String, String)>,
     /// Reads in a row that found no dialog where a screen prompt shows.
     missed: u32,
+    /// Another agent than Claude Code (`STARTUP_READS`): when the watch first saw it, and whether it has worked since.
+    /// Only one that hasn't can be at a start-up screen.
+    other: Option<(std::time::Instant, bool)>,
 }
+
+/// How long another agent than Claude Code, seen and not working yet, has its screen read for a start-up screen
+/// (Codex's hooks review, a sign-in): those show as idle, with no hook to say so. Claude Code's show as blocked.
+const STARTUP_READS: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Numbers each showing of a dialog: `screen-<hash>-<n>`.
 static SHOWINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -2525,17 +2643,20 @@ pub async fn screen_tick(node: &Node, session: &Session, peer: &fleetlayer_plugi
     let now = session.meta.blocked_prompt();
     let from_screen = now.is_some_and(|p| p.source == "screen");
     let blocked = session.meta.status == Some(ext::Status::Blocked);
+    if !claude {
+        return startup_tick(node, session, peer, w).await;
+    }
     // A permission prompt still to bind to its showing (only a bound one can be answered), or still missing who asks.
     let to_fill =
         now.is_some_and(|p| p.kind == PromptKind::Permission && (!p.id.starts_with(SCREEN_ID) || p.asked_by.is_none()));
-    if !claude || !session.running() || !(from_screen || (blocked && (now.is_none() || to_fill))) {
+    if !session.running() || !(from_screen || (blocked && (now.is_none() || to_fill))) {
         *w = ScreenWatch::default();
         return;
     }
     let Ok(text) = screen(peer, session.manager_session_id(), false).await else { return };
     // Written only over the prompt this read started from: one cleared or replaced meanwhile isn't brought back.
     let expected = now.map(|p| p.id.clone());
-    // A start-up screen (folder trust) shows as what it is, while it shows.
+    // A start-up screen (Claude Code's folder trust) shows as what it is, while it shows.
     if let Some(p) = read_startup(&text) {
         w.missed = 0;
         if expected.as_deref() != Some(p.id.as_str()) {
@@ -2577,6 +2698,37 @@ pub async fn screen_tick(node: &Node, session: &Session, peer: &fleetlayer_plugi
             }
         }
         None => w.missed = 0,
+    }
+}
+
+/// `screen_tick` for another agent than Claude Code: its start-up screen (Codex's hooks review or sign-in, Gemini
+/// CLI's sign-in) shows as a `startup` prompt while it shows, read only while the agent hasn't worked yet and for
+/// `STARTUP_READS` after the watch first saw it (or for as long as such a prompt shows).
+async fn startup_tick(node: &Node, session: &Session, peer: &fleetlayer_plugin::Peer, w: &mut ScreenWatch) {
+    let now = session.meta.blocked_prompt();
+    let showing = now.filter(|p| p.source == "screen" && p.kind == PromptKind::Startup);
+    let (seen, worked) = w.other.get_or_insert((std::time::Instant::now(), false));
+    *worked |= session.meta.status == Some(ext::Status::Working);
+    let look = showing.is_some() || (!*worked && seen.elapsed() < STARTUP_READS && now.is_none());
+    if !session.running() || !look {
+        return;
+    }
+    let Ok(text) = screen(peer, session.manager_session_id(), false).await else { return };
+    let expected = now.map(|p| p.id.clone());
+    match read_other_startup(&text) {
+        Some(p) if expected.as_deref() != Some(p.id.as_str()) => {
+            node.registry.set_startup_prompt(&session.session_id, expected.as_deref(), p).await;
+        }
+        Some(_) => w.missed = 0,
+        None if showing.is_some() => {
+            // Gone for two reads in a row (one read mid-redraw isn't its going).
+            w.missed += 1;
+            if w.missed >= 2 {
+                w.missed = 0;
+                node.registry.clear_screen_prompt(&session.session_id, expected.as_deref()).await;
+            }
+        }
+        None => {}
     }
 }
 
@@ -3146,7 +3298,7 @@ mod tests {
 
 /// The acts against a fake session manager: the screens it shows, in turn, and every key it was asked to press.
 #[cfg(test)]
-mod live_tests {
+pub(crate) mod live_tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
@@ -5115,6 +5267,84 @@ mod live_tests {
 
  Enter to confirm · Esc to cancel
 ";
+
+    /// Codex 0.172 starting where a hook is new or changed (its frame and status lines left out).
+    pub(crate) const CODEX_HOOKS: &str = "
+  Hooks need review
+
+  1 hook is new or changed.
+  Hooks can run outside the sandbox after you trust them.
+
+› 1. Review hooks
+  2. Trust all and continue
+  3. Continue without trusting (hooks won't run)
+
+  enter confirm · esc skip
+";
+
+    const CODEX_SIGN_IN: &str = "
+  >_ Welcome to Codex, OpenAI's command-line coding agent
+
+  Choose how you want to use Codex.
+
+  > 1. Sign in with ChatGPT
+    2. Sign in with Device Code
+    3. Sign in another way
+
+  Press enter to continue
+";
+
+    const GEMINI_AUTH: &str = "
+ ? Get started
+
+ How would you like to authenticate for this project?
+
+   1. Sign in with Google
+ ● 2. Use Gemini API Key
+   3. Vertex AI
+
+ (Use Enter to select)
+
+ Terms of Services and Privacy Notice for Gemini CLI
+";
+
+    #[test]
+    fn codex_and_gemini_start_up_screens_are_start_up_prompts() {
+        let labels = |p: &BlockedPrompt| p.options.iter().map(|o| (o.n, o.label.clone())).collect::<Vec<_>>();
+        let hooks = read_startup(CODEX_HOOKS).unwrap();
+        assert_eq!(
+            (hooks.kind, hooks.source.as_str(), hooks.id.as_str()),
+            (PromptKind::Startup, "screen", "screen-codex-hooks")
+        );
+        assert_eq!(
+            labels(&hooks),
+            [
+                (1, "Review hooks".into()),
+                (2, "Trust all and continue".into()),
+                (3, "Continue without trusting (hooks won't run)".into())
+            ]
+        );
+        assert!(hooks.questions[0].question.starts_with("Codex is starting and found hooks"));
+        let sign_in = read_startup(CODEX_SIGN_IN).unwrap();
+        assert_eq!(sign_in.id, "screen-codex-signin");
+        assert_eq!(labels(&sign_in)[0], (1, "Sign in with ChatGPT".into()));
+        let gemini = read_startup(GEMINI_AUTH).unwrap();
+        assert_eq!(gemini.id, "screen-gemini-auth");
+        assert_eq!(
+            labels(&gemini),
+            [(1, "Sign in with Google".into()), (2, "Use Gemini API Key".into()), (3, "Vertex AI".into())]
+        );
+        // A start finding one says what to do.
+        assert!(startup_reason(CODEX_HOOKS).unwrap().contains("\"Hooks need review\" screen"));
+        assert!(startup_reason(CODEX_SIGN_IN).unwrap().contains("codex login"));
+        assert!(startup_reason(GEMINI_AUTH).unwrap().contains("GEMINI_API_KEY"));
+        // An agent that only mentions one, or a screen with no menu, isn't at it.
+        assert!(read_startup("• I'll check the Hooks need review screen next.\n› 1. Review hooks").is_none());
+        assert!(read_startup(&CODEX_HOOKS.replace("› 1. Review hooks", "")).is_none(), "options not from 1");
+        assert!(startup_reason("> \n  ? for shortcuts").is_none() && startup_reason(TRUST_SCREEN).is_none());
+        // Answered in its terminal, like Claude Code's trust screen.
+        assert!(keys_for(&hooks, &[], &[PromptAnswer { pick: Some(3), ..Default::default() }]).is_err());
+    }
 
     #[test]
     fn the_folder_trust_screen_is_a_start_up_prompt() {

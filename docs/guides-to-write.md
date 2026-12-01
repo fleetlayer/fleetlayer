@@ -1658,6 +1658,15 @@ managers, machines that sleep.
   it's answered in the terminal. Avoid it for unattended starts by trusting the parent folder once, or starting in
   folders already trusted. Written: `docs/protocol.md` (prompt kinds); to write: a section in the guide on starting
   sessions.
+- **Codex and Gemini CLI can stop at a start-up screen that looks idle.** Codex shows "Hooks need review" whenever a
+  hook is new or changed since it was last trusted (a plugin that installs hooks, an edited hook script), and "Welcome
+  to Codex… Choose how you want to use Codex." when it isn't signed in; Gemini CLI asks "How would you like to
+  authenticate for this project?" until it's set up. A session manager like herdr takes these menus for an idle
+  agent, so a start said "Started" and messages waited on a menu. Fleetlayer now reads them: `session start` fails
+  with which screen and what to do (the tab left open), and the session shows blocked with a `startup` prompt until
+  it's answered in its terminal. Avoid them for unattended starts: sign each agent in once per Unix user (`codex
+  login`, `GEMINI_API_KEY`), and after changing hooks, run Codex there once to trust them. Written: `docs/protocol.md`
+  (prompt kinds), `docs/harnesses.md`; to write: a section in the guide on starting sessions.
 - **An agent that exits leaves its herdr pane, and herdr can start it again.** When a Claude Code session ends but
   its tab stays (it exited, or something ended the process instead of closing the tab), herdr keeps a shell there and
   can resume the same session in it by itself, while Fleetlayer resumes it in a new tab: two agents on one

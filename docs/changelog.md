@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Codex and Gemini CLI stopped at a start-up screen say so.** Codex's "Hooks need review" and sign-in screens and
+  Gemini CLI's sign-in question used to read as idle, and `fleetlayer session start` said Started. The session now
+  shows blocked with a `startup` prompt (the question and its choices, answered in its terminal), and a start that
+  finds one fails with which screen and what to do, leaving the tab open for it.
 - **Switch a session to Codex in its own tab.** `fleetlayer session switch --harness codex --note-file note.md`
   waits until the session is idle, closes it and starts Codex in the same tab and folder with the handoff note; it
   keeps the session's usage tier and parent, and if Codex doesn't start, the old session is resumed with a line saying
