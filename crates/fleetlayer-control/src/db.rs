@@ -391,16 +391,6 @@ async fn remember_name<'e>(
 }
 
 /// Every tab name session `id` on `node` has gone by, ended or not.
-/// When a session was first seen with a tab (ms), if it ever was.
-pub async fn first_seen(db: &Db, tenant: &str, node: &str, id: &str) -> anyhow::Result<Option<i64>> {
-    Ok(sqlx::query_scalar("SELECT MIN(seen_at) FROM session_names WHERE tenant = ? AND node = ? AND session_id = ?")
-        .bind(tenant)
-        .bind(node)
-        .bind(id)
-        .fetch_one(db)
-        .await?)
-}
-
 pub async fn recorded_tabs(db: &Db, tenant: &str, node: &str, id: &str) -> anyhow::Result<Vec<String>> {
     Ok(sqlx::query_scalar(
         "SELECT tab FROM session_names WHERE tenant = ? AND node = ? AND session_id = ? ORDER BY seen_at DESC",

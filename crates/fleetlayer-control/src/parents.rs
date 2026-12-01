@@ -61,6 +61,8 @@ pub struct Parent {
     pub via: String,
     pub notify: Notify,
     pub started_at: i64,
+    /// For a start recorded without its session ID: the sessions listed in its tab then, never taken for it.
+    pub listed_at_start: Vec<String>,
     pub worked: bool,
     pub notified_at: Option<i64>,
     pub notice: Option<String>,
@@ -89,6 +91,10 @@ fn row(r: &sqlx::sqlite::SqliteRow) -> Parent {
         via: r.get("via"),
         notify: Notify::parse(r.get::<String, _>("notify").as_str()).unwrap_or_default(),
         started_at: r.get("started_at"),
+        listed_at_start: r
+            .get::<Option<String>, _>("listed_at_start")
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default(),
         worked: r.get::<i64, _>("worked") != 0,
         notified_at: r.get("notified_at"),
         notice: r.get("notice"),
@@ -137,7 +143,17 @@ pub async fn record(
     let notify = if kind == "shell" { Notify::Off } else { notify.unwrap_or_default() };
     let child = format!("{child_tab}@{child_node}");
     // Seen working already (its first prompt went in before the start answered): its next idle ends its work.
-    let worked = db::node_sessions(&app.db, tenant, child_node).await.unwrap_or_default().iter().any(|s| {
+    let listed_now = db::node_sessions(&app.db, tenant, child_node).await.unwrap_or_default();
+    // Without its session ID, the start must never be taken for a session already running in a tab of that name.
+    let listed_at_start: Option<String> = child_session_id.is_none().then(|| {
+        let ids: Vec<&str> = listed_now
+            .iter()
+            .filter(|s| s["meta"]["tab"].as_str() == Some(child_tab))
+            .filter_map(|s| s["sessionId"].as_str())
+            .collect();
+        serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
+    });
+    let worked = listed_now.iter().any(|s| {
         let same = match child_session_id {
             Some(id) => s["sessionId"].as_str() == Some(id),
             None => s["meta"]["tab"].as_str() == Some(child_tab),
@@ -170,8 +186,8 @@ pub async fn record(
     .await?;
     sqlx::query(
         "INSERT INTO session_parents (tenant, child_node, child_tab, child_session_id, parent, kind, via, notify,
-                                      started_at, worked)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                      started_at, worked, listed_at_start)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(child_node)
@@ -183,6 +199,7 @@ pub async fn record(
     .bind(notify.as_str())
     .bind(db::now_ms())
     .bind(worked)
+    .bind(listed_at_start)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -209,7 +226,7 @@ pub async fn of(app: &App, tenant: &str, node: &str, session_id: &str, tab: Opti
     let r = sqlx::query(
         "SELECT * FROM session_parents WHERE tenant = ? AND child_node = ? AND started_at >= ?
            AND (child_session_id = ? OR (child_session_id IS NULL AND child_tab = ?))
-         ORDER BY id DESC LIMIT 1",
+         ORDER BY child_session_id IS NOT NULL DESC, id DESC LIMIT 1",
     )
     .bind(tenant)
     .bind(node)
@@ -220,13 +237,10 @@ pub async fn of(app: &App, tenant: &str, node: &str, session_id: &str, tab: Opti
     .await
     .ok()??;
     let mut p = row(&r);
-    // A start found by its tab is this session's only if the session first showed up after it: one that was live
-    // already (another session in a tab of the same name) never becomes the starter's child.
-    if p.child_session_id.is_none() {
-        let first = db::first_seen(&app.db, tenant, node, session_id).await.ok().flatten();
-        if first.is_none_or(|f| f < p.started_at) {
-            return None;
-        }
+    // A start found by its tab is never this session's if the session was listed in the tab when it was recorded:
+    // one already running there (in a tab of the same name) never becomes the starter's child.
+    if p.child_session_id.is_none() && p.listed_at_start.iter().any(|l| l == session_id) {
+        return None;
     }
     // A session the node lists by its address (`@w1-1`) before the harness names it isn't adopted.
     if p.child_session_id.is_none() && !session_id.starts_with('@') && !session_id.is_empty() {
@@ -273,13 +287,18 @@ pub async fn all(app: &App, tenant: &str) -> anyhow::Result<Vec<Parent>> {
 pub fn link_sessions(sessions: &mut [Value], parents: &[Parent]) {
     for s in sessions.iter_mut() {
         let (node, id, tab) = (s["node"].as_str(), s["sessionId"].as_str(), s["meta"]["tab"].as_str());
-        // Newest first, so the first match is the newest.
-        let found = parents.iter().find(|p| {
-            Some(p.child_node.as_str()) == node
-                && match &p.child_session_id {
-                    Some(pid) => Some(pid.as_str()) == id,
-                    None => Some(p.child_tab.as_str()) == tab,
-                }
+        // Newest first, so the first match is the newest. Its own start (by its ID) before any found by its tab, and
+        // never one recorded while it was already running in that tab.
+        let own = parents.iter().find(|p| {
+            Some(p.child_node.as_str()) == node && p.child_session_id.is_some() && p.child_session_id.as_deref() == id
+        });
+        let found = own.or_else(|| {
+            parents.iter().find(|p| {
+                Some(p.child_node.as_str()) == node
+                    && p.child_session_id.is_none()
+                    && Some(p.child_tab.as_str()) == tab
+                    && !id.is_some_and(|i| p.listed_at_start.iter().any(|l| l == i))
+            })
         });
         if let Some(p) = found {
             s["parent"] = p.json();

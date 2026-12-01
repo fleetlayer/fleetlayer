@@ -1605,12 +1605,15 @@ mod tests {
         crate::parents::record(&app, "default", "laptop", "work", None, "attacker@laptop", "start", None, false)
             .await
             .unwrap();
-        // The victim's next status change looks for its start: the attacker's doesn't adopt it.
-        assert!(
-            crate::parents::of(&app, "default", "laptop", "v1", Some("work"))
-                .await
-                .is_none_or(|p| p.parent != "attacker@laptop")
-        );
+        // The victim's node pushes its sessions again (a status change), then looks for its start: its own, never the
+        // attacker's, in the order a node really does it.
+        crate::db::replace_sessions(&app.db, "default", "laptop", std::slice::from_ref(&victim)).await.unwrap();
+        let p = crate::parents::of(&app, "default", "laptop", "v1", Some("work")).await.unwrap();
+        assert_eq!(p.parent, "recipes@laptop");
+        // The fleet's list shows its own starter too.
+        let mut listed = vec![serde_json::json!({"node": "laptop", "sessionId": "v1", "meta": {"tab": "work"}})];
+        crate::parents::link_sessions(&mut listed, &crate::parents::all(&app, "default").await.unwrap());
+        assert_eq!(listed[0]["parent"]["subject"], "recipes@laptop", "{}", listed[0]);
         assert!(check(&app, "default", "attacker@laptop", "close", "v1@laptop").await.is_err());
         assert!(!may_read(&app, "default", "attacker@laptop", "v1@laptop").await);
         // Its own start is still there.
