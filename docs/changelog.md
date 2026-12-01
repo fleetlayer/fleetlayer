@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
   Fleetlayer's MCP tools too, as a start does (Codex forgets a session's tools when its background service restarts).
   Also fixed: after Codex's background service stopped, the next Codex start or resume waited 15 seconds and failed
   instead of starting it again.
+- **A control-plane move that's undone no longer leaves this machine unlinked for a minute.** After a rollback, a
+  failed move or a finished one, `fleetlayer move` asks the node on its machine to link again at once (`node/relink`
+  on its socket) instead of waiting out its reconnect backoff.
 
 ## v0.4.25 (1 December 2026)
 

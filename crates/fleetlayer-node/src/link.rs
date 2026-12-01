@@ -42,6 +42,9 @@ pub struct Link {
     /// Where the control plane said it moved to (`link/moved`): tried first, with the old address as the fallback,
     /// until the move is confirmed (then saved) or an hour passes (then dropped).
     moved_to: Mutex<Option<Moving>>,
+    /// Asked to link again now (`node/relink`, after a control-plane move or its rollback) instead of waiting out the
+    /// backoff.
+    relink: tokio::sync::Notify,
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +138,16 @@ impl Link {
         m.clone()
     }
 
+    /// Link again at once if not linked now, skipping what's left of the backoff (a control plane that just came
+    /// back after a move or its rollback). Answers whether it was linked already (then nothing changes).
+    pub async fn relink_now(&self) -> bool {
+        if self.peer().await.is_some() {
+            return true;
+        }
+        self.relink.notify_one();
+        false
+    }
+
     pub async fn state(&self) -> Value {
         json!({"connected": self.peer().await.is_some(), "lastError": *self.last_error.lock().await})
     }
@@ -175,8 +188,18 @@ pub async fn run(node: Arc<Node>, mut cfg: ControlConfig) {
             }
         }
         *node.link.peer.lock().await = None;
-        tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(MAX_BACKOFF);
+        backoff = wait_to_relink(&node.link, backoff).await;
+    }
+}
+
+/// Wait out `backoff` before linking again, unless asked to link now ([`Link::relink_now`]): the next backoff.
+async fn wait_to_relink(link: &Link, backoff: Duration) -> Duration {
+    tokio::select! {
+        _ = tokio::time::sleep(backoff) => (backoff * 2).min(MAX_BACKOFF),
+        _ = link.relink.notified() => {
+            tracing::info!("linking again now, as asked");
+            Duration::from_secs(1)
+        }
     }
 }
 
@@ -441,6 +464,25 @@ impl Handler for FromControl {
 
 #[cfg(test)]
 mod tests {
+    /// After a control plane came back (a move rolled back), the node links at once when asked, not after the rest
+    /// of a backoff that can reach a minute (sc-8440).
+    #[tokio::test]
+    async fn asked_to_relink_it_skips_the_rest_of_its_backoff() {
+        let link = Link::default();
+        let started = std::time::Instant::now();
+        let waiting = super::wait_to_relink(&link, MAX_BACKOFF);
+        tokio::pin!(waiting);
+        tokio::select! {
+            _ = &mut waiting => panic!("it didn't wait"),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        assert!(!link.relink_now().await, "not linked");
+        assert_eq!(waiting.await, Duration::from_secs(1), "the backoff starts again");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // Not asked: the backoff doubles, up to its cap.
+        assert_eq!(super::wait_to_relink(&link, Duration::from_millis(10)).await, Duration::from_millis(20));
+    }
+
     use super::*;
 
     #[test]

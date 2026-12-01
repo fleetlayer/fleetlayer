@@ -168,6 +168,8 @@ impl Local {
                     "skills": node.skills,
                 }))
             }
+            // Link to the control plane again now, if not linked (`fleetlayer move` after a control plane came back).
+            "node/relink" => answer(&json!({"linked": node.link.relink_now().await})),
             "node/tools_enable" | "node/tools_disable" => {
                 let name = p["tool"].as_str().ok_or_else(|| RpcError::invalid_params("tool"))?;
                 let tool = node
