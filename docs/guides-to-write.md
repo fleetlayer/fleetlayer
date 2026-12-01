@@ -1596,3 +1596,9 @@ managers, machines that sleep.
   it's answered in the terminal. Avoid it for unattended starts by trusting the parent folder once, or starting in
   folders already trusted. Written: `docs/protocol.md` (prompt kinds); to write: a section in the guide on starting
   sessions.
+- **A new machine's agents wait on Claude Code's first-run screens.** On a fresh user, Claude Code's first start shows
+  its theme picker, sign-in and security notes, and herdr may have no workspace yet: every unattended start waits for
+  nothing. Solved: the herdr plugin reads the pane when Claude Code doesn't get ready and fails the start with which
+  screen and what to do; it creates a workspace when herdr has none. Setup: run `claude` once per agent user and
+  finish it, or set `hasCompletedOnboarding` in `~/.claude.json` with a Claude token (homeserver's IaC does this).
+  Written: `docs/requirements.md` ("What you need"); to write: the new-machine section of the unattended agents guide.

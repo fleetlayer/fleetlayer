@@ -17,6 +17,11 @@ What you need before you install Fleetlayer, what works with it today, and how t
   network. Each node keeps one outbound connection, so it works behind NAT with no port opened on its machine. The
   control plane itself needs one address its nodes can reach: on one laptop that's `localhost`; across machines, a
   private network (Tailscale, a LAN) or a public address behind TLS.
+- **Each agent set up once, by hand, for the user it runs as,** before Fleetlayer starts it unattended: run `claude`
+  once and finish its first-run setup (theme, sign-in, security notes), or set `"hasCompletedOnboarding": true` in
+  that user's `~/.claude.json` and give the machine a Claude token. Until then a start waits on a screen nobody sees:
+  `fleetlayer session start` says which one and what to do instead of waiting. herdr needs a workspace; when it has
+  none, Fleetlayer creates one.
 - **`curl` and `tar`** for the installer. Nothing else: each release is a set of single binaries, with no runtime to
   install.
 

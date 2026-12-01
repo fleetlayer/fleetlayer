@@ -441,14 +441,86 @@ async fn herdr_output(herdr: &str, args: &[String]) -> Result<std::process::Outp
         .map_err(|e| spawn_error(herdr, &e))
 }
 
+/// What a Claude Code pane that never became ready shows, as a reason anyone can act on: its first-run setup, its
+/// login screen, or the folder trust question. None for anything else (the caller keeps herdr's own message).
+pub fn why_not_ready(screen: &str, harness: &str) -> Option<String> {
+    if harness != "claude" {
+        return None;
+    }
+    let user = std::env::var("USER").unwrap_or_else(|_| "the node's user".into());
+    let has = |s: &str| screen.contains(s);
+    let first_run = [
+        ("Choose the text style", "its theme picker"),
+        ("Let's get started", "its welcome screen"),
+        ("Security notes", "its security notes"),
+        ("Use Claude Code's terminal setup", "its terminal setup question"),
+        ("Detected a custom API key", "its API key question"),
+    ];
+    if has("Select login method") || has("Claude account with subscription") || has("/login") && has("Not logged in") {
+        return Some(format!(
+            "Claude Code isn't signed in for {user} here: it shows its login screen. Sign it in once (run claude as \
+             {user} and log in), or give this machine a Claude token (the Claude accounts guide)"
+        ));
+    }
+    if let Some((_, what)) = first_run.iter().find(|(m, _)| has(m)) {
+        return Some(format!(
+            "Claude Code is showing its first-run setup for {user} here ({what}), so it waits for a person: run claude \
+             once as {user} and finish it, or set \"hasCompletedOnboarding\": true in {user}'s ~/.claude.json"
+        ));
+    }
+    if has("Is this a project you created or one you trust?") || has("Do you trust the files in this folder?") {
+        return Some(format!(
+            "Claude Code asks whether to trust this folder, and waits for a person: run claude there once as {user} \
+             and trust it, or start in a folder it already trusts"
+        ));
+    }
+    None
+}
+
+/// herdr has no workspace to put a tab in (a herdr server that never had a window open).
+fn no_workspace(stderr: &[u8]) -> bool {
+    let t = String::from_utf8_lossy(stderr);
+    t.contains("workspace_not_found") || t.contains("no active workspace")
+}
+
+/// herdr's error for a start, with what its pane shows when that explains it ([`why_not_ready`]).
+async fn start_error(herdr: &str, harness: &str, stderr: &[u8]) -> String {
+    let e = herdr_error(stderr);
+    let pane = serde_json::from_slice::<Value>(stderr)
+        .ok()
+        .and_then(|v| v.pointer("/error/pane_id").and_then(Value::as_str).map(str::to_string));
+    let Some(pane) = pane else { return e };
+    match screen(herdr, &pane, 60, false).await.ok().and_then(|s| why_not_ready(&s, harness)) {
+        // herdr leaves a start-up screen's tab open for the person on purpose.
+        Some(why) if String::from_utf8_lossy(stderr).contains("agent_startup_screen") => {
+            format!("{why}. The tab is left open for it")
+        }
+        Some(why) => why,
+        None => e,
+    }
+}
+
 /// Open a tab running the agent: answers once the agent takes input, with the new pane and the session ID if the
-/// agent reported it already, or with herdr's own message for a start-up screen or a failed start.
+/// agent reported it already, or with herdr's own message for a start-up screen or a failed start (or what the pane
+/// shows, when that says why: a first-run setup, a login screen). A herdr with no workspace gets one first.
 pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Option<String>), String> {
     use std::sync::atomic::Ordering;
     if AGENT_FLAG.load(Ordering::Relaxed) == 2 {
         return create_tab_then_start(herdr, open).await;
     }
-    let out = herdr_output(herdr, &tab_create(open)).await?;
+    let mut out = herdr_output(herdr, &tab_create(open)).await?;
+    if !out.status.success() && no_workspace(&out.stderr) {
+        let ws = herdr_output(herdr, &workspace_create(open)).await?;
+        if !ws.status.success() {
+            return Err(format!(
+                "herdr here has no workspace, and creating one failed: {}. Open herdr once, or create one (herdr \
+                 workspace create)",
+                herdr_error(&ws.stderr)
+            ));
+        }
+        // The new workspace comes with a numbered tab of its own: leave it, the agent gets a tab of its name.
+        out = herdr_output(herdr, &tab_create(open)).await?;
+    }
     if !out.status.success() && unknown_agent_option(&out.stderr) {
         AGENT_FLAG.store(2, Ordering::Relaxed);
         return create_tab_then_start(herdr, open).await;
@@ -461,7 +533,7 @@ pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Opti
         return Ok(ready);
     }
     if !out.status.success() {
-        let mut e = herdr_error(&out.stderr);
+        let mut e = start_error(herdr, &open.harness, &out.stderr).await;
         // A start that failed (a resume of a session the agent doesn't have, say) leaves a shell in the tab: close it,
         // so a retry doesn't find the tab name taken and nobody is left a stray tab.
         if let Some(tab) = left_open(&out.stderr) {
@@ -515,7 +587,7 @@ async fn create_tab_then_start(herdr: &str, open: &OpenSession) -> Result<(Strin
         return Ok(ready);
     }
     if !out.status.success() {
-        let mut e = herdr_error(&out.stderr);
+        let mut e = start_error(herdr, &open.harness, &out.stderr).await;
         match close_tab(herdr, &tab).await {
             Ok(()) => e.push_str(". The tab it opened is closed."),
             Err(c) => e.push_str(&format!(". Closing the tab it opened failed too: {}", c.message())),
@@ -730,6 +802,30 @@ pub async fn prompt(herdr: &str, pane: &str, text: &str) -> Result<(), Failure> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_start_that_waits_for_a_person_says_why() {
+        let r = |screen: &str| super::why_not_ready(screen, "claude").unwrap_or_default();
+        let theme = " Welcome to Claude Code\n\n Let's get started.\n\n Choose the text style that looks best with your \
+                     terminal\n ❯ 1. Dark mode ✔\n   2. Light mode";
+        assert!(r(theme).contains("first-run setup") && r(theme).contains("(its theme picker)"), "{}", r(theme));
+        assert!(r(theme).contains("\"hasCompletedOnboarding\": true"), "{}", r(theme));
+        let login = " Select login method:\n ❯ 1. Claude account with subscription · Pro, Max, Team, or Enterprise";
+        assert!(r(login).contains("isn't signed in"), "{}", r(login));
+        let notes = " Security notes:\n 1. Claude can make mistakes";
+        assert!(r(notes).contains("(its security notes)"), "{}", r(notes));
+        let trust = " Quick safety check: Is this a project you created or one you trust? (Like your own code, …)";
+        assert!(r(trust).contains("asks whether to trust this folder"), "{}", r(trust));
+        assert_eq!(super::why_not_ready("nathan@host:~$ ", "claude"), None);
+        assert_eq!(super::why_not_ready(theme, "codex"), None, "only Claude Code's screens are known");
+    }
+
+    #[test]
+    fn no_workspace_is_recognised_either_way_herdr_says_it() {
+        assert!(super::no_workspace(br#"{"error":{"code":"workspace_not_found","message":"no workspace"}}"#));
+        assert!(super::no_workspace(b"no active workspace"));
+        assert!(!super::no_workspace(br#"{"error":{"code":"timeout"}}"#));
+    }
+
     use super::*;
 
     #[test]

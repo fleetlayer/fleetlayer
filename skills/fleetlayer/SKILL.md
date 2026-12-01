@@ -248,7 +248,9 @@ characters (emoji made with zero-width joiners or variation selectors, like âœ”ï
 agent's model and thinking effort, on start and resume; left out, the agent's own defaults. `--harness` takes
 `claude` (the default), `codex`, `pi`, `omp`, `opencode`, `cursor` or `gemini` (docs/harnesses.md says what works with
 each); OpenCode, Cursor and Gemini take `--model` but refuse `--effort`. A resume that fails (the
-agent has no such session) closes the tab it opened and says the agent's own last line. It answers once the
+agent has no such session) closes the tab it opened and says the agent's own last line. One that would wait on a
+screen nobody sees (Claude Code's first-run setup or login on that machine) fails with which screen and what to do:
+that's the person's to fix, so tell them, with the message. It answers once the
 agent takes input and never takes focus from the person. The node adds the agent's permission flags from its own
 config (`harnesses:` in its node.yaml): you can't pass any, so don't try to add or change them, and don't start the
 agent another way to get different ones. If a session you started runs in a mode you didn't expect (it asks for
