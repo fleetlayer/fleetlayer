@@ -1389,7 +1389,8 @@ pub struct SessionActed {
     pub node: String,
     pub session_id: String,
     pub tab: Option<String>,
-    /// `closed`, `answered` or `typed`.
+    /// `closed`, `answered`, `typed`; for a say `said`, `queued` (in the agent's queue) or `steered` (taken into the
+    /// running turn through the agent's own API).
     pub done: String,
     /// A withdraw that took a message back out of the queue (`unqueued`): its text, for the person to edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]

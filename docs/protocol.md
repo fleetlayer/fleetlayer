@@ -117,6 +117,22 @@ turns into each session's [`capabilities`](#what-a-session-can-do-capabilities):
 `mcp` itself (from how it starts each harness). A plugin that leaves `capabilities` out gets what the node knows of the
 harness by name.
 
+A plugin may also put `capabilities` on a session in its own list or updates, narrower than its role's, when one
+agent process can do less than the rest (a pi still running an older extension): the node then uses that for the
+session. `say: true` and `answer: true` in the role mean the plugin takes a person's words and prompt answers through
+the agent's own API, so neither needs a session manager that types:
+
+| Request | Params | Result |
+|---|---|---|
+| `_fleetlayer.dev/harness/say` | `{sessionId, address?, text, images: [{path, mediaType}], messageId?}` | `{done: "said" \| "steered"}` |
+| `_fleetlayer.dev/harness/answer` | `{sessionId, address?, prompt, answers}` | `{}`; `-32015` when that prompt isn't showing any more |
+
+For a say the node makes the same checks as for typing one (who may, the text, the pictures, written to the session's
+inbox first, whose files it passes), refuses it while a prompt shows, and passes the person's words exactly, with no
+line about pictures. `messageId` makes a retry a no-op. A say's answer to the person is `steered` when the agent took
+it into its running turn. For an answer the node checks the prompt is the one showing, and the plugin's agent checks it
+again.
+
 One plugin may take several roles. A plugin whose answer has no `fleetlayer.dev/plugin` key is a plain ACP agent:
 the node could start sessions with it through ACP's own `session/new` and `session/prompt`. Not built yet: the node
 starts no plain ACP agents.

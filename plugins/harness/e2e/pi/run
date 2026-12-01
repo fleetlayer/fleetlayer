@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# End-to-end check of pi's shim against a real pi (1.7): a person's say (with a picture, retried, steered while pi
+# works) and answers to an extension's confirm, select and input, including one answered in the terminal first.
+# Part of Fleetlayer (Apache-2.0).
+#
+# Run it as a Unix user of its own (never with your real HOME: it installs the shim in ~/.pi/agent/extensions), with
+# pi, node, python3 and tmux on PATH and pi pointed at the fake model (`plugins/harness/e2e/fake-model.py`, provider
+# `fake` in ~/.pi/agent/models.json): plugins/harness/e2e/pi/run [path to tmux]
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+tmux=${1:-tmux}
+state=$HOME/.local/state/fleetlayer/harness/pi
+work=$(mktemp -d)
+fails=0
+check() { # check <what> <expected substring> <actual>
+  if [[ "$3" == *"$2"* ]]; then echo "ok   $1"; else echo "FAIL $1: wanted $2, got $3"; fails=$((fails + 1)); fi
+}
+mkdir -p "$HOME/.pi/agent/extensions"
+cp "$here/../../shims/pi.ts" "$HOME/.pi/agent/extensions/fleetlayer.ts"
+python3 -c 'import base64,sys; open(sys.argv[1],"wb").write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"))' "$work/red.png"
+curl -sf http://127.0.0.1:18080/v1/models >/dev/null || { python3 "$here/../fake-model.py" >"$work/fake.log" 2>&1 & sleep 1; }
+export FL_E2E_OUT=$work/out.log
+"$tmux" -L fl-e2e-pi kill-server 2>/dev/null || true
+cd "$work"
+"$tmux" -L fl-e2e-pi new-session -d -s p -x 120 -y 40 "FL_E2E_OUT=$FL_E2E_OUT pi --provider fake --model fake -e $here/asker.ts"
+trap '"$tmux" -L fl-e2e-pi kill-server 2>/dev/null || true' EXIT
+for _ in $(seq 30); do
+  reg=$(ls -t "$state"/*.json 2>/dev/null | head -1 || true)
+  [ -n "$reg" ] && grep -q '"sessions":\[{' "$reg" && break
+  sleep 0.5
+done
+check "registration says the dialogs are wrapped" '"ui":"wrapped"' "$(cat "$reg")"
+sock=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["socket"])' "$reg")
+sid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sessions"][0]["id"])' "$reg")
+file=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sessions"][0]["file"])' "$reg")
+req() { node "$here/sock.js" "$sock" "$1"; }
+prompt_id() { node "$here/sock.js" "$sock" watch | python3 -c 'import json,sys; p=json.load(sys.stdin)["sessions"][0]["prompt"]; print(p["id"] if p else "")'; }
+
+check "say while idle" '"done":"said"' "$(req '{"type":"say","sessionId":"'"$sid"'","text":"hello from the phone","images":[{"path":"'"$work"'/red.png","mediaType":"image/png"}],"messageId":"m1"}')"
+sleep 3
+check "the same message again isn't sent twice" '"done":"said"' "$(req '{"type":"say","sessionId":"'"$sid"'","text":"hello from the phone","messageId":"m1"}')"
+check "another session" '"code":"gone"' "$(req '{"type":"say","sessionId":"nope","text":"x"}')"
+req '{"type":"say","sessionId":"'"$sid"'","text":"SLOW please","messageId":"m2"}' >/dev/null
+sleep 2
+check "say while pi works is steered" '"done":"steered"' "$(req '{"type":"say","sessionId":"'"$sid"'","text":"also check the footer","messageId":"m3"}')"
+sleep 24
+
+"$tmux" -L fl-e2e-pi send-keys -t p /sure Enter; sleep 1.5
+state_line=$(req watch)
+check "a confirm shows as a permission with its choices" '"kind":"permission","tool":{"name":"Delete build?"' "$state_line"
+id=$(prompt_id)
+check "an old prompt isn't answered" '"code":"gone"' "$(req '{"type":"answer","sessionId":"'"$sid"'","prompt":"old","answers":[{"pick":2}]}')"
+check "a pick that isn't a choice is refused" '"code":"failed"' "$(req '{"type":"answer","sessionId":"'"$sid"'","prompt":"'"$id"'","answers":[{"pick":3}]}')"
+check "the confirm is answered" '"ok":true' "$(req '{"type":"answer","sessionId":"'"$sid"'","prompt":"'"$id"'","answers":[{"pick":2}]}')"
+sleep 1
+check "and its prompt is gone" '"prompt":null' "$(req watch)"
+"$tmux" -L fl-e2e-pi send-keys -t p /ask Enter; sleep 1.5
+id=$(prompt_id)
+check "the select is answered" '"ok":true' "$(req '{"type":"answer","sessionId":"'"$sid"'","prompt":"'"$id"'","answers":[{"pick":3}]}')"
+sleep 1
+"$tmux" -L fl-e2e-pi send-keys -t p /branch Enter; sleep 1.5
+check "an input takes free text" '"other":1' "$(req watch)"
+id=$(prompt_id)
+check "the input is answered" '"ok":true' "$(req '{"type":"answer","sessionId":"'"$sid"'","prompt":"'"$id"'","answers":[{"text":"fix/login"}]}')"
+sleep 1
+"$tmux" -L fl-e2e-pi send-keys -t p /sure Enter; sleep 1.5
+id=$(prompt_id)
+"$tmux" -L fl-e2e-pi send-keys -t p Enter; sleep 1
+check "the terminal's answer wins" '"code":"gone"' "$(req '{"type":"answer","sessionId":"'"$sid"'","prompt":"'"$id"'","answers":[{"pick":2}]}')"
+
+got=$(cat "$FL_E2E_OUT")
+check "the extension got No" 'confirm -> false' "$got"
+check "the extension got Green" 'select -> "Green"' "$got"
+check "the extension got the text" 'input -> "fix/login"' "$got"
+check "the terminal's Yes" 'confirm -> true' "$got"
+users=$(python3 - "$file" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    m = json.loads(line).get("message") or {}
+    if m.get("role") == "user":
+        c = m.get("content")
+        print(json.dumps([[p.get("type"), p.get("text", ""), p.get("mimeType")] for p in c] if isinstance(c, list) else c))
+PY
+)
+check "the say is the person's words with the picture as an image" '[["text", "hello from the phone", null], ["image", "", "image/png"]]' "$users"
+check "said once" "1" "$(grep -c 'hello from the phone' <<<"$users")"
+check "the steered message is a user message" 'also check the footer' "$users"
+[ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

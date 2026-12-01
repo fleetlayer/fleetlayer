@@ -6,17 +6,17 @@ use fleetlayer_protocol::ext::{
     HarnessRole, PictureLimits, SayCapabilities, SessionCapabilities, SessionManagerRole, WhileWorking,
 };
 
-/// What the node can do with a session of `harness`, given what its harness plugin declared (`None`: no plugin, or
-/// one that doesn't say), what its session manager can do, and the node's own settings.
+/// What the node can do with a session of `harness`, given its harness plugin's role (`None`: no plugin speaks for
+/// it; one without `capabilities` doesn't say), what its session manager can do, and the node's own settings.
 pub fn compute(
     harness: Option<&str>,
-    declared: Option<&SessionCapabilities>,
+    plugin: Option<&HarnessRole>,
     manager: Option<&SessionManagerRole>,
     commands_allowed: bool,
     mcp_server: bool,
 ) -> SessionCapabilities {
     let builtin;
-    let agent = match declared {
+    let agent = match plugin.and_then(|p| p.capabilities.as_ref()) {
         Some(d) => d,
         None => {
             builtin = known(harness);
@@ -25,12 +25,14 @@ pub fn compute(
     };
     let keys = manager.is_some_and(|m| m.keys);
     let cancel = manager.is_some_and(|m| m.interrupt);
+    // What goes through the agent's own API needs no keys.
+    let (api_say, api_answer) = plugin.map_or((false, false), |p| (p.say, p.answer));
     SessionCapabilities {
-        // Typed in through the session manager, and the pictures within the link's limits.
+        // Typed in through the session manager or said through the agent's API, the pictures within the link's limits.
         say: agent
             .say
             .clone()
-            .filter(|_| keys)
+            .filter(|_| keys || api_say)
             .map(|s| SayCapabilities { pictures: s.pictures.map(|_| PictureLimits::say()), ..s }),
         queue: agent.queue.clone().map(|mut q| {
             q.edit &= keys;
@@ -39,7 +41,7 @@ pub fn compute(
         }),
         interrupt: agent.interrupt && (keys || cancel),
         prompts: agent.prompts.clone().map(|mut p| {
-            p.answer = p.answer.filter(|_| keys);
+            p.answer = p.answer.filter(|_| keys || api_answer);
             p
         }),
         commands: agent.commands && keys && commands_allowed,
@@ -69,17 +71,19 @@ fn known(harness: Option<&str>) -> SessionCapabilities {
     }
 }
 
-/// What a harness plugin declared for `harness`, if it speaks for it.
-pub fn declared<'a>(role: Option<&'a HarnessRole>, harness: Option<&str>) -> Option<&'a SessionCapabilities> {
-    let role = role?;
-    let speaks = harness.is_none_or(|h| role.harnesses.iter().any(|x| x == h));
-    role.capabilities.as_ref().filter(|_| speaks)
+/// A harness plugin's role, if it speaks for `harness`.
+pub fn speaking<'a>(role: Option<&'a HarnessRole>, harness: Option<&str>) -> Option<&'a HarnessRole> {
+    role.filter(|r| harness.is_none_or(|h| r.harnesses.iter().any(|x| x == h)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fleetlayer_protocol::ext::{AnswerCapabilities, PromptCapabilities, PromptKind, QueueCapabilities};
+
+    fn role(c: SessionCapabilities) -> HarnessRole {
+        HarnessRole { harnesses: vec!["claude".into()], capabilities: Some(c), ..Default::default() }
+    }
 
     fn claude_code() -> SessionCapabilities {
         SessionCapabilities {
@@ -105,7 +109,7 @@ mod tests {
     fn what_the_harness_declares_reaches_the_session_when_its_manager_can_type() {
         let mut d = claude_code();
         d.say.as_mut().unwrap().pictures = Some(PictureLimits { max: 99, ..PictureLimits::say() });
-        let c = compute(Some("claude"), Some(&d), Some(&herdr()), true, true);
+        let c = compute(Some("claude"), Some(&role(d)), Some(&herdr()), true, true);
         // The node's own picture limits, never a plugin's.
         assert_eq!(c.say.as_ref().unwrap().pictures, Some(PictureLimits::say()));
         assert!(c.queue.as_ref().is_some_and(|q| q.edit && q.send_now));
@@ -116,19 +120,19 @@ mod tests {
     #[test]
     fn a_manager_that_cant_type_takes_away_everything_typed() {
         let watch_only = SessionManagerRole { interrupt: true, ..Default::default() };
-        let c = compute(Some("claude"), Some(&claude_code()), Some(&watch_only), true, false);
+        let c = compute(Some("claude"), Some(&role(claude_code())), Some(&watch_only), true, false);
         assert_eq!(c.say, None);
         assert_eq!(c.queue, Some(QueueCapabilities { edit: false, send_now: false }), "still shown, not editable");
         assert!(c.interrupt, "ACP's session/cancel still stops it");
         assert!(!c.commands && !c.mcp);
         assert_eq!(c.prompts.unwrap().answer, None);
-        let none = compute(Some("claude"), Some(&claude_code()), None, true, false);
+        let none = compute(Some("claude"), Some(&role(claude_code())), None, true, false);
         assert!(!none.interrupt && none.say.is_none());
     }
 
     #[test]
     fn no_slash_commands_when_the_node_allows_none() {
-        assert!(!compute(Some("claude"), Some(&claude_code()), Some(&herdr()), false, false).commands);
+        assert!(!compute(Some("claude"), Some(&role(claude_code())), Some(&herdr()), false, false).commands);
     }
 
     #[test]
@@ -148,9 +152,35 @@ mod tests {
     fn a_plugins_declaration_counts_only_for_the_harnesses_it_speaks_for() {
         let role =
             HarnessRole { harnesses: vec!["pi".into()], capabilities: Some(claude_code()), ..Default::default() };
-        assert!(declared(Some(&role), Some("pi")).is_some());
-        assert!(declared(Some(&role), Some("claude")).is_none());
-        assert!(declared(None, Some("pi")).is_none());
+        assert!(speaking(Some(&role), Some("pi")).is_some());
+        assert!(speaking(Some(&role), Some("claude")).is_none());
+        assert!(speaking(None, Some("pi")).is_none());
+    }
+
+    #[test]
+    fn what_the_agents_api_takes_needs_no_keys() {
+        let pi = HarnessRole {
+            harnesses: vec!["pi".into()],
+            say: true,
+            answer: true,
+            capabilities: Some(SessionCapabilities {
+                say: Some(SayCapabilities { while_working: WhileWorking::Steer, multiline: true, pictures: None }),
+                prompts: Some(PromptCapabilities {
+                    kinds: vec![PromptKind::Question],
+                    answer: Some(AnswerCapabilities { other: true, ..Default::default() }),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let watch_only = SessionManagerRole::default();
+        let c = compute(Some("pi"), Some(&pi), Some(&watch_only), true, false);
+        assert_eq!(c.say.unwrap().while_working, WhileWorking::Steer);
+        assert!(c.prompts.unwrap().answer.is_some());
+        // Without the API, the same declaration needs a manager that types.
+        let typed = HarnessRole { say: false, answer: false, ..pi };
+        let c = compute(Some("pi"), Some(&typed), Some(&watch_only), true, false);
+        assert!(c.say.is_none() && c.prompts.unwrap().answer.is_none());
     }
 
     #[test]

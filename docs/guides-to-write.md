@@ -5,6 +5,14 @@ solved, and where the knowledge lives now. These become Fleetlayer's guides. The
 fleet of agents, not only Fleetlayer itself: Claude Code's permissions and hooks, accounts and sign-ins, session
 managers, machines that sleep.
 
+- **pi moved package, and its dialogs can be answered from outside.** pi 1.x is `@earendil-works/pi-coding-agent`;
+  `@mariozechner/pi-coding-agent` stopped at 0.73, so reading the old package's docs gives the wrong API. pi gives
+  every extension one shared `ctx.ui` object, and its dialogs (`select`, `confirm`, `input`) take an `AbortSignal`, so
+  an extension can wrap them to see another extension's choices and answer for the person (`ui_prompt_start` alone
+  carries only the kind and title). A person's message as their own user message is `pi.sendUserMessage(content)`,
+  with `deliverAs: "steer"` while pi works and image parts for pictures. Footgun for test extensions: a command named
+  like a built-in (`/name`) is skipped. Where it lives: `plugins/harness/shims/pi.ts`, `plugins/harness/e2e/pi/run`,
+  `docs/harnesses.md`.
 - **An app built for one harness breaks on the others.** A phone app or dashboard written against Claude Code offers
   Stop, Edit, Send now, pictures and prompt answers on every session, and gates new features on a node's version;
   pointed at pi, Codex or Gemini CLI, buttons fail or messages wait forever. Solved by `meta.capabilities` on every

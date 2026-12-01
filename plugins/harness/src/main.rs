@@ -83,23 +83,50 @@ impl Kind {
         }
     }
 
-    /// What the agent supports, as the node needs to know it. None of them takes a say yet: the node reads only
-    /// Claude Code's input box, so what's typed for a person can't be checked before Enter. Their prompts are
-    /// reported (pi's extension dialogs, OpenCode's permissions and questions, Gemini CLI's permission hook) and
-    /// answered in the terminal; the node's menu reading is Claude Code's.
+    /// What the agent supports, as the node needs to know it. pi takes a person's words (and pictures) through its
+    /// shim, steered into a running turn, and its shim answers its extensions' dialogs (a select or an input: a
+    /// question; a confirm: a permission). The others take no say yet (the node reads only Claude Code's input box,
+    /// so what's typed for a person can't be checked before Enter); their prompts are reported (OpenCode's
+    /// permissions and questions, Gemini CLI's permission hook) and answered in the terminal.
     fn capabilities(self) -> ext::SessionCapabilities {
+        let pi = self == Kind::Pi;
         let kinds = match self {
-            Kind::Pi => vec![PromptKind::Question],
-            Kind::Opencode => vec![PromptKind::Permission, PromptKind::Question],
+            Kind::Pi | Kind::Opencode => vec![PromptKind::Question, PromptKind::Permission],
             Kind::Gemini => vec![PromptKind::Permission],
             Kind::Cursor => vec![],
         };
         ext::SessionCapabilities {
+            say: pi.then(|| ext::SayCapabilities {
+                while_working: ext::WhileWorking::Steer,
+                multiline: true,
+                pictures: Some(ext::PictureLimits::say()),
+            }),
             interrupt: true,
-            prompts: (!kinds.is_empty()).then_some(ext::PromptCapabilities { kinds, answer: None }),
+            prompts: (!kinds.is_empty()).then(|| ext::PromptCapabilities {
+                kinds,
+                answer: pi.then(|| ext::AnswerCapabilities { other: true, ..Default::default() }),
+            }),
             transcript: true,
             ..Default::default()
         }
+    }
+
+    /// What one agent process supports when it's less than [`Kind::capabilities`]: a pi still running a shim from
+    /// before say and answer (no `ui` in its registration) takes neither, and one whose dialogs the shim couldn't
+    /// take over (`unwrappable`) shows their prompts without answering them.
+    fn narrowed(self, reg: &shim::Registration) -> Option<ext::SessionCapabilities> {
+        // `headless`: pi without a UI (print or JSON mode) shows no dialogs to answer.
+        if self != Kind::Pi || matches!(reg.ui.as_deref(), Some("wrapped" | "headless")) {
+            return None;
+        }
+        let mut c = self.capabilities();
+        if reg.ui.is_none() {
+            c.say = None;
+        }
+        if let Some(p) = c.prompts.as_mut() {
+            p.answer = None;
+        }
+        Some(c)
     }
 
     fn uses_shim(self) -> bool {
@@ -157,12 +184,14 @@ impl Plugin {
         if self.kind.uses_shim() {
             let prompts = self.prompts.lock().expect("prompts");
             for reg in shim::registrations(&s.state) {
+                let narrowed = self.kind.narrowed(&reg);
                 for sess in reg.sessions {
                     let meta = SessionMeta {
                         harness: harness.clone(),
                         address: reg.address.clone(),
                         deliverable: Some(true),
                         prompt: prompts.get(&sess.id).cloned().map(Some),
+                        capabilities: narrowed.clone(),
                         ..Default::default()
                     };
                     out.push(SessionInfo {
@@ -219,6 +248,42 @@ impl Plugin {
             Err(shim::DeliverError::NoChannel(m)) => Err(RpcError::new(code::NO_CHANNEL, m)),
             Err(shim::DeliverError::Failed(m)) => Err(RpcError::refused(m)),
         }
+    }
+
+    /// The shim process that runs `session` (pi), for a say or an answer through its own API.
+    fn shim_for(&self, session: &str, address: Option<&str>) -> Result<shim::Registration, RpcError> {
+        let s = self.s()?;
+        if self.kind != Kind::Pi {
+            return Err(RpcError::method_not_found("only pi's shim takes a say or an answer"));
+        }
+        let regs = shim::registrations(&s.state);
+        shim::find(&regs, session, address.filter(|a| !a.is_empty())).cloned().ok_or_else(|| {
+            RpcError::new(code::NO_CHANNEL, format!("no {} process has session {session}", self.kind.title()))
+        })
+    }
+
+    async fn say(&self, r: &ext::HarnessSay) -> Result<ext::HarnessSaid, RpcError> {
+        let reg = self.shim_for(&r.session_id, r.address.as_deref())?;
+        if reg.ui.is_none() {
+            return Err(RpcError::refused(
+                "this pi process runs Fleetlayer's older extension, which takes no message as the person: restart pi",
+            ));
+        }
+        let images: Vec<(String, String)> = r.images.iter().map(|i| (i.path.clone(), i.media_type.clone())).collect();
+        match shim::say(&reg, &r.session_id, &r.text, &images, r.message_id.as_deref()).await {
+            Ok(done) => Ok(ext::HarnessSaid { done }),
+            Err(e) => Err(shim_error(e)),
+        }
+    }
+
+    async fn answer(&self, r: &ext::HarnessAnswer) -> Result<(), RpcError> {
+        let reg = self.shim_for(&r.session_id, r.address.as_deref())?;
+        let answers = serde_json::to_value(&r.answers).map_err(|e| RpcError::internal(e.to_string()))?;
+        shim::answer(&reg, &r.session_id, &r.prompt, &answers).await.map_err(|e| match e {
+            // That prompt was answered in the terminal, or replaced, first.
+            shim::DeliverError::Gone(m) => RpcError::new(code::PROMPT_GONE, m),
+            e => shim_error(e),
+        })
     }
 
     /// The harness's own transcript file for a session, if it keeps one (OpenCode doesn't).
@@ -641,6 +706,19 @@ fn to_prompt(v: &Value, at: jiff::Timestamp) -> Option<BlockedPrompt> {
         "plan" => PromptKind::Plan,
         _ => PromptKind::Question,
     };
+    let options_of = |v: &Value| -> Vec<PromptOption> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| {
+                Some(PromptOption {
+                    n: u32::try_from(o["n"].as_u64()?).ok()?,
+                    label: o["label"].as_str()?.into(),
+                    description: o["description"].as_str().map(str::to_string),
+                })
+            })
+            .collect()
+    };
     let questions = v["questions"]
         .as_array()
         .into_iter()
@@ -649,21 +727,13 @@ fn to_prompt(v: &Value, at: jiff::Timestamp) -> Option<BlockedPrompt> {
             header: q["header"].as_str().unwrap_or("").into(),
             question: q["question"].as_str().unwrap_or("").into(),
             multi_select: q["multiSelect"].as_bool().unwrap_or(false),
-            options: q["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|o| {
-                    Some(PromptOption {
-                        n: u32::try_from(o["n"].as_u64()?).ok()?,
-                        label: o["label"].as_str()?.into(),
-                        description: o["description"].as_str().map(str::to_string),
-                    })
-                })
-                .collect(),
-            other: None,
+            options: options_of(&q["options"]),
+            // The option that takes free text (pi's input dialog: the only one).
+            other: q["other"].as_u64().and_then(|n| u32::try_from(n).ok()),
         })
         .collect();
+    // A permission's or a plan's choices, when the shim knows them (pi's confirm: Yes, No).
+    let options = options_of(&v["options"]);
     let tool = v
         .get("tool")
         .filter(|t| t.is_object())
@@ -676,8 +746,8 @@ fn to_prompt(v: &Value, at: jiff::Timestamp) -> Option<BlockedPrompt> {
         questions,
         tool,
         plan: v["plan"].as_str().map(str::to_string),
-        options: vec![],
-        options_from: None,
+        options_from: (!options.is_empty()).then(|| "hook".to_string()),
+        options,
     })
 }
 
@@ -708,8 +778,27 @@ fn prompt_update(peer: &Peer, session: &str, prompt: Option<BlockedPrompt>) {
     peer.notify(acp::method::SESSION_UPDATE, &n);
 }
 
+fn shim_error(e: shim::DeliverError) -> RpcError {
+    match e {
+        shim::DeliverError::Gone(m) => RpcError::not_here(m),
+        shim::DeliverError::NoChannel(m) => RpcError::new(code::NO_CHANNEL, m),
+        shim::DeliverError::Failed(m) => RpcError::refused(m),
+    }
+}
+
 fn report_status(plugin: &Plugin, peer: &Peer) {
-    let problem = plugin.problem.lock().expect("problem").clone();
+    let mut problem = plugin.problem.lock().expect("problem").clone();
+    // A pi whose dialogs the shim couldn't take over still runs, but its prompts can't be answered from elsewhere.
+    if problem.is_none() && plugin.kind == Kind::Pi {
+        let regs = plugin.s().map(|s| shim::registrations(&s.state)).unwrap_or_default();
+        if let Some(r) = regs.iter().find(|r| r.ui.as_deref() == Some("unwrappable")) {
+            problem = Some(format!(
+                "pi (process {}) doesn't let Fleetlayer's extension take over its dialogs, so their prompts show but \
+                 can't be answered from elsewhere: this pi version may need a newer Fleetlayer",
+                r.pid
+            ));
+        }
+    }
     let sessions = plugin.sessions().map(|s| s.len()).unwrap_or(0);
     peer.notify(ext::method::PLUGIN_STATUS, &PluginStatusReport { problem, detail: json!({"sessions": sessions}) });
 }
@@ -742,6 +831,7 @@ async fn follow_shims(plugin: Arc<Plugin>, peer: Peer) {
         let now: BTreeSet<String> = regs.iter().flat_map(|r| r.sessions.iter().map(|x| x.id.clone())).collect();
         if last.as_ref().is_some_and(|l| *l != now) {
             peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
+            report_status(&plugin, &peer);
         }
         last = Some(now);
         for reg in regs {
@@ -900,6 +990,9 @@ impl Handler for Shared {
                             prepare: true,
                             locate: true,
                             list: true,
+                            // pi's shim takes a person's words and answers its dialogs through pi's own API.
+                            say: kind == Kind::Pi,
+                            answer: kind == Kind::Pi,
                             capabilities: Some(kind.capabilities()),
                         }),
                         ..Default::default()
@@ -958,6 +1051,18 @@ impl Handler for Shared {
                 let what = if r.undo { "took back the folder's trust" } else { "got the folder ready" };
                 tracing::info!(cwd = %r.cwd, "{what} for {}", kind.title());
                 Ok(json!({"added": added}))
+            }
+            ext::method::HARNESS_SAY => {
+                let r: ext::HarnessSay = params(p)?;
+                let said = plugin.say(&r).await?;
+                tracing::info!(session = %r.session_id, done = %said.done, pictures = r.images.len(), "said as the person");
+                answer(&said)
+            }
+            ext::method::HARNESS_ANSWER => {
+                let r: ext::HarnessAnswer = params(p)?;
+                plugin.answer(&r).await?;
+                tracing::info!(session = %r.session_id, prompt = %r.prompt, "answered a prompt");
+                Ok(json!({}))
             }
             ext::method::HARNESS_LOCATE => {
                 let id =
@@ -1029,6 +1134,30 @@ mod tests {
     }
 
     #[test]
+    fn a_pi_takes_a_say_and_answers_unless_its_shim_is_older_or_couldnt_wrap_its_dialogs() {
+        let reg = |ui: Option<&str>| shim::Registration {
+            protocol: shim::PROTOCOL,
+            pid: 1,
+            socket: "/x.sock".into(),
+            address: None,
+            sessions: vec![],
+            ui: ui.map(str::to_string),
+        };
+        let full = Kind::Pi.capabilities();
+        let say = full.say.as_ref().unwrap();
+        assert_eq!((say.while_working, say.pictures.is_some()), (ext::WhileWorking::Steer, true));
+        assert!(full.prompts.as_ref().unwrap().answer.as_ref().is_some_and(|a| a.other && !a.multi_select));
+        assert_eq!(Kind::Pi.narrowed(&reg(Some("wrapped"))), None, "its role's say");
+        assert_eq!(Kind::Pi.narrowed(&reg(Some("headless"))), None);
+        let unwrappable = Kind::Pi.narrowed(&reg(Some("unwrappable"))).unwrap();
+        assert!(unwrappable.say.is_some() && unwrappable.prompts.unwrap().answer.is_none(), "shown, not answered");
+        let older = Kind::Pi.narrowed(&reg(None)).unwrap();
+        assert!(older.say.is_none() && older.prompts.unwrap().answer.is_none(), "an older shim takes neither");
+        assert_eq!(Kind::Opencode.narrowed(&reg(None)), None);
+        assert!(Kind::Opencode.capabilities().say.is_none());
+    }
+
+    #[test]
     fn shim_prompts_become_protocol_prompts() {
         let at = jiff::Timestamp::now();
         let p = to_prompt(
@@ -1046,6 +1175,23 @@ mod tests {
         assert_eq!(q.questions[0].options.len(), 2);
         assert!(q.questions[0].multi_select);
         assert!(to_prompt(&json!({"kind": "question"}), at).is_none(), "no id, no prompt");
+        // pi's confirm: a permission with its choices, known from the shim, not the screen.
+        let c = to_prompt(
+            &json!({"id": "ui-1", "kind": "permission", "tool": {"name": "Delete build?", "input": {"description": "rm -rf build"}},
+                "options": [{"n": 1, "label": "Yes"}, {"n": 2, "label": "No"}]}),
+            at,
+        )
+        .unwrap();
+        assert_eq!((c.options.len(), c.options_from.as_deref()), (2, Some("hook")));
+        // pi's input: free text is its one option.
+        let i = to_prompt(
+            &json!({"id": "ui-2", "kind": "question", "questions": [{"header": "", "question": "Name?",
+                "options": [{"n": 1, "label": "Type something"}], "other": 1}]}),
+            at,
+        )
+        .unwrap();
+        assert_eq!(i.questions[0].other, Some(1));
+        assert!(i.options_from.is_none());
     }
 
     fn plugin(kind: Kind, home: &Path) -> Plugin {

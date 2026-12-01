@@ -23,6 +23,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Talk to pi from the phone or a page, and answer its dialogs from anywhere.** A person's message goes into a pi
+  session through pi's own API, as their own message, with pictures attached as images, steered into the turn when
+  pi is working, without touching what's being typed in its terminal. The dialogs pi's extensions show (a choice, a
+  yes-or-no, a line of text) show with their choices and are answered from the phone, a page or `fleetlayer session
+  answer`; whichever answers first, Fleetlayer or the terminal, wins. Restart pi sessions once to load the updated
+  extension. Tested with pi 1.7.
+
 - **Each session says what Fleetlayer can do with it** (`capabilities` in its meta): whether a person's message can be
   typed in (several lines, pictures and their limits, queued or waiting while it works), its queue (Edit, Send now),
   Stop, the prompts it reports and whether they can be answered (several picks, several questions, free text), slash

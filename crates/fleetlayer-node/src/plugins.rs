@@ -121,6 +121,26 @@ impl PluginHandle {
         })
     }
 
+    /// A plugin for tests, running already: these roles, and `peer` its end of the connection.
+    #[cfg(test)]
+    pub fn running_for_test(name: &str, roles: Roles, peer: Peer) -> Arc<PluginHandle> {
+        let h = Self::new(PluginConfig {
+            name: name.into(),
+            command: "test".into(),
+            args: vec![],
+            config: Value::Null,
+            grants: vec![],
+            enabled: true,
+        });
+        {
+            let mut i = h.inner.try_lock().expect("a new plugin's lock");
+            i.roles = roles;
+            i.peer = Some(peer);
+            i.state = State::Running { since: Timestamp::now() };
+        }
+        h
+    }
+
     pub fn name(&self) -> &str {
         &self.config.name
     }

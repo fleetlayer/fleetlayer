@@ -38,7 +38,12 @@ Everything stays on the machine, under `~/.local/state/fleetlayer/harness/<harne
 
 - **pi and OpenCode:** each agent process writes `<pid>.json` (its sessions, its folder, the pane it runs in) and
   listens on `<pid>.sock` (0600). The plugin delivers a message there (`{"type":"deliver","sessionId","text"}`) and
-  follows what each session waits on (`{"type":"watch"}`). A registration whose process has gone is removed.
+  follows what each session waits on (`{"type":"watch"}`). A registration whose process has gone is removed. pi's
+  extension also takes a person's words and pictures as their own message (`{"type":"say","sessionId","text",
+  "images","messageId"}`, answered `said` or `steered`) and answers the dialog showing (`{"type":"answer",
+  "sessionId","prompt","answers"}`), and its registration says whether it took over pi's dialogs (`"ui":
+  "wrapped"`, `"unwrappable"` or `"headless"`): pi's dialogs are answered only when wrapped, and an unwrappable pi
+  shows as a problem in the plugin's status.
 - **Gemini CLI and Cursor:** each hook runs `fleetlayer-harness hook <harness>`, which adds the agent's process ID
   and pane to the event and passes it to `hooks.sock`, then exits 0 with no output (Cursor gets the empty answer it
   expects). In a herdr pane, Gemini CLI's hook also reports the session's state to herdr (`herdr pane report-agent

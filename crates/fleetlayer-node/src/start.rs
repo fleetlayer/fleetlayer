@@ -795,6 +795,7 @@ mod tests {
             },
             ended: None,
             merged: false,
+            declared: None,
         }
     }
 

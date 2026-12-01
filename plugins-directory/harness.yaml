@@ -27,6 +27,8 @@ security: >-
 docs: plugins/harness
 description: |
   One binary, one plugin per harness. pi and OpenCode take messages through their own API, so a message shows in the
-  person's tab without anything typed into it, and report permission prompts and questions as they happen. Gemini
+  person's tab without anything typed into it, and report permission prompts and questions as they happen. pi also
+  takes a person's message from the phone or a page (with pictures) and has its extensions' dialogs answered from
+  anywhere. Gemini
   CLI and Cursor report through their hooks, and messages to them are typed in. All four get transcripts in one shape,
   folder trust before a session starts there, and resume by session ID. Use it beside a session manager such as herdr.

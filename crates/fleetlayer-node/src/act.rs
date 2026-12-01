@@ -94,6 +94,10 @@ pub(crate) async fn here(
         _ => Some(hold_keys(node, &session.session_id, name).await?),
     };
     let session = node.registry.get(&session.session_id).await.unwrap_or(session);
+    // A say or an answer the agent's own API takes (pi's shim) goes there, not into the terminal.
+    if let Some(done) = through_harness(node, &session, &action, caller).await? {
+        return Ok(acted(node, &session, done));
+    }
     let manager = session
         .manager
         .clone()
@@ -316,6 +320,133 @@ pub(crate) async fn first_turn(node: &Node, session_id: &str, deadline: std::tim
 /// The command, trimmed, when it's one line starting with a slash command in `allowed` (arguments may follow).
 /// The turn an act starts: a person's when a signed-in person asked (`person:<handle>`), else a message from the
 /// session or service that did.
+/// What an act did, in the answer's shape.
+fn acted(node: &Node, session: &Session, done: &str) -> SessionActed {
+    SessionActed {
+        node: node.name.clone(),
+        session_id: session.session_id.clone(),
+        tab: session.tab().map(str::to_string),
+        done: done.into(),
+        text: None,
+        others: vec![],
+        left: vec![],
+        unknown: vec![],
+        with: vec![],
+        note: None,
+    }
+}
+
+/// The session's harness plugin and its role, when it speaks for the session's agent.
+async fn harness_of(node: &Node, session: &Session) -> Option<(fleetlayer_plugin::Peer, ext::HarnessRole)> {
+    let plugin = node.plugin(session.harness_plugin.as_deref()?)?;
+    let role = plugin.roles().await.harness?;
+    let harness = session.meta.harness.as_deref();
+    crate::capabilities::speaking(Some(&role), harness)?;
+    Some((plugin.peer().await?, role))
+}
+
+/// A person's say, or an answer, through the agent's own API when its harness plugin takes it (`say` or `answer` in
+/// its role): `Some(done)` when it went that way, `None` for the terminal's way. The same checks as typing it, less
+/// what only keys need: no input box to read, and a say while the agent works is steered into its turn.
+async fn through_harness(
+    node: &Node,
+    session: &Session,
+    action: &SessionAction,
+    caller: &str,
+) -> Result<Option<&'static str>, RpcError> {
+    let wants = match action {
+        SessionAction::Say { .. } => |r: &ext::HarnessRole| r.say,
+        SessionAction::Answer { .. } => |r: &ext::HarnessRole| r.answer,
+        _ => return Ok(None),
+    };
+    let Some((peer, _)) = harness_of(node, session).await.filter(|(_, r)| wants(r)) else { return Ok(None) };
+    let name = session.tab().unwrap_or(&session.session_id);
+    let harness = session.meta.harness.as_deref().unwrap_or("unknown");
+    let address = session.meta.address.clone();
+    match action {
+        SessionAction::Say { text, id, images } => {
+            let text = l::sayable_with(text, images.len()).map_err(RpcError::invalid_params)?;
+            let Some(can) = session.capabilities().say else {
+                return Err(RpcError::refused(format!(
+                    "{name} runs {harness}, which can't take a person's message now: use its terminal (fleetlayer attach)"
+                )));
+            };
+            if !images.is_empty() && can.pictures.is_none() {
+                return Err(RpcError::refused(format!("{name} runs {harness}, which doesn't take pictures here")));
+            }
+            if session.meta.status == Some(ext::Status::Blocked) || session.meta.blocked_prompt().is_some() {
+                return Err(why("prompt", busy(format!("{name} is waiting on a prompt: answer it first"))));
+            }
+            let (home, sid, mid, images) = (node.home.clone(), session.session_id.clone(), id.clone(), images.clone());
+            let paths = tokio::task::spawn_blocking(move || crate::inbox::write(&home, &sid, mid.as_deref(), &images))
+                .await
+                .map_err(|e| RpcError::internal(e.to_string()))?
+                .map_err(RpcError::invalid_params)?;
+            let images = paths
+                .iter()
+                .map(|p| ext::HarnessImage {
+                    path: p.to_string_lossy().into_owned(),
+                    media_type: match p.extension().and_then(|e| e.to_str()) {
+                        Some("png") => "image/png".into(),
+                        _ => "image/jpeg".into(),
+                    },
+                })
+                .collect();
+            node.registry.note_turn(&session.session_id, turn_for(caller, "typed", jiff::Timestamp::now())).await;
+            let req = ext::HarnessSay {
+                session_id: session.session_id.clone(),
+                address,
+                text: text.clone(),
+                images,
+                message_id: id.clone(),
+            };
+            let r = peer
+                .request_within::<_, ext::HarnessSaid>(ext::method::HARNESS_SAY, &req, Duration::from_secs(15))
+                .await;
+            let outcome = match &r {
+                Ok(s) if s.done == "steered" => "steered",
+                Ok(_) => "said",
+                Err(_) => "refused",
+            };
+            // Counted as the says.outcomes reading has them: a steered say waits for the turn, as a queued one does.
+            let counted = if outcome == "steered" { "queued" } else { outcome };
+            let reading = node.says.record(&session.session_id, session.tab(), counted, None);
+            crate::readings::publish(node, &json!({"readings": [reading]})).await;
+            tracing::info!(
+                session = %session.session_id, tab = ?session.tab(), %caller, outcome, pictures = paths.len(),
+                "a person's say, through {harness}'s own API"
+            );
+            r?;
+            Ok(Some(if outcome == "steered" { "steered" } else { "said" }))
+        }
+        SessionAction::Answer { prompt, answers } => {
+            let p = session.meta.blocked_prompt().filter(|p| &p.id == prompt).ok_or_else(gone)?;
+            if !session.capabilities().prompts.is_some_and(|c| c.answer.is_some()) {
+                return Err(RpcError::refused(format!(
+                    "Fleetlayer can't answer this {harness} session's prompts now; answer it in its terminal (fleetlayer attach)"
+                )));
+            }
+            if answers.len() != p.questions.len().max(1) {
+                return Err(RpcError::invalid_params(format!("{name}'s prompt takes one answer")));
+            }
+            node.registry.note_turn(&session.session_id, turn_for(caller, "answered", jiff::Timestamp::now())).await;
+            let req = ext::HarnessAnswer {
+                session_id: session.session_id.clone(),
+                address,
+                prompt: prompt.clone(),
+                answers: answers.clone(),
+            };
+            peer.request_within::<_, Value>(ext::method::HARNESS_ANSWER, &req, Duration::from_secs(15)).await?;
+            tracing::info!(
+                session = %session.session_id, tab = ?session.tab(), %caller, %prompt,
+                answers = %serde_json::to_string(answers).unwrap_or_default(), "answered a prompt through {harness}'s own API"
+            );
+            Ok(Some("answered"))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn turn_for(caller: &str, detail: &str, at: jiff::Timestamp) -> fleetlayer_protocol::ext::Turn {
     use fleetlayer_protocol::ext::{Turn, TurnCause};
     match caller.strip_prefix("person:") {
@@ -3186,6 +3317,186 @@ mod live_tests {
         assert!(!s.capabilities().interrupt);
         assert_eq!(interrupt(&node, &peer, &roles(), &s).await.unwrap_err().code, code::REFUSED);
         assert!(keys(&fake).is_empty());
+    }
+
+    // ---- A say and an answer through the agent's own API (pi's shim).
+
+    /// A harness plugin that records what it's asked and answers as pi's shim would.
+    #[derive(Default)]
+    struct FakePi {
+        asked: Mutex<Vec<(String, Value)>>,
+        /// The prompt it says is gone when answered.
+        gone: Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl Handler for FakePi {
+        async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+            self.asked.lock().unwrap().push((method.to_string(), p.clone()));
+            match method {
+                ext::method::HARNESS_SAY => Ok(json!({"done": "steered"})),
+                ext::method::HARNESS_ANSWER if self.gone.lock().unwrap().as_deref() == p["prompt"].as_str() => {
+                    Err(RpcError::new(code::PROMPT_GONE, "answered in the terminal first"))
+                }
+                ext::method::HARNESS_ANSWER => Ok(json!({})),
+                _ => Err(RpcError::method_not_found(method)),
+            }
+        }
+    }
+
+    fn pi_api() -> ext::HarnessRole {
+        let mut role = pi();
+        role.say = true;
+        role.answer = true;
+        let c = role.capabilities.as_mut().unwrap();
+        c.say = Some(ext::SayCapabilities {
+            while_working: ext::WhileWorking::Steer,
+            multiline: true,
+            pictures: Some(ext::PictureLimits::say()),
+        });
+        c.prompts = Some(ext::PromptCapabilities {
+            kinds: vec![ext::PromptKind::Question, ext::PromptKind::Permission],
+            answer: Some(ext::AnswerCapabilities { other: true, ..Default::default() }),
+        });
+        role
+    }
+
+    /// A node whose only plugin is pi's (no session manager at all), with session `s1` working.
+    async fn pi_setup() -> (Arc<Node>, Arc<FakePi>) {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakePi::default());
+        let (a, b) = tokio::io::duplex(1 << 20);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let (peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Quiet));
+        let _ = fleetlayer_plugin::connect(br, bw, fake.clone());
+        let roles = ext::Roles { harness: Some(pi_api()), ..Default::default() };
+        let plugin = crate::plugins::PluginHandle::running_for_test("pi", roles.clone(), peer);
+        let node = Node::for_test_with(d.path(), vec![plugin]);
+        std::mem::forget(d);
+        node.registry.set_roles("pi", roles);
+        let meta = SessionMeta {
+            harness: Some("pi".into()),
+            tab: Some("notes".into()),
+            status: Some(Status::Working),
+            ..Default::default()
+        };
+        let info = SessionInfo {
+            session_id: "s1".into(),
+            cwd: None,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
+        };
+        node.registry.replace("pi", Role::Harness, vec![info]).await;
+        (node, fake)
+    }
+
+    fn red_png() -> String {
+        use base64::Engine;
+        let img = image::RgbImage::from_pixel(2, 2, image::Rgb([255, 0, 0]));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(out)
+    }
+
+    #[tokio::test]
+    async fn a_persons_say_goes_through_pis_own_api_with_its_pictures_even_while_it_works() {
+        let (node, fake) = pi_setup().await;
+        let s = node.registry.get("s1").await.unwrap();
+        assert_eq!(s.capabilities().say.unwrap().while_working, ext::WhileWorking::Steer, "no keys needed");
+        let say = SessionAction::Say {
+            text: "look at this\nand this".into(),
+            id: Some("person:nathan/m-1".into()),
+            images: vec![l::SayImage { media_type: "image/png".into(), data: red_png() }],
+        };
+        let done = here(&node, "s1", say, "person:nathan").await.unwrap();
+        assert_eq!(done.done, "steered");
+        let asked = fake.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        let (method, p) = &asked[0];
+        assert_eq!(method, ext::method::HARNESS_SAY);
+        // The person's words exactly, with no line about pictures: they go as pictures.
+        assert_eq!(p["text"], "look at this\nand this");
+        assert_eq!(p["messageId"], "person:nathan/m-1");
+        assert_eq!(p["images"][0]["mediaType"], "image/png");
+        let path = std::path::PathBuf::from(p["images"][0]["path"].as_str().unwrap());
+        assert!(path.starts_with(node.home.join(".local/state/fleetlayer/inbox/s1")) && path.is_file(), "{path:?}");
+        let turn = node.registry.get("s1").await.unwrap().meta.turn.unwrap();
+        assert_eq!((turn.cause, turn.detail.as_deref()), (ext::TurnCause::Person, Some("typed")));
+    }
+
+    #[tokio::test]
+    async fn a_say_waits_while_pi_shows_a_prompt_and_nothing_is_sent() {
+        let (node, fake) = pi_setup().await;
+        let u = SessionInfoUpdate {
+            session_update: SessionInfoTag::SessionInfoUpdate,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(
+                meta_key::SESSION,
+                &SessionMeta { status: Some(Status::Blocked), ..Default::default() },
+            )),
+        };
+        node.registry.update("pi", "s1", &u).await;
+        let say = SessionAction::Say { text: "hi".into(), id: None, images: vec![] };
+        assert_eq!(here(&node, "s1", say, "person:nathan").await.unwrap_err().code, code::BUSY);
+        assert!(fake.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_prompt_is_answered_through_pis_own_api_only_while_it_shows() {
+        let (node, fake) = pi_setup().await;
+        let prompt = ext::BlockedPrompt {
+            id: "ui-1".into(),
+            kind: ext::PromptKind::Permission,
+            at: jiff::Timestamp::now(),
+            source: "hook".into(),
+            questions: vec![],
+            tool: None,
+            plan: None,
+            options: vec![
+                ext::PromptOption { n: 1, label: "Yes".into(), description: None },
+                ext::PromptOption { n: 2, label: "No".into(), description: None },
+            ],
+            options_from: Some("hook".into()),
+        };
+        let u = SessionInfoUpdate {
+            session_update: SessionInfoTag::SessionInfoUpdate,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(
+                meta_key::SESSION,
+                &SessionMeta { prompt: Some(Some(prompt)), status: Some(Status::Blocked), ..Default::default() },
+            )),
+        };
+        node.registry.update("pi", "s1", &u).await;
+        let yes = vec![ext::PromptAnswer { pick: Some(1), picks: vec![], text: None }];
+        let old = SessionAction::Answer { prompt: "ui-0".into(), answers: yes.clone() };
+        assert_eq!(here(&node, "s1", old, "person:nathan").await.unwrap_err().code, code::PROMPT_GONE);
+        assert!(fake.asked.lock().unwrap().is_empty(), "a prompt that isn't showing is never answered");
+        let done = here(
+            &node,
+            "s1",
+            SessionAction::Answer { prompt: "ui-1".into(), answers: yes.clone() },
+            "person:nathan",
+        )
+        .await
+        .unwrap();
+        assert_eq!(done.done, "answered");
+        let asked = fake.asked.lock().unwrap().clone();
+        assert_eq!(
+            (asked[0].0.as_str(), &asked[0].1["prompt"], &asked[0].1["answers"][0]["pick"]),
+            (ext::method::HARNESS_ANSWER, &json!("ui-1"), &json!(1))
+        );
+        // The terminal answered it first: the shim says so, and so does the node.
+        *fake.gone.lock().unwrap() = Some("ui-1".into());
+        let e = here(&node, "s1", SessionAction::Answer { prompt: "ui-1".into(), answers: yes }, "person:nathan")
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, code::PROMPT_GONE);
     }
 
     // ---- Taking a queued message back out (unqueue).

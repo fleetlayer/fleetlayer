@@ -49,6 +49,12 @@ pub mod method {
     /// Node → harness plugin: where a stored session worked, for resuming it by its ID alone. `{sessionId}` →
     /// `Located`; `-32002` when it doesn't know the session.
     pub const HARNESS_LOCATE: &str = "_fleetlayer.dev/harness/locate";
+    /// Node → harness plugin: a person's own words (and pictures) into a session through the agent's own API, as a
+    /// user message. `HarnessSay` → `HarnessSaid`. Asked only of a plugin whose harness role says `say`.
+    pub const HARNESS_SAY: &str = "_fleetlayer.dev/harness/say";
+    /// Node → harness plugin: answer the prompt a session shows through the agent's own API. `HarnessAnswer` → `{}`;
+    /// `-32015` when that prompt isn't showing any more. Asked only of a plugin whose harness role says `answer`.
+    pub const HARNESS_ANSWER: &str = "_fleetlayer.dev/harness/answer";
     /// Node → session manager: the command that streams one of its sessions' terminals in the terminal stream format
     /// (`docs/protocol.md`, "Terminals"). `TerminalCommandRequest` → `TerminalCommand`.
     pub const TERMINAL_COMMAND: &str = "_fleetlayer.dev/terminal/command";
@@ -272,6 +278,12 @@ pub struct HarnessRole {
     /// It answers `_fleetlayer.dev/harness/transcripts`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub list: bool,
+    /// It answers `_fleetlayer.dev/harness/say`: a person's words go in through the agent's API, not typed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub say: bool,
+    /// It answers `_fleetlayer.dev/harness/answer`: prompts are answered through the agent's API, not with keys.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer: bool,
     /// What its agent supports, for every harness it speaks for: the node publishes each session's
     /// [`SessionCapabilities`] from this, less what its session manager or the node itself can't do. Absent: the node
     /// uses what it knows of the harness by name (Claude Code's terminal; the interrupt key for the others).
@@ -429,6 +441,51 @@ pub struct Subagent {
     /// Its harness says it's done. One that isn't and hasn't grown for a while was most likely stopped.
     #[serde(default)]
     pub finished: bool,
+}
+
+/// `_fleetlayer.dev/harness/say`: what a person said, exactly as written, with the pictures the node wrote to the
+/// session's inbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessSay {
+    pub session_id: String,
+    /// The session manager's address for it, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<HarnessImage>,
+    /// The message's ID: a retry of the same message is taken once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessImage {
+    /// Absolute: a file in the session's inbox.
+    pub path: String,
+    pub media_type: String,
+}
+
+/// `_fleetlayer.dev/harness/say`'s answer: `said` (a new turn, or taken in at once), or `steered` (into the running
+/// turn).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessSaid {
+    pub done: String,
+}
+
+/// `_fleetlayer.dev/harness/answer`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessAnswer {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// The prompt's `id`.
+    pub prompt: String,
+    pub answers: Vec<PromptAnswer>,
 }
 
 /// `_fleetlayer.dev/harness/prepare`

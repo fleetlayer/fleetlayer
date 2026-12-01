@@ -33,6 +33,10 @@ pub struct Session {
     /// back a harness it lost is worth a warning.
     #[serde(skip)]
     pub merged: bool,
+    /// What its harness plugin says this session supports, when it says so per session (a pi still running an older
+    /// shim): narrower than its role's `capabilities`, which it then replaces.
+    #[serde(skip)]
+    pub declared: Option<ext::SessionCapabilities>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -273,9 +277,13 @@ impl Registry {
         let c = self.caps.lock().expect("caps");
         let harness = s.meta.harness.as_deref();
         let role = |p: &Option<String>| p.as_deref().and_then(|p| c.roles.get(p));
-        let declared = crate::capabilities::declared(role(&s.harness_plugin).and_then(|r| r.harness.as_ref()), harness);
+        let mut plugin =
+            crate::capabilities::speaking(role(&s.harness_plugin).and_then(|r| r.harness.as_ref()), harness).cloned();
+        if let (Some(p), Some(d)) = (plugin.as_mut(), s.declared.as_ref()) {
+            p.capabilities = Some(d.clone());
+        }
         let manager = role(&s.manager).and_then(|r| r.session_manager.as_ref());
-        s.meta.capabilities = Some(crate::capabilities::compute(harness, declared, manager, c.commands, c.mcp));
+        s.meta.capabilities = Some(crate::capabilities::compute(harness, plugin.as_ref(), manager, c.commands, c.mcp));
         s
     }
 
@@ -364,6 +372,7 @@ impl Registry {
                 meta: SessionMeta::default(),
                 ended: None,
                 merged: false,
+                declared: None,
             });
             match role {
                 Role::Manager => {
@@ -413,6 +422,7 @@ impl Registry {
                         repaired.push(info.session_id.clone());
                     }
                     entry.harness_plugin = Some(plugin.to_string());
+                    entry.declared = meta.capabilities.clone();
                     entry.meta.deliverable = meta.deliverable;
                     // The harness's list is the whole truth about its prompt: absent there means none now.
                     entry.meta.prompt = meta.prompt.clone().flatten().map(Some);
@@ -505,6 +515,7 @@ impl Registry {
                     meta: SessionMeta::default(),
                     ended: None,
                     merged: false,
+                    declared: None,
                 })
             }
             None => return false,
@@ -512,6 +523,12 @@ impl Registry {
         let mut meta = meta;
         if let Some(q) = meta.queued.as_mut() {
             self.label_queued(session_id, q);
+        }
+        // What the session supports is its harness plugin's to say; the node works out the rest (`finish`).
+        if let Some(c) = meta.capabilities.take()
+            && s.harness_plugin.as_deref() == Some(plugin)
+        {
+            s.declared = Some(c);
         }
         let incoming = meta.turn.take();
         s.meta.merge(&meta);

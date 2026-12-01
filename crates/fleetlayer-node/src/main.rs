@@ -134,6 +134,11 @@ pub struct Node {
 impl Node {
     /// A node for tests: no plugins and no control plane, its files under `home`.
     pub fn for_test(home: &std::path::Path) -> Arc<Node> {
+        Self::for_test_with(home, vec![])
+    }
+
+    /// The same with these plugins (`PluginHandle::running_for_test`).
+    pub fn for_test_with(home: &std::path::Path, plugins: Vec<Arc<PluginHandle>>) -> Arc<Node> {
         let key = age::x25519::Identity::generate();
         Arc::new(Node {
             name: "n".into(),
@@ -141,7 +146,7 @@ impl Node {
             user: "u".into(),
             home: home.into(),
             config_path: home.join("node.yaml"),
-            plugins: vec![],
+            plugins,
             registry: Default::default(),
             deliveries: Default::default(),
             link: Default::default(),

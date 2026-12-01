@@ -3,7 +3,14 @@
 //! the pane it runs in (`HERDR_PANE_ID`) and its socket `<pid>.sock`. The socket takes one JSON line:
 //!
 //! - `{"type":"deliver","sessionId","text"}` → `{"ok":true}`, or `{"ok":false,"code":"gone"|"failed","error"}`;
+//! - `{"type":"say","sessionId","text","images":[{"path","mediaType"}],"messageId"}` → `{"ok":true,"done":"said"|
+//!   "steered"}`: the person's own words (and pictures) as a user message, steered into a running turn (pi only);
+//! - `{"type":"answer","sessionId","prompt","answers":[{"pick"}|{"text"}]}` → `{"ok":true}`, or `"code":"gone"` when
+//!   that prompt isn't showing any more (pi only);
 //! - `{"type":"watch"}` → a `{"type":"state","sessions":[{"id","prompt"}]}` line now and on every change.
+//!
+//! pi's registration also says whether the shim could take over its dialogs (`"ui": "wrapped"` or `"unwrappable"`),
+//! which decides whether their prompts can be answered.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,6 +36,9 @@ pub struct Registration {
     pub address: Option<String>,
     #[serde(default)]
     pub sessions: Vec<ShimSession>,
+    /// pi: whether the shim took over its dialogs (`wrapped`), or couldn't on this pi version (`unwrappable`).
+    #[serde(default)]
+    pub ui: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -93,11 +103,38 @@ pub enum DeliverError {
 }
 
 pub async fn deliver(reg: &Registration, session: &str, text: &str) -> Result<(), DeliverError> {
+    request(reg, json!({"type": "deliver", "sessionId": session, "text": text})).await.map(|_| ())
+}
+
+/// The person's own words, and pictures (files the node wrote), as a user message in `session`: `said`, or
+/// `steered` into a running turn. `message_id` makes a retry of the same message a no-op.
+pub async fn say(
+    reg: &Registration,
+    session: &str,
+    text: &str,
+    images: &[(String, String)],
+    message_id: Option<&str>,
+) -> Result<String, DeliverError> {
+    let images: Vec<Value> = images.iter().map(|(path, media)| json!({"path": path, "mediaType": media})).collect();
+    let line = json!({"type": "say", "sessionId": session, "text": text, "images": images, "messageId": message_id});
+    let v = request(reg, line).await?;
+    Ok(v["done"].as_str().unwrap_or("said").to_string())
+}
+
+/// Answer the prompt `prompt` showing in `session`.
+pub async fn answer(reg: &Registration, session: &str, prompt: &str, answers: &Value) -> Result<(), DeliverError> {
+    request(reg, json!({"type": "answer", "sessionId": session, "prompt": prompt, "answers": answers}))
+        .await
+        .map(|_| ())
+}
+
+/// One request line to an agent's socket, and its answer when `ok`.
+async fn request(reg: &Registration, line: Value) -> Result<Value, DeliverError> {
     let go = async {
         let mut s = UnixStream::connect(&reg.socket)
             .await
             .map_err(|e| DeliverError::NoChannel(format!("can't reach the agent's socket: {e}")))?;
-        let mut line = json!({"type": "deliver", "sessionId": session, "text": text}).to_string();
+        let mut line = line.to_string();
         line.push('\n');
         s.write_all(line.as_bytes()).await.map_err(|e| DeliverError::NoChannel(e.to_string()))?;
         let mut answer = String::new();
@@ -108,7 +145,7 @@ pub async fn deliver(reg: &Registration, session: &str, text: &str) -> Result<()
         let v: Value = serde_json::from_str(&answer)
             .map_err(|_| DeliverError::Failed(format!("the agent answered {:?}", answer.trim())))?;
         if v["ok"] == true {
-            return Ok(());
+            return Ok(v);
         }
         let why = v["error"].as_str().unwrap_or("no reason given").to_string();
         Err(match v["code"].as_str() {
@@ -118,7 +155,7 @@ pub async fn deliver(reg: &Registration, session: &str, text: &str) -> Result<()
             _ => DeliverError::Failed(why),
         })
     };
-    // A delivery the agent took may still be answered late; the node reports a timeout as such, never as "not sent".
+    // A request the agent took may still be answered late; the node reports a timeout as such, never as "not sent".
     tokio::time::timeout(Duration::from_secs(10), go)
         .await
         .unwrap_or_else(|_| Err(DeliverError::Failed("the agent didn't answer within 10 seconds".into())))
@@ -195,6 +232,16 @@ mod tests {
                         Some("watch") => {
                             r#"{"type":"state","sessions":[{"id":"s1","prompt":{"id":"p","kind":"question"}},{"id":"s2","prompt":null}]}"#
                         }
+                        // A say carries the words, each picture's file and the message's ID.
+                        Some("say")
+                            if v["images"][0] == json!({"path": "/inbox/a.png", "mediaType": "image/png"})
+                                && v["messageId"] == "m1"
+                                && v["text"] == "look" =>
+                        {
+                            r#"{"ok":true,"done":"steered"}"#
+                        }
+                        Some("answer") if v["prompt"] == "p" && v["answers"][0]["pick"] == 2 => r#"{"ok":true}"#,
+                        Some("answer") => r#"{"ok":false,"code":"gone","error":"that prompt isn't showing"}"#,
                         _ if v["sessionId"] == "s1" => r#"{"ok":true}"#,
                         _ => r#"{"ok":false,"code":"gone","error":"another session now"}"#,
                     };
@@ -202,8 +249,12 @@ mod tests {
                 });
             }
         });
-        let reg = Registration { protocol: 1, pid: 1, socket: sock.clone(), address: None, sessions: vec![] };
+        let reg = Registration { protocol: 1, pid: 1, socket: sock.clone(), address: None, sessions: vec![], ui: None };
         assert_eq!(deliver(&reg, "s1", "hi").await, Ok(()));
+        let png = [("/inbox/a.png".to_string(), "image/png".to_string())];
+        assert_eq!(say(&reg, "s1", "look", &png, Some("m1")).await, Ok("steered".to_string()));
+        assert_eq!(answer(&reg, "s1", "p", &json!([{"pick": 2}])).await, Ok(()));
+        assert!(matches!(answer(&reg, "s1", "old", &json!([{"pick": 2}])).await, Err(DeliverError::Gone(_))));
         assert!(matches!(deliver(&reg, "s2", "hi").await, Err(DeliverError::Gone(_))));
         let mut seen = vec![];
         let _ = tokio::time::timeout(Duration::from_secs(2), watch(&sock, |s| seen = s)).await;

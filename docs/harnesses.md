@@ -16,7 +16,7 @@ two layers:
 |---|---|---|---|---|---|---|
 | **Claude Code** | its own messaging channel | yes | permission prompts, questions and plans, answered from anywhere | yes, with subagents | yes, `--model`, `--effort` | `fleetlayer-claude-code`, Claude Code's hooks |
 | **Codex** | typed in | yes | from the screen | summaries only | yes, `--model`, `--effort` | the session manager |
-| **pi** | its own API (`sendUserMessage`), steered into a running turn | yes | an extension's dialog | yes | yes, `--model`, `--effort` (pi's thinking level) | `fleetlayer-harness pi`, a pi extension |
+| **pi** | its own API (`sendUserMessage`), steered into a running turn | yes | an extension's dialogs (select, confirm, input), answered from anywhere | yes | yes, `--model`, `--effort` (pi's thinking level) | `fleetlayer-harness pi`, a pi extension |
 | **OpenCode** | its own API (`session.promptAsync`), shown in the TUI | yes | permissions and questions, with the command | yes | yes, `--model` | `fleetlayer-harness opencode`, an OpenCode plugin |
 | **Gemini CLI** | typed in, where herdr recognises it ([below](#how-each-is-reached)) | yes | permission prompts, with the command | yes | yes, `--model` | `fleetlayer-harness gemini`, Gemini CLI's hooks |
 | **Cursor's CLI** | typed in | yes | from the screen | yes | yes, `--model` | `fleetlayer-harness cursor`, Cursor's hooks |
@@ -25,16 +25,17 @@ two layers:
 
 "Status" is working, idle, done or blocked, from the session manager (herdr reads it off the screen or from the
 agent's own integration). Answering a blocked prompt from elsewhere (`fleetlayer session answer`) works for Claude
-Code today; for the others you see what it waits on and answer in the terminal, or from anywhere with `fleetlayer
-attach`.
+Code and pi today; for the others you see what it waits on and answer in the terminal, or from anywhere with
+`fleetlayer attach`.
 
 Each session says what Fleetlayer can do with it in its `capabilities` ([protocol](protocol.md#what-a-session-can-do-capabilities)):
 whether a person's message can be typed in (with several lines, with pictures, and what happens while it works), its
 queue, Stop, its prompts and whether they can be answered, slash commands, subagents, its transcript and the MCP
 tools. The node works it out from the harness plugin, the session manager and its own config, and the apps and the
-dashboard read it instead of assuming Claude Code. A person's message from the phone or a page is typed in only for
-Claude Code so far: the node reads only Claude Code's input box, so it can't check what it typed elsewhere before
-pressing Enter. In the other agents, type in the terminal or with `fleetlayer attach`.
+dashboard read it instead of assuming Claude Code. A person's message from the phone or a page reaches Claude Code
+(typed into its input box) and pi (through pi's own API, as the person's message, with its pictures attached). The
+node reads only Claude Code's input box, so it can't check what it would type into another agent before pressing
+Enter: in the others, type in the terminal or with `fleetlayer attach`.
 
 ### Typing ahead, Stop and Send now
 
@@ -47,7 +48,7 @@ idle. Send now presses Claude Code's send-now key.
 |---|---|---|---|---|---|
 | **Claude Code** | queued, taken in at the next tool result or the turn's end | Esc (`esc to interrupt`); what's queued is read at once | `ctrl+x ctrl+s` (also `ctrl+enter`): running work goes to the background | yes, from its transcript (`meta.queued`) | yes: Up takes the whole queue into the box, and the others are typed back in |
 | **Codex** | waits until idle (in its terminal, Enter steers it after the next tool call, Tab queues to the turn's end) | Esc (`esc to interrupt`); with a steer pending, Esc sends it at once | no key: Stop does it | not yet (its screen lists them) | no |
-| **pi** | its own API steers it (messages from sessions); a person's waits until idle | Esc (`esc to interrupt`); queued messages go back to its editor | none | not yet (its RPC mode has `queue_update`) | no |
+| **pi** | its own API steers it, a person's message too: taken in after the tool calls running now | Esc (`esc to interrupt`); queued messages go back to its editor | none | not yet (its RPC mode has `queue_update`) | no |
 | **OpenCode** | its own API (messages from sessions); a person's waits until idle | Esc twice (`esc interrupt`); queued prompts stay parked | none (Enter on an empty prompt steers the first queued one) | not yet (its `session.inbox.*` events) | no |
 | **Gemini CLI** | waits until idle (in its terminal, Enter queues) | Esc (`esc to cancel`); the queue is kept and sent when idle | none | not yet | no |
 | **Cursor, oh-my-pi** | waits until idle | Esc, where its screen offers it | none | no | no |
@@ -115,8 +116,17 @@ session's name and the session to resume. With herdr, the agent must be one herd
 
 **pi.** The plugin installs a small extension (`~/.pi/agent/extensions/fleetlayer.ts`). Inside each pi process it
 opens a Unix socket that only your user can use, and the plugin delivers a message through pi's
-`sendUserMessage`: as a new turn when pi is idle, steered into the turn when it's working. It also reports when an
-extension's dialog waits for an answer. Transcripts come from pi's own session files.
+`sendUserMessage`: as a new turn when pi is idle, steered into the turn when it's working. A person's message from the
+phone or a page goes the same way, as their own user message with any pictures attached as images (a retry of the same
+message is taken once), and doesn't touch what someone may be typing in pi's editor. The extension also takes over
+the dialogs pi's extensions show (`select`, `confirm`, `input`): each shows as a prompt with its choices (a confirm as
+a permission, Yes or No; an input takes free text), and an answer from Fleetlayer closes pi's dialog and hands the
+extension the choice, as picking it in the terminal would. Whichever answers first wins. An editor or custom screen
+shows as waiting, to answer in the terminal. If a pi version doesn't let the extension take over its dialogs, they
+still show, without choices, and the plugin's status says so. A pi started before the extension was updated takes
+neither until it restarts. Transcripts come from pi's own session files. Tested with pi 1.7
+(`@earendil-works/pi-coding-agent`; earlier releases were `@mariozechner/pi-coding-agent`), with an end-to-end check
+in `plugins/harness/e2e/pi/run`.
 
 **OpenCode.** The plugin installs an OpenCode plugin (`~/.config/opencode/plugins/fleetlayer.js`) that does the same
 inside each OpenCode process, through OpenCode's own `session.promptAsync`, so the message appears in the TUI like any

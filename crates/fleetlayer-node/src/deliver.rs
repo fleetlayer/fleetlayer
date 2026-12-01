@@ -302,6 +302,7 @@ mod tests {
             meta: Default::default(),
             ended: None,
             merged: false,
+            declared: None,
         }
     }
 
