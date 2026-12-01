@@ -1,4 +1,4 @@
-/* Hallmark · genre: modern-minimal · macrostructure: Product Tour (hero composite, bento of vignettes, dark product
+/* Hallmark · genre: modern-minimal · macrostructure: Product Tour (hero composite, three cards and three lines, dark product
  * band, trio, chips, install band) · theme: Cobalt · enrichment: real screenshots + HTML vignettes · nav: N1b ·
  * footer: Ft2 (columns, product + docs) · tone: technical, warm · anchor hue: cobalt 256
  * Hallmark · pre-emit critique: P4 H5 E4 S5 R4 V4 */
@@ -248,11 +248,7 @@ main > section {
   font-weight: 500;
 }
 .section-more a,
-.tile__link {
-  text-decoration: none;
-}
-.section-more a:hover,
-.tile__link:hover {
+.section-more a:hover {
   text-decoration: underline;
 }
 
@@ -335,48 +331,8 @@ main > section {
   width: 28%;
 }
 
-/* The gaps: what goes wrong, and what Fleetlayer does instead, each with a small picture of it working. */
 .gaps {
   padding-block: var(--space-3xl);
-}
-.bento {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-md);
-}
-.tile {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
-  padding: var(--space-xl);
-  background: var(--color-paper-2);
-  border: var(--rule-hair) solid var(--color-rule);
-  border-radius: var(--radius-lg);
-  min-width: 0;
-  transition: border-color var(--dur-base) var(--ease-out);
-}
-.tile:hover {
-  border-color: var(--color-rule-2);
-}
-.tile__was {
-  font-size: var(--text-sm);
-  color: var(--color-muted);
-  text-decoration: line-through;
-  text-decoration-color: var(--color-fail);
-  text-decoration-thickness: 1.5px;
-}
-.tile h3 {
-  font-size: var(--text-xl);
-  font-weight: 600;
-}
-.tile__link {
-  margin-top: auto;
-  padding-top: var(--space-sm);
-  font-size: var(--text-sm);
-  font-weight: 500;
 }
 .gaps__note {
   margin-top: var(--space-xl);
@@ -522,15 +478,6 @@ main > section {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--color-ink);
-}
-.v-group {
-  width: fit-content;
-  font-size: var(--text-xs);
-  border-left: 3px solid var(--color-accent);
-  background: var(--color-accent-wash);
-  color: var(--color-ink);
-  padding: var(--space-2xs) var(--space-sm);
-  border-radius: 0 4px 4px 0;
 }
 .vignette--page {
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
@@ -996,13 +943,6 @@ main > section {
   .foot__inner {
     padding-inline: var(--space-xl);
   }
-  .bento {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .tile--wide,
-  .tile--full {
-    grid-column: 1 / -1;
-  }
   .trio {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -1020,15 +960,6 @@ main > section {
     grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
     gap: var(--space-3xl);
     padding-block: var(--space-2xl) var(--space-3xl);
-  }
-  .bento {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .tile--wide {
-    grid-column: span 2;
-  }
-  .tile--full {
-    grid-column: 1 / -1;
   }
   .phone-band__inner {
     grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
@@ -1181,4 +1112,77 @@ main > section {
   top: 27%;
   height: 10%;
   border-radius: 0 2px 2px 0;
+}
+
+/* The gaps, simply: three cards with a picture each, then three plain lines. */
+.cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-lg);
+}
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  height: 100%;
+  padding: var(--space-lg);
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-lg);
+  color: var(--color-ink-2);
+  text-decoration: none;
+  transition: border-color var(--dur-base) var(--ease-out);
+}
+.card:hover {
+  border-color: var(--color-accent);
+}
+.card:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+.card .vignette {
+  margin: 0 0 var(--space-md);
+  min-height: 9.5rem;
+  align-content: center;
+}
+.card h3 {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+.minis {
+  list-style: none;
+  margin: var(--space-2xl) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-lg);
+}
+.minis li {
+  display: flex;
+  gap: var(--space-md);
+  align-items: flex-start;
+}
+.minis h3 {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+.minis h3 a {
+  color: var(--color-ink);
+  text-decoration: none;
+}
+.minis h3 a:hover {
+  color: var(--color-accent);
+}
+.minis p {
+  margin-top: var(--space-2xs);
+  font-size: var(--text-sm);
+}
+@media (min-width: 48rem) {
+  .cards,
+  .minis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }

@@ -26,7 +26,7 @@ const title = "Fleetlayer: manage your AI agents across every machine";
       </div>
       <p class="works">
         Works with <strong>herdr</strong>, <strong>tmux</strong> and <strong>Rex</strong>, and with Claude Code, Codex,
-        Gemini CLI, pi, OpenCode and Cursor's CLI.
+        Gemini CLI, pi, OpenCode and Cursor's CLI. Many more coming soon.
       </p>
     </div>
     <div class="stage">
@@ -46,83 +46,60 @@ const title = "Fleetlayer: manage your AI agents across every machine";
       </p>
     </header>
 
-    <ul class="bento">
-      <li class="tile tile--wide">
-        <p class="tile__was">Sessions on different machines can't talk to each other.</p>
-        <h3>Any agent messages any other, by name</h3>
-        <p>Claude Code or Codex, on the same machine or across the world. Each message arrives in the agent's own session, labelled with who sent it.</p>
-        <div class="vignette vignette--msg" aria-hidden="true">
-          <div class="v-chip"><span class="v-dot v-dot--busy"></span>infra@home</div>
-          <div class="v-line"><span>fleetlayer msg send</span></div>
-          <div class="v-chip"><span class="v-dot"></span>api@laptop</div>
-          <p class="v-bubble"><span class="v-from">infra (home) via Fleetlayer:</span> Staging is deployed. Your migration ran cleanly, so go ahead and merge.</p>
-        </div>
-        <a class="tile__link" href="/together/">How agents work together <span aria-hidden="true">→</span></a>
-      </li>
-
-      <li class="tile">
-        <p class="tile__was">A CI failure lands in your inbox, and you pass it on.</p>
-        <h3>CI results go to the agent that pushed</h3>
-        <p>It already knows the code, so it starts fixing while you're doing something else.</p>
-        <div class="vignette vignette--ci" aria-hidden="true">
-          <p class="v-run"><span class="v-x">✕</span> CI failed on <code>9f3e2a1</code></p>
-          <p class="v-arrow">to the session that pushed it</p>
-          <p class="v-chip"><span class="v-dot v-dot--busy"></span>api@laptop <span class="v-state">fixing</span></p>
-        </div>
-        <a class="tile__link" href="/together/#events">Events and webhooks <span aria-hidden="true">→</span></a>
-      </li>
-
-      <li class="tile">
-        <p class="tile__was">An account runs out halfway through a task.</p>
-        <h3>Every account's usage, in every session</h3>
-        <p>Year-long sign-ins for each of your Claude accounts reach every machine, sealed to that machine's key.</p>
-        <div class="vignette vignette--usage" aria-hidden="true">
-          <p class="v-meter"><span>work</span><span class="v-bar"><span style="--fill: 82%"></span></span><span>82%</span></p>
-          <p class="v-meter"><span>personal</span><span class="v-bar"><span style="--fill: 35%"></span></span><span>35%</span></p>
-          <p class="v-meter"><span>spare</span><span class="v-bar"><span style="--fill: 6%"></span></span><span>6%</span></p>
-        </div>
-        <a class="tile__link" href="/accounts/">Every machine and account <span aria-hidden="true">→</span></a>
-      </li>
-
-      <li class="tile">
-        <p class="tile__was">Your server's agent can't use the browser you're signed in to.</p>
-        <h3>Your signed-in browser, for agents anywhere</h3>
-        <p>Agents on any machine use the Chrome on your Mac, signed in as you, in background tabs that leave yours alone.</p>
-        <div class="vignette vignette--browser" aria-hidden="true">
-          <p class="v-cmd"><span class="v-dim">infra@home uses</span> browser@laptop</p>
-          <p class="v-group">Tab group “infra” <span class="v-dim">· in the background</span></p>
-        </div>
-        <a class="tile__link" href="/accounts/#browser">Share your browser <span aria-hidden="true">→</span></a>
-      </li>
-
-      <li class="tile">
-        <p class="tile__was">Your server's agent can't see the screenshot you just took.</p>
-        <h3>Your Mac's screenshots and downloads, for agents anywhere</h3>
-        <p>"Look at my latest screenshot" works from any machine, for the folders you choose to share.</p>
-        <div class="vignette vignette--files" aria-hidden="true">
-          <p class="v-cmd">laptop <span class="v-dim">· ~/Screenshots</span></p>
-          <p class="v-file"><span>Screenshot 14.02.11.png</span><span class="v-dim">just now</span></p>
-          <p class="v-file"><span>Screenshot 13.47.50.png</span><span class="v-dim">14 min</span></p>
-        </div>
-        <a class="tile__link" href="/accounts/#folders">Share folders <span aria-hidden="true">→</span></a>
-      </li>
-
-      <li class="tile tile--full">
-        <p class="tile__was">Artifacts only work for Claude, on one account.</p>
-        <h3>Pages and apps from any agent, with the agent on the page</h3>
-        <p>Agents write reports, mock-ups and small apps as plain folders. Fleetlayer hosts them behind your own sign-in, and you ask for changes in a chat on the page itself.</p>
-        <div class="vignette vignette--page" aria-hidden="true">
-          <div class="v-doc">
-            <p class="v-doc__title">Release QA, v0.4.22</p>
-            <span class="v-doc__line"></span><span class="v-doc__line v-doc__line--short"></span>
-            <span class="v-doc__img"></span>
+    <ul class="cards">
+      <li>
+        <a class="card" href="/together/">
+          <div class="vignette vignette--msg" aria-hidden="true">
+            <div class="v-chip"><span class="v-dot v-dot--busy"></span>infra@home</div>
+            <div class="v-line"></div>
+            <div class="v-chip"><span class="v-dot"></span>api@laptop</div>
+            <p class="v-bubble">Staging is deployed. Go ahead and merge.</p>
           </div>
-          <div class="v-chat">
-            <p class="v-chat__me">Add the dark-mode screenshots too.</p>
-            <p class="v-chat__agent">Done. They're under each light one now.</p>
+          <h3>Agents message each other</h3>
+          <p>Any session, on any machine, by name.</p>
+        </a>
+      </li>
+      <li>
+        <a class="card" href="/together/#events">
+          <div class="vignette vignette--ci" aria-hidden="true">
+            <p class="v-run"><span class="v-x">✕</span> CI failed on <code>9f3e2a1</code></p>
+            <p class="v-arrow">to the session that pushed it</p>
+            <p class="v-chip"><span class="v-dot v-dot--busy"></span>api@laptop <span class="v-state">fixing</span></p>
           </div>
-        </div>
-        <a class="tile__link" href="/pages/">Pages and apps <span aria-hidden="true">→</span></a>
+          <h3>CI results find their agent</h3>
+          <p>The session that pushed fixes it, without you passing it on.</p>
+        </a>
+      </li>
+      <li>
+        <a class="card" href="/pages/">
+          <div class="vignette vignette--page" aria-hidden="true">
+            <div class="v-doc">
+              <p class="v-doc__title">Release QA</p>
+              <span class="v-doc__line"></span><span class="v-doc__line v-doc__line--short"></span>
+            </div>
+            <div class="v-chat">
+              <p class="v-chat__me">Add dark mode too.</p>
+              <p class="v-chat__agent">Done.</p>
+            </div>
+          </div>
+          <h3>Pages you can talk back to</h3>
+          <p>Any agent publishes a page. You ask for changes on it.</p>
+        </a>
+      </li>
+    </ul>
+
+    <ul class="minis">
+      <li>
+        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19V9 M12 19V5 M19 19v-7" /></svg></span>
+        <div><h3><a href="/accounts/#claude-accounts">Every Claude account, everywhere</a></h3><p>Each account's usage, seen from every session.</p></div>
+      </li>
+      <li>
+        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M3 12h18 M12 3c3 3.5 3 14.5 0 18 M12 3c-3 3.5 -3 14.5 0 18" /></svg></span>
+        <div><h3><a href="/accounts/#browser">Your signed-in browser</a></h3><p>For agents on any machine, in background tabs.</p></div>
+      </li>
+      <li>
+        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z" /></svg></span>
+        <div><h3><a href="/accounts/#folders">Your Mac's files</a></h3><p>Screenshots and downloads, for agents anywhere.</p></div>
       </li>
     </ul>
     <p class="gaps__note">

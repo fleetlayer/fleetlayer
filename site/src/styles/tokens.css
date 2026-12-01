@@ -25,6 +25,7 @@
   --color-accent-wash: oklch(94% 0.03 256);
   --color-ok: oklch(55% 0.13 150);
   --color-fail: oklch(56% 0.19 25);
+  --color-on-fail: oklch(99% 0 0);
   --color-busy: oklch(70% 0.15 75);
 
   /* The one dark band, and code. */
