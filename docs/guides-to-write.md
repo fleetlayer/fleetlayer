@@ -17,6 +17,15 @@ managers, machines that sleep.
   every new TUI stops at "hooks need review" until a hook is trusted once; the daemon keeps threads loaded after their
   TUI closes; `codex app-server proxy` relays raw bytes, so a client must speak WebSocket itself. Where it lives:
   `plugins/harness/src/codex.rs`, `docs/harnesses.md` (Codex), `plugins/harness/e2e/codex/run`.
+- **Codex's subagents are threads of their own.** `spawn_agent` (the `multi_agent_v1` tool namespace in 0.172) makes
+  a child thread with its own rollout, whose first line names `parent_thread_id` (and `session_id` is the parent's);
+  the parent's rollout records the spawn as an `item_completed` `CollabAgentToolCall` with `receiver_thread_ids`,
+  `receiver_agents` (nicknames) and the task as `prompt`. The daemon also loads each child, and short-lived
+  `ephemeral` title threads, beside the person's: a client that lists every loaded thread shows them all as sessions.
+  `thread/list` with `sourceKinds: ["subAgentThreadSpawn"]` finds children too, but needs the daemon. A child's
+  approval reaches clients with the child's `threadId`. Agent IDs are UUIDs, so anything that expects hex-only agent
+  IDs (Claude Code's) drops them. Where it lives: `plugins/harness/src/codex.rs` (`spawned`, `child`),
+  `plugins/harness/e2e/codex/check.py`, `plugins/harness/e2e/fake-model.py` (`SPAWN:`).
 - **Codex has two queues that don't see each other.** Its daemon keeps a queue per thread (`thread/queue/add|list|
   update|reorder|delete|start`, `thread/queue/changed` carrying only the thread ID; experimental API, not in the
   generated schema; `add` needs a `clientUserMessageId`, `update` gives the item a new ID, `start` is refused while a

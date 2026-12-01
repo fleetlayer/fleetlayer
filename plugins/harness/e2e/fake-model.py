@@ -6,11 +6,14 @@ for pi and OpenCode, OpenAI's Responses API for Codex, and Gemini's generateCont
 POST /v1/chat/completions (streaming or not): answers "pong: <the last user text>". When the last user text contains
 `RUN: <command>`, it asks for the `bash` tool with that command instead (so a harness shows a permission prompt), and
 after the tool result it answers "ran it". When it contains `SLOW`, it waits 20 seconds before answering (so a test
-can deliver a message to a working session). GET /v1/models lists one model, `fake`.
+can deliver a message to a working session). For Codex, `SPAWN: <task>` calls its `spawn_agent` tool with that task
+(a subagent, whose own turn then answers "pong: <task>"). GET /v1/models lists one model, `fake`. With
+FAKE_DUMP_TOOLS=<file>, the tools of the latest request that offered any are written there.
 
 Usage: fake-model.py [port]  (default 18080, on 127.0.0.1)
 """
 import json
+import os
 import re
 import sys
 import time
@@ -105,12 +108,24 @@ class H(BaseHTTPRequestHandler):
                 text = "".join(p.get("text", "") for p in item.get("content", []) if isinstance(p, dict))
                 messages.append({"role": item.get("role", "user"), "content": text})
         tools = [t.get("name", "") for t in req.get("tools", []) if isinstance(t, dict)]
+        if os.environ.get("FAKE_DUMP_TOOLS") and req.get("tools"):
+            with open(os.environ["FAKE_DUMP_TOOLS"], "w") as f:
+                json.dump(req.get("tools", []), f, indent=1)
         shell = next((n for n in tools if n in ("exec_command", "shell", "local_shell")), None) or next(
             (n for n in tools if "exec" in n or "shell" in n), None)
-        r = reply_for(messages, bool(shell))
         now = int(time.time())
         rid = "resp_%d" % now
-        if r.get("tool"):
+        user = next((m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), "")
+        spawn = re.search(r"SPAWN: (.+)", user)
+        agents = any(t.get("name") == "multi_agent_v1" for t in req.get("tools", []) if isinstance(t, dict))
+        spawning = spawn and agents and messages and messages[-1].get("role") == "user"
+        r = {} if spawning else reply_for(messages, bool(shell))
+        if spawning:
+            # A subagent, through Codex's multi-agent tools: its task is the rest of the line.
+            item = {"type": "function_call", "id": "fc_%d" % now, "call_id": "call_%d" % now, "name": "spawn_agent",
+                    "namespace": "multi_agent_v1", "arguments": json.dumps({"message": spawn.group(1).strip()}),
+                    "status": "completed"}
+        elif r.get("tool"):
             args = json.loads(r["tool"]["arguments"])
             arguments = json.dumps({"cmd": args["command"], "command": ["bash", "-lc", args["command"]]})
             item = {"type": "function_call", "id": "fc_%d" % now, "call_id": "call_%d" % now, "name": shell,

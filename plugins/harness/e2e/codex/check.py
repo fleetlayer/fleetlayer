@@ -4,7 +4,8 @@ Part of Fleetlayer (Apache-2.0). Run by ./run, which starts the TUI and the fake
 It talks to the plugin as a node would (JSON-RPC lines on stdio) and drives the TUI through tmux: the thread is
 listed, a person's words with a picture go in, a say while Codex works is steered, what another client queues in the daemon shows and is sent now, a command approval shows with
 its choices and is answered from here, one the terminal answers first is gone, a prompt typed in the TUI is the
-person's turn, and the transcript is the rollout.
+person's turn, a spawned agent is listed under its session with its own transcript, and the transcript is the
+rollout.
 """
 import json, os, subprocess, sys, threading, time
 from daemon import Daemon
@@ -148,6 +149,25 @@ idle = wait_for(lambda: [x for x in call("session/list", {}).get("result", {}).g
 check("and the thread is idle again, well before the slow reply", bool(idle), screen()[-400:])
 r = call("_fleetlayer.dev/harness/interrupt", {"sessionId": sid})
 check("an idle thread has nothing to stop", r.get("error", {}).get("code") == -32012, r)
+
+# Subagents: one spawned through Codex's multi-agent tools is listed under its parent, never as a session of its own,
+# with its task and its own rollout, and finished once its turn ends.
+call("_fleetlayer.dev/harness/say", {"sessionId": sid, "text": "SPAWN: SLOW look around", "messageId": "m10"})
+subs = wait_for(lambda: call("_fleetlayer.dev/harness/subagents", {"sessionId": sid}).get("result", {}).get("subagents"), 15)
+check("a spawned agent is listed under its parent, with its task, while it works",
+      bool(subs) and len(subs) == 1 and subs[0].get("description") == "SLOW look around" and not subs[0].get("finished")
+      and subs[0].get("kind") and subs[0].get("startedAt"), subs)
+agent = subs[0]["agentId"] if subs else "none"
+ids = [x["sessionId"] for x in call("session/list", {}).get("result", {}).get("sessions", [])]
+check("and isn't a session of its own", agent not in ids and sid in ids, ids)
+r = call("_fleetlayer.dev/harness/transcript", {"sessionId": sid, "agentId": agent})
+check("its transcript is its own rollout", r.get("result", {}).get("path", "").endswith("-%s.jsonl" % agent), r)
+r = call("_fleetlayer.dev/harness/transcript", {"sessionId": agent, "agentId": agent})
+check("and isn't given as another session's subagent", "error" in r, r)
+listed_t = [t for t in call("_fleetlayer.dev/harness/transcripts", {}).get("result", {}).get("transcripts", []) if t.get("agentId") == agent]
+check("the transcripts list it under its parent", bool(listed_t) and listed_t[0]["sessionId"] == sid, listed_t)
+done = wait_for(lambda: [a for a in call("_fleetlayer.dev/harness/subagents", {"sessionId": sid}).get("result", {}).get("subagents", []) if a.get("finished")], 35)
+check("and it's finished once its turn ends", bool(done), call("_fleetlayer.dev/harness/subagents", {"sessionId": sid}))
 
 r = call("_fleetlayer.dev/harness/transcript", {"sessionId": sid})
 res = r.get("result", {})

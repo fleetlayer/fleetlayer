@@ -21,9 +21,9 @@ use crate::Node;
 /// One of this node's sessions' transcripts, the part `range` names.
 pub async fn read_here(node: &Node, name: &str, range: &TranscriptRange) -> Result<TranscriptChunk, RpcError> {
     if let Some(a) = &range.agent_id
-        && (!(1..=64).contains(&a.len()) || !a.bytes().all(|b| b.is_ascii_hexdigit()))
+        && !agent_id_ok(a)
     {
-        return Err(RpcError::invalid_params("an agent ID is hex digits"));
+        return Err(RpcError::invalid_params("an agent ID is hex digits, with dashes in a UUID (Codex's)"));
     }
     if range.subagents == Some(true) {
         return subagents_here(node, name).await;
@@ -330,9 +330,15 @@ async fn subagents_here(node: &Node, name: &str) -> Result<TranscriptChunk, RpcE
     })
 }
 
+/// A subagent's ID as harnesses make them: hex digits (Claude Code's), or a UUID's hex digits and dashes (Codex's child
+/// thread). Never anything that could name another folder.
+fn agent_id_ok(a: &str) -> bool {
+    (1..=64).contains(&a.len()) && a.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') && !a.starts_with('-')
+}
+
 /// A plugin's list of subagents as it leaves the node. Each one's words are redacted whole (`scrub`), then made one
 /// plain line and cut to a few words: cutting first could leave half a secret that no longer matches. An ID that
-/// isn't hex digits or a time that isn't one is dropped, and each ID is listed once.
+/// isn't hex digits (and dashes) or a time that isn't one is dropped, and each ID is listed once.
 fn tidy_subagents(list: Vec<ext::Subagent>, mut scrub: impl FnMut(&str) -> String) -> Vec<ext::Subagent> {
     let mut plain = |text: Option<String>| {
         let line: String = fleetlayer_protocol::plain::one_line(&scrub(&text?)).chars().take(200).collect();
@@ -342,8 +348,7 @@ fn tidy_subagents(list: Vec<ext::Subagent>, mut scrub: impl FnMut(&str) -> Strin
     let mut seen = std::collections::HashSet::new();
     let mut out = vec![];
     for mut agent in list.into_iter().take(2000) {
-        let id_ok = (1..=64).contains(&agent.agent_id.len()) && agent.agent_id.bytes().all(|b| b.is_ascii_hexdigit());
-        if !id_ok || !seen.insert(agent.agent_id.clone()) {
+        if !agent_id_ok(&agent.agent_id) || !seen.insert(agent.agent_id.clone()) {
             continue;
         }
         agent.description = plain(agent.description.take());
@@ -1376,9 +1381,15 @@ mod tests {
             agent("a9", "the same one again"),
             agent("../a9", "not an ID"),
             agent("b7", "Fix \u{202e}the\nbuild"),
+            // Codex's: a child thread's UUID.
+            agent("01a2306c-2e9f-7bf1-9261-6c23dd6f2ab7", "look around"),
+            agent("-rf", "not an ID"),
         ];
         let out = tidy_subagents(list, |text| text.replace(secret, "[redacted]"));
-        assert_eq!(out.iter().map(|a| a.agent_id.as_str()).collect::<Vec<_>>(), ["a9", "b7"]);
+        assert_eq!(
+            out.iter().map(|a| a.agent_id.as_str()).collect::<Vec<_>>(),
+            ["a9", "b7", "01a2306c-2e9f-7bf1-9261-6c23dd6f2ab7"]
+        );
         let all = serde_json::to_string(&out).unwrap();
         assert!(!all.contains("tok_"), "{all}");
         assert_eq!(out[0].description.as_ref().map(|d| d.chars().count()), Some(200));

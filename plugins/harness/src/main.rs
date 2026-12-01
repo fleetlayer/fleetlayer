@@ -123,6 +123,8 @@ impl Kind {
                 }),
             }),
             transcript: true,
+            // Codex: its spawned agents, from the rollouts (`_fleetlayer.dev/harness/subagents`).
+            subagents: self == Kind::Codex,
             ..Default::default()
         }
     }
@@ -465,6 +467,45 @@ impl Plugin {
         Ok(out)
     }
 
+    /// The subagents a Codex session spawned, from its rollout's spawns and each child's own rollout.
+    /// Each description is cut to `chars` characters.
+    fn codex_subagents(&self, id: &str, chars: usize) -> Result<Vec<ext::Subagent>, RpcError> {
+        check_id(id)?;
+        let unknown = || RpcError::new(code::UNKNOWN_SESSION, format!("no Codex session {id} here"));
+        let rollout = self.source(id).ok_or_else(unknown)?;
+        let rfc = |t: jiff::Timestamp| t.to_string();
+        Ok(codex::spawned(&rollout)
+            .into_iter()
+            .filter(|s| check_id(&s.id).is_ok())
+            .map(|s| {
+                let file = self.source(&s.id);
+                let child = file.as_deref().and_then(codex::child).unwrap_or_default();
+                let updated = file
+                    .as_deref()
+                    .and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
+                    .and_then(|t| jiff::Timestamp::try_from(t).ok());
+                ext::Subagent {
+                    description: s.prompt.map(|p| p.chars().take(chars).collect()),
+                    // Its role when it was given one, else the nickname Codex gave it.
+                    kind: child.role.or(s.nickname),
+                    started_at: codex::uuid7_time(&s.id).map(rfc),
+                    updated_at: updated.map(rfc),
+                    finished: child.finished,
+                    agent_id: s.id,
+                }
+            })
+            .collect())
+    }
+
+    /// A Codex subagent's own rollout, when it's one that session `id` spawned.
+    fn subagent_transcript(&self, id: &str, agent: &str) -> Result<PathBuf, RpcError> {
+        check_id(id)?;
+        check_id(agent)?;
+        self.source(agent)
+            .filter(|p| codex::parent_of(p).as_deref() == Some(id))
+            .ok_or_else(|| RpcError::new(code::UNKNOWN_SESSION, format!("no transcript for subagent {agent} of {id}")))
+    }
+
     /// Every transcript it knows, newest first, each in `fleetlayer-jsonl`.
     fn transcripts(&self) -> Result<Vec<TranscriptFile>, RpcError> {
         let s = self.s()?;
@@ -523,9 +564,15 @@ impl Plugin {
                 self.transcript(&id).map_err(drop)
             };
             if let Ok(path) = path {
+                // A Codex subagent's rollout is its parent's, under its own agentId.
+                let parent = if self.kind == Kind::Codex { codex::parent_of(&path) } else { None };
+                let (session_id, agent_id) = match parent {
+                    Some(p) if check_id(&p).is_ok() => (p, Some(id)),
+                    _ => (id, None),
+                };
                 out.push(TranscriptFile {
-                    session_id: id,
-                    agent_id: None,
+                    session_id,
+                    agent_id,
                     path: path.to_string_lossy().into_owned(),
                     format: self.kind.transcript_format().into(),
                 });
@@ -1300,17 +1347,37 @@ impl Handler for Shared {
             ext::method::HARNESS_TRANSCRIPT => {
                 let id =
                     p.get("sessionId").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("sessionId"))?;
-                if p.get("agentId").is_some_and(|a| !a.is_null()) {
-                    return Err(RpcError::new(
-                        code::UNKNOWN_SESSION,
-                        format!("{} has no subagent transcripts", kind.title()),
-                    ));
+                if let Some(agent) = p.get("agentId").filter(|a| !a.is_null()) {
+                    let agent = agent.as_str().ok_or_else(|| RpcError::invalid_params("agentId"))?.to_string();
+                    if kind != Kind::Codex {
+                        return Err(RpcError::new(
+                            code::UNKNOWN_SESSION,
+                            format!("{} has no subagent transcripts", kind.title()),
+                        ));
+                    }
+                    let (pl, id) = (plugin.clone(), id.to_string());
+                    let path = tokio::task::spawn_blocking(move || pl.subagent_transcript(&id, &agent))
+                        .await
+                        .map_err(|e| RpcError::internal(e.to_string()))??;
+                    return answer(&json!({"path": path, "format": kind.transcript_format()}));
                 }
                 let (pl, id) = (plugin.clone(), id.to_string());
                 let path = tokio::task::spawn_blocking(move || pl.transcript(&id))
                     .await
                     .map_err(|e| RpcError::internal(e.to_string()))??;
                 answer(&json!({"path": path, "format": kind.transcript_format()}))
+            }
+            ext::method::HARNESS_SUBAGENTS if kind == Kind::Codex => {
+                let id =
+                    p.get("sessionId").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("sessionId"))?;
+                // The most characters of each description the node wants (the protocol's `words`; it redacts, then
+                // cuts further).
+                let chars = p.get("words").and_then(Value::as_u64).map_or(4096, |w| w.min(4096) as usize);
+                let (pl, id) = (plugin.clone(), id.to_string());
+                let list = tokio::task::spawn_blocking(move || pl.codex_subagents(&id, chars))
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))??;
+                answer(&json!({"subagents": list}))
             }
             ext::method::HARNESS_TRANSCRIPTS => {
                 let pl = plugin.clone();

@@ -214,6 +214,9 @@ pub struct Thread {
     /// What waits in the daemon's queue for this thread (`thread/queue/list`): put there by a client (the Codex app,
     /// another tool), run in order once the turn ends. Never the TUI's Tab queue, which only the TUI holds.
     pub queued: Vec<Queued>,
+    /// The thread that spawned it, for a subagent: not a session of its own, and what it waits on shows on its
+    /// parent's session.
+    pub parent: Option<String>,
     pub last: std::time::Instant,
 }
 
@@ -263,8 +266,94 @@ impl Queued {
     }
 }
 
+/// A subagent a thread spawned, as its rollout records the spawn (`spawn_agent`'s `CollabAgentToolCall`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spawned {
+    /// The child thread's ID, which is the subagent's `agentId`.
+    pub id: String,
+    pub nickname: Option<String>,
+    /// What it was asked to do.
+    pub prompt: Option<String>,
+}
+
+/// The subagents a thread's rollout says it spawned, in order, each once.
+pub fn spawned(rollout: &Path) -> Vec<Spawned> {
+    use std::io::BufRead;
+    let Ok(f) = std::fs::File::open(rollout) else { return vec![] };
+    let mut out: Vec<Spawned> = vec![];
+    for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
+        // Cheap first: most lines aren't spawns.
+        if !line.contains("CollabAgentToolCall") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let item = &v["payload"]["item"];
+        if v["payload"]["type"] != "item_completed"
+            || item["type"] != "CollabAgentToolCall"
+            || item["tool"] != "spawn_agent"
+        {
+            continue;
+        }
+        let nicknames: HashMap<&str, &str> = item["receiver_agents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| Some((a["thread_id"].as_str()?, a["agent_nickname"].as_str()?)))
+            .collect();
+        for id in item["receiver_thread_ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if out.iter().any(|s| s.id == id) {
+                continue;
+            }
+            out.push(Spawned {
+                id: id.to_string(),
+                nickname: nicknames.get(id).map(|n| n.to_string()),
+                prompt: item["prompt"].as_str().map(str::to_string),
+            });
+        }
+    }
+    out
+}
+
+/// What a subagent's own rollout says of it: the thread that spawned it (`parent_thread_id` on its first line), its
+/// role when it has one, and whether its last turn has ended (a `task_complete` or `turn_aborted` after the last
+/// `task_started`).
+#[derive(Debug, Default, PartialEq)]
+pub struct Child {
+    pub parent: Option<String>,
+    pub role: Option<String>,
+    pub finished: bool,
+}
+
+pub fn child(rollout: &Path) -> Option<Child> {
+    use std::io::BufRead;
+    let mut lines = std::io::BufReader::new(std::fs::File::open(rollout).ok()?).lines().map_while(Result::ok);
+    let first: Value = serde_json::from_str(&lines.next()?).ok()?;
+    let meta = &first["payload"];
+    let mut c = Child {
+        parent: meta["parent_thread_id"].as_str().map(str::to_string),
+        role: meta["agent_role"].as_str().filter(|r| !r.is_empty()).map(str::to_string),
+        finished: false,
+    };
+    for line in lines {
+        for (mark, ended) in [("\"task_started\"", false), ("\"task_complete\"", true), ("\"turn_aborted\"", true)] {
+            if line.contains(mark) && line.contains("\"event_msg\"") {
+                c.finished = ended;
+            }
+        }
+    }
+    Some(c)
+}
+
+/// Whose subagent a rollout is: the spawning thread's ID from its first line, or None for a thread of its own.
+pub fn parent_of(rollout: &Path) -> Option<String> {
+    use std::io::BufRead;
+    let mut first = String::new();
+    std::io::BufReader::new(std::fs::File::open(rollout).ok()?).read_line(&mut first).ok()?;
+    serde_json::from_str::<Value>(&first).ok()?["payload"]["parent_thread_id"].as_str().map(str::to_string)
+}
+
 /// When a UUIDv7 (the daemon's queue IDs) was made: its first 48 bits are milliseconds since 1970.
-fn uuid7_time(id: &str) -> Option<jiff::Timestamp> {
+pub fn uuid7_time(id: &str) -> Option<jiff::Timestamp> {
     let hex: String = id.chars().filter(|c| *c != '-').collect();
     if hex.len() != 32 || hex.as_bytes()[12] != b'7' {
         return None;
@@ -325,6 +414,8 @@ impl Default for Usage {
 #[derive(Default)]
 pub struct Follower {
     pub threads: Mutex<HashMap<String, Thread>>,
+    /// Loaded threads that are no one's session: the daemon's own short-lived ones (a title's, `ephemeral`).
+    ignored: Mutex<std::collections::HashSet<String>>,
     client: Mutex<Option<Client>>,
     usage: Mutex<Usage>,
 }
@@ -344,6 +435,7 @@ impl Follower {
         let threads = self.threads.lock().expect("threads");
         let mut out: Vec<(String, Thread)> = threads
             .iter()
+            .filter(|(_, t)| t.parent.is_none())
             .filter(|(_, t)| t.waiting.is_some() || t.status == Status::Working || t.last.elapsed() < QUIET_FOR)
             .map(|(id, t)| (id.clone(), t.clone()))
             .collect();
@@ -618,15 +710,22 @@ impl Follower {
             let before = threads.len();
             threads.retain(|id, _| loaded.contains(id));
             changed |= threads.len() != before;
+            self.ignored.lock().expect("ignored").retain(|id| loaded.contains(id));
         }
         for id in loaded {
-            if self.threads.lock().expect("threads").contains_key(&id) {
+            if self.threads.lock().expect("threads").contains_key(&id)
+                || self.ignored.lock().expect("ignored").contains(&id)
+            {
                 continue;
             }
             let Ok(r) = client.call("thread/resume", json!({"threadId": id, "excludeTurns": true})).await else {
                 continue;
             };
             let thread = &r["thread"];
+            if thread["ephemeral"] == true {
+                self.ignored.lock().expect("ignored").insert(id);
+                continue;
+            }
             let updated = thread["updatedAt"].as_i64().unwrap_or(0);
             let age = jiff::Timestamp::now().as_second().saturating_sub(updated).max(0) as u64;
             let last =
@@ -642,6 +741,7 @@ impl Follower {
                 waiting: None,
                 turn: None,
                 queued: vec![],
+                parent: thread["parentThreadId"].as_str().map(str::to_string),
                 last,
             };
             self.threads.lock().expect("threads").insert(id.clone(), t);
@@ -657,6 +757,8 @@ impl Follower {
         match msg {
             Incoming::Request { id, method, params } => {
                 let Some(thread) = params["threadId"].as_str().map(str::to_string) else { return vec![] };
+                // A subagent's approval shows on the session that spawned it.
+                let thread = threads.get(&thread).and_then(|t| t.parent.clone()).unwrap_or(thread);
                 let Some(t) = threads.get_mut(&thread) else { return vec![] };
                 let Some(prompt) = prompt_of(&id, &method, &params) else { return vec![] };
                 t.waiting = Some(Waiting { request: id, method, params, prompt });
@@ -674,6 +776,11 @@ impl Follower {
                 if method == "thread/started" {
                     return vec![Change::Sessions]; // picked up on the next tick, once it can be subscribed to
                 }
+                // A subagent's prompt was answered: it showed on its parent's session.
+                let thread = match threads.get(&thread).and_then(|t| t.parent.clone()) {
+                    Some(parent) if method == "serverRequest/resolved" => parent,
+                    _ => thread,
+                };
                 let Some(t) = threads.get_mut(&thread) else { return vec![] };
                 t.last = std::time::Instant::now();
                 match method.as_str() {
@@ -1037,6 +1144,7 @@ mod tests {
             waiting: None,
             turn: None,
             queued: vec![],
+            parent: None,
             last: std::time::Instant::now(),
         };
         f.threads.lock().unwrap().insert("t".into(), t);
@@ -1152,6 +1260,81 @@ mod tests {
         );
     }
 
+    /// Lines as Codex 0.172 writes them (cut to the fields read), from a real run with a spawned agent.
+    const PARENT: &str = r#"{"timestamp":"2026-12-01T07:05:00.554Z","type":"session_meta","payload":{"session_id":"01a2306b-baa3-71e2-85f1-bcac9487df7f","id":"01a2306b-baa3-71e2-85f1-bcac9487df7f","cwd":"/w","source":"vscode","thread_source":"user"}}
+{"timestamp":"2026-12-01T07:05:25.909Z","type":"response_item","payload":{"type":"function_call","name":"spawn_agent","namespace":"multi_agent_v1","arguments":"{\"message\": \"look around\"}","call_id":"call_1"}}
+{"timestamp":"2026-12-01T07:05:26.181Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"01a2306b-baa3-71e2-85f1-bcac9487df7f","item":{"type":"CollabAgentToolCall","id":"call_1","tool":"spawn_agent","status":"completed","sender_thread_id":"01a2306b-baa3-71e2-85f1-bcac9487df7f","receiver_thread_ids":["01a2306c-2e9f-7bf1-9261-6c23dd6f2ab7"],"receiver_agents":[{"thread_id":"01a2306c-2e9f-7bf1-9261-6c23dd6f2ab7","agent_nickname":"Sagan"}],"prompt":"look around","agents_states":{"01a2306c-2e9f-7bf1-9261-6c23dd6f2ab7":"pending_init"}}}}
+{"timestamp":"2026-12-01T07:05:40.000Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"01a2306b-baa3-71e2-85f1-bcac9487df7f","item":{"type":"CollabAgentToolCall","id":"call_2","tool":"wait_agent","status":"completed","sender_thread_id":"01a2306b-baa3-71e2-85f1-bcac9487df7f","receiver_thread_ids":["01a2306c-2e9f-7bf1-9261-6c23dd6f2ab7"],"prompt":null,"agents_states":{}}}}
+"#;
+    const CHILD: &str = r#"{"timestamp":"2026-12-01T07:05:26.180Z","type":"session_meta","payload":{"session_id":"01a2306b-baa3-71e2-85f1-bcac9487df7f","id":"01a2306c-2e9f-7bf1-9261-6c23dd6f2ab7","parent_thread_id":"01a2306b-baa3-71e2-85f1-bcac9487df7f","source":{"subagent":{"thread_spawn":{"parent_thread_id":"01a2306b-baa3-71e2-85f1-bcac9487df7f","depth":1,"agent_nickname":"Sagan","agent_role":null}}},"thread_source":"subagent","agent_nickname":"Sagan"}}
+{"timestamp":"2026-12-01T07:05:26.200Z","type":"event_msg","payload":{"type":"task_started","turn_id":"u1"}}
+{"timestamp":"2026-12-01T07:05:46.300Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"pong: look around"}]}}
+"#;
+
+    #[test]
+    fn a_rollouts_spawns_name_each_child_once_with_its_task_and_nickname() {
+        let d = tempfile::tempdir().unwrap();
+        let (parent, child_file) = (d.path().join("p.jsonl"), d.path().join("c.jsonl"));
+        std::fs::write(&parent, PARENT).unwrap();
+        // A wait on the same child doesn't make a second one.
+        assert_eq!(
+            spawned(&parent),
+            [Spawned {
+                id: "01a2306c-2e9f-7bf1-9261-6c23dd6f2ab7".into(),
+                nickname: Some("Sagan".into()),
+                prompt: Some("look around".into()),
+            }]
+        );
+        std::fs::write(&child_file, CHILD).unwrap();
+        let c = child(&child_file).unwrap();
+        assert_eq!(
+            (c.parent.as_deref(), c.role, c.finished),
+            (Some("01a2306b-baa3-71e2-85f1-bcac9487df7f"), None, false)
+        );
+        // Its turn ended: finished.
+        let done = r#"{"timestamp":"2026-12-01T07:05:46.400Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"u1"}}"#;
+        std::fs::write(&child_file, format!("{CHILD}{done}\n")).unwrap();
+        assert!(child(&child_file).unwrap().finished);
+        // A thread of its own has no parent.
+        assert_eq!(parent_of(&parent), None);
+        assert_eq!(parent_of(&child_file).as_deref(), Some("01a2306b-baa3-71e2-85f1-bcac9487df7f"));
+    }
+
+    #[test]
+    fn a_subagents_thread_isnt_a_session_and_its_approval_shows_on_its_parent() {
+        let f = Follower::default();
+        let thread = |parent: Option<&str>| Thread {
+            cwd: None,
+            name: None,
+            path: None,
+            model: None,
+            tokens: None,
+            status: Status::Working,
+            turn_id: None,
+            waiting: None,
+            turn: None,
+            queued: vec![],
+            parent: parent.map(str::to_string),
+            last: std::time::Instant::now(),
+        };
+        f.threads.lock().unwrap().insert("p".into(), thread(None));
+        f.threads.lock().unwrap().insert("c".into(), thread(Some("p")));
+        assert_eq!(f.listed().iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["p"]);
+        let ask = Incoming::Request {
+            id: json!(7),
+            method: "item/commandExecution/requestApproval".into(),
+            params: json!({"threadId": "c", "turnId": "u", "itemId": "i", "command": "touch x"}),
+        };
+        assert_eq!(f.take(ask), [Change::Prompt("p".into())]);
+        assert!(f.threads.lock().unwrap()["p"].waiting.is_some());
+        let resolved = Incoming::Notification {
+            method: "serverRequest/resolved".into(),
+            params: json!({"threadId": "c", "requestId": 7}),
+        };
+        assert_eq!(f.take(resolved), [Change::Prompt("p".into())]);
+        assert!(f.threads.lock().unwrap()["p"].waiting.is_none());
+    }
+
     #[test]
     fn a_daemon_of_another_user_is_never_reached() {
         let d = tempfile::tempdir().unwrap();
@@ -1239,6 +1422,7 @@ mod tests {
             waiting: None,
             turn: None,
             queued: vec![],
+            parent: None,
             last: std::time::Instant::now(),
         };
         f.threads.lock().unwrap().insert("t".into(), t);

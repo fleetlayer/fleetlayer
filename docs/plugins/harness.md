@@ -52,6 +52,11 @@ Everything stays on the machine, under `~/.local/state/fleetlayer/harness/<harne
   send now takes each item out and steers it in, starting a turn with it if the turn ended, and puts it back at the
   head if neither works), says through `turn/start` and `turn/steer`, and creates a start's thread
   (`thread/start` with Fleetlayer's MCP server, `thread/name/set`), starting the daemon first when no Codex runs.
+  Its subagents (child threads spawned with `spawn_agent`) are read from the rollouts, so they're there with no
+  daemon too: the parent's `CollabAgentToolCall` spawns give each one's task and nickname, and the child's own rollout
+  (`parent_thread_id` on its first line) its transcript and whether its last turn ended. A child thread is never a
+  session of its own, and an approval it asks for shows on its parent's session. The daemon's short-lived threads (a
+  title's, `ephemeral`) are left alone.
 - **Gemini CLI and Cursor:** each hook runs `fleetlayer-harness hook <harness>`, which adds the agent's process ID
   and pane to the event and passes it to `hooks.sock`, then exits 0 with no output (Cursor gets the empty answer it
   expects). In a herdr pane, Gemini CLI's hook also reports the session's state to herdr (`herdr pane report-agent
@@ -98,4 +103,4 @@ comes from `opencode export` (at most once every five seconds). Search covers th
   listed, with its status and prompts, but herdr won't type into it ([Harnesses](../harnesses.md#how-each-is-reached)).
 - Cursor's transcript format isn't documented: lines that don't look like a user or assistant turn are left out of
   the copy.
-- Subagents' transcripts aren't listed.
+- Subagents' transcripts are listed only for Codex.

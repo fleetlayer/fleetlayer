@@ -33,6 +33,10 @@ Most releases need only the installer or a node's own update. These need more, o
   moved here from Capacity (`/capacity?tag=` links go to `/usage?tag=`). Capacity now shows only machines and queues.
 - **`fleetlayer-dashboard demo --frozen`** stops the made-up fleet's clock, so its pages look the same on every run
   (for comparing screenshots between versions); `--listen` picks another port.
+- **Codex's subagents.** The agents a Codex session spawns are listed under it, with their task and whether they've
+  finished, and each one's transcript can be read (`--agent <id>`, the app's subagents list); they're searched with
+  their session's transcripts. They no longer show as sessions of their own, and an approval one asks for shows on
+  its session. Codex's short-lived title threads no longer show as sessions either.
 - **`chat: off` in a page's frontmatter** (`<meta name="fleetlayer-chat" content="off">` in a mock-up) says it has no
   chat on purpose, so the page no longer lists "Nobody can chat about this page" as a problem.
 - **Tag a person in a page's chat.** A message that starts with `@david` is for David: he's told (by a Slack direct
