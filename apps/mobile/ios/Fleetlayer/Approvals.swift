@@ -22,6 +22,8 @@ struct Enrolment: Codable, Equatable {
 @Observable final class Approvals {
     private(set) var enrolment: Enrolment?
     private(set) var pending: [ListedApproval] = []
+    /// The person's approving devices, read while Settings shows them.
+    private(set) var devices: [ApproverKey] = []
     /// Why the phone has to be set up again, when the control plane stopped taking its key.
     private(set) var ended: String?
     /// True while the Approvals tab is on screen: the list is read every few seconds then, and rarely otherwise.
@@ -33,6 +35,7 @@ struct Enrolment: Codable, Equatable {
     private let keys: ApproverKeys
     private let scope: String
     private let fleet: URL
+    private let handle: String
     private var following: Task<Void, Never>?
 
     init(_ account: Account, client: Client<Network>) {
@@ -40,6 +43,7 @@ struct Enrolment: Codable, Equatable {
         keys = Approvals.keys(of: account)
         scope = account.scope
         fleet = account.address
+        handle = account.handle
         #if DEBUG
             // The made-up fleet starts from nothing each time.
             if Demo.on {
@@ -107,6 +111,25 @@ struct Enrolment: Codable, Equatable {
         }
     }
 
+    /// Reads the person's approving devices: this phone's and the others'.
+    func readDevices() async {
+        guard let all = try? await client.approverKeys() else { return }
+        let mine = all.filter { $0.handle == handle }
+        if mine != devices { devices = mine }
+    }
+
+    /// This phone's key as the control plane lists it.
+    var listed: ApproverKey? { devices.first { $0.id == enrolment?.key } }
+    /// Whether another device of the person's already approves: a new one then needs its yes too.
+    var hasAnother: Bool { devices.contains { $0.isActive && $0.id != enrolment?.key } }
+
+    /// Takes another of the person's devices off their account.
+    func remove(_ device: ApproverKey) async {
+        guard device.id != enrolment?.key else { return await remove() }
+        try? await client.removeApproverKey(device.id)
+        await readDevices()
+    }
+
     private func drop(_ why: String?) {
         following?.cancel()
         keys.remove()
@@ -160,7 +183,13 @@ struct ApprovalsView: View {
                 NavigationLink(value: row.id) {
                     VStack(alignment: .leading, spacing: Measure.lineGap(false)) {
                         Text(row.line).font(Measure.name(false)).lineLimit(3)
-                        Text(row.from).font(Measure.detail(false)).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text(row.from)
+                            if row.strong == true {
+                                Image(systemName: "lock.fill").imageScale(.small).accessibilityLabel("Needs you in person")
+                            }
+                        }
+                        .font(Measure.detail(false)).foregroundStyle(.secondary)
                     }
                     .padding(.vertical, Measure.rowPadding(false))
                 }
@@ -259,6 +288,7 @@ struct ApprovalView: View {
         defer { busy = false }
         do {
             _ = try await approver.decide(shown, approve: approve, reason: shown.reason())
+            if shown.request.enrols != nil { Task { await model.approvals?.readDevices() } }
             gone()
         } catch ApproverKeyError.cancelled {
             return
@@ -278,6 +308,9 @@ struct ApproverSettings: View {
     @Environment(\.webAuthenticationSession) private var web
     @State private var busy = false
     @State private var problem: String?
+    /// True once the sign-in page has been shown for this key: what's left then may be another device's yes.
+    @State private var confirmed = false
+    @State private var removing: ApproverKey?
 
     var body: some View {
         Form {
@@ -286,7 +319,15 @@ struct ApproverSettings: View {
                     LabeledContent("Approves", value: enrolment.signFingerprint)
                     LabeledContent("Reads", value: enrolment.readFingerprint)
                 } footer: {
-                    if !enrolment.active { Text("On the sign-in page, confirm with your passkey, then check it shows these two fingerprints and tap These match.") }
+                    if !enrolment.active {
+                        if confirmed, model.approvals?.hasAnother == true {
+                            Text("Now approve it on a device that already approves.")
+                        } else {
+                            Text("On the sign-in page, confirm with your passkey, then check it shows these two fingerprints and tap These match.")
+                        }
+                    } else if let from = model.approvals?.listed?.approvesFrom() {
+                        Text("Approves from \(from.formatted(date: .omitted, time: .shortened)). It can refuse now.")
+                    }
                 }
                 .monospaced()
                 if !enrolment.active {
@@ -296,6 +337,20 @@ struct ApproverSettings: View {
                 }
                 Section {
                     Button("Remove from this phone", role: .destructive) { Task { await model.approvals?.remove() } }
+                }
+                let others = (model.approvals?.devices ?? []).filter { $0.id != enrolment.key }
+                if !others.isEmpty {
+                    Section("Your other devices") {
+                        ForEach(others) { device in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(device.name)
+                                Text(note(device)).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            .swipeActions {
+                                Button("Remove", role: .destructive) { removing = device }
+                            }
+                        }
+                    }
                 }
             } else {
                 Section {
@@ -309,6 +364,31 @@ struct ApproverSettings: View {
         .disabled(busy)
         .navigationTitle("Approve from this phone")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(
+            "Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove", role: .destructive) {
+                if let device = removing { Task { await model.approvals?.remove(device) } }
+            }
+        } message: {
+            Text("It stops approving for good.")
+        }
+        .task {
+            // Kept fresh while the screen shows: a new device's wait, and the other devices, change from elsewhere.
+            while !Task.isCancelled {
+                await model.approvals?.readDevices()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    /// One line about another device: whether it approves yet, and when it last did.
+    private func note(_ device: ApproverKey) -> String {
+        if !device.isActive { return "Waiting to be confirmed" }
+        if let from = device.approvesFrom() { return "Approves from \(from.formatted(date: .omitted, time: .shortened))" }
+        guard let used = device.lastUsedAt else { return "Not used yet" }
+        return "Used \(Date(timeIntervalSince1970: Double(used) / 1000).formatted(.relative(presentation: .named)))"
     }
 
     private func enrol() async {
@@ -333,6 +413,8 @@ struct ApproverSettings: View {
         }
         // Closed by the person or by the page: either way the next read says whether the key counts.
         _ = try? await web.authenticate(using: page, callbackURLScheme: "ai.fleetlayer.mobile")
+        confirmed = true
         await model.approvals?.refresh()
+        await model.approvals?.readDevices()
     }
 }

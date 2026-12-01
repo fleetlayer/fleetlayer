@@ -32,6 +32,12 @@ Most releases need only the installer or a node's own update. These need more, o
   `grants: [reading.publish]` to the `pi` and `codex` plugin entries in node.yaml (`fleetlayer up` does it for new
   setups); without it the node drops the readings and the plugin's status says why.
 
+- **Approving devices in the phone app and Fleetlayer Approve.** A request to add an approving device shows the
+  device's name, where it enrolled from and its two fingerprints. The phone's Settings lists your other approving
+  devices with Remove, says "Approves from <time>" while a first device waits its ten minutes, and tells you when
+  what's left is a yes on a device that already approves. A request only you can answer in person is marked with a
+  lock in the list.
+
 - **Every tool says what kind it is.** A permission prompt's tool and every tool call in a conversation now carry a
   `kind` (`shell`, `edit`, `read`, `search`, `web`, `agent`, `other`) with the command, file or address it acts on, and
   an MCP tool its server, whatever the harness calls the tool. Apps read the kind instead of matching names like

@@ -30,6 +30,14 @@ public struct Approval: Decodable, Equatable, Sendable, Identifiable {
 
     public var isPending: Bool { status == "pending" }
 
+    /// The key a request asks to enrol, and whose: `(handle, key ID)` when it's an `enroll` on `approver:<handle>/<key>`.
+    public var enrols: (handle: String, key: String)? {
+        guard verb == "enroll", to.hasPrefix("approver:") else { return nil }
+        let parts = to.dropFirst("approver:".count).split(separator: "/", maxSplits: 1)
+        guard parts.count == 2, parts[1].hasPrefix("apk_") else { return nil }
+        return (String(parts[0]), String(parts[1]))
+    }
+
     /// Whether `id` can be an approval's ID: letters, digits, `_` and `-`. Anything else (a path, a query) is refused
     /// before it's put in an address.
     public static func isID(_ id: String) -> Bool {
@@ -66,6 +74,53 @@ public struct ListedApproval: Decodable, Equatable, Sendable, Identifiable {
     public var createdAt: Int64?
     public var expiresAt: Int64?
     public var once: Bool?
+    /// Only the person's own passkey, Touch ID or Face ID answers it: a click in the dashboard doesn't.
+    public var strong: Bool?
+}
+
+/// What a request to enrol an approver key says in its detail, which the control plane writes: the device's name,
+/// where it enrolled from, and its two fingerprints.
+public struct EnrolDetail: Equatable, Sendable {
+    public var name: String
+    public var node: String
+    public var signFingerprint: String
+    public var readFingerprint: String
+
+    /// Nil when the detail doesn't read as one: the screen then shows the detail as it is.
+    public init?(_ detail: String?) {
+        guard let detail,
+            let who = detail.firstMatch(of: #/named "((?:[^"\\]|\\.)*)", from (.+?), for person:[^ ]+\. /#),
+            let prints = detail.firstMatch(of: #/fingerprints: sign ([0-9a-f]{4}(?: [0-9a-f]{4}){3}), read ([0-9a-f]{4}(?: [0-9a-f]{4}){3})\./#)
+        else { return nil }
+        name = String(who.1).replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+        node = String(who.2)
+        (signFingerprint, readFingerprint) = (String(prints.1), String(prints.2))
+    }
+}
+
+/// One of the tenant's approver keys, from `GET /v1/approver_keys`.
+public struct ApproverKey: Decodable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var handle: String
+    public var name: String
+    public var node: String?
+    /// `pending` or `active`.
+    public var status: String
+    public var signFingerprint: String?
+    public var readFingerprint: String?
+    public var createdAt: Int64?
+    public var lastUsedAt: Int64?
+    /// A person's first key approves from then (milliseconds since 1970); it may refuse sooner.
+    public var usableAt: Int64?
+
+    public var isActive: Bool { status == "active" }
+
+    /// When it starts approving, while that's still ahead of `now`.
+    public func approvesFrom(now: Date = Date()) -> Date? {
+        guard isActive, let usableAt else { return nil }
+        let at = Date(timeIntervalSince1970: Double(usableAt) / 1000)
+        return at > now ? at : nil
+    }
 }
 
 /// What a request to reveal secrets says about itself in its detail.
@@ -213,11 +268,18 @@ public struct EnrolledApprover: Decodable, Equatable, Sendable {
 /// How a decision went.
 public enum Decided: Equatable, Sendable {
     case done
+    /// An enrolment this device said yes to, which still waits for the new device's own passkey step.
+    case vouched
     /// No pending request of that ID: someone answered first, or it ran out. Nothing to show.
     case answeredElsewhere
 }
 
 private struct ApprovalsAnswer: Decodable { var approvals: [ListedApproval] }
+private struct ApproverKeysAnswer: Decodable { var keys: [ApproverKey] }
+private struct DecidedAnswer: Decodable {
+    var vouched: Bool?
+    var waiting: String?
+}
 
 extension Client {
     public func approvals(_ signature: ApproverSignature? = nil) async throws(APIError) -> [ListedApproval] {
@@ -232,8 +294,9 @@ extension Client {
     public func decide(_ id: String, approve: Bool, _ signature: ApproverSignature) async throws(APIError) -> Decided {
         guard let request = APIRequest.decide(id, approve: approve, signature) else { throw .notFound }
         do {
-            _ = try await raw(request)
-            return .done
+            let body = try await raw(request)
+            let answer = try? JSONDecoder().decode(DecidedAnswer.self, from: body)
+            return answer?.vouched == true && answer?.waiting != nil ? .vouched : .done
         } catch .notFound {
             return .answeredElsewhere
         }
@@ -243,6 +306,11 @@ extension Client {
     public func removeApproverKey(_ id: String) async throws(APIError) {
         guard let request = APIRequest.removeApproverKey(id) else { return }
         do { _ = try await raw(request) } catch .notFound {}
+    }
+
+    /// The tenant's approver keys, oldest first.
+    public func approverKeys() async throws(APIError) -> [ApproverKey] {
+        try await get(ApproverKeysAnswer.self, .approverKeys).keys
     }
 
     public func enrolApprover(name: String, signKey: Data, readKey: Data) async throws(APIError) -> EnrolledApprover {

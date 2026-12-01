@@ -55,6 +55,8 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
     /// Whether the phone has enrolled an approver key, and whether the one made-up request still waits.
     nonisolated(unsafe) private static var enrolled = false
     nonisolated(unsafe) private static var approving = true
+    /// Whether the made-up Mac still approves.
+    nonisolated(unsafe) private static var macApproves = true
     private static let approvalLine = "release@studio may call tool:1password/reveal/deploy@secrets"
     private static let step: UInt64 = 1000
     private var stopped = false
@@ -105,13 +107,25 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
         case ("POST", "/v1/approver_keys"):
             Self.locked { Self.enrolled = true }
             return (200, ["id": "apk_demo", "request": "ap_enrol"])
+        case ("GET", "/v1/approver_keys"):
+            var keys: [[String: Any]] = []
+            if Self.locked({ Self.macApproves }) {
+                keys.append(["id": "apk_mac", "handle": "sam", "name": "Studio Mac", "node": "device Studio Mac", "status": "active", "createdAt": 1_795_000_000_000, "lastUsedAt": 1_795_900_000_000])
+            }
+            if Self.locked({ Self.enrolled }) {
+                keys.append(["id": "apk_demo", "handle": "sam", "name": "Simulator", "node": "device Simulator", "status": "active", "createdAt": 1_796_000_000_000])
+            }
+            return (200, ["keys": keys])
+        case ("DELETE", "/v1/approver_keys/apk_mac"):
+            Self.locked { Self.macApproves = false }
+            return (200, [:])
         case ("DELETE", "/v1/approver_keys/apk_demo"):
             Self.locked { Self.enrolled = false }
             return (200, [:])
         case ("GET", "/v1/approvals"):
             guard Self.locked({ Self.enrolled }) else { return (403, ["error": "key not active"]) }
             let waiting = Self.locked { Self.approving }
-            return (200, ["approvals": waiting ? [["id": "ap_1", "line": Self.approvalLine, "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets", "status": "pending"]] : []])
+            return (200, ["approvals": waiting ? [["id": "ap_1", "line": Self.approvalLine, "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets", "status": "pending", "strong": true]] : []])
         case ("GET", "/v1/approvals/ap_1"):
             guard Self.locked({ Self.approving }) else { return (404, [:]) }
             let detail = #"{"refs":["op://infra/registry/password"],"command":"make release","cwd":"/home/sam/app","why":"Publishing this week's release."}"#

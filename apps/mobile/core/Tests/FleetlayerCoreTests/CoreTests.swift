@@ -509,6 +509,32 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(patch.tool?.title == "Change retry.rs" && patch.tool?.description == "Fix the retry")
     }
 
+    @Test func anEnrolmentRequestSaysWhichDeviceAndItsFingerprints() throws {
+        // The control plane's own sentence (approvers.rs, `enroll`).
+        let detail = #"Enrol an approver key named "Sam\u{2019}s \"work\" iPhone", from device Sam's iPhone, for person:sam. From then on it decides requests as you, after a fingerprint or Face ID on that device. Its fingerprints: sign 0a1b 2c3d 4e5f 6071, read 8192 a3b4 c5d6 e7f8. Approve only if you're setting up that device right now and it shows the same fingerprints."#
+            .replacingOccurrences(of: "\\u{2019}", with: "\u{2019}")
+        let request = Approval(id: "ap_1", from: "person:sam", verb: "enroll", to: "approver:sam/apk_9", detail: detail, holdMs: 0, createdAt: 1, status: "pending")
+        #expect(request.enrols?.handle == "sam" && request.enrols?.key == "apk_9")
+        let read = try #require(EnrolDetail(request.detail))
+        #expect(read.name == "Sam\u{2019}s \"work\" iPhone" && read.node == "device Sam's iPhone")
+        #expect(read.signFingerprint == "0a1b 2c3d 4e5f 6071" && read.readFingerprint == "8192 a3b4 c5d6 e7f8")
+        // Anything else is no enrolment, and is shown as it came.
+        #expect(EnrolDetail("Its fingerprints: sign 0a1b, read 8192.") == nil && EnrolDetail(nil) == nil)
+        var other = request
+        other.verb = "call"
+        #expect(other.enrols == nil)
+        other = request
+        other.to = "approver:sam/somebody"
+        #expect(other.enrols == nil)
+
+        let keys = try JSONDecoder().decode([ApproverKey].self, from: Data(#"[{"id": "apk_1", "handle": "sam", "name": "Mac", "node": "device Mac", "status": "active", "request": "ap_1", "signFingerprint": "0a1b 2c3d 4e5f 6071", "readFingerprint": "8192 a3b4 c5d6 e7f8", "createdAt": 1000, "lastUsedAt": null, "usableAt": 600000}, {"id": "apk_2", "handle": "sam", "name": "Phone", "status": "pending"}]"#.utf8))
+        let early = Date(timeIntervalSince1970: 100), late = Date(timeIntervalSince1970: 601)
+        #expect(keys[0].approvesFrom(now: early) == Date(timeIntervalSince1970: 600) && keys[0].approvesFrom(now: late) == nil)
+        #expect(!keys[1].isActive && keys[1].approvesFrom(now: early) == nil)
+        let row = try JSONDecoder().decode(ListedApproval.self, from: Data(#"{"id": "ap_2", "line": "x", "from": "a@b", "verb": "call", "to": "tool:t", "strong": true}"#.utf8))
+        #expect(row.strong == true)
+    }
+
     @Test func aToolIsReadByItsKindWhateverItsHarnessCallsIt() throws {
         func tool(_ json: String) throws -> BlockedPrompt.Tool {
             try JSONDecoder().decode(BlockedPrompt.Tool.self, from: Data(json.utf8))

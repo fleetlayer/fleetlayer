@@ -118,6 +118,7 @@ shows their fingerprints ("Approves" and "Reads"). Then it opens the sign-in pag
 - check the page shows the same two fingerprints, and tap **These match**.
 
 Until then, the Approvals tab says "Waiting for your passkey", and "Confirm with your passkey" opens the page again.
+The same screen lists your other approving devices, each with when it was last used; swipe one to remove it.
 "Remove from this phone" removes the key later. In the tab, Approve is a button behind Face ID, so a glance at the
 phone never approves anything. Refuse needs no Face ID.
 

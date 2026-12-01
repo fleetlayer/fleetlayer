@@ -87,7 +87,7 @@ import SwiftUI
         do {
             // macOS writes "Fleetlayer Approve is trying to" before this.
             switch try await approver.decide(shown, approve: approve, reason: "approve this. " + shown.reason(most: 200), answered: answered) {
-            case .done: exit(0)
+            case .done, .vouched: exit(0)
             case .answeredElsewhere: exit(3)
             }
         } catch ApproverKeyError.cancelled {

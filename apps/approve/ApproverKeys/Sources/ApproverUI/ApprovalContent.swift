@@ -19,7 +19,22 @@ public struct ApprovalContent: View {
                 fact("Target", answer.request.to, mono: true)
                 fact("Holds", answer.request.holds)
             }
-            if let detail = answer.request.detail, !detail.isEmpty {
+            if answer.request.enrols != nil, let device = EnrolDetail(answer.request.detail) {
+                // The control plane wrote this detail itself: the device asking to approve as the person.
+                VStack(alignment: .leading, spacing: 6) {
+                    fact("Device", device.name)
+                    fact("From", device.node)
+                    fact("Approves", device.signFingerprint, mono: true)
+                    fact("Reads", device.readFingerprint, mono: true)
+                    Text("Approve only if you're setting that device up now and it shows these two fingerprints.")
+                        .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityIdentifier("approval.device")
+            } else if let detail = answer.request.detail, !detail.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     // The asker wrote this part: it's shown, never trusted.
                     Text("In its own words").font(.caption).foregroundStyle(.secondary).textCase(.uppercase)

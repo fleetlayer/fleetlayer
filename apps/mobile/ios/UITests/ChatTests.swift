@@ -289,6 +289,15 @@ final class ChatTests: XCTestCase {
         app.staticTexts["Approve from this phone"].tap()
         app.buttons["Set up"].tap()
         XCTAssertTrue(app.buttons["Remove from this phone"].waitForExistence(timeout: 8), "the phone's key wasn't set up")
+        // The person's other approving devices are listed, and one can be taken away from here.
+        let mac = text("Studio Mac")
+        XCTAssertTrue(mac.waitForExistence(timeout: 8), "the other approving device isn't listed")
+        mac.swipeLeft()
+        app.buttons["Remove"].firstMatch.tap()
+        let sure = app.sheets.buttons["Remove"].exists ? app.sheets.buttons["Remove"] : app.buttons["Remove"].firstMatch
+        XCTAssertTrue(sure.waitForExistence(timeout: 4))
+        sure.tap()
+        XCTAssertTrue(mac.waitForNonExistence(timeout: 8), "the removed device is still listed")
         let tab = app.tabBars.buttons["Approvals"]
         XCTAssertTrue(tab.waitForExistence(timeout: 5), "no Approvals tab once the phone can approve")
         tab.tap()
