@@ -211,7 +211,11 @@ fn declared(command: &str, config: &Value) -> Declared {
             }
         }
         "fleetlayer-scheduler" => {
-            d.files.push(or(&config["settings"], "~/.config/fleetlayer/scheduler.yaml"));
+            let settings = or(&config["settings"], "~/.config/fleetlayer/scheduler.yaml");
+            // Its drop-in folder beside the settings file (`scheduler.d` for `scheduler.yaml`): entries agents added.
+            let stem = settings.rsplit_once('.').map_or(settings.as_str(), |(stem, _)| stem);
+            d.dirs.push(format!("{stem}.d"));
+            d.files.push(settings);
             d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/scheduler"));
         }
         "fleetlayer-leases" => {
@@ -698,6 +702,19 @@ mod tests {
         let i = inspect_plugin(&here, "shared-folders", &[]).unwrap();
         assert!(i.state.is_empty() && i.content.is_empty(), "{:?} {:?}", i.state, i.content);
         assert!(i.notes.iter().any(|n| n.contains("Downloads") && n.contains("not moved")), "{:?}", i.notes);
+    }
+
+    /// The scheduler's drop-in folder (entries agents added) moves with its settings file (sc-8648).
+    #[test]
+    fn the_schedulers_drop_ins_move_with_it() {
+        let (_d, here) = here_with("plugins:\n  - name: scheduler\n    command: fleetlayer-scheduler\n");
+        let config = here.home.join(".config/fleetlayer");
+        std::fs::create_dir_all(config.join("scheduler.d")).unwrap();
+        std::fs::write(config.join("scheduler.yaml"), "entries: []\n").unwrap();
+        std::fs::write(config.join("scheduler.d/nudge.yaml"), "name: nudge\n").unwrap();
+        let i = inspect_plugin(&here, "scheduler", &[]).unwrap();
+        assert!(i.state.contains(&config.join("scheduler.d")), "{:?}", i.state);
+        assert!(i.state.contains(&config.join("scheduler.yaml")), "{:?}", i.state);
     }
 
     #[test]

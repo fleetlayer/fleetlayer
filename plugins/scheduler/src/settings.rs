@@ -14,8 +14,13 @@
 //!     text: Plan the day.
 //!     if_busy: skip
 //! ```
+//!
+//! Beside it, `scheduler.d/*.yaml` (named after the settings file: `<stem>.d`) holds entries agents add themselves
+//! (`fleetlayer-scheduler add`), one entry per file or an `entries:` list, so config management that owns
+//! scheduler.yaml never rewrites them. Names are unique across all the files.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -52,6 +57,8 @@ struct RawEntry {
     catch_up: bool,
     #[serde(default = "yes")]
     enabled: bool,
+    /// Who added it with `fleetlayer-scheduler add` (`<tab>@<node>`), named in its messages.
+    added_by: Option<String>,
 }
 
 fn yes() -> bool {
@@ -79,6 +86,10 @@ pub struct Entry {
     /// After downtime, send one message for the fires missed (true), or none and wait for the next (false).
     pub catch_up: bool,
     pub enabled: bool,
+    /// The drop-in file it came from (`scheduler.d/…`); None for the settings file.
+    pub file: Option<PathBuf>,
+    /// Who added it (`fleetlayer-scheduler add` records the caller's `<tab>@<node>`).
+    pub added_by: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -101,9 +112,21 @@ pub fn parse(text: &str, default_tz: &TimeZone) -> Result<Settings, String> {
     }
     let file: File = yaml_serde::from_str(text).map_err(|e| e.to_string())?;
     let mut problems = vec![];
+    let entries = entries(file.entries, default_tz, &mut problems);
+    if file.alert_after == Some(0) {
+        problems.push("alert_after: at least 1".into());
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    Ok(Settings { alert_after: file.alert_after.unwrap_or(DEFAULT_ALERT_AFTER), entries })
+}
+
+/// A list of entries read, each problem added to `problems` with the entry it's about.
+fn entries(raws: Vec<RawEntry>, default_tz: &TimeZone, problems: &mut Vec<String>) -> Vec<Entry> {
     let mut names = HashSet::new();
     let mut entries = vec![];
-    for (i, raw) in file.entries.into_iter().enumerate() {
+    for (i, raw) in raws.into_iter().enumerate() {
         let label = if raw.name.trim().is_empty() { format!("entry {}", i + 1) } else { format!("'{}'", raw.name) };
         if !raw.name.trim().is_empty() && !names.insert(raw.name.trim().to_string()) {
             problems.push(format!("{label}: another entry has that name"));
@@ -113,13 +136,70 @@ pub fn parse(text: &str, default_tz: &TimeZone) -> Result<Settings, String> {
             Err(e) => problems.push(format!("{label}: {e}")),
         }
     }
-    if file.alert_after == Some(0) {
-        problems.push("alert_after: at least 1".into());
+    entries
+}
+
+/// The drop-in folder beside a settings file: `scheduler.d` for `scheduler.yaml`.
+pub fn dropin_dir(settings: &Path) -> PathBuf {
+    let stem = settings.file_stem().and_then(|s| s.to_str()).unwrap_or("scheduler");
+    settings.with_file_name(format!("{stem}.d"))
+}
+
+/// The drop-in files, `*.yaml` and `*.yml` in name order, with their text. A missing folder has none.
+pub fn read_dropins(dir: &Path) -> Vec<(PathBuf, Result<String, String>)> {
+    let Ok(list) = std::fs::read_dir(dir) else { return vec![] };
+    let mut files: Vec<PathBuf> = list
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml") && p.is_file())
+        .collect();
+    files.sort();
+    files.into_iter().map(|p| (p.clone(), std::fs::read_to_string(&p).map_err(|e| e.to_string()))).collect()
+}
+
+/// A drop-in file's text: one entry (the mapping itself), or `entries:` with several. `alert_after` belongs to the
+/// settings file.
+pub fn parse_dropin(text: &str, file: &Path, default_tz: &TimeZone) -> Result<Vec<Entry>, String> {
+    if text.trim().is_empty() {
+        return Ok(vec![]);
     }
+    let v: yaml_serde::Value = yaml_serde::from_str(text).map_err(|e| e.to_string())?;
+    let raws: Vec<RawEntry> = if v.get("entries").is_some() || v.get("alert_after").is_some() {
+        let f: File = yaml_serde::from_value(v).map_err(|e| e.to_string())?;
+        if f.alert_after.is_some() {
+            return Err("alert_after goes in the settings file, not a drop-in".into());
+        }
+        f.entries
+    } else {
+        vec![yaml_serde::from_value(v).map_err(|e| e.to_string())?]
+    };
+    let mut problems = vec![];
+    let mut list = entries(raws, default_tz, &mut problems);
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    Ok(Settings { alert_after: file.alert_after.unwrap_or(DEFAULT_ALERT_AFTER), entries })
+    list.iter_mut().for_each(|e| e.file = Some(file.to_path_buf()));
+    Ok(list)
+}
+
+/// The settings file's entries with every drop-in's after them. A name used already is a problem, naming both
+/// files, and the later entry is left out.
+pub fn merge(main: &Settings, dropins: &BTreeMap<PathBuf, Vec<Entry>>) -> (Settings, Vec<String>) {
+    let mut merged = main.clone();
+    let mut problems = vec![];
+    for (file, list) in dropins {
+        for e in list {
+            match merged.entries.iter().find(|o| o.name == e.name) {
+                Some(other) => problems.push(format!(
+                    "{}: '{}' is already the name of an entry in {}",
+                    file.display(),
+                    e.name,
+                    other.file.as_deref().map_or("the settings file".into(), |f| f.display().to_string())
+                )),
+                None => merged.entries.push(e.clone()),
+            }
+        }
+    }
+    (merged, problems)
 }
 
 fn entry(raw: RawEntry, default_tz: &TimeZone) -> Result<Entry, String> {
@@ -156,7 +236,17 @@ fn entry(raw: RawEntry, default_tz: &TimeZone) -> Result<Entry, String> {
         (None, None, None) => return Err("say when: 'every' (3h), 'cron' (\"0 */3 * * *\") or 'at' (a moment)".into()),
         _ => return Err("only one of 'every', 'cron' and 'at'".into()),
     };
-    Ok(Entry { name, to, text: raw.text, schedule, if_busy: raw.if_busy, catch_up: raw.catch_up, enabled: raw.enabled })
+    Ok(Entry {
+        name,
+        to,
+        text: raw.text,
+        schedule,
+        if_busy: raw.if_busy,
+        catch_up: raw.catch_up,
+        enabled: raw.enabled,
+        file: None,
+        added_by: raw.added_by.map(|a| a.trim().to_string()).filter(|a| !a.is_empty() && !a.contains('\n')),
+    })
 }
 
 /// `2026-11-28T15:00:00Z`, or a time with an offset, or a civil `2026-11-28 15:00` read in `tz`.

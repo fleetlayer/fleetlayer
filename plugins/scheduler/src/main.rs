@@ -7,8 +7,9 @@
 //! - `state_dir`: where it keeps what fired when (default `~/.local/state/fleetlayer/scheduler`).
 //! - `tz`: the time zone for cron entries without one (default the machine's).
 //!
-//! Commands: `list` (each entry, its next fire and its last result), `fire <name>` (send one now, to test it) and
-//! `check [file]` (read a settings file and say what it would do).
+//! Commands: `list` (each entry, its next fire and its last result), `fire <name>` (send one now, to test it),
+//! `check [file]` (read a settings file and its drop-ins and say what they would do), and `add` / `remove` (an entry
+//! of its own in the drop-in folder, `scheduler.d/`, which config management that owns scheduler.yaml leaves alone).
 
 mod engine;
 mod runner;
@@ -58,8 +59,42 @@ enum Command {
     },
     /// Send an entry's message now, to test it. Its schedule doesn't change.
     Fire { name: String },
-    /// Read a settings file (default ~/.config/fleetlayer/scheduler.yaml) and print each entry's next fires.
+    /// Read a settings file (default: the plugin's, ~/.config/fleetlayer/scheduler.yaml) and its drop-ins, and
+    /// print each entry's next fires.
     Check { file: Option<PathBuf> },
+    /// Add an entry in a file of its own in the drop-in folder (scheduler.d/ beside the settings file). A one-off
+    /// (--at) removes its file once it has fired.
+    Add {
+        /// Unique across every file; the message names it.
+        #[arg(long)]
+        name: String,
+        /// The session: <tab>@<node>.
+        #[arg(long)]
+        to: String,
+        /// The message (- reads it from stdin).
+        #[arg(long)]
+        text: String,
+        /// An interval: 90m, 3h, 1d.
+        #[arg(long, conflicts_with_all = ["cron", "at"])]
+        every: Option<String>,
+        /// Five cron fields, read in --tz.
+        #[arg(long, conflicts_with = "at")]
+        cron: Option<String>,
+        /// One moment: 2026-11-28T15:00:00Z, or 2026-11-28 15:00 with --tz.
+        #[arg(long)]
+        at: Option<String>,
+        /// The time zone for --cron or a civil --at (Europe/London).
+        #[arg(long)]
+        tz: Option<String>,
+        /// Drop a fire while the session waits on a person, instead of trying every minute.
+        #[arg(long)]
+        skip_if_busy: bool,
+        /// Send nothing for fires missed while the machine was off.
+        #[arg(long)]
+        no_catch_up: bool,
+    },
+    /// Remove an entry added with `add` (its drop-in file). Entries in scheduler.yaml are changed there.
+    Remove { name: String },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -188,8 +223,148 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Command::List { json }) => list(&state_dir, json),
         Some(Command::Fire { name }) => fire(&state_dir, &name).await,
-        Some(Command::Check { file }) => check(&file.unwrap_or_else(|| default_settings(&home))),
+        Some(Command::Check { file }) => check(&file.unwrap_or_else(|| settings_file(&state_dir, &home))),
+        Some(Command::Add { name, to, text, every, cron, at, tz, skip_if_busy, no_catch_up }) => {
+            let text = if text == "-" { std::io::read_to_string(std::io::stdin())? } else { text };
+            let mut entry = serde_json::Map::new();
+            entry.insert("name".into(), json!(name));
+            entry.insert("to".into(), json!(to));
+            for (k, v) in [("every", every), ("cron", cron), ("at", at), ("tz", tz)] {
+                if let Some(v) = v {
+                    entry.insert(k.into(), json!(v));
+                }
+            }
+            if skip_if_busy {
+                entry.insert("if_busy".into(), json!("skip"));
+            }
+            if no_catch_up {
+                entry.insert("catch_up".into(), json!(false));
+            }
+            if let Some(who) = caller_address() {
+                entry.insert("added_by".into(), json!(who));
+            }
+            entry.insert("text".into(), json!(text));
+            add(&settings_file(&state_dir, &home), &Value::Object(entry))
+        }
+        Some(Command::Remove { name }) => remove(&settings_file(&state_dir, &home), &name),
     }
+}
+
+/// The settings file the plugin reads (it records it in its state), else the default.
+fn settings_file(state_dir: &Path, home: &Path) -> PathBuf {
+    read_state(state_dir).ok().and_then(|s| s.settings_file).map_or_else(|| default_settings(home), PathBuf::from)
+}
+
+/// Every entry of the settings file and its drop-ins, as the plugin merges them, with the problems it would report.
+fn read_all(file: &Path, tz: &TimeZone) -> (settings::Settings, Vec<String>) {
+    let mut problems = vec![];
+    let main = match std::fs::read_to_string(file) {
+        Ok(t) => settings::parse(&t, tz).unwrap_or_else(|e| {
+            problems.push(format!("{}:\n{e}", file.display()));
+            settings::Settings::default()
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => settings::Settings::default(),
+        Err(e) => {
+            problems.push(format!("{}: {e}", file.display()));
+            settings::Settings::default()
+        }
+    };
+    let mut dropins = std::collections::BTreeMap::new();
+    for (path, text) in settings::read_dropins(&settings::dropin_dir(file)) {
+        match text.and_then(|t| settings::parse_dropin(&t, &path, tz)) {
+            Ok(list) => {
+                dropins.insert(path, list);
+            }
+            Err(e) => problems.push(format!("{}:\n{e}", path.display())),
+        }
+    }
+    let (merged, clashes) = settings::merge(&main, &dropins);
+    problems.extend(clashes);
+    (merged, problems)
+}
+
+/// Who runs `add`: the session's `<tab>@<node>` as `fleetlayer me` knows it (from the caller's environment), or
+/// `<user>@<host>` for a shell outside any session.
+fn caller_address() -> Option<String> {
+    let out =
+        std::process::Command::new("fleetlayer").args(["me", "--json"]).stderr(std::process::Stdio::null()).output();
+    let me: Option<Value> =
+        out.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice(&o.stdout).ok());
+    if let Some(a) = me.as_ref().and_then(|m| m["address"].as_str()).filter(|a| !a.is_empty()) {
+        return Some(a.to_string());
+    }
+    let user = std::env::var("USER").ok()?;
+    let host = std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty());
+    Some(format!("{user}@{}", host.unwrap_or_else(|| "this machine".into())))
+}
+
+/// A file name for an entry: its name in lower case, letters and digits, hyphens between.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let out = out.trim_end_matches('-').chars().take(60).collect::<String>();
+    if out.is_empty() { "entry".into() } else { out }
+}
+
+fn add(file: &Path, entry: &Value) -> anyhow::Result<()> {
+    let tz = TimeZone::system();
+    let yaml = yaml_serde::to_string(entry)?;
+    let dir = settings::dropin_dir(file);
+    let name = entry["name"].as_str().unwrap_or_default().trim().to_string();
+    let mut path = dir.join(format!("{}.yaml", slug(&name)));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{}-{n}.yaml", slug(&name)));
+        n += 1;
+    }
+    let parsed = settings::parse_dropin(&yaml, &path, &tz).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (all, _) = read_all(file, &tz);
+    if let Some(other) = all.entries.iter().find(|e| e.name == name) {
+        let at = other.file.as_deref().unwrap_or(file);
+        anyhow::bail!("an entry named '{name}' is already in {}: choose another name", at.display());
+    }
+    let now = Timestamp::now();
+    if parsed.iter().any(|e| e.schedule.next_after(now, now).is_none()) {
+        anyhow::bail!("--at is already past: it would never fire");
+    }
+    std::fs::create_dir_all(&dir)?;
+    runner::write_atomic(&path, yaml.as_bytes())?;
+    println!("Added '{name}' in {}: the scheduler reads it within a few seconds.", path.display());
+    for e in &parsed {
+        println!("  when:  {}", e.schedule.describe());
+        if let Some(t) = e.schedule.next_after(now, now) {
+            println!("  next:  {}", round(t));
+        }
+    }
+    Ok(())
+}
+
+fn remove(file: &Path, name: &str) -> anyhow::Result<()> {
+    let (all, _) = read_all(file, &TimeZone::system());
+    let Some(e) = all.entries.iter().find(|e| e.name == name) else {
+        let names: Vec<&str> = all.entries.iter().map(|e| e.name.as_str()).collect();
+        anyhow::bail!("no entry is named '{name}' (entries: {names:?})");
+    };
+    let Some(path) = &e.file else {
+        anyhow::bail!(
+            "'{name}' is in {}, not a drop-in: change it there (or ask whoever manages that file)",
+            file.display()
+        );
+    };
+    let text = std::fs::read_to_string(path)?;
+    let others = settings::parse_dropin(&text, path, &TimeZone::system()).map(|l| l.len()).unwrap_or(1);
+    if others > 1 {
+        anyhow::bail!("{} holds {others} entries: remove '{name}' from it by hand", path.display());
+    }
+    std::fs::remove_file(path)?;
+    println!("Removed '{name}' ({}).", path.display());
+    Ok(())
 }
 
 fn read_state(state_dir: &Path) -> anyhow::Result<State> {
@@ -274,8 +449,18 @@ async fn fire(state_dir: &Path, name: &str) -> anyhow::Result<()> {
 }
 
 fn check(file: &Path) -> anyhow::Result<()> {
-    let text = std::fs::read_to_string(file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
-    let s = settings::parse(&text, &TimeZone::system()).map_err(|e| anyhow::anyhow!("{}:\n{e}", file.display()))?;
+    let (s, problems) = read_all(file, &TimeZone::system());
+    if !problems.is_empty() {
+        anyhow::bail!("{}", problems.join("\n"));
+    }
+    let dropins = s.entries.iter().filter(|e| e.file.is_some()).count();
+    println!(
+        "{}: {} entries ({dropins} from {}), alert after {} failed fires in a row",
+        file.display(),
+        s.entries.len(),
+        settings::dropin_dir(file).display(),
+        s.alert_after
+    );
     let now = Timestamp::now();
     println!("{}: {} entries, alert after {} failed fires in a row", file.display(), s.entries.len(), s.alert_after);
     for e in &s.entries {
@@ -293,6 +478,9 @@ fn check(file: &Path) -> anyhow::Result<()> {
         println!();
         println!("{}{}", e.name, if e.enabled { "" } else { " (off)" });
         println!("  to:    {}", e.to);
+        if let Some(f) = &e.file {
+            println!("  file:  {}", f.display());
+        }
         println!("  when:  {}", e.schedule.describe());
         println!("  next:  {}", if next.is_empty() { "never (in the past)".into() } else { next.join(", ") });
     }

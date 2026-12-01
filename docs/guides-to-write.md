@@ -1667,6 +1667,12 @@ managers, machines that sleep.
   it's answered in its terminal. Avoid them for unattended starts: sign each agent in once per Unix user (`codex
   login`, `GEMINI_API_KEY`), and after changing hooks, run Codex there once to trust them. Written: `docs/protocol.md`
   (prompt kinds), `docs/harnesses.md`; to write: a section in the guide on starting sessions.
+- **Config management and files agents edit don't mix.** An agent added a one-off reminder to the scheduler's
+  settings file, and the next deploy's config management (which writes that file from a template) rewrote it and
+  dropped the entry; it was recovered from the agent's transcript. Give agents a folder of their own beside any file
+  a deploy owns: the scheduler reads `scheduler.d/*.yaml` and agents add there with `fleetlayer-scheduler add`, while
+  the template owns `scheduler.yaml` alone. Written: `docs/plugins/scheduler.md`, the scheduler skill; to write: a
+  section in the guide on running Fleetlayer under Ansible or Nix (which files a deploy may own).
 - **Codex asks about each new folder before it starts.** Codex 0.172 shows "Folder access … Trust this folder?" in a
   folder `~/.codex/config.toml` doesn't trust, and answering it in the TUI trusts the whole Git repository from its
   root (`[projects."<repo root>"]`). An entry for the exact folder works too, even inside a repository, which is what

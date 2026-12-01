@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Scheduler entries agents add survive a managed settings file.** The scheduler now also reads `scheduler.d/*.yaml`
+  beside `scheduler.yaml`, and `fleetlayer-scheduler add` and `remove` write an entry to a file of its own there, so
+  config management that writes `scheduler.yaml` (Ansible, Nix) no longer wipes a reminder an agent added. Names are
+  unique across every file (a clash is a problem naming both), a broken drop-in keeps its last good entries, a one-off
+  removes its own file once it has fired, and `fleetlayer move scheduler` carries the folder. An entry added with
+  `add` records who added it, and its messages say so ("…, added by planner@server").
 - **A Codex session started in a new folder no longer stops at Codex's folder question.** The harness plugin trusts
   the folder in `~/.codex/config.toml` before the start, as it does for pi, Gemini CLI and Cursor, under the same rule:
   a folder only you can write in, never `/` or your home folder, taken back if the start fails or with `install:

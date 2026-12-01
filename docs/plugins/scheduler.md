@@ -53,6 +53,32 @@ The plugin reads the file again within a few seconds of a change: no restart. Be
 three fires. If a saved edit has a mistake anyway, the plugin keeps running the last good entries and reports the
 problem (below).
 
+### Entries agents add: `scheduler.d/`
+
+Beside the settings file, the folder `scheduler.d/` (named after it: `<stem>.d`) holds entries of their own, one per
+`*.yaml` file: a single entry (the fields below, at the top level) or an `entries:` list. The plugin reads them with
+the settings file and runs them all, and a name must be unique across every file: one used twice is a problem naming
+both files, and the later entry is left out. A drop-in with a mistake keeps its last good entries running, like the
+settings file. `alert_after` goes only in the settings file.
+
+This is where agents put what they add, so a settings file that your config management writes (Ansible, Nix, a
+template) owns `scheduler.yaml` alone and never wipes their entries:
+
+```sh
+fleetlayer-scheduler add --name "remind me" --to me@server --at 2026-11-28T15:00:00Z --text "Check the deploy."
+fleetlayer-scheduler add --name "worker check" --to worker@server --every 3h --text "Check the queue."
+fleetlayer-scheduler remove "worker check"
+```
+
+`add` records who ran it (`added_by`: the session's `<tab>@<node>`, or `<user>@<host>` from a shell), and every
+message from the entry names them ("From the scheduler entry "nudge" (every 1h), added by planner@server:"): the
+plugin sends with its own rights, which may be wider than those of the agent that added it, so the recipient knows
+whose reminder it is. `add` takes `--every`, `--cron` (with `--tz`) or `--at`, `--skip-if-busy` and `--no-catch-up`, and `--text -` reads
+the text from stdin. It writes `scheduler.d/<name>.yaml`, refusing a name already in use and an `at` already past.
+`remove` deletes an entry's drop-in file, and refuses entries in the settings file. A one-off (`at`) in a drop-in
+removes its own file once it has fired (or tried, and has nothing left to retry), so finished reminders don't pile
+up; `list` keeps showing its result until then.
+
 ### Entries
 
 | Field | |
@@ -65,6 +91,7 @@ problem (below).
 | `if_busy` | When the session is waiting on a person (a permission prompt or a question): `queue` tries again every minute until it takes the message or the next fire replaces it; `skip` drops this fire. A session that's simply working gets the message straight away: its harness queues it for the next turn. |
 | `catch_up` | After the plugin or its machine was off: `true` sends one late message for the fires missed, `false` sends none and waits for the next. |
 | `enabled` | `false` pauses it. Turned back on, it starts afresh from that moment. |
+| `added_by` | Who added it (`add` sets it); its messages name them. |
 
 A new entry first fires one interval (or the next cron time) after the plugin first sees it, never for times before it
 existed. An `at` already in the past when it's added never fires.
@@ -119,7 +146,7 @@ The plugin reports whether it does its job with `_fleetlayer.dev/plugin/status` 
 
 - an entry's last `alert_after` fires (default 2) in a row weren't delivered: "'worker check': the last 2 fires to
   worker@server weren't delivered (not delivered: the session isn't running: …)";
-- the settings file can't be read (the last good entries keep running);
+- the settings file or a drop-in can't be read, or two files use one name (the last good entries keep running);
 - its loop hasn't finished a round for three minutes ("stuck since …"), reported from a separate task.
 
 A problem turns the node's health and heartbeat red, so the node's own monitoring catches it, and it's the reading
@@ -141,9 +168,9 @@ of its own, with its own node.
 
 ## Moving it
 
-All its state is the state directory, and its settings are the one file. `fleetlayer move scheduler <machine>`
-carries both to that machine's node ([Moving a piece](../guides/moving.md)); by hand: stop the node, copy both to the
-new machine (the same paths, or set `settings` and `state_dir`), add the plugin to that node's `node.yaml`, and start
+All its state is the state directory, and its settings are the one file and its `scheduler.d/` folder. `fleetlayer
+move scheduler <machine>` carries them all to that machine's node ([Moving a piece](../guides/moving.md)); by hand: stop the node, copy both to the
+new machine (the same paths, or set `settings` and `state_dir`; `scheduler.d/` stays beside the settings file), add the plugin to that node's `node.yaml`, and start
 it. Fires
 due while it was stopped are handled by `catch_up`. Entries with a bare `<tab>` in `to` now look on the new node first,
 so write `<tab>@<node>` for a session on a particular machine.

@@ -340,7 +340,7 @@ fn a_stuck_loop_and_a_broken_settings_file_are_problems() {
     e.last_tick = Some(start + mins(4));
     assert_eq!(
         e.problem(start + mins(4)).unwrap(),
-        "its settings file can't be read, so the last good entries run: 'a': say when"
+        "its settings have a problem, so the last good entries run: 'a': say when"
     );
 }
 
@@ -492,7 +492,7 @@ async fn the_runner_saves_state_reloads_settings_and_takes_fire_requests() {
     r.step(start + mins(360), &node).await;
     assert_eq!(node.sent.lock().unwrap().len(), 3, "the old entry still fires");
     let problem = node.statuses.lock().unwrap().last().unwrap().clone().unwrap();
-    assert!(problem.starts_with("its settings file can't be read, so the last good entries run"), "{problem}");
+    assert!(problem.starts_with("its settings have a problem, so the last good entries run"), "{problem}");
 }
 
 #[test]
@@ -500,4 +500,106 @@ fn a_held_fire_is_no_failure_and_isnt_retried() {
     let (outcome, _) = crate::engine::classify(&Err(RpcError::new(fleetlayer_protocol::rpc::code::HELD, "paused")));
     assert_eq!(outcome, Outcome::Held);
     assert!(!outcome.failed_for_test());
+}
+
+// --- drop-ins ---
+
+/// Entries agents add live in `scheduler.d/`, one file each, beside a scheduler.yaml that config management owns:
+/// rewriting that file leaves them, a name used twice is a problem, a broken drop-in keeps its last good entries, and
+/// a one-off's file goes once it has fired (sc-8648).
+#[tokio::test]
+async fn drop_ins_run_beside_a_managed_settings_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("scheduler.d");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(dir.path().join("scheduler.yaml"), EVERY_3H).unwrap();
+    std::fs::write(d.join("nudge.yaml"), "name: nudge\nto: reviewer@server\nevery: 1h\ntext: Any reviews?\n").unwrap();
+    let start = t("2026-11-28T00:00:00Z");
+    std::fs::write(
+        d.join("remind-me.yaml"),
+        "name: remind me\nto: me@server\nat: 2026-11-28T00:30:00Z\ntext: Check the deploy.\n",
+    )
+    .unwrap();
+    std::fs::write(d.join("notes.txt"), "not an entry").unwrap();
+    let node = FakeNode::default();
+    let r = runner(dir.path());
+    r.step(start, &node).await;
+    let names: Vec<String> = r.engine.lock().await.settings.entries.iter().map(|e| e.name.clone()).collect();
+    assert_eq!(names, ["worker check", "nudge", "remind me"]);
+
+    // The one-off fires once, and its file goes.
+    r.step(start + mins(30), &node).await;
+    assert_eq!(node.sent.lock().unwrap().iter().filter(|(to, _)| to == "me@server").count(), 1);
+    assert!(!d.join("remind-me.yaml").exists(), "a fired one-off's file is removed");
+    r.step(start + mins(31), &node).await;
+    assert_eq!(r.engine.lock().await.settings.entries.len(), 2);
+
+    // Config management rewrites scheduler.yaml: the drop-ins stay and keep running.
+    std::fs::write(dir.path().join("scheduler.yaml"), EVERY_3H.replace("worker check", "worker sweep")).unwrap();
+    r.step(start + mins(60), &node).await;
+    let names: Vec<String> = r.engine.lock().await.settings.entries.iter().map(|e| e.name.clone()).collect();
+    assert_eq!(names, ["worker sweep", "nudge"]);
+    assert!(node.sent.lock().unwrap().iter().any(|(to, _)| to == "reviewer@server"));
+
+    // A name the settings file has already: a problem naming both, and the drop-in's entry left out.
+    std::fs::write(d.join("again.yaml"), "name: worker sweep\nto: x@server\nevery: 1h\ntext: hi\n").unwrap();
+    r.step(start + mins(61), &node).await;
+    let problem = node.statuses.lock().unwrap().last().unwrap().clone().unwrap();
+    assert!(
+        problem.contains("again.yaml: 'worker sweep' is already the name of an entry in the settings file"),
+        "{problem}"
+    );
+    assert_eq!(r.engine.lock().await.settings.entries.iter().filter(|e| e.name == "worker sweep").count(), 1);
+    std::fs::remove_file(d.join("again.yaml")).unwrap();
+
+    // A broken edit to a drop-in keeps its last good entry running, and says which file.
+    std::fs::write(d.join("nudge.yaml"), "name: nudge\nto: reviewer@server\n").unwrap();
+    r.step(start + mins(120), &node).await;
+    assert!(r.engine.lock().await.settings.entries.iter().any(|e| e.name == "nudge"));
+    let problem = node.statuses.lock().unwrap().last().unwrap().clone().unwrap();
+    assert!(problem.contains("nudge.yaml"), "{problem}");
+}
+
+#[test]
+fn a_drop_in_is_one_entry_or_a_list() {
+    let file = std::path::Path::new("/x/scheduler.d/a.yaml");
+    let one = settings::parse_dropin("name: a\nto: w@s\nevery: 1h\ntext: hi\n", file, &TimeZone::UTC).unwrap();
+    assert_eq!((one.len(), one[0].file.as_deref()), (1, Some(file)));
+    let list = "entries:\n  - name: a\n    to: w@s\n    every: 1h\n    text: hi\n  - name: b\n    to: w@s\n    every: 2h\n    text: ho\n";
+    assert_eq!(settings::parse_dropin(list, file, &TimeZone::UTC).unwrap().len(), 2);
+    let e = settings::parse_dropin("alert_after: 3\nentries: []\n", file, &TimeZone::UTC).unwrap_err();
+    assert!(e.contains("alert_after goes in the settings file"), "{e}");
+    assert!(
+        settings::parse_dropin("name: a\nto: w@s\ntext: hi\n", file, &TimeZone::UTC).unwrap_err().contains("say when")
+    );
+    assert_eq!(settings::dropin_dir(std::path::Path::new("/c/scheduler.yaml")), std::path::Path::new("/c/scheduler.d"));
+    assert_eq!(crate::slug("Remind me: deploy #42!"), "remind-me-deploy-42");
+}
+
+/// `add` writes a drop-in the plugin reads, refuses a name in use and a moment already past; `remove` takes it out
+/// and leaves the settings file's entries alone.
+#[test]
+fn add_and_remove_write_only_drop_ins() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("scheduler.yaml");
+    std::fs::write(&file, EVERY_3H).unwrap();
+    let entry = json!({"name": "nudge", "to": "reviewer@server", "every": "1h", "text": "Any reviews?\nSay: \"none\""});
+    crate::add(&file, &entry).unwrap();
+    let written = std::fs::read_to_string(dir.path().join("scheduler.d/nudge.yaml")).unwrap();
+    let parsed = settings::parse_dropin(&written, &file, &TimeZone::UTC).unwrap();
+    assert_eq!(parsed[0].text, "Any reviews?\nSay: \"none\"", "the text survives quoting");
+    // Who added it is named in its messages: the plugin sends with its own rights.
+    let mut e = parsed[0].clone();
+    e.added_by = Some("planner@server".into());
+    let text = crate::engine::render(&e, Timestamp::now(), &Why::Scheduled { late: false, missed: 0 });
+    assert!(text.starts_with("From the scheduler entry \"nudge\" (every 1h), added by planner@server:\n\n"), "{text}");
+    assert!(crate::add(&file, &entry).unwrap_err().to_string().contains("already in"));
+    let taken = json!({"name": "worker check", "to": "w@s", "every": "1h", "text": "x"});
+    assert!(crate::add(&file, &taken).is_err(), "a name scheduler.yaml has");
+    let past = json!({"name": "late", "to": "w@s", "at": "2020-01-01T00:00:00Z", "text": "x"});
+    assert!(crate::add(&file, &past).unwrap_err().to_string().contains("already past"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), EVERY_3H, "scheduler.yaml is never written");
+    assert!(crate::remove(&file, "worker check").unwrap_err().to_string().contains("not a drop-in"));
+    crate::remove(&file, "nudge").unwrap();
+    assert!(!dir.path().join("scheduler.d/nudge.yaml").exists());
 }

@@ -355,7 +355,7 @@ impl Engine {
             problems.push(format!("the scheduler has been stuck since {}", round(t)));
         }
         if let Some(p) = &self.settings_problem {
-            problems.push(format!("its settings file can't be read, so the last good entries run: {}", first_line(p)));
+            problems.push(format!("its settings have a problem, so the last good entries run: {}", first_line(p)));
         }
         for e in &self.settings.entries {
             let Some(st) = self.state.entries.get(&e.name) else { continue };
@@ -416,7 +416,13 @@ pub fn render(e: &Entry, due: Timestamp, why: &Why) -> String {
     if matches!(why, Why::Manual(_)) {
         out.push_str(", fired by hand");
     }
-    out.push_str("):\n\n");
+    out.push(')');
+    // The plugin sends with its own rights, which may be wider than those of whoever added the entry: the session
+    // reading it learns whose reminder it is.
+    if let Some(who) = &e.added_by {
+        out.push_str(&format!(", added by {who}"));
+    }
+    out.push_str(":\n\n");
     out.push_str(e.text.trim_end());
     match why {
         Why::Scheduled { late: true, missed } => {

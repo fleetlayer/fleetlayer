@@ -1,6 +1,7 @@
-//! The engine's surroundings: the settings file (read again when it changes), the state file (saved before every
+//! The engine's surroundings: the settings file and its drop-in folder (read again when they change), the state file (saved before every
 //! send and after), fire-now requests from the CLI, and status reports to the node.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,7 +14,8 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::engine::{self, Engine, Outcome, State};
-use crate::settings;
+use crate::schedule::Schedule;
+use crate::settings::{self, Entry, Settings};
 
 /// How the runner reaches the node: the real one sends `_fleetlayer.dev/message/send` and `plugin/status`.
 #[async_trait]
@@ -36,7 +38,22 @@ impl Paths {
     pub fn fire_dir(&self) -> PathBuf {
         self.state_dir.join("fire")
     }
+    pub fn dropins(&self) -> PathBuf {
+        settings::dropin_dir(&self.settings)
+    }
 }
+
+/// What was read: the files' texts last time (compared by content, not modification time, so two edits within one
+/// timestamp tick are both seen), and the last good entries of the settings file and of each drop-in.
+#[derive(Default)]
+struct Loaded {
+    seen: Option<Snapshot>,
+    main: Settings,
+    dropins: BTreeMap<PathBuf, Vec<Entry>>,
+}
+
+/// The settings file's text (None: it doesn't exist) and each drop-in's.
+type Snapshot = (Option<String>, Vec<(PathBuf, Result<String, String>)>);
 
 /// A fire-now request the CLI leaves in `<state>/fire/<id>.json`.
 #[derive(Debug, Serialize, Deserialize)]
@@ -49,9 +66,7 @@ pub struct Runner {
     pub paths: Paths,
     pub engine: Mutex<Engine>,
     tz: TimeZone,
-    /// The settings file's text when it was last read (None: it didn't exist). Compared by content, not by
-    /// modification time, so two edits within one timestamp tick are both seen.
-    seen: Mutex<Option<Option<String>>>,
+    loaded: Mutex<Loaded>,
     reported: Mutex<Option<(Option<String>, Timestamp)>>,
 }
 
@@ -66,37 +81,79 @@ impl Runner {
         };
         let mut engine = Engine::new(state, settings::Settings::default());
         engine.state.settings_file = Some(paths.settings.display().to_string());
-        Ok(Runner { paths, engine: Mutex::new(engine), tz, seen: Mutex::new(None), reported: Mutex::new(None) })
+        Ok(Runner { paths, engine: Mutex::new(engine), tz, loaded: Mutex::default(), reported: Mutex::new(None) })
     }
 
-    /// Read the settings file again if it changed. A file that can't be read leaves the last good entries running,
-    /// and the problem in the status. No file means no entries.
+    /// Read the settings file and the drop-ins again if any changed. A file that can't be read leaves its last good
+    /// entries running, and the problem in the status; so does a name two files use (the later entry is left out). No
+    /// file means no entries.
     pub async fn reload(&self) {
-        let read = match std::fs::read_to_string(&self.paths.settings) {
+        let main = match std::fs::read_to_string(&self.paths.settings) {
             Ok(t) => Some(t),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
                 self.engine.lock().await.settings_problem = Some(format!("{}: {e}", self.paths.settings.display()));
-                *self.seen.lock().await = None;
+                self.loaded.lock().await.seen = None;
                 return;
             }
         };
-        let mut seen = self.seen.lock().await;
-        if seen.as_ref() == Some(&read) {
+        let snapshot: Snapshot = (main, settings::read_dropins(&self.paths.dropins()));
+        let mut loaded = self.loaded.lock().await;
+        if loaded.seen.as_ref() == Some(&snapshot) {
             return;
         }
-        let text = read.clone().unwrap_or_default();
-        *seen = Some(read);
-        let mut engine = self.engine.lock().await;
-        match settings::parse(&text, &self.tz) {
-            Ok(s) => {
-                tracing::info!(entries = s.entries.len(), "read {}", self.paths.settings.display());
-                engine.settings = s;
-                engine.settings_problem = None;
+        let mut problems = vec![];
+        match settings::parse(snapshot.0.as_deref().unwrap_or_default(), &self.tz) {
+            Ok(s) => loaded.main = s,
+            Err(e) => problems.push(format!("{}: {e}", self.paths.settings.display())),
+        }
+        loaded.dropins.retain(|p, _| snapshot.1.iter().any(|(f, _)| f == p));
+        for (file, text) in &snapshot.1 {
+            match text.clone().and_then(|t| settings::parse_dropin(&t, file, &self.tz)) {
+                Ok(list) => {
+                    loaded.dropins.insert(file.clone(), list);
+                }
+                Err(e) => problems.push(format!("{}: {e}", file.display())),
             }
-            Err(e) => {
-                tracing::warn!("{}: {e}", self.paths.settings.display());
-                engine.settings_problem = Some(e);
+        }
+        let (merged, clashes) = settings::merge(&loaded.main, &loaded.dropins);
+        problems.extend(clashes);
+        loaded.seen = Some(snapshot);
+        drop(loaded);
+        for p in &problems {
+            tracing::warn!("{p}");
+        }
+        tracing::info!(entries = merged.entries.len(), "read {}", self.paths.settings.display());
+        let mut engine = self.engine.lock().await;
+        engine.settings = merged;
+        engine.settings_problem = (!problems.is_empty()).then(|| problems.join("\n"));
+    }
+
+    /// A one-off (`at`) from a drop-in file that has fired, or whose moment has passed, with nothing left to try
+    /// again: its file goes when that entry is all it holds, so finished reminders don't pile up. Its last result
+    /// stays in the log.
+    async fn remove_spent(&self) {
+        let spent: Vec<(String, PathBuf)> = {
+            let engine = self.engine.lock().await;
+            engine
+                .settings
+                .entries
+                .iter()
+                .filter_map(|e| {
+                    let Schedule::At(at) = e.schedule else { return None };
+                    let st = engine.state.entries.get(&e.name)?;
+                    let done = st.base >= at && st.pending.is_none() && st.in_flight.is_none();
+                    done.then(|| Some((e.name.clone(), e.file.clone()?))).flatten()
+                })
+                .collect()
+        };
+        let loaded = self.loaded.lock().await;
+        for (name, file) in spent {
+            if loaded.dropins.get(&file).is_some_and(|l| l.len() == 1) {
+                match std::fs::remove_file(&file) {
+                    Ok(()) => tracing::info!(entry = name, "removed {}: the one-off has fired", file.display()),
+                    Err(e) => tracing::warn!(entry = name, "removing {}: {e}", file.display()),
+                }
             }
         }
     }
@@ -138,6 +195,7 @@ impl Runner {
         }
         self.engine.lock().await.last_tick = Some(now);
         self.save(now).await;
+        self.remove_spent().await;
         self.report(now, node, false).await;
     }
 
