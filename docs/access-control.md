@@ -142,11 +142,9 @@ session ID, and a request counts only if every session it reaches is the asker's
   both to be yours.
 - **A resume moves it.** Whoever resumed a session is its parent from then on, with close and read of its whole
   history, so grant `start` (and with it `resume`) only as widely as that.
-- **Once its ID is known.** A start counts from when its session's ID is known (the start usually reports it at once,
-  or the session's next status does); until then it matches nothing. A start whose ID wasn't reported is taken only by
-  a session that wasn't listed in that tab when the start was recorded: one that was running already, in a tab of
-  the same name, never becomes its child. (A child that showed up before its own start was recorded is left out the
-  same way: its parent doesn't hear its notices, and nobody gets anything over it.)
+- **Only a start that reported its session.** A start counts when the session's ID came with it (the start's own
+  answer, or the node's report of its own start). One that didn't (the node couldn't say yet) grants nothing for
+  `children`, even once the session in its tab is matched to it for notices: that match is a guess.
 - **Ended children stay readable** by their parent: a session's start stays with it, even once another session
   starts in the same tab.
 - **Recorded in the session's own tenant**, the one its node belongs to.
