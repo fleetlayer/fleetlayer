@@ -162,27 +162,33 @@ const title = "Fleetlayer: manage your AI agents across every machine";
       <h2 id="safety-title">Safe enough to leave running</h2>
       <p>Give each agent only what its job needs. Your agent can set the rules up for you, and you can turn any of them off.</p>
     </header>
-    <ul class="trio">
+    <ul class="cards cards--safety">
       <li>
-        <span class="glyph" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z M4 7l8 6 8-6" /></svg>
-        </span>
-        <h3>Keep an agent that reads email away from the others' rights</h3>
-        <p>Run it as its own Unix user. Whatever it passes on arrives marked as outside data.</p>
+        <div class="card">
+          <span class="glyph" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z M4 7l8 6 8-6" /></svg>
+          </span>
+          <h3>Keep an agent that reads email away from the others' rights</h3>
+          <p>Run it as its own Unix user. Whatever it passes on arrives marked as outside data.</p>
+        </div>
       </li>
       <li>
-        <span class="glyph" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M5 12l4 4 10-10" /></svg>
-        </span>
-        <h3>Make risky steps wait for your yes</h3>
-        <p>Access rules decide which agent may message, start or type into which session, and an audit log records who did what.</p>
+        <div class="card">
+          <span class="glyph" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M5 12l4 4 10-10" /></svg>
+          </span>
+          <h3>Make risky steps wait for your yes</h3>
+          <p>Access rules decide which agent may message, start or type into which session, and an audit log records who did what.</p>
+        </div>
       </li>
       <li>
-        <span class="glyph" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M7 11V8a5 5 0 0 1 10 0v3 M5 11h14v9H5z" /></svg>
-        </span>
-        <h3>Secrets stay on your machines</h3>
-        <p>1Password items reach only the roles you grant them to, and the control plane never stores them.</p>
+        <div class="card">
+          <span class="glyph" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M7 11V8a5 5 0 0 1 10 0v3 M5 11h14v9H5z" /></svg>
+          </span>
+          <h3>Secrets stay on your machines</h3>
+          <p>1Password items reach only the roles you grant them to, and the control plane never stores them.</p>
+        </div>
       </li>
     </ul>
     <p class="section-more"><a href="/safety/">How Fleetlayer keeps agents in their lane <span aria-hidden="true">→</span></a></p>

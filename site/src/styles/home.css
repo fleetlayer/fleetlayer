@@ -238,6 +238,7 @@ main > section {
 .phone-band h2 {
   font-size: var(--text-3xl);
   font-weight: 600;
+  line-height: 1.2;
 }
 .section-head p {
   margin-top: var(--space-md);
@@ -580,27 +581,9 @@ main > section {
   transform: translateY(1.5rem) rotate(4deg);
 }
 
-/* Safety: three promises. */
+/* Safety: three promises, as cards. */
 .safety {
   padding-block: var(--space-3xl);
-}
-.trio {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-xl);
-}
-.trio li {
-  display: grid;
-  gap: var(--space-sm);
-  align-content: start;
-}
-.trio h3 {
-  font-size: var(--text-lg);
-  font-weight: 600;
-  line-height: 1.25;
 }
 .glyph {
   display: inline-flex;
@@ -946,10 +929,7 @@ main > section {
   .foot__inner {
     padding-inline: var(--space-xl);
   }
-  .trio {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .foot__inner {
+    .foot__inner {
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
   }
 }
@@ -1164,4 +1144,13 @@ main > section {
   background: var(--color-paper-2);
   border: var(--rule-hair) solid var(--color-rule);
   color: var(--color-ink-2);
+}
+.cards--safety .card {
+  gap: var(--space-sm);
+}
+.cards--safety .glyph {
+  margin-bottom: var(--space-xs);
+}
+.cards--safety h3 {
+  line-height: 1.25;
 }
