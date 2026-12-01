@@ -613,7 +613,7 @@ async fn peek(
             {
                 // Approved: this check is a use, so it renews (it never files: there's an approval). It never spends
                 // an approval `for: once`: looking isn't using, and the request that follows spends it.
-                let _ = crate::approvals::check_spending(app, tenant, who, verb, &held, 0, None, false).await;
+                let _ = crate::approvals::check_spending(app, tenant, who, verb, &held, 0, None, false, false).await;
             }
             fleetlayer_protocol::link::AccessDecision { allowed: true, reason: "allowed".into(), ..Default::default() }
         }
@@ -769,7 +769,7 @@ async fn decide_in(
             } else {
                 let detail = call.and_then(|c| c.detail).or(why);
                 // A tool call spends its approval only once all its targets pass (`link::tool_call`).
-                crate::approvals::check_spending(app, &s.tenant, who, verb, &held, hold, detail, call.is_none())
+                crate::approvals::check_spending(app, &s.tenant, who, verb, &held, hold, detail, call.is_none(), forced)
                     .await
                     .map_err(RpcError::internal)?
             };
@@ -777,10 +777,6 @@ async fn decide_in(
             match status {
                 crate::approvals::Status::Approved => {}
                 crate::approvals::Status::Pending(id) => {
-                    // A call that always asks is approved only by the person's own strong confirmation.
-                    if forced {
-                        crate::approvals::mark_strong(&app.db, &s.tenant, &id).await.map_err(RpcError::internal)?;
-                    }
                     pending.get_or_insert(id.clone());
                     waiting.push((s.tenant.clone(), format!("waiting for the person to approve request {id}")))
                 }
@@ -1676,6 +1672,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(strong, 1, "approved only by the person's own passkey or a signed decision");
+        // Marked in the request as it was filed: the announcement already says so.
+        let (body,): (String,) =
+            sqlx::query_as("SELECT body FROM events WHERE kind = 'access.ask' ORDER BY id DESC LIMIT 1")
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
+        assert!(body.contains(r#""strong":true"#), "{body}");
         crate::approvals::decide(&app.db, "default", &d.approval.unwrap(), true, None, "admin").await.unwrap();
         assert_eq!(ask(call("h2", true)).await.unwrap().decision, "pending", "other arguments ask again");
         assert_eq!(ask(call("h1", true)).await.unwrap().decision, "allowed");

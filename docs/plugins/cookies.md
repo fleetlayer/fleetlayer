@@ -172,6 +172,18 @@ When bird says it's signed out, ask for a fresh read, which waits for your appro
 fleetlayer-cookies request x --why "bird whoami says signed out"
 ```
 
+## Never the fleet's own pages
+
+The plugin never sends cookies that reach Fleetlayer's own services: the control plane, the sign-in service and the
+dashboard, under every name the control plane lists for them (`/.well-known/fleetlayer`, `hosts`). That includes a
+parent domain's cookies that cover them, such as a forward-auth cookie set for `.home.example` when the dashboard is
+`dash.home.example`. Those cookies are left out of every bundle, and the node logs how many. With them, an agent
+could act as you on Fleetlayer itself.
+
+If the node can't learn those hosts (no answer from the control plane, and nothing kept from before), the plugin sends
+nothing and reports why. To send them anyway, write `allow_fleet_hosts: true` on that share yourself. It's never a
+default, and an agent shouldn't set it for you.
+
 ## Approving it
 
 With the `browser` source, every read of your browser waits for your approval first (above). A source's first bundle to each target waits for your approval, like any sync (the default access policy's `ask:`

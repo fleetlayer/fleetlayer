@@ -95,6 +95,7 @@ async fn from_the_browser_database_to_the_targets_files() {
         // As the Linux source would have them, so the test doesn't depend on this machine's keyring.
         keys: Mutex::new([("Chrome".to_string(), Ok(Keys::linux(None)))].into()),
         refused: Mutex::new(HashMap::new()),
+        fleet_hosts: Some(vec!["fleet.example.com".into()]),
     };
     let cookies = read_share(&plugin, &share, d.path()).await.unwrap();
     assert_eq!(cookies.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["auth_token", "ct0"]);
@@ -245,4 +246,22 @@ fn a_browser_read_is_due_on_first_delivery_a_request_or_the_refresh_only() {
 fn reasons_reach_the_person_as_one_plain_line() {
     assert_eq!(plain_line("  please\nrefresh\t\u{1b}[31m now "), "please refresh [31m now");
     assert_eq!(plain_line(&"a".repeat(500)).len(), 300);
+}
+
+#[test]
+fn cookies_that_reach_the_fleets_own_services_are_never_sent() {
+    let c = |domain: &str, name: &str| Cookie { domain: domain.into(), name: name.into(), ..Default::default() };
+    let hosts = vec!["dash.home.example".to_string(), "signin.home.example".to_string()];
+    let cookies = vec![
+        c("x.com", "auth_token"),
+        c(".home.example", "forward_auth"),
+        c("dash.home.example", "session"),
+        c("other.home.example", "app"),
+    ];
+    let (kept, left_out) = fleet_filter(cookies.clone(), Some(&hosts), false).unwrap();
+    assert_eq!(kept.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["auth_token", "app"]);
+    assert_eq!(left_out, 2, "the dashboard's own, and the parent domain's that covers it");
+    assert_eq!(fleet_filter(cookies.clone(), Some(&hosts), true).unwrap().0.len(), 4, "only when the person allows it");
+    assert!(fleet_filter(cookies, None, false).is_err(), "unknown hosts: nothing sent");
+    assert!(covers(".example.com", "a.b.example.com") && !covers("example.com", "badexample.com"));
 }

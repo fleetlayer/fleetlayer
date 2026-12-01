@@ -296,6 +296,7 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
                     // A plugin with no `config:` section gets `{}`, so every setting takes its default (null would
                     // fail a plugin that reads its section as a struct).
                     config: if cfg.config.is_null() { json!({}) } else { cfg.config.clone() },
+                    fleet_hosts: fleet_hosts(node).await,
                 },
             )),
             ..Default::default()
@@ -877,6 +878,26 @@ impl Handler for FromPlugin {
             _ => tracing::debug!(plugin = plugin.name(), method, "notification not handled yet"),
         }
     }
+}
+
+/// The fleet's own hosts, for plugins (`NodeMeta::fleet_hosts`): learned once per node process from the control plane
+/// (or what it said before), shared by every plugin. None when they can't be known.
+async fn fleet_hosts(node: &Node) -> Option<Vec<String>> {
+    static HOSTS: tokio::sync::OnceCell<Option<Vec<String>>> = tokio::sync::OnceCell::const_new();
+    HOSTS
+        .get_or_init(|| async {
+            let dir = node.home.join(".local/state/fleetlayer/tools");
+            let _ = std::fs::create_dir_all(&dir);
+            let link = node.control.as_ref().map(|c| c.url.as_str());
+            let (hosts, problem) =
+                crate::browser_guard::fleet_origins(link, &[], &dir.join("fleet-origins.json")).await;
+            if let Some(p) = &problem {
+                tracing::warn!("the fleet's own hosts, for plugins: {p}");
+            }
+            (!crate::browser_guard::unknown_list(problem.as_deref())).then_some(hosts)
+        })
+        .await
+        .clone()
 }
 
 #[cfg(test)]

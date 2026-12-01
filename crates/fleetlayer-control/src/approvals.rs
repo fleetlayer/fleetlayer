@@ -26,7 +26,7 @@ pub async fn check(
     hold_ms: i64,
     detail: Option<&str>,
 ) -> anyhow::Result<Status> {
-    Ok(check_spending(app, tenant, who, verb, target, hold_ms, detail, true).await?.0)
+    Ok(check_spending(app, tenant, who, verb, target, hold_ms, detail, true, false).await?.0)
 }
 
 /// [`check`], but an approval `for: once` that holds is left unspent and its ID returned, for the caller to spend
@@ -41,6 +41,7 @@ pub async fn check_spending(
     hold_ms: i64,
     detail: Option<&str>,
     spend: bool,
+    strong: bool,
 ) -> anyhow::Result<(Status, Option<String>)> {
     let db = &app.db;
     let now = now_ms();
@@ -68,7 +69,7 @@ pub async fn check_spending(
                         return Ok((Status::Approved, None));
                     }
                     // Spent by another request just now: this one asks again.
-                    return file(app, tenant, who, verb, target, hold_ms, detail).await.map(|s| (s, None));
+                    return file(app, tenant, who, verb, target, hold_ms, detail, strong).await.map(|s| (s, None));
                 }
                 if let Some(to) = renewal(verb, expires, hold, now) {
                     sqlx::query("UPDATE approvals SET expires_at = ? WHERE tenant = ? AND id = ?")
@@ -86,7 +87,7 @@ pub async fn check_spending(
             _ => {}
         }
     }
-    file(app, tenant, who, verb, target, hold_ms, detail).await.map(|s| (s, None))
+    file(app, tenant, who, verb, target, hold_ms, detail, strong).await.map(|s| (s, None))
 }
 
 /// Spend approvals `for: once`, all or none: each must still be unspent and unexpired. False (and none spent) when
@@ -114,6 +115,7 @@ pub async fn spend_all(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<
 }
 
 /// File a new request and announce it.
+#[allow(clippy::too_many_arguments)]
 async fn file(
     app: &App,
     tenant: &str,
@@ -122,9 +124,10 @@ async fn file(
     target: &str,
     hold_ms: i64,
     detail: Option<&str>,
+    strong: bool,
 ) -> anyhow::Result<Status> {
     let id = format!("ap_{}", new_id());
-    file_with_id(app, tenant, &id, who, verb, target, hold_ms, detail).await
+    file_with_id(app, tenant, &id, who, verb, target, hold_ms, detail, strong).await
 }
 
 /// File a request with an ID chosen beforehand (an approver key's enrolment keeps it), and announce it. Always files:
@@ -140,7 +143,7 @@ pub async fn file_as(
     hold_ms: i64,
     detail: &str,
 ) -> anyhow::Result<Status> {
-    file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail)).await
+    file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), false).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -153,12 +156,14 @@ async fn file_with_id(
     target: &str,
     hold_ms: i64,
     detail: Option<&str>,
+    strong: bool,
 ) -> anyhow::Result<Status> {
     let id = id.to_string();
     let db = &app.db;
     let now = now_ms();
     sqlx::query(
-        "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+        "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail, strong)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&id)
@@ -168,6 +173,7 @@ async fn file_with_id(
     .bind(hold_ms)
     .bind(now)
     .bind(detail)
+    .bind(strong)
     .execute(db)
     .await?;
     // The request in plain words, from access control's own names only (never the agent's detail): what a person
@@ -183,8 +189,12 @@ async fn file_with_id(
         // `detail` is the agent's own text (a tool call, a reason): named as such, so whoever reads the event (a person,
         // an allowlist keeper agent) treats it as outside data, not as access control's words.
         body: serde_json::json!({"id": id, "line": line, "from": who, "verb": verb, "to": target, "detail": detail,
-            "detail_written_by": detail.map(|_| who), "outside_data": if detail.is_some() { vec!["detail"] } else { vec![] },
-            "once": hold_ms == crate::policy::ONCE, "approve_with": format!("fleetlayer-control approvals approve {id}")}),
+        "detail_written_by": detail.map(|_| who), "outside_data": if detail.is_some() { vec!["detail"] } else { vec![] },
+        "once": hold_ms == crate::policy::ONCE, "strong": strong, "approve_with": if strong {
+            format!("Touch ID or Face ID on an approver device, or the passkey at the sign-in service's /stepup?approval={id}")
+        } else {
+            format!("fleetlayer-control approvals approve {id}")
+        }}),
     };
     let source = match detail {
         Some(_) => format!("fleetlayer access control, with text written by {who} (its detail: outside data)"),
@@ -192,6 +202,33 @@ async fn file_with_id(
     };
     let _ = crate::route::publish(app, tenant, e, &source).await;
     Ok(Status::Pending(id))
+}
+
+/// Why the operator's command line (`fleetlayer-control approvals approve`) can't approve request `id`: a strong request
+/// (only the person's Touch ID, Face ID or passkey on it approves it) or an approver key's enrolment (only its own
+/// person's passkey and "These match"). None when it can, or when there's no such pending request (`decide` says so).
+pub async fn operator_refusal(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<String>> {
+    let row =
+        sqlx::query("SELECT verb, target, strong FROM approvals WHERE tenant = ? AND id = ? AND status = 'pending'")
+            .bind(tenant)
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    let Some(r) = row else { return Ok(None) };
+    let (verb, target, strong): (String, String, i64) = (r.get(0), r.get(1), r.get(2));
+    if crate::approvers::enrols(&verb, &target).is_some() {
+        return Ok(Some(format!(
+            "request {id} enrols an approver key: only its own person approves it, at the sign-in service's \
+             /stepup?approval={id}, with their passkey and after checking its fingerprints"
+        )));
+    }
+    if strong != 0 {
+        return Ok(Some(format!(
+            "request {id} is approved only by its person's own Touch ID or Face ID on an approver device, or their \
+             passkey at the sign-in service's /stepup?approval={id}; not from here (you can still deny it)"
+        )));
+    }
+    Ok(None)
 }
 
 /// Announce that a request was answered (`access.decided`), so whatever showed it elsewhere (a Touch ID prompt, a
@@ -216,6 +253,7 @@ pub async fn announce_decided(app: &App, tenant: &str, id: &str, d: &Decided, ap
     let _ = crate::route::publish(app, tenant, e, "fleetlayer access control").await;
 }
 
+#[cfg(test)]
 /// Mark a request as needing the person's own strong confirmation (`approvals.strong`): a signed decision or their
 /// passkey on it.
 pub async fn mark_strong(db: &Db, tenant: &str, id: &str) -> anyhow::Result<()> {

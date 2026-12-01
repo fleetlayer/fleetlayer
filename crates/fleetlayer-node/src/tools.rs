@@ -1530,6 +1530,12 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
                 let (origins, problem) =
                     crate::browser_guard::fleet_origins(link, &tool.refuse_origins, &dir.join("fleet-origins.json"))
                         .await;
+                // Not known at all: no browser, rather than one that lets agents reach the fleet's own pages.
+                if crate::browser_guard::unknown_list(problem.as_deref()) {
+                    let p = problem.unwrap_or_default();
+                    tracing::error!(tool = %tool.name, "{p}");
+                    return Err(RpcError::not_here(format!("{} isn't available now: {p}", tool.name)));
+                }
                 if let Some(p) = problem {
                     tracing::warn!(tool = %tool.name, "{p}: refusing what's known ({})", origins.join(" "));
                 }

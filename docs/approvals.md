@@ -62,6 +62,20 @@ Four things make the prompt trustworthy even with agents running as you on the s
   (the dashboard, the sign-in service, the control plane), so an agent driving your signed-in Chrome can't click
   Approve or confirm a step-up as you ([Share your signed-in browser](guides/browser.md#the-fleets-own-pages-are-off-limits)).
 
+### Where the boundary is
+
+These protections are against agents that aren't you: agents on other machines, and agents running as other Unix
+users. They hold whatever those agents can reach. They can't drive your browser except through the shared tool,
+which refuses Fleetlayer's own pages, and they can't use your devices' keys.
+
+On your own Mac user it's different. An agent running as you there can do anything your user can: drive Chrome
+directly, read your session cookies once the Keychain is unlocked, click in the dashboard. On that user the boundary is
+your passkey, Touch ID and Face ID:
+- Requests marked strong (an 'ask each time' secret, any call a tool always asks about) need one of them, so an agent
+  running as you still can't approve its own.
+- An ordinary request approved with a click in the dashboard is only as safe as your Mac user. Keep agents you don't
+  trust with that on another Unix user ([Trust](trust.md)).
+
 ### Setting it up on a Mac
 
 1. Install the Fleetlayer Approve app (it ships with Fleetlayer's macOS release) in `/Applications`.

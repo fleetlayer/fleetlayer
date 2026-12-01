@@ -161,6 +161,11 @@ pub struct NodeMeta {
     /// The plugin's own section of the node's config, untouched.
     #[serde(default)]
     pub config: Value,
+    /// The hosts of the fleet's own services (the control plane, the sign-in service, the dashboard, and every other
+    /// name they answer to), which a plugin that hands the person's credentials to agents must never cover (the cookies
+    /// plugin). None when the node couldn't learn them: such a plugin then hands nothing out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_hosts: Option<Vec<String>>,
 }
 
 /// `agentCapabilities._meta["fleetlayer.dev/plugin"]`: the roles a plugin takes.

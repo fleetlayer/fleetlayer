@@ -104,7 +104,11 @@ Most releases need only the installer or a node's own update. These need more, o
   - the agent is told why.
   Set `dashboard:` in `control.yaml` so the dashboard is known (it's now in `/.well-known/fleetlayer`, beside
   `signin`). `refuse_origins:` on the tool adds more origins. Only `allow_fleet_pages: true`, which you write yourself,
-  turns the guard off. ([browser guide](guides/browser.md#the-fleets-own-pages-are-off-limits))
+  turns the guard off. Names are matched on any scheme and port, `other_names:` in `control.yaml` lists the rest
+  (LAN address, tailnet name), a request can't be rewritten or redirected into them, and a node that can't learn
+  the list doesn't start the browser. The cookies plugin likewise never sends cookies that reach those hosts,
+  including a parent domain's, unless a share says `allow_fleet_hosts: true`.
+  ([browser guide](guides/browser.md#the-fleets-own-pages-are-off-limits))
 - **1Password items granted "ask each time".** A role's `ask:` items are never delivered ahead.
   `fleetlayer secrets run --why "…"` asks for every one a run needs in one request. You see the session, the
   references, the command and the reason, and approve it once. The source then reads them and seals them to that

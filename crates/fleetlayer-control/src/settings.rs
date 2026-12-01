@@ -13,6 +13,7 @@
 //! event_days: 30                         # optional: how long events are kept (session.status: 7 at most)
 //! signin: https://signin.example.com     # optional: the sign-in service's address, told to apps that ask
 //! dashboard: https://fleet.example.com   # optional: the dashboard's address, which shared browsers refuse
+//! other_names: [10.0.0.5, fleet.tail1234.ts.net]   # optional: other names the fleet's services answer to
 //! ```
 
 use std::net::SocketAddr;
@@ -46,6 +47,8 @@ struct File {
     event_days: Option<u32>,
     signin: Option<String>,
     dashboard: Option<String>,
+    #[serde(default)]
+    other_names: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -64,6 +67,9 @@ pub struct Settings {
     pub signin: Option<String>,
     /// The dashboard's address, which `/.well-known/fleetlayer` tells nodes so their shared browsers refuse it.
     pub dashboard: Option<String>,
+    /// Every other name the fleet's own services answer to (a LAN address, a tailnet name, the control plane's public
+    /// name when nodes link to it by another): shared browsers refuse each, on any scheme and port.
+    pub other_names: Vec<String>,
 }
 
 fn home() -> PathBuf {
@@ -119,6 +125,18 @@ impl Settings {
             event_days: f.event_days,
             signin,
             dashboard,
+            other_names: f
+                .other_names
+                .iter()
+                .map(|n| {
+                    let n = n.trim();
+                    anyhow::ensure!(
+                        !n.is_empty() && !n.contains(char::is_whitespace) && !n.contains('/'),
+                        "other_names: {n:?} isn't a host name or address"
+                    );
+                    Ok(n.to_ascii_lowercase())
+                })
+                .collect::<anyhow::Result<_>>()?,
         })
     }
 }

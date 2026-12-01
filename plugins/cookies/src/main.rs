@@ -86,6 +86,35 @@ struct Share {
     /// Send again after this long even when nothing changed, so a target can tell the source is alive.
     #[serde(default = "twelve")]
     resend_hours: u64,
+    /// Send cookies that reach the fleet's own services too (the control plane, the sign-in service, the dashboard,
+    /// and a parent domain's cookies that cover them). Off unless the person writes it: with it, an agent could act as
+    /// them on Fleetlayer itself.
+    #[serde(default)]
+    allow_fleet_hosts: bool,
+}
+
+/// Whether a cookie for `domain` (`.example.com` or `example.com`) reaches `host`: the same host, or a host below it.
+fn covers(domain: &str, host: &str) -> bool {
+    let d = domain.trim_start_matches('.').to_ascii_lowercase();
+    let h = host.to_ascii_lowercase();
+    !d.is_empty() && (h == d || h.ends_with(&format!(".{d}")))
+}
+
+/// Leave out the cookies that reach any of the fleet's own hosts, unless the share allows them. `Err` when the hosts
+/// aren't known (then nothing is sent). The second part: how many were left out.
+fn fleet_filter(cookies: Vec<Cookie>, hosts: Option<&[String]>, allow: bool) -> Result<(Vec<Cookie>, usize), String> {
+    if allow {
+        return Ok((cookies, 0));
+    }
+    let Some(hosts) = hosts else {
+        return Err("the fleet's own addresses aren't known yet, so no cookies are sent (they could reach its \
+                    dashboard or sign-in service)"
+            .into());
+    };
+    let before = cookies.len();
+    let kept: Vec<Cookie> = cookies.into_iter().filter(|c| !hosts.iter().any(|h| covers(&c.domain, h))).collect();
+    let left_out = before - kept.len();
+    Ok((kept, left_out))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -415,6 +444,8 @@ struct Plugin {
     refused: Mutex<HashMap<String, (String, Timestamp)>>,
     /// Keys read once per process: a Keychain refusal isn't asked again until the plugin restarts.
     keys: Mutex<HashMap<String, Result<Keys, String>>>,
+    /// The fleet's own hosts, whose cookies are never sent (`fleet_filter`); None when the node couldn't learn them.
+    fleet_hosts: Option<Vec<String>>,
 }
 
 impl Plugin {
@@ -467,6 +498,7 @@ impl Handler for Shared {
                     share_problems: Mutex::new(BTreeMap::new()),
                     keys: Mutex::new(HashMap::new()),
                     refused: Mutex::new(HashMap::new()),
+                    fleet_hosts: node.fleet_hosts.clone(),
                 });
                 {
                     let mut rec = plugin.received.lock().await;
@@ -667,6 +699,10 @@ async fn read_share(plugin: &Plugin, s: &Share, home: &Path) -> Result<Vec<Cooki
         .map_err(|e| format!("reading {}'s cookies: {e}", s.browser.label()))?;
     if !s.names.is_empty() {
         cookies.retain(|c| s.names.contains(&c.name));
+    }
+    let (cookies, left_out) = fleet_filter(cookies, plugin.fleet_hosts.as_deref(), s.allow_fleet_hosts)?;
+    if left_out > 0 {
+        tracing::warn!(set = %s.set, left_out, "left out cookies that reach the fleet's own services");
     }
     Ok(cookies)
 }
@@ -926,6 +962,17 @@ async fn browser_loop(plugin: Arc<Plugin>, s: Share, peer: Peer) {
                 }
             };
             cookies.retain(|c| s.names.contains(&c.name));
+            let cookies = match fleet_filter(cookies, plugin.fleet_hosts.as_deref(), s.allow_fleet_hosts) {
+                Ok((c, 0)) => c,
+                Ok((c, n)) => {
+                    tracing::warn!(set = %s.set, left_out = n, "left out cookies that reach the fleet's own services");
+                    c
+                }
+                Err(e) => {
+                    problem = Some(format!("cookies {}: {e}", s.set));
+                    continue;
+                }
+            };
             let missing: Vec<&String> = required.iter().filter(|n| !cookies.iter().any(|c| &c.name == *n)).collect();
             if !missing.is_empty() {
                 let missing: Vec<&str> = missing.iter().map(|n| n.as_str()).collect();
