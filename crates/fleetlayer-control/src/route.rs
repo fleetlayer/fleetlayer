@@ -2800,6 +2800,9 @@ mod tests {
             assert!(crate::parents::from_node(&app, "default", "home", sp("a@b", "planning")).await.is_err());
             assert!(crate::parents::from_node(&app, "default", "home", sp("review", "plugin:x")).await.is_err());
             crate::parents::from_node(&app, "default", "home", sp("review", "planning")).await.unwrap();
+            // The session it started shows up after it, in that tab.
+            let listed = json!({"sessionId": "s1", "meta": {"tab": "review", "running": true}});
+            crate::db::replace_sessions(&app.db, "default", "home", &[listed]).await.unwrap();
             // Found by its tab, it takes the first session's ID.
             let p = crate::parents::of(&app, "default", "home", "s1", Some("review")).await.unwrap();
             assert_eq!((p.parent.as_str(), p.child_session_id.as_deref()), ("planning@home", Some("s1")));

@@ -912,7 +912,12 @@ impl Handler for FromNode {
                 for h in hits {
                     let node = h["node"].as_str().unwrap_or_default().to_string();
                     let name = h["tab"].as_str().or(h["sessionId"].as_str()).unwrap_or_default().to_string();
-                    if node == self.node || crate::authz::may_read(app, tenant, &me, &format!("{name}@{node}")).await {
+                    // Decided for the session the summary is about (its ID), never for whatever has its tab now.
+                    let about = format!("{name}@{node}");
+                    if node == self.node
+                        || crate::route::may_read_session(app, tenant, &me, &about, h["sessionId"].as_str(), &node)
+                            .await
+                    {
                         visible.push(h);
                     }
                 }
@@ -930,7 +935,8 @@ impl Handler for FromNode {
                         let name =
                             s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or_default().to_string();
                         let target = format!("{name}@{node}");
-                        if node == self.node || crate::authz::may_see(app, tenant, &me, &target).await {
+                        let id = s["sessionId"].as_str().unwrap_or_default();
+                        if node == self.node || crate::authz::may_see_session(app, tenant, &me, &target, id).await {
                             let mut s = s;
                             // Its parent's name only to a caller that may see the parent too.
                             if let Some(parent) = s["parent"]["subject"].as_str().map(str::to_string) {

@@ -48,7 +48,8 @@ pub async fn answer(app: &App, tenant: &str, node: &str, caller: &str) -> Result
         }
         let name = s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or_default();
         let target = format!("{name}@{on}");
-        if !crate::authz::may_see(app, tenant, &me, &target).await {
+        let id = s["sessionId"].as_str().unwrap_or_default();
+        if !crate::authz::may_see_session(app, tenant, &me, &target, id).await {
             continue;
         }
         match crate::authz::dry(app, tenant, &who, "message", &target).await {

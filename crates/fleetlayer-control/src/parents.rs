@@ -156,12 +156,18 @@ pub async fn record(
     .bind(MAX_PER_NODE - 1)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM session_parents WHERE tenant = ? AND child_node = ? AND child_tab = ?")
-        .bind(tenant)
-        .bind(child_node)
-        .bind(child_tab)
-        .execute(&mut *tx)
-        .await?;
+    // The tab's earlier start that never learned its session (it's replaced), and this session's own earlier start.
+    // Another session's start, in the same tab or not, stays: it's that session's, and only its own ID retires it.
+    sqlx::query(
+        "DELETE FROM session_parents WHERE tenant = ? AND child_node = ?
+           AND ((child_tab = ? AND child_session_id IS NULL) OR child_session_id = ?)",
+    )
+    .bind(tenant)
+    .bind(child_node)
+    .bind(child_tab)
+    .bind(child_session_id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO session_parents (tenant, child_node, child_tab, child_session_id, parent, kind, via, notify,
                                       started_at, worked)
@@ -214,6 +220,14 @@ pub async fn of(app: &App, tenant: &str, node: &str, session_id: &str, tab: Opti
     .await
     .ok()??;
     let mut p = row(&r);
+    // A start found by its tab is this session's only if the session first showed up after it: one that was live
+    // already (another session in a tab of the same name) never becomes the starter's child.
+    if p.child_session_id.is_none() {
+        let first = db::first_seen(&app.db, tenant, node, session_id).await.ok().flatten();
+        if first.is_none_or(|f| f < p.started_at) {
+            return None;
+        }
+    }
     // A session the node lists by its address (`@w1-1`) before the harness names it isn't adopted.
     if p.child_session_id.is_none() && !session_id.starts_with('@') && !session_id.is_empty() {
         let _ =
