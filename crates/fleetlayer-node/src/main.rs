@@ -50,7 +50,7 @@ use crate::config::NodeConfig;
 use crate::plugins::PluginHandle;
 
 #[derive(Parser)]
-#[command(name = "fleetlayer-node", version, about = "Fleetlayer's node daemon")]
+#[command(name = "fleetlayer-node", version = fleetlayer_protocol::build::VERSION_LINE, about = "Fleetlayer's node daemon")]
 struct Cli {
     /// The config file. Default: ~/.config/fleetlayer/node.yaml, or $FLEETLAYER_CONFIG.
     #[arg(long, global = true)]

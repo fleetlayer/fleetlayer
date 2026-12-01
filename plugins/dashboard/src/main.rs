@@ -351,7 +351,7 @@ async fn main() {
             run(app, listen, None, None).await
         }
         Some("--version") => {
-            println!("fleetlayer-dashboard {}", env!("CARGO_PKG_VERSION"));
+            println!("fleetlayer-dashboard {}", fleetlayer_protocol::build::VERSION_LINE);
             Ok(())
         }
         Some(other) => {

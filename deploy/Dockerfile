@@ -1,7 +1,12 @@
 # The control plane's image: one binary (glibc, SQLite compiled in) on distroless, running as uid 65532.
-# Build from the repository root: docker build -f deploy/Dockerfile -t fleetlayer-control .
+# Build from the repository root:
+#   docker build -f deploy/Dockerfile --build-arg FLEETLAYER_COMMIT=$(git rev-parse HEAD) -t fleetlayer-control .
 
 FROM rust:1.99.1-bookworm AS build
+# The commit it's built from (`--build-arg FLEETLAYER_COMMIT=$(git rev-parse HEAD)`), reported by `--version` and
+# `/version`; without it the build says `unknown`.
+ARG FLEETLAYER_COMMIT=
+ENV FLEETLAYER_COMMIT=$FLEETLAYER_COMMIT
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

@@ -40,7 +40,7 @@ use crate::runner::{FireRequest, Paths, Runner};
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Parser, Debug)]
-#[command(name = "fleetlayer-scheduler", version, about = "Send messages to agent sessions on a schedule")]
+#[command(name = "fleetlayer-scheduler", version = fleetlayer_protocol::build::VERSION_LINE, about = "Send messages to agent sessions on a schedule")]
 struct Args {
     /// The scheduler's state directory (default ~/.local/state/fleetlayer/scheduler).
     #[arg(long, global = true)]

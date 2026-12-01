@@ -301,6 +301,7 @@ impl App {
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/version", get(version))
         .route("/_/login", get(login_page).post(login))
         .route("/_/login/start", get(login_start))
         .route("/_/auth/callback", get(auth_callback))
@@ -393,6 +394,16 @@ async fn asset(UrlPath(name): UrlPath<String>) -> Response {
 }
 
 /// 200 while the fleet can be read with the dashboard's token, 503 with why when it can't.
+/// `GET /version`: the build, `{version, commit}`, without signing in (as `/healthz`), for a deployer that checks which
+/// build answers.
+async fn version() -> Response {
+    axum::Json(serde_json::json!({
+        "version": fleetlayer_protocol::build::VERSION,
+        "commit": fleetlayer_protocol::build::commit(),
+    }))
+    .into_response()
+}
+
 async fn healthz(State(app): St) -> Response {
     match app.problem().await {
         None => (StatusCode::OK, "ok").into_response(),
@@ -1437,6 +1448,11 @@ mod tests {
         }
         let (status, _, body) = get(&app, "/healthz", None).await;
         assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
+        // Which build answers, without signing in (sc-8599).
+        let (status, _, body) = get(&app, "/version", None).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((status, v["version"].as_str()), (StatusCode::OK, Some(env!("CARGO_PKG_VERSION"))));
+        assert_eq!(v["commit"].as_str(), fleetlayer_protocol::build::commit());
         let (_, _, css) = get(&app, "/_/assets/dashboard.css", None).await;
         assert!(css.contains("--color-accent"));
     }

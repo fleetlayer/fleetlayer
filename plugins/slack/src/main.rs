@@ -43,7 +43,7 @@ const STATUS_EVERY: Duration = Duration::from_secs(30);
 pub const MANIFEST: &str = include_str!("../manifest.json");
 
 #[derive(Parser, Debug)]
-#[command(name = "fleetlayer-slack", version, about = "Slack channels, mentions and DMs for a Fleetlayer fleet")]
+#[command(name = "fleetlayer-slack", version = fleetlayer_protocol::build::VERSION_LINE, about = "Slack channels, mentions and DMs for a Fleetlayer fleet")]
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,

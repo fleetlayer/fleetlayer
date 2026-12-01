@@ -380,7 +380,7 @@ mod tests {
     #[tokio::test]
     async fn an_old_node_is_named_as_unknown() {
         let app = fleet().await;
-        crate::db::node_seen(&app.db, "default", "server", "m", "u", "0.3.8").await.unwrap();
+        crate::db::node_seen(&app.db, "default", "server", "m", "u", "0.3.8", None).await.unwrap();
         app.links.tools.lock().await.clear();
         let me = answer(&app, "default", "laptop", "planning").await.unwrap();
         assert!(me.unknown.iter().any(|u| u == "server is too old to say (v0.3.8)"), "{:?}", me.unknown);

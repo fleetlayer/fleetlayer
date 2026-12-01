@@ -301,6 +301,9 @@ pub struct EndpointConfigRequest {
 pub struct Hello {
     pub protocol: u32,
     pub version: String,
+    /// The commit the node was built from (`build::commit`), when its build knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     pub machine: String,
     pub user: String,
     /// The node's age X25519 public key (`age1…`), for secrets sealed to it. The control plane keeps the first one it

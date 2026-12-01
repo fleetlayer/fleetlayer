@@ -167,6 +167,7 @@ impl Local {
                     "machine": node.machine,
                     "user": node.user,
                     "version": env!("CARGO_PKG_VERSION"),
+                    "commit": fleetlayer_protocol::build::commit(),
                     "plugins": plugins,
                     "skills": node.skills,
                 }))

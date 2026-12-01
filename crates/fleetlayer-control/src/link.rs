@@ -571,7 +571,7 @@ impl Handler for FromNode {
                         .map_err(RpcError::internal)?
                         .map_err(RpcError::refused)?;
                 }
-                db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version)
+                db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version, h.commit.as_deref())
                     .await
                     .map_err(RpcError::internal)?;
                 // Bundles owed to or by this node while one side was offline: ask each source that's online to seal

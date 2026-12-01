@@ -55,7 +55,7 @@ use clap::{Parser, Subcommand};
 use crate::db::{DEFAULT_TENANT, Db, Subscription};
 
 #[derive(Parser)]
-#[command(name = "fleetlayer-control", version, about = "Fleetlayer's control plane")]
+#[command(name = "fleetlayer-control", version = fleetlayer_protocol::build::VERSION_LINE, about = "Fleetlayer's control plane")]
 struct Cli {
     /// The SQLite database. Default: `./fleetlayer-control.db` if there is one (older setups), else
     /// `~/.local/state/fleetlayer/control/control.db`, where `fleetlayer up` puts it.
@@ -1727,6 +1727,7 @@ async fn serve(
 ) -> anyhow::Result<()> {
     let api = Router::new()
         .route("/healthz", get(api::healthz))
+        .route("/version", get(version))
         .route("/.well-known/fleetlayer", get(api::well_known))
         .route("/livez", get(api::livez))
         .route("/v1/move-proof", get(move_proof))
@@ -1970,4 +1971,13 @@ mod skill_command_tests {
         assert!(check(&cmd, &w("fleetlayer-control invite add --hande a")).unwrap().contains("no flag --hande"));
         assert!(check(&cmd, &w("fleetlayer-control signin rotate")).unwrap().contains("no subcommand rotate"));
     }
+}
+
+/// `GET /version`: the build, `{version, commit}` (commit null when the build doesn't know it), for a deployer that
+/// checks which build answers.
+async fn version() -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({
+        "version": fleetlayer_protocol::build::VERSION,
+        "commit": fleetlayer_protocol::build::commit(),
+    }))
 }

@@ -37,6 +37,10 @@ Most releases need only the installer or a node's own update. These need more, o
   sessions, and the node stays healthy instead of reporting that its sessions can't be read (and maybe paging).
   Elsewhere, where herdr runs as a service, it's still a problem. `server_stopped: note | problem` in the herdr
   plugin's config chooses. ([Laptop](guides/laptop.md))
+- **Every build says which commit it's from.** `--version` on every program prints it (`0.4.25 (abc1234def56)`), the
+  control plane's `/healthz` and `/version` and the dashboard's `/version` answer it, and `fleetlayer fleet --json`
+  gives each node's `commit`. Every push to main also leaves the macOS tarball a release would have as a workflow
+  artifact, for a fleet that follows main. ([Releases and updates](releasing.md#which-build-is-running))
 
 ## v0.4.25 (1 December 2026)
 

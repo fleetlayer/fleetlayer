@@ -102,6 +102,7 @@ pub async fn status_reading(node: &Node, has_control: bool) -> serde_json::Value
             "healthy": problem.is_none(),
             "problem": problem,
             "version": env!("CARGO_PKG_VERSION"),
+            "commit": fleetlayer_protocol::build::commit(),
             "os": std::env::consts::OS,
             "plugins": plugins,
         },
