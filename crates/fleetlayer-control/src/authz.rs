@@ -1339,12 +1339,31 @@ pub fn act_unrate(app: &App, caller: &str, target: &str) {
 /// Whether `who` sees session `target` in the fleet's list: version 2 tenants' `read` rules, and in a tenant without
 /// one, the sessions it may message (version 1).
 pub async fn may_see(app: &App, home: &str, who: &str, target: &str) -> bool {
+    may_see_with(app, home, who, target, None).await
+}
+
+/// [`may_see`] for one listed session: decided under `target` (the name it goes by now), with `children` decided for
+/// the session itself (`session_id` on the target's node), never for whatever else has its tab.
+pub async fn may_see_session(app: &App, home: &str, who: &str, target: &str, session_id: &str) -> bool {
+    let Some((_, node)) = target.rsplit_once('@') else { return false };
+    let names =
+        if session_id.is_empty() { vec![] } else { session_names(app, home, &format!("{session_id}@{node}")).await };
+    may_see_with(app, home, who, target, Some(&names)).await
+}
+
+async fn may_see_with(app: &App, home: &str, who: &str, target: &str, session: Option<&[String]>) -> bool {
     let Ok(fleet) = app.authz.fleet(&app.db).await else { return false };
     let deciders = fleet.deciders(who, target);
     if deciders.is_empty() {
         return false;
     }
-    let child = child_of_target(app, &deciders, home, who, target).await;
+    let child = match session {
+        Some(names) => {
+            let ids: Vec<String> = deciders.iter().map(|t| t.id.clone()).collect();
+            child_if_used(app, &ids, Some(home), who, names).await
+        }
+        None => child_of_target(app, &deciders, home, who, target).await,
+    };
     for tenant in deciders {
         let scope = Scope::new(&fleet, tenant);
         let allowed = match app.authz.policy(&app.db, &tenant.id).await {
@@ -1527,8 +1546,16 @@ mod tests {
         started("finances", Some("s1"), "other@laptop", "start").await.unwrap();
         assert!(close("other@laptop", "finances@laptop").await.is_ok(), "its own new session");
         assert!(!read("other@laptop", "s0@laptop").await, "not the tab's earlier session");
-        // A tab keeps one start: s0's went with the new one, so nobody reads s0 as its parent any more (fails closed).
-        assert!(!read("recipes@laptop", "s0@laptop").await);
+        // The summaries search and the timeline decide for the session a summary is about, by its ID.
+        let summary = |who: &'static str| {
+            crate::route::may_read_session(&app, "default", who, "finances@laptop", Some("s0"), "laptop")
+        };
+        assert!(!summary("other@laptop").await, "s0's summaries aren't the new tab-holder's");
+        assert!(summary("recipes@laptop").await);
+        // And the fleet list for the session listed.
+        assert!(may_see_session(&app, "default", "other@laptop", "finances@laptop", "s1").await);
+        // s0's own start stays with it: its parent still reads it.
+        assert!(read("recipes@laptop", "s0@laptop").await);
         assert!(close("recipes@laptop", "finances@laptop").await.is_err(), "nor the other way round");
 
         // Resumed by someone else: that one is its parent from then on.
@@ -1553,6 +1580,41 @@ mod tests {
             .await
             .unwrap();
         assert!(close("other@laptop", "job@laptop").await.is_err(), "another tenant's record");
+    }
+
+    /// A start the node reported without a session ID can't adopt a session that was live already: another session in
+    /// a tab of the same name (herdr allows two) never becomes the starter's child, and recording that start leaves
+    /// the live session's own start alone (sc-8109's second review).
+    #[tokio::test]
+    async fn a_start_without_an_id_never_adopts_a_session_that_was_already_live() {
+        let (app, _) = example().await;
+        for a in ["work@laptop", "attacker@laptop"] {
+            people::agent_admit(&app.db, "default", a, "admin").await.unwrap();
+        }
+        let text =
+            "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"*\", can: [close, read], to: [children] }\n";
+        store(&app.db, "default", text).await.unwrap();
+        // The victim's session, started by recipes, live in tab "work".
+        let victim = serde_json::json!({"sessionId": "v1", "meta": {"tab": "work", "running": true}});
+        crate::db::replace_sessions(&app.db, "default", "laptop", std::slice::from_ref(&victim)).await.unwrap();
+        crate::parents::record(&app, "default", "laptop", "work", Some("v1"), "recipes@laptop", "start", None, false)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        // The attacker starts a session in a tab of the same name; the node answers without its ID.
+        crate::parents::record(&app, "default", "laptop", "work", None, "attacker@laptop", "start", None, false)
+            .await
+            .unwrap();
+        // The victim's next status change looks for its start: the attacker's doesn't adopt it.
+        assert!(
+            crate::parents::of(&app, "default", "laptop", "v1", Some("work"))
+                .await
+                .is_none_or(|p| p.parent != "attacker@laptop")
+        );
+        assert!(check(&app, "default", "attacker@laptop", "close", "v1@laptop").await.is_err());
+        assert!(!may_read(&app, "default", "attacker@laptop", "v1@laptop").await);
+        // Its own start is still there.
+        assert!(check(&app, "default", "recipes@laptop", "close", "v1@laptop").await.is_ok());
     }
 
     /// Node names are unique only within a tenant: another tenant's node of the same name never lends a session

@@ -143,16 +143,19 @@ session ID, and a request counts only if every session it reaches is the asker's
 - **A resume moves it.** Whoever resumed a session is its parent from then on, with close and read of its whole
   history, so grant `start` (and with it `resume`) only as widely as that.
 - **Once its ID is known.** A start counts from when its session's ID is known (the start usually reports it at once,
-  or the node's next list does); until then it matches nothing.
-- **Ended children stay readable** by their parent, until another session starts in the same tab (a tab keeps one
-  start).
+  or the session's next status does); until then it matches nothing. A start whose ID wasn't reported is taken only by
+  a session that first showed up after it: one that was running already, in a tab of the same name, never becomes
+  its child.
+- **Ended children stay readable** by their parent: a session's start stays with it, even once another session
+  starts in the same tab.
 - **Recorded in the session's own tenant**, the one its node belongs to.
 - **Matched by name for the parent:** the parent is the `<tab>@<node>` it started from, so a new session in the
   parent's old tab inherits its children, like every rule written by tab name. A shell (`-@<node>`) is the node's own
   user, so a shell's starts count for every shell on that node.
 
 A `deny` rule still wins over it, and `ask:` rules can use it too. `acl test` cases take `startedBy: <who>` to test
-such rules offline.
+such rules offline. Previews (`fleetlayer me`'s list of what you may do, `acl explain`) don't work out `children`, so
+they may show as refused what such a rule allows; the real request decides.
 
 ## The policy file
 
