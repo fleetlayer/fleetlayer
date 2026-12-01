@@ -23,6 +23,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A shared page keeps its style behind a tunnel that passes only `/s/*`.** Its stylesheet and icon are served
+  under `/s/_/` (the old `/_/assets/` paths still answer), so routing the share prefix and `/healthz` is enough.
+
 ## v0.4.23 (1 December 2026)
 
 - **pi sessions read right, show what they've queued, and get Fleetlayer's tools.** A pi session's conversation
