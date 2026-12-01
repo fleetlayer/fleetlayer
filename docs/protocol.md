@@ -373,13 +373,15 @@ by tool and input in the transcript, as before.
 another node it goes through the control plane (`link/session_answer` → `link/session_act_serve`), checked as
 `answer` on `<session>@<node>`, asked by default, and written to the audit log with what was picked. The session's
 node then reads the screen, and refuses with `-32015` unless that same prompt shows (an answered or replaced prompt
-is never answered again). A permission prompt gets a key only when it can be told from any dialog that replaced it:
-one read off the screen while the dialog there still reads to its `id`, a hook's that knows its call while the
-dialog asks for that call (the tool from the dialog's title: `Bash command`, `Create file` for Write, `Edit file`,
-`Fetch` for WebFetch, `Tool use` for an MCP server's tool; then the command or the file); one that knows neither waits
-(`-32012`, try again) until the screen reading takes it over. An answered permission prompt ends there: the same
-command asked again right after is a new prompt with a new id. A prompt that ended on the node (answered, or cleared
-or taken over by the screen reading) doesn't come back when the harness plugin still reports it. Then the node types the answer through its session manager: `_fleetlayer.dev/session/keys`
+is never answered again). A permission prompt gets a key only while the dialog on screen reads to that prompt's own showing
+(`screen-<hash>-<n>`). A hook's prompt takes its showing's id once the screen reading has bound it to the dialog that
+asks for its call (the tool from the dialog's title: `Bash command`, `Create file` for Write, `Edit file`, `Fetch` for
+WebFetch, `Tool use` for an MCP server's tool; then the command or the file), within a couple of seconds; until then
+an answer waits (`-32012`, try again), since what a hook says can't tell two dialogs for one tool apart (two edits to
+one file). A dialog title the node doesn't know is never bound (its node logs it once): its prompt is answered as the
+screen's. An answered permission prompt ends there, even when the key request didn't say how it went: the same command
+asked again right after is a new prompt with a new id. A prompt that ended on the node (answered, or cleared or taken
+over by the screen reading) doesn't come back when the harness plugin still reports it. Then the node types the answer through its session manager: `_fleetlayer.dev/session/keys`
 `{sessionId, steps: [{key: "2"} | {text: "…"}]}`, with `_fleetlayer.dev/session/screen` `{sessionId, lines, ansi?}` →
 `{text, ansi?}` to read it (a manager announces both with `keys: true`). With `ansi: true` a manager that can sends
 the screen with its styles as escape sequences and answers `ansi: true` (herdr's `--format ansi`, tmux's

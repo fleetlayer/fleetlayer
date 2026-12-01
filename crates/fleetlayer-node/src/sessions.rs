@@ -675,8 +675,9 @@ impl Registry {
     /// session's prompt is still `expected` (the one the read started from), so one cleared or replaced meanwhile
     /// isn't brought back. No prompt, or one from the screen: it shows the screen's (a new showing replaces it). A
     /// hook's that doesn't know its call: the screen's takes its place, as the screen's (a plugin's clear doesn't take
-    /// it). A hook's that knows its call, for that same call: it gets who asks and the warning. Returns the id of the
-    /// prompt that showing is now bound to, if any.
+    /// it). A hook's that knows its call, for that same call: bound to this showing (it takes the showing's id, so an
+    /// answer checks the dialog), with who asks and the warning. Returns the id of the prompt that showing is now bound
+    /// to, if any.
     pub async fn set_screen_prompt(
         &self,
         session_id: &str,
@@ -693,23 +694,37 @@ impl Registry {
         let new = prompt?;
         let next = match now {
             None => new,
-            Some(old)
-                if old.source == "screen" || (old.kind == PromptKind::Permission && old.tool_use_id.is_none()) =>
-            {
-                if old.id == new.id {
-                    return Some(new.id);
+            Some(old) if old.kind != PromptKind::Permission => return None,
+            // The same showing: what the screen reads that the prompt doesn't have yet.
+            Some(old) if old.id == new.id => {
+                let mut p = old.clone();
+                p.asked_by = p.asked_by.or(new.asked_by);
+                p.warning = p.warning.or(new.warning);
+                if p.options.is_empty() {
+                    (p.options, p.options_from) = (new.options, new.options_from);
                 }
+                if p == *old {
+                    return Some(p.id);
+                }
+                p
+            }
+            // The screen's own, or a hook's that can't say its call: the dialog on screen now takes its place.
+            Some(old) if old.source == "screen" || old.tool_use_id.is_none() => {
                 let old = old.clone();
                 self.end_prompt(session_id, &old);
                 new
             }
-            Some(old) if old.kind == PromptKind::Permission && dialog.same_call(old) => {
-                let mut p = old.clone();
+            // A hook's that knows its call, and the dialog asks for that call: bound to this showing (answers check
+            // the dialog by its id), with the menu, who asks and the warning from the screen.
+            Some(old) if dialog.same_call(old) => {
+                let old = old.clone();
+                self.end_prompt(session_id, &old);
+                let mut p = old;
+                p.id = new.id;
+                p.options = new.options;
+                p.options_from = new.options_from;
                 p.asked_by = p.asked_by.or(new.asked_by);
                 p.warning = p.warning.or(new.warning);
-                if p == *old {
-                    return Some(p.id);
-                }
                 p
             }
             Some(_) => return None,
@@ -796,6 +811,7 @@ impl Registry {
         let Some(s) = sessions.get_mut(&id) else { return };
         // Whatever starts in its pane next is another session.
         self.aliases.lock().expect("aliases").retain(|_, (to, _)| *to != id);
+        self.done_prompts.lock().expect("done prompts").remove(&id);
         s.ended = Some(Ended { at: e.at, how: e.how.clone() });
         s.meta.running = Some(false);
         if let How::AgentExited { final_status: Some(st), .. } = &e.how {
@@ -909,21 +925,23 @@ impl Registry {
     }
 }
 
-/// A harness plugin's prompt update, against the prompt the session shows now. A prompt the screen backs (`source:
-/// "screen"`) is the screen's: a plugin's clear doesn't take it (the screen reading does, when the dialog goes), nor
-/// does a hook's prompt that can't say its call. A hook's prompt that knows its call, for the same tool, is that same
-/// dialog: it keeps the screen's id (an answer on its way still lands) and what the screen read (its menu, who asks,
-/// its warning), and from then on that call's end clears it.
+/// A harness plugin's prompt update, against the prompt the session shows now. A prompt bound to a showing on screen
+/// (its id `screen-…`) keeps that id while the plugin reports the same dialog: a plugin's clear doesn't take one the
+/// screen backs alone (`source: "screen"`; the screen reading does, when the dialog goes), nor does a hook's prompt
+/// that can't say its call. A hook's prompt that knows its call, for the same tool, is that same dialog: it takes the
+/// showing's id (an answer on its way still lands) and what the screen read (its menu, who asks, its warning), and
+/// from then on that call's end clears it.
 fn over_screen_prompt(now: Option<&BlockedPrompt>, incoming: Option<BlockedPrompt>) -> Option<BlockedPrompt> {
-    let Some(old) = now.filter(|p| p.source == "screen") else { return incoming };
-    let Some(mut new) = incoming else { return Some(old.clone()) };
-    let same_tool = new.kind == PromptKind::Permission
-        && new.tool.as_ref().is_none_or(|t| old.tool.as_ref().is_some_and(|o| o.name == t.name));
-    if !same_tool {
+    let Some(old) = now.filter(|p| p.id.starts_with(crate::act::SCREEN_ID)) else { return incoming };
+    let Some(mut new) = incoming else { return (old.source == "screen").then(|| old.clone()) };
+    if new.kind != PromptKind::Permission || !same_tool(old, &new) {
         return Some(new);
     }
-    if new.tool_use_id.is_none() {
-        return Some(old.clone());
+    match (&old.tool_use_id, &new.tool_use_id) {
+        (_, None) => return Some(old.clone()),
+        (Some(a), Some(b)) if a == b => return Some(old.clone()),
+        (Some(_), Some(_)) => return Some(new),
+        (None, Some(_)) => {}
     }
     new.id = old.id.clone();
     new.at = old.at;
@@ -937,6 +955,15 @@ fn over_screen_prompt(now: Option<&BlockedPrompt>, incoming: Option<BlockedPromp
         new.tool = old.tool.clone();
     }
     Some(new)
+}
+
+/// Whether a hook's prompt is for the tool a dialog read off the screen names: the same name, Edit for MultiEdit, or
+/// any tool of the MCP server an MCP dialog names (`mcp__<server>` for `mcp__<server>__<tool>`).
+fn same_tool(screen: &BlockedPrompt, hook: &BlockedPrompt) -> bool {
+    let (Some(s), Some(h)) = (&screen.tool, &hook.tool) else { return true };
+    s.name == h.name
+        || (s.name == "Edit" && h.name == "MultiEdit")
+        || (s.name.starts_with("mcp__") && h.name.starts_with(&format!("{}__", s.name)))
 }
 
 #[cfg(test)]

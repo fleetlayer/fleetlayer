@@ -1961,12 +1961,14 @@ async fn answer(
     }
     let steps = keys_for(&prompt, &menu, answers)?;
     let req = ext::SessionKeys { session_id: session.manager_session_id().to_string(), steps };
-    peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &req, Duration::from_secs(20)).await?;
-    // Answered: that prompt ends here. The same command asked again right after (a No, then a retry) is a new prompt
-    // with a new id, so an answer meant for this one never lands in it.
+    let pressed = peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &req, Duration::from_secs(20)).await;
+    // Answered: that prompt ends here, even when the key request didn't say how it went (it may have landed). The
+    // same command asked again right after (a No, then a retry) is a new prompt with a new id, so an answer meant for
+    // this one never lands in it.
     if prompt.kind == PromptKind::Permission {
         node.registry.answered_prompt(&session.session_id, &prompt.id).await;
     }
+    pressed?;
     // A form with several questions, or a multiple choice, ends on a review: submit it once it shows.
     if needs_review(&prompt) {
         tokio::time::sleep(Duration::from_millis(900)).await;
@@ -2129,7 +2131,7 @@ pub fn parse_menu(screen: &str) -> Vec<PromptOption> {
 }
 
 /// The start of the id of a prompt read off the screen: the rest is a hash of what the dialog says.
-const SCREEN_ID: &str = "screen-";
+pub(crate) const SCREEN_ID: &str = "screen-";
 
 /// A permission dialog as Claude Code draws it, read off its screen.
 #[derive(Debug, Clone, PartialEq)]
@@ -2219,27 +2221,32 @@ pub fn read_dialog(screen: &str) -> Option<Dialog> {
     Some(Dialog { id, tool, asked_by, description, command, warning, options })
 }
 
-/// Whether a permission prompt is the one on `screen` now, before a key is pressed for it. A prompt read off the
-/// screen must read to the same dialog; a hook's prompt must know its call, and a dialog on screen must ask for the
-/// same tool and command. A prompt with neither (its call unknown, not yet read off the screen) can't be told from
-/// another dialog that replaced it, so nothing is pressed.
+/// Whether a permission prompt is the one on `screen` now, before a key is pressed for it: only when the dialog there
+/// reads to the prompt's own showing (`screen-<hash>-<n>`). A hook's prompt gets that id once the screen reading has
+/// bound it to the dialog (within a couple of seconds); until then nothing is pressed, since what the hook says can't
+/// tell two dialogs for the same tool apart (two edits to one file, two fetches).
 fn permission_shows(p: &BlockedPrompt, screen: &str) -> Result<(), RpcError> {
-    let d = read_dialog(screen);
-    if p.id.starts_with(SCREEN_ID) {
-        return match d {
-            Some(d) if p.id.starts_with(&format!("{}-", d.id)) => Ok(()),
-            _ => Err(gone()),
-        };
-    }
-    if p.tool_use_id.is_none() {
+    if !p.id.starts_with(SCREEN_ID) {
         return Err(RpcError::new(
             code::BUSY,
             "this prompt isn't matched to its dialog on screen yet: try again in a few seconds",
         ));
     }
-    match d {
-        Some(d) if !d.same_call(p) => Err(gone()),
-        _ => Ok(()),
+    match read_dialog(screen) {
+        Some(d) if p.id.starts_with(&format!("{}-", d.id)) => Ok(()),
+        _ => Err(gone()),
+    }
+}
+
+/// A dialog title `tool_of` doesn't know, said once per title in the node's log.
+fn unknown_title(title: &str) {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().expect("titles");
+    if !seen.iter().any(|t| t == title) && seen.len() < 100 {
+        seen.push(title.to_string());
+        tracing::warn!(
+            "a Claude Code permission dialog titled {title:?} isn't one Fleetlayer knows: a hook's prompt for it can't be matched to the dialog, so only the screen's prompt answers it (add the title to act::tool_of)"
+        );
     }
 }
 
@@ -2262,9 +2269,9 @@ fn tool_of(title: &str, description: Option<&str>) -> String {
 }
 
 impl Dialog {
-    /// Whether it asks for the prompt's call: the same tool (an MCP dialog names only its server), and for Bash the
-    /// same command, for a file the same file. A dialog whose title isn't one of these can't be told apart by what it
-    /// says, so it counts as the same (the menu's check still holds).
+    /// Whether it asks for the prompt's call, for binding a hook's prompt to it: the same tool (an MCP dialog names
+    /// only its server), and for Bash the same command, for a file the same file. A dialog whose title isn't one of
+    /// these never counts (it's logged once, so new titles get added): its prompt is answered as the screen's.
     pub fn same_call(&self, p: &BlockedPrompt) -> bool {
         let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let Some(tool) = &p.tool else { return true };
@@ -2273,7 +2280,10 @@ impl Dialog {
             "Bash" | "Write" | "WebFetch" => tool.name == self.tool,
             "Edit" => matches!(tool.name.as_str(), "Edit" | "MultiEdit"),
             mcp if mcp.starts_with("mcp__") => tool.name.starts_with(&format!("{mcp}__")),
-            _ => return true,
+            other => {
+                unknown_title(other);
+                return false;
+            }
         };
         let same_command = match (said("command"), &self.command) {
             (Some(a), Some(b)) if self.tool == "Bash" => flat(a) == flat(b),
@@ -2865,9 +2875,11 @@ mod tests {
             assert!(d.options.len() >= 3, "{tool}");
         }
         assert_eq!(read_dialog(EDIT_DIALOG).unwrap().command.as_deref(), Some("1 -alpha\n1 +beta"));
-        // A title it doesn't know can't be told apart: it counts as the same call.
+        // A title it doesn't know can't be told apart: it never counts as the same call (fails closed).
         let other = read_dialog(&WRITE_DIALOG.replace(" Create file\n", " Something new\n")).unwrap();
-        assert!(other.same_call(&hook("Write", json!({}))));
+        assert_eq!(other.tool, "Something new");
+        assert!(!other.same_call(&hook("Write", json!({}))));
+        assert!(!other.same_call(&hook("Something new", json!({}))));
 
         // No dialog: a plain screen, a question form, the input box.
         assert_eq!(read_dialog("❯ \n────\n  ⏸ manual mode on"), None);
@@ -2982,6 +2994,8 @@ mod live_tests {
         fail_text: std::sync::atomic::AtomicBool,
         /// Answer an Enter with an error after it landed.
         fail_enter: std::sync::atomic::AtomicBool,
+        /// Answer any key request with an error after it landed.
+        fail_keys: std::sync::atomic::AtomicBool,
         node: Arc<Node>,
         /// What it answers as the harness plugin's queue, in turn (the last one stays).
         reports: Mutex<VecDeque<ext::QueueReport>>,
@@ -3019,6 +3033,7 @@ mod live_tests {
                             && self.fail_text.load(std::sync::atomic::Ordering::Relaxed);
                         failed |= matches!(&step, ext::KeyStep::Key(k) if k == "enter")
                             && self.fail_enter.load(std::sync::atomic::Ordering::Relaxed);
+                        failed |= self.fail_keys.load(std::sync::atomic::Ordering::Relaxed);
                         self.pressed.lock().unwrap().push(step);
                         if let Some(meta) = change {
                             set(&self.node, meta).await;
@@ -3102,6 +3117,7 @@ mod live_tests {
             on_key: Mutex::default(),
             fail_text: Default::default(),
             fail_enter: Default::default(),
+            fail_keys: Default::default(),
             node: node.clone(),
             reports: Mutex::default(),
             report_on_down: Mutex::default(),
@@ -3206,6 +3222,7 @@ mod live_tests {
         for (screen, prompt, ok) in [
             (BASH_DIALOG, screen_prompt(&sub, 1), false),
             (SUBAGENT_DIALOG, screen_prompt(&sub, 1), true),
+            // A hook's prompt that knows its call, not yet bound to its showing: it waits for the screen reading.
             (
                 SUBAGENT_DIALOG,
                 BlockedPrompt {
@@ -3214,6 +3231,12 @@ mod live_tests {
                     tool_use_id: Some("toolu_1".into()),
                     ..screen_prompt(&sub, 1)
                 },
+                false,
+            ),
+            // Bound: answered while its showing is on screen.
+            (
+                SUBAGENT_DIALOG,
+                BlockedPrompt { source: "hook".into(), tool_use_id: Some("toolu_1".into()), ..screen_prompt(&sub, 1) },
                 true,
             ),
             (
@@ -3309,16 +3332,118 @@ mod live_tests {
         set(&node, SessionMeta { prompt: Some(None), ..Default::default() }).await;
         assert_eq!(prompt_now(&node).await, None);
 
-        // A hook's prompt with its call, the screen's read: who asks added, only for the same call.
-        let fresh = BlockedPrompt { id: "toolu_10".into(), asked_by: None, warning: None, ..hook.clone() };
+        // A hook's prompt with its call, before the screen read it: another call's dialog leaves it waiting (it
+        // can't be answered yet); its own dialog binds it to that showing, with who asks.
+        let fresh = BlockedPrompt {
+            id: "toolu_10".into(),
+            tool_use_id: Some("toolu_10".into()),
+            asked_by: None,
+            warning: None,
+            ..hook.clone()
+        };
         set(&node, SessionMeta { prompt: Some(Some(fresh.clone())), ..Default::default() }).await;
         *fake.screens.lock().unwrap() = [BASH_DIALOG.to_string()].into();
         tick(&node, &peer, &mut w).await;
-        assert_eq!(prompt_now(&node).await.unwrap().asked_by, None, "another call's dialog adds nothing");
+        let p = prompt_now(&node).await.unwrap();
+        assert_eq!((p.id.as_str(), p.asked_by.as_deref()), ("toolu_10", None), "another call's dialog binds nothing");
         *fake.screens.lock().unwrap() = [SUBAGENT_DIALOG.to_string()].into();
         tick(&node, &peer, &mut w).await;
         let p = prompt_now(&node).await.unwrap();
-        assert_eq!((p.id.as_str(), p.asked_by.as_deref()), ("toolu_10", Some("the general-purpose agent")));
+        assert!(p.id.starts_with(&format!("{}-", sub.id)), "bound: {}", p.id);
+        assert_eq!(
+            (p.tool_use_id.as_deref(), p.asked_by.as_deref()),
+            (Some("toolu_10"), Some("the general-purpose agent"))
+        );
+        // The plugin still reporting it by its call changes nothing; its clear (the call ended) takes it.
+        set(&node, SessionMeta { prompt: Some(Some(fresh.clone())), ..Default::default() }).await;
+        assert_eq!(prompt_now(&node).await.unwrap().id, p.id);
+        set(&node, SessionMeta { prompt: Some(None), ..Default::default() }).await;
+        assert_eq!(prompt_now(&node).await, None);
+    }
+
+    /// Two edits to one file in a row: an answer meant for the first never lands in the second, whose dialog is
+    /// another showing even though the tool and the file are the same.
+    #[tokio::test]
+    async fn two_edits_to_one_file_are_two_prompts() {
+        let second = EDIT_DIALOG.replace(" 1 -alpha\n 1 +beta\n", " 1 -beta\n 1 +gamma\n");
+        let (node, fake, peer, _) = setup(Status::Blocked, None, &[EDIT_DIALOG.to_string()]).await;
+        let mut w = ScreenWatch::default();
+        let edit = |id: &str| BlockedPrompt {
+            id: id.into(),
+            kind: PromptKind::Permission,
+            at: jiff::Timestamp::now(),
+            source: "hook".into(),
+            questions: vec![],
+            tool: Some(ext::PromptTool {
+                name: "Edit".into(),
+                input: json!({"file_path": "/home/sam/code/demo/notes-w.txt"}),
+            }),
+            plan: None,
+            options: vec![],
+            options_from: None,
+            asked_by: None,
+            warning: None,
+            tool_use_id: Some(id.into()),
+        };
+        set(&node, SessionMeta { prompt: Some(Some(edit("toolu_1"))), ..Default::default() }).await;
+        tick(&node, &peer, &mut w).await;
+        let first = prompt_now(&node).await.unwrap();
+        assert!(first.id.starts_with(SCREEN_ID));
+        // Answered in the terminal: the call ends, the next edit asks.
+        set(&node, SessionMeta { prompt: Some(None), ..Default::default() }).await;
+        set(&node, SessionMeta { prompt: Some(Some(edit("toolu_2"))), ..Default::default() }).await;
+        *fake.screens.lock().unwrap() = [second].into();
+        let s = node.registry.get("s1").await.unwrap();
+        let pick = [PromptAnswer { pick: Some(1), ..Default::default() }];
+        assert_eq!(
+            answer(&node, &peer, &s, &first.id, &pick).await.unwrap_err().code,
+            code::PROMPT_GONE,
+            "the first's id"
+        );
+        assert_eq!(answer(&node, &peer, &s, "toolu_2", &pick).await.unwrap_err().code, code::BUSY, "not bound yet");
+        tick(&node, &peer, &mut w).await;
+        let bound = prompt_now(&node).await.unwrap();
+        assert!(bound.id.starts_with(SCREEN_ID) && bound.id != first.id);
+        let s = node.registry.get("s1").await.unwrap();
+        answer(&node, &peer, &s, &bound.id, &pick).await.unwrap();
+        assert_eq!(keys(&fake), ["key:1"]);
+    }
+
+    /// An MCP dialog names only its server: a hook's prompt for any tool of that server merges with it.
+    #[tokio::test]
+    async fn an_mcp_prompt_merges_by_its_server() {
+        let mcp = read_dialog(MCP_DIALOG).unwrap();
+        let (node, _, _, _) = setup(Status::Blocked, None, &[]).await;
+        node.registry.set_screen_prompt("s1", None, Some(screen_prompt(&mcp, 1)), &mcp).await;
+        let hook = BlockedPrompt {
+            id: "toolu_m".into(),
+            source: "hook".into(),
+            tool_use_id: Some("toolu_m".into()),
+            tool: Some(ext::PromptTool { name: "mcp__fleetlayer__me".into(), input: json!({}) }),
+            ..screen_prompt(&mcp, 1)
+        };
+        set(&node, SessionMeta { prompt: Some(Some(hook)), ..Default::default() }).await;
+        let p = prompt_now(&node).await.unwrap();
+        assert_eq!((p.id, p.tool_use_id.as_deref()), (screen_prompt(&mcp, 1).id, Some("toolu_m")));
+    }
+
+    /// A key request that doesn't say how it went may still have pressed: the prompt ends all the same.
+    #[tokio::test]
+    async fn an_uncertain_press_ends_the_prompt() {
+        let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
+        let mut w = ScreenWatch::default();
+        tick(&node, &peer, &mut w).await;
+        let p = prompt_now(&node).await.unwrap();
+        fake.fail_keys.store(true, std::sync::atomic::Ordering::SeqCst);
+        let s = node.registry.get("s1").await.unwrap();
+        assert!(
+            answer(&node, &peer, &s, &p.id, &[PromptAnswer { pick: Some(1), ..Default::default() }]).await.is_err()
+        );
+        assert_eq!(prompt_now(&node).await, None);
+        // And a session that ended forgets its ended prompts.
+        node.registry
+            .ended(&ext::SessionEnded { session_id: "s1".into(), at: jiff::Timestamp::now(), how: ext::How::TabClosed })
+            .await;
     }
 
     /// No, then the same command asked again at once: the answer ended the first prompt, so the retry is a new prompt
@@ -4163,6 +4288,9 @@ mod live_tests {
                 ext::PromptOption { n: 2, label: "No".into(), description: None },
             ],
             options_from: Some("hook".into()),
+            asked_by: None,
+            warning: None,
+            tool_use_id: None,
         };
         let u = SessionInfoUpdate {
             session_update: SessionInfoTag::SessionInfoUpdate,
