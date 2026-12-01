@@ -377,7 +377,7 @@ private struct ItemView: View {
 
     var body: some View {
         switch item.kind {
-        case .user: Bubble(text: spoken(item.text ?? ""))
+        case .user: Bubble(text: item.said, from: item.speaker?.name)
         case .peer: Bubble(text: item.text ?? "", from: item.from, quiet: true)
         case .assistant:
             let parts = Perf.time("message parts") { ShownImage.parts(of: item.text ?? "") }

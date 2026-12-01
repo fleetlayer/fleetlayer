@@ -498,6 +498,22 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(spoken("From the phone: hi") == "hi" && spoken("From the moon: hi") == "From the moon: hi")
     }
 
+    @Test func aNamedSpeakersLineIsLeftOutAndALookAlikeStays() throws {
+        let line = "From Sam Lee (the Fleetlayer app):"
+        let json = """
+        {"id": "30.0", "kind": "user", "text": "\(line) ship it",
+         "speaker": {"person": "p1", "name": "Sam Lee", "via": "device", "line": "\(line)"}}
+        """
+        let named = try JSONDecoder().decode(TimelineItem.self, from: Data(json.utf8))
+        #expect(named.speaker?.name == "Sam Lee" && named.said == "ship it")
+        // Typed at the terminal, the same words name nobody: the bubble shows them whole.
+        let typed = item(40, .user, "\(line) ship it")
+        #expect(typed.speaker == nil && typed.said == "\(line) ship it")
+        // The phone's own message pairs with its named copy.
+        let sent = [SentMessage(id: "a", to: "t@n", text: "ship it", after: nil, at: Date(timeIntervalSince1970: 0))]
+        #expect(pair(sent, with: [named]) == [named.id: "a"])
+    }
+
     @Test func aFoldOpensIntoItsCalls() {
         let items = [
             item(10, .user, "go"), item(20, .tool, tool: .init(id: "1", name: "Bash", summary: "ls")),

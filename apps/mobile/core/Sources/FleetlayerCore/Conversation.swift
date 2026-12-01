@@ -87,7 +87,7 @@ public func pair(_ sent: [SentMessage], with items: [TimelineItem]) -> [ItemID: 
     let people = items.filter { $0.kind == .user }
     for message in sent.sorted(by: { $0.at < $1.at }) {
         if let item = people.first(where: {
-            pairs[$0.id] == nil && ($0.id > (message.after ?? ItemID(offset: 0, index: -1))) && same($0.text ?? "", message.text)
+            pairs[$0.id] == nil && ($0.id > (message.after ?? ItemID(offset: 0, index: -1))) && same($0.said, message.text)
         }) {
             pairs[item.id] = message.id
         }

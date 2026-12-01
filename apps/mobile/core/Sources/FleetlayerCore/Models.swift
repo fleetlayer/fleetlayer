@@ -485,10 +485,27 @@ public struct TimelineItem: Codable, Equatable, Sendable, Identifiable {
         }
     }
 
+    /// Who said a `user` item, when the control plane named them (a say on a node that isn't the person's own).
+    public struct Speaker: Codable, Equatable, Sendable {
+        public var person: String?
+        public var name: String?
+        public var via: String?
+        /// The line the control plane typed in front of their words: `From <name> (<where>):`.
+        public var line: String?
+
+        public init(person: String? = nil, name: String? = nil, via: String? = nil, line: String? = nil) {
+            self.person = person
+            self.name = name
+            self.via = via
+            self.line = line
+        }
+    }
+
     public var id: ItemID
     public var kind: Kind
     public var at: String?
     public var text: String?
+    public var speaker: Speaker?
     /// The text's whole length in bytes, when it was cut.
     public var cut: UInt64?
     public var from: String?
@@ -500,7 +517,7 @@ public struct TimelineItem: Codable, Equatable, Sendable, Identifiable {
 
     public init(
         id: ItemID, kind: Kind, at: String? = nil, text: String? = nil, cut: UInt64? = nil, from: String? = nil,
-        tool: Tool? = nil, error: Bool? = nil, images: Int? = nil
+        tool: Tool? = nil, error: Bool? = nil, images: Int? = nil, speaker: Speaker? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -511,6 +528,19 @@ public struct TimelineItem: Codable, Equatable, Sendable, Identifiable {
         self.tool = tool
         self.error = error
         self.images = images
+        self.speaker = speaker
+    }
+
+    /// A person's words as a bubble shows them: without the line naming a speaker the control plane vouches for
+    /// (their name goes over the bubble instead), and without what `spoken` leaves out. A "From …:" with no
+    /// `speaker` was typed by someone, so it stays.
+    public var said: String {
+        var text = text ?? ""
+        if let line = speaker?.line, !line.isEmpty, text.hasPrefix(line) {
+            text = String(text.dropFirst(line.count))
+            if text.hasPrefix(" ") { text.removeFirst() }
+        }
+        return spoken(text)
     }
 }
 
