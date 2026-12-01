@@ -245,8 +245,13 @@ fleetlayer session start --tab review --cwd /srv/app --prompt "Review the open P
 fleetlayer session start --on server --tab review --cwd /srv/app --prompt "…"                   # another node
 fleetlayer session start --tab review --cwd /srv/app --harness codex --prompt "…"
 fleetlayer session start --on server --tab review --cwd ~/src/app --model opus --effort high --prompt "…"
-fleetlayer session resume <session-id> --prompt "Carry on from where you stopped"
+fleetlayer session resume <session-id> --tab <tab> --notify off                                # reopen it for the person
 ```
+
+**When the person asks you to reopen or resume a session, open it idle: no `--prompt`.** They type its first message
+themselves. Add `--prompt` only when they say what it should do. A prompt starts work they didn't ask for, and it can
+land on top of a draft they left in the tab's input box. Pass `--notify off` too: you only reopened it for them, so you
+don't need to hear when it's done.
 
 The folder must be absolute, or start with `~/` for the home folder of the machine it runs on (not the home folder
 itself); a tab name already running is refused (in herdr, so is a tab of that name left open with only a shell in
