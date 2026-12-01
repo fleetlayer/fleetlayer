@@ -70,7 +70,8 @@ fleetlayer transcript review@server --tail 200000 --json
 ```
 
 To find which sessions dealt with something ("who has this ID?"), search every transcript on a node, running or
-ended, subagents' too (secrets redacted; on another node, only sessions you may read):
+ended, subagents' too (secrets redacted; on another node, only sessions you may read). Each node keeps an index of its
+transcripts, so the best matches come first; the text is plain words and "quoted phrases", all of them required:
 
 ```sh
 fleetlayer transcript-search sc-4242                  # this node

@@ -88,6 +88,10 @@ pub struct NodeConfig {
     /// on a node that only watches the role (a trusted runner), `on_start` and `on_end` both run.
     #[serde(default)]
     pub windows: Vec<crate::window::WindowHooks>,
+    /// The full-text index of this node's transcripts (`crate::index`): on by default; `tool_output: true` indexes
+    /// what tools answered too; `max_size_mb` (default 2048) is where its size becomes a problem on the node's health.
+    #[serde(default)]
+    pub transcript_index: crate::index::IndexConfig,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

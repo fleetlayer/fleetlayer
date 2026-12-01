@@ -38,6 +38,8 @@ hex = "0.4"
 age = { version = "0.12.1", default-features = false, features = ["armor"] }
 nix = { version = "0.32.0", default-features = false, features = ["hostname", "user", "socket", "fs", "signal", "process"] }
 regex = "1.13"
+# The transcript index (`index.rs`): SQLite with FTS5, built in.
+rusqlite = { version = "0.42", features = ["bundled"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

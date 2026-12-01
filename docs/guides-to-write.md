@@ -1685,6 +1685,11 @@ managers, machines that sleep.
   match only policy rules that name them, so a member sees a channel's events only through a rule like
   `{who: "person:sam", can: subscribe, to: ["channel:rooms.*"]}` (admins see them all). Written:
   `docs/events.md`, `docs/access-control.md`; to write: a section in the guide on building on Fleetlayer's API.
+- **Searching what agents did across the fleet.** Each node indexes its own transcripts (`transcript-index.db` in its
+  state folder, 0600, secrets scrubbed before they're stored); tool output stays out unless `transcript_index:
+  {tool_output: true}`. A first index of a long history takes a few rounds (256 MB a round), during which searches scan
+  and say `indexing`. Moving a node moves its index with its state folder; deleting the file rebuilds it. Written:
+  `docs/protocol.md` (transcript search); to write: a guide on finding past work across the fleet.
 - **An agent that exits leaves its herdr pane, and herdr can start it again.** When a Claude Code session ends but
   its tab stays (it exited, or something ended the process instead of closing the tab), herdr keeps a shell there and
   can resume the same session in it by itself, while Fleetlayer resumes it in a new tab: two agents on one

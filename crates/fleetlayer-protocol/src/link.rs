@@ -1038,6 +1038,10 @@ pub struct TranscriptHits {
     /// The search stopped early (the limit, or its time ran out) with transcripts it didn't look through.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// The node's transcript index is still catching up, so it scanned the transcripts instead (newest first, not
+    /// ranked).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
     /// Always 0: hits in sessions the caller may not read are left out without saying how many (a count would tell
     /// which sessions hold the text). Kept for older readers.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1063,6 +1067,10 @@ pub struct TranscriptHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<String>,
     pub excerpt: String,
+    /// How well it matches, in thousandths (higher is better), when the node answered from its index: FTS5's bm25 with
+    /// a nudge to the recent. Absent from a scan, which answers newest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<u64>,
 }
 
 /// `link/session_handoff`: start `start` as the session taking over `from`'s work. The node has already put the

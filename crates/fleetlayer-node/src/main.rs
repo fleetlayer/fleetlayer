@@ -14,6 +14,7 @@ mod handoffs;
 mod heartbeat;
 mod hold;
 mod inbox;
+mod index;
 mod keys;
 mod lazy;
 mod link;
@@ -139,6 +140,8 @@ pub struct Node {
     pub says: says::Says,
     /// Sessions paused for usage and the messages held for them (`hold.rs`).
     pub holds: hold::Holds,
+    /// The full-text index of this node's transcripts (`index.rs`).
+    pub transcript_index: Arc<index::TranscriptIndex>,
 }
 
 #[cfg(test)]
@@ -186,6 +189,10 @@ impl Node {
             windows: window::Windows::new(vec![]),
             says: says::Says::new(home.join(".local/state/fleetlayer")),
             holds: hold::Holds::new(home.join(".local/state/fleetlayer")),
+            transcript_index: Arc::new(index::TranscriptIndex::open(
+                &home.join(".local/state/fleetlayer"),
+                index::IndexConfig { enabled: false, ..Default::default() },
+            )),
         })
     }
 }
@@ -312,6 +319,10 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         windows: window::Windows::new(cfg.windows.clone()),
         says: says::Says::new(config::home().join(".local/state/fleetlayer")),
         holds: hold::Holds::new(config::home().join(".local/state/fleetlayer")),
+        transcript_index: Arc::new(index::TranscriptIndex::open(
+            &config::home().join(".local/state/fleetlayer"),
+            cfg.transcript_index.clone(),
+        )),
     });
     tracing::info!(node = %node.name, machine = %node.machine, plugins = node.plugins.len(), "fleetlayer-node starting");
     for p in &node.plugins {
@@ -344,6 +355,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     tokio::spawn(gate::watch(node.clone()));
     tokio::spawn(act::fill_menus(node.clone()));
     tokio::spawn(act::screen_prompts(node.clone()));
+    tokio::spawn(index::run(node.clone()));
     let update = cfg.update.clone().unwrap_or(update::UpdateConfig { mode: None, every_hours: 6 });
     tokio::spawn(update::run(node.clone(), update));
     {

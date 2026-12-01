@@ -827,8 +827,22 @@ socket.
 ### Transcript search
 
 `fleetlayer transcript-search <text> [--on <nodes> | --all]` asks its node `node/transcript_search` `{text, limit?,
-perSession?, on?, caller?}` → `{node, hits: [{sessionId, agentId?, tab?, offset, kind?, timestamp?, excerpt}],
-searched, partial?}`. The node lists every transcript its harness plugins know (`_fleetlayer.dev/harness/transcripts`
+perSession?, on?, caller?}` → `{node, hits: [{sessionId, agentId?, tab?, offset, kind?, timestamp?, excerpt, score?}],
+searched, partial?, indexing?}`.
+
+Each node keeps a full-text index of its own transcripts (`transcript-index.db` in its state folder, SQLite FTS5, mode
+0600), and answers from it once it has caught up: the best hits first (`score`, in thousandths: FTS5's bm25 with a
+nudge to the recent), the text read as words and "quoted phrases", every one required, never as FTS5's own syntax.
+Indexed: what the person, a peer and the agent said, and the names of the tools it called; what a tool answered only
+with `transcript_index: {tool_output: true}` in node.yaml. Every text is scrubbed of delivered secrets before it's
+stored, and each excerpt again when it's served. An indexer reads what's new every 30 seconds, from where it stopped
+in each file (a replaced or shortened file starts again), and forgets the files no harness lists. The node's health
+says when the index is failing, has been behind the transcripts for 15 minutes, or is over `max_size_mb` (2048), and
+its `node.status` reading carries `transcriptIndex: {enabled, caughtUp, sizeBytes, rows, toolOutput}`.
+`transcript_index: {enabled: false}` turns it off. Until it has caught up, or if it fails, the node scans as below and
+answers with `indexing: true`. Search texts are never logged or audited.
+
+The scan: the node lists every transcript its harness plugins know (`_fleetlayer.dev/harness/transcripts`
 → `{transcripts: [{sessionId, agentId?, path, format}]}`, from a plugin whose harness role says `list`; Claude Code's
 include each session's subagents) and reads them newest first, a megabyte at a time (never a line whole), for the text
 whatever its case: one hit a line, at most `perSession` in one transcript (3), `limit` in all (50, at most 500), 256 KB

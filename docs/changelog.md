@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Transcript search is indexed and ranked.** Each node keeps a full-text index of its own transcripts (SQLite FTS5
+  in its state folder): `fleetlayer transcript-search` answers from it at once, best matches first, for words and
+  "quoted phrases". It indexes what people and agents said and the tools they called; tool output only with
+  `transcript_index: {tool_output: true}`. Secrets delivered to the node are scrubbed before anything is stored. The
+  node's health says when the index fails, falls behind, or passes `max_size_mb` (2 GB). Until it has caught up, a
+  search scans as before.
 - **The dashboard shows each person their own sessions and events.** With its delegate token, it reads the fleet and
   the events as each signed-in person, so two people signed in at once see only what the access policy lets each of
   them read (it used to build one view for everyone). Readings and a node's tools are each person's too; pending

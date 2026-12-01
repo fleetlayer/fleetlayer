@@ -395,7 +395,7 @@ const KINDS: [&str; 7] = ["user", "peer", "assistant", "thought", "tool", "resul
 
 /// Which transcript a file is: a hash of its first line (its first 1024 bytes at most), which never changes while the
 /// file only grows. `None` until it has a whole line.
-fn epoch(path: &Path) -> Option<String> {
+pub(crate) fn epoch(path: &Path) -> Option<String> {
     use sha2::Digest;
     let mut head = vec![0u8; 1024];
     let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
@@ -958,6 +958,27 @@ fn search_slot() -> &'static tokio::sync::Mutex<std::collections::VecDeque<std::
 
 /// Search every transcript the harness plugins here know (their sessions' and their subagents') for `q.text`, newest
 /// first, with each excerpt redacted.
+/// Every transcript the harness plugins here list.
+pub async fn listed_files(node: &Node) -> Vec<ext::TranscriptFile> {
+    let mut files: Vec<ext::TranscriptFile> = vec![];
+    for p in &node.plugins {
+        if !p.roles().await.harness.is_some_and(|h| h.list) {
+            continue;
+        }
+        let Some(peer) = p.peer().await else { continue };
+        match peer
+            .request_within::<_, Value>(ext::method::HARNESS_TRANSCRIPTS, &json!({}), Duration::from_secs(20))
+            .await
+        {
+            Ok(v) => files.extend(
+                serde_json::from_value::<Vec<ext::TranscriptFile>>(v["transcripts"].clone()).unwrap_or_default(),
+            ),
+            Err(e) => tracing::warn!(plugin = %p.name(), "listing transcripts: {}", e.message),
+        }
+    }
+    files
+}
+
 pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::TranscriptHits, RpcError> {
     let text = q.text.trim().to_string();
     if text.len() < SEARCH_MIN {
@@ -977,22 +998,7 @@ pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::Trans
         )));
     }
     recent.push_back(now);
-    let mut files: Vec<ext::TranscriptFile> = vec![];
-    for p in &node.plugins {
-        if !p.roles().await.harness.is_some_and(|h| h.list) {
-            continue;
-        }
-        let Some(peer) = p.peer().await else { continue };
-        match peer
-            .request_within::<_, Value>(ext::method::HARNESS_TRANSCRIPTS, &json!({}), Duration::from_secs(20))
-            .await
-        {
-            Ok(v) => files.extend(
-                serde_json::from_value::<Vec<ext::TranscriptFile>>(v["transcripts"].clone()).unwrap_or_default(),
-            ),
-            Err(e) => tracing::warn!(plugin = %p.name(), "listing transcripts: {}", e.message),
-        }
-    }
+    let files = listed_files(node).await;
     let scrubber = node.secrets.scrubber();
     // A text that shares a piece of a delivered secret finds nothing, answered just as a search that found nothing:
     // hit or miss would say whether that piece is in the transcripts.
@@ -1009,6 +1015,33 @@ pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::Trans
         .collect();
     let limit = q.limit.unwrap_or(50).clamp(1, l::TRANSCRIPT_SEARCH_MAX) as usize;
     let per = q.per_session.unwrap_or(3).clamp(1, 100) as usize;
+    // The index once it has caught up: ranked, at once. Until then (or if it fails), the scan below.
+    if node.transcript_index.ready() {
+        let (ix_text, ix_scrubber, index) = (text.clone(), scrubber.clone(), node.transcript_index.clone());
+        let answer = tokio::task::spawn_blocking(move || {
+            let scrub = |t: &str| ix_scrubber.scrub(t).0.into_owned();
+            index.search(&ix_text, limit, per, &scrub)
+        })
+        .await;
+        match answer {
+            Ok(Ok(found)) => {
+                let mut hits = crate::index::hits(found);
+                for h in &mut hits {
+                    h.tab = tabs.get(&h.session_id).cloned();
+                }
+                drop(recent);
+                return Ok(l::TranscriptHits {
+                    node: node.name.clone(),
+                    hits,
+                    searched: files.len() as u64,
+                    ..Default::default()
+                });
+            }
+            Ok(Err(e)) => tracing::warn!("the transcript index couldn't answer a search ({e}): scanning instead"),
+            Err(e) => tracing::warn!("the transcript index's search stopped ({e}): scanning instead"),
+        }
+    }
+    let indexing = !node.transcript_index.ready();
     let deadline = std::time::Instant::now() + SEARCH_TIME;
     let (mut found, hits) = tokio::task::spawn_blocking(move || {
         let mut hits = vec![];
@@ -1027,6 +1060,7 @@ pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::Trans
         h.tab = tabs.get(&h.session_id).cloned();
     }
     found.node = node.name.clone();
+    found.indexing = indexing;
     Ok(found)
 }
 
@@ -1206,6 +1240,7 @@ fn hit_at(
         kind: top_level_type(head),
         timestamp: top_level_str(head, b"timestamp"),
         excerpt: excerpt(&window, hit_in, lo > line, finder, clean),
+        score: None,
     })
 }
 

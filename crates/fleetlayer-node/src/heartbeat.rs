@@ -47,6 +47,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(node.registry.duplicate_problems());
     // A clean-up of the pictures people sent that failed (`inbox.rs`).
     problems.extend(crate::inbox::problems());
+    // The transcript index failing, stuck behind the transcripts, or grown past its size (`index.rs`).
+    problems.extend(node.transcript_index.problems());
     // A shared browser whose last connection, in the past hour, went around Fleetlayer's bridge.
     problems.extend(node.tool_connections.problems(Duration::from_secs(3600)));
     if has_control && node.link.peer().await.is_none() {
@@ -105,6 +107,7 @@ pub async fn status_reading(node: &Node, has_control: bool) -> serde_json::Value
             "commit": fleetlayer_protocol::build::commit(),
             "os": std::env::consts::OS,
             "plugins": plugins,
+            "transcriptIndex": node.transcript_index.detail(),
         },
     })
 }

@@ -1,0 +1,618 @@
+//! The transcript index (sc-8150): a full-text index of this node's own transcripts, kept on this node, so a search
+//! answers at once, ranked, instead of scanning every file.
+//!
+//! - One SQLite FTS5 database in the node's state folder (`transcript-index.db`): it moves with the node, and nothing
+//!   in it leaves the machine except the excerpts a search answers with.
+//! - Indexed: what the person and the agent said (and a peer's messages), and the names of the tools the agent
+//!   called. A tool's output only when `transcript_index.tool_output` is on (it's where secrets and noise live).
+//! - Every text is scrubbed of the secrets delivered to this node before it's stored, and every excerpt again when
+//!   it's served.
+//! - The indexer follows the files the harness plugins list, carrying on in each from where it stopped (a file that
+//!   was replaced or cut shorter starts again), and forgets the files that are gone.
+//! - Its health: a failure, falling behind the transcripts for long, and growing past `max_size_mb` are problems on
+//!   the node's health, so a stuck indexer is noticed and not only a dead one.
+//!
+//! Queries are words and "quoted phrases" only (never FTS5's own syntax), ranked by FTS5's bm25 with a nudge to the
+//! recent, and never logged.
+
+use std::io::{BufRead, Seek};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use fleetlayer_protocol::ext;
+use fleetlayer_protocol::link as l;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+/// `transcript_index:` in node.yaml.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct IndexConfig {
+    /// Keep the index (default true). Off, searches scan the transcripts as before.
+    pub enabled: bool,
+    /// Index what tools answered too (default false): commands' output, files read. It's where secrets and noise
+    /// live; scrubbed like the rest when on.
+    pub tool_output: bool,
+    /// The index's size, in MB, past which the node's health says so (default 2048).
+    pub max_size_mb: u64,
+}
+
+impl Default for IndexConfig {
+    fn default() -> Self {
+        IndexConfig { enabled: true, tool_output: false, max_size_mb: 2048 }
+    }
+}
+
+/// How often the indexer looks for new lines.
+pub const EVERY: Duration = Duration::from_secs(30);
+/// The most it reads in one round, so a first index of a big history doesn't hold the machine.
+const ROUND_BYTES: u64 = 256 << 20;
+/// A line longer than this (a huge tool result) is skipped.
+const LINE_MAX: usize = 8 << 20;
+/// Behind the transcripts for this long is a problem.
+const BEHIND_TOO_LONG: Duration = Duration::from_secs(15 * 60);
+/// The most rows one query reads before ranking them.
+const QUERY_ROWS: usize = 4000;
+
+#[derive(Debug, Default)]
+struct State {
+    /// The last round's end, and whether it read everything there was.
+    last_round: Option<Instant>,
+    caught_up: bool,
+    /// Since when there's been more to read than a round got through.
+    behind_since: Option<Instant>,
+    error: Option<String>,
+    size: u64,
+    rows: u64,
+}
+
+pub struct TranscriptIndex {
+    config: IndexConfig,
+    path: PathBuf,
+    conn: Option<Mutex<Connection>>,
+    state: Mutex<State>,
+}
+
+/// One hit, before its session's tab is known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub session_id: String,
+    pub agent_id: Option<String>,
+    pub offset: u64,
+    pub kind: String,
+    pub at: Option<String>,
+    pub excerpt: String,
+    pub score: f64,
+}
+
+impl TranscriptIndex {
+    /// The index in `state_dir` (`transcript-index.db`), opened (and created) now. One that can't be opened is a
+    /// problem on the node's health, and searches scan instead.
+    pub fn open(state_dir: &Path, config: IndexConfig) -> TranscriptIndex {
+        let path = state_dir.join("transcript-index.db");
+        let mut state = State::default();
+        let conn = if config.enabled {
+            match open_db(&path) {
+                Ok(c) => Some(Mutex::new(c)),
+                Err(e) => {
+                    state.error = Some(format!("can't open {}: {e}", path.display()));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        TranscriptIndex { config, path, conn, state: Mutex::new(state) }
+    }
+
+    /// Whether a search can use it: it's open and its last round read everything there was.
+    pub fn ready(&self) -> bool {
+        self.conn.is_some() && self.state.lock().expect("index state").caught_up
+    }
+
+    /// One round: read what's new in `files` (scrubbing each text with `scrub`), forget the files that are gone.
+    /// Answers whether everything there was got read.
+    pub fn round(
+        &self,
+        files: &[ext::TranscriptFile],
+        home: &str,
+        scrub: &dyn Fn(&str) -> String,
+    ) -> Result<bool, String> {
+        let Some(conn) = &self.conn else { return Ok(false) };
+        let mut conn = conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
+        let mut budget = ROUND_BYTES;
+        let mut all = true;
+        let listed: std::collections::HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        for f in files.iter().filter(|f| fleetlayer_timeline::reads(&f.format)) {
+            if budget == 0 {
+                all = false;
+                break;
+            }
+            match index_file(&mut conn, f, home, self.config.tool_output, scrub, &mut budget) {
+                Ok(done) => all &= done,
+                Err(e) => return Err(format!("{}: {e}", f.path)),
+            }
+        }
+        forget_gone(&mut conn, &listed).map_err(|e| e.to_string())?;
+        let rows = conn.query_row("SELECT COUNT(*) FROM msgs", [], |r| r.get::<_, i64>(0)).unwrap_or(0).max(0) as u64;
+        drop(conn);
+        let size = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
+            + std::fs::metadata(self.path.with_extension("db-wal")).map(|m| m.len()).unwrap_or(0);
+        let mut st = self.state.lock().expect("index state");
+        st.last_round = Some(Instant::now());
+        st.caught_up = all;
+        st.behind_since = if all { None } else { st.behind_since.or(Some(Instant::now())) };
+        st.error = None;
+        st.size = size;
+        st.rows = rows;
+        Ok(all)
+    }
+
+    /// A round failed: said on the node's health until one succeeds.
+    pub fn failed(&self, why: String) {
+        let mut st = self.state.lock().expect("index state");
+        st.error = Some(why);
+        st.caught_up = false;
+    }
+
+    /// Search for `text` (words and "quoted phrases"): the best `limit` hits, at most `per` in one transcript, each
+    /// excerpt passed through `scrub` again.
+    pub fn search(
+        &self,
+        text: &str,
+        limit: usize,
+        per: usize,
+        scrub: &dyn Fn(&str) -> String,
+    ) -> Result<Vec<Found>, String> {
+        let Some(conn) = &self.conn else { return Err("the index isn't open".into()) };
+        let Some(expr) = match_expression(text) else { return Ok(vec![]) };
+        let conn = conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id, agent_id, offset, kind, at, snippet(msgs, 0, '', '', '…', 24), bm25(msgs)
+                 FROM msgs WHERE msgs MATCH ?1 ORDER BY bm25(msgs) LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let now = jiff::Timestamp::now();
+        let rows = stmt
+            .query_map(params![expr, QUERY_ROWS as i64], |r| {
+                Ok(Found {
+                    session_id: r.get(0)?,
+                    agent_id: r.get::<_, Option<String>>(1)?.filter(|a| !a.is_empty()),
+                    offset: r.get::<_, i64>(2)?.max(0) as u64,
+                    kind: r.get(3)?,
+                    at: r.get::<_, Option<String>>(4)?.filter(|a| !a.is_empty()),
+                    excerpt: r.get(5)?,
+                    score: -r.get::<_, f64>(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut found: Vec<Found> = rows.filter_map(Result::ok).collect();
+        for f in &mut found {
+            f.score *= recency(f.at.as_deref(), now);
+            f.excerpt = scrub(&f.excerpt);
+        }
+        found.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let mut per_file: std::collections::HashMap<(String, Option<String>), usize> = Default::default();
+        let mut out = vec![];
+        for f in found {
+            let n = per_file.entry((f.session_id.clone(), f.agent_id.clone())).or_default();
+            if *n >= per {
+                continue;
+            }
+            *n += 1;
+            out.push(f);
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// What's wrong with the index, for the node's health.
+    pub fn problems(&self) -> Vec<String> {
+        if !self.config.enabled {
+            return vec![];
+        }
+        let st = self.state.lock().expect("index state");
+        let mut out = vec![];
+        if let Some(e) = &st.error {
+            out.push(format!("the transcript index is failing ({e}): searches scan the transcripts instead"));
+        }
+        if let Some(since) = st.behind_since
+            && since.elapsed() > BEHIND_TOO_LONG
+        {
+            out.push(format!(
+                "the transcript index has been behind the transcripts for {} minutes",
+                since.elapsed().as_secs() / 60
+            ));
+        }
+        let max = self.config.max_size_mb << 20;
+        if st.size > max {
+            out.push(format!(
+                "the transcript index is {} MB, over its {} MB (transcript_index.max_size_mb)",
+                st.size >> 20,
+                self.config.max_size_mb
+            ));
+        }
+        out
+    }
+
+    /// For the node's status reading: whether it's on, caught up, its size and rows.
+    pub fn detail(&self) -> serde_json::Value {
+        let st = self.state.lock().expect("index state");
+        serde_json::json!({
+            "enabled": self.config.enabled && self.conn.is_some(),
+            "caughtUp": st.caught_up,
+            "sizeBytes": st.size,
+            "rows": st.rows,
+            "toolOutput": self.config.tool_output,
+        })
+    }
+}
+
+fn open_db(path: &Path) -> rusqlite::Result<Connection> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let conn = Connection::open(path)?;
+    // Only this user reads it: it holds what the agents said.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         CREATE TABLE IF NOT EXISTS files (
+             path TEXT PRIMARY KEY, session_id TEXT NOT NULL, agent_id TEXT, epoch TEXT, indexed INTEGER NOT NULL);
+         CREATE VIRTUAL TABLE IF NOT EXISTS msgs USING fts5(
+             text, session_id UNINDEXED, agent_id UNINDEXED, path UNINDEXED, offset UNINDEXED, kind UNINDEXED,
+             at UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');",
+    )?;
+    Ok(conn)
+}
+
+/// Read what's new in one file into the index, within `budget` bytes. True when it read to the end.
+fn index_file(
+    conn: &mut Connection,
+    f: &ext::TranscriptFile,
+    home: &str,
+    tool_output: bool,
+    scrub: &dyn Fn(&str) -> String,
+    budget: &mut u64,
+) -> rusqlite::Result<bool> {
+    let Ok(meta) = std::fs::metadata(&f.path) else { return Ok(true) };
+    let len = meta.len();
+    let epoch = crate::transcripts::epoch(Path::new(&f.path));
+    let known: Option<(Option<String>, i64)> = conn
+        .query_row("SELECT epoch, indexed FROM files WHERE path = ?1", [&f.path], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let tx = conn.transaction()?;
+    let mut from = match known {
+        // The same transcript, grown or not.
+        Some((e, at)) if e == epoch && at as u64 <= len => at as u64,
+        // Replaced, cut shorter, or new: from the start.
+        Some(_) => {
+            tx.execute("DELETE FROM msgs WHERE path = ?1", [&f.path])?;
+            0
+        }
+        None => 0,
+    };
+    if from >= len {
+        tx.commit()?;
+        return Ok(true);
+    }
+    let Ok(file) = std::fs::File::open(&f.path) else { return Ok(true) };
+    let mut r = std::io::BufReader::new(file);
+    if r.seek(std::io::SeekFrom::Start(from)).is_err() {
+        return Ok(true);
+    }
+    let cx = fleetlayer_timeline::Context { format: &f.format, home, subagent: f.agent_id.is_some() };
+    let agent = f.agent_id.clone().unwrap_or_default();
+    let mut line = Vec::new();
+    let mut done = true;
+    {
+        let mut insert = tx.prepare(
+            "INSERT INTO msgs (text, session_id, agent_id, path, offset, kind, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        loop {
+            if *budget == 0 {
+                done = false;
+                break;
+            }
+            line.clear();
+            let n = match r.read_until(b'\n', &mut line) {
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            // The end, or a line still being written: carry on from its start next round.
+            if n == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            let at = from;
+            from += n as u64;
+            *budget = budget.saturating_sub(n as u64);
+            if n > LINE_MAX {
+                continue;
+            }
+            let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line) else { continue };
+            for item in fleetlayer_timeline::items(cx, &record, at) {
+                let Some(text) = indexed_text(&item, tool_output) else { continue };
+                let text = scrub(&text);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                insert.execute(params![
+                    text,
+                    f.session_id,
+                    agent,
+                    f.path,
+                    at as i64,
+                    item.kind.name(),
+                    item.at.clone().unwrap_or_default()
+                ])?;
+            }
+        }
+    }
+    tx.execute(
+        "INSERT INTO files (path, session_id, agent_id, epoch, indexed) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (path) DO UPDATE SET epoch = excluded.epoch, indexed = excluded.indexed",
+        params![f.path, f.session_id, agent, epoch, from as i64],
+    )?;
+    tx.commit()?;
+    Ok(done && from >= len)
+}
+
+/// What of a timeline item goes in the index: the person's, a peer's and the agent's words, a tool call's name, and a
+/// tool's answer only when `tool_output` is on.
+fn indexed_text(item: &fleetlayer_timeline::Item, tool_output: bool) -> Option<String> {
+    use fleetlayer_timeline::Kind;
+    match item.kind {
+        Kind::User | Kind::Peer | Kind::Assistant => item.text.clone(),
+        Kind::Tool => item.tool.as_ref().and_then(|t| t.name.clone()),
+        Kind::Result if tool_output => item.text.clone(),
+        _ => None,
+    }
+}
+
+/// Forget the files no harness lists any more (transcripts removed with their retention).
+fn forget_gone(conn: &mut Connection, listed: &std::collections::HashSet<&str>) -> rusqlite::Result<()> {
+    let known: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT path FROM files")?;
+        stmt.query_map([], |r| r.get(0))?.filter_map(Result::ok).collect()
+    };
+    let gone: Vec<&String> = known.iter().filter(|p| !listed.contains(p.as_str())).collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    for p in gone {
+        tx.execute("DELETE FROM msgs WHERE path = ?1", [p])?;
+        tx.execute("DELETE FROM files WHERE path = ?1", [p])?;
+    }
+    tx.commit()
+}
+
+/// A search's text as an FTS5 query of plain words and "quoted phrases", every one of them required: never FTS5's own
+/// operators, columns or prefixes, whatever the text says. None when there's nothing to look for.
+pub fn match_expression(text: &str) -> Option<String> {
+    let mut terms = vec![];
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('"') {
+            let (phrase, next) = match after.find('"') {
+                Some(i) => (&after[..i], &after[i + 1..]),
+                None => (after, ""),
+            };
+            terms.extend(quoted(phrase));
+            rest = next;
+            continue;
+        }
+        let end = rest.find(|c: char| c.is_whitespace() || c == '"').unwrap_or(rest.len());
+        terms.extend(quoted(&rest[..end]));
+        rest = rest[end..].trim_start_matches(char::is_whitespace);
+    }
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+/// A term FTS5 reads as plain text: its words, quoted, or None when it has none.
+fn quoted(t: &str) -> Option<String> {
+    let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    (!words.is_empty()).then(|| format!("\"{}\"", words.join(" ")))
+}
+
+/// A nudge to what was said recently: up to half as much again for today, fading over a couple of weeks.
+fn recency(at: Option<&str>, now: jiff::Timestamp) -> f64 {
+    let Some(t) = at.and_then(|a| a.parse::<jiff::Timestamp>().ok()) else { return 1.0 };
+    let days = now.duration_since(t).as_secs_f64().max(0.0) / 86_400.0;
+    1.0 + 0.5 * (-days / 14.0).exp()
+}
+
+/// Keep indexing this node's transcripts every [`EVERY`].
+pub async fn run(node: std::sync::Arc<crate::Node>) {
+    if !node.transcript_index.config.enabled {
+        return;
+    }
+    loop {
+        let files = crate::transcripts::listed_files(&node).await;
+        let scrubber = node.secrets.scrubber();
+        let home = node.home.to_string_lossy().into_owned();
+        let index = node.transcript_index.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let scrub = |t: &str| scrubber.scrub(t).0.into_owned();
+            index.round(&files, &home, &scrub)
+        })
+        .await;
+        match result {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                tracing::warn!("the transcript index's round failed: {e}");
+                node.transcript_index.failed(e);
+            }
+            Err(e) => node.transcript_index.failed(format!("its round stopped: {e}")),
+        }
+        tokio::time::sleep(EVERY).await;
+    }
+}
+
+/// The hits a search of the index answers, as the protocol has them (the tab filled in by the caller).
+pub fn hits(found: Vec<Found>) -> Vec<l::TranscriptHit> {
+    found
+        .into_iter()
+        .map(|f| l::TranscriptHit {
+            session_id: f.session_id,
+            agent_id: f.agent_id,
+            tab: None,
+            offset: f.offset,
+            kind: Some(f.kind),
+            timestamp: f.at,
+            excerpt: f.excerpt,
+            score: Some((f.score * 1000.0).max(0.0).round() as u64),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(dir: &Path, name: &str, lines: &[serde_json::Value]) -> ext::TranscriptFile {
+        let path = dir.join(name);
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        ext::TranscriptFile {
+            session_id: name.trim_end_matches(".jsonl").into(),
+            agent_id: None,
+            path: path.to_string_lossy().into_owned(),
+            format: "claude-jsonl".into(),
+        }
+    }
+
+    fn user(text: &str, at: &str) -> serde_json::Value {
+        serde_json::json!({"type": "user", "timestamp": at, "message": {"role": "user", "content": text}})
+    }
+
+    fn assistant(text: &str, at: &str) -> serde_json::Value {
+        serde_json::json!({"type": "assistant", "timestamp": at, "message": {"role": "assistant",
+            "content": [{"type": "text", "text": text}]}})
+    }
+
+    fn tool(name: &str, output: &str, at: &str) -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({"type": "assistant", "timestamp": at, "message": {"role": "assistant",
+                "content": [{"type": "tool_use", "id": "t1", "name": name, "input": {"command": "cat x"}}]}}),
+            serde_json::json!({"type": "user", "timestamp": at, "message": {"role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": output}]}}),
+        ]
+    }
+
+    fn scrub(t: &str) -> String {
+        t.replace("hunter2", "[redacted]")
+    }
+
+    fn found(ix: &TranscriptIndex, q: &str) -> Vec<(String, String)> {
+        ix.search(q, 50, 10, &scrub).unwrap().into_iter().map(|f| (f.session_id, f.kind)).collect()
+    }
+
+    /// What's said is found, ranked; tool output only when it's on; secrets never stored; new lines picked up where
+    /// it stopped; a replaced or removed file forgotten (sc-8150).
+    #[test]
+    fn the_index_follows_transcripts_and_answers_ranked() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = TranscriptIndex::open(dir.path(), IndexConfig::default());
+        let mut lines = vec![
+            user("Deploy the billing service, the password is hunter2", "2026-12-01T10:00:00Z"),
+            assistant("Deployed billing to production.", "2026-12-01T10:01:00Z"),
+        ];
+        lines.extend(tool("Bash", "billing logs: all green", "2026-12-01T10:02:00Z"));
+        let a = file(dir.path(), "aaaa.jsonl", &lines);
+        let b = file(dir.path(), "bbbb.jsonl", &[assistant("Nothing about that here.", "2026-11-01T10:00:00Z")]);
+        assert!(ix.round(&[a.clone(), b.clone()], "", &scrub).unwrap(), "read to the end");
+        assert!(ix.ready());
+
+        let hits = found(&ix, "billing");
+        assert_eq!(hits.len(), 2, "the person's and the agent's words, not the tool's output: {hits:?}");
+        assert!(hits.iter().all(|(s, _)| s == "aaaa"));
+        assert_eq!(found(&ix, "Bash"), [("aaaa".to_string(), "tool".to_string())], "a tool's name is indexed");
+        assert!(found(&ix, "green").is_empty(), "tool output is off by default");
+        // The secret was scrubbed before it was stored: it can't be found, and no excerpt holds it.
+        assert!(found(&ix, "hunter2").is_empty());
+        let all = ix.search("password", 10, 10, &|t: &str| t.to_string()).unwrap();
+        assert!(all.iter().all(|f| !f.excerpt.contains("hunter2")), "{all:?}");
+        // FTS5's own syntax is plain text here.
+        assert!(found(&ix, "billing OR NEAR(x) text:*").is_empty());
+        assert_eq!(found(&ix, "\"Deployed billing\"").len(), 1, "a quoted phrase");
+
+        // A line added later is read from where the last round stopped, without reading the file again.
+        let mut more = lines.clone();
+        more.push(assistant("Rolled billing back.", "2026-12-01T11:00:00Z"));
+        let a = file(dir.path(), "aaaa.jsonl", &more);
+        ix.round(&[a.clone(), b.clone()], "", &scrub).unwrap();
+        assert_eq!(found(&ix, "billing").len(), 3);
+        assert_eq!(found(&ix, "Rolled").len(), 1);
+        // A line still being written waits for its end.
+        let path = a.path.clone();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, br#"{"type":"assistant","message":{"role":"assi"#))
+            .unwrap();
+        ix.round(&[a.clone(), b.clone()], "", &scrub).unwrap();
+        assert_eq!(found(&ix, "billing").len(), 3);
+
+        // A replaced transcript starts again; a removed one is forgotten.
+        let a = file(dir.path(), "aaaa.jsonl", &[user("Something else entirely.", "2026-12-02T10:00:00Z")]);
+        ix.round(&[a.clone(), b.clone()], "", &scrub).unwrap();
+        assert!(found(&ix, "billing").is_empty());
+        ix.round(&[b], "", &scrub).unwrap();
+        assert!(found(&ix, "Something").is_empty());
+        assert_eq!(ix.detail()["caughtUp"], true);
+        assert!(ix.problems().is_empty());
+    }
+
+    #[test]
+    fn tool_output_is_indexed_when_turned_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = TranscriptIndex::open(dir.path(), IndexConfig { tool_output: true, ..Default::default() });
+        let a = file(
+            dir.path(),
+            "cccc.jsonl",
+            &tool("Bash", "billing logs: all green, key hunter2", "2026-12-01T10:02:00Z"),
+        );
+        ix.round(&[a], "", &scrub).unwrap();
+        assert_eq!(found(&ix, "green"), [("cccc".to_string(), "result".to_string())]);
+        assert!(found(&ix, "hunter2").is_empty(), "scrubbed like the rest");
+    }
+
+    /// A round that can't read everything (here: a closed index) isn't caught up, a failure is a problem, and an
+    /// index past its size is one too.
+    #[test]
+    fn its_health_says_when_it_fails_falls_behind_or_grows_too_big() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = TranscriptIndex::open(dir.path(), IndexConfig { max_size_mb: 0, ..Default::default() });
+        let a = file(dir.path(), "dddd.jsonl", &[user("hello there", "2026-12-01T10:00:00Z")]);
+        ix.round(&[a], "", &scrub).unwrap();
+        assert!(ix.problems().iter().any(|p| p.contains("over its 0 MB")), "{:?}", ix.problems());
+        ix.failed("disk full".into());
+        assert!(!ix.ready());
+        assert!(ix.problems().iter().any(|p| p.contains("failing (disk full)")), "{:?}", ix.problems());
+        // Behind for long: the stuck indexer is noticed, not only a dead one.
+        ix.state.lock().unwrap().behind_since = Some(Instant::now() - Duration::from_secs(16 * 60));
+        assert!(ix.problems().iter().any(|p| p.contains("behind the transcripts for 16 minutes")));
+        let off = TranscriptIndex::open(dir.path(), IndexConfig { enabled: false, ..Default::default() });
+        assert!(!off.ready() && off.problems().is_empty());
+    }
+
+    #[test]
+    fn a_query_is_only_ever_words_and_phrases() {
+        assert_eq!(match_expression("billing deploy").as_deref(), Some("\"billing\" \"deploy\""));
+        assert_eq!(match_expression("\"rolled back\" prod").as_deref(), Some("\"rolled back\" \"prod\""));
+        assert_eq!(match_expression("a:b OR c*").as_deref(), Some("\"a b\" \"OR\" \"c\""));
+        assert_eq!(match_expression("\"unclosed phrase").as_deref(), Some("\"unclosed phrase\""));
+        assert_eq!(match_expression("*** ::"), None);
+        assert_eq!(match_expression("say \"\"\"hi\"").as_deref(), Some("\"say\" \"hi\""));
+    }
+}
