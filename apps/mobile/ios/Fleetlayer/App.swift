@@ -28,6 +28,11 @@ struct FleetlayerApp: App {
                         SessionsView().tabItem { Label("Sessions", systemImage: "bubble.left.and.text.bubble.right") }.tag(1)
                         MachinesView().tabItem { Label("Machines", systemImage: "desktopcomputer") }.tag(2)
                         NavigationStack { UsageView() }.tabItem { Label("Usage", systemImage: "gauge.with.needle") }.tag(4)
+                        // Only once this phone answers for the fleet: nobody needs an empty tab.
+                        if let approvals = model.approvals, approvals.enrolment != nil {
+                            ApprovalsView().tabItem { Label("Approvals", systemImage: "checkmark.seal") }
+                                .badge(approvals.pending.count).tag(5)
+                        }
                         SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
                     }
                 }

@@ -45,6 +45,10 @@ nonisolated enum Demo {
         nonisolated(unsafe) private static var working = false
         /// Whether the session that asks for permission still does.
         nonisolated(unsafe) private static var asking = true
+        /// Whether the phone has enrolled an approver key, and whether the one made-up request still waits.
+        nonisolated(unsafe) private static var enrolled = false
+        nonisolated(unsafe) private static var approving = true
+        private static let approvalLine = "release@studio may call tool:1password/reveal/deploy@secrets"
         private static let step: UInt64 = 1000
         private var stopped = false
 
@@ -91,6 +95,32 @@ nonisolated enum Demo {
             switch (request.httpMethod ?? "GET", parts.path) {
             case ("GET", "/v1/me"):
                 return (200, ["person": ["id": "p1", "handle": "sam"], "tenant": "t1", "device": ["id": "d1", "label": "Simulator"]])
+            case ("POST", "/v1/approver_keys"):
+                Self.locked { Self.enrolled = true }
+                return (200, ["id": "apk_demo", "request": "ap_enrol"])
+            case ("DELETE", "/v1/approver_keys/apk_demo"):
+                Self.locked { Self.enrolled = false }
+                return (200, [:])
+            case ("GET", "/v1/approvals"):
+                guard Self.locked({ Self.enrolled }) else { return (403, ["error": "key not active"]) }
+                let waiting = Self.locked { Self.approving }
+                return (200, ["approvals": waiting ? [["id": "ap_1", "line": Self.approvalLine, "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets", "status": "pending"]] : []])
+            case ("GET", "/v1/approvals/ap_1"):
+                guard Self.locked({ Self.approving }) else { return (404, [:]) }
+                let detail = #"{"refs":["op://infra/registry/password"],"command":"make release","cwd":"/home/sam/app","why":"Publishing this week's release."}"#
+                return (
+                    200,
+                    [
+                        "request": [
+                            "id": "ap_1", "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets",
+                            "detail": detail, "holdMs": 600_000, "createdAt": 1_796_000_000_000, "status": "pending",
+                        ] as [String: Any], "line": Self.approvalLine,
+                    ]
+                )
+            case ("POST", "/v1/approvals/ap_1"):
+                guard request.value(forHTTPHeaderField: "Fleetlayer-Approver-Signature")?.isEmpty == false else { return (403, [:]) }
+                Self.locked { Self.approving = false }
+                return (200, ["id": "ap_1", "approved": body["approve"] as? Bool ?? false])
             case ("GET", "/v1/fleet") where url.host() == Demo.second.host():
                 // The second fleet never changes: a wait is held open, as the control plane does.
                 if query["unless"] == "w1" {

@@ -9,6 +9,8 @@ options:
 packages:
   FleetlayerCore:
     path: ../core
+  ApproverKeys:
+    path: ../../approve/ApproverKeys
 targets:
   Fleetlayer:
     type: application
@@ -16,6 +18,10 @@ targets:
     sources: [Fleetlayer]
     dependencies:
       - package: FleetlayerCore
+      - package: ApproverKeys
+        product: ApproverKeys
+      - package: ApproverKeys
+        product: ApproverUI
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.mobile
@@ -28,7 +34,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
-        INFOPLIST_KEY_NSFaceIDUsageDescription: Unlock Fleetlayer.
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Unlock Fleetlayer, and approve what your agents ask for.
         INFOPLIST_KEY_NSCameraUsageDescription: Take a picture to send to a session.
         TARGETED_DEVICE_FAMILY: "1"
   FleetlayerUITests:

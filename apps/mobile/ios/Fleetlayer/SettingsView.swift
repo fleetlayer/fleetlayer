@@ -25,6 +25,9 @@ struct SettingsView: View {
                     Toggle("Disable all animations", isOn: $model.settings.still)
                 }
                 Section {
+                    NavigationLink("Approve from this phone") { ApproverSettings() }
+                }
+                Section {
                     Toggle("Show conversation details", isOn: $model.settings.debug)
                 }
                 Section {

@@ -233,6 +233,26 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(app.buttons["Add a picture"].exists, "pictures are offered for a node that would refuse them")
     }
 
+    func testThePhoneIsSetUpToApproveAndApprovesWhatAnAgentWaitsOn() {
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertFalse(app.tabBars.buttons["Approvals"].exists, "an Approvals tab before the phone can approve anything")
+        app.tabBars.buttons["Settings"].tap()
+        app.staticTexts["Approve from this phone"].tap()
+        app.buttons["Set up"].tap()
+        XCTAssertTrue(app.buttons["Remove from this phone"].waitForExistence(timeout: 8), "the phone's key wasn't set up")
+        let tab = app.tabBars.buttons["Approvals"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 5), "no Approvals tab once the phone can approve")
+        tab.tap()
+        let row = text("release@studio may call")
+        XCTAssertTrue(row.waitForExistence(timeout: 8), "the waiting request isn't listed")
+        row.tap()
+        // The whole request, as the fleet holds it: the target, how long it holds, and the agent's own words.
+        XCTAssertTrue(text("For 10 minutes").waitForExistence(timeout: 5))
+        XCTAssertTrue(text("Publishing this week's release.").exists && text("op://infra/registry/password").exists)
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text("Nothing waiting").waitForExistence(timeout: 8), "the request stayed after it was approved")
+    }
+
     func testAPermissionPromptShowsItsCommandAndTakesAnAnswer() {
         app.navigationBars.buttons.firstMatch.tap()
         let row = text("deploy")

@@ -52,6 +52,8 @@ final class AppModel {
     @ObservationIgnored private var prefetching: Task<Void, Never>?
 
     private var client: Client<Network>?
+    /// What agents wait on the person for in this fleet, and this phone's key for answering.
+    private(set) var approvals: Approvals?
     private var sender: Sender<Network>?
     /// A change to the person's view that the control plane hasn't confirmed yet: shown at once, whatever the fleet's
     /// next answer still says.
@@ -161,6 +163,7 @@ final class AppModel {
         for name in ["connection", "outbox", "sent", "say-tries", "drafts"] { Files.remove(name, scope: scope) }
         Files.removeAll(prefix: "t-", scope: scope)
         Outgoing.forget(scope: scope)
+        Approvals.forget(account)
         ImageShelf.forget()
         Place.forget()
         accounts.removeAll { $0.id == account.id }
@@ -171,6 +174,8 @@ final class AppModel {
     /// Puts the shown fleet's state away: what's typed is saved, its requests stop, and nothing of it stays on screen.
     private func leave() {
         following?.cancel()
+        approvals?.stop()
+        approvals = nil
         sending?.cancel()
         sending = nil
         prefetching?.cancel()
@@ -237,6 +242,8 @@ final class AppModel {
     private func start(_ connection: Connection, token: String) {
         let client = Client(Network(address: connection.address, token: token))
         self.client = client
+        approvals?.stop()
+        approvals = current.map { Approvals($0, client: client) }
         // The sender outlives a change of fleet by a moment: it keeps writing under the fleet it was made for.
         let scope = Files.scope
         let saved = Files.load(Outbox.self, "outbox") ?? Outbox()

@@ -239,6 +239,12 @@ extension Client {
         }
     }
 
+    /// Takes an approver key off the person's account. One that's already gone is as good.
+    public func removeApproverKey(_ id: String) async throws(APIError) {
+        guard let request = APIRequest.removeApproverKey(id) else { return }
+        do { _ = try await raw(request) } catch .notFound {}
+    }
+
     public func enrolApprover(name: String, signKey: Data, readKey: Data) async throws(APIError) -> EnrolledApprover {
         try await get(EnrolledApprover.self, .enrolApprover(name: name, signKey: signKey, readKey: readKey))
     }
