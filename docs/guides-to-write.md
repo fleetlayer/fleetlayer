@@ -652,13 +652,13 @@ managers, machines that sleep.
   machine (`CLAUDE.this-machine.md`, left out of the sync and pulled in from the global one) for what holds only there:
   no browser, no Touch ID, how to reach the other machines. From Quietdeck's list, 27 Nov 2026.
   Written: `docs/guides/agent-instructions.md`.
-- **Adding to a person's own instruction file without disturbing it.** A tool that writes into `~/.claude/CLAUDE.md`
-  (or Codex's `AGENTS.md`) must be able to take its part out again exactly. Claude Code and Gemini CLI import files
-  (`@path` on a line of its own), so the tool's text goes in a file of its own and only one line is added; Codex can't
-  import, so the text goes in a marked block. The catch is the last newline: appended to a file that doesn't end with
-  one, the line goes after a newline and has none after it, so its removal can tell the two cases apart and give the
-  file back byte for byte with no record kept anywhere; a file created only for the line is removed with it. Where it
-  lives: `crates/fleetlayer-node/src/instructions.rs`. Written: `docs/guides/agent-instructions.md` (Fleet instructions).
+- **Adding to a person's own instruction file without disturbing it.** Claude Code and Gemini CLI import files
+  (`@path` on a line of its own), so a tool's text goes in a file of its own and only one line is added after the
+  person's text, once, checked again right before writing; Codex can't import, so its text goes in a marked block that
+  comes out byte for byte. The import line is never removed: many people sync `~/.claude` (Syncthing), so one machine
+  opting out would take it from all of them, and an import of a missing file is harmless. The tool's own file must be
+  left out of that sync (`.stignore`), since each machine's copy can differ. Where it lives:
+  `crates/fleetlayer-node/src/instructions.rs`. Written: `docs/guides/agent-instructions.md` (Fleet instructions).
 - **Two scratchpads per agent.** A wiped one (`/tmp` or the session's scratchpad) for intermediate files, and a kept,
   synced one in the notes vault, named after the agent's role, for working notes worth keeping.
   Written: `docs/guides/agent-instructions.md`.

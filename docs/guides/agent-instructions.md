@@ -44,9 +44,23 @@ On each node, Fleetlayer writes only files of its own, and only for the harnesse
 
 Your own text in those files is never moved or rewritten: the line goes after it, and you can move the line anywhere
 you like afterwards (Fleetlayer looks for it before adding one). Nothing is written until an admin sets instructions.
-Clearing every part, or `instructions: false` in a node's `node.yaml`, removes Fleetlayer's file, its line and its
-block, and leaves your files as they were before, byte for byte (a file Fleetlayer created for its line goes too).
-Don't edit Fleetlayer's copy: the next version replaces it.
+Clearing every part, or `instructions: false` in a node's `node.yaml`, removes Fleetlayer's file and Codex's block,
+leaving the rest of `AGENTS.md` byte for byte as it was. The import line stays, since an import of a missing file does
+nothing; delete it by hand if you like. Don't edit Fleetlayer's copy: the next version replaces it.
+
+**If you sync `~/.claude` between machines** (Syncthing, a dotfiles repo), leave `fleetlayer.md` out of the sync, the
+way you'd leave out `CLAUDE.this-machine.md`: each node writes its own, and a node with its own `node:` part writes
+different text from the others, so a shared copy would flip between versions and can make sync conflict files. With
+Syncthing that's a line in the folder's `.stignore`:
+
+```text
+fleetlayer.md
+```
+
+The import line in a shared `CLAUDE.md` is fine: each node adds it only when it isn't there, looking again right before
+writing, and never removes it, so a machine opting out doesn't take it from the others. A synced `~/.codex` has the
+same problem with the block inside `AGENTS.md`, which can't be left out of the sync on its own: there, use only the
+`everyone` part, or keep Codex's folder out of the sync.
 
 The control plane keeps this text as it is, readable to whoever runs it, like your policy. Put no secrets in it.
 

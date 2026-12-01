@@ -881,7 +881,7 @@ keeps it, and it's counted against the person's 10 searches a minute but never l
 version and the text composed for this node (`everyone`, then each `node:<pattern>` part matching its name), or no
 `text` when there's none for it. The node writes the text for each harness it has (Claude Code's
 `~/.claude/fleetlayer.md` and an import line in `CLAUDE.md`, Gemini CLI's the same way, a marked block in Codex's
-`~/.codex/AGENTS.md`), or removes what it wrote when there's no text or its `node.yaml` says `instructions: false`, and
+`~/.codex/AGENTS.md`), or removes its file and Codex's block (never the import line) when there's no text or its `node.yaml` says `instructions: false`, and
 answers the version. The control plane sends it when a node connects and whenever the version changes (its loop checks
 every 10 seconds), retries a failure after five minutes, and names on `/healthz` a node online and still behind an
 hour after a version was set. Nothing is sent before an admin has set instructions.

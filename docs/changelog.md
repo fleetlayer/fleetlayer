@@ -33,8 +33,9 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Fleet instructions.** An admin sets instructions for every agent once, with `fleetlayer-control instructions
   set` (for everyone, or `--for 'node:<pattern>'`), and every node writes them where its harnesses read their global
   instructions: `~/.claude/fleetlayer.md` with an import line in `CLAUDE.md`, the same for Gemini CLI, a marked block in
-  Codex's `AGENTS.md`. The person's own text in those files stays byte for byte; clearing the instructions or
-  `instructions: false` in `node.yaml` removes only what Fleetlayer wrote. `instructions show` gives each part's size
+  Codex's `AGENTS.md`. The person's own text in those files is never moved or rewritten; clearing the instructions or
+  `instructions: false` in `node.yaml` removes Fleetlayer's file and Codex's block (the import line stays, so a synced
+  `~/.claude` keeps it for other machines). `instructions show` gives each part's size
   and about how many tokens it costs, and `history` who changed what; a node behind for over an hour shows on
   `/healthz`. ([guide](guides/agent-instructions.md#fleet-instructions))
 - **Nodes get an owner when they're enrolled.** `fleetlayer-control node add` without `--owner` gives the node to

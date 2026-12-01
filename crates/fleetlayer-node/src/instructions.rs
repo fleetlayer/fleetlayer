@@ -10,9 +10,9 @@
 //!   what's between the markers is ever changed.
 //!
 //! A harness is written for only when its folder exists. No instructions (none set, or none for this node), or
-//! `instructions: false` in node.yaml, removes the file, the line or the block Fleetlayer added, and nothing else: the
-//! person's own text stays byte for byte (a newline Fleetlayer added in front of its line goes with it, and a file
-//! it created goes).
+//! `instructions: false` in node.yaml, removes Fleetlayer's file and its Codex block, and nothing else. The import line
+//! stays: people sync `~/.claude` between machines, so another node may still want the file it names, and an import
+//! of a missing file is harmless. Removing it from a shared file would take it from every machine.
 
 use std::path::{Path, PathBuf};
 
@@ -71,24 +71,23 @@ pub fn apply(home: &Path, version: i64, text: Option<&str>) -> Result<Vec<&'stat
     Ok(done)
 }
 
-/// Fleetlayer's own file, and the import line in the global file that reads it.
+/// Fleetlayer's own file, and the import line in the global file that reads it. With no text, only the file goes.
 fn own_file(own: &Path, global: &Path, import: &str, version: i64, text: Option<&str>) -> Result<(), String> {
-    match text {
-        Some(t) => {
-            write(own, &format!("{}{}\n", header(version), t.trim_end()))?;
-            let before = read_if(global)?.unwrap_or_default();
-            if !before.lines().any(|l| l == import) {
-                write(global, &with_line(&before, import))?;
-            }
+    let Some(t) = text else { return remove(own) };
+    write(own, &format!("{}{}\n", header(version), t.trim_end()))?;
+    // Another machine sharing this file (a synced ~/.claude) may add the line at the same moment: look again right
+    // before writing, so the line is added once and a change made meanwhile isn't overwritten.
+    for _ in 0..3 {
+        let before = read_if(global)?.unwrap_or_default();
+        if before.lines().any(|l| l == import) {
+            return Ok(());
         }
-        None => {
-            remove(own)?;
-            if let Some(before) = read_if(global)? {
-                put_back(global, &before, without_line(&before, import))?;
-            }
+        let after = with_line(&before, import);
+        if read_if(global)?.unwrap_or_default() == before {
+            return write(global, &after);
         }
     }
-    Ok(())
+    Err(format!("{} kept changing while the import line was being added", global.display()))
 }
 
 /// Codex's block between the markers, at the end of its AGENTS.md.
@@ -110,7 +109,7 @@ fn block(file: &Path, version: i64, text: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// Write a global file back without Fleetlayer's part. A file left empty that held only Fleetlayer's part was one it
+/// Write a global file back without Fleetlayer's block. A file left empty that held only the block was one Fleetlayer
 /// created: it's removed, as it was before.
 fn put_back(path: &Path, before: &str, after: String) -> Result<(), String> {
     if after == before {
@@ -122,27 +121,12 @@ fn put_back(path: &Path, before: &str, after: String) -> Result<(), String> {
     }
 }
 
-/// `text` with `line` added at the end, on a line of its own. A text that ends with a newline gets `line` and a
-/// newline; one that doesn't gets a newline and `line`, without one after it, so [`without_line`] can tell the two
-/// apart and give back the text byte for byte. An empty text becomes just the line and a newline.
+/// `text` with `line` added at the end, on a line of its own; the text before it is unchanged. A text that ends with
+/// a newline gets `line` and a newline; one that doesn't gets a newline and `line`, without one after it, so
+/// [`without_block`] can tell the two apart and give the text back byte for byte. An empty text becomes the line and a
+/// newline.
 pub fn with_line(text: &str, line: &str) -> String {
     if text.is_empty() || text.ends_with('\n') { format!("{text}{line}\n") } else { format!("{text}\n{line}") }
-}
-
-/// `text` without `line` (wherever the person left it, on a line of its own), undoing [`with_line`] byte for byte:
-/// at the very end without a newline after it, the newline before it goes too.
-pub fn without_line(text: &str, line: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for p in text.split_inclusive('\n') {
-        if p.strip_suffix('\n').unwrap_or(p) == line {
-            if !p.ends_with('\n') && out.ends_with('\n') {
-                out.pop();
-            }
-            continue;
-        }
-        out.push_str(p);
-    }
-    out
 }
 
 /// `text` without Fleetlayer's block, undoing [`with_line`] the same way; the rest byte for byte.
@@ -189,21 +173,15 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    /// Every shape of a person's file: Fleetlayer's line added, then removed, gives it back byte for byte.
+    /// Every shape of a person's file: Fleetlayer's line goes after their text, which is unchanged.
     #[test]
-    fn the_import_line_comes_and_goes_byte_for_byte() {
+    fn the_import_line_goes_after_the_persons_text() {
         for before in ["", "a", "a\n", "a\n\n", "# Mine\n\nno newline at the end", "\n", "a\r\nb\r\n"] {
             let with = with_line(before, CLAUDE_IMPORT);
             assert!(with.lines().any(|l| l == CLAUDE_IMPORT), "{before:?}");
             assert!(with.starts_with(before), "{before:?}: the person's text moved");
-            assert_eq!(without_line(&with, CLAUDE_IMPORT), before, "{before:?}");
+            assert!(with.len() <= before.len() + CLAUDE_IMPORT.len() + 1, "{before:?}");
         }
-        // Text the person added after our line stays, and only our line goes.
-        let with = format!("{}more\n", with_line("a\n", CLAUDE_IMPORT));
-        assert_eq!(without_line(&with, CLAUDE_IMPORT), "a\nmore\n");
-        // A line that only mentions it isn't ours.
-        let theirs = "see @~/.claude/fleetlayer.md for more\n";
-        assert_eq!(without_line(theirs, CLAUDE_IMPORT), theirs);
     }
 
     #[test]
@@ -261,13 +239,17 @@ mod tests {
         assert_eq!(a2.matches(BEGIN).count(), 1);
         assert!(a2.contains("Ever.") && a2.contains("version 4") && a2.starts_with(agents_md));
 
-        // None: everything Fleetlayer wrote goes, the person's files are back byte for byte.
+        // None: Fleetlayer's files and Codex's block go. The import lines stay (another machine syncing the file may
+        // still want them; an import of a missing file is harmless), and nothing else changes.
         let done = apply(p, 5, None).unwrap();
         assert!(done.is_empty());
         assert!(!p.join(".claude/fleetlayer.md").exists() && !p.join(".gemini/fleetlayer.md").exists());
-        assert_eq!(std::fs::read_to_string(p.join(".claude/CLAUDE.md")).unwrap(), claude_md);
+        assert_eq!(std::fs::read_to_string(p.join(".claude/CLAUDE.md")).unwrap(), c);
         assert_eq!(std::fs::read_to_string(p.join(".codex/AGENTS.md")).unwrap(), agents_md);
-        assert!(!p.join(".gemini/GEMINI.md").exists(), "the file Fleetlayer created is removed");
+        assert_eq!(std::fs::read_to_string(p.join(".gemini/GEMINI.md")).unwrap(), format!("{GEMINI_IMPORT}\n"));
+        // Set again: the line already there isn't added twice.
+        apply(p, 6, Some("back")).unwrap();
+        assert_eq!(std::fs::read_to_string(p.join(".claude/CLAUDE.md")).unwrap(), c);
         let mode = std::fs::metadata(p.join(".claude/CLAUDE.md")).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
@@ -296,7 +278,7 @@ mod tests {
         Arc::get_mut(&mut node).unwrap().instructions = false;
         let r = serve(&node, l::Instructions { version: 2, text: Some("y".into()) }).await.unwrap();
         assert_eq!(r["applied"], 2);
-        assert_eq!(std::fs::read_to_string(p.join(".claude/CLAUDE.md")).unwrap(), "mine\n");
+        assert_eq!(std::fs::read_to_string(p.join(".claude/CLAUDE.md")).unwrap(), format!("mine\n{CLAUDE_IMPORT}\n"));
         assert!(!p.join(".claude/fleetlayer.md").exists());
     }
 }
