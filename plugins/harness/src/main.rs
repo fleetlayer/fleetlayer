@@ -109,6 +109,9 @@ impl Kind {
                 multiline: true,
                 pictures: Some(ext::PictureLimits::say()),
             }),
+            // Codex's daemon queue: reported, and sent now by steering it in. Never edited: a say steers, so none of
+            // the person's messages from Fleetlayer waits there to take back.
+            queue: (self == Kind::Codex).then_some(ext::QueueCapabilities { edit: false, send_now: true }),
             interrupt: true,
             prompts: (!kinds.is_empty()).then(|| ext::PromptCapabilities {
                 kinds,
@@ -211,6 +214,7 @@ impl Plugin {
                     harness: harness.clone(),
                     deliverable: Some(true),
                     status: Some(t.status),
+                    queued: Some(t.messages()),
                     prompt: Some(t.waiting.map(|w| w.prompt)),
                     turn: t.turn,
                     ..Default::default()
@@ -1107,6 +1111,10 @@ async fn follow_codex(plugin: Arc<Plugin>, peer: Peer) {
                     codex::Change::Readings(readings) => {
                         pe.notify(ext::method::READING_PUBLISH, &ext::Readings { readings });
                     }
+                    codex::Change::Queued(t) => {
+                        let queued = p.codex.threads.lock().expect("threads").get(&t).map(codex::Thread::messages);
+                        meta_update(&pe, &t, SessionMeta { queued, ..Default::default() });
+                    }
                     codex::Change::Turn(t) => {
                         let turn = p.codex.threads.lock().expect("threads").get(&t).and_then(|x| x.turn.clone());
                         meta_update(&pe, &t, SessionMeta { turn, ..Default::default() });
@@ -1260,6 +1268,8 @@ impl Handler for Shared {
                             create: kind == Kind::Codex,
                             // Codex: a turn stops through its daemon (turn/interrupt), with or without a pane.
                             interrupt: kind == Kind::Codex,
+                            // Codex: what waits in its daemon's queue is steered into the turn (send now).
+                            send_now: kind == Kind::Codex,
                             capabilities: Some(kind.capabilities()),
                         }),
                         ..Default::default()
@@ -1350,6 +1360,16 @@ impl Handler for Shared {
                     Some(m) => RpcError::refused(m),
                 })?;
                 tracing::info!(session = %id, "stopped a Codex turn");
+                Ok(json!({}))
+            }
+            ext::method::HARNESS_SEND_NOW => {
+                let id =
+                    p.get("sessionId").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("sessionId"))?;
+                if kind != Kind::Codex {
+                    return Err(RpcError::method_not_found(method));
+                }
+                plugin.codex.send_now(id).await.map_err(RpcError::refused)?;
+                tracing::info!(session = %id, "sent a Codex thread's queue into its turn");
                 Ok(json!({}))
             }
             ext::method::HARNESS_ANSWER => {

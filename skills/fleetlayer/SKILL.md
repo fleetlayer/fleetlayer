@@ -305,7 +305,7 @@ someone else's work: do it only when the person asked you to, never on your own,
 
 ```sh
 fleetlayer session interrupt review@server   # its Esc: only while it works, never at a prompt, menu or while someone types
-fleetlayer session send-now review@server    # Claude Code: it reads what's queued now (meta.queued), running work goes to the background
+fleetlayer session send-now review@server    # Claude Code: it reads what's queued now (meta.queued), running work goes to the background; Codex: its daemon queue is steered in
 ```
 
 On another node both are the `interrupt` verb, which asks the person for each press by default.
@@ -316,7 +316,7 @@ What each of these works on depends on the session's agent and its session manag
 to act in the session's terminal instead of trying.
 
 `meta.queued` in `fleetlayer sessions --json` lists the person's messages a Claude Code session has queued while it
-works (`text`, `at`, and `from` and `messageId` when sent through Fleetlayer); they're taken in at its next step
+works (for Codex, what waits in its daemon's queue; never what was queued with Tab in its terminal) (`text`, `at`, and `from` and `messageId` when sent through Fleetlayer); they're taken in at its next step
 without anyone acting. Only the person who said one can take it back out to edit (their app's Edit); agents can't.
 
 Answering a permission prompt approves what it asks. A prompt that's no longer showing is refused (`-32015`); look

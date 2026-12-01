@@ -48,7 +48,9 @@ Everything stays on the machine, under `~/.local/state/fleetlayer/harness/<harne
   client over its socket (`$CODEX_HOME/app-server-control/app-server-control.sock`, WebSocket JSON-RPC), and never
   to a daemon of another user. It subscribes to the loaded threads (`thread/resume`), reports their status, prompts
   (server requests, answered only for the approvals and questions the person answers; never the others, such as a
-  token refresh), turns and rollouts, says through `turn/start` and `turn/steer`, and creates a start's thread
+  token refresh), turns and rollouts, its daemon queue (`thread/queue/list`, read again on `thread/queue/changed`;
+  send now takes each item out and steers it in, starting a turn with it if the turn ended, and puts it back at the
+  head if neither works), says through `turn/start` and `turn/steer`, and creates a start's thread
   (`thread/start` with Fleetlayer's MCP server, `thread/name/set`), starting the daemon first when no Codex runs.
 - **Gemini CLI and Cursor:** each hook runs `fleetlayer-harness hook <harness>`, which adds the agent's process ID
   and pane to the event and passes it to `hooks.sock`, then exits 0 with no output (Cursor gets the empty answer it

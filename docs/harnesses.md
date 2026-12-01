@@ -42,12 +42,12 @@ Enter: in the others, type in the terminal or with `fleetlayer attach`.
 Each agent handles a message that arrives while it works in its own way, and Fleetlayer uses what each has. Stop
 (`fleetlayer session interrupt`, the Stop button) presses the agent's own interrupt key, only while it shows that key
 on screen. A say while the agent works goes in only where the agent queues it; elsewhere it waits until the agent is
-idle. Send now presses Claude Code's send-now key.
+idle. Send now presses Claude Code's send-now key, and steers what waits in Codex's daemon queue into its turn.
 
 | Harness | Message while it works | Stop | Send now | Queued messages shown | Edit a queued message |
 |---|---|---|---|---|---|
 | **Claude Code** | queued, taken in at the next tool result or the turn's end | Esc (`esc to interrupt`); what's queued is read at once | `ctrl+x ctrl+s` (also `ctrl+enter`): running work goes to the background | yes, from its transcript (`meta.queued`) | yes: Up takes the whole queue into the box, and the others are typed back in |
-| **Codex** | steered into the running turn through its daemon (`turn/steer`), as its Enter does | through its daemon (`turn/interrupt`), with or without a pane; without the plugin, Esc (`esc to interrupt`) | no key: Stop does it | not yet (its Tab queue stays in its TUI) | no |
+| **Codex** | steered into the running turn through its daemon (`turn/steer`), as its Enter does | through its daemon (`turn/interrupt`), with or without a pane; without the plugin, Esc (`esc to interrupt`) | steers what waits in its daemon's queue into the running turn (`thread/queue/delete`, then `turn/steer`; a new turn if it ended meanwhile) | what other clients (the Codex app) put in its daemon's queue (`thread/queue/list`, `meta.queued`); never its TUI's Tab queue, which only the TUI holds | no: a say steers, so none of a person's Fleetlayer messages waits there |
 | **pi** | its own API steers it, a person's message too: taken in after the tool calls running now | Esc (`esc to interrupt`); queued messages go back to its editor | none | yes, from its extension (`meta.queued`) | no: pi's extension API can't change its queue |
 | **OpenCode** | its own API (messages from sessions); a person's waits until idle | Esc twice (`esc interrupt`); queued prompts stay parked | none (Enter on an empty prompt steers the first queued one) | not yet (its `session.inbox.*` events) | no |
 | **Gemini CLI** | waits until idle (in its terminal, Enter queues) | Esc (`esc to cancel`); the queue is kept and sent when idle | none | not yet | no |
@@ -56,6 +56,11 @@ idle. Send now presses Claude Code's send-now key.
 Any agent that can run a shell command can also use Fleetlayer itself, whatever its harness: `fleetlayer msg send`,
 `fleetlayer mcp browser@laptop`, `fleetlayer secrets run`, pages. The table is about what Fleetlayer can see and do *to*
 a session.
+
+Codex has two queues. Its daemon keeps one per thread, which any client can read and change, and the plugin reports
+it. Its TUI keeps the messages typed with Tab to itself, out of the daemon's reach, so nothing outside that terminal can
+see them: they show only on its screen. Each queue ignores the other, so the TUI doesn't draw what waits in the
+daemon's queue either.
 
 ### Fleetlayer's tools as MCP tools
 

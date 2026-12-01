@@ -27,6 +27,7 @@ pub fn compute(
     let cancel = manager.is_some_and(|m| m.interrupt);
     // What goes through the agent's own API needs no keys.
     let (api_say, api_answer, api_stop) = plugin.map_or((false, false, false), |p| (p.say, p.answer, p.interrupt));
+    let api_send_now = plugin.is_some_and(|p| p.send_now);
     SessionCapabilities {
         // Typed in through the session manager or said through the agent's API, the pictures within the link's limits.
         say: agent
@@ -36,7 +37,7 @@ pub fn compute(
             .map(|s| SayCapabilities { pictures: s.pictures.map(|_| PictureLimits::say()), ..s }),
         queue: agent.queue.clone().map(|mut q| {
             q.edit &= keys;
-            q.send_now &= keys;
+            q.send_now &= keys || api_send_now;
             q
         }),
         interrupt: agent.interrupt && (keys || cancel || api_stop),
@@ -198,5 +199,17 @@ mod tests {
         let c = compute(Some("codex"), None, Some(&herdr()), true, false);
         assert_eq!(serde_json::to_value(&c).unwrap(), serde_json::json!({"interrupt": true}));
         assert_eq!(serde_json::to_value(SessionCapabilities::default()).unwrap(), serde_json::json!({}));
+    }
+
+    #[test]
+    fn send_now_through_the_agents_api_needs_no_keys_but_an_edit_still_does() {
+        let mut d = claude_code();
+        d.queue = Some(QueueCapabilities { edit: true, send_now: true });
+        let mut r = role(d);
+        let c = compute(Some("claude"), Some(&r), None, true, true);
+        assert!(c.queue.as_ref().is_some_and(|q| !q.edit && !q.send_now));
+        r.send_now = true;
+        let c = compute(Some("claude"), Some(&r), None, true, true);
+        assert!(c.queue.as_ref().is_some_and(|q| !q.edit && q.send_now));
     }
 }

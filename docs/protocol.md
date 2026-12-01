@@ -131,10 +131,16 @@ the agent's own API, so neither needs a session manager that types:
 | `_fleetlayer.dev/harness/answer` | `{sessionId, address?, prompt, answers}` | `{}`; `-32015` when that prompt isn't showing any more |
 | `_fleetlayer.dev/harness/create` | `{harness, cwd, name?, mcp?: {command, args, env}}` | `{sessionId}`: the session a start then opens by its ID |
 | `_fleetlayer.dev/harness/interrupt` | `{sessionId}` | `{}`; `-32012` when no turn is running |
+| `_fleetlayer.dev/harness/send_now` | `{sessionId, address?}` | `{}`: what was queued is in the running turn, or starts the next one when it ended meanwhile |
 
 `interrupt: true` means the plugin stops a running turn through the agent's API (Codex: `turn/interrupt`): the node
 asks it instead of pressing a key, with the same checks (working, no prompt) and the same answers (`stopped` once it
 reads as idle, else `interrupted`), and the session can be stopped with no session manager at all.
+
+`send_now: true` means the plugin sends what waits in the agent's own queue into its turn through its API (Codex:
+each item taken out of its daemon's queue, then steered in): the node asks it, with the same checks as the key
+(working, no prompt, `meta.queued` not empty), answers `sent_now`, and needs no session manager. A plugin with it
+declares `queue.sendNow` in its capabilities.
 
 `create: true` means a start creates the session through the agent's API before its tab opens, then opens the tab on
 it by its ID (Codex: a thread made through its daemon, opened with `codex resume <id>`), and joins the tab to it

@@ -17,6 +17,14 @@ managers, machines that sleep.
   every new TUI stops at "hooks need review" until a hook is trusted once; the daemon keeps threads loaded after their
   TUI closes; `codex app-server proxy` relays raw bytes, so a client must speak WebSocket itself. Where it lives:
   `plugins/harness/src/codex.rs`, `docs/harnesses.md` (Codex), `plugins/harness/e2e/codex/run`.
+- **Codex has two queues that don't see each other.** Its daemon keeps a queue per thread (`thread/queue/add|list|
+  update|reorder|delete|start`, `thread/queue/changed` carrying only the thread ID; experimental API, not in the
+  generated schema; `add` needs a `clientUserMessageId`, `update` gives the item a new ID, `start` is refused while a
+  turn runs), which runs in order after the turn. Its TUI's Tab queue is the TUI's alone: no client sees it, and the
+  TUI doesn't draw the daemon's queue. Sending a queued item now without losing or doubling it: delete it first (a
+  `deleted: false` means the daemon already started it), then steer; if the steer fails because the turn ended, start
+  a turn with it; if that fails too, add it back and reorder it to the head. Where it lives: `plugins/harness/src/codex.rs`
+  (`send_now`), `docs/harnesses.md`, `plugins/harness/e2e/codex/check.py`.
 - **pi's session file is a tree, and its MCP servers get a minimal environment.** Every pi entry names its parent;
   `/tree` and forks leave the abandoned branch in the same file, and pi reads the session as the path from the last
   entry back to the root. Reading the file top to bottom mixes the branches. pi starts an MCP server registered by an

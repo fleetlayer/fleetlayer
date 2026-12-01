@@ -40,6 +40,9 @@ Most releases need only the installer or a node's own update. These need more, o
   page's agent for changes: it acts with your agent's access" (`fleetlayer pages share … --chat`): they chat with the
   page's agent through that page, named in what it reads, and it does the work with the sharer's agent. Without the
   tick a share gives reading only, as before. ([Pages](plugins/pages.md#sharing-a-page-with-people))
+- **Codex's queue.** What other clients (the Codex app) put in a Codex thread's queue shows as its queued messages,
+  and Send now steers it into the running turn, or starts the next turn with it if that turn just ended, so nothing is
+  lost. What's queued with Tab in Codex's own terminal stays there: Codex keeps it in the terminal, out of reach.
 - **Codex's and pi's accounts in the usage views.** Codex's plugin publishes its account's 5-hour and weekly limits
   (`codex.usage`, the same shape as Claude's) and the token counts of its threads (`codex.tokens`); pi's publishes
   its sessions' token counts and cost per provider and model (`pi.tokens`). **Read before upgrading:** add

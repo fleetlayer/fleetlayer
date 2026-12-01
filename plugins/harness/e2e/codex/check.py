@@ -2,11 +2,12 @@
 Part of Fleetlayer (Apache-2.0). Run by ./run, which starts the TUI and the fake model first.
 
 It talks to the plugin as a node would (JSON-RPC lines on stdio) and drives the TUI through tmux: the thread is
-listed, a person's words with a picture go in, a say while Codex works is steered, a command approval shows with
+listed, a person's words with a picture go in, a say while Codex works is steered, what another client queues in the daemon shows and is sent now, a command approval shows with
 its choices and is answered from here, one the terminal answers first is gone, a prompt typed in the TUI is the
 person's turn, and the transcript is the rollout.
 """
 import json, os, subprocess, sys, threading, time
+from daemon import Daemon
 
 plugin_bin, tmux, work, png = sys.argv[1:5]
 T = [tmux, "-L", "fl-e2e-codex"]
@@ -81,7 +82,29 @@ call("_fleetlayer.dev/harness/say", {"sessionId": sid, "text": "SLOW please", "m
 time.sleep(2)
 r = call("_fleetlayer.dev/harness/say", {"sessionId": sid, "text": "steered from the phone", "messageId": "m3"})
 check("a say while it works is steered", r.get("result", {}).get("done") == "steered", r)
-time.sleep(23)
+
+# The daemon's queue: what another client (the Codex app) queues while it works shows in meta.queued, and send now
+# steers it into the running turn.
+d = Daemon(os.path.join(os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex")), "app-server-control", "app-server-control.sock"))
+mark = len(notes)
+for i, t in enumerate(["queued by the app", "queued again"]):
+    d.call("thread/queue/add", {"threadId": sid, "clientUserMessageId": "app-%d" % i,
+                                "input": [{"type": "text", "text": t, "text_elements": []}]})
+def queued_now(since):
+    q = [m["queued"] for i, m in meta_updates(since) if i == sid and "queued" in m]
+    return q[-1] if q else None
+q = wait_for(lambda: (lambda x: x if x and len(x) == 2 else None)(queued_now(mark)), 10)
+check("what another client queues shows in meta.queued, oldest first", bool(q) and [m["text"] for m in q] == ["queued by the app", "queued again"], q)
+listed_q = [x for x in call("session/list", {}).get("result", {}).get("sessions", []) if x["sessionId"] == sid]
+check("and in the listing", bool(listed_q) and len(listed_q[0]["_meta"]["fleetlayer.dev/session"].get("queued") or []) == 2, listed_q)
+mark = len(notes)
+r = call("_fleetlayer.dev/harness/send_now", {"sessionId": sid})
+check("send now goes through Codex's API", "result" in r, r)
+check("and the queue empties while the turn still runs", wait_for(lambda: queued_now(mark) == [], 5) is not None and d.call("thread/queue/list", {"threadId": sid}).get("result", {}).get("data") == [], queued_now(mark))
+time.sleep(21)
+shown = screen()
+said = [l.strip() for l in shown.splitlines() if l.strip().startswith("›")]
+check("the turn read both, once each, in the running turn", said.count("› queued by the app") == 1 and said.count("› queued again") == 1 and said.index("› queued by the app") == said.index("› SLOW please") + 2, said)
 
 mark = len(notes)
 keys("typed in the terminal", "Enter")

@@ -358,6 +358,7 @@ async fn through_harness(
         SessionAction::Say { .. } => |r: &ext::HarnessRole| r.say,
         SessionAction::Answer { .. } => |r: &ext::HarnessRole| r.answer,
         SessionAction::Interrupt => |r: &ext::HarnessRole| r.interrupt,
+        SessionAction::SendNow => |r: &ext::HarnessRole| r.send_now,
         _ => return Ok(None),
     };
     let Some((peer, _)) = harness_of(node, session).await.filter(|(_, r)| wants(r)) else { return Ok(None) };
@@ -461,6 +462,26 @@ async fn through_harness(
             let stopped = stopped_within(node, &session.session_id, changes).await;
             tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, stopped, "stopped a turn through {harness}'s own API");
             Ok(Some(if stopped { "stopped" } else { "interrupted" }))
+        }
+        // What the agent queued, taken into its running turn through its API: no key, no screen to read.
+        SessionAction::SendNow => {
+            if !session.capabilities().queue.is_some_and(|q| q.send_now) {
+                return Err(RpcError::refused(format!("{name} runs {harness}, which can't send its queue now")));
+            }
+            match session.meta.status {
+                Some(ext::Status::Working) => {}
+                Some(ext::Status::Blocked) => {
+                    return Err(busy(format!("{name} is waiting on a prompt: answer it first, so nothing was sent")));
+                }
+                _ => return Err(busy(format!("{name} isn't working, so there's nothing to send now"))),
+            }
+            if !session.meta.queued.as_ref().is_some_and(|q| !q.is_empty()) {
+                return Err(busy(format!("{name} has no message queued, so there's nothing to send now")));
+            }
+            let req = json!({"sessionId": session.session_id, "address": address});
+            peer.request_within::<_, Value>(ext::method::HARNESS_SEND_NOW, &req, Duration::from_secs(15)).await?;
+            tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, "sent the queue now through {harness}'s own API");
+            Ok(Some("sent_now"))
         }
         _ => Ok(None),
     }
@@ -4297,7 +4318,7 @@ mod live_tests {
                     Err(RpcError::new(code::PROMPT_GONE, "answered in the terminal first"))
                 }
                 ext::method::HARNESS_ANSWER => Ok(json!({})),
-                ext::method::HARNESS_INTERRUPT => Ok(json!({})),
+                ext::method::HARNESS_INTERRUPT | ext::method::HARNESS_SEND_NOW => Ok(json!({})),
                 _ => Err(RpcError::method_not_found(method)),
             }
         }
@@ -4495,6 +4516,39 @@ mod live_tests {
         let e = here(&node, "s1", SessionAction::Interrupt, "person:nathan").await.unwrap_err();
         assert_eq!(e.code, code::BUSY);
         assert_eq!(fake.asked.lock().unwrap().len(), 1);
+    }
+
+    /// What the agent queued goes into its turn through its API (Codex's daemon queue), with no session manager, only
+    /// while it works with something queued.
+    #[tokio::test]
+    async fn the_queue_is_sent_now_through_the_agents_own_api_with_no_session_manager() {
+        let queued = |q: Vec<ext::QueuedMessage>| SessionInfoUpdate {
+            session_update: SessionInfoTag::SessionInfoUpdate,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(meta_key::SESSION, &SessionMeta { queued: Some(q), ..Default::default() })),
+        };
+        let one = ext::QueuedMessage { text: "next".into(), at: jiff::Timestamp::now(), from: None, message_id: None };
+        // Without the role's send_now there's no key to press either.
+        let mut role = pi_api();
+        role.capabilities.as_mut().unwrap().queue = Some(ext::QueueCapabilities { edit: false, send_now: true });
+        let (node, fake) = pi_setup_with(role.clone()).await;
+        node.registry.update("pi", "s1", &queued(vec![one.clone()])).await;
+        assert!(!node.registry.get("s1").await.unwrap().capabilities().queue.unwrap().send_now);
+        assert!(here(&node, "s1", SessionAction::SendNow, ME).await.is_err());
+        assert!(fake.asked.lock().unwrap().is_empty());
+        role.send_now = true;
+        let (node, fake) = pi_setup_with(role).await;
+        // Nothing queued: nothing asked.
+        node.registry.update("pi", "s1", &queued(vec![])).await;
+        assert_eq!(here(&node, "s1", SessionAction::SendNow, ME).await.unwrap_err().code, code::BUSY);
+        assert!(fake.asked.lock().unwrap().is_empty());
+        node.registry.update("pi", "s1", &queued(vec![one])).await;
+        let c = node.registry.get("s1").await.unwrap().capabilities().queue.unwrap();
+        assert!(c.send_now && !c.edit);
+        assert_eq!(here(&node, "s1", SessionAction::SendNow, ME).await.unwrap().done, "sent_now");
+        let asked = fake.asked.lock().unwrap().clone();
+        assert_eq!((asked[0].0.as_str(), &asked[0].1["sessionId"]), (ext::method::HARNESS_SEND_NOW, &json!("s1")));
     }
 
     // ---- Taking a queued message back out (unqueue).

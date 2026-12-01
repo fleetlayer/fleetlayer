@@ -211,7 +211,66 @@ pub struct Thread {
     /// What it waits on: the daemon's request (its ID and method, to answer it) and the prompt it shows as.
     pub waiting: Option<Waiting>,
     pub turn: Option<Turn>,
+    /// What waits in the daemon's queue for this thread (`thread/queue/list`): put there by a client (the Codex app,
+    /// another tool), run in order once the turn ends. Never the TUI's Tab queue, which only the TUI holds.
+    pub queued: Vec<Queued>,
     pub last: std::time::Instant,
+}
+
+impl Thread {
+    /// Its queue as `meta.queued` has it.
+    pub fn messages(&self) -> Vec<ext::QueuedMessage> {
+        self.queued.iter().map(Queued::message).collect()
+    }
+}
+
+/// One item in the daemon's queue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queued {
+    pub id: String,
+    /// As the daemon has it (`UserInput[]`), to steer it in unchanged.
+    pub input: Value,
+    pub client_id: Option<String>,
+    pub at: jiff::Timestamp,
+}
+
+impl Queued {
+    fn from(v: &Value, now: jiff::Timestamp) -> Option<Queued> {
+        let id = v["id"].as_str()?.to_string();
+        Some(Queued {
+            at: uuid7_time(&id).unwrap_or(now),
+            input: v["input"].clone(),
+            client_id: v["clientUserMessageId"].as_str().map(str::to_string),
+            id,
+        })
+    }
+
+    /// As `meta.queued` has it: its words, with a line per picture.
+    pub fn message(&self) -> ext::QueuedMessage {
+        let text = self
+            .input
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| match i["type"].as_str() {
+                Some("text") => i["text"].as_str().map(str::to_string),
+                Some("image" | "localImage") => Some("[picture]".into()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        ext::QueuedMessage { text, at: self.at, from: None, message_id: None }
+    }
+}
+
+/// When a UUIDv7 (the daemon's queue IDs) was made: its first 48 bits are milliseconds since 1970.
+fn uuid7_time(id: &str) -> Option<jiff::Timestamp> {
+    let hex: String = id.chars().filter(|c| *c != '-').collect();
+    if hex.len() != 32 || hex.as_bytes()[12] != b'7' {
+        return None;
+    }
+    let ms = i64::from_str_radix(&hex[..12], 16).ok()?;
+    jiff::Timestamp::from_millisecond(ms).ok()
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +288,8 @@ pub enum Change {
     Sessions,
     Prompt(String),
     Turn(String),
+    /// A thread's queue changed (`Thread::queued`).
+    Queued(String),
     /// Usage readings to publish (`codex.usage`, `codex.tokens`).
     Readings(Vec<fleetlayer_protocol::ext::Reading>),
 }
@@ -348,6 +409,82 @@ impl Follower {
         client.call("turn/interrupt", json!({"threadId": thread, "turnId": turn})).await.map(|_| ()).map_err(Some)
     }
 
+    /// Read `thread`'s queue from the daemon. True when it changed.
+    async fn queue_read(&self, client: &Client, thread: &str) -> bool {
+        let Ok(r) = client.call("thread/queue/list", json!({"threadId": thread})).await else { return false };
+        let now = jiff::Timestamp::now();
+        let items: Vec<Queued> =
+            r["data"].as_array().into_iter().flatten().filter_map(|v| Queued::from(v, now)).collect();
+        let mut threads = self.threads.lock().expect("threads");
+        let Some(t) = threads.get_mut(thread) else { return false };
+        // An item keeps the time it was first seen with when its ID tells none.
+        let items: Vec<Queued> = items
+            .into_iter()
+            .map(|mut q| {
+                if let Some(old) = t.queued.iter().find(|o| o.id == q.id) {
+                    q.at = old.at;
+                }
+                q
+            })
+            .collect();
+        if t.queued == items {
+            return false;
+        }
+        t.queued = items;
+        true
+    }
+
+    /// Take what waits in `thread`'s queue into its running turn now, oldest first. Each item comes out of the queue
+    /// before it's steered in, so it's never run twice; one the daemon had already started (the turn ended
+    /// meanwhile) isn't there to take. When the steer fails because the turn ended, the same input starts the next
+    /// turn, and what's left stays queued behind it: no item is ever lost.
+    pub async fn send_now(&self, thread: &str) -> Result<(), String> {
+        let client = self.client()?;
+        self.queue_read(&client, thread).await;
+        let (items, turn) = {
+            let threads = self.threads.lock().expect("threads");
+            let t = threads.get(thread).ok_or_else(|| format!("Codex has no thread {thread} here"))?;
+            (t.queued.clone(), t.turn_id.clone())
+        };
+        for q in items {
+            let r = client.call("thread/queue/delete", json!({"threadId": thread, "queuedSubmissionId": q.id})).await;
+            if !r.as_ref().is_ok_and(|r| r["deleted"] == true) {
+                continue; // started by the daemon already, or taken by another client
+            }
+            let mut params = json!({"threadId": thread, "input": q.input});
+            if let Some(c) = &q.client_id {
+                params["clientUserMessageId"] = json!(c);
+            }
+            if let Some(id) = &turn {
+                let mut steer = params.clone();
+                steer["expectedTurnId"] = json!(id);
+                if client.call("turn/steer", steer).await.is_ok() {
+                    continue;
+                }
+            }
+            // No turn to steer into: this item starts the next one, and the rest stay queued behind it.
+            if let Err(e) = client.call("turn/start", params).await {
+                self.put_back(&client, thread, &q).await;
+                return Err(format!("Codex took neither a steer nor a new turn, so it was put back in its queue: {e}"));
+            }
+            break;
+        }
+        self.queue_read(&client, thread).await;
+        Ok(())
+    }
+
+    /// Put an item taken out of `thread`'s queue back at its head.
+    async fn put_back(&self, client: &Client, thread: &str, q: &Queued) {
+        let client_id = q.client_id.clone().unwrap_or_else(|| format!("{OURS}requeued"));
+        let add = json!({"threadId": thread, "input": q.input, "clientUserMessageId": client_id});
+        let Ok(r) = client.call("thread/queue/add", add).await else { return };
+        let Some(id) = r["queuedSubmission"]["id"].as_str() else { return };
+        let Ok(list) = client.call("thread/queue/list", json!({"threadId": thread})).await else { return };
+        let mut ids = vec![json!(id)];
+        ids.extend(list["data"].as_array().into_iter().flatten().map(|v| v["id"].clone()).filter(|v| v != id));
+        let _ = client.call("thread/queue/reorder", json!({"threadId": thread, "queuedSubmissionIds": ids})).await;
+    }
+
     /// Answer the prompt `prompt` showing in `thread`. `Err(None)`: that prompt isn't showing any more.
     pub fn answer(&self, thread: &str, prompt: &str, answers: &[ext::PromptAnswer]) -> Result<(), Option<String>> {
         let client = self.client().map_err(Some)?;
@@ -394,8 +531,23 @@ impl Follower {
                         }
                         continue;
                     }
+                    // The queue is read again when the daemon says it changed, and when a turn starts (one of its items
+                    // may have started it).
+                    let requeue = match &msg {
+                        Incoming::Notification { method, params }
+                            if method == "thread/queue/changed" || method == "turn/started" =>
+                        {
+                            params["threadId"].as_str().map(str::to_string)
+                        }
+                        _ => None,
+                    };
                     for c in self.take(msg) {
                         changed(c);
+                    }
+                    if let Some(t) = requeue
+                        && self.queue_read(&client, &t).await
+                    {
+                        changed(Change::Queued(t));
                     }
                 }
             }
@@ -489,9 +641,11 @@ impl Follower {
                 turn_id: None,
                 waiting: None,
                 turn: None,
+                queued: vec![],
                 last,
             };
-            self.threads.lock().expect("threads").insert(id, t);
+            self.threads.lock().expect("threads").insert(id.clone(), t);
+            self.queue_read(client, &id).await;
             changed = true;
         }
         changed
@@ -807,6 +961,197 @@ mod tests {
         assert_eq!((answer["id"].as_i64(), answer["result"]["decision"].as_str()), (Some(0), Some("accept")));
     }
 
+    /// A daemon with a queue for thread `t`: `steer` and `start` say whether those calls succeed, and `taken` names an
+    /// item the daemon starts itself just before Fleetlayer's delete reaches it.
+    struct Queue {
+        items: Vec<Value>,
+        steer: bool,
+        start: bool,
+        taken: Option<String>,
+    }
+
+    async fn queue_daemon(dir: &Path, q: Queue) -> (Follower, mpsc::UnboundedReceiver<Value>) {
+        let path = dir.join("app-server-control.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let (seen_tx, seen) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut q = q;
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut sink, mut source) = ws.split();
+            let mut n = 0;
+            while let Some(Ok(Message::Text(t))) = source.next().await {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                let p = &v["params"];
+                let method = v["method"].as_str().unwrap_or_default().to_string();
+                if method != "initialized" {
+                    let _ = seen_tx.send(json!({"method": method, "params": p}));
+                }
+                let r: Result<Value, &str> = match method.as_str() {
+                    "initialize" => Ok(json!({})),
+                    "thread/queue/list" => Ok(json!({"data": q.items})),
+                    "thread/queue/delete" => {
+                        let id = p["queuedSubmissionId"].as_str().unwrap();
+                        let before = q.items.len();
+                        q.items.retain(|i| i["id"] != id);
+                        Ok(json!({"deleted": before != q.items.len() && q.taken.as_deref() != Some(id)}))
+                    }
+                    "turn/steer" if q.steer => Ok(json!({"turnId": p["expectedTurnId"]})),
+                    "turn/steer" => Err("no active turn to steer"),
+                    "turn/start" if q.start => Ok(json!({"turn": {"id": "u2"}})),
+                    "turn/start" => Err("thread already has an active or pending turn"),
+                    "thread/queue/add" => {
+                        n += 1;
+                        let item = json!({"id": format!("back-{n}"), "input": p["input"],
+                            "clientUserMessageId": p["clientUserMessageId"]});
+                        q.items.push(item.clone());
+                        Ok(json!({"queuedSubmission": item}))
+                    }
+                    "thread/queue/reorder" => {
+                        let ids = p["queuedSubmissionIds"].as_array().unwrap().clone();
+                        let mut items = q.items.clone();
+                        items.sort_by_key(|i| ids.iter().position(|x| *x == i["id"]));
+                        q.items = items;
+                        Ok(json!({}))
+                    }
+                    _ => continue,
+                };
+                let answer = match r {
+                    Ok(result) => json!({"id": v["id"], "result": result}),
+                    Err(m) => json!({"id": v["id"], "error": {"code": -32600, "message": m}}),
+                };
+                sink.send(Message::text(answer.to_string())).await.unwrap();
+            }
+        });
+        let (client, _incoming) = Client::connect(&path, "0.0.0").await.unwrap();
+        let f = Follower::default();
+        *f.client.lock().unwrap() = Some(client);
+        let t = Thread {
+            cwd: None,
+            name: None,
+            path: None,
+            model: None,
+            tokens: None,
+            status: Status::Working,
+            turn_id: Some("u1".into()),
+            waiting: None,
+            turn: None,
+            queued: vec![],
+            last: std::time::Instant::now(),
+        };
+        f.threads.lock().unwrap().insert("t".into(), t);
+        (f, seen)
+    }
+
+    fn item(id: &str, text: &str) -> Value {
+        json!({"id": id, "input": [{"type": "text", "text": text, "text_elements": []}], "clientUserMessageId": format!("app-{id}")})
+    }
+
+    fn calls(seen: &mut mpsc::UnboundedReceiver<Value>) -> Vec<String> {
+        let mut out = vec![];
+        while let Ok(v) = seen.try_recv() {
+            let p = &v["params"];
+            let what = p["queuedSubmissionId"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| p["input"][0]["text"].as_str().map(str::to_string));
+            out.push(format!("{} {}", v["method"].as_str().unwrap(), what.unwrap_or_default()).trim().to_string());
+        }
+        out
+    }
+
+    #[test]
+    fn a_queue_item_reads_as_its_words_at_the_time_its_id_tells() {
+        let now = jiff::Timestamp::now();
+        let q = Queued::from(&item("01a2304a-f225-7483-824f-61aece38e3e0", "hi"), now).unwrap();
+        assert_eq!(q.at.as_millisecond(), 0x01a2304af225);
+        let mut with_picture = item("x", "look");
+        with_picture["input"].as_array_mut().unwrap().push(json!({"type": "localImage", "path": "/p.png"}));
+        let q = Queued::from(&with_picture, now).unwrap();
+        assert_eq!((q.at, q.message().text.as_str()), (now, "look\n[picture]"));
+    }
+
+    #[tokio::test]
+    async fn send_now_steers_each_queued_item_into_the_turn_once_it_is_out_of_the_queue() {
+        let d = tempfile::tempdir().unwrap();
+        let q = Queue { items: vec![item("a", "one"), item("b", "two")], steer: true, start: true, taken: None };
+        let (f, mut seen) = queue_daemon(d.path(), q).await;
+        seen.recv().await.unwrap();
+        f.send_now("t").await.unwrap();
+        assert_eq!(
+            calls(&mut seen),
+            [
+                "thread/queue/list",
+                "thread/queue/delete a",
+                "turn/steer one",
+                "thread/queue/delete b",
+                "turn/steer two",
+                "thread/queue/list"
+            ]
+        );
+        assert!(f.threads.lock().unwrap()["t"].queued.is_empty());
+    }
+
+    /// The turn ends between the delete and the steer: the item starts the next turn with the same words, and what's
+    /// left stays queued behind it. Nothing is lost or sent twice.
+    #[tokio::test]
+    async fn send_now_racing_the_turns_end_starts_the_next_turn_with_the_same_words() {
+        let d = tempfile::tempdir().unwrap();
+        let q = Queue { items: vec![item("a", "one"), item("b", "two")], steer: false, start: true, taken: None };
+        let (f, mut seen) = queue_daemon(d.path(), q).await;
+        seen.recv().await.unwrap();
+        f.send_now("t").await.unwrap();
+        assert_eq!(
+            calls(&mut seen),
+            ["thread/queue/list", "thread/queue/delete a", "turn/steer one", "turn/start one", "thread/queue/list"]
+        );
+        let left: Vec<String> = f.threads.lock().unwrap()["t"].queued.iter().map(|q| q.message().text).collect();
+        assert_eq!(left, ["two"]);
+    }
+
+    /// The daemon started an item itself before the delete reached it: it isn't steered in a second time.
+    #[tokio::test]
+    async fn an_item_the_daemon_already_started_isnt_sent_again() {
+        let d = tempfile::tempdir().unwrap();
+        let q = Queue {
+            items: vec![item("a", "one"), item("b", "two")],
+            steer: true,
+            start: true,
+            taken: Some("a".into()),
+        };
+        let (f, mut seen) = queue_daemon(d.path(), q).await;
+        seen.recv().await.unwrap();
+        f.send_now("t").await.unwrap();
+        assert_eq!(
+            calls(&mut seen),
+            [
+                "thread/queue/list",
+                "thread/queue/delete a",
+                "thread/queue/delete b",
+                "turn/steer two",
+                "thread/queue/list"
+            ]
+        );
+    }
+
+    /// Neither a steer nor a new turn takes it: it goes back to the head of the queue, ahead of the rest.
+    #[tokio::test]
+    async fn an_item_nothing_takes_goes_back_to_the_head_of_the_queue() {
+        let d = tempfile::tempdir().unwrap();
+        let q = Queue { items: vec![item("a", "one"), item("b", "two")], steer: false, start: false, taken: None };
+        let (f, mut seen) = queue_daemon(d.path(), q).await;
+        seen.recv().await.unwrap();
+        assert!(f.send_now("t").await.unwrap_err().contains("put back"));
+        f.queue_read(&f.client().unwrap(), "t").await;
+        let left: Vec<String> = f.threads.lock().unwrap()["t"].queued.iter().map(|q| q.message().text).collect();
+        assert_eq!(left, ["one", "two"]);
+        let c = calls(&mut seen);
+        assert!(
+            c.contains(&"thread/queue/add one".to_string()) && c.contains(&"thread/queue/reorder".to_string()),
+            "{c:?}"
+        );
+    }
+
     #[test]
     fn a_daemon_of_another_user_is_never_reached() {
         let d = tempfile::tempdir().unwrap();
@@ -893,6 +1238,7 @@ mod tests {
             turn_id: None,
             waiting: None,
             turn: None,
+            queued: vec![],
             last: std::time::Instant::now(),
         };
         f.threads.lock().unwrap().insert("t".into(), t);
