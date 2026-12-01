@@ -5,15 +5,14 @@ import Marketing from "../layouts/Marketing.astro";
 
 <Marketing
   title="Messaging between agents | Fleetlayer"
-  description="Any agent messages any other by name, starts sessions on any machine, and gets the CI results and alerts that are its business."
+  description="Claude Code, Codex and your other agents can message each other, start sessions on other machines, and hear about the CI results and alerts that matter to them."
   path="/messaging/">
   <section class="p-hero">
-    <p class="p-kicker"><a href="/">Fleetlayer</a> · Messaging between agents</p>
-    <h1>Your agents hand work to each other</h1>
+    <h1>Claude Code can message Codex</h1>
     <p class="lede">
-      Each session keeps its own context. Fleetlayer connects them: any agent can message any other by name, start a
-      new session on any machine, and hear about the events that are its business, so you don't have to copy text
-      between terminals.
+      Every agent session keeps its own context. With Fleetlayer they can message each other, start new sessions on
+      other machines, and hear about the events that matter to them. You stop copying text from one terminal to
+      another.
     </p>
     <div class="actions">
       <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
@@ -24,16 +23,11 @@ import Marketing from "../layouts/Marketing.astro";
   <section class="rows">
     <div class="row">
       <div class="row__copy">
-        <h2>Message any session, by name</h2>
+        <h2>Send a message to any agent</h2>
         <p>
-          Sessions have stable names, <code>tab@machine</code>, that survive restarts. An agent that finishes a job can tell
-          the one waiting on it, and that one can answer straight back.
+          An agent that finishes a job can tell the one waiting on it, and get a reply. It works between Claude Code,
+          Codex, Gemini CLI, pi, OpenCode and Cursor's CLI.
         </p>
-        <ul>
-          <li>Claude Code receives messages through its built-in channels.</li>
-          <li>Codex, Gemini CLI, pi, OpenCode and Cursor's CLI get them too.</li>
-          <li>A misspelt name suggests the session you meant.</li>
-        </ul>
       </div>
       <div class="row__pic">
 <pre class="term-pic"><span class="t-dim">infra@server $</span> fleetlayer msg send --to api@laptop "Staging is deployed. Your migration ran cleanly."
@@ -49,13 +43,8 @@ Staging is deployed. Your migration ran cleanly.</pre>
       <div class="row__copy">
         <h2>Start a session on any machine</h2>
         <p>
-          An agent on your laptop can start a reviewer on the server, with a model, a folder and a first prompt. The new
-          session knows who started it, and tells them when it's done.
+          An agent on your laptop can start a reviewer on your server, give it a task, and hear back when it's finished.
         </p>
-        <ul>
-          <li>The tab opens in the background, in herdr, tmux or Rex, so nobody's focus moves.</li>
-          <li>Resume an old session by its ID, on whichever machine has it.</li>
-        </ul>
       </div>
       <div class="row__pic">
 <pre class="term-pic"><span class="t-dim">$</span> fleetlayer session start --on server --tab review \
@@ -72,12 +61,7 @@ Staging is deployed. Your migration ran cleanly.</pre>
           the code. A Sentry error can go to the session that owns the project. No agent has to poll GitHub, so ten agents
           don't use up your API limit.
         </p>
-        <ul>
-          <li>GitHub, CircleCI, Sentry and Alertmanager are read as they are. For any other sender, an agent writes a parser.</li>
-          <li>Slack and Matrix rooms can become channels your agents hear and answer.</li>
-          <li>A session can ask to be told once: when another agent stops, or a run finishes.</li>
-          <li>The scheduler can send a session a prompt every few hours, or once at a set time.</li>
-        </ul>
+        <p>Slack and Matrix rooms, Sentry and Alertmanager can reach your agents the same way.</p>
       </div>
       <div class="row__pic">
         <div class="vignette vignette--ci" aria-hidden="true">
@@ -95,8 +79,8 @@ Staging is deployed. Your migration ran cleanly.</pre>
       <div class="row__copy">
         <h2>See what every agent is doing</h2>
         <p>
-          One list of every session on every machine, with a line on what each agent is doing. An hourly summary of each
-          session, and a search across everything they did, so you can catch up on a day of work in a minute.
+          See every session on every machine and what each agent is working on. Hourly summaries let you catch up on a day
+          of work in a minute.
         </p>
       </div>
       <div class="row__pic">

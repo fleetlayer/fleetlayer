@@ -5,13 +5,12 @@ import Marketing from "../layouts/Marketing.astro";
 
 <Marketing
   title="Safe to leave running | Fleetlayer"
-  description="Each agent gets what its job needs: its own Unix user, access rules and approvals, secrets per role, a network allow-list and an audit log, set up by an agent."
+  description="Give each agent only what its job needs: its own user, rules and approvals, passwords only where they're needed, and a list of hosts it may reach. Your agent can set it all up."
   path="/safety/">
   <section class="p-hero">
-    <p class="p-kicker"><a href="/">Fleetlayer</a> · Safe to leave running</p>
     <h1>Give each agent only what its job needs</h1>
     <p class="lede">
-      Most people run every agent with every token in their shell, and hope. That holds until one reads a malicious
+      Most people run every agent with every password and token it could need. That works until one reads a malicious
       email. With Fleetlayer you can give each kind of agent its own rights. Your agent can set the rules up for you,
       and every rule is optional.
     </p>
@@ -48,10 +47,9 @@ import Marketing from "../layouts/Marketing.astro";
           Anything you mark sensitive waits for your approval, with the agent's reason. Every decision goes into an audit
           log that shows if anyone altered it.
         </p>
-        <ul>
-          <li>Grants that expire on their own.</li>
-          <li>Rules that only log at first, so you can watch before you enforce.</li>
-        </ul>
+        <p>
+          Grants can expire on their own, and new rules can just log at first, so you can see what they'd block.
+        </p>
       </div>
       <div class="row__pic">
 <pre class="term-pic"><span class="t-dim"># part of a policy</span>
@@ -71,16 +69,15 @@ import Marketing from "../layouts/Marketing.astro";
       <div class="row__copy">
         <h2>Secrets stay on your machines</h2>
         <p>
-          Claude sign-ins and 1Password items travel sealed to the one machine that needs them, and the control plane
-          never stores them. Each 1Password item reaches only the roles you grant it to, and its value is scrubbed from
-          anything that leaves a machine.
+          Passwords and tokens go only to the machine that needs them, and the control plane never stores them. Each one
+          reaches only the agents you allow, and is hidden from anything that leaves the machine.
         </p>
         <p><a href="/docs/credentials/">How Fleetlayer keeps secrets</a></p>
       </div>
       <div class="row__pic">
         <div class="vignette" aria-hidden="true">
           <p class="v-cmd">op://agents/deploy-token <span class="v-dim">→ role infra only</span></p>
-          <p class="v-file"><span>infra@server</span><span class="v-ok">✓ delivered, sealed</span></p>
+          <p class="v-file"><span>infra@server</span><span class="v-ok">✓ delivered</span></p>
           <p class="v-file"><span>triage@mail</span><span class="v-x">✕ not granted</span></p>
         </div>
       </div>
@@ -88,15 +85,12 @@ import Marketing from "../layouts/Marketing.astro";
 
     <div class="row">
       <div class="row__copy">
-        <h2>Hosts on a list, and an admin role that's usually off</h2>
+        <h2>Limit where agents can connect</h2>
         <p>
           On Linux, you can limit each role to a list of hosts and approve new ones as they come up. The agent that can
           change everything can have no rights at all until you open a timed window, and lose them when it closes.
         </p>
-        <ul>
-          <li><a href="/docs/guides/egress/">Keep agents to the hosts they need</a></li>
-          <li><a href="/docs/guides/admin-window/">An admin role that's off until you start a timed window</a></li>
-        </ul>
+        <p><a href="/docs/guides/egress/">Keep agents to the hosts they need</a> · <a href="/docs/guides/admin-window/">The admin window</a></p>
       </div>
       <div class="row__pic">
         <div class="vignette" aria-hidden="true">

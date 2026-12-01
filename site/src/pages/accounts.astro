@@ -5,14 +5,13 @@ import Marketing from "../layouts/Marketing.astro";
 
 <Marketing
   title="Every machine and every account | Fleetlayer"
-  description="Your Claude accounts on every machine with each one's usage, your signed-in browser and your Mac's files for agents anywhere, and approved commands that run where they must."
+  description="Share your laptop's browser, screenshots, Claude accounts and approved commands with the agents on your other machines."
   path="/accounts/">
   <section class="p-hero">
-    <p class="p-kicker"><a href="/">Fleetlayer</a> · Every machine and account</p>
-    <h1>What's on your laptop, for agents anywhere</h1>
+    <h1>Your browser and files, for every agent</h1>
     <p class="lede">
-      The agent on your server can't see your browser, your screenshots or your other Claude account. Fleetlayer shares
-      each of them with the agents you choose, without copying your sign-ins around.
+      The agent on your server can't see your browser, your screenshots or your other Claude account. With Fleetlayer you
+      can share each of them with the agents you choose, without copying your sign-ins around.
     </p>
     <div class="actions">
       <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
@@ -28,10 +27,6 @@ import Marketing from "../layouts/Marketing.astro";
           Sign into an account once, and agents on every machine can use it for a year. Every session can see how much each
           account has left. Your sign-ins stay on machines you control.
         </p>
-        <ul>
-          <li>No more signing in and out when a session moves to another account.</li>
-          <li>With an account rotator, sessions can move to the account with the most left.</li>
-        </ul>
         <p><a href="/docs/guides/claude-accounts/">Many Claude accounts on many machines</a></p>
       </div>
       <div class="row__pic">
@@ -48,9 +43,8 @@ import Marketing from "../layouts/Marketing.astro";
       <div class="row__copy">
         <h2>Your signed-in browser, for agents on any machine</h2>
         <p>
-          An agent on your server opens the admin panel, fills in the form or checks the dashboard in the Chrome on your
-          Mac, signed in as you. It works in its own tab group in the background, so the tab you're reading stays in
-          front.
+          An agent on your server can open an admin panel, fill in a form or check a dashboard in the Chrome on your Mac,
+          signed in as you, without getting in your way.
         </p>
         <p><a href="/docs/guides/browser/">Share your browser</a></p>
       </div>
@@ -65,8 +59,8 @@ import Marketing from "../layouts/Marketing.astro";
       <div class="row__copy">
         <h2>Your Mac's screenshots and downloads</h2>
         <p>
-          "Look at my latest screenshot" works from an agent on any machine, for the folders you choose to share. "Put
-          this file in my downloads" works too, where you allow it.
+          "Look at my latest screenshot" works from an agent on any machine, for the folders you choose to share. It can
+          also put files in your Downloads folder if you allow it.
         </p>
         <p><a href="/docs/guides/shared-folders/">Share folders</a></p>
       </div>
@@ -82,16 +76,12 @@ import Marketing from "../layouts/Marketing.astro";
 
     <div class="row">
       <div class="row__copy">
-        <h2>Cookies and commands that only work on your laptop</h2>
+        <h2>Commands that only work on your laptop</h2>
         <p>
-          Some tools need your browser's sign-in, and some commands need the security key plugged into your laptop. Fleetlayer can copy a
-          site's cookies to the machines you name, and run the commands you've approved on the machine that can run
-          them.
+          Some commands need the security key plugged into your laptop, like a production deploy. An agent on your server
+          can ask your laptop to run one of the commands you've approved, and see its output.
         </p>
-        <ul>
-          <li><a href="/docs/plugins/cookies/">Your browser's cookies for command-line tools</a></li>
-          <li><a href="/docs/guides/shared-commands/">Approved commands that run on another machine</a></li>
-        </ul>
+        <p><a href="/docs/guides/shared-commands/">Run approved commands on another machine</a></p>
       </div>
       <div class="row__pic">
 <pre class="term-pic"><span class="t-dim">infra@server $</span> fleetlayer run deploy@laptop --app web
@@ -106,7 +96,7 @@ import Marketing from "../layouts/Marketing.astro";
     <div class="p-cta__inner">
       <div>
         <h2>Start with your laptop, add machines later</h2>
-        <p>Everything runs on one laptop first. Add a server when you're ready.</p>
+        <p>Start with everything on your laptop, and add a server when you're ready.</p>
       </div>
       <a class="btn btn--primary" href="/#start">Set it up</a>
     </div>

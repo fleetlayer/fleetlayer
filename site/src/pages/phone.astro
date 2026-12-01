@@ -7,14 +7,13 @@ import { testflight } from "../../site.config.mjs";
 
 <Marketing
   title="The Fleetlayer iPhone app"
-  description="Every agent on every machine in your pocket: see who needs you, read what they did, answer them and send them work, even on a patchy connection."
+  description="Check in on your agents from your iPhone: see which ones need you, read what they did, and answer them from anywhere."
   path="/phone/">
   <section class="p-hero">
-    <p class="p-kicker"><a href="/">Fleetlayer</a> · The phone app</p>
-    <h1>Every agent, every machine, in your pocket</h1>
+    <h1>Check in on your agents from your phone</h1>
     <p class="lede">
-      Leave your desk and your agents keep working. The Fleetlayer app for iPhone shows you which ones need you, what
-      they did while you were away, and lets you answer them from wherever you are.
+      Leave your desk and your agents keep working. The app shows which ones need you and what they did while you were
+      away, and you can answer them from anywhere.
     </p>
     <div class="actions" id="testflight">
       <a class="btn btn--primary" href={testflight}>Ask for a TestFlight invite</a>
@@ -24,7 +23,7 @@ import { testflight } from "../../site.config.mjs";
   </section>
 
   <section class="rows">
-    <div class="row">
+    <div class="row row--phone">
       <div class="row__copy">
         <h2>Who needs you, at a glance</h2>
         <p>
@@ -37,30 +36,29 @@ import { testflight } from "../../site.config.mjs";
       </div>
     </div>
 
-    <div class="row">
+    <div class="row row--phone">
       <div class="row__copy">
         <h2>Read what happened, without the noise</h2>
         <p>
           A session's conversation reads like a chat, with the tool calls folded into one line each. Open one when you
           want the detail.
         </p>
-        <ul>
-          <li>Answer a question or a permission prompt from the app.</li>
-          <li>Send a message or a photo from your camera or library.</li>
-          <li>Stop an agent that's gone the wrong way.</li>
-        </ul>
+        <p>
+          From the app you can answer a question or a permission prompt, send a message or a photo, or stop an agent
+          that's gone the wrong way.
+        </p>
       </div>
       <div class="row__pic row__pic--phone">
         <Shot device name="app-conversation" width={720} height={1564} alt="A session's conversation with its tool calls folded." />
       </div>
     </div>
 
-    <div class="row">
+    <div class="row row--phone">
       <div class="row__copy">
         <h2>Built for a patchy connection</h2>
         <p>
-          A message you send while the agent is busy waits its turn. Until it goes in, you can send it now, edit it or
-          withdraw it. The app opens where you left it, in the session you were reading.
+          A message you send while an agent is busy waits its turn, and you can still change your mind. The app opens
+          where you left it, in the session you were reading.
         </p>
       </div>
       <div class="row__pic">
@@ -72,34 +70,17 @@ import { testflight } from "../../site.config.mjs";
       </div>
     </div>
 
-    <div class="row">
+    <div class="row row--phone">
       <div class="row__copy">
         <h2>Your machines and your usage</h2>
         <p>
-          Which machines are online and which version each runs. How much of each Claude account you've used, so you know
-          which one to put the next agent on.
+          See which machines are online, and how much of each Claude account you've used. You sign in with a passkey, and
+          Face ID keeps the app locked.
         </p>
-        <ul>
-          <li>Several fleets in one app: home and work, say.</li>
-          <li>Sign in with a passkey, and lock the app with Face ID.</li>
-        </ul>
       </div>
       <div class="row__pic row__pic--phone">
         <Shot device name="app-machines" width={720} height={1564} alt="The Machines tab: each machine, online or offline, with its version and how many sessions it runs." />
         <Shot device name="app-usage" width={720} height={1564} alt="The Usage tab: how much of each Claude account is used." />
-      </div>
-    </div>
-
-    <div class="row">
-      <div class="row__copy">
-        <h2>Coming next</h2>
-        <p>
-          Approving an agent's request with Face ID, and notifications when an agent needs you. An Android app is on the
-          way too.
-        </p>
-      </div>
-      <div class="row__pic row__pic--phone">
-        <Shot device name="app-approval" width={720} height={1564} alt="Coming soon: an approval request in the app, to answer with Face ID." />
       </div>
     </div>
   </section>
@@ -108,7 +89,8 @@ import { testflight } from "../../site.config.mjs";
     <div class="p-cta__inner">
       <div>
         <h2>Try the app</h2>
-        <p>Email hello@fleetlayer.ai for a TestFlight invite. It works with Fleetlayer on your own machines.</p>
+        <p>Email hello@fleetlayer.ai for a TestFlight invite. Approvals with Face ID, notifications and an Android app are
+          coming next.</p>
       </div>
       <a class="btn btn--primary" href={testflight}>Ask for an invite</a>
     </div>

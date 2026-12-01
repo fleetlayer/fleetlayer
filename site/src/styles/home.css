@@ -759,23 +759,14 @@ main > section {
   padding-block: var(--space-2xl);
 }
 .p-hero h1 {
-  font-size: var(--text-display);
+  font-size: clamp(2.25rem, 1.6rem + 2vw, 3rem);
   font-weight: 600;
-  letter-spacing: -0.035em;
-  line-height: 1.04;
-  max-width: 20ch;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  max-width: 22ch;
 }
 .p-hero .lede {
   max-width: 40rem;
-}
-.p-kicker {
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--color-accent);
-  margin-bottom: var(--space-md);
-}
-.p-kicker a {
-  text-decoration: none;
 }
 .rows {
   padding-block: var(--space-xl) var(--space-3xl);
@@ -1155,4 +1146,56 @@ main > section {
 }
 .cards--safety h3 {
   line-height: 1.25;
+}
+
+/* Rows on the phone page: panels with the words on one side and a big phone running off the bottom edge. */
+.row--phone {
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-lg);
+  padding: var(--space-2xl) var(--space-lg) 0;
+  overflow: hidden;
+  align-items: center;
+}
+.row--phone .row__copy {
+  padding-bottom: var(--space-2xl);
+}
+.row--phone .row__pic:not(.row__pic--phone) {
+  padding-bottom: var(--space-2xl);
+}
+.row--phone .row__pic--phone {
+  /* A fixed height: the phone runs past it and the panel's edge crops it, so its shadow isn't cut at the sides. */
+  align-self: end;
+  height: 24rem;
+  align-items: flex-start;
+  justify-content: center;
+}
+.row--phone .row__pic--phone .shot {
+  flex: none;
+  width: min(80%, 17rem);
+}
+.row--phone .row__pic--phone .shot + .shot {
+  margin-top: var(--space-2xl);
+}
+.row--phone .row__pic--phone .shot + .shot,
+.row--phone .row__pic--phone .shot:has(+ .shot) {
+  width: min(46%, 13rem);
+}
+@media (min-width: 64rem) {
+  .rows:has(.row--phone) {
+    gap: var(--space-xl);
+  }
+  .row--phone {
+    padding: var(--space-3xl) var(--space-3xl) 0;
+  }
+  .row--phone .row__pic--phone {
+    height: 30rem;
+  }
+  .row--phone .row__pic--phone .shot {
+    width: 20rem;
+  }
+  .row--phone .row__pic--phone .shot + .shot,
+  .row--phone .row__pic--phone .shot:has(+ .shot) {
+    width: min(46%, 15rem);
+  }
 }
