@@ -33,6 +33,7 @@ One line per account and node: its kind, account ID, node, time and data.
 - `claude.usage`: `fiveHour` and `sevenDay` percentages with their reset times; readings from the hub's polls add
   each model's own week (`models`). Figures from sessions come as they work; the hub's per-model figures go stale
   while it sleeps, so check `at`.
+- `claude.sessions`: the Claude session IDs on each account on that node now.
 - `claude.tokens`: running totals of the tokens this machine's sessions used per account and model since `since`.
   Rates, costs and when the accounts run out are worked out by the control plane (the dashboard's Usage page); to
   hear when they'll all run dry, subscribe to the `usage` channel (`usage.forecast`, then `usage.ok`).

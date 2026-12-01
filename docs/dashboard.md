@@ -31,8 +31,9 @@ Teams, Rules).
   accounts together: how much of the week is left, how fast it's going now and over the last day, when they all run
   dry and for how long, tokens an hour and what they'd cost on the API, with charts over the last week (the rate
   solid, the day's average dashed; hover for the figures) ([Usage and forecasts](usage.md)). Each account's row adds
-  a line of its week and when it runs out. Then each Claude account with its plan, its 5-hour window, its week
-  and each model's own week, every one with when it resets, and how many accounts' worth of the week is left; how many
+  a line of its week, when it runs out, and the sessions on it now (`claude.sessions`). Then each Claude account with
+  its plan, its 5-hour window, its week and each model's own week, every one with when it resets, and how many
+  accounts' worth of the week is left; how many
   sessions of each harness are running; Codex and any other harness whose node reads its usage (a `<harness>.usage`
   reading, same shape as `claude.usage`). Each figure comes from the newest reading that has it, so the hub's
   per-model weeks stay when a session reports a newer week. **Spend this month** lists each `spend.month` reading

@@ -80,6 +80,9 @@ Most releases need only the installer or a node's own update. These need more, o
   a `usage.forecast` event on the `usage` channel warns once when the last day's rate would run them all dry before
   they're topped up, and `usage.ok` follows when that's no longer so. The dashboard's Usage page opens with it: each
   pool's figures, forecast and week of charts, and each account's own line and when it runs out ([Usage](usage.md)).
+- **Which sessions are on which Claude account.** Each machine's Claude accounts plugin publishes the sessions its
+  rotator has on each account (`claude.sessions`), and the dashboard's Usage page lists them, by `tab@node`, in each
+  account's row.
 - **Tokens an hour and what they'd cost on the API.** Each machine's Claude accounts plugin counts the tokens its
   sessions use per account and model (`claude.tokens`), and the usage trend shows tokens and API-equivalent dollars an
   hour per account and in total, the cost to the next reset, and the cost of the hours when every account is empty.

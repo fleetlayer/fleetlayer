@@ -51,6 +51,24 @@ pub const API_VERSION: &str = "0.7.1";
 const QUIETDECK: &str = "quietdeck-node";
 /// The reading kind for an account's usage.
 pub const USAGE_KIND: &str = "claude.usage";
+/// Which of this machine's sessions are on each account: `{sessions: [<Claude session ID>...]}`.
+pub const SESSIONS_KIND: &str = "claude.sessions";
+const SESSIONS_EVERY: Duration = Duration::from_secs(300);
+
+/// Each account's sessions here (by account UUID, IDs sorted), every account listed even with none, so a list that
+/// emptied is published empty.
+fn sessions_by_account(st: &core::SharedState) -> HashMap<String, Vec<String>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    for a in &st.accounts {
+        let Some(uuid) = &a.account.account_uuid else { continue };
+        let mut ids: Vec<String> =
+            st.sessions.iter().filter(|s| s.account_id == a.account.id).map(|s| s.id.clone()).collect();
+        ids.sort();
+        out.insert(uuid.clone(), ids);
+    }
+    out
+}
+
 /// Token totals per account from this machine's sessions (`tokens.rs`).
 pub const TOKENS_KIND: &str = "claude.tokens";
 const TOKENS_EVERY: Duration = Duration::from_secs(300);
@@ -348,6 +366,44 @@ async fn serve(peer: &Peer, env: &NodeEnv, layout: &Layout, mut applied: watch::
                 }
                 // A burst of reports goes out as one.
                 tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }));
+
+    // Which sessions here are on which account: when that changes, and every account every five minutes.
+    tasks.push(tokio::spawn({
+        let (c, peer) = (c.clone(), peer.clone());
+        async move {
+            let mut changes = c.changes();
+            let mut sent: HashMap<String, Vec<String>> = HashMap::new();
+            let mut last_all = std::time::Instant::now();
+            loop {
+                let now = sessions_by_account(&c.state());
+                let all = last_all.elapsed() >= SESSIONS_EVERY;
+                let readings: Vec<ext::Reading> = now
+                    .iter()
+                    .filter(|(k, v)| all || sent.get(*k) != Some(v))
+                    .map(|(key, ids)| ext::Reading {
+                        kind: SESSIONS_KIND.into(),
+                        key: key.clone(),
+                        at: jiff::Timestamp::now(),
+                        node: None,
+                        data: json!({"sessions": ids}),
+                    })
+                    .collect();
+                if !readings.is_empty() {
+                    peer.notify(ext::method::READING_PUBLISH, &ext::Readings { readings });
+                }
+                if all {
+                    last_all = std::time::Instant::now();
+                }
+                sent = now;
+                tokio::select! {
+                    r = changes.changed() => if r.is_err() { return },
+                    _ = tokio::time::sleep(SESSIONS_EVERY) => {}
+                }
+                // A burst of registrations goes out as one.
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
         }
     }));

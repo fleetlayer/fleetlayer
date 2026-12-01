@@ -46,7 +46,29 @@ fn trend(s: &Snapshot, _c: &Ctx) -> String {
 
 /// Under an account's allowances: its week over time, when it will run out, and its tokens and their API cost an hour.
 fn account_extra(s: &Snapshot, _c: &Ctx, key: &str) -> String {
-    crate::trend::account_extra(s.usage_trend.as_ref(), "claude", key)
+    crate::trend::account_extra(s.usage_trend.as_ref(), "claude", key) + &sessions_on(s, key)
+}
+
+/// The running sessions on an account (`claude.sessions`, from each node's account rotator), by `tab@node`.
+fn sessions_on(s: &Snapshot, key: &str) -> String {
+    // One reading per node for each account: the control plane keeps the newest of each kind, key and node.
+    let ids: std::collections::BTreeSet<&str> = s
+        .readings
+        .iter()
+        .filter(|r| r.kind == "claude.sessions" && r.key == key)
+        .flat_map(|r| r.data["sessions"].as_array().into_iter().flatten().filter_map(Value::as_str))
+        .collect();
+    let mut names: Vec<String> =
+        s.live_sessions().filter(|x| ids.contains(x.session_id.as_str())).map(|x| x.address()).collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    names.sort();
+    let more = names.len().saturating_sub(6);
+    names.truncate(6);
+    let list = names.iter().map(|n| esc(n)).collect::<Vec<_>>().join(", ");
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    format!(r#"<p class="row-sub use-sessions">On it now: {list}{more}</p>"#)
 }
 
 /// One allowance: its share used, and when it starts again (None once it has).
@@ -377,6 +399,8 @@ mod tests {
         // The trend first: the pool's forecast and charts, and each account's week in its row.
         assert!(o.find("Burn rate and forecast") < o.find("alex@example.com"), "{o}");
         assert!(o.contains("every Claude account runs out in") && o.contains("trend-spark"), "{o}");
+        // Which sessions are on each account, from every node's rotator.
+        assert!(o.contains("On it now: api-refactor@workers, design-review@laptop, docs-site@workers"), "{o}");
         assert!(o.contains("alex@example.com") && o.contains("Max 20x") && o.contains("5 hours"), "{o}");
         assert!(o.contains("resets in 2 days") && o.contains(r#"id="acct-account-1""#), "{o}");
         assert!(o.contains("Fable week"), "the hub's per-model weeks show: {o}");

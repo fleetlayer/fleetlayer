@@ -82,6 +82,10 @@ node leaves that alone.
   and seven-day figures from response headers as they work, setup-token sessions included (seen in Claude Code's
   `rate_limit_event`; not yet confirmed through the rotator's `$.session.usage().rateLimits`); only the hub's polling has the per-model weeks, which go
   stale while the hub sleeps.
+- Kind `claude.sessions`, keyed by account UUID: `{sessions: [<Claude session ID>...]}`, the sessions registered
+  with this machine's coordinator that are on that account now. Published when the list changes, and for every
+  account every five minutes (an account with none gets an empty list). The dashboard's Usage page lists them by
+  `tab@node` in each account's row.
 - Kind `claude.tokens`, keyed by account UUID: `{since, models: {<model>: {input, output, cacheRead, cacheWrite}}}`,
   the running totals of the tokens this machine's sessions used on that account since `since`. Every five minutes the
   node half reads the new lines of the transcripts of the sessions registered with its coordinator (and their
