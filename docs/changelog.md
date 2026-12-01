@@ -123,6 +123,11 @@ Most releases need only the installer or a node's own update. These need more, o
   that ran there again by itself, beside the resumed one, both writing one transcript (it happened once, for 40
   minutes). And one agent session running in two places at once is now a problem on the node's health, naming both,
   until one is closed.
+- **`fleetlayer session start` says why an agent can't start.** When Claude Code doesn't get ready, the node reads its
+  pane: its first-run setup (theme picker, welcome, security notes), its login screen or the folder trust question
+  each fail the start with a plain reason and what to do (run `claude` once as that user, set
+  `hasCompletedOnboarding`, sign it in), instead of herdr's timeout. A herdr with no workspace gets one, where the start
+  used to fail with "no active workspace".
 
 ## v0.4.24 (1 December 2026)
 

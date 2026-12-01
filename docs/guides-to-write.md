@@ -1602,3 +1602,9 @@ managers, machines that sleep.
   transcript. Solved: the herdr plugin refuses a tab name that's already open (start and resume), and the node's
   health reports one session ID listed in two places. Advice: close sessions by closing their tab (`fleetlayer
   session close`), never by ending the agent. Written: `docs/guides/day-to-day.md` ("What it won't do").
+- **A new machine's agents wait on Claude Code's first-run screens.** On a fresh user, Claude Code's first start shows
+  its theme picker, sign-in and security notes, and herdr may have no workspace yet: every unattended start waits for
+  nothing. Solved: the herdr plugin reads the pane when Claude Code doesn't get ready and fails the start with which
+  screen and what to do; it creates a workspace when herdr has none. Setup: run `claude` once per agent user and
+  finish it, or set `hasCompletedOnboarding` in `~/.claude.json` with a Claude token (homeserver's IaC does this).
+  Written: `docs/requirements.md` ("What you need"); to write: the new-machine section of the unattended agents guide.
