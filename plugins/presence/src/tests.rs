@@ -469,6 +469,39 @@ async fn failing_events_and_bad_settings_are_reported() {
     assert!(a.handle("get", None, &json!({"person": "alice"})).await.is_ok());
 }
 
+/// A change that couldn't be announced while the node was unlinked (a control-plane outage) stops being a problem
+/// once there's nothing left to announce, without a restart: here the person went back to the state already
+/// announced before the link came back (sc-8630).
+#[tokio::test]
+async fn a_failure_while_unlinked_clears_once_nothing_is_left_to_announce() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(FakeNode::default());
+    let a = authority(dir.path(), node.clone());
+    // In the past: a failure's age is reported against the real clock.
+    let now = Timestamp::now() - SignedDuration::from_mins(30);
+    // Present, announced.
+    a.desk_readings(&[desk_reading("laptop", "alice", false, 0, now)]).await;
+    a.round_at(now).await;
+    a.round_at(now + SignedDuration::from_secs(61)).await;
+    assert_eq!(node.events.lock().unwrap().len(), 1);
+    // The link drops; she locks her laptop, and that can't be announced.
+    *node.fail_events.lock().unwrap() = true;
+    let later = now + SignedDuration::from_mins(2);
+    a.desk_readings(&[desk_reading("laptop", "alice", true, 0, later)]).await;
+    a.round_at(later).await;
+    a.round_at(later + SignedDuration::from_secs(61)).await;
+    a.round_at(later + SignedDuration::from_mins(12)).await;
+    let (problem, _) = node.status.lock().unwrap().last().unwrap().clone();
+    assert!(problem.is_some_and(|p| p.contains("presence events have failed")), "a problem while it lasts");
+    // She's back before the link is: nothing to announce any more, and the link comes back.
+    let back = later + SignedDuration::from_mins(13);
+    a.desk_readings(&[desk_reading("laptop", "alice", false, 0, back)]).await;
+    *node.fail_events.lock().unwrap() = false;
+    a.round_at(back + SignedDuration::from_secs(61)).await;
+    let (problem, _) = node.status.lock().unwrap().last().unwrap().clone();
+    assert!(problem.is_none(), "{problem:?}");
+}
+
 #[test]
 fn a_view_says_which_desks_are_fresh() {
     let p = person();

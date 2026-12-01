@@ -296,6 +296,11 @@ impl Authority {
             (readings, events)
         };
         self.node.readings(readings);
+        // Nothing left to announce (what failed was announced since, or the state went back to what was): nothing is
+        // failing any more. Otherwise a failure while the node was unlinked stayed a problem until a restart.
+        if events.is_empty() {
+            self.inner.lock().await.events_failing = None;
+        }
         for (person, ev) in events {
             let state = ev.body["state"].clone();
             match self.node.publish(ev).await {

@@ -80,6 +80,9 @@ Most releases need only the installer or a node's own update. These need more, o
   started (by each one's newest start), so `allow: {who: "*", can: [close, read], to: [children]}` lets an agent
   clean up after itself under a policy that otherwise keeps `close` to a few. A deny still wins.
   ([Access control](access-control.md#agents-cleaning-up-after-themselves))
+- **The presence plugin's health recovers after an outage.** A change it couldn't announce while its node was unlinked
+  kept "presence events have failed" on its health (and its monitor red) until a restart, when the person had gone
+  back to the state already announced. It clears once nothing is left to announce.
 
 ## v0.4.25 (1 December 2026)
 
