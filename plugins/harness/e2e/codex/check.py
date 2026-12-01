@@ -175,10 +175,21 @@ check("the transcript is the rollout, as codex-jsonl", res.get("format") == "cod
 if res.get("path"):
     text = open(res["path"]).read()
     check("which has the person's words", "from the phone" in text and "typed in the terminal" in text)
+MCP_STUB = r"""
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    r = {"protocolVersion": m["params"].get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
+         "serverInfo": {"name": "fake", "version": "0"}} if m.get("method") == "initialize" else {"tools": []} if m.get("method") == "tools/list" else {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}) + "\n"); sys.stdout.flush()
+"""
 # A start: the thread is created through the daemon, with Fleetlayer's MCP server, then opened by its ID.
 fake = os.path.join(work, "fake-fleetlayer")
 with open(fake, "w") as f:
-    f.write("#!/bin/sh\n{ echo \"args: $*\"; env | grep -E '^FLEETLAYER_' | sort; } >> " + os.path.join(work, "mcp.log") + "\nsleep 60\n")
+    # It records how it was started, then answers MCP's handshake with no tools (a resume waits for its servers).
+    f.write("#!/bin/sh\n{ echo \"args: $*\"; env | grep -E '^FLEETLAYER_' | sort; } >> " + os.path.join(work, "mcp.log") + "\n"
+            "exec python3 -c '" + MCP_STUB + "'\n")
 os.chmod(fake, 0o755)
 os.makedirs(os.path.join(work, "started"), exist_ok=True)
 req = {"harness": "codex", "cwd": os.path.join(work, "started"), "name": "e2e-start",
@@ -196,6 +207,21 @@ if tid:
     check("and `codex resume <id>` opens it in the TUI, through the daemon", "e2e-start" in shown and "Running without the shared background server" not in shown, shown[-500:])
     listed2 = call("session/list", {}).get("result", {}).get("sessions", [])
     check("listed under its ID, named after the tab", any(x["sessionId"] == tid and x.get("title") == "e2e-start" for x in listed2), listed2)
+
+# A resume: Codex keeps a thread's config only while its daemon runs, so after a restart the started thread has lost
+# Fleetlayer's MCP server; the plugin gives it again (thread/resume with the server) before `codex resume <id>`.
+if tid:
+    subprocess.run(T + ["kill-server"])
+    subprocess.run(["codex", "app-server", "daemon", "stop"], capture_output=True)
+    time.sleep(2)
+    req = dict(req, mcp=dict(req["mcp"], env={"FLEETLAYER_SESSION_ID": "@start-resumed", "FLEETLAYER_SOCKET": "/run/node.sock"}), resume=tid)
+    r = call("_fleetlayer.dev/harness/create", req, wait=40)
+    check("a resume gives the same thread, through a daemon started for it", r.get("result", {}).get("sessionId") == tid, r)
+    subprocess.run(T + ["new-session", "-d", "-s", "c", "-x", "120", "-y", "40", f"cd {work}/started && codex resume {tid}"])
+    mcp = wait_for(lambda: "@start-resumed" in open(os.path.join(work, "mcp.log")).read() and open(os.path.join(work, "mcp.log")).read(), 20) or ""
+    check("and the resumed thread has Fleetlayer's MCP server again, under the resume's name", "FLEETLAYER_SESSION_ID=@start-resumed" in mcp, mcp[-400:])
+    r = call("_fleetlayer.dev/harness/create", dict(req, resume="../etc"), wait=10)
+    check("a resume names a thread ID, nothing else", "error" in r, r)
 
 p.terminate()
 print("all passed" if not fails else f"{fails} failed")

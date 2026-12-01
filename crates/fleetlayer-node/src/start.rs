@@ -372,12 +372,16 @@ async fn creator(node: &Node, harness: &str) -> Option<fleetlayer_plugin::Peer> 
 
 /// A new session for this start, created by its harness plugin before the tab opens (Codex: a thread made through
 /// its daemon). Answers its ID, and the name its MCP server calls it by (`FLEETLAYER_SESSION_ID`), which becomes an
-/// alias of the ID once it's listed. `None` where no plugin creates sessions of the harness, or for a resume.
+/// alias of the ID once it's listed. `None` where no plugin creates sessions of the harness.
+///
+/// For a resume the plugin gives the existing session Fleetlayer's MCP server the same way (Codex keeps a thread's
+/// config only while its daemon runs, so a resume adds it again); if that fails, the session still resumes, without
+/// Fleetlayer's tools.
 async fn create(node: &Node, spec: &StartSpec, plan: &mut Plan) -> Result<Option<(String, String)>, RpcError> {
-    if spec.resume.is_some() {
+    let Some(peer) = creator(node, &plan.harness).await else { return Ok(None) };
+    if spec.resume.is_some() && !node.mcp_server {
         return Ok(None);
     }
-    let Some(peer) = creator(node, &plan.harness).await else { return Ok(None) };
     let name = format!("@start-{}-{}", std::process::id(), jiff::Timestamp::now().as_nanosecond());
     let mcp = node.mcp_server.then(|| {
         let mut env = std::collections::BTreeMap::new();
@@ -390,9 +394,31 @@ async fn create(node: &Node, spec: &StartSpec, plan: &mut Plan) -> Result<Option
         }
         ext::McpServer { command: cli_path(), args: vec!["mcp".into(), "serve".into()], env }
     });
-    let req =
-        ext::HarnessCreate { harness: plan.harness.clone(), cwd: plan.cwd.clone(), name: Some(plan.tab.clone()), mcp };
-    let created: ext::HarnessCreated = peer.request_within(ext::method::HARNESS_CREATE, &req, secs(30)).await?;
+    let req = ext::HarnessCreate {
+        harness: plan.harness.clone(),
+        cwd: plan.cwd.clone(),
+        name: Some(plan.tab.clone()),
+        mcp,
+        resume: spec.resume.clone(),
+    };
+    let r = peer.request_within::<_, ext::HarnessCreated>(ext::method::HARNESS_CREATE, &req, secs(30)).await;
+    let created = match (r, &spec.resume) {
+        (Ok(c), _) => c,
+        (Err(e), Some(id)) => {
+            tracing::warn!(session = %id, tab = %plan.tab, "resumed without Fleetlayer's tools: {}", e.message);
+            return Ok(None);
+        }
+        (Err(e), None) => return Err(e),
+    };
+    // The plugin resumes the session it was asked to, never another.
+    if spec.resume.as_ref().is_some_and(|id| *id != created.session_id) {
+        return Err(RpcError::internal(format!(
+            "{}'s plugin answered a resume of {} with {}",
+            plan.harness,
+            spec.resume.as_deref().unwrap_or_default(),
+            created.session_id
+        )));
+    }
     plan.args = build_args(node, &plan.harness, &plan.tab, Some(&created.session_id), spec, false)?;
     Ok(Some((created.session_id, name)))
 }

@@ -129,7 +129,7 @@ the agent's own API, so neither needs a session manager that types:
 |---|---|---|
 | `_fleetlayer.dev/harness/say` | `{sessionId, address?, text, images: [{path, mediaType}], messageId?}` | `{done: "said" \| "steered"}` |
 | `_fleetlayer.dev/harness/answer` | `{sessionId, address?, prompt, answers}` | `{}`; `-32015` when that prompt isn't showing any more |
-| `_fleetlayer.dev/harness/create` | `{harness, cwd, name?, mcp?: {command, args, env}}` | `{sessionId}`: the session a start then opens by its ID |
+| `_fleetlayer.dev/harness/create` | `{harness, cwd, name?, mcp?: {command, args, env}, resume?}` | `{sessionId}`: the session a start then opens by its ID (for a resume, the same one) |
 | `_fleetlayer.dev/harness/interrupt` | `{sessionId}` | `{}`; `-32012` when no turn is running |
 | `_fleetlayer.dev/harness/send_now` | `{sessionId, address?}` | `{}`: what was queued is in the running turn, or starts the next one when it ended meanwhile |
 
@@ -147,7 +147,10 @@ it by its ID (Codex: a thread made through its daemon, opened with `codex resume
 exactly. `mcp` is Fleetlayer's MCP server for that session, given where the agent starts it: its `env` carries
 `FLEETLAYER_SOCKET` and `FLEETLAYER_SESSION_ID`, a name the node makes for the start and keeps as another name of the
 session, which `fleetlayer mcp serve` gives as its caller (Codex starts it in its daemon, with none of the tab's
-environment). A node never adds its own MCP flags for such a harness.
+environment). A node never adds its own MCP flags for such a harness. A resume asks too, with `resume` naming the
+session: the plugin gives that session `mcp` instead of making a new one (Codex: `thread/resume` with the server in
+its config, which Codex keeps only while its daemon runs), and answers the same ID. If that fails, the session still
+resumes, without Fleetlayer's tools.
 
 A harness session that names no address (Codex can't say which pane shows a thread) joins the session manager's
 unnamed session of the same harness only when nothing else could be meant: exactly one such unnamed session in the

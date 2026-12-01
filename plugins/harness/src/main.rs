@@ -1408,6 +1408,14 @@ impl Handler for Shared {
                     return Err(RpcError::method_not_found(method));
                 }
                 plugin.codex_daemon().await.map_err(RpcError::refused)?;
+                if let Some(id) = &r.resume {
+                    if check_id(id).is_err() {
+                        return Err(RpcError::invalid_params("resume"));
+                    }
+                    plugin.codex.give_mcp(id, r.mcp.as_ref()).await.map_err(RpcError::refused)?;
+                    tracing::info!(thread = %id, mcp = r.mcp.is_some(), "gave a resumed Codex thread Fleetlayer's tools");
+                    return answer(&ext::HarnessCreated { session_id: id.clone() });
+                }
                 let id =
                     plugin.codex.create(&r.cwd, r.name.as_deref(), r.mcp.as_ref()).await.map_err(RpcError::refused)?;
                 tracing::info!(thread = %id, cwd = %r.cwd, mcp = r.mcp.is_some(), "created a Codex thread for a start");

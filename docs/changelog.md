@@ -26,6 +26,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fleetlayer's tools in resumed Codex sessions.** `fleetlayer session resume` of a Codex session now gives it
+  Fleetlayer's MCP tools too, as a start does (Codex forgets a session's tools when its background service restarts).
+  Also fixed: after Codex's background service stopped, the next Codex start or resume waited 15 seconds and failed
+  instead of starting it again.
 - **The dashboard's pages are down the left.** The tab bar had grown too long, so the pages now sit in a sidebar in
   three groups (what's happening, the fleet, admin), behind a Menu button on a phone. Every page keeps its address.
 - **A Usage page.** Each Claude account's 5-hour window, week and per-model weeks with when each resets, how many

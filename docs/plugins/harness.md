@@ -52,6 +52,9 @@ Everything stays on the machine, under `~/.local/state/fleetlayer/harness/<harne
   send now takes each item out and steers it in, starting a turn with it if the turn ended, and puts it back at the
   head if neither works), says through `turn/start` and `turn/steer`, and creates a start's thread
   (`thread/start` with Fleetlayer's MCP server, `thread/name/set`), starting the daemon first when no Codex runs.
+  A resume gives the existing thread the server the same way (`thread/resume` with it in the config), since Codex
+  keeps a thread's config only while its daemon runs. When the daemon goes away, the plugin notices at once and
+  starts a new one for the next start or resume.
   Its subagents (child threads spawned with `spawn_agent`) are read from the rollouts, so they're there with no
   daemon too: the parent's `CollabAgentToolCall` spawns give each one's task and nickname, and the child's own rollout
   (`parent_thread_id` on its first line) its transcript and whether its last turn ended. A child thread is never a

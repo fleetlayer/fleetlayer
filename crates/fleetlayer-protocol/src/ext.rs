@@ -520,6 +520,10 @@ pub struct HarnessCreate {
     /// that doesn't have the tab's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpServer>,
+    /// A resume: this existing session, given `mcp`, instead of a new one (Codex: `thread/resume` with the server in
+    /// its config, which lasts while its daemon runs). Answered with the same ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

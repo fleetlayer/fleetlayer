@@ -64,6 +64,8 @@ pub struct Client {
     out: mpsc::UnboundedSender<String>,
     pending: Pending,
     next: Arc<AtomicU64>,
+    /// Set when the daemon's side ends: the writer alone notices only on its next send.
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Client {
@@ -88,6 +90,8 @@ impl Client {
             }
         });
         let p = pending.clone();
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gone = closed.clone();
         tokio::spawn(async move {
             while let Some(Ok(msg)) = source.next().await {
                 let text = match msg {
@@ -98,12 +102,13 @@ impl Client {
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
                 route(v, &p, &in_tx);
             }
-            // Gone: whoever waits on an answer is told.
+            // Gone: whoever waits on an answer is told, and nothing more is sent.
+            gone.store(true, Ordering::Relaxed);
             for (_, tx) in p.lock().expect("pending").drain() {
                 let _ = tx.send(Err("Codex's daemon closed the connection".into()));
             }
         });
-        let client = Client { out, pending, next: Arc::new(AtomicU64::new(1)) };
+        let client = Client { out, pending, next: Arc::new(AtomicU64::new(1)), closed };
         let init = json!({
             "clientInfo": {"name": "fleetlayer", "title": "Fleetlayer", "version": version},
             // Human approvals (a command the person must allow) reach only the clients that say they show them: the
@@ -121,7 +126,7 @@ impl Client {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().expect("pending").insert(id, tx);
         let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
-        if self.out.send(line).is_err() {
+        if self.is_closed() || self.out.send(line).is_err() {
             self.pending.lock().expect("pending").remove(&id);
             return Err("Codex's daemon closed the connection".into());
         }
@@ -146,7 +151,7 @@ impl Client {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.out.is_closed()
+        self.out.is_closed() || self.closed.load(Ordering::Relaxed)
     }
 }
 
@@ -481,8 +486,7 @@ impl Follower {
         let client = self.client()?;
         let mut params = json!({"cwd": cwd});
         if let Some(m) = mcp {
-            params["config"] =
-                json!({"mcp_servers": {"fleetlayer": {"command": m.command, "args": m.args, "env": m.env}}});
+            params["config"] = mcp_config(m);
         }
         let r = client.call("thread/start", params).await?;
         let id = r["thread"]["id"].as_str().ok_or("Codex's daemon answered thread/start without a thread")?.to_string();
@@ -492,6 +496,20 @@ impl Follower {
         // Followed at once, so the start finds it listed without waiting for the next look.
         self.attach_new(&client).await;
         Ok(id)
+    }
+
+    /// Fleetlayer's MCP server for an existing thread, before the TUI resumes it (`codex resume <id>`): resumed through
+    /// the daemon with the server in its config. The daemon keeps a thread's config only while it runs, so a thread
+    /// created with the server has lost it after a restart, and one the person started never had it.
+    pub async fn give_mcp(&self, thread: &str, mcp: Option<&ext::McpServer>) -> Result<(), String> {
+        let client = self.client()?;
+        let mut params = json!({"threadId": thread, "excludeTurns": true});
+        if let Some(m) = mcp {
+            params["config"] = mcp_config(m);
+        }
+        client.call("thread/resume", params).await?;
+        self.attach_new(&client).await;
+        Ok(())
     }
 
     /// Stop the turn running in `thread`. `Err(None)`: no turn is running.
@@ -592,8 +610,15 @@ impl Follower {
         Ok(())
     }
 
-    /// Attach to the daemon at `path` and follow its threads until the connection ends.
-    pub async fn follow(&self, path: &Path, version: &str, mut changed: impl FnMut(Change)) -> Result<(), String> {
+    /// Attach to the daemon at `path` and follow its threads until the connection ends. It's detached then, so a
+    /// start or resume brings the daemon up again instead of calling the old one.
+    pub async fn follow(&self, path: &Path, version: &str, changed: impl FnMut(Change)) -> Result<(), String> {
+        let r = self.follow_one(path, version, changed).await;
+        *self.client.lock().expect("client") = None;
+        r
+    }
+
+    async fn follow_one(&self, path: &Path, version: &str, mut changed: impl FnMut(Change)) -> Result<(), String> {
         let (client, mut incoming) = Client::connect(path, version).await?;
         *self.client.lock().expect("client") = Some(client.clone());
         // Counting starts again with each connection: its totals are this connection's.
@@ -833,6 +858,11 @@ impl Follower {
             }
         }
     }
+}
+
+/// A thread's config naming Fleetlayer's MCP server.
+fn mcp_config(m: &ext::McpServer) -> Value {
+    json!({"mcp_servers": {"fleetlayer": {"command": m.command, "args": m.args, "env": m.env}}})
 }
 
 fn status_of(v: &Value) -> Status {
@@ -1333,6 +1363,33 @@ mod tests {
         };
         assert_eq!(f.take(resolved), [Change::Prompt("p".into())]);
         assert!(f.threads.lock().unwrap()["p"].waiting.is_none());
+    }
+
+    /// The daemon going away is noticed at once, not on the next send, so the plugin starts or finds a new one
+    /// instead of waiting on a dead connection.
+    #[tokio::test]
+    async fn a_daemon_that_goes_away_is_noticed_without_sending() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("app-server-control.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut sink, mut source) = ws.split();
+            let Some(Ok(Message::Text(t))) = source.next().await else { return };
+            let v: Value = serde_json::from_str(&t).unwrap();
+            sink.send(Message::text(json!({"id": v["id"], "result": {}}).to_string())).await.unwrap();
+            // Then it stops.
+        });
+        let (client, _incoming) = Client::connect(&path, "0.0.0").await.unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !client.is_closed() && std::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(client.is_closed());
+        let started = std::time::Instant::now();
+        assert!(client.call("thread/loaded/list", json!({})).await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1), "refused at once, not after the 15-second wait");
     }
 
     #[test]

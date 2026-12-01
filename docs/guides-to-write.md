@@ -17,6 +17,15 @@ managers, machines that sleep.
   every new TUI stops at "hooks need review" until a hook is trusted once; the daemon keeps threads loaded after their
   TUI closes; `codex app-server proxy` relays raw bytes, so a client must speak WebSocket itself. Where it lives:
   `plugins/harness/src/codex.rs`, `docs/harnesses.md` (Codex), `plugins/harness/e2e/codex/run`.
+- **Codex keeps a thread's MCP servers only while its daemon runs.** A thread made with `thread/start` and
+  `config.mcp_servers` loses the server once the daemon restarts (the config isn't in the rollout), and `codex
+  resume <id>` can't add one (any `-c` other than `features.*` takes the TUI off the daemon). `thread/resume` with
+  `config.mcp_servers`, sent by another client before the TUI's `codex resume <id>`, adds it, whether the thread is
+  still loaded or read back from its rollout, and the daemon starts the server at once (an MCP server that never
+  answers `initialize` makes that resume hang). A second footgun for WebSocket clients: a tokio-tungstenite writer
+  task notices a closed connection only on its next send, so check the reader's end too, or a client keeps calling a
+  daemon that's gone. Where it lives: `plugins/harness/src/codex.rs` (`give_mcp`, `Client::is_closed`),
+  `crates/fleetlayer-node/src/start.rs` (`create`), `plugins/harness/e2e/codex/check.py`.
 - **Codex's subagents are threads of their own.** `spawn_agent` (the `multi_agent_v1` tool namespace in 0.172) makes
   a child thread with its own rollout, whose first line names `parent_thread_id` (and `session_id` is the parent's);
   the parent's rollout records the spawn as an `item_completed` `CollabAgentToolCall` with `receiver_thread_ids`,
