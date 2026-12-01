@@ -7,7 +7,9 @@ agent to narrow it is more work than anyone does.
 
 `fleetlayer-1password` holds the service-account token under a Unix user of its own, where agents can't read it. You
 grant items to roles, item by item. Each role's node gets exactly its items, sealed to its key, and again within
-minutes whenever one changes in 1Password. It ships with Fleetlayer as `fleetlayer-1password`; how it fits with the
+minutes whenever one changes in 1Password. Items you'd rather approve one run at a time are granted "ask each time"
+instead: an agent asks with a reason, and you approve the whole run once, with Face ID on your phone or Touch ID on
+your Mac ([below](#ask-each-time)). It ships with Fleetlayer as `fleetlayer-1password`; how it fits with the
 rest of Fleetlayer's secrets is on [Credentials](../credentials.md).
 
 > **A role is a Unix user with its own node.** Every process of one user can read what any of its sessions can, so a
@@ -44,13 +46,14 @@ plugins:
               - op://cloudflare/dns-edit/credential
           - role: infrastructure
             nodes: [infra]
-            read: [op://terraform/aws-deploy/access-key, op://terraform/aws-deploy/secret-key]
+            read: [op://terraform/aws-deploy/access-key]
+            ask: [op://terraform/aws-deploy/secret-key]   # each run asks you first
 ```
 
 | Field | Default | What it is |
 |---|---|---|
 | `token_files` | | One service-account token file per 1Password account, mode 0600 (a token file others can read is refused). Each reference is read with the token whose account has its vault (refer to a vault by its ID if two accounts share a name) |
-| `roles` | | Each `role`, its `nodes`, and the items it may `read` |
+| `roles` | | Each `role`, its `nodes`, the items it may `read` (delivered ahead and kept there) and the items it may `ask` for (read for one run at a time, once you approve it) |
 | `op` | `op` | 1Password's command line, when it isn't on `PATH` |
 | `every_minutes` | 5 | How often it checks 1Password for changes |
 | `resend_hours` | 12 | It sends again after this long even when nothing changed, so targets can tell it's alive |
@@ -100,6 +103,62 @@ That's `op run`'s job, from what the role was granted and with no 1Password toke
 comes back with every delivered secret replaced by `[REDACTED <reference>]`. A reference the role wasn't granted is
 refused, with a message saying so. `fleetlayer secrets list` shows what this node has.
 
+## Ask each time
+
+An item granted under `ask:` is never delivered ahead. Each run that needs it asks you first, with its reason:
+
+```sh
+fleetlayer secrets run --why "apply the database firewall change" --env-file .env -- ansible-playbook site.yml
+```
+
+`fleetlayer secrets run` collects every 'ask each time' reference the run needs (from the environment and the env
+files) into **one request**. You see who asks, every reference, the command, the folder and the reason, and approve
+or refuse the run once, on your phone, on your Mac or in the dashboard ([Approvals](../approvals.md)). The command
+waits for you (`--wait`, ten minutes by default) and runs as soon as you approve. A run without `--why` is refused
+before anything is sent. `$FLEETLAYER_WHY` works too.
+
+How it works:
+
+- **The source shares one tool, `reveal`**, behind the [MCP gate](../access-control.md#the-mcp-gate). Each call is
+  named by its set of references (the SHA-256 of the references, sorted, one per line), so a request covers exactly
+  that set.
+- **The source checks the caller's node has an `ask` grant for every reference**, reads them with its service-account
+  token, and seals them to the caller's node key. They cross the control plane only as ciphertext, are opened by the
+  node on the caller's machine, and live only in that one run's environment. The command's output is redacted of them
+  like any delivered secret.
+- **Every request and every answer is in the audit log.** The source also keeps `reveals.log` in its state folder:
+  when, which session, which references, the reason, the command and the outcome. Values never appear there.
+
+On the source's node, share the tool and turn the gate on:
+
+```yaml
+tools:
+  - name: 1password
+    command: fleetlayer-1password
+    args: [reveal, --caller, "{caller}"]
+    allow: ["*@infra", "*@mac-agents"]       # the nodes of roles with ask: grants
+    check_calls: true
+    always_ask: [reveal]                      # every call asks you, whatever the policy allows
+    call_targets:
+      reveal: ["/set"]
+```
+
+The plugin needs the `sync.publish` grant, which it has already for bundles. `always_ask` puts every call to you even
+under a policy that allows it, so 'ask each time' never depends on an `ask:` rule. A `deny:` rule still refuses it.
+Each approval is for that run only (`once`), unless an `ask:` rule gives a hold:
+
+```yaml
+ask:
+  - who: "*"
+    can: call
+    to: "tool:1password/reveal/*@secrets"
+    for: once        # or 10m: the same session, the same references, for ten minutes
+```
+
+`for: once` binds the approval to that run's exact references, command and reason. A longer hold remembers your yes
+for that session and that set of references only: a session asking for a different set, or another session asking,
+asks you again.
+
 ## Approving it, and who may read what
 
 The source's first bundle to each node waits for your approval, like any sync (the default access policy's `ask:` for
@@ -136,7 +195,8 @@ Whatever an agent already read could have been copied: rotate the item in 1Passw
 
 The plugin reports whether it does its job (`fleetlayer status`, the `plugin.status` reading, the node's heartbeat):
 
-- **Source:** a token file it can't read, `op` missing or failing (no network, a rate limit, a refused token), a
+- **Source:** its `reveal` socket not listening (the source can't answer 'ask each time' requests), a token file it
+  can't read, `op` missing or failing (no network, a rate limit, a refused token), a
   granted item that isn't in 1Password (renamed or removed), or a reference that's ambiguous (two items with the same
   title, two accounts with a vault of the same name: refer to it by ID). A problem with one reference holds up only
   that reference: an item that can't be read keeps going out with its last value, and a node granted an item that has
@@ -149,7 +209,7 @@ Readings, which never hold values:
 
 | Kind | Key | Data |
 |---|---|---|
-| `secrets.grants` | `1password/<role>` | `{source, role, nodes, items: [{ref, access}]}` |
+| `secrets.grants` | `1password/<role>` | `{source, role, nodes, items: [{ref, access}]}`, where `access` is `read` or `ask` |
 | `onepassword.source` | node | `{node, items: [{ref, updatedAt, delivered}], version, publishedAt, readAt}` |
 | `onepassword.receive` | node | `{version, appliedAt, readAt, items: [{ref, updatedAt}], files, missing, problem}` |
 

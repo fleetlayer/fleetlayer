@@ -67,6 +67,10 @@ pub struct ToolConfig {
     /// item of a list). Executor: `{call: ["/calls/*/path"]}`, so a call is `call/tools.google.gmail.send`.
     #[serde(default)]
     pub call_targets: std::collections::BTreeMap<String, Vec<String>>,
+    /// MCP tools whose every call is put to the person, whatever the policy allows (a `deny:` rule still refuses):
+    /// the 1Password plugin's `[reveal]`. Needs `check_calls: true`.
+    #[serde(default)]
+    pub always_ask: Vec<String>,
     /// How long a call that waits for the person is held before the agent is told it's still waiting (seconds,
     /// default 120).
     #[serde(default)]
@@ -174,6 +178,9 @@ impl ToolConfig {
                         cookie in the browser: never share it as a tool. The cookies plugin reads a site's cookies with \
                         the person's approval instead (docs/plugins/cookies.md)"
                 .into());
+        }
+        if !self.always_ask.is_empty() && !self.check_calls {
+            return Err("always_ask names calls for the gate to put to the person: set check_calls: true".into());
         }
         if !self.call_targets.is_empty() && !self.check_calls {
             return Err("call_targets name calls for the gate to check: set check_calls: true".into());
@@ -1342,6 +1349,7 @@ async fn mcp_pipe<R, W, S>(
                                     justification: None,
                                     peek: None,
                                     audit: None,
+                                    always_ask: config.always_ask.contains(&n),
                                 };
                                 crate::gate::decide(&node, &stream_id, &call, config.wait()).await
                             }
@@ -1680,6 +1688,7 @@ mod tests {
             bearer_file: None,
             check_calls: false,
             call_targets: Default::default(),
+            always_ask: vec![],
             approval_wait: None,
             args: vec![],
             env: HashMap::new(),

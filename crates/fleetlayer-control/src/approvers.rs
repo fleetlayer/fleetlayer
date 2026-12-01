@@ -1,0 +1,520 @@
+//! Approver keys: deciding a request with a device's own key, such as a Mac's Touch ID through the Fleetlayer Approve
+//! app (`docs/approvals.md`).
+//!
+//! A key has two P-256 halves kept in the device's Secure Enclave. The **sign key** works only after a fingerprint and
+//! signs one decision about one request: the canonical bytes of [`decision_bytes`], built from the request as the
+//! control plane stored it (its ID, who asked, the verb, the target with its arguments' hash, a hash of the detail the
+//! person was shown, the hold). A signature over anything else, another request, another hold, edited text, doesn't
+//! verify. The **read key** needs no fingerprint and signs only reads of a request's details ([`read_bytes`]) and
+//! refusals, which narrow what an agent may do.
+//!
+//! Neither key can be used by a program other than the signed app (its keychain access group), so an agent running as
+//! the person can't make the device sign behind a prompt of its own. And the app shows what it fetched from here by
+//! the request's ID, never text handed to it, so what the person reads is what they sign.
+//!
+//! A key is enrolled from a node (`fleetlayer approver enroll`): that files an `enroll` request on
+//! `approver:<handle>/<key>`, which only that person can approve, with their passkey (a step-up, as for role windows,
+//! or a key of theirs that's already active). Until then it decides nothing.
+
+use base64::Engine;
+use sha2::Digest;
+use sqlx::Row;
+
+use crate::App;
+use crate::db::{Db, new_id, now_ms};
+
+/// A key's prefix.
+pub const PREFIX: &str = "apk_";
+/// The most keys one person keeps (pending and active).
+const MAX_KEYS: i64 = 10;
+/// How far a read's clock may be from ours.
+const READ_SKEW_MS: i64 = 5 * 60_000;
+
+/// The headers a device sends: its key's ID, the signature (base64 of ASN.1 DER), and for a read the time it signed
+/// (milliseconds).
+pub const KEY_HEADER: &str = "fleetlayer-approver-key";
+pub const SIGNATURE_HEADER: &str = "fleetlayer-approver-signature";
+pub const TIME_HEADER: &str = "fleetlayer-approver-time";
+
+/// One approver key, as stored.
+#[derive(Debug, Clone)]
+pub struct Key {
+    pub id: String,
+    pub handle: String,
+    /// The person's ID, once active.
+    pub person: Option<String>,
+    pub name: String,
+    pub node: String,
+    pub sign_key: Vec<u8>,
+    pub read_key: Vec<u8>,
+    pub status: String,
+    pub request: String,
+}
+
+impl Key {
+    /// As decisions are recorded: `person:<handle> (Touch ID key <name>)`.
+    pub fn by(&self) -> String {
+        format!("person:{} (approver key {}, {})", self.handle, self.name, self.id)
+    }
+}
+
+/// A public key as sent: base64 of the uncompressed X9.63 point (65 bytes, starting 0x04), as Apple's
+/// `SecKeyCopyExternalRepresentation` gives it.
+pub fn parse_public(b64: &str) -> Result<Vec<u8>, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|_| "a public key is base64 of an uncompressed P-256 point".to_string())?;
+    if bytes.len() != 65 || bytes[0] != 4 {
+        return Err("a public key is an uncompressed P-256 point: 65 bytes, starting 0x04".into());
+    }
+    Ok(bytes)
+}
+
+/// A key's fingerprint for people to compare: the first 16 hex digits of its SHA-256, in groups of four.
+pub fn fingerprint(key: &[u8]) -> String {
+    let h = hex::encode(sha2::Sha256::digest(key));
+    h.as_bytes()[..16].chunks(4).map(|c| std::str::from_utf8(c).unwrap_or("")).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `sig` (ASN.1 DER) is `key`'s ECDSA P-256 SHA-256 signature over `msg`.
+pub fn verify(key: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, key).verify(msg, sig).is_ok()
+}
+
+/// One request as a device sees and signs it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    pub id: String,
+    pub from: String,
+    pub verb: String,
+    pub to: String,
+    pub detail: Option<String>,
+    pub hold_ms: i64,
+    pub created_at: i64,
+    pub status: String,
+}
+
+/// The bytes a device signs to decide `r`. Every field on a line of its own, each a length and the value, so no value
+/// can pass for another field; the detail by its SHA-256 (the app hashes the very text it showed). None when a field
+/// has a line break, which a stored request never has (targets and subjects are checked on the way in).
+pub fn decision_bytes(r: &Request, approve: bool) -> Option<Vec<u8>> {
+    let detail = r.detail.as_deref().map(|d| hex::encode(sha2::Sha256::digest(d.as_bytes()))).unwrap_or("-".into());
+    let fields = [
+        ("id", r.id.clone()),
+        ("decision", if approve { "approve" } else { "refuse" }.to_string()),
+        ("from", r.from.clone()),
+        ("verb", r.verb.clone()),
+        ("to", r.to.clone()),
+        ("detail-sha256", detail),
+        ("hold-ms", r.hold_ms.to_string()),
+        ("created-at", r.created_at.to_string()),
+    ];
+    let mut out = String::from("fleetlayer approval decision v1\n");
+    for (k, v) in fields {
+        if v.contains('\n') || v.contains('\r') {
+            return None;
+        }
+        out.push_str(&format!("{k} {}:{v}\n", v.len()));
+    }
+    Some(out.into_bytes())
+}
+
+/// The bytes a device signs to read request `id` at `at` (milliseconds).
+pub fn read_bytes(key: &str, id: &str, at: i64) -> Vec<u8> {
+    format!("fleetlayer approver read v1\nkey {key}\nrequest {id}\nat {at}\n").into_bytes()
+}
+
+fn row_key(r: &sqlx::sqlite::SqliteRow) -> Key {
+    let b = |s: String| base64::engine::general_purpose::STANDARD.decode(s).unwrap_or_default();
+    Key {
+        id: r.get(0),
+        handle: r.get(1),
+        person: r.get(2),
+        name: r.get(3),
+        node: r.get(4),
+        sign_key: b(r.get(5)),
+        read_key: b(r.get(6)),
+        status: r.get(7),
+        request: r.get(8),
+    }
+}
+
+pub async fn get(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<Key>> {
+    let row = sqlx::query(
+        "SELECT id, handle, person, name, node, sign_key, read_key, status, request FROM approver_keys
+         WHERE tenant = ? AND id = ?",
+    )
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.as_ref().map(row_key))
+}
+
+/// Every key of the tenant that isn't removed, oldest first: `{id, handle, name, node, status, signFingerprint,
+/// readFingerprint, createdAt, lastUsedAt}`.
+pub async fn list(db: &Db, tenant: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+    let rows = sqlx::query(
+        "SELECT id, handle, person, name, node, sign_key, read_key, status, request, created_at, last_used_at
+         FROM approver_keys WHERE tenant = ? AND status != 'removed' ORDER BY created_at",
+    )
+    .bind(tenant)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let k = row_key(r);
+            serde_json::json!({"id": k.id, "handle": k.handle, "name": k.name, "node": k.node, "status": k.status,
+                "request": k.request, "signFingerprint": fingerprint(&k.sign_key),
+                "readFingerprint": fingerprint(&k.read_key), "createdAt": r.get::<i64, _>(9),
+                "lastUsedAt": r.get::<Option<i64>, _>(10)})
+        })
+        .collect())
+}
+
+/// What an enrolment answers.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Enrolled {
+    pub id: String,
+    pub request: String,
+    pub sign_fingerprint: String,
+    pub read_fingerprint: String,
+    pub message: String,
+}
+
+/// A key's name: one line of 1 to 60 characters.
+fn valid_name(name: &str) -> bool {
+    let n = name.chars().count();
+    (1..=60).contains(&n)
+        && name.trim() == name
+        && !name.chars().any(|c| c.is_control() || fleetlayer_protocol::plain::is_hidden(c))
+}
+
+/// Enrol a key for person `handle`, asked by `who` (`<tab>@<node>`): stored as pending, and a request filed that only
+/// that person can approve.
+#[allow(clippy::too_many_arguments)]
+pub async fn enroll(
+    app: &App,
+    tenant: &str,
+    who: &str,
+    node: &str,
+    handle: &str,
+    name: &str,
+    sign_key: &str,
+    read_key: &str,
+) -> Result<Enrolled, String> {
+    let handle = handle.strip_prefix("person:").unwrap_or(handle);
+    if !valid_name(name) {
+        return Err("a key's name is one line of 1 to 60 characters".into());
+    }
+    let sign = parse_public(sign_key)?;
+    let read = parse_public(read_key)?;
+    if sign == read {
+        return Err("the sign key and the read key must be two different keys".into());
+    }
+    let fleet = app.authz.fleet(&app.db).await.map_err(|e| e.to_string())?;
+    let t = fleet.tenant(tenant).ok_or("no such tenant")?;
+    match t.people.get(handle) {
+        Some(p) if p.role == "admin" => {}
+        Some(_) => return Err(format!("person:{handle} isn't one of the tenant's admins, who decide requests")),
+        None => return Err(format!("person:{handle} isn't a member of the tenant")),
+    }
+    let id = format!("{PREFIX}{}", new_id());
+    let target = format!("approver:{handle}/{id}");
+    let b64 = |k: &[u8]| base64::engine::general_purpose::STANDARD.encode(k);
+    let (sf, rf) = (fingerprint(&sign), fingerprint(&read));
+    let detail = format!(
+        "Enrol an approver key named {name:?}, made on {node}, for person:{handle}. From then on it decides requests \
+         as you, after a fingerprint on that device. Its fingerprints: sign {sf}, read {rf}. Approve only if you \
+         enrolled it just now and the app on that device shows the same fingerprints."
+    );
+    // The limit in the same statement as the insert, so two at once can't both pass it.
+    let request_id = format!("ap_{}", new_id());
+    let added = sqlx::query(
+        "INSERT INTO approver_keys (tenant, id, handle, name, node, sign_key, read_key, status, request, created_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9
+         WHERE (SELECT COUNT(*) FROM approver_keys WHERE tenant = ?1 AND handle = ?3 AND status != 'removed') < ?10",
+    )
+    .bind(tenant)
+    .bind(&id)
+    .bind(handle)
+    .bind(name)
+    .bind(node)
+    .bind(b64(&sign))
+    .bind(b64(&read))
+    .bind(&request_id)
+    .bind(now_ms())
+    .bind(MAX_KEYS)
+    .execute(&app.db)
+    .await
+    .map_err(|e| e.to_string())?
+    .rows_affected();
+    if added != 1 {
+        return Err(format!("person:{handle} already has {MAX_KEYS} approver keys: remove one first"));
+    }
+    let filed =
+        crate::approvals::file_as(app, tenant, &request_id, who, "enroll", &target, crate::policy::ONCE, &detail)
+            .await
+            .map_err(|e| e.to_string())?;
+    let _ = filed;
+    Ok(Enrolled {
+        id: id.clone(),
+        request: request_id.clone(),
+        sign_fingerprint: sf.clone(),
+        read_fingerprint: rf.clone(),
+        message: format!(
+            "Key {id} waits for person:{handle} to approve request {request_id} with their passkey (or a key of theirs \
+             that's already active). Its fingerprints: sign {sf}, read {rf}."
+        ),
+    })
+}
+
+/// Whether a request enrols an approver key: the key's ID and handle from its target.
+pub fn enrols(verb: &str, target: &str) -> Option<(String, String)> {
+    if verb != "enroll" {
+        return None;
+    }
+    let (handle, id) = target.strip_prefix("approver:")?.split_once('/')?;
+    id.starts_with(PREFIX).then(|| (id.to_string(), handle.to_string()))
+}
+
+/// Why `person` (`person:<handle>`, or None for the admin token) can't approve enrolling key `id` for `handle`.
+pub fn enrol_refusal(handle: &str, by_handle: Option<&str>) -> Option<String> {
+    match by_handle {
+        None => None,
+        Some(h) if h.strip_prefix("person:").unwrap_or(h) == handle => None,
+        Some(h) => Some(format!("only person:{handle} can approve enrolling a key of their own, not {h}")),
+    }
+}
+
+/// Activate key `id` for person ID `person`, after its enrolment was approved.
+pub async fn activate(db: &Db, tenant: &str, id: &str, person: Option<&str>) -> anyhow::Result<bool> {
+    let done = sqlx::query(
+        "UPDATE approver_keys SET status = 'active', person = ?, activated_at = ? WHERE tenant = ? AND id = ?
+         AND status = 'pending'",
+    )
+    .bind(person)
+    .bind(now_ms())
+    .bind(tenant)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Remove a key for good.
+pub async fn remove(db: &Db, tenant: &str, id: &str) -> anyhow::Result<bool> {
+    let done = sqlx::query(
+        "UPDATE approver_keys SET status = 'removed', removed_at = ? WHERE tenant = ? AND id = ? AND status != 'removed'",
+    )
+    .bind(now_ms())
+    .bind(tenant)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+async fn touch(db: &Db, tenant: &str, id: &str) {
+    let _ = sqlx::query("UPDATE approver_keys SET last_used_at = ? WHERE tenant = ? AND id = ?")
+        .bind(now_ms())
+        .bind(tenant)
+        .bind(id)
+        .execute(db)
+        .await;
+}
+
+/// One request as devices see it, or None.
+pub async fn request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<Request>> {
+    let row = sqlx::query(
+        "SELECT id, subject, verb, target, detail, hold_ms, created_at, status FROM approvals WHERE tenant = ? AND id = ?",
+    )
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|r| Request {
+        id: r.get(0),
+        from: r.get(1),
+        verb: r.get(2),
+        to: r.get(3),
+        detail: r.get(4),
+        hold_ms: r.get(5),
+        created_at: r.get(6),
+        status: r.get(7),
+    }))
+}
+
+/// An active key that the person behind it may still decide with: the key, and the person's ID.
+async fn active(app: &App, tenant: &str, id: &str) -> Result<(Key, String), String> {
+    let k = get(&app.db, tenant, id).await.map_err(|e| e.to_string())?.ok_or(format!("no approver key {id}"))?;
+    if k.status != "active" {
+        return Err(format!("approver key {id} is {}", k.status));
+    }
+    let person = k.person.clone().ok_or(format!("approver key {id} has no person"))?;
+    let fleet = app.authz.fleet(&app.db).await.map_err(|e| e.to_string())?;
+    let (pid, _) = crate::stepup::person_may_approve(&fleet, tenant, &person)?;
+    Ok((k, pid))
+}
+
+fn header<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty())
+}
+
+fn signature(headers: &axum::http::HeaderMap) -> Result<Vec<u8>, String> {
+    let s = header(headers, SIGNATURE_HEADER).ok_or(format!("a device signs with {SIGNATURE_HEADER}"))?;
+    base64::engine::general_purpose::STANDARD.decode(s).map_err(|_| "the signature isn't base64".into())
+}
+
+/// Whether the request names an approver key at all.
+pub fn presented(headers: &axum::http::HeaderMap) -> bool {
+    header(headers, KEY_HEADER).is_some()
+}
+
+/// A read of request `id`, signed with an active key's read key: the key.
+pub async fn check_read(app: &App, tenant: &str, headers: &axum::http::HeaderMap, id: &str) -> Result<Key, String> {
+    let key_id = header(headers, KEY_HEADER).ok_or("no approver key")?;
+    let at: i64 = header(headers, TIME_HEADER)
+        .and_then(|t| t.parse().ok())
+        .ok_or(format!("a read names when it was signed in {TIME_HEADER} (milliseconds)"))?;
+    if (now_ms() - at).abs() > READ_SKEW_MS {
+        return Err("the read was signed more than five minutes from now: check the device's clock".into());
+    }
+    let (k, _) = active(app, tenant, key_id).await?;
+    if !verify(&k.read_key, &read_bytes(key_id, id, at), &signature(headers)?) {
+        return Err(format!("approver key {key_id}'s signature doesn't verify"));
+    }
+    touch(&app.db, tenant, key_id).await;
+    Ok(k)
+}
+
+/// A decision about request `r`, signed by an active key: the key and its person's ID. Approving needs the sign key
+/// (a fingerprint); refusing takes either.
+pub async fn check_decision(
+    app: &App,
+    tenant: &str,
+    headers: &axum::http::HeaderMap,
+    r: &Request,
+    approve: bool,
+) -> Result<(Key, String), String> {
+    let key_id = header(headers, KEY_HEADER).ok_or("no approver key")?;
+    let (k, pid) = active(app, tenant, key_id).await?;
+    let msg = decision_bytes(r, approve).ok_or("this request can't be signed")?;
+    let sig = signature(headers)?;
+    let ok = verify(&k.sign_key, &msg, &sig) || (!approve && verify(&k.read_key, &msg, &sig));
+    if !ok {
+        return Err(format!(
+            "approver key {key_id}'s signature doesn't match request {} as it stands: it was signed for another \
+             request, decision or hold",
+            r.id
+        ));
+    }
+    touch(&app.db, tenant, key_id).await;
+    Ok((k, pid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req() -> Request {
+        Request {
+            id: "ap_1".into(),
+            from: "infra@agents".into(),
+            verb: "call".into(),
+            to: "tool:1password/reveal/ab12@secrets#ff".into(),
+            detail: Some("{\"why\":\"apply\"}".into()),
+            hold_ms: 0,
+            created_at: 1_700_000_000_000,
+            status: "pending".into(),
+        }
+    }
+
+    #[test]
+    fn decision_bytes_cover_every_field() {
+        let base = decision_bytes(&req(), true).unwrap();
+        let text = String::from_utf8(base.clone()).unwrap();
+        assert!(text.starts_with("fleetlayer approval decision v1\nid 4:ap_1\ndecision 7:approve\n"), "{text}");
+        assert_ne!(base, decision_bytes(&req(), false).unwrap(), "the decision");
+        for change in [
+            |r: &mut Request| r.id = "ap_2".into(),
+            |r: &mut Request| r.from = "other@agents".into(),
+            |r: &mut Request| r.verb = "run".into(),
+            |r: &mut Request| r.to = "tool:1password/reveal/ab12@secrets#fe".into(),
+            |r: &mut Request| r.detail = Some("{\"why\":\"apply!\"}".into()),
+            |r: &mut Request| r.detail = None,
+            |r: &mut Request| r.hold_ms = 600_000,
+            |r: &mut Request| r.created_at += 1,
+        ] {
+            let mut r = req();
+            change(&mut r);
+            assert_ne!(base, decision_bytes(&r, true).unwrap());
+        }
+        let mut r = req();
+        r.from = "a\nb".into();
+        assert!(decision_bytes(&r, true).is_none(), "no line breaks");
+    }
+
+    /// The vector the Swift apps test against byte for byte (FleetlayerCore): change it only with them.
+    #[test]
+    fn canonical_bytes_match_the_shared_test_vector() {
+        let r = Request {
+            id: "ap_test1".into(),
+            from: "infra é@mac".into(),
+            verb: "call".into(),
+            to: "tool:1password/reveal/abc@secrets#def".into(),
+            detail: Some("{\"why\":\"déploy the infra\"}".into()),
+            hold_ms: 0,
+            created_at: 1_796_000_000_000,
+            status: "pending".into(),
+        };
+        let b = decision_bytes(&r, true).unwrap();
+        assert_eq!(
+            String::from_utf8(b.clone()).unwrap(),
+            "fleetlayer approval decision v1\nid 8:ap_test1\ndecision 7:approve\nfrom 12:infra é@mac\nverb 4:call\n\
+             to 37:tool:1password/reveal/abc@secrets#def\n\
+             detail-sha256 64:e43d6f66cc5796f4581b5c9b7ee754f17fa715ff0bee2f5d1e9ca1bdfe9364f3\nhold-ms 1:0\n\
+             created-at 13:1796000000000\n"
+        );
+        assert_eq!(
+            hex::encode(sha2::Sha256::digest(&b)),
+            "2711969a90fe120216d61cde1b5cdbf22fdd21917e586be7ba21e5e5683ce7f8"
+        );
+        assert_eq!(
+            hex::encode(sha2::Sha256::digest(read_bytes("apk_k1", "ap_test1", 1_796_000_000_123))),
+            "d8df2416541c80f35095904e40ac8981e8b12e1a6173ce23ffd26694008b0736"
+        );
+    }
+
+    #[test]
+    fn signatures_verify_only_for_their_key_and_bytes() {
+        use ring::rand::SystemRandom;
+        use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+        let rng = SystemRandom::new();
+        let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, doc.as_ref(), &rng).unwrap();
+        let public = pair.public_key().as_ref().to_vec();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&public);
+        assert_eq!(parse_public(&b64).unwrap(), public);
+        assert!(parse_public("AAAA").is_err());
+        let msg = decision_bytes(&req(), true).unwrap();
+        let sig = pair.sign(&rng, &msg).unwrap();
+        assert!(verify(&public, &msg, sig.as_ref()));
+        assert!(!verify(&public, &decision_bytes(&req(), false).unwrap(), sig.as_ref()));
+        assert_eq!(fingerprint(&public).len(), 19);
+    }
+
+    #[test]
+    fn enrolment_targets_and_who_may_approve_them() {
+        assert_eq!(enrols("enroll", "approver:nathan/apk_x"), Some(("apk_x".into(), "nathan".into())));
+        assert_eq!(enrols("enroll", "approver:nathan/x"), None);
+        assert_eq!(enrols("call", "approver:nathan/apk_x"), None);
+        assert!(enrol_refusal("nathan", Some("person:nathan")).is_none());
+        assert!(enrol_refusal("nathan", None).is_none(), "the admin token");
+        assert!(enrol_refusal("nathan", Some("person:david")).is_some());
+        assert!(valid_name("MacBook Touch ID") && !valid_name("") && !valid_name(" x") && !valid_name("a\nb"));
+    }
+}

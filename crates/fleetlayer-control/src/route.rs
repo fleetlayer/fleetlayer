@@ -333,7 +333,12 @@ async fn check_start(
     let why = t.justification.as_deref();
     let names = crate::authz::session_names(app, tenant, target).await;
     let (hash, detail) = bound.unwrap_or_else(|| start_spec(t));
-    let call = || crate::authz::CallContext { args_hash: &hash, detail: Some(&detail), audit: Some(&detail) };
+    let call = || crate::authz::CallContext {
+        args_hash: &hash,
+        detail: Some(&detail),
+        audit: Some(&detail),
+        always_ask: false,
+    };
     let mut to_spend = vec![];
     // A resume is decided as a start of the session it resumes, under that session's own names, as well as of the tab
     // it's given: a new tab name never takes it outside what the caller may start.
@@ -815,7 +820,8 @@ async fn check_bound(
     let names = crate::authz::session_names(app, tenant, target).await;
     crate::authz::check_other_names(app, tenant, caller, verb, &names).await?;
     let canonical = names.first().map(String::as_str).unwrap_or(target);
-    let call = crate::authz::CallContext { args_hash: bound, detail: Some(detail), audit: Some(detail) };
+    let call =
+        crate::authz::CallContext { args_hash: bound, detail: Some(detail), audit: Some(detail), always_ask: false };
     let out = crate::authz::check_call(app, tenant, caller, verb, canonical, call, why).await?;
     if let Some(e) = out.refusal {
         return Err(e);

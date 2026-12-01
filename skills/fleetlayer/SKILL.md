@@ -417,6 +417,10 @@ The control plane checks every message, tool use, start and sync against the per
 - **"… only with a reason"**: add `--why "<one line: what you're doing and why>"` (16 to 1000 characters), or set
   `FLEETLAYER_WHY` for an MCP server. It goes in the audit log, so make it true and specific.
 
+Your person answers requests on their phone (Face ID), on their Mac (Touch ID) or in the dashboard, whichever they see
+first. To set up Touch ID on a Mac for them, run `fleetlayer approver enroll --person <their handle>` there; they then
+approve the enrolment with their passkey (`docs/approvals.md`).
+
 ## A role that's off until a window is open (the admin window)
 
 Some roles (an admin role that can change the machine) have no rights until the person starts a timed window for them. A
@@ -493,7 +497,10 @@ fleetlayer secrets run --env-file .env.secrets -- terraform plan   # lines like 
 
 Its output reaches you with every delivered secret replaced by `[REDACTED <reference>]`. Never print, echo, copy or
 send a secret's value, and never decode a redacted one. "not delivered to this node" means your role has no grant for
-it: tell your person which reference you need and why (`fleetlayer secrets grants` shows who has what). The node also
+it: tell your person which reference you need and why (`fleetlayer secrets grants` shows who has what). An item
+granted "ask each time" isn't on your machine: run `fleetlayer secrets run --why "<what this run does and why>" --
+<command>`, which asks your person once for everything the run needs and waits for their answer (the
+`fleetlayer-1password` skill has the details). The node also
 redacts delivered secrets from your messages and summaries; if it does, it raises an alert to rotate that secret, so
 say so to your person too.
 

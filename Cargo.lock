@@ -1696,6 +1696,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetlayer-approve-mac"
+version = "0.4.21"
+dependencies = [
+ "async-trait",
+ "fleetlayer-plugin",
+ "fleetlayer-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fleetlayer-capacity"
 version = "0.4.23"
 dependencies = [
@@ -1805,6 +1819,7 @@ dependencies = [
  "jiff 1.0.3",
  "rand 0.9.5",
  "regex",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.11.2",

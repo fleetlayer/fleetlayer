@@ -285,12 +285,29 @@ fn config_is_checked() {
 #[test]
 fn roles_on_several_nodes_and_nodes_in_several_roles_merge_per_node() {
     let roles = vec![
-        Role { role: "everyday".into(), nodes: vec!["agents".into(), "mac".into()], read: vec![TOKEN.into()] },
-        Role { role: "infra".into(), nodes: vec!["agents".into()], read: vec!["op://cloud/dns/token".into()] },
+        Role {
+            role: "everyday".into(),
+            nodes: vec!["agents".into(), "mac".into()],
+            read: vec![TOKEN.into()],
+            ask: vec![],
+        },
+        Role {
+            role: "infra".into(),
+            nodes: vec!["agents".into()],
+            read: vec!["op://cloud/dns/token".into()],
+            ask: vec!["op://infra/db/password".into()],
+        },
     ];
     let by = grants_by_node(&roles);
     assert_eq!(by["agents"].len(), 2);
     assert_eq!(by["mac"].iter().collect::<Vec<_>>(), [TOKEN]);
+    // 'Ask each time' items are never delivered ahead, and a role that only asks sends its nodes nothing.
+    assert!(!by["agents"].contains("op://infra/db/password"));
+    let asks = asks_by_node(&roles);
+    assert_eq!(asks.keys().collect::<Vec<_>>(), ["agents"]);
+    let only = vec![Role { role: "ask".into(), nodes: vec!["laptop".into()], read: vec![], ask: vec![TOKEN.into()] }];
+    assert!(grants_by_node(&only).is_empty());
+    assert_eq!(asks_by_node(&only)["laptop"].len(), 1);
 }
 
 #[test]
@@ -325,6 +342,7 @@ async fn applying_registers_the_values_and_forgetting_removes_everything() {
         started: Timestamp::now(),
         received: Mutex::new(Received::default()),
         source_problem: Mutex::new(None),
+        reveal_problem: Mutex::new(None),
         refused: Mutex::new(None),
     };
     let body =

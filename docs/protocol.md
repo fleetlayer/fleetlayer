@@ -1190,6 +1190,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/event/publish` | [Section 6](#6-events-the-event-source-role) (grant `event.publish`) |
 | `_fleetlayer.dev/event/subscribe`, `/unsubscribe`, `/missed` | [Section 6](#receiving-events-plugins-as-subscribers) (grant `event.subscribe`) |
 | `_fleetlayer.dev/sync/publish` | [Section 8](#8-sync-and-sealed-secrets) (grant `sync.publish`) |
+| `_fleetlayer.dev/sync/seal` `{target, items}` | `{sealed}`: the items sealed to one node's key, pinned as for bundles, for a plugin that hands a secret back in an answer rather than a bundle (the 1Password plugin's `reveal`). Only that node can open it (its CLI asks its node, `node/secrets_open`). Grant `sync.publish` |
 | `_fleetlayer.dev/reading/publish`, `/reading/subscribe` | [Section 9](#9-readings) (grants `reading.publish`, `reading.subscribe`) |
 | `_fleetlayer.dev/sessions/query` `{}` | `{sessions}`: every session on this node (grant `sessions.query`) |
 | `_fleetlayer.dev/sessions/subscribe` `{}` | `{sessions, ownMessages}`: this node's sessions now, and the messages session managers type in by themselves (an auto-continue), which aren't the person's. Changes follow as `_fleetlayer.dev/sessions/update` notifications, or `{change: "reset", sessions}` after a gap (grant `sessions.watch`) |

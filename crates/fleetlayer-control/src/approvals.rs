@@ -123,9 +123,40 @@ async fn file(
     hold_ms: i64,
     detail: Option<&str>,
 ) -> anyhow::Result<Status> {
+    let id = format!("ap_{}", new_id());
+    file_with_id(app, tenant, &id, who, verb, target, hold_ms, detail).await
+}
+
+/// File a request with an ID chosen beforehand (an approver key's enrolment keeps it), and announce it. Always files:
+/// for requests that need the person whatever the policy says.
+#[allow(clippy::too_many_arguments)]
+pub async fn file_as(
+    app: &App,
+    tenant: &str,
+    id: &str,
+    who: &str,
+    verb: &str,
+    target: &str,
+    hold_ms: i64,
+    detail: &str,
+) -> anyhow::Result<Status> {
+    file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn file_with_id(
+    app: &App,
+    tenant: &str,
+    id: &str,
+    who: &str,
+    verb: &str,
+    target: &str,
+    hold_ms: i64,
+    detail: Option<&str>,
+) -> anyhow::Result<Status> {
+    let id = id.to_string();
     let db = &app.db;
     let now = now_ms();
-    let id = format!("ap_{}", new_id());
     sqlx::query(
         "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
     )
@@ -161,6 +192,28 @@ async fn file(
     };
     let _ = crate::route::publish(app, tenant, e, &source).await;
     Ok(Status::Pending(id))
+}
+
+/// Announce that a request was answered (`access.decided`), so whatever showed it elsewhere (a Touch ID prompt, a
+/// phone's card) can close: the first answer wins. Names only access control's own fields and who decided.
+pub async fn announce_decided(app: &App, tenant: &str, id: &str, d: &Decided, approved: bool, by: &str) {
+    let e = fleetlayer_protocol::ext::Event {
+        channel: "access".into(),
+        kind: "access.decided".into(),
+        subject: Some(format!("{} -> {}", d.subject, d.target)),
+        at: jiff::Timestamp::now(),
+        dedupe_key: Some(format!("{id}/decided")),
+        summary: format!(
+            "request {id} ({} may {} {}) was {} by {by}",
+            d.subject,
+            d.verb,
+            d.target,
+            if approved { "approved" } else { "refused" }
+        ),
+        body: serde_json::json!({"id": id, "from": d.subject, "verb": d.verb, "to": d.target, "approved": approved,
+            "by": by}),
+    };
+    let _ = crate::route::publish(app, tenant, e, "fleetlayer access control").await;
 }
 
 /// An approval's state, looked up without filing a request or renewing one (`fleetlayer me`).

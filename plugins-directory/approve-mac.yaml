@@ -1,0 +1,32 @@
+name: approve-mac
+summary: Puts each request your agents make that waits for you in front of you on your Mac, decided with Touch ID.
+kind: plugin
+roles: [observer]
+ships_with_fleetlayer: true
+status: beta
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/approve-mac
+install: bundled
+command: fleetlayer-approve-mac
+platforms: [macos]
+min_fleetlayer: 0.4.22
+protocol: 1
+needs: [the Fleetlayer Approve app, enrolled with fleetlayer approver enroll]
+grants: [event.subscribe]
+config: |
+  plugins:
+    - name: approve-mac
+      command: fleetlayer-approve-mac
+      grants: [event.subscribe]
+      config:
+        match: ["*"]      # which requests to show, by target
+security: >-
+  It passes the app nothing but a request's ID. The app fetches the request from the control plane and signs the
+  decision with a Secure Enclave key that only it can use and only after a fingerprint, so nothing else running as
+  you can change what you see or approve something you didn't.
+docs: approvals
+description: |
+  Hears the access channel and opens the Fleetlayer Approve app for each new request whose target matches. The app
+  shows who asks, what for and the agent's own words, and approves with Touch ID or refuses. An answer given anywhere
+  else (the phone app, the dashboard) closes it: the first answer wins.

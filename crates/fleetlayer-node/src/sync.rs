@@ -367,6 +367,42 @@ async fn send(node: &Arc<Node>, p: &SyncPublish, targets: &[String]) -> Result<V
     Ok(json!({"results": results}))
 }
 
+/// Seal `items` to `target`'s key, pinned as for bundles (`_fleetlayer.dev/sync/seal`): a plugin hands the ciphertext
+/// back in an answer, and only `target`'s node can open it.
+pub async fn seal_for(node: &Arc<Node>, plugin: &str, s: ext::SyncSeal) -> Result<Value, RpcError> {
+    let peer =
+        node.link.peer().await.ok_or_else(|| RpcError::not_here("this node isn't linked to a control plane now"))?;
+    let fleet: Value = peer.request(l::method::FLEET, &json!({})).await?;
+    let key = fleet["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|n| n["name"].as_str() == Some(s.target.as_str()))
+        .and_then(|n| n["publicKey"].as_str().map(str::to_string))
+        .ok_or_else(|| RpcError::refused(format!("node {} has no key yet", s.target)))?;
+    let _guard = node.sync.lock.lock().await;
+    let pins_path = state_dir(node).join("known-keys.json");
+    let mut pins = read_map(&pins_path);
+    match pins.get(&s.target).and_then(Value::as_str) {
+        Some(pinned) if pinned != key => {
+            tracing::error!(target = %s.target, plugin, "refusing to seal: its key changed since it was pinned");
+            return Err(RpcError::refused(format!(
+                "node {}'s key changed ({pinned} → {key}); remove its pin in {} if that's expected",
+                s.target,
+                pins_path.display()
+            )));
+        }
+        Some(_) => {}
+        None => {
+            tracing::info!(target = %s.target, fingerprint = %crate::keys::fingerprint(&key), "pinned a node's key");
+            pins.insert(s.target.clone(), json!(key));
+            write_map(&pins_path, &pins).map_err(RpcError::internal)?;
+        }
+    }
+    let sealed = seal(&key, &s.items).map_err(|e| RpcError::internal(e.to_string()))?;
+    Ok(json!({"sealed": sealed}))
+}
+
 /// A target that missed a bundle is back.
 pub async fn wanted(node: &Arc<Node>, bundle: &str, target: &str) {
     let last = node.sync.last.lock().await.get(bundle).cloned();

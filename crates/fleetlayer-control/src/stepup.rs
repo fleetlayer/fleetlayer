@@ -35,7 +35,7 @@ pub async fn view(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<serd
 
 /// Whether an approval's request opens a role window, so approving it with an approve token needs a step-up.
 pub fn needs_stepup(verb: &str, target: &str) -> bool {
-    verb == "activate" && target.starts_with("window:")
+    verb == "activate" && target.starts_with("window:") || crate::approvers::enrols(verb, target).is_some()
 }
 
 /// Why a step-up for `id` by `person` (`person:<handle>`, of `role`) can't be recorded, or None when it can.
@@ -51,7 +51,9 @@ pub async fn refusal(db: &Db, tenant: &str, id: &str, role: &str) -> anyhow::Res
     let Some(r) = row else { return Ok(Some(format!("there's no request {id}"))) };
     let (status, verb, target): (String, String, String) = (r.get(0), r.get(1), r.get(2));
     if !needs_stepup(&verb, &target) {
-        return Ok(Some(format!("request {id} doesn't open a role window, so it needs no passkey")));
+        return Ok(Some(format!(
+            "request {id} doesn't open a role window or enrol an approver key, so it needs no passkey"
+        )));
     }
     if status != "pending" {
         return Ok(Some(format!("request {id} isn't waiting any more (it's {status})")));

@@ -58,6 +58,16 @@ Every plugin that writes secrets on a node also lists them in the node's **regis
 `cookie://x/ct0`, `claude://account/2`. That's how the node knows what to scrub, and what `fleetlayer secrets run` may
 fill in.
 
+### Secrets that ask you each time
+
+Some secrets you'd rather not leave sitting on an agent's machine: a production database password, a cloud key that
+can delete things. The 1Password plugin can grant an item "ask each time" instead of delivering it. An agent asks
+with a reason (`fleetlayer secrets run --why "…" -- <command>`), and the whole run's references reach you as one
+request. You see the session, the references, the command and the reason, and approve it with Face ID on your phone
+or Touch ID on your Mac ([Approvals](approvals.md)). Only then does the source read the items, seal them to that
+machine's key and hand them to that one run. Nothing stays behind for the next run.
+[1Password: ask each time](plugins/1password.md#ask-each-time) has the setup.
+
 ### Claude sign-ins: year-long setup tokens, delivered sealed
 
 A normal Claude sign-in can't be shared: each refresh revokes the copy on every other machine. So the Claude accounts
