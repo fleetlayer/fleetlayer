@@ -20,7 +20,7 @@ scripts/on-dev fmt              # cargo fmt --check
 scripts/on-dev clippy           # clippy --all-targets -D warnings
 scripts/on-dev test -p fleetlayer-node    # anything after the command goes to cargo
 scripts/on-dev build            # cargo build
-scripts/on-dev lock             # cargo update there, Cargo.lock copied back
+scripts/on-dev lock -p <crate>  # after changing that crate's dependencies: its lock entries only, copied back
 scripts/on-dev format           # cargo fmt there, the formatted .rs files copied back
 scripts/on-dev sync             # only copy the checkout there
 scripts/on-dev clean            # delete this checkout's copy and its target/ there

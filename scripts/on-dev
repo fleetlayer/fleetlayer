@@ -7,7 +7,8 @@
 #       cargo fmt --check; cargo check; clippy --all-targets -D warnings; cargo test (after building every binary,
 #       which the CLI's end-to-end tests start); cargo build.
 #   scripts/on-dev format   run cargo fmt there and copy the formatted sources back
-#   scripts/on-dev lock     update Cargo.lock there (after changing dependencies) and copy it back
+#   scripts/on-dev lock -p <crate>   after changing that crate's dependencies: only its lock entries change, copied back
+#   scripts/on-dev lock     a full `cargo update` of every lockfile (on purpose only: it bumps every dependency)
 #   plugins/matrix is a workspace of its own: pass --manifest-path plugins/matrix/Cargo.toml to check, clippy, test
 #   and build it (fmt, format and lock cover it already).
 #   scripts/on-dev swift-test [args]   the mobile app's core Swift package (apps/mobile/core): swift test, in the
@@ -153,7 +154,10 @@ case $cmd in
   lock) sync; run cargo update -q "$@"; rsync -a "$host:$remote/Cargo.lock" "$dir/Cargo.lock"
     # The workspaces of their own (plugins/matrix): their lockfiles too.
     for m in plugins/matrix; do
-      run cargo update -q --manifest-path "$m/Cargo.toml"; rsync -a "$host:$remote/$m/Cargo.lock" "$dir/$m/Cargo.lock"
+      # The same arguments: `-p <crate>` touches only that crate here too (and does nothing where it isn't one).
+      if run cargo update -q --manifest-path "$m/Cargo.toml" "$@" 2> /dev/null || [ $# -eq 0 ]; then
+        rsync -a "$host:$remote/$m/Cargo.lock" "$dir/$m/Cargo.lock"
+      fi
     done ;;
   swift-test) sync; run docker run --rm --memory 6g --cpus 8 -v "$remote/apps/mobile/core:/w" -w /w swift:6.2 swift test "$@" ;;
   # The image is built on the host from the Dockerfile (cached after the first time), at the versions in
