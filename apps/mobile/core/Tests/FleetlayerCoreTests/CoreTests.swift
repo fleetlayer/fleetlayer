@@ -509,6 +509,17 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(patch.tool?.title == "Change retry.rs" && patch.tool?.description == "Fix the retry")
     }
 
+    @Test func aSessionPausedForUsageSaysSoAndUntilWhen() throws {
+        let json = #"{"node": "server", "sessionId": "s1", "meta": {"tab": "worker-2", "status": "idle"}, "usageTier": 1, "pausedForUsage": {"since": "2026-12-01T06:00:00Z", "until": "2026-12-03T12:00:00Z", "why": "30% of the week is left"}}"#
+        let paused = try JSONDecoder().decode(Session.self, from: Data(json.utf8))
+        #expect(paused.usageTier == 1 && paused.pausedForUsage?.resumes == parseTime("2026-12-03T12:00:00Z"))
+        // No end in sight, and no pause at all (every session before tiers).
+        let open = try JSONDecoder().decode(Session.self, from: Data(#"{"node": "server", "sessionId": "s2", "pausedForUsage": {"since": "2026-12-01T06:00:00Z", "until": null, "why": "x"}}"#.utf8))
+        #expect(open.pausedForUsage != nil && open.pausedForUsage?.resumes == nil)
+        let plain = try JSONDecoder().decode(Session.self, from: Data(#"{"node": "server", "sessionId": "s3"}"#.utf8))
+        #expect(plain.pausedForUsage == nil && plain.usageTier == nil)
+    }
+
     @Test func aUsageTrendSaysWhatsLeftAndWhenItRunsDry() throws {
         // The reference answer in docs/usage.md, with times filled in.
         let json = #"""

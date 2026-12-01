@@ -354,10 +354,26 @@ struct SessionRow: View {
                 if showsNode {
                     Text(session.node).font(.caption).foregroundStyle(.tertiary)
                 }
+                if let pause = session.pausedForUsage {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pause.circle.fill")
+                        Text(paused(pause))
+                    }
+                    .font(.caption).foregroundStyle(.orange)
+                    .accessibilityElement(children: .combine)
+                }
             }
         }
         .padding(.vertical, Measure.rowPadding(compact))
     }
+}
+
+/// A paused session's line: that usage ran low, and when it carries on if the fleet can tell.
+func paused(_ pause: Session.UsagePause, now: Date = Date()) -> String {
+    guard let resumes = pause.resumes, resumes > now else { return "Paused: usage is low" }
+    let sameDay = Calendar.current.isDate(resumes, inSameDayAs: now)
+    let when = resumes.formatted(sameDay ? .dateTime.hour().minute() : .dateTime.weekday(.abbreviated).hour().minute())
+    return "Paused for usage until \(when)"
 }
 
 /// Grouping and order for Sessions, kept on the phone. The tick moves at once, from the sheet's own state; the

@@ -52,6 +52,23 @@ public struct Session: Equatable, Sendable, Identifiable {
     public var queued: [QueuedMessage]?
     /// What its node would carry out for it; nil from a node that doesn't say yet (before 0.4.22).
     public var capabilities: Capabilities?
+    /// Its usage tier (1 pauses first), when the person gave it one.
+    public var usageTier: Int?
+    /// Set while it's paused because usage ran low.
+    public var pausedForUsage: UsagePause?
+
+    public struct UsagePause: Decodable, Equatable, Sendable {
+        public var since: String?
+        /// When it's expected to carry on, when the control plane can tell.
+        public var until: String?
+        public var why: String?
+
+        public init(since: String? = nil, until: String? = nil, why: String? = nil) {
+            (self.since, self.until, self.why) = (since, until, why)
+        }
+
+        public var resumes: Date? { parseTime(until) }
+    }
 
     public var id: String { "\(sessionId)@\(node)" }
     /// The name a person knows it by: its tab, its title, or the start of its ID.
@@ -172,7 +189,7 @@ public struct QueuedMessage: Codable, Equatable, Sendable {
 }
 
 extension Session: Decodable {
-    private enum Keys: String, CodingKey { case node, sessionId, title, cwd, meta, summary, mark, ended }
+    private enum Keys: String, CodingKey { case node, sessionId, title, cwd, meta, summary, mark, ended, usageTier, pausedForUsage }
     private enum MetaKeys: String, CodingKey {
         case harness, tab, order, status, statusChangedAt, running, prompt, queued, capabilities
     }
@@ -190,6 +207,8 @@ extension Session: Decodable {
         title = try c.decodeIfPresent(String.self, forKey: .title)
         cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
         mark = try c.decodeIfPresent(SessionMark.self, forKey: .mark) ?? .init()
+        usageTier = (try? c.decodeIfPresent(Int.self, forKey: .usageTier)) ?? nil
+        pausedForUsage = (try? c.decodeIfPresent(UsagePause.self, forKey: .pausedForUsage)) ?? nil
         // A summary is a line of text, or an object holding one.
         if let line = try? c.decodeIfPresent(String.self, forKey: .summary) {
             summary = line

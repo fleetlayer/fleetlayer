@@ -352,6 +352,11 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
         for (i, name) in names.enumerated() {
             sessions.append(session(i % 2 == 0 ? "server" : "studio", name, ["done", "idle", "working"][i % 3], i + 2, Double(i) * 900, unread: i % 4 == 0))
         }
+        // One the fleet paused while usage is low.
+        if let at = sessions.firstIndex(where: { ($0["title"] as? String) == "support" }) {
+            sessions[at]["usageTier"] = 1
+            sessions[at]["pausedForUsage"] = ["since": time(Date().addingTimeInterval(-1800)), "until": time(Date().addingTimeInterval(4 * 86400)), "why": "30% of the week is left"]
+        }
         // One that stopped to ask whether it may run a command.
         var deploy = session("server", "deploy", asking ? "blocked" : "working", names.count + 2, 30)
         if asking, var meta = deploy["meta"] as? [String: Any] {

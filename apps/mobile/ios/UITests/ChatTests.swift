@@ -263,6 +263,7 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(text("Why do some rows show twice?").waitForExistence(timeout: 10))
         try shot("conversation")
         app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(text("Paused for usage until").waitForExistence(timeout: 5), "a session paused for usage doesn't say so")
         try shot("sessions")
         app.tabBars.buttons["Machines"].tap()
         try shot("machines")
