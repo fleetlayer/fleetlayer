@@ -196,6 +196,17 @@ impl Tracker {
         self.sessions.get(session)
     }
 
+    /// A session's last turn from its transcript, when the hooks haven't said one: kept as if they had. True when it
+    /// was taken.
+    pub fn seed_turn(&mut self, session: &str, turn: Turn) -> bool {
+        let w = self.sessions.entry(session.to_string()).or_default();
+        if w.turn.is_some() {
+            return false;
+        }
+        w.turn = Some(turn);
+        true
+    }
+
     /// Each session's prompt's tool call, for the transcript follower to watch for its result.
     pub fn watched(&self) -> HashMap<String, String> {
         self.sessions
@@ -487,6 +498,54 @@ fn main_agents(w: &Waiting) -> bool {
         && w.prompt
             .as_ref()
             .is_some_and(|p| p.kind != PromptKind::Permission || w.tool_use.is_some() || w.call.is_some())
+}
+
+/// How much of a transcript's end `last_turn` reads.
+const LAST_TURN_TAIL: u64 = 2 << 20;
+
+/// The last turn a transcript records, for a session whose hooks this plugin hasn't heard since it started (a node
+/// or plugin restart, a session started before the hooks were installed): the last prompt record (a `user` record
+/// that isn't a tool's result, or a message queued mid-turn), with its time, and what started it as `turn_of` reads it
+/// (a background task's notice, a session's message, a person typing).
+pub fn last_turn(path: &Path) -> Option<Turn> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(LAST_TURN_TAIL))).ok()?;
+    let mut tail = Vec::new();
+    f.read_to_end(&mut tail).ok()?;
+    let text = String::from_utf8_lossy(&tail);
+    text.lines().rev().find_map(|line| {
+        let r: Value = serde_json::from_str(line).ok()?;
+        let at = r["timestamp"].as_str()?.parse::<Timestamp>().ok()?;
+        let (origin, meta, content) = match r["type"].as_str()? {
+            "user" if r["isCompactSummary"] != true => (&r["origin"], &r["isMeta"], &r["message"]["content"]),
+            "attachment" if r["attachment"]["type"] == "queued_command" => {
+                let a = &r["attachment"];
+                (&a["origin"], &a["isMeta"], &a["prompt"])
+            }
+            _ => return None,
+        };
+        let origin = origin["kind"].as_str();
+        let text = match content {
+            Value::String(t) => t.clone(),
+            Value::Array(blocks) => {
+                if blocks.iter().any(|b| b["type"] == "tool_result") {
+                    return None;
+                }
+                blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")
+            }
+            _ => return None,
+        };
+        match origin {
+            Some("task-notification") => {
+                Some(Turn { cause: TurnCause::Unknown, at, from: None, detail: Some("background".into()) })
+            }
+            Some("peer") => Some(turn_of(&text, at)),
+            _ if *meta == true => None,
+            _ => Some(turn_of(&text, at)),
+        }
+    })
 }
 
 /// What a submitted prompt's text says started the turn: background work's notice, a message delivered as text (a
@@ -947,6 +1006,36 @@ mod tests {
         assert_eq!(t.get("s").unwrap().prompt.as_ref().unwrap().id, "toolu_main");
         t.event(&e("PostToolUse", json!({"tool_name": "Bash", "tool_use_id": "toolu_main"})), at(98));
         assert!(t.get("s").unwrap().prompt.is_none());
+    }
+
+    /// A session's last turn, from its transcript: the last prompt record, never a tool's result or a reminder.
+    #[test]
+    fn the_last_turn_is_read_from_the_transcript() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s.jsonl");
+        let lines = [
+            json!({"type": "user", "timestamp": "2026-12-01T00:00:00Z", "message": {"content": "fix the build"}}),
+            json!({"type": "assistant", "timestamp": "2026-12-01T00:00:05Z", "message": {"content": [{"type": "text", "text": "on it"}]}}),
+            json!({"type": "user", "timestamp": "2026-12-01T00:00:09Z", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}}),
+            json!({"type": "user", "timestamp": "2026-12-01T00:00:10Z", "isMeta": true, "message": {"content": "<system-reminder>x</system-reminder>"}}),
+        ];
+        let write = |ls: &[Value]| std::fs::write(&p, ls.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        write(&lines);
+        let t = last_turn(&p).unwrap();
+        assert_eq!((t.cause, t.at.to_string().as_str()), (TurnCause::Person, "2026-12-01T00:00:00Z"));
+        let mut more = lines.to_vec();
+        more.push(json!({"type": "attachment", "timestamp": "2026-12-01T00:01:00Z", "attachment": {"type": "queued_command",
+            "isMeta": true, "origin": {"kind": "peer"}, "prompt": "<cross-session-message from-name=\"ci (laptop) via Fleetlayer\">\ngreen\n</cross-session-message>"}}));
+        write(&more);
+        let t = last_turn(&p).unwrap();
+        assert_eq!((t.cause, t.from.as_deref()), (TurnCause::Message, Some("ci (laptop)")));
+        more.push(json!({"type": "user", "timestamp": "2026-12-01T00:02:00Z", "origin": {"kind": "task-notification"}, "message": {"content": "<task-notification>…"}}));
+        write(&more);
+        assert_eq!(last_turn(&p).unwrap().detail.as_deref(), Some("background"));
+        // Seeded only where the hooks haven't said a turn.
+        let mut tr = Tracker::default();
+        assert!(tr.seed_turn("s", last_turn(&p).unwrap()));
+        assert!(!tr.seed_turn("s", turn_of("again", Timestamp::now())));
     }
 
     /// A question or a plan showing is its own dialog: a permission notification doesn't replace it.
