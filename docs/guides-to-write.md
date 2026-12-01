@@ -970,6 +970,19 @@ managers, machines that sleep.
   - A refusal shouldn't need a fingerprint; an approval should.
   Written: `docs/approvals.md`, `docs/plugins/1password.md`, `docs/credentials.md`. To write: a guide from "op on my
   Mac" to ask-each-time roles, including moving an existing Ansible or Terraform setup off `op read`.
+- **An agent in your signed-in browser can act as you on your own control pages.** Sharing your browser with agents
+  (Playwright MCP in extension mode) means an agent could open the dashboard and click Approve on its own request,
+  confirm a step-up, or add a device, with no biometric. Solved in Fleetlayer's browser bridge:
+  - CDP Fetch interception for the fleet's own origins on every attached tab and out-of-process frame, merged with
+    Playwright's own Fetch patterns, never replaced;
+  - a lock on tabs that are already there, found from the target info at attach and from main-frame navigations;
+  - readable refusals.
+  Footguns:
+  - Playwright's `--blocked-origins` says it isn't a security boundary.
+  - Playwright's own `Fetch.enable` replaces earlier patterns, so the bridge has to merge them.
+  - A page restored from the back-forward cache loads nothing, so interception alone misses it.
+  - The dashboard's address must be configured (`dashboard:` in control.yaml), since nothing else names it.
+  Written: `docs/guides/browser.md`. To write: the same guard for other browser tools that don't go through the bridge.
 - **One approval system on the phone and the Mac.** Requests reach every device, and the first answer wins: an
   `access.decided` event closes the others. Each device enrols a key once with the person's passkey, and the step-up
   for that is the same as for role windows. The device signs canonical bytes of the stored request (length-prefixed
