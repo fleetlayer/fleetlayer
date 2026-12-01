@@ -26,7 +26,7 @@ pub fn compute(
     let keys = manager.is_some_and(|m| m.keys);
     let cancel = manager.is_some_and(|m| m.interrupt);
     // What goes through the agent's own API needs no keys.
-    let (api_say, api_answer) = plugin.map_or((false, false), |p| (p.say, p.answer));
+    let (api_say, api_answer, api_stop) = plugin.map_or((false, false, false), |p| (p.say, p.answer, p.interrupt));
     SessionCapabilities {
         // Typed in through the session manager or said through the agent's API, the pictures within the link's limits.
         say: agent
@@ -39,7 +39,7 @@ pub fn compute(
             q.send_now &= keys;
             q
         }),
-        interrupt: agent.interrupt && (keys || cancel),
+        interrupt: agent.interrupt && (keys || cancel || api_stop),
         prompts: agent.prompts.clone().map(|mut p| {
             p.answer = p.answer.filter(|_| keys || api_answer);
             p
@@ -181,6 +181,16 @@ mod tests {
         let typed = HarnessRole { say: false, answer: false, ..pi };
         let c = compute(Some("pi"), Some(&typed), Some(&watch_only), true, false);
         assert!(c.say.is_none() && c.prompts.unwrap().answer.is_none());
+        // A turn stopped through the agent's API needs no session manager at all.
+        let codex = HarnessRole {
+            harnesses: vec!["codex".into()],
+            interrupt: true,
+            capabilities: Some(SessionCapabilities { interrupt: true, ..Default::default() }),
+            ..Default::default()
+        };
+        assert!(compute(Some("codex"), Some(&codex), None, true, false).interrupt);
+        let keys_only = HarnessRole { interrupt: false, ..codex };
+        assert!(!compute(Some("codex"), Some(&keys_only), None, true, false).interrupt);
     }
 
     #[test]

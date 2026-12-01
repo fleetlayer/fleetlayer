@@ -23,6 +23,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Stop a Codex turn from anywhere.** Stop (and `fleetlayer session interrupt`) stops a Codex session's running turn
+  through Codex's own daemon instead of pressing Esc in its pane, so it works for a Codex session no tab is known to
+  show too.
+
 ## v0.4.24 (1 December 2026)
 
 - **Approve from your phone or your Mac, with Face ID or Touch ID.** Any request your agents make that waits for you

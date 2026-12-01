@@ -1221,6 +1221,8 @@ impl Handler for Shared {
                             answer: matches!(kind, Kind::Pi | Kind::Codex),
                             // Codex: a start's thread is created through its daemon, then opened by its ID.
                             create: kind == Kind::Codex,
+                            // Codex: a turn stops through its daemon (turn/interrupt), with or without a pane.
+                            interrupt: kind == Kind::Codex,
                             capabilities: Some(kind.capabilities()),
                         }),
                         ..Default::default()
@@ -1296,6 +1298,22 @@ impl Handler for Shared {
                     plugin.codex.create(&r.cwd, r.name.as_deref(), r.mcp.as_ref()).await.map_err(RpcError::refused)?;
                 tracing::info!(thread = %id, cwd = %r.cwd, mcp = r.mcp.is_some(), "created a Codex thread for a start");
                 answer(&ext::HarnessCreated { session_id: id })
+            }
+            ext::method::HARNESS_INTERRUPT => {
+                let id =
+                    p.get("sessionId").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("sessionId"))?;
+                if kind != Kind::Codex {
+                    return Err(RpcError::method_not_found(method));
+                }
+                plugin.codex.interrupt(id).await.map_err(|e| match e {
+                    None => RpcError::new(
+                        code::BUSY,
+                        "Codex isn't running a turn in this thread, so there's nothing to stop",
+                    ),
+                    Some(m) => RpcError::refused(m),
+                })?;
+                tracing::info!(session = %id, "stopped a Codex turn");
+                Ok(json!({}))
             }
             ext::method::HARNESS_ANSWER => {
                 let r: ext::HarnessAnswer = params(p)?;

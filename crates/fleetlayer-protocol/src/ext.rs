@@ -59,6 +59,10 @@ pub mod method {
     /// by its ID (Codex: a thread made through its daemon, opened with `codex resume <id>`). `HarnessCreate` →
     /// `HarnessCreated`. Asked only of a plugin whose harness role says `create`.
     pub const HARNESS_CREATE: &str = "_fleetlayer.dev/harness/create";
+    /// Node → harness plugin: stop the session's running turn through the agent's own API (Codex: `turn/interrupt`).
+    /// `{sessionId}` → `{}`; `-32012` (busy) when no turn is running. Asked only of a plugin whose harness role says
+    /// `interrupt`.
+    pub const HARNESS_INTERRUPT: &str = "_fleetlayer.dev/harness/interrupt";
     /// Node → session manager: the command that streams one of its sessions' terminals in the terminal stream format
     /// (`docs/protocol.md`, "Terminals"). `TerminalCommandRequest` → `TerminalCommand`.
     pub const TERMINAL_COMMAND: &str = "_fleetlayer.dev/terminal/command";
@@ -300,6 +304,9 @@ pub struct HarnessRole {
     /// It answers `_fleetlayer.dev/harness/create`: a start creates the session first, then opens the tab on it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create: bool,
+    /// It answers `_fleetlayer.dev/harness/interrupt`: a turn is stopped through the agent's API, not with a key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupt: bool,
     /// What its agent supports, for every harness it speaks for: the node publishes each session's
     /// [`SessionCapabilities`] from this, less what its session manager or the node itself can't do. Absent: the node
     /// uses what it knows of the harness by name (Claude Code's terminal; the interrupt key for the others).

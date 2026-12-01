@@ -357,6 +357,7 @@ async fn through_harness(
     let wants = match action {
         SessionAction::Say { .. } => |r: &ext::HarnessRole| r.say,
         SessionAction::Answer { .. } => |r: &ext::HarnessRole| r.answer,
+        SessionAction::Interrupt => |r: &ext::HarnessRole| r.interrupt,
         _ => return Ok(None),
     };
     let Some((peer, _)) = harness_of(node, session).await.filter(|(_, r)| wants(r)) else { return Ok(None) };
@@ -443,8 +444,45 @@ async fn through_harness(
             );
             Ok(Some("answered"))
         }
+        // The running turn stopped through the agent's API: no screen to read, no key that could land elsewhere.
+        SessionAction::Interrupt => {
+            match session.meta.status {
+                Some(ext::Status::Working) => {}
+                Some(ext::Status::Blocked) => {
+                    return Err(busy(format!(
+                        "{name} is waiting on a prompt: answer it first, so nothing was stopped"
+                    )));
+                }
+                _ => return Err(busy(format!("{name} isn't working, so there's nothing to stop"))),
+            }
+            let changes = node.registry.subscribe();
+            let req = json!({"sessionId": session.session_id});
+            peer.request_within::<_, Value>(ext::method::HARNESS_INTERRUPT, &req, Duration::from_secs(15)).await?;
+            let stopped = stopped_within(node, &session.session_id, changes).await;
+            tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, stopped, "stopped a turn through {harness}'s own API");
+            Ok(Some(if stopped { "stopped" } else { "interrupted" }))
+        }
         _ => Ok(None),
     }
+}
+
+/// Whether session `id` reads as anything but working within [`STOP_WAIT`] of a stop.
+async fn stopped_within(node: &Node, id: &str, mut changes: tokio::sync::broadcast::Receiver<Change>) -> bool {
+    let not_working = |s: &Session| s.meta.status != Some(ext::Status::Working);
+    if node.registry.get(id).await.is_some_and(|s| not_working(&s)) {
+        return true;
+    }
+    let wait = async {
+        loop {
+            match changes.recv().await {
+                Ok(Change::Updated { session }) if session.session_id == id && not_working(&session) => return true,
+                Ok(Change::Reset) if node.registry.get(id).await.is_some_and(|s| not_working(&s)) => return true,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(STOP_WAIT, wait).await.unwrap_or(false)
 }
 
 fn turn_for(caller: &str, detail: &str, at: jiff::Timestamp) -> fleetlayer_protocol::ext::Turn {
@@ -1607,7 +1645,7 @@ async fn interrupt(
     if session.meta.blocked_prompt().is_some() {
         return Err(at_prompt());
     }
-    let mut changes = node.registry.subscribe();
+    let changes = node.registry.subscribe();
     if roles.keys {
         let shown = screen(peer, session.manager_session_id(), true).await?;
         stoppable(&shown, session.meta.harness.as_deref().unwrap_or("claude"))
@@ -1625,21 +1663,7 @@ async fn interrupt(
     } else {
         return Err(RpcError::refused(format!("{name}'s session manager can't interrupt its sessions")));
     }
-    let id = session.session_id.clone();
-    let not_working = |s: &Session| s.meta.status != Some(ext::Status::Working);
-    if node.registry.get(&id).await.is_some_and(|s| not_working(&s)) {
-        return Ok(true);
-    }
-    let wait = async {
-        loop {
-            match changes.recv().await {
-                Ok(Change::Updated { session }) if session.session_id == id && not_working(&session) => return true,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
-                _ => {}
-            }
-        }
-    };
-    Ok(tokio::time::timeout(STOP_WAIT, wait).await.unwrap_or(false))
+    Ok(stopped_within(node, &session.session_id, changes).await)
 }
 
 /// Press Claude Code's send-now key in a working session with a person's message queued, and wait up to
@@ -4268,6 +4292,7 @@ mod live_tests {
                     Err(RpcError::new(code::PROMPT_GONE, "answered in the terminal first"))
                 }
                 ext::method::HARNESS_ANSWER => Ok(json!({})),
+                ext::method::HARNESS_INTERRUPT => Ok(json!({})),
                 _ => Err(RpcError::method_not_found(method)),
             }
         }
@@ -4292,6 +4317,11 @@ mod live_tests {
 
     /// A node whose only plugin is pi's (no session manager at all), with session `s1` working.
     async fn pi_setup() -> (Arc<Node>, Arc<FakePi>) {
+        pi_setup_with(pi_api()).await
+    }
+
+    /// The same with this role for the plugin.
+    async fn pi_setup_with(role: ext::HarnessRole) -> (Arc<Node>, Arc<FakePi>) {
         let d = tempfile::tempdir().unwrap();
         let fake = Arc::new(FakePi::default());
         let (a, b) = tokio::io::duplex(1 << 20);
@@ -4299,7 +4329,7 @@ mod live_tests {
         let (br, bw) = tokio::io::split(b);
         let (peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Quiet));
         let _ = fleetlayer_plugin::connect(br, bw, fake.clone());
-        let roles = ext::Roles { harness: Some(pi_api()), ..Default::default() };
+        let roles = ext::Roles { harness: Some(role), ..Default::default() };
         let plugin = crate::plugins::PluginHandle::running_for_test("pi", roles.clone(), peer);
         let node = Node::for_test_with(d.path(), vec![plugin]);
         std::mem::forget(d);
@@ -4425,6 +4455,41 @@ mod live_tests {
             .await
             .unwrap_err();
         assert_eq!(e.code, code::PROMPT_GONE);
+    }
+
+    #[tokio::test]
+    async fn a_turn_stops_through_the_agents_own_api_with_no_session_manager() {
+        // Without the role's interrupt it can't be stopped: no session manager to press a key.
+        let (node, fake) = pi_setup().await;
+        assert!(!node.registry.get("s1").await.unwrap().capabilities().interrupt);
+        let e = here(&node, "s1", SessionAction::Interrupt, "person:nathan").await.unwrap_err();
+        assert!(e.message.contains("no session manager"), "{}", e.message);
+        assert!(fake.asked.lock().unwrap().is_empty());
+        let mut role = pi_api();
+        role.interrupt = true;
+        let (node, fake) = pi_setup_with(role).await;
+        assert!(node.registry.get("s1").await.unwrap().capabilities().interrupt);
+        // It goes idle a moment after the request.
+        let n = node.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let idle = SessionMeta { status: Some(Status::Idle), ..Default::default() };
+            let u = SessionInfoUpdate {
+                session_update: SessionInfoTag::SessionInfoUpdate,
+                title: None,
+                updated_at: None,
+                meta: Some(ext::meta_with(meta_key::SESSION, &idle)),
+            };
+            n.registry.update("pi", "s1", &u).await;
+        });
+        let done = here(&node, "s1", SessionAction::Interrupt, "person:nathan").await.unwrap();
+        assert_eq!(done.done, "stopped");
+        let asked = fake.asked.lock().unwrap().clone();
+        assert_eq!((asked[0].0.as_str(), &asked[0].1["sessionId"]), (ext::method::HARNESS_INTERRUPT, &json!("s1")));
+        // Idle now: nothing to stop, nothing asked.
+        let e = here(&node, "s1", SessionAction::Interrupt, "person:nathan").await.unwrap_err();
+        assert_eq!(e.code, code::BUSY);
+        assert_eq!(fake.asked.lock().unwrap().len(), 1);
     }
 
     // ---- Taking a queued message back out (unqueue).

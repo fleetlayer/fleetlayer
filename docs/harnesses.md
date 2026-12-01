@@ -47,7 +47,7 @@ idle. Send now presses Claude Code's send-now key.
 | Harness | Message while it works | Stop | Send now | Queued messages shown | Edit a queued message |
 |---|---|---|---|---|---|
 | **Claude Code** | queued, taken in at the next tool result or the turn's end | Esc (`esc to interrupt`); what's queued is read at once | `ctrl+x ctrl+s` (also `ctrl+enter`): running work goes to the background | yes, from its transcript (`meta.queued`) | yes: Up takes the whole queue into the box, and the others are typed back in |
-| **Codex** | steered into the running turn through its daemon (`turn/steer`), as its Enter does | Esc (`esc to interrupt`); with a steer pending, Esc sends it at once | no key: Stop does it | not yet (its Tab queue stays in its TUI) | no |
+| **Codex** | steered into the running turn through its daemon (`turn/steer`), as its Enter does | through its daemon (`turn/interrupt`), with or without a pane; without the plugin, Esc (`esc to interrupt`) | no key: Stop does it | not yet (its Tab queue stays in its TUI) | no |
 | **pi** | its own API steers it, a person's message too: taken in after the tool calls running now | Esc (`esc to interrupt`); queued messages go back to its editor | none | yes, from its extension (`meta.queued`) | no: pi's extension API can't change its queue |
 | **OpenCode** | its own API (messages from sessions); a person's waits until idle | Esc twice (`esc interrupt`); queued prompts stay parked | none (Enter on an empty prompt steers the first queued one) | not yet (its `session.inbox.*` events) | no |
 | **Gemini CLI** | waits until idle (in its terminal, Enter queues) | Esc (`esc to cancel`); the queue is kept and sent when idle | none | not yet | no |
@@ -147,6 +147,8 @@ through Codex's own API:
   Fleetlayer or the TUI, wins; wider permission grants and MCP servers' questions show, to answer in Codex;
 - takes your words (and pictures) as a new turn when it's idle, steered into the running turn when it works, and
   delivers other sessions' messages the same way;
+- stops a running turn (Stop, `fleetlayer session interrupt`) through the daemon, so it works even for a thread no
+  pane is known to show;
 - reports a prompt typed in the TUI as your turn, and hands the node Codex's own rollout as the transcript.
 
 A session Fleetlayer starts is created through the daemon and opened with `codex resume <id>`, so it's tied to its

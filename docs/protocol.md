@@ -127,6 +127,11 @@ the agent's own API, so neither needs a session manager that types:
 | `_fleetlayer.dev/harness/say` | `{sessionId, address?, text, images: [{path, mediaType}], messageId?}` | `{done: "said" \| "steered"}` |
 | `_fleetlayer.dev/harness/answer` | `{sessionId, address?, prompt, answers}` | `{}`; `-32015` when that prompt isn't showing any more |
 | `_fleetlayer.dev/harness/create` | `{harness, cwd, name?, mcp?: {command, args, env}}` | `{sessionId}`: the session a start then opens by its ID |
+| `_fleetlayer.dev/harness/interrupt` | `{sessionId}` | `{}`; `-32012` when no turn is running |
+
+`interrupt: true` means the plugin stops a running turn through the agent's API (Codex: `turn/interrupt`): the node
+asks it instead of pressing a key, with the same checks (working, no prompt) and the same answers (`stopped` once it
+reads as idle, else `interrupted`), and the session can be stopped with no session manager at all.
 
 `create: true` means a start creates the session through the agent's API before its tab opens, then opens the tab on
 it by its ID (Codex: a thread made through its daemon, opened with `codex resume <id>`), and joins the tab to it
@@ -259,7 +264,7 @@ did before for it.
 
 The node works it out, and replaces anything a plugin put there: what the session's harness plugin declares its agent
 supports (`capabilities` in its `harness` role, below), less what its session manager can't do (nothing typed, answered
-or pressed without `keys`; a stop needs `keys` or `interrupt`), less what the node's own config turns off (`commands`
+or pressed without `keys`; a stop needs `keys` or `interrupt`, or a harness plugin that stops turns itself), less what the node's own config turns off (`commands`
 when `session_commands: []`, `mcp` when `mcp_server: false`). A session with no harness plugin, or one whose plugin
 doesn't declare any, gets what the node knows of its agent by name: Claude Code takes what's typed (several lines,
 pictures, queued while it works) and slash commands; every agent stops on its interrupt key. The node's own acts check

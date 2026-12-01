@@ -115,6 +115,17 @@ if prompt:
 else:
     check("a second approval showed", False, screen()[-600:])
 
+# Stop: a slow turn stopped through the daemon (turn/interrupt), then nothing left to stop.
+call("_fleetlayer.dev/harness/say", {"sessionId": sid, "text": "SLOW stop me", "messageId": "m9"})
+time.sleep(3)
+r = call("_fleetlayer.dev/harness/interrupt", {"sessionId": sid})
+check("a running turn stops through Codex's API", "result" in r, r)
+idle = wait_for(lambda: [x for x in call("session/list", {}).get("result", {}).get("sessions", [])
+                         if x["sessionId"] == sid and x["_meta"]["fleetlayer.dev/session"].get("status") == "idle"], 10)
+check("and the thread is idle again, well before the slow reply", bool(idle), screen()[-400:])
+r = call("_fleetlayer.dev/harness/interrupt", {"sessionId": sid})
+check("an idle thread has nothing to stop", r.get("error", {}).get("code") == -32012, r)
+
 r = call("_fleetlayer.dev/harness/transcript", {"sessionId": sid})
 res = r.get("result", {})
 check("the transcript is the rollout, as codex-jsonl", res.get("format") == "codex-jsonl" and os.path.isfile(res.get("path", "")), r)

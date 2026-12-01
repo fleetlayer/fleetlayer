@@ -307,6 +307,13 @@ impl Follower {
         Ok(id)
     }
 
+    /// Stop the turn running in `thread`. `Err(None)`: no turn is running.
+    pub async fn interrupt(&self, thread: &str) -> Result<(), Option<String>> {
+        let client = self.client().map_err(Some)?;
+        let turn = self.threads.lock().expect("threads").get(thread).and_then(|t| t.turn_id.clone()).ok_or(None)?;
+        client.call("turn/interrupt", json!({"threadId": thread, "turnId": turn})).await.map(|_| ()).map_err(Some)
+    }
+
     /// Answer the prompt `prompt` showing in `thread`. `Err(None)`: that prompt isn't showing any more.
     pub fn answer(&self, thread: &str, prompt: &str, answers: &[ext::PromptAnswer]) -> Result<(), Option<String>> {
         let client = self.client().map_err(Some)?;
