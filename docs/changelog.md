@@ -152,7 +152,9 @@ Most releases need only the installer or a node's own update. These need more, o
   ([Usage](usage.md#an-overflow-account)).
 - **Token totals and each account's sessions count again.** In v0.4.25 the Claude accounts plugin looked up
   transcripts and listed sessions by the account rotator's own session names (`<session>:<pid>`), so it published no
-  `claude.tokens` and the Usage page matched no sessions to accounts. It uses Claude Code's session IDs now.
+  `claude.tokens` and the Usage page matched no sessions to accounts. It uses Claude Code's session IDs now, and a
+  transcript over 64 MB, read over several rounds, no longer counts its old history as new (totals kept by the first
+  version start afresh).
 - **Optional sessions pause when usage runs low.** Give a session a tier (`fleetlayer session start --tier 1`,
   `fleetlayer session tier <session> 2`) and it pauses by itself when the share of the week left across its
   accounts drops below the tier's threshold (30, 15 and 5% by default; tier 1 also on the forecast), then carries on

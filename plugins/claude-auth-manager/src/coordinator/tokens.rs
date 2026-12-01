@@ -33,12 +33,19 @@ struct FileState {
     seen: VecDeque<String>,
     /// When the file last grew, to forget files nobody writes to any more.
     touched: i64,
+    /// Seen for the first time with lines from before counting started: only lines stamped after this count, until the
+    /// file has been read to its end (a big one takes several rounds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<i64>,
 }
 
 /// What's kept between rounds.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tally {
+    /// The format: totals kept before version 2 counted old lines of big transcripts again, so they're dropped.
+    #[serde(default)]
+    version: u32,
     /// When these totals started (epoch ms): a reader takes differences, and a new `since` starts afresh.
     pub since: i64,
     /// When the last round ran.
@@ -51,14 +58,17 @@ pub struct Tally {
 }
 
 const SEEN: usize = 64;
+const VERSION: u32 = 2;
+/// At most this much of one file is read in a round: a huge backlog is read over several.
+const READ_MAX: u64 = 64 << 20;
 /// A file untouched this long is forgotten.
 const FORGET_MS: i64 = 7 * 24 * 3600 * 1000;
 
 impl Tally {
     pub fn open(path: &Path, now: i64) -> Tally {
         let mut t: Tally = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        if t.since == 0 {
-            t = Tally { since: now, last_round: now, ..Default::default() };
+        if t.since == 0 || t.version < VERSION {
+            t = Tally { version: VERSION, since: now, last_round: now, ..Default::default() };
         }
         t.path = Some(path.to_path_buf());
         t
@@ -83,7 +93,10 @@ impl Tally {
                 let key = file.display().to_string();
                 let fresh = !self.files.contains_key(&key);
                 let state = self.files.entry(key).or_default();
-                let added = read_new(&file, state, if fresh { Some(cutoff) } else { None }, now);
+                if fresh {
+                    state.after = Some(cutoff);
+                }
+                let added = read_new(&file, state, now, READ_MAX);
                 if added.is_empty() {
                     continue;
                 }
@@ -137,27 +150,32 @@ fn transcripts(projects: &Path, id: &str, cwd: Option<&str>) -> Vec<PathBuf> {
     out
 }
 
-/// The usage in a file's lines after `state.offset` (whole lines only), by model. With `after`, only lines stamped
-/// after it count (a file seen for the first time).
-fn read_new(path: &Path, state: &mut FileState, after: Option<i64>, now: i64) -> BTreeMap<String, Counts> {
+/// The usage in a file's lines after `state.offset` (whole lines only, at most `max` bytes), by model. While
+/// `state.after` is set, only lines stamped after it count: a file seen for the first time, until it's been read to
+/// its end.
+fn read_new(path: &Path, state: &mut FileState, now: i64, max: u64) -> BTreeMap<String, Counts> {
     let mut out: BTreeMap<String, Counts> = BTreeMap::new();
     let Ok(mut f) = std::fs::File::open(path) else { return out };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     if len < state.offset {
-        // Rewritten from the start: read it again, counting only what's new by time.
+        // Rewritten from the start: read it again, counting only what's new since it was last read.
         state.offset = 0;
+        state.after = Some(state.touched);
     }
     if len == state.offset || f.seek(SeekFrom::Start(state.offset)).is_err() {
         return out;
     }
     let mut buf = vec![];
-    // At most 64 MB a round: a huge backlog is read over several.
-    if f.take(64 << 20).read_to_end(&mut buf).is_err() {
+    if f.take(max).read_to_end(&mut buf).is_err() {
         return out;
     }
     let Some(end) = buf.iter().rposition(|b| *b == b'\n') else { return out };
     state.offset += end as u64 + 1;
     state.touched = now;
+    let after = state.after;
+    if state.offset >= len {
+        state.after = None;
+    }
     for line in buf[..end].split(|b| *b == b'\n') {
         let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
         if v["type"] != "assistant" {
@@ -247,6 +265,40 @@ mod tests {
         assert_eq!(again.since, t0);
         assert!(again.round(&projects, &sessions, t0 + 1_200_000).is_empty());
         assert_eq!(again.totals["acct"]["claude-opus-5-5"].input, 101);
+    }
+
+    #[test]
+    fn a_big_file_read_over_several_rounds_counts_only_lines_after_counting_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let t0 = "2026-12-01T05:00:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond();
+        // Twenty old messages, then one new one.
+        let mut text = String::new();
+        for i in 0..20 {
+            text += &line(&format!("old{i}"), "2026-12-01T04:00:00Z", "claude-opus-5-5", 1000, 0);
+        }
+        text += &line("new", "2026-12-01T05:01:00Z", "claude-opus-5-5", 7, 0);
+        std::fs::write(&path, &text).unwrap();
+        let mut state = FileState { after: Some(t0), ..Default::default() };
+        // A few lines a round: the old ones never count, however many rounds it takes.
+        let mut input = 0;
+        for _ in 0..50 {
+            for c in read_new(&path, &mut state, t0, 600).values() {
+                input += c.input;
+            }
+        }
+        assert_eq!(input, 7);
+        assert!(state.after.is_none(), "read to its end: everything after counts from now on");
+    }
+
+    #[test]
+    fn totals_kept_by_an_older_version_start_afresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tokens.json");
+        std::fs::write(&file, r#"{"since": 5, "lastRound": 5, "totals": {"a": {"m": {"input": 9, "output": 0, "cacheRead": 0, "cacheWrite": 0}}}, "files": {}}"#).unwrap();
+        let t = Tally::open(&file, 1000);
+        assert_eq!(t.since, 1000);
+        assert!(t.totals.is_empty());
     }
 
     #[test]
