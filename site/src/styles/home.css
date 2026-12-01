@@ -1174,9 +1174,6 @@ main > section {
   flex: none;
   width: min(80%, 17rem);
 }
-.row--phone .row__pic--phone .shot + .shot {
-  margin-top: var(--space-2xl);
-}
 .row--phone .row__pic--phone .shot + .shot,
 .row--phone .row__pic--phone .shot:has(+ .shot) {
   width: min(46%, 13rem);
