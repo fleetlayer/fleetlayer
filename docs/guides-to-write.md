@@ -5,6 +5,18 @@ solved, and where the knowledge lives now. These become Fleetlayer's guides. The
 fleet of agents, not only Fleetlayer itself: Claude Code's permissions and hooks, accounts and sign-ins, session
 managers, machines that sleep.
 
+- **Codex 0.172 runs its agent in a shared daemon, and that changes everything around it.** A plain `codex` TUI is a
+  client of a per-user app-server daemon (`$CODEX_HOME/app-server-control/app-server-control.sock`, WebSocket JSON-RPC
+  over the Unix socket), so a second client can follow and drive the person's threads: subscribe with `thread/resume`
+  (a fresh thread can't be resumed until it has a rollout, which naming it writes), answer approvals sent to every
+  client (the first answer wins, so never answer a request you don't understand, such as a token refresh), and start
+  or steer turns. Footguns: any `-c` flag other than `features.*` makes the TUI run embedded, where nothing else can
+  reach it (so per-session MCP servers go into a thread made through the daemon, then `codex resume <id>`); the daemon
+  starts MCP servers and hooks without the tab's environment, so a server needs its session named in its config, and
+  herdr's Codex integration (a SessionStart hook reading `HERDR_PANE_ID`) can't report which thread a pane shows;
+  every new TUI stops at "hooks need review" until a hook is trusted once; the daemon keeps threads loaded after their
+  TUI closes; `codex app-server proxy` relays raw bytes, so a client must speak WebSocket itself. Where it lives:
+  `plugins/harness/src/codex.rs`, `docs/harnesses.md` (Codex), `plugins/harness/e2e/codex/run`.
 - **pi's session file is a tree, and its MCP servers get a minimal environment.** Every pi entry names its parent;
   `/tree` and forks leave the abandoned branch in the same file, and pi reads the session as the path from the last
   entry back to the root. Reading the file top to bottom mixes the branches. pi starts an MCP server registered by an

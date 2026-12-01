@@ -241,6 +241,46 @@ fn other_agents(a: &Session, b: &Session) -> bool {
     a.meta.harness.as_deref().is_some_and(|x| b.meta.harness.as_deref().is_some_and(|y| x != y))
 }
 
+/// The pane a harness session runs in when its harness can't say (Codex's agent runs in a daemon that doesn't know
+/// the pane), found only when nothing else could be meant: exactly one unnamed session of the same harness in the
+/// same folder, and exactly one session of that harness without an address in that folder in the plugin's list.
+/// Anything less certain stays apart: a wrong join would send a person's words to another agent.
+fn only_pane(
+    info: &SessionInfo,
+    meta: &SessionMeta,
+    list: &[SessionInfo],
+    sessions: &BTreeMap<String, Session>,
+    aliases: &std::collections::HashMap<String, (String, String)>,
+) -> Option<String> {
+    let harness = meta.harness.as_deref()?;
+    let folder =
+        |c: &Option<String>| c.as_deref().map(|c| c.trim_end_matches('/').to_string()).filter(|c| !c.is_empty());
+    let cwd = folder(&info.cwd)?;
+    let alike = list
+        .iter()
+        .filter(|i| !i.session_id.starts_with('@') && folder(&i.cwd).as_deref() == Some(cwd.as_str()))
+        .filter(|i| {
+            let m = meta_of(i);
+            m.harness.as_deref() == Some(harness) && m.address.is_none()
+        })
+        .count();
+    if alike != 1 {
+        return None;
+    }
+    let mut panes = sessions.values().filter(|s| {
+        s.session_id.starts_with('@')
+            && s.meta.harness.as_deref() == Some(harness)
+            && folder(&s.cwd).as_deref() == Some(cwd.as_str())
+            && s.running()
+            && aliases.get(&s.session_id).is_none_or(|(to, _)| to == &info.session_id)
+    });
+    let pane = panes.next()?;
+    if panes.next().is_some() {
+        return None;
+    }
+    pane.meta.address.clone()
+}
+
 /// Who an alias came from besides a harness plugin's own names: a session manager's rename, a start's join.
 fn manager_alias(owner: &str) -> bool {
     owner.starts_with("renamed:") || owner.starts_with("start:")
@@ -318,7 +358,13 @@ impl Registry {
         aliases.retain(|_, (_, p)| p != plugin);
         for info in list {
             let meta = meta_of(info);
-            let Some(address) = meta.address.filter(|_| !info.session_id.starts_with('@')) else { continue };
+            if info.session_id.starts_with('@') {
+                continue;
+            }
+            let Some(address) = meta.address.clone().or_else(|| only_pane(info, &meta, list, sessions, &aliases))
+            else {
+                continue;
+            };
             let unnamed = format!("@{address}");
             // Never another harness's session: not a pane the manager says runs another agent, and not an ID another
             // harness plugin already reports.
@@ -456,6 +502,12 @@ impl Registry {
                     if entry.manager.is_none() {
                         entry.cwd = info.cwd.or(entry.cwd.take());
                         entry.meta.harness = meta.harness.or(entry.meta.harness.take());
+                        // No session manager to say (a Codex thread no pane is known to show): the harness's word.
+                        if meta.status.is_some() && meta.status != entry.meta.status {
+                            entry.meta.status = meta.status;
+                            entry.meta.status_changed_at = Some(Timestamp::now());
+                        }
+                        entry.title = info.title.or(entry.title.take());
                     }
                 }
             }
@@ -904,6 +956,14 @@ impl Registry {
     /// start that opened the pane found out (the harness listed it under its own ID before the manager tied the pane
     /// to it). The two records merge now, and the manager's later lists by the unnamed ID land on `id` until it lists
     /// it by its real ID. Refused (false) when `id` has a session manager already or runs another agent.
+    /// Another name for session `id`, given by whoever started it (`owner`): what a session the node started calls
+    /// itself where its agent passes no ID of its own (Codex's MCP server, `FLEETLAYER_SESSION_ID`).
+    pub fn alias(&self, name: &str, id: &str, owner: &str) {
+        if name.starts_with('@') && name != id {
+            self.aliases.lock().expect("aliases").insert(name.into(), (id.into(), owner.into()));
+        }
+    }
+
     pub async fn join(&self, manager: &str, unnamed: &str, id: &str) -> bool {
         if !unnamed.starts_with('@') || unnamed == id {
             return false;
@@ -1226,6 +1286,49 @@ mod tests {
         let e = SessionEnded { session_id: "@w1:p5".into(), at: Timestamp::now(), how: How::TabClosed };
         r.ended(&e).await;
         assert!(!r.get("g1").await.unwrap().running());
+    }
+
+    #[tokio::test]
+    async fn a_session_without_an_address_joins_its_pane_only_when_nothing_else_could_be_meant() {
+        let at = |mut i: SessionInfo, cwd: &str| {
+            i.cwd = Some(cwd.into());
+            i
+        };
+        let pane = |p: &str, cwd: &str| at(info(&format!("@{p}"), p, json!({"harness": "codex", "address": p})), cwd);
+        let thread = |id: &str, cwd: &str| {
+            at(
+                info(id, "", json!({"harness": "codex", "address": null, "deliverable": true, "status": "working"})),
+                cwd,
+            )
+        };
+        // One Codex pane and one thread in /w (and a trailing slash doesn't matter): joined.
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![pane("w1:p1", "/w"), pane("w1:p2", "/other")]).await;
+        r.replace("codex", Role::Harness, vec![thread("t1", "/w/"), thread("t2", "/elsewhere")]).await;
+        let t = r.get("t1").await.unwrap();
+        assert_eq!((t.manager.as_deref(), t.manager_session_id()), (Some("herdr"), "@w1:p1"));
+        assert!(r.get("@w1:p1").await.is_none());
+        let apart = r.get("t2").await.unwrap();
+        assert!(apart.manager.is_none(), "no pane in its folder: apart");
+        assert_eq!(apart.status(), Status::Working, "with the harness's own status, no manager saying otherwise");
+        assert!(r.get("@w1:p2").await.is_some(), "a pane with no thread in its folder stays as it was");
+        // Two Codex panes in /w: either could show it, so neither is taken.
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![pane("w1:p1", "/w"), pane("w1:p3", "/w")]).await;
+        r.replace("codex", Role::Harness, vec![thread("t1", "/w")]).await;
+        assert!(r.get("t1").await.unwrap().manager.is_none());
+        assert!(r.get("@w1:p1").await.is_some() && r.get("@w1:p3").await.is_some());
+        // Two threads in /w (one whose TUI closed): the one pane could show either.
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![pane("w1:p1", "/w")]).await;
+        r.replace("codex", Role::Harness, vec![thread("t1", "/w"), thread("t2", "/w")]).await;
+        assert!(r.get("t1").await.unwrap().manager.is_none() && r.get("t2").await.unwrap().manager.is_none());
+        // Another agent's pane in the same folder is never a candidate.
+        let r = Registry::default();
+        let claude = at(info("@w1:p4", "c", json!({"harness": "claude", "address": "w1:p4"})), "/w");
+        r.replace("herdr", Role::Manager, vec![claude]).await;
+        r.replace("codex", Role::Harness, vec![thread("t1", "/w")]).await;
+        assert!(r.get("t1").await.unwrap().manager.is_none());
     }
 
     #[tokio::test]

@@ -571,6 +571,9 @@ fn codex(record: &Value, out: &mut Out) {
         return;
     }
     let Some(p) = record.get("payload") else { return };
+    // Codex wraps each picture of a user message in text parts of its own (`<image name=[Image #1] path="…">`, then
+    // `</image>`): the picture is counted, its wrapper isn't the person's words.
+    let wrapper = |t: &str| (t.starts_with("<image ") && t.ends_with('>')) || t == "</image>";
     let parts = |key: &str| -> String {
         p.get(key)
             .and_then(Value::as_array)
@@ -578,7 +581,7 @@ fn codex(record: &Value, out: &mut Out) {
                 parts
                     .iter()
                     .filter_map(|c| c.get("text").and_then(Value::as_str))
-                    .filter(|t| !t.is_empty())
+                    .filter(|t| !t.is_empty() && !wrapper(t))
                     .collect::<Vec<_>>()
                     .join("\n")
             })
@@ -885,6 +888,46 @@ mod tests {
         assert_eq!(short("ééé", 3), "ééé");
         assert_eq!(short("abcd", 4), "abcd");
         assert_eq!(short("ab cd ef", 5), "ab c…");
+    }
+
+    /// A real Codex 0.172 rollout (the fake model): a typed prompt, a say with a picture through the daemon, a say
+    /// steered into a running turn, a prompt typed in the TUI, and two approved commands. Instructions and paths cut.
+    #[test]
+    fn a_real_codex_rollout() {
+        let lines: Vec<Value> = include_str!("../fixtures/codex-0.172-rollout.jsonl")
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let got: Vec<(Kind, String, Option<u32>)> = lines
+            .iter()
+            .enumerate()
+            .flat_map(|(n, l)| items(CODEX, l, n as u64))
+            .map(|i| (i.kind, i.text.or(i.tool.and_then(|t| t.summary)).unwrap_or_default(), i.images))
+            // The fake model echoes the whole text it was sent, Codex's picture wrapper included: only its reply.
+            .map(|(k, t, n)| {
+                (k, if k == Kind::Assistant { t.split("<image").next().unwrap_or("").to_string() } else { t }, n)
+            })
+            .collect();
+        let user = |t: &str| (Kind::User, t.to_string(), None);
+        let said = |t: &str| (Kind::Assistant, t.to_string(), None);
+        assert_eq!(
+            got[..9],
+            [
+                user("first typed prompt"),
+                said("pong: first typed prompt"),
+                (Kind::User, "from the phone".into(), Some(1)),
+                said("pong: from the phone"),
+                user("SLOW please"),
+                user("steered from the phone"),
+                said("pong: steered from the phone"),
+                user("typed in the terminal"),
+                said("pong: typed in the terminal"),
+            ]
+        );
+        let tools: Vec<&String> = got.iter().filter(|g| g.0 == Kind::Tool).map(|g| &g.1).collect();
+        assert!(tools[0].contains("touch approved-from-the-phone"), "{tools:?}");
+        let people = got.iter().filter(|g| g.0 == Kind::User);
+        assert!(people.clone().all(|g| !g.1.contains("<image") && !g.1.contains("environment_context")), "{got:?}");
     }
 
     #[test]

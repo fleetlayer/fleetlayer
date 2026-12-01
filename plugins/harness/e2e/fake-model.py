@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A fake model for end-to-end tests of agent harnesses (no account, no tokens): OpenAI-compatible chat completions
-for pi and OpenCode, and Gemini's generateContent for Gemini CLI (GOOGLE_GEMINI_BASE_URL). Part of Fleetlayer (Apache-2.0).
+for pi and OpenCode, OpenAI's Responses API for Codex, and Gemini's generateContent for Gemini CLI
+(GOOGLE_GEMINI_BASE_URL). Part of Fleetlayer (Apache-2.0).
 
 POST /v1/chat/completions (streaming or not): answers "pong: <the last user text>". When the last user text contains
 `RUN: <command>`, it asks for the `bash` tool with that command instead (so a harness shows a permission prompt), and
@@ -61,6 +62,8 @@ class H(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(n) or b"{}")
         if ":" in self.path.split("?")[0].rsplit("/", 1)[-1]:
             return self.gemini(req)
+        if self.path.split("?")[0].rstrip("/").endswith("/responses"):
+            return self.openai_responses(req)
         with open("/tmp/fake-model-last.json", "w") as f:
             json.dump(req, f)
         r = reply_for(req.get("messages", []), bool(req.get("tools")))
@@ -90,6 +93,50 @@ class H(BaseHTTPRequestHandler):
             self.wfile.flush()
         self.wfile.write(b"data: [DONE]\n\n")
 
+
+    def openai_responses(self, req):
+        """OpenAI's Responses API, streamed (Codex): a text reply, or a call of the shell tool the request offers."""
+        messages = []
+        for item in req.get("input", []):
+            kind = item.get("type", "message")
+            if kind == "function_call_output":
+                messages.append({"role": "tool"})
+            elif kind == "message":
+                text = "".join(p.get("text", "") for p in item.get("content", []) if isinstance(p, dict))
+                messages.append({"role": item.get("role", "user"), "content": text})
+        tools = [t.get("name", "") for t in req.get("tools", []) if isinstance(t, dict)]
+        shell = next((n for n in tools if n in ("exec_command", "shell", "local_shell")), None) or next(
+            (n for n in tools if "exec" in n or "shell" in n), None)
+        r = reply_for(messages, bool(shell))
+        now = int(time.time())
+        rid = "resp_%d" % now
+        if r.get("tool"):
+            args = json.loads(r["tool"]["arguments"])
+            arguments = json.dumps({"cmd": args["command"], "command": ["bash", "-lc", args["command"]]})
+            item = {"type": "function_call", "id": "fc_%d" % now, "call_id": "call_%d" % now, "name": shell,
+                    "arguments": arguments, "status": "completed"}
+        else:
+            item = {"type": "message", "id": "msg_%d" % now, "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": r["text"], "annotations": []}]}
+        usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15,
+                 "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}}
+        response = {"id": rid, "object": "response", "created_at": now, "model": "fake", "status": "in_progress",
+                    "output": []}
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        events = [("response.created", {"response": response}),
+                  ("response.output_item.added", {"output_index": 0, "item": item})]
+        if item["type"] == "message":
+            events.append(("response.output_text.delta", {"output_index": 0, "content_index": 0,
+                                                          "item_id": item["id"], "delta": r["text"]}))
+        events += [("response.output_item.done", {"output_index": 0, "item": item}),
+                   ("response.completed", {"response": dict(response, status="completed", output=[item],
+                                                            usage=usage)})]
+        for n, (name, data) in enumerate(events):
+            data = dict(data, type=name, sequence_number=n)
+            self.wfile.write(("event: %s\ndata: %s\n\n" % (name, json.dumps(data))).encode())
+            self.wfile.flush()
 
     def gemini(self, req):
         """Gemini's generateContent, streamGenerateContent and countTokens (Gemini CLI with GOOGLE_GEMINI_BASE_URL)."""

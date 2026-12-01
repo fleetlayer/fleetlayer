@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# End-to-end check of `fleetlayer-harness codex` against a real Codex (0.172): starts the fake model and a Codex TUI
+# in tmux (which starts Codex's app-server daemon), then check.py drives both. Part of Fleetlayer (Apache-2.0).
+#
+# Run it as a Unix user of its own (never with your real HOME: it writes ~/.codex/config.toml), with codex, python3
+# and tmux on PATH: plugins/harness/e2e/codex/run <fleetlayer-harness binary> [path to tmux]
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+bin=$1
+tmux=${2:-tmux}
+work=$(mktemp -d)
+mkdir -p "$HOME/.codex"
+# The fake model, the work folder trusted, and a rule that asks before any `touch` (Codex 0.172 refuses "untrusted").
+cat >"$HOME/.codex/config.toml" <<TOML
+model = "fake"
+model_provider = "fake"
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
+check_for_update_on_startup = false
+
+[model_providers.fake]
+name = "fake"
+base_url = "http://127.0.0.1:18080/v1"
+
+[projects."$work"]
+trust_level = "trusted"
+
+[projects."$work/started"]
+trust_level = "trusted"
+TOML
+mkdir -p "$HOME/.codex/rules"
+cat >"$HOME/.codex/rules/default.rules" <<'RULES'
+prefix_rule(pattern = ["touch"], decision = "prompt", justification = "Fleetlayer's end-to-end check asks first")
+RULES
+python3 -c 'import base64,sys; open(sys.argv[1],"wb").write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"))' "$work/red.png"
+curl -sf http://127.0.0.1:18080/v1/models >/dev/null || { python3 "$here/../fake-model.py" >"$work/fake.log" 2>&1 & sleep 1; }
+"$tmux" -L fl-e2e-codex kill-server 2>/dev/null || true
+# A daemon started earlier keeps the config it read then.
+codex app-server daemon stop >/dev/null 2>&1 || true
+trap '"$tmux" -L fl-e2e-codex kill-server 2>/dev/null || true' EXIT
+cd "$work"
+"$tmux" -L fl-e2e-codex new-session -d -s c -x 120 -y 40 codex
+sleep 8
+# A thread has a rollout, and can be followed, once it has had a turn.
+"$tmux" -L fl-e2e-codex send-keys -t c -l "first typed prompt"; sleep 0.5; "$tmux" -L fl-e2e-codex send-keys -t c Enter
+sleep 4
+python3 "$here/check.py" "$bin" "$tmux" "$work" "$work/red.png"

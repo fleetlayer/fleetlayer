@@ -15,7 +15,7 @@ two layers:
 | Harness | Messages arrive | Status | Waiting on a person | Transcript | Start and resume | How |
 |---|---|---|---|---|---|---|
 | **Claude Code** | its own messaging channel | yes | permission prompts, questions and plans, answered from anywhere | yes, with subagents | yes, `--model`, `--effort` | `fleetlayer-claude-code`, Claude Code's hooks |
-| **Codex** | typed in | yes | from the screen | summaries only | yes, `--model`, `--effort` | the session manager |
+| **Codex** | its own API, through its app-server daemon, steered into a running turn | yes | approvals and questions, with their choices, answered from anywhere | yes (its rollout) | yes, `--model`, `--effort` | `fleetlayer-harness codex`, Codex's app-server daemon |
 | **pi** | its own API (`sendUserMessage`), steered into a running turn | yes | an extension's dialogs (select, confirm, input), answered from anywhere | yes: the branch it's on, with its compactions | yes, `--model`, `--effort` (pi's thinking level) | `fleetlayer-harness pi`, a pi extension |
 | **OpenCode** | its own API (`session.promptAsync`), shown in the TUI | yes | permissions and questions, with the command | yes | yes, `--model` | `fleetlayer-harness opencode`, an OpenCode plugin |
 | **Gemini CLI** | typed in, where herdr recognises it ([below](#how-each-is-reached)) | yes | permission prompts, with the command | yes | yes, `--model` | `fleetlayer-harness gemini`, Gemini CLI's hooks |
@@ -25,7 +25,7 @@ two layers:
 
 "Status" is working, idle, done or blocked, from the session manager (herdr reads it off the screen or from the
 agent's own integration). Answering a blocked prompt from elsewhere (`fleetlayer session answer`) works for Claude
-Code and pi today; for the others you see what it waits on and answer in the terminal, or from anywhere with
+Code, pi and Codex today; for the others you see what it waits on and answer in the terminal, or from anywhere with
 `fleetlayer attach`.
 
 Each session says what Fleetlayer can do with it in its `capabilities` ([protocol](protocol.md#what-a-session-can-do-capabilities)):
@@ -33,7 +33,7 @@ whether a person's message can be typed in (with several lines, with pictures, a
 queue, Stop, its prompts and whether they can be answered, slash commands, subagents, its transcript and the MCP
 tools. The node works it out from the harness plugin, the session manager and its own config, and the apps and the
 dashboard read it instead of assuming Claude Code. A person's message from the phone or a page reaches Claude Code
-(typed into its input box) and pi (through pi's own API, as the person's message, with its pictures attached). The
+(typed into its input box), pi and Codex (through their own API, as the person's message, with its pictures attached). The
 node reads only Claude Code's input box, so it can't check what it would type into another agent before pressing
 Enter: in the others, type in the terminal or with `fleetlayer attach`.
 
@@ -47,7 +47,7 @@ idle. Send now presses Claude Code's send-now key.
 | Harness | Message while it works | Stop | Send now | Queued messages shown | Edit a queued message |
 |---|---|---|---|---|---|
 | **Claude Code** | queued, taken in at the next tool result or the turn's end | Esc (`esc to interrupt`); what's queued is read at once | `ctrl+x ctrl+s` (also `ctrl+enter`): running work goes to the background | yes, from its transcript (`meta.queued`) | yes: Up takes the whole queue into the box, and the others are typed back in |
-| **Codex** | waits until idle (in its terminal, Enter steers it after the next tool call, Tab queues to the turn's end) | Esc (`esc to interrupt`); with a steer pending, Esc sends it at once | no key: Stop does it | not yet (its screen lists them) | no |
+| **Codex** | steered into the running turn through its daemon (`turn/steer`), as its Enter does | Esc (`esc to interrupt`); with a steer pending, Esc sends it at once | no key: Stop does it | not yet (its Tab queue stays in its TUI) | no |
 | **pi** | its own API steers it, a person's message too: taken in after the tool calls running now | Esc (`esc to interrupt`); queued messages go back to its editor | none | yes, from its extension (`meta.queued`) | no: pi's extension API can't change its queue |
 | **OpenCode** | its own API (messages from sessions); a person's waits until idle | Esc twice (`esc interrupt`); queued prompts stay parked | none (Enter on an empty prompt steers the first queued one) | not yet (its `session.inbox.*` events) | no |
 | **Gemini CLI** | waits until idle (in its terminal, Enter queues) | Esc (`esc to cancel`); the queue is kept and sent when idle | none | not yet | no |
@@ -66,7 +66,7 @@ person's own servers and never written into their config.
 | Harness | Gets the tools | How |
 |---|---|---|
 | **Claude Code** | yes | `--mcp-config` with the server inline, on every start and resume (a resume doesn't keep it) |
-| **Codex** | yes | `-c mcp_servers.fleetlayer.command=…`, `.args`, `.env_vars` (Codex passes a server only a short list of environment variables, so the session's address and the node's socket are named) and `.tool_timeout_sec=900` (its default 60 seconds is shorter than a start), on every start and resume |
+| **Codex** | sessions Fleetlayer starts | with its plugin, the start creates the thread through Codex's daemon with the server in its config (`FLEETLAYER_SESSION_ID` names the session, since the daemon starts it without the tab's environment) and opens it with `codex resume <id>`; a resume gets none, since a `-c` flag would take Codex off its daemon. Without the plugin: `-c mcp_servers.fleetlayer.command=…`, `.args`, `.env_vars` and `.tool_timeout_sec=900`, on every start and resume |
 | **OpenCode** | not yet | it takes servers from the `OPENCODE_CONFIG_CONTENT` environment variable, which a start can't set yet |
 | **pi** | yes | `-e` with a small extension the node writes (`~/.local/state/fleetlayer/harness/pi-mcp.ts`) that calls `registerMcpServer` and passes on the session's address and the node's socket (pi gives a server only a minimal environment), on every start and resume |
 | **oh-my-pi** | not yet | a plugin folder with a `.mcp.json` (`omp --plugin-dir <folder>`) |
@@ -88,6 +88,9 @@ plugins:
   - name: pi
     command: fleetlayer-harness
     args: [pi]
+  - name: codex
+    command: fleetlayer-harness
+    args: [codex]
   - name: opencode
     command: fleetlayer-harness
     args: [opencode]
@@ -131,6 +134,28 @@ Transcripts come from pi's own session files. pi keeps a session as a tree (goin
 pi does, with a line where it went back, and a compaction where it happened. Tested with pi 1.7
 (`@earendil-works/pi-coding-agent`; earlier releases were `@mariozechner/pi-coding-agent`), with an end-to-end check
 in `plugins/harness/e2e/pi/run`.
+
+**Codex.** Codex 0.172 runs its agent in a shared app-server daemon of your Unix user; its TUI is a client of that
+daemon, over a socket only you can open (`~/.codex/app-server-control/app-server-control.sock`). The plugin installs
+nothing: it attaches to the same daemon as one more client (never a daemon of another user), follows your threads, and
+through Codex's own API:
+
+- shows each thread's status and what it waits on: a command or a file change to approve (with the command; Yes or No,
+  the choices the TUI always has; its others, such as "don't ask again", stay in the TUI) or a question with its options. These are human approvals, so the
+  plugin says it shows them (`requiredHumanApproval`), and an answer from your phone, a page or `fleetlayer session
+  answer` is yours, through the same path and policy as Claude Code's permission prompts. Whichever answers first,
+  Fleetlayer or the TUI, wins; wider permission grants and MCP servers' questions show, to answer in Codex;
+- takes your words (and pictures) as a new turn when it's idle, steered into the running turn when it works, and
+  delivers other sessions' messages the same way;
+- reports a prompt typed in the TUI as your turn, and hands the node Codex's own rollout as the transcript.
+
+A session Fleetlayer starts is created through the daemon and opened with `codex resume <id>`, so it's tied to its
+tab from the start. One you start yourself is tied to its tab only when nothing else could be meant (one Codex pane
+and one active thread in that folder); otherwise it shows as a session of its own, which you can still message and
+answer, beside the pane. herdr's own Codex integration can't tell which thread a pane shows since Codex moved to its
+daemon, and it stops each new Codex TUI at a "hooks need review" screen until you trust its hook once. Codex keeps
+threads loaded after their TUI closes; the plugin lists only the ones with something in the last 12 hours or a
+prompt waiting. Tested with Codex 0.172, with an end-to-end check in `plugins/harness/e2e/codex/run`.
 
 **OpenCode.** The plugin installs an OpenCode plugin (`~/.config/opencode/plugins/fleetlayer.js`) that does the same
 inside each OpenCode process, through OpenCode's own `session.promptAsync`, so the message appears in the TUI like any

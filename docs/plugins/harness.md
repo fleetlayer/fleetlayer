@@ -1,6 +1,6 @@
-# fleetlayer-harness: pi, OpenCode, Gemini CLI and Cursor
+# fleetlayer-harness: pi, Codex, OpenCode, Gemini CLI and Cursor
 
-The harness plugins for pi, OpenCode, Gemini CLI and Cursor's CLI: one binary, run as one plugin per harness
+The harness plugins for pi, Codex, OpenCode, Gemini CLI and Cursor's CLI: one binary, run as one plugin per harness
 (`fleetlayer-harness pi`, `… opencode`, `… gemini`, `… cursor`). What each harness can do with Fleetlayer is in
 [Harnesses](../harnesses.md); this page is what the plugins install, keep and read.
 
@@ -44,6 +44,12 @@ Everything stays on the machine, under `~/.local/state/fleetlayer/harness/<harne
   "sessionId","prompt","answers"}`), and its registration says whether it took over pi's dialogs (`"ui":
   "wrapped"`, `"unwrappable"` or `"headless"`): pi's dialogs are answered only when wrapped, and an unwrappable pi
   shows as a problem in the plugin's status.
+- **Codex:** nothing is installed. The plugin attaches to Codex's app-server daemon of the same Unix user, as a
+  client over its socket (`$CODEX_HOME/app-server-control/app-server-control.sock`, WebSocket JSON-RPC), and never
+  to a daemon of another user. It subscribes to the loaded threads (`thread/resume`), reports their status, prompts
+  (server requests, answered only for the approvals and questions the person answers; never the others, such as a
+  token refresh), turns and rollouts, says through `turn/start` and `turn/steer`, and creates a start's thread
+  (`thread/start` with Fleetlayer's MCP server, `thread/name/set`), starting the daemon first when no Codex runs.
 - **Gemini CLI and Cursor:** each hook runs `fleetlayer-harness hook <harness>`, which adds the agent's process ID
   and pane to the event and passes it to `hooks.sock`, then exits 0 with no output (Cursor gets the empty answer it
   expects). In a herdr pane, Gemini CLI's hook also reports the session's state to herdr (`herdr pane report-agent

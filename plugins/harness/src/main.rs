@@ -15,6 +15,7 @@
 //! `~/.config/opencode`; Gemini CLI: `~/.gemini`; Cursor: `~/.cursor`); `install: false` takes the shim or hooks out
 //! again; `program`, the `opencode` command for transcripts (default `opencode`).
 
+mod codex;
 mod files;
 mod hooks;
 mod shim;
@@ -48,6 +49,7 @@ const TRANSCRIPTS_MAX: usize = 300;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Pi,
+    Codex,
     Opencode,
     Gemini,
     Cursor,
@@ -57,6 +59,7 @@ impl Kind {
     fn parse(s: &str) -> Option<Kind> {
         match s {
             "pi" => Some(Kind::Pi),
+            "codex" => Some(Kind::Codex),
             "opencode" => Some(Kind::Opencode),
             "gemini" => Some(Kind::Gemini),
             "cursor" => Some(Kind::Cursor),
@@ -68,6 +71,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Pi => "pi",
+            Kind::Codex => "codex",
             Kind::Opencode => "opencode",
             Kind::Gemini => "gemini",
             Kind::Cursor => "cursor",
@@ -77,6 +81,7 @@ impl Kind {
     fn title(self) -> &'static str {
         match self {
             Kind::Pi => "pi",
+            Kind::Codex => "Codex",
             Kind::Opencode => "OpenCode",
             Kind::Gemini => "Gemini CLI",
             Kind::Cursor => "Cursor",
@@ -89,14 +94,16 @@ impl Kind {
     /// so what's typed for a person can't be checked before Enter); their prompts are reported (OpenCode's
     /// permissions and questions, Gemini CLI's permission hook) and answered in the terminal.
     fn capabilities(self) -> ext::SessionCapabilities {
-        let pi = self == Kind::Pi;
+        // pi through its shim, Codex through its app-server daemon: a person's words go in and prompts are answered
+        // through the agent's own API.
+        let api = matches!(self, Kind::Pi | Kind::Codex);
         let kinds = match self {
-            Kind::Pi | Kind::Opencode => vec![PromptKind::Question, PromptKind::Permission],
+            Kind::Pi | Kind::Opencode | Kind::Codex => vec![PromptKind::Question, PromptKind::Permission],
             Kind::Gemini => vec![PromptKind::Permission],
             Kind::Cursor => vec![],
         };
         ext::SessionCapabilities {
-            say: pi.then(|| ext::SayCapabilities {
+            say: api.then(|| ext::SayCapabilities {
                 while_working: ext::WhileWorking::Steer,
                 multiline: true,
                 pictures: Some(ext::PictureLimits::say()),
@@ -104,7 +111,12 @@ impl Kind {
             interrupt: true,
             prompts: (!kinds.is_empty()).then(|| ext::PromptCapabilities {
                 kinds,
-                answer: pi.then(|| ext::AnswerCapabilities { other: true, ..Default::default() }),
+                answer: api.then(|| ext::AnswerCapabilities {
+                    other: true,
+                    // A question form from Codex (requestUserInput) may hold several questions.
+                    multi_question: self == Kind::Codex,
+                    ..Default::default()
+                }),
             }),
             transcript: true,
             ..Default::default()
@@ -129,6 +141,11 @@ impl Kind {
         Some(c)
     }
 
+    /// The format of the transcript files it hands the node: Codex's rollout as it is, the others' converted copy.
+    fn transcript_format(self) -> &'static str {
+        if self == Kind::Codex { "codex-jsonl" } else { transcript::FORMAT }
+    }
+
     fn uses_shim(self) -> bool {
         matches!(self, Kind::Pi | Kind::Opencode)
     }
@@ -137,6 +154,7 @@ impl Kind {
         let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
         match self {
             Kind::Pi => env("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi/agent")),
+            Kind::Codex => env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
             Kind::Opencode => env("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")).join("opencode"),
             Kind::Gemini => home.join(".gemini"),
             Kind::Cursor => env("CURSOR_CONFIG_DIR").unwrap_or_else(|| home.join(".cursor")),
@@ -169,6 +187,8 @@ struct Plugin {
     /// What each shim session has queued (pi), and the latest prompt typed in its terminal.
     queues: Mutex<HashMap<String, Vec<ext::QueuedMessage>>>,
     turns: Mutex<HashMap<String, ext::Turn>>,
+    /// Codex: the person's threads, through its app-server daemon.
+    codex: codex::Follower,
     /// The sessions the hooks reported (Gemini CLI, Cursor).
     tracker: Mutex<hooks::Tracker>,
     /// A problem that stops it doing its job (the shim or hooks couldn't be installed, the hook socket couldn't open).
@@ -184,7 +204,25 @@ impl Plugin {
         let s = self.s()?;
         let harness = Some(self.kind.name().to_string());
         let mut out = vec![];
-        if self.kind.uses_shim() {
+        if self.kind == Kind::Codex {
+            for (id, t) in self.codex.listed() {
+                let meta = SessionMeta {
+                    harness: harness.clone(),
+                    deliverable: Some(true),
+                    status: Some(t.status),
+                    prompt: Some(t.waiting.map(|w| w.prompt)),
+                    turn: t.turn,
+                    ..Default::default()
+                };
+                out.push(SessionInfo {
+                    session_id: id,
+                    cwd: t.cwd,
+                    title: t.name,
+                    updated_at: None,
+                    meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
+                });
+            }
+        } else if self.kind.uses_shim() {
             let prompts = self.prompts.lock().expect("prompts");
             let queues = self.queues.lock().expect("queues");
             let turns = self.turns.lock().expect("turns");
@@ -235,6 +273,13 @@ impl Plugin {
 
     async fn deliver(&self, d: &Deliver) -> Result<Delivered, RpcError> {
         let s = self.s()?;
+        if self.kind == Kind::Codex {
+            // Into the thread through the daemon, steered into a running turn: the text names who it's from.
+            return match self.codex.say(&d.session_id, &d.text, &[], None).await {
+                Ok(_) => Ok(Delivered { via: Via::HarnessChannel }),
+                Err(e) => Err(RpcError::new(code::NO_CHANNEL, e)),
+            };
+        }
         if !self.kind.uses_shim() {
             return Err(RpcError::new(
                 code::NO_CHANNEL,
@@ -270,6 +315,11 @@ impl Plugin {
     }
 
     async fn say(&self, r: &ext::HarnessSay) -> Result<ext::HarnessSaid, RpcError> {
+        if self.kind == Kind::Codex {
+            let images: Vec<String> = r.images.iter().map(|i| i.path.clone()).collect();
+            let done = self.codex.say(&r.session_id, &r.text, &images, r.message_id.as_deref()).await;
+            return done.map(|done| ext::HarnessSaid { done }).map_err(RpcError::refused);
+        }
         let reg = self.shim_for(&r.session_id, r.address.as_deref())?;
         if reg.ui.is_none() {
             return Err(RpcError::refused(
@@ -284,6 +334,12 @@ impl Plugin {
     }
 
     async fn answer(&self, r: &ext::HarnessAnswer) -> Result<(), RpcError> {
+        if self.kind == Kind::Codex {
+            return self.codex.answer(&r.session_id, &r.prompt, &r.answers).map_err(|e| match e {
+                None => RpcError::new(code::PROMPT_GONE, "that prompt isn't showing any more (answered or gone)"),
+                Some(m) => RpcError::refused(m),
+            });
+        }
         let reg = self.shim_for(&r.session_id, r.address.as_deref())?;
         let answers = serde_json::to_value(&r.answers).map_err(|e| RpcError::internal(e.to_string()))?;
         shim::answer(&reg, &r.session_id, &r.prompt, &answers).await.map_err(|e| match e {
@@ -293,10 +349,53 @@ impl Plugin {
         })
     }
 
+    /// Codex's daemon, attached: started when no Codex runs yet (`codex app-server daemon start`), then waited for.
+    async fn codex_daemon(&self) -> Result<(), String> {
+        if self.codex.attached() {
+            return Ok(());
+        }
+        let s = self.s().map_err(|e| e.message)?;
+        let program = &s.program;
+        let out = tokio::process::Command::new(program)
+            .args(["app-server", "daemon", "start"])
+            .env("CODEX_HOME", &s.dir)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .map_err(|e| format!("couldn't run {program}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "Codex's daemon didn't start: {}",
+                String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("no reason given")
+            ));
+        }
+        for _ in 0..40 {
+            if self.codex.attached() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        Err("Codex's daemon started, but Fleetlayer couldn't attach to it within 10 seconds".into())
+    }
+
     /// The harness's own transcript file for a session, if it keeps one (OpenCode doesn't).
     fn source(&self, id: &str) -> Option<PathBuf> {
         let s = self.settings.get()?;
         match self.kind {
+            // The rollout the daemon names, else the one whose name ends in the thread's ID.
+            Kind::Codex => self
+                .codex
+                .threads
+                .lock()
+                .expect("threads")
+                .get(id)
+                .and_then(|t| t.path.clone())
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .or_else(|| {
+                    let suffix = format!("-{id}.jsonl");
+                    subfiles(&s.dir.join("sessions"), 3).into_iter().find(|p| file_name(p).ends_with(&suffix))
+                }),
             Kind::Pi => shim::registrations(&s.state)
                 .into_iter()
                 .flat_map(|r| r.sessions)
@@ -345,6 +444,10 @@ impl Plugin {
             return Ok(out);
         }
         let source = self.source(id).ok_or_else(unknown)?;
+        // Codex's rollout is read as it is (`codex-jsonl`).
+        if self.kind == Kind::Codex {
+            return Ok(source);
+        }
         if transcript::stale(&source, &out) {
             let r = match self.kind {
                 // A tree: only the path the session is on now.
@@ -361,6 +464,15 @@ impl Plugin {
     fn transcripts(&self) -> Result<Vec<TranscriptFile>, RpcError> {
         let s = self.s()?;
         let ids: Vec<String> = match self.kind {
+            // rollout-<when>-<thread id>.jsonl, in sessions/<year>/<month>/<day>/.
+            Kind::Codex => newest(subfiles(&s.dir.join("sessions"), 3))
+                .iter()
+                .filter_map(|p| {
+                    let stem = file_name(p).strip_suffix(".jsonl")?.strip_prefix("rollout-")?.to_string();
+                    let id = stem.get(stem.len().checked_sub(36)?..)?.to_string();
+                    (id.split('-').count() == 5).then_some(id)
+                })
+                .collect(),
             Kind::Pi => newest(subfiles(&s.dir.join("sessions"), 1))
                 .iter()
                 .filter_map(|p| file_name(p).strip_suffix(".jsonl")?.rsplit_once('_').map(|(_, id)| id.to_string()))
@@ -410,7 +522,7 @@ impl Plugin {
                     session_id: id,
                     agent_id: None,
                     path: path.to_string_lossy().into_owned(),
-                    format: transcript::FORMAT.into(),
+                    format: self.kind.transcript_format().into(),
                 });
             }
         }
@@ -423,6 +535,16 @@ impl Plugin {
         check_id(id).ok()?;
         match self.kind {
             Kind::Pi => first_value(&self.source(id)?, "cwd"),
+            // The rollout's first line: {"type":"session_meta","payload":{"cwd",…}}.
+            Kind::Codex => {
+                if let Some(cwd) = self.codex.threads.lock().expect("threads").get(id).and_then(|t| t.cwd.clone()) {
+                    return Some(cwd);
+                }
+                use std::io::BufRead;
+                let mut first = String::new();
+                std::io::BufReader::new(std::fs::File::open(self.source(id)?).ok()?).read_line(&mut first).ok()?;
+                serde_json::from_str::<Value>(&first).ok()?["payload"]["cwd"].as_str().map(str::to_string)
+            }
             Kind::Opencode => opencode_export(&s.program, id)?["info"]["directory"].as_str().map(str::to_string),
             Kind::Gemini | Kind::Cursor => {
                 if let Some(cwd) = self.tracker.lock().expect("tracker").sessions.get(id).and_then(|t| t.cwd.clone()) {
@@ -447,8 +569,8 @@ impl Plugin {
         if undo {
             return self.untrust(Some(cwd)).map(|()| false);
         }
-        if self.kind == Kind::Opencode {
-            return Ok(false); // OpenCode doesn't ask
+        if matches!(self.kind, Kind::Opencode | Kind::Codex) {
+            return Ok(false); // OpenCode doesn't ask; Codex's trust is the person's own setting
         }
         // pi's trust covers every folder below (the nearest trusted folder wins) and Gemini CLI's TRUST_FOLDER its
         // subfolders: trusting `/` or the home folder would trust every project in it, and pi would run their code.
@@ -471,7 +593,7 @@ impl Plugin {
                     true
                 }
             }
-            Kind::Opencode => false,
+            Kind::Opencode | Kind::Codex => false,
         };
         if added {
             let mut list = self.trusted();
@@ -502,6 +624,7 @@ impl Plugin {
         }
         for dir in &gone {
             match self.kind {
+                Kind::Codex => {}
                 Kind::Pi => remove_key(&s.dir.join("trust.json"), dir, &Value::Bool(true))?,
                 Kind::Gemini => remove_key(&s.dir.join("trustedFolders.json"), dir, &json!("TRUST_FOLDER"))?,
                 Kind::Cursor => {
@@ -520,6 +643,8 @@ impl Plugin {
             return Ok(false); // the harness isn't set up for this user (yet)
         }
         match self.kind {
+            // Nothing to install: the plugin attaches to Codex's own daemon.
+            Kind::Codex => Ok(false),
             Kind::Pi | Kind::Opencode => {
                 let (file, body) = match self.kind {
                     Kind::Pi => (s.dir.join("extensions/fleetlayer.ts"), PI_SHIM),
@@ -929,6 +1054,45 @@ async fn follow_shims(plugin: Arc<Plugin>, peer: Peer) {
     }
 }
 
+/// Follow Codex's app-server daemon: attach whenever it's running (a Codex TUI starts it), and say what changes.
+async fn follow_codex(plugin: Arc<Plugin>, peer: Peer) {
+    let Ok(s) = plugin.s() else { return };
+    let path = codex::socket(&s.dir);
+    let version = env!("CARGO_PKG_VERSION");
+    let mut said = None::<String>;
+    while !peer.is_closed() {
+        if path.exists() {
+            let (p, pe) = (plugin.clone(), peer.clone());
+            let r = plugin
+                .codex
+                .follow(&path, version, move |c| match c {
+                    codex::Change::Sessions => {
+                        pe.notify(ext::method::SESSIONS_CHANGED, &json!({}));
+                    }
+                    codex::Change::Prompt(t) => {
+                        let prompt = p.codex.threads.lock().expect("threads").get(&t).and_then(|x| x.waiting.clone());
+                        prompt_update(&pe, &t, prompt.map(|w| w.prompt));
+                    }
+                    codex::Change::Turn(t) => {
+                        let turn = p.codex.threads.lock().expect("threads").get(&t).and_then(|x| x.turn.clone());
+                        meta_update(&pe, &t, SessionMeta { turn, ..Default::default() });
+                    }
+                })
+                .await;
+            if let Err(e) = r {
+                // Logged once per kind of failure, not every few seconds while Codex isn't running.
+                if said.as_deref() != Some(e.as_str()) {
+                    tracing::info!("codex: {e}");
+                    said = Some(e);
+                }
+            }
+            plugin.codex.threads.lock().expect("threads").clear();
+            peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
 /// Listen for the hooks, and say when sessions start, end or change what they wait on.
 async fn follow_hooks(plugin: Arc<Plugin>, peer: Peer) {
     let Ok(s) = plugin.s() else { return };
@@ -1020,12 +1184,17 @@ impl Handler for Shared {
                         })
                         .unwrap_or_else(|| kind.default_dir(&home)),
                     state: files::state_dir(&home, kind.name()),
-                    program: config.program.unwrap_or_else(|| "opencode".into()),
+                    program: config
+                        .program
+                        .unwrap_or_else(|| (if kind == Kind::Codex { "codex" } else { "opencode" }).into()),
                     install: config.install.unwrap_or(true),
                     home,
                 };
                 if plugin.settings.set(settings).is_ok() {
-                    if kind == Kind::Cursor || kind == Kind::Gemini {
+                    if kind == Kind::Codex {
+                        let _ = files::make_private_dir(&plugin.s()?.state);
+                        tokio::spawn(follow_codex(plugin.clone(), peer.clone()));
+                    } else if kind == Kind::Cursor || kind == Kind::Gemini {
                         let s = plugin.s()?;
                         *plugin.tracker.lock().expect("tracker") = hooks::Tracker::load(&s.state.join("sessions.json"));
                         tokio::spawn(follow_hooks(plugin.clone(), peer.clone()));
@@ -1033,7 +1202,9 @@ impl Handler for Shared {
                         let _ = files::make_private_dir(&plugin.s()?.state);
                         tokio::spawn(follow_shims(plugin.clone(), peer.clone()));
                     }
-                    tokio::spawn(keep_installed(plugin.clone(), peer.clone()));
+                    if kind != Kind::Codex {
+                        tokio::spawn(keep_installed(plugin.clone(), peer.clone()));
+                    }
                 }
                 let meta = PluginMeta {
                     protocol: fleetlayer_protocol::PROTOCOL,
@@ -1046,8 +1217,10 @@ impl Handler for Shared {
                             locate: true,
                             list: true,
                             // pi's shim takes a person's words and answers its dialogs through pi's own API.
-                            say: kind == Kind::Pi,
-                            answer: kind == Kind::Pi,
+                            say: matches!(kind, Kind::Pi | Kind::Codex),
+                            answer: matches!(kind, Kind::Pi | Kind::Codex),
+                            // Codex: a start's thread is created through its daemon, then opened by its ID.
+                            create: kind == Kind::Codex,
                             capabilities: Some(kind.capabilities()),
                         }),
                         ..Default::default()
@@ -1088,7 +1261,7 @@ impl Handler for Shared {
                 let path = tokio::task::spawn_blocking(move || pl.transcript(&id))
                     .await
                     .map_err(|e| RpcError::internal(e.to_string()))??;
-                answer(&json!({"path": path, "format": transcript::FORMAT}))
+                answer(&json!({"path": path, "format": kind.transcript_format()}))
             }
             ext::method::HARNESS_TRANSCRIPTS => {
                 let pl = plugin.clone();
@@ -1112,6 +1285,17 @@ impl Handler for Shared {
                 let said = plugin.say(&r).await?;
                 tracing::info!(session = %r.session_id, done = %said.done, pictures = r.images.len(), "said as the person");
                 answer(&said)
+            }
+            ext::method::HARNESS_CREATE => {
+                let r: ext::HarnessCreate = params(p)?;
+                if kind != Kind::Codex || r.harness != kind.name() {
+                    return Err(RpcError::method_not_found(method));
+                }
+                plugin.codex_daemon().await.map_err(RpcError::refused)?;
+                let id =
+                    plugin.codex.create(&r.cwd, r.name.as_deref(), r.mcp.as_ref()).await.map_err(RpcError::refused)?;
+                tracing::info!(thread = %id, cwd = %r.cwd, mcp = r.mcp.is_some(), "created a Codex thread for a start");
+                answer(&ext::HarnessCreated { session_id: id })
             }
             ext::method::HARNESS_ANSWER => {
                 let r: ext::HarnessAnswer = params(p)?;
@@ -1162,6 +1346,7 @@ async fn main() {
                 prompts: Mutex::default(),
                 queues: Mutex::default(),
                 turns: Mutex::default(),
+                codex: Default::default(),
                 tracker: Mutex::default(),
                 problem: Mutex::default(),
             };
@@ -1258,6 +1443,7 @@ mod tests {
             prompts: Mutex::default(),
             queues: Mutex::default(),
             turns: Mutex::default(),
+            codex: Default::default(),
             tracker: Mutex::default(),
             problem: Mutex::default(),
         };
@@ -1265,6 +1451,7 @@ mod tests {
             home: home.into(),
             dir: home.join(match kind {
                 Kind::Pi => ".pi/agent",
+                Kind::Codex => ".codex",
                 Kind::Opencode => ".config/opencode",
                 Kind::Gemini => ".gemini",
                 Kind::Cursor => ".cursor",

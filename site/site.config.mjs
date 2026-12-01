@@ -74,7 +74,7 @@ export const pages = [
   { file: "plugins/summaries", group: "Plugins", label: "Summaries", description: "Get a one-liner, a paragraph and a page summarising each hour of every agent session, without reading transcripts." },
   { file: "plugins/pages", group: "Plugins", label: "Pages", description: "Set up and run the pages service: Markdown and images from plain folders, live updates and sign-in." },
   { file: "plugins/apps", group: "Plugins", label: "Apps", description: "Host small interactive apps your agents build, each on a subdomain of its own, behind the same sign-in as pages." },
-  { file: "plugins/harness", group: "Plugins", label: "pi, OpenCode, Gemini, Cursor", description: "What the harness plugins for pi, OpenCode, Gemini CLI and Cursor install, how they reach the agents, and where their transcripts come from." },
+  { file: "plugins/harness", group: "Plugins", label: "pi, Codex, OpenCode, Gemini, Cursor", description: "What the harness plugins for pi, Codex, OpenCode, Gemini CLI and Cursor install, how they reach the agents, and where their transcripts come from." },
   { file: "plugins/claude-auth-manager", group: "Plugins", label: "Claude accounts", description: "How the Claude accounts plugin works: the hub that holds your sign-ins, setup tokens delivered sealed, usage readings and the rotator." },
   { file: "plugins/signin", group: "Plugins", label: "Sign-in", description: "Set up and configure the sign-in service: clients, Google Workspace and other providers, groups as teams, forward-auth, signing out and keys." },
   { file: "plugins/shared-folders", group: "Plugins", label: "Folders", description: "Configure the shared folders tool: which folders, read or write, and what macOS asks for." },

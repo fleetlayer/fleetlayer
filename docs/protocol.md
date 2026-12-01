@@ -126,6 +126,20 @@ the agent's own API, so neither needs a session manager that types:
 |---|---|---|
 | `_fleetlayer.dev/harness/say` | `{sessionId, address?, text, images: [{path, mediaType}], messageId?}` | `{done: "said" \| "steered"}` |
 | `_fleetlayer.dev/harness/answer` | `{sessionId, address?, prompt, answers}` | `{}`; `-32015` when that prompt isn't showing any more |
+| `_fleetlayer.dev/harness/create` | `{harness, cwd, name?, mcp?: {command, args, env}}` | `{sessionId}`: the session a start then opens by its ID |
+
+`create: true` means a start creates the session through the agent's API before its tab opens, then opens the tab on
+it by its ID (Codex: a thread made through its daemon, opened with `codex resume <id>`), and joins the tab to it
+exactly. `mcp` is Fleetlayer's MCP server for that session, given where the agent starts it: its `env` carries
+`FLEETLAYER_SOCKET` and `FLEETLAYER_SESSION_ID`, a name the node makes for the start and keeps as another name of the
+session, which `fleetlayer mcp serve` gives as its caller (Codex starts it in its daemon, with none of the tab's
+environment). A node never adds its own MCP flags for such a harness.
+
+A harness session that names no address (Codex can't say which pane shows a thread) joins the session manager's
+unnamed session of the same harness only when nothing else could be meant: exactly one such unnamed session in the
+same folder, and exactly one session of that harness without an address there in the plugin's list. Otherwise both
+stay listed apart, since a wrong join would send a person's words to another agent. Such a session, with no session
+manager, takes its status from the harness plugin.
 
 For a say the node makes the same checks as for typing one (who may, the text, the pictures, written to the session's
 inbox first, whose files it passes), refuses it while a prompt shows, and passes the person's words exactly, with no

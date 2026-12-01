@@ -217,9 +217,11 @@ fn claim_tab(tab: &str) -> Result<Starting, RpcError> {
 /// Start a session here. `from` is who asked (`<tab>@<node>`, `person:<handle>`), or none for a shell on this node:
 /// the first prompt's turn is theirs.
 pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Result<SessionStarted, RpcError> {
-    let plan = plan(node, &spec).await?;
+    let mut plan = plan(node, &spec).await?;
     // Held until the session is listed (or the start gives up): a second start of this tab is refused meanwhile.
     let _starting = claim_tab(&plan.tab)?;
+    // Where the harness plugin creates sessions, the tab then opens on this one by its ID.
+    let created = create(node, &spec, &mut plan).await?;
     let manager = manager(node).await?;
     let peer = manager.peer().await.ok_or_else(|| RpcError::refused(format!("{} isn't running", manager.name())))?;
     // Trusting the folder comes last before opening (the agent reads it as it starts), and is taken back if the
@@ -248,10 +250,16 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
             });
         }
     };
-    let session_id = listed(node, manager.name(), &opened, &plan, &before, opened_at, changes)
+    let known = created.as_ref().map(|(id, _)| id.as_str());
+    let session_id = listed(node, manager.name(), &opened, &plan, &before, opened_at, changes, known)
         .await
         .or(opened.session_id.clone())
         .filter(|id| !id.starts_with('@'));
+    if let (Some((id, name)), Some(listed)) = (&created, &session_id)
+        && id == listed
+    {
+        node.registry.alias(name, id, &format!("start:{}", manager.name()));
+    }
     if let Some(e) = &opened.prompt_error {
         tracing::warn!(tab = %plan.tab, "the session started but its first prompt didn't go in: {e}");
     } else if let Some(prompt) = spec.prompt.clone()
@@ -321,17 +329,72 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
         return Err(RpcError::refused(format!("a session is already running in a tab named {tab} on {}", node.name)));
     }
     let cwd = check_dir(&cwd, &node.home)?;
-    let own = node.harnesses.get(&harness).map(|h| h.args.clone()).unwrap_or_default();
-    let mut args = agent_args(&harness, &own, &tab, spec.resume.as_deref())?;
-    let mut ours = model_args(&harness, spec.model.as_deref(), spec.effort.as_deref())?;
-    if node.mcp_server {
-        match harness.as_str() {
+    // A harness plugin that creates sessions (Codex) gives the session Fleetlayer's tools itself: a flag would make
+    // Codex leave its daemon, where nothing outside can reach it.
+    let creates = creator(node, &harness).await.is_some();
+    let args = build_args(node, &harness, &tab, spec.resume.as_deref(), spec, !creates)?;
+    Ok(Plan { tab, cwd, harness, args })
+}
+
+/// The agent's arguments: the node's own for the harness, then the model, the session's ID when it's resumed, and
+/// Fleetlayer's MCP server where `with_mcp`.
+fn build_args(
+    node: &Node,
+    harness: &str,
+    tab: &str,
+    resume: Option<&str>,
+    spec: &StartSpec,
+    with_mcp: bool,
+) -> Result<Vec<String>, RpcError> {
+    let own = node.harnesses.get(harness).map(|h| h.args.clone()).unwrap_or_default();
+    let mut args = agent_args(harness, &own, tab, resume)?;
+    let mut ours = model_args(harness, spec.model.as_deref(), spec.effort.as_deref())?;
+    if node.mcp_server && with_mcp {
+        match harness {
             "pi" => ours.extend(pi_mcp_args(&node.home, &cli_path())?),
             h => ours.extend(mcp_args(h, &cli_path())),
         }
     }
     args.splice(own.len()..own.len(), ours);
-    Ok(Plan { tab, cwd, harness, args })
+    Ok(args)
+}
+
+/// The harness plugin that creates sessions of `harness` through the agent's own API, if one runs.
+async fn creator(node: &Node, harness: &str) -> Option<fleetlayer_plugin::Peer> {
+    for p in &node.plugins {
+        let role = p.roles().await.harness;
+        if role.is_some_and(|r| r.create && r.harnesses.iter().any(|h| h == harness)) {
+            return p.peer().await;
+        }
+    }
+    None
+}
+
+/// A new session for this start, created by its harness plugin before the tab opens (Codex: a thread made through
+/// its daemon). Answers its ID, and the name its MCP server calls it by (`FLEETLAYER_SESSION_ID`), which becomes an
+/// alias of the ID once it's listed. `None` where no plugin creates sessions of the harness, or for a resume.
+async fn create(node: &Node, spec: &StartSpec, plan: &mut Plan) -> Result<Option<(String, String)>, RpcError> {
+    if spec.resume.is_some() {
+        return Ok(None);
+    }
+    let Some(peer) = creator(node, &plan.harness).await else { return Ok(None) };
+    let name = format!("@start-{}-{}", std::process::id(), jiff::Timestamp::now().as_nanosecond());
+    let mcp = node.mcp_server.then(|| {
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("FLEETLAYER_SESSION_ID".to_string(), name.clone());
+        env.insert("FLEETLAYER_SOCKET".to_string(), node.socket.to_string_lossy().into_owned());
+        for k in ["FLEETLAYER_INSTANCE", "XDG_RUNTIME_DIR", "FLEETLAYER_LEASES"] {
+            if let Some(v) = std::env::var(k).ok().filter(|v| !v.is_empty()) {
+                env.insert(k.to_string(), v);
+            }
+        }
+        ext::McpServer { command: cli_path(), args: vec!["mcp".into(), "serve".into()], env }
+    });
+    let req =
+        ext::HarnessCreate { harness: plan.harness.clone(), cwd: plan.cwd.clone(), name: Some(plan.tab.clone()), mcp };
+    let created: ext::HarnessCreated = peer.request_within(ext::method::HARNESS_CREATE, &req, secs(30)).await?;
+    plan.args = build_args(node, &plan.harness, &plan.tab, Some(&created.session_id), spec, false)?;
+    Ok(Some((created.session_id, name)))
 }
 
 /// The `fleetlayer` CLI beside this node's binary (a release installs them together), else the one on `PATH`.
@@ -618,6 +681,7 @@ async fn manager(node: &Node) -> Result<std::sync::Arc<crate::plugins::PluginHan
 /// The started session's ID, once the node lists it: at the address it opened at, or (before the session manager
 /// ties its pane to an ID) as the harness's new session with this tab's name in this folder, which the start then
 /// joins to the pane's record so it has both the session manager and the harness's channel at once.
+#[allow(clippy::too_many_arguments)]
 async fn listed(
     node: &Node,
     manager: &str,
@@ -626,8 +690,19 @@ async fn listed(
     before: &HashSet<String>,
     opened_at: jiff::Timestamp,
     mut changes: tokio::sync::broadcast::Receiver<crate::sessions::Change>,
+    known: Option<&str>,
 ) -> Option<String> {
     let find = || async {
+        // The session this start created: its pane is joined to it as soon as the harness lists it.
+        if let Some(id) = known {
+            let unnamed = ext::unnamed_session_id(&opened.address);
+            if node.registry.get(id).await.is_some_and(|s| s.manager.is_some())
+                || node.registry.join(manager, &unnamed, id).await
+            {
+                return Some(id.to_string());
+            }
+            return None;
+        }
         if let Some(id) = &opened.session_id
             && node.registry.get(id).await.is_some()
         {

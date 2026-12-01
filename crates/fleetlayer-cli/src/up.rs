@@ -381,6 +381,7 @@ pub struct SessionPlugins {
 /// The harnesses `fleetlayer-harness` speaks for: its name for each, the programs that run it, and a line for node.yaml.
 const HARNESSES: &[(&str, &[&str], &str)] = &[
     ("pi", &["pi"], "pi: messages through pi's own API, its transcripts and dialogs"),
+    ("codex", &["codex"], "Codex: through its app-server daemon, its status, approvals, messages and transcripts"),
     ("opencode", &["opencode"], "OpenCode: messages through its own API, its transcripts, permissions and questions"),
     ("gemini", &["gemini"], "Gemini CLI: its transcripts and permission prompts, from its hooks"),
     ("cursor", &["cursor-agent", "agent"], "Cursor's CLI: its transcripts, from its hooks"),
@@ -501,7 +502,7 @@ pub fn node_yaml_text(
         y.push_str(&format!(
             "  # {about} (docs/harnesses.md).\n  - name: {name}\n    command: fleetlayer-harness\n    args: [{name}]\n"
         ));
-        if *name == "opencode" {
+        if matches!(*name, "opencode" | "codex") {
             y.push_str(&format!("    config:\n      program: {}\n", yaml_str(&program.display().to_string())));
         }
     }
@@ -580,7 +581,7 @@ fn detect_sessions(want_summaries: bool) -> (SessionPlugins, Vec<String>) {
     if want_summaries && summaries.is_none() {
         skipped.push("summaries: needs Claude Code and fleetlayer-summaries".into());
     }
-    // pi, OpenCode, Gemini CLI, Cursor: added when installed; their absence isn't worth a line.
+    // pi, Codex, OpenCode, Gemini CLI, Cursor: added when installed; their absence isn't worth a line.
     let harness_bin = find_bin("fleetlayer-harness").is_ok();
     let mut harnesses = vec![];
     for (name, programs, _) in HARNESSES {
@@ -820,6 +821,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
             ("summaries", sessions.summaries.is_none()),
             ("pi", !sessions.harnesses.iter().any(|h| h.0 == "pi")),
             ("opencode", !sessions.harnesses.iter().any(|h| h.0 == "opencode")),
+            ("codex", !sessions.harnesses.iter().any(|h| h.0 == "codex")),
             ("gemini", !sessions.harnesses.iter().any(|h| h.0 == "gemini")),
             ("cursor", !sessions.harnesses.iter().any(|h| h.0 == "cursor")),
         ] {

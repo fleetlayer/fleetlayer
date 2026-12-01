@@ -55,6 +55,10 @@ pub mod method {
     /// Node → harness plugin: answer the prompt a session shows through the agent's own API. `HarnessAnswer` → `{}`;
     /// `-32015` when that prompt isn't showing any more. Asked only of a plugin whose harness role says `answer`.
     pub const HARNESS_ANSWER: &str = "_fleetlayer.dev/harness/answer";
+    /// Node → harness plugin, before a start: create the session through the agent's own API, so the tab opens on it
+    /// by its ID (Codex: a thread made through its daemon, opened with `codex resume <id>`). `HarnessCreate` →
+    /// `HarnessCreated`. Asked only of a plugin whose harness role says `create`.
+    pub const HARNESS_CREATE: &str = "_fleetlayer.dev/harness/create";
     /// Node → session manager: the command that streams one of its sessions' terminals in the terminal stream format
     /// (`docs/protocol.md`, "Terminals"). `TerminalCommandRequest` → `TerminalCommand`.
     pub const TERMINAL_COMMAND: &str = "_fleetlayer.dev/terminal/command";
@@ -284,6 +288,9 @@ pub struct HarnessRole {
     /// It answers `_fleetlayer.dev/harness/answer`: prompts are answered through the agent's API, not with keys.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answer: bool,
+    /// It answers `_fleetlayer.dev/harness/create`: a start creates the session first, then opens the tab on it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create: bool,
     /// What its agent supports, for every harness it speaks for: the node publishes each session's
     /// [`SessionCapabilities`] from this, less what its session manager or the node itself can't do. Absent: the node
     /// uses what it knows of the harness by name (Claude Code's terminal; the interrupt key for the others).
@@ -474,6 +481,38 @@ pub struct HarnessImage {
 #[serde(rename_all = "camelCase")]
 pub struct HarnessSaid {
     pub done: String,
+}
+
+/// `_fleetlayer.dev/harness/create`: a new session for a start, before its tab opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessCreate {
+    pub harness: String,
+    /// Absolute.
+    pub cwd: String,
+    /// The tab's name, given to the session where the agent keeps one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Fleetlayer's MCP server for this session, with the environment it needs (the agent may start it somewhere
+    /// that doesn't have the tab's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpServer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServer {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessCreated {
+    pub session_id: String,
 }
 
 /// `_fleetlayer.dev/harness/answer`

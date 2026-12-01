@@ -1,0 +1,818 @@
+//! Codex's app-server daemon. From 0.172 a plain `codex` TUI doesn't run its agent itself: it's a client of a shared
+//! per-user daemon on a Unix socket (`$CODEX_HOME/app-server-control/app-server-control.sock`, JSON-RPC in WebSocket
+//! text frames). The plugin attaches to that daemon as one more client, the way a second window would: it subscribes
+//! to the person's threads (`thread/resume`), sees their status, turns and the approvals they wait on (server
+//! requests, sent to every subscribed client; the first answer wins), and starts or steers a turn for the person
+//! (`turn/start`, `turn/steer`).
+//!
+//! Only a daemon of this Unix user is ever reached: the socket and the link to it must belong to us. That's within
+//! the node's trust boundary: any process of the user can open the same socket.
+//!
+//! The client answers only the server requests it understands (approvals and questions, when the person answers
+//! them through Fleetlayer) and never the others (a ChatGPT token refresh, a dynamic tool call): the first answer
+//! wins, so a wrong one from us would break the person's own client.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+
+/// The daemon's control socket for this user's Codex home (`$CODEX_HOME`, else `~/.codex`).
+pub fn socket(codex_home: &Path) -> PathBuf {
+    codex_home.join("app-server-control/app-server-control.sock")
+}
+
+/// Whether `path` (a link to the daemon's socket, and the socket it names) belongs to this Unix user: never attach
+/// to another user's daemon.
+pub fn ours(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let me = nix::unistd::Uid::current().as_raw();
+    let link = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let target = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if link.uid() != me || target.uid() != me {
+        return Err(format!("{} belongs to another user", path.display()));
+    }
+    Ok(())
+}
+
+/// Something the daemon sent that isn't an answer to us.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Incoming {
+    Notification {
+        method: String,
+        params: Value,
+    },
+    /// A request to the clients (an approval, a question): `id` is what the answer names.
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+}
+
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+
+/// A connection to the daemon. Dropping every clone ends it.
+#[derive(Clone)]
+pub struct Client {
+    out: mpsc::UnboundedSender<String>,
+    pending: Pending,
+    next: Arc<AtomicU64>,
+}
+
+impl Client {
+    /// Connect over the socket at `path`, initialise as a client that sees human approvals, and pass on everything
+    /// the daemon sends that isn't an answer.
+    pub async fn connect(path: &Path, version: &str) -> Result<(Client, mpsc::UnboundedReceiver<Incoming>), String> {
+        ours(path)?;
+        let stream =
+            tokio::net::UnixStream::connect(path).await.map_err(|e| format!("can't reach Codex's daemon: {e}"))?;
+        let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+            .await
+            .map_err(|e| format!("Codex's daemon didn't take a WebSocket: {e}"))?;
+        let (mut sink, mut source) = ws.split();
+        let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let pending: Pending = Arc::default();
+        tokio::spawn(async move {
+            while let Some(text) = out_rx.recv().await {
+                if sink.send(Message::text(text)).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let p = pending.clone();
+        tokio::spawn(async move {
+            while let Some(Ok(msg)) = source.next().await {
+                let text = match msg {
+                    Message::Text(t) => t.to_string(),
+                    Message::Close(_) => break,
+                    _ => continue,
+                };
+                let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                route(v, &p, &in_tx);
+            }
+            // Gone: whoever waits on an answer is told.
+            for (_, tx) in p.lock().expect("pending").drain() {
+                let _ = tx.send(Err("Codex's daemon closed the connection".into()));
+            }
+        });
+        let client = Client { out, pending, next: Arc::new(AtomicU64::new(1)) };
+        let init = json!({
+            "clientInfo": {"name": "fleetlayer", "title": "Fleetlayer", "version": version},
+            // Human approvals (a command the person must allow) reach only the clients that say they show them: the
+            // person answers them through Fleetlayer as in the terminal.
+            "capabilities": {"experimentalApi": true, "requiredHumanApproval": true},
+        });
+        client.call("initialize", init).await?;
+        client.notify("initialized", json!({}));
+        Ok((client, in_rx))
+    }
+
+    /// A request, and its answer (or the daemon's error, in a sentence).
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().expect("pending").insert(id, tx);
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+        if self.out.send(line).is_err() {
+            self.pending.lock().expect("pending").remove(&id);
+            return Err("Codex's daemon closed the connection".into());
+        }
+        match tokio::time::timeout(Duration::from_secs(15), rx).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err("Codex's daemon closed the connection".into()),
+            Err(_) => {
+                self.pending.lock().expect("pending").remove(&id);
+                Err(format!("Codex's daemon didn't answer {method} within 15 seconds"))
+            }
+        }
+    }
+
+    pub fn notify(&self, method: &str, params: Value) {
+        let _ = self.out.send(json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string());
+    }
+
+    /// Answer a request the daemon sent.
+    pub fn respond(&self, id: &Value, result: Value) -> Result<(), String> {
+        let line = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
+        self.out.send(line).map_err(|_| "Codex's daemon closed the connection".to_string())
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.out.is_closed()
+    }
+}
+
+fn route(v: Value, pending: &Pending, incoming: &mpsc::UnboundedSender<Incoming>) {
+    let method = v.get("method").and_then(Value::as_str).map(str::to_string);
+    match (v.get("id"), method) {
+        // An answer to us.
+        (Some(id), None) => {
+            let Some(id) = id.as_u64() else { return };
+            let Some(tx) = pending.lock().expect("pending").remove(&id) else { return };
+            let r = match v.get("error") {
+                Some(e) => Err(e.get("message").and_then(Value::as_str).unwrap_or("an error").to_string()),
+                None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
+            };
+            let _ = tx.send(r);
+        }
+        (Some(id), Some(method)) => {
+            let params = v.get("params").cloned().unwrap_or(Value::Null);
+            let _ = incoming.send(Incoming::Request { id: id.clone(), method, params });
+        }
+        (None, Some(method)) => {
+            let params = v.get("params").cloned().unwrap_or(Value::Null);
+            let _ = incoming.send(Incoming::Notification { method, params });
+        }
+        (None, None) => {}
+    }
+}
+
+/// The input of a turn: the person's words, then each picture by its path.
+pub fn input(text: &str, images: &[String]) -> Value {
+    let mut items = vec![json!({"type": "text", "text": text, "text_elements": []})];
+    items.extend(images.iter().map(|p| json!({"type": "localImage", "path": p})));
+    Value::Array(items)
+}
+
+// ---------------------------------------------------------------- following the person's threads
+
+use fleetlayer_protocol::ext::{
+    self, BlockedPrompt, PromptKind, PromptOption, PromptQuestion, PromptTool, Status, Turn, TurnCause,
+};
+
+/// How long a thread with nothing happening stays listed: the daemon keeps threads loaded after their TUI closes.
+const QUIET_FOR: Duration = Duration::from_secs(12 * 3600);
+
+/// The prefix of the message IDs this plugin gives the turns it starts, so their user message isn't taken for the
+/// person typing.
+const OURS: &str = "fleetlayer-";
+
+/// What the plugin knows of one of the person's threads.
+#[derive(Debug, Clone)]
+pub struct Thread {
+    pub cwd: Option<String>,
+    pub name: Option<String>,
+    /// Its rollout file, as the daemon names it.
+    pub path: Option<String>,
+    pub status: Status,
+    /// The turn running now, which a steer names.
+    pub turn_id: Option<String>,
+    /// What it waits on: the daemon's request (its ID and method, to answer it) and the prompt it shows as.
+    pub waiting: Option<Waiting>,
+    pub turn: Option<Turn>,
+    pub last: std::time::Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct Waiting {
+    pub request: Value,
+    pub method: String,
+    pub params: Value,
+    pub prompt: BlockedPrompt,
+}
+
+/// What changed, for the plugin to report.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// Threads came or went, or a status changed: list again.
+    Sessions,
+    Prompt(String),
+    Turn(String),
+}
+
+#[derive(Default)]
+pub struct Follower {
+    pub threads: Mutex<HashMap<String, Thread>>,
+    client: Mutex<Option<Client>>,
+}
+
+impl Follower {
+    fn client(&self) -> Result<Client, String> {
+        self.client
+            .lock()
+            .expect("client")
+            .clone()
+            .filter(|c| !c.is_closed())
+            .ok_or_else(|| "Fleetlayer isn't attached to Codex's daemon now".to_string())
+    }
+
+    /// The threads worth listing: something happened lately, or one waits on the person.
+    pub fn listed(&self) -> Vec<(String, Thread)> {
+        let threads = self.threads.lock().expect("threads");
+        let mut out: Vec<(String, Thread)> = threads
+            .iter()
+            .filter(|(_, t)| t.waiting.is_some() || t.status == Status::Working || t.last.elapsed() < QUIET_FOR)
+            .map(|(id, t)| (id.clone(), t.clone()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// The person's words (and pictures) into a thread: a new turn when it's idle, steered into the running one when
+    /// it works. `said` or `steered`.
+    pub async fn say(&self, thread: &str, text: &str, images: &[String], id: Option<&str>) -> Result<String, String> {
+        let client = self.client()?;
+        let running = {
+            let threads = self.threads.lock().expect("threads");
+            let t = threads.get(thread).ok_or_else(|| format!("Codex has no thread {thread} here"))?;
+            if t.waiting.is_some() {
+                return Err("Codex is waiting on an answer in this thread: answer it first".into());
+            }
+            t.turn_id.clone()
+        };
+        let client_id = format!("{OURS}{}", id.unwrap_or("message"));
+        if let Some(turn) = running {
+            let steer = json!({"threadId": thread, "expectedTurnId": turn, "input": input(text, images),
+                "clientUserMessageId": client_id});
+            if client.call("turn/steer", steer).await.is_ok() {
+                return Ok("steered".into());
+            }
+            // The turn ended meanwhile: a new one takes it.
+        }
+        let start = json!({"threadId": thread, "input": input(text, images), "clientUserMessageId": client_id});
+        client.call("turn/start", start).await?;
+        Ok("said".into())
+    }
+
+    /// Whether it's attached to the daemon now.
+    pub fn attached(&self) -> bool {
+        self.client().is_ok()
+    }
+
+    /// A new thread in `cwd` for a start, named after the tab, with Fleetlayer's MCP server in its config. Codex then
+    /// opens it with `codex resume <id>`. A thread with no turn yet has no rollout to resume from; naming it writes
+    /// one.
+    pub async fn create(&self, cwd: &str, name: Option<&str>, mcp: Option<&ext::McpServer>) -> Result<String, String> {
+        let client = self.client()?;
+        let mut params = json!({"cwd": cwd});
+        if let Some(m) = mcp {
+            params["config"] =
+                json!({"mcp_servers": {"fleetlayer": {"command": m.command, "args": m.args, "env": m.env}}});
+        }
+        let r = client.call("thread/start", params).await?;
+        let id = r["thread"]["id"].as_str().ok_or("Codex's daemon answered thread/start without a thread")?.to_string();
+        if let Some(name) = name {
+            client.call("thread/name/set", json!({"threadId": id, "name": name})).await?;
+        }
+        // Followed at once, so the start finds it listed without waiting for the next look.
+        self.attach_new(&client).await;
+        Ok(id)
+    }
+
+    /// Answer the prompt `prompt` showing in `thread`. `Err(None)`: that prompt isn't showing any more.
+    pub fn answer(&self, thread: &str, prompt: &str, answers: &[ext::PromptAnswer]) -> Result<(), Option<String>> {
+        let client = self.client().map_err(Some)?;
+        let w = {
+            let threads = self.threads.lock().expect("threads");
+            threads.get(thread).and_then(|t| t.waiting.clone()).filter(|w| w.prompt.id == prompt).ok_or(None)?
+        };
+        let result = decision(&w, answers).map_err(Some)?;
+        client.respond(&w.request, result).map_err(Some)?;
+        if let Some(t) = self.threads.lock().expect("threads").get_mut(thread) {
+            t.waiting = None;
+        }
+        Ok(())
+    }
+
+    /// Attach to the daemon at `path` and follow its threads until the connection ends.
+    pub async fn follow(&self, path: &Path, version: &str, mut changed: impl FnMut(Change)) -> Result<(), String> {
+        let (client, mut incoming) = Client::connect(path, version).await?;
+        *self.client.lock().expect("client") = Some(client.clone());
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    if client.is_closed() {
+                        return Err("Codex's daemon closed the connection".into());
+                    }
+                    if self.attach_new(&client).await {
+                        changed(Change::Sessions);
+                    }
+                }
+                msg = incoming.recv() => {
+                    let Some(msg) = msg else { return Err("Codex's daemon closed the connection".into()) };
+                    for c in self.take(msg) {
+                        changed(c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Subscribe to the loaded threads not followed yet. A thread that has had no turn has no rollout and can't be
+    /// subscribed to yet: it's tried again on the next tick. True when the set changed.
+    async fn attach_new(&self, client: &Client) -> bool {
+        let Ok(list) = client.call("thread/loaded/list", json!({})).await else { return false };
+        let loaded: Vec<String> =
+            list["data"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        let mut changed = false;
+        {
+            let mut threads = self.threads.lock().expect("threads");
+            let before = threads.len();
+            threads.retain(|id, _| loaded.contains(id));
+            changed |= threads.len() != before;
+        }
+        for id in loaded {
+            if self.threads.lock().expect("threads").contains_key(&id) {
+                continue;
+            }
+            let Ok(r) = client.call("thread/resume", json!({"threadId": id, "excludeTurns": true})).await else {
+                continue;
+            };
+            let thread = &r["thread"];
+            let updated = thread["updatedAt"].as_i64().unwrap_or(0);
+            let age = jiff::Timestamp::now().as_second().saturating_sub(updated).max(0) as u64;
+            let last =
+                std::time::Instant::now().checked_sub(Duration::from_secs(age)).unwrap_or_else(std::time::Instant::now);
+            let t = Thread {
+                cwd: r["cwd"].as_str().or(thread["cwd"].as_str()).map(str::to_string),
+                path: thread["path"].as_str().map(str::to_string),
+                name: thread["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string),
+                status: status_of(&thread["status"]),
+                turn_id: None,
+                waiting: None,
+                turn: None,
+                last,
+            };
+            self.threads.lock().expect("threads").insert(id, t);
+            changed = true;
+        }
+        changed
+    }
+
+    /// What one message from the daemon changes.
+    fn take(&self, msg: Incoming) -> Vec<Change> {
+        let mut threads = self.threads.lock().expect("threads");
+        match msg {
+            Incoming::Request { id, method, params } => {
+                let Some(thread) = params["threadId"].as_str().map(str::to_string) else { return vec![] };
+                let Some(t) = threads.get_mut(&thread) else { return vec![] };
+                let Some(prompt) = prompt_of(&id, &method, &params) else { return vec![] };
+                t.waiting = Some(Waiting { request: id, method, params, prompt });
+                t.last = std::time::Instant::now();
+                vec![Change::Prompt(thread)]
+            }
+            Incoming::Notification { method, params } => {
+                let Some(thread) = params["threadId"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| params["thread"]["id"].as_str().map(str::to_string))
+                else {
+                    return vec![];
+                };
+                if method == "thread/started" {
+                    return vec![Change::Sessions]; // picked up on the next tick, once it can be subscribed to
+                }
+                let Some(t) = threads.get_mut(&thread) else { return vec![] };
+                t.last = std::time::Instant::now();
+                match method.as_str() {
+                    "turn/started" => {
+                        t.turn_id = params["turn"]["id"].as_str().map(str::to_string);
+                        vec![]
+                    }
+                    "turn/completed" => {
+                        t.turn_id = None;
+                        vec![]
+                    }
+                    "thread/status/changed" => {
+                        let s = status_of(&params["status"]);
+                        if s == t.status {
+                            return vec![];
+                        }
+                        t.status = s;
+                        vec![Change::Sessions]
+                    }
+                    "serverRequest/resolved" => {
+                        let same = t.waiting.as_ref().is_some_and(|w| w.request == params["requestId"]);
+                        if !same {
+                            return vec![];
+                        }
+                        t.waiting = None;
+                        vec![Change::Prompt(thread)]
+                    }
+                    "thread/name/updated" => {
+                        t.name = params["name"].as_str().or(params["threadName"].as_str()).map(str::to_string);
+                        vec![Change::Sessions]
+                    }
+                    // A user message the person typed (in the TUI or another client), not one of ours.
+                    "item/started" if params["item"]["type"] == "userMessage" => {
+                        let ours = params["item"]["clientId"].as_str().is_some_and(|c| c.starts_with(OURS));
+                        if ours {
+                            return vec![];
+                        }
+                        let at = jiff::Timestamp::now();
+                        t.turn = Some(Turn { cause: TurnCause::Person, at, from: None, detail: Some("typed".into()) });
+                        vec![Change::Turn(thread)]
+                    }
+                    _ => vec![],
+                }
+            }
+        }
+    }
+}
+
+fn status_of(v: &Value) -> Status {
+    match v["type"].as_str() {
+        Some("idle") => Status::Idle,
+        Some("active") => {
+            let waiting = v["activeFlags"].as_array().is_some_and(|f| !f.is_empty());
+            if waiting { Status::Blocked } else { Status::Working }
+        }
+        _ => Status::Unknown,
+    }
+}
+
+/// A command's or a file change's choices: the two the TUI always offers (its others, such as "don't ask again", depend
+/// on the request, so they're left to the TUI).
+const APPROVE: [&str; 2] = ["Yes", "No"];
+
+/// A request from the daemon as a prompt the person can answer, or `None` for one that isn't for the person.
+fn prompt_of(id: &Value, method: &str, params: &Value) -> Option<BlockedPrompt> {
+    let pid = format!(
+        "codex-{}",
+        match id {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        }
+    );
+    let options = |labels: &[&str]| -> Vec<PromptOption> {
+        labels
+            .iter()
+            .enumerate()
+            .map(|(i, l)| PromptOption { n: i as u32 + 1, label: (*l).into(), description: None })
+            .collect()
+    };
+    let base = |kind, tool, questions, opts: Vec<PromptOption>| BlockedPrompt {
+        id: pid.clone(),
+        kind,
+        at: jiff::Timestamp::now(),
+        source: "hook".into(),
+        questions,
+        tool,
+        plan: None,
+        options_from: (!opts.is_empty()).then(|| "hook".to_string()),
+        options: opts,
+        asked_by: None,
+        warning: None,
+        tool_use_id: None,
+    };
+    let reason = params["reason"].as_str().unwrap_or("").to_string();
+    match method {
+        "item/commandExecution/requestApproval" => {
+            let input = json!({"command": params["command"], "description": reason, "cwd": params["cwd"]});
+            Some(base(
+                PromptKind::Permission,
+                Some(PromptTool { name: "shell".into(), input }),
+                vec![],
+                options(&APPROVE),
+            ))
+        }
+        "item/fileChange/requestApproval" => {
+            let input = json!({"description": reason, "path": params["grantRoot"]});
+            Some(base(
+                PromptKind::Permission,
+                Some(PromptTool { name: "apply_patch".into(), input }),
+                vec![],
+                options(&APPROVE),
+            ))
+        }
+        // Wider permissions: shown, answered in Codex (what's granted is a profile, not a choice).
+        "item/permissions/requestApproval" => {
+            let input = json!({"description": reason, "permissions": params["permissions"]});
+            Some(base(PromptKind::Permission, Some(PromptTool { name: "permissions".into(), input }), vec![], vec![]))
+        }
+        "item/tool/requestUserInput" => {
+            let questions = params["questions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|q| {
+                    let labels: Vec<&str> =
+                        q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str()).collect();
+                    let mut opts: Vec<PromptOption> = labels
+                        .iter()
+                        .zip(q["options"].as_array().into_iter().flatten())
+                        .enumerate()
+                        .map(|(i, (l, o))| PromptOption {
+                            n: i as u32 + 1,
+                            label: (*l).into(),
+                            description: o["description"].as_str().filter(|d| !d.is_empty()).map(str::to_string),
+                        })
+                        .collect();
+                    // Free text: Codex's "other", or a question with no options at all.
+                    let free = q["isOther"].as_bool().unwrap_or(false) || opts.is_empty();
+                    let other = free.then(|| {
+                        let n = opts.len() as u32 + 1;
+                        opts.push(PromptOption { n, label: "Type something".into(), description: None });
+                        n
+                    });
+                    PromptQuestion {
+                        header: q["header"].as_str().unwrap_or("").into(),
+                        question: q["question"].as_str().unwrap_or("").into(),
+                        multi_select: false,
+                        options: opts,
+                        other,
+                    }
+                })
+                .collect();
+            Some(base(PromptKind::Question, None, questions, vec![]))
+        }
+        "mcpServer/elicitation/request" => {
+            let server = params["serverName"].as_str().unwrap_or("an MCP server");
+            let q = PromptQuestion {
+                header: String::new(),
+                question: format!("{server} asks for input: answer it in Codex"),
+                multi_select: false,
+                options: vec![],
+                other: None,
+            };
+            Some(base(PromptKind::Question, None, vec![q], vec![]))
+        }
+        // Not for the person (a token refresh, a dynamic tool call): never shown, never answered.
+        _ => None,
+    }
+}
+
+/// The daemon's answer for a prompt the person answered.
+fn decision(w: &Waiting, answers: &[ext::PromptAnswer]) -> Result<Value, String> {
+    let pick = |a: &ext::PromptAnswer| a.pick.or_else(|| a.picks.first().copied());
+    match w.method.as_str() {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            let d = match answers.first().and_then(pick) {
+                Some(1) => "accept",
+                Some(2) => "decline",
+                _ => return Err("pick 1 (Yes) or 2 (No)".into()),
+            };
+            Ok(json!({"decision": d}))
+        }
+        "item/tool/requestUserInput" => {
+            let questions: Vec<&Value> = w.params["questions"].as_array().into_iter().flatten().collect();
+            if answers.len() != questions.len() {
+                return Err(format!("this takes {} answers, one per question", questions.len()));
+            }
+            let mut out = serde_json::Map::new();
+            for ((q, a), shown) in questions.iter().zip(answers).zip(&w.prompt.questions) {
+                let qid = q["id"].as_str().unwrap_or("").to_string();
+                let value = match (pick(a), &a.text) {
+                    (_, Some(text)) if shown.other.is_some() => text.clone(),
+                    (Some(n), None) if Some(n) != shown.other => shown
+                        .options
+                        .iter()
+                        .find(|o| o.n == n)
+                        .map(|o| o.label.clone())
+                        .ok_or_else(|| format!("question {qid} has no option {n}"))?,
+                    _ => return Err(format!("question {qid} takes one of its options or, where offered, text")),
+                };
+                out.insert(qid, json!({"answers": [value]}));
+            }
+            Ok(json!({"answers": out}))
+        }
+        _ => Err("this one is answered in Codex".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A daemon for tests: answers initialize and records what it's sent, then sends one approval request.
+    async fn fake_daemon(dir: &Path) -> (PathBuf, mpsc::UnboundedReceiver<Value>) {
+        let path = dir.join("app-server-control.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let (seen_tx, seen) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut sink, mut source) = ws.split();
+            while let Some(Ok(Message::Text(t))) = source.next().await {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                let _ = seen_tx.send(v.clone());
+                match v["method"].as_str() {
+                    Some("initialize") => {
+                        let answer = json!({"id": v["id"], "result": {"userAgent": "codex"}});
+                        sink.send(Message::text(answer.to_string())).await.unwrap();
+                        let ask = json!({"id": 0, "method": "item/commandExecution/requestApproval",
+                            "params": {"threadId": "t1", "turnId": "u1", "itemId": "i1", "command": "rm -rf build", "startedAtMs": 1}});
+                        sink.send(Message::text(ask.to_string())).await.unwrap();
+                        let refresh = json!({"id": 1, "method": "account/chatgptAuthTokens/refresh", "params": {}});
+                        sink.send(Message::text(refresh.to_string())).await.unwrap();
+                    }
+                    Some("thread/loaded/list") => {
+                        let answer = json!({"id": v["id"], "result": {"data": ["t1"]}});
+                        sink.send(Message::text(answer.to_string())).await.unwrap();
+                    }
+                    Some("turn/steer") => {
+                        let answer = json!({"id": v["id"], "error": {"code": -32600, "message": "no turn is running"}});
+                        sink.send(Message::text(answer.to_string())).await.unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        (path, seen)
+    }
+
+    #[tokio::test]
+    async fn attaches_calls_and_answers_what_it_understands() {
+        let d = tempfile::tempdir().unwrap();
+        let (path, mut seen) = fake_daemon(d.path()).await;
+        let (client, mut incoming) = Client::connect(&path, "0.0.0").await.unwrap();
+        let init = seen.recv().await.unwrap();
+        assert_eq!(init["params"]["capabilities"]["requiredHumanApproval"], true, "human approvals reach it");
+        assert_eq!(seen.recv().await.unwrap()["method"], "initialized");
+        assert_eq!(client.call("thread/loaded/list", json!({})).await.unwrap()["data"][0], "t1");
+        assert_eq!(client.call("turn/steer", json!({})).await.unwrap_err(), "no turn is running");
+        // The daemon's requests come through as such; answering one names its ID.
+        let Incoming::Request { id, method, params } = incoming.recv().await.unwrap() else { panic!() };
+        assert_eq!(
+            (method.as_str(), params["command"].as_str()),
+            ("item/commandExecution/requestApproval", Some("rm -rf build"))
+        );
+        client.respond(&id, json!({"decision": "accept"})).unwrap();
+        // Skip the calls above, then the answer.
+        let answer = loop {
+            let v = seen.recv().await.unwrap();
+            if v.get("result").is_some() {
+                break v;
+            }
+        };
+        assert_eq!((answer["id"].as_i64(), answer["result"]["decision"].as_str()), (Some(0), Some("accept")));
+    }
+
+    #[test]
+    fn a_daemon_of_another_user_is_never_reached() {
+        let d = tempfile::tempdir().unwrap();
+        let mine = d.path().join("s");
+        std::fs::write(&mine, "").unwrap();
+        assert!(ours(&mine).is_ok());
+        // /etc/passwd belongs to root, not to whoever runs the tests (unless that's root).
+        if nix::unistd::Uid::current().is_root() {
+            return;
+        }
+        let theirs = d.path().join("link");
+        std::os::unix::fs::symlink("/etc/passwd", &theirs).unwrap();
+        assert!(ours(&theirs).unwrap_err().contains("another user"));
+    }
+
+    #[test]
+    fn a_turns_input_is_the_words_then_each_picture() {
+        let v = input("look", &["/inbox/a.png".into()]);
+        assert_eq!(v[0], json!({"type": "text", "text": "look", "text_elements": []}));
+        assert_eq!(v[1], json!({"type": "localImage", "path": "/inbox/a.png"}));
+    }
+
+    fn ask(method: &str, params: Value) -> Waiting {
+        let id = json!(7);
+        let prompt = prompt_of(&id, method, &params).unwrap();
+        Waiting { request: id, method: method.into(), params, prompt }
+    }
+
+    fn pick(n: u32) -> ext::PromptAnswer {
+        ext::PromptAnswer { pick: Some(n), picks: vec![], text: None }
+    }
+
+    #[test]
+    fn a_command_approval_shows_its_command_and_the_choices_the_tui_always_has() {
+        let w = ask(
+            "item/commandExecution/requestApproval",
+            json!({"threadId": "t", "command": "rm -rf build", "reason": "clean"}),
+        );
+        assert_eq!((w.prompt.kind, w.prompt.id.as_str()), (PromptKind::Permission, "codex-7"));
+        assert_eq!(w.prompt.tool.as_ref().unwrap().input["command"], "rm -rf build");
+        assert_eq!(w.prompt.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), APPROVE);
+        assert_eq!(decision(&w, &[pick(1)]).unwrap(), json!({"decision": "accept"}));
+        assert_eq!(decision(&w, &[pick(2)]).unwrap(), json!({"decision": "decline"}));
+        assert!(decision(&w, &[pick(3)]).is_err(), "never a wrong answer");
+    }
+
+    #[test]
+    fn a_question_takes_its_options_and_text_where_codex_offers_it() {
+        let w = ask(
+            "item/tool/requestUserInput",
+            json!({"threadId": "t", "questions": [
+            {"id": "colour", "header": "Colour", "question": "Which?", "options": [{"label": "Red", "description": ""}, {"label": "Blue", "description": "b"}]},
+            {"id": "name", "header": "", "question": "Its name?", "isOther": true}]}),
+        );
+        let q = &w.prompt.questions;
+        assert_eq!((q[0].options.len(), q[0].other, q[1].other), (2, None, Some(1)));
+        let text = ext::PromptAnswer { pick: None, picks: vec![], text: Some("Rex".into()) };
+        assert_eq!(
+            decision(&w, &[pick(2), text.clone()]).unwrap(),
+            json!({"answers": {"colour": {"answers": ["Blue"]}, "name": {"answers": ["Rex"]}}})
+        );
+        assert!(decision(&w, &[text.clone(), text]).is_err(), "no text where it isn't offered");
+        assert!(decision(&w, &[pick(2)]).is_err(), "one answer per question");
+    }
+
+    #[test]
+    fn requests_that_arent_for_the_person_are_never_shown() {
+        assert!(prompt_of(&json!(1), "account/chatgptAuthTokens/refresh", &json!({})).is_none());
+        assert!(prompt_of(&json!(1), "item/tool/call", &json!({})).is_none());
+        let p = ask("item/permissions/requestApproval", json!({"threadId": "t", "reason": "network"}));
+        assert!(p.prompt.options.is_empty() && decision(&p, &[pick(1)]).is_err(), "shown, answered in Codex");
+    }
+
+    #[test]
+    fn a_threads_status_turn_and_prompt_follow_the_daemon() {
+        let f = Follower::default();
+        let t = Thread {
+            cwd: None,
+            name: None,
+            path: None,
+            status: Status::Idle,
+            turn_id: None,
+            waiting: None,
+            turn: None,
+            last: std::time::Instant::now(),
+        };
+        f.threads.lock().unwrap().insert("t".into(), t);
+        let n = |method: &str, params: Value| Incoming::Notification { method: method.into(), params };
+        assert_eq!(
+            f.take(n(
+                "thread/status/changed",
+                json!({"threadId": "t", "status": {"type": "active", "activeFlags": []}})
+            )),
+            [Change::Sessions]
+        );
+        f.take(n("turn/started", json!({"threadId": "t", "turn": {"id": "u1"}})));
+        assert_eq!(f.threads.lock().unwrap()["t"].turn_id.as_deref(), Some("u1"));
+        // The person typed in the TUI: their turn. One of ours: not.
+        assert_eq!(
+            f.take(n("item/started", json!({"threadId": "t", "item": {"type": "userMessage", "clientId": null}}))),
+            [Change::Turn("t".into())]
+        );
+        assert!(
+            f.take(n(
+                "item/started",
+                json!({"threadId": "t", "item": {"type": "userMessage", "clientId": "fleetlayer-m1"}})
+            ))
+            .is_empty()
+        );
+        let req = Incoming::Request {
+            id: json!(3),
+            method: "item/commandExecution/requestApproval".into(),
+            params: json!({"threadId": "t", "command": "ls"}),
+        };
+        assert_eq!(f.take(req), [Change::Prompt("t".into())]);
+        // Answered elsewhere first (the TUI): the prompt goes.
+        assert!(
+            f.take(n("serverRequest/resolved", json!({"threadId": "t", "requestId": 4}))).is_empty(),
+            "another request"
+        );
+        assert_eq!(
+            f.take(n("serverRequest/resolved", json!({"threadId": "t", "requestId": 3}))),
+            [Change::Prompt("t".into())]
+        );
+        assert!(f.threads.lock().unwrap()["t"].waiting.is_none());
+        f.take(n("turn/completed", json!({"threadId": "t", "turn": {"id": "u1"}})));
+        assert!(f.threads.lock().unwrap()["t"].turn_id.is_none());
+    }
+}

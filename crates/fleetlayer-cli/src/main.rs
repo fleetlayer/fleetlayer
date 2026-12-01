@@ -1594,7 +1594,9 @@ fn endpoint_settings(e: &Value) -> Vec<String> {
 fn caller() -> Value {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     json!({
-        "sessionId": env("CLAUDE_CODE_SESSION_ID"),
+        // Claude Code's own, or the one the node gave a session it started where the agent passes none (Codex's MCP
+        // servers run in its daemon, with no trace of the tab).
+        "sessionId": env("CLAUDE_CODE_SESSION_ID").or_else(|| env("FLEETLAYER_SESSION_ID")),
         "address": env("FLEETLAYER_SESSION_ADDRESS").or_else(|| env("HERDR_PANE_ID")),
     })
 }

@@ -23,6 +23,15 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Codex at Claude Code's depth.** A new plugin, `fleetlayer-harness codex` (added by `fleetlayer up` where Codex is
+  installed), attaches to Codex 0.172's own app-server daemon: each Codex session shows its status and what it waits
+  on (a command or file change to approve, Yes or No, or a question with its options), answered from the
+  phone, a page or `fleetlayer session answer`, whichever answers first, Fleetlayer or the TUI, winning. A person's
+  message (with pictures) and other sessions' messages go in through Codex's API, steered into a running turn. A
+  prompt typed in the TUI counts as the person's, and the conversation is Codex's own rollout. Sessions Fleetlayer
+  starts are created through the daemon and opened by their ID, with Fleetlayer's MCP tools; ones started by hand are
+  tied to their tab when that's unambiguous.
+
 - **The agent sees who is speaking.** In a session on a machine that isn't the speaker's own (a team's or a company's
   node, a colleague's machine), a person's message starts with a line naming them: `From Dana Scully (the Fleetlayer
   app): …`, or `(a page's chat)`, or the dashboard's token name. It can't be left out, so nobody's words pass for the
