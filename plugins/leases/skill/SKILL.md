@@ -11,14 +11,26 @@ authority (a plugin on an always-on node) keeps them all, and `fleetlayer lease`
 ## Take a slot before heavy work
 
 Before a big compile, a full test run, an image build or anything else that loads a shared machine, take a slot of
-its kind and release it when you're done:
+its kind for exactly that command:
 
 ```sh
 fleetlayer lease list                  # the kinds there are, who holds and who waits
-id=$(fleetlayer lease acquire build-server --reason "full test run for the billing change" --wait)
-# … the heavy work …
+fleetlayer lease run build-server --reason "full test run for the billing change" -- cargo test --workspace
+```
+
+`lease run` waits its turn, runs the command, and releases the slot when the command ends, however it ends (an error,
+Ctrl-C, a kill), passing its exit code through. It's the default for one-shot work: nothing to remember, and no slot
+left held after it (a held, unused slot holds up everyone behind it). Use `acquire` and `release` only when the lease
+must span several commands or outlive one:
+
+```sh
+id=$(fleetlayer --json lease acquire build-server --reason "release build and image" --wait | tail -1 | jq .id)
+# … several heavy commands …
 fleetlayer lease release "$id"
 ```
+
+Never read a lease's ID from `acquire`'s words: take it from its standard output (or `--json`). You can release only
+your own leases.
 
 - `--wait` waits your turn, first come first served, and says where you are in line. Without it, `acquire` fails at
   once when every slot is taken and names who holds them. If the authority can't be reached for a moment, `--wait`

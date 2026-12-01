@@ -85,6 +85,27 @@ pub enum LeaseCommand {
         #[command(flatten)]
         at: At,
     },
+    /// Run a command holding a lease, and release it when the command ends, however it ends (its exit, a failure, a
+    /// signal), passing its exit code through: `fleetlayer lease run build-server -- cargo test`. The way to take a
+    /// lease for one-shot work: nothing to release, and no lease left held after it.
+    Run {
+        /// The kind of lease.
+        kind: String,
+        /// What it's for, in one line (default: the command).
+        #[arg(long)]
+        reason: Option<String>,
+        /// Another kind that would do as well (repeat for more).
+        #[arg(long = "or", value_name = "KIND")]
+        or: Vec<String>,
+        /// Its limit: 30m, 2h (at most the kind's max_ttl; default the kind's ttl).
+        #[arg(long)]
+        ttl: Option<String>,
+        #[command(flatten)]
+        at: At,
+        /// The command and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
     /// Keep a process-tied lease while the process lives (started by `acquire` in the background).
     #[command(hide = true)]
     Keep {
@@ -119,52 +140,9 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             // that's the fallback the authority uses then too.
             let tie = if in_session && pid.is_none() { "session" } else { "process" };
             let pid = pid.unwrap_or_else(std::os::unix::process::parent_id);
-            // One key for this request, kept across the retries below: the authority answers a retry with the same
-            // request (in its place in line, or held if it started meanwhile) instead of queueing another.
             let args = json!({"kind": kind, "reason": reason, "payload": payload, "wait": wait, "ttl": ttl,
                 "idle": idle, "tie": tie, "pid": pid, "or": or, "requestKey": request_key()});
-            let mut in_line = InLine { as_json, said: None };
-            // The ID of the request in line (once the authority said it), so a Ctrl-C or a kill withdraws it.
-            let waiting = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
-            let w = waiting.clone();
-            // A wait cut off by the authority, its node or the control plane restarting asks again for up to ten
-            // minutes, rather than leaving the script to go without. The authority keeps the request in line for a
-            // minute with nobody waiting on it, so the pauses between tries stay well under that.
-            let asking = async {
-                let deadline = std::time::Instant::now() + Duration::from_secs(600);
-                let mut backoff = Duration::from_secs(2);
-                loop {
-                    let r = call_following(socket, &target, "acquire", args.clone(), |leases| {
-                        if let Some(id) = in_line.heard(leases) {
-                            *w.lock().unwrap() = Some(id);
-                        }
-                    })
-                    .await;
-                    match r {
-                        Err(e) if wait && transient(&e) && std::time::Instant::now() < deadline => {
-                            eprintln!("{e}; asking again in {}s", backoff.as_secs());
-                            tokio::time::sleep(backoff).await;
-                            backoff = (backoff * 2).min(Duration::from_secs(15));
-                        }
-                        other => break other,
-                    }
-                }
-            };
-            let v = tokio::select! {
-                r = asking => r?,
-                code = stopped() => {
-                    // Stopped while in line (Ctrl-C, a timeout's kill): the request leaves the line now, rather than
-                    // after the authority's grace.
-                    let id = *waiting.lock().unwrap();
-                    if let Some(id) = id {
-                        let release = call(socket, &target, "release", json!({"id": id}), false);
-                        if tokio::time::timeout(Duration::from_secs(5), release).await.is_ok_and(|r| r.is_ok()) {
-                            eprintln!("Stopped waiting: withdrew lease #{id}.");
-                        }
-                    }
-                    std::process::exit(code);
-                }
-            };
+            let v = take(socket, &target, args, wait, as_json).await?;
             let lease = &v["lease"];
             let id = lease["id"].as_u64().ok_or_else(|| anyhow::anyhow!("the authority's answer has no lease: {v}"))?;
             if lease["tie"]["kind"] == "process" {
@@ -179,6 +157,33 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             }
             report(lease, as_json);
             Ok(())
+        }
+        LeaseCommand::Run { kind, reason, or, ttl, at, command } => {
+            let target = target(socket, &at).await?;
+            let reason = reason.unwrap_or_else(|| {
+                let c = command.join(" ");
+                if c.chars().count() > 120 { format!("{}…", c.chars().take(120).collect::<String>()) } else { c }
+            });
+            // Tied to this process: if it's killed outright, the keeper releases the lease when it's gone.
+            let me = std::process::id();
+            let args = json!({"kind": kind, "reason": reason, "payload": Value::Null, "wait": true, "ttl": ttl,
+                "idle": Value::Null, "tie": "process", "pid": me, "or": or, "requestKey": request_key()});
+            let v = take(socket, &target, args, true, as_json).await?;
+            let lease = &v["lease"];
+            let id = lease["id"].as_u64().ok_or_else(|| anyhow::anyhow!("the authority's answer has no lease: {v}"))?;
+            if lease["phase"] != "held" {
+                anyhow::bail!("lease #{id} isn't held ({}): nothing was run", lease["phase"].as_str().unwrap_or("?"));
+            }
+            keep_in_background(id, me, &target)?;
+            let code = run_holding(&command).await;
+            let release = call(socket, &target, "release", json!({"id": id}), false);
+            if let Err(e) = tokio::time::timeout(Duration::from_secs(10), release)
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in 10s")))
+            {
+                eprintln!("Releasing lease #{id}: {e} (it ends anyway now that this process does)");
+            }
+            std::process::exit(code);
         }
         LeaseCommand::Release { id, at } => {
             let target = target(socket, &at).await?;
@@ -226,6 +231,100 @@ fn request_key() -> String {
     let seed = format!("{}:{}:{:p}", std::process::id(), now.as_nanos(), &now);
     let nonce = hex::encode(sha2::Sha256::digest(seed.as_bytes()));
     format!("{}-{}", std::process::id(), &nonce[..12])
+}
+
+/// Ask the authority for a lease (`args` as `acquire` takes them), waiting in line when `wait` says so, and asking
+/// again through restarts. Stopped while in line (Ctrl-C, a kill), it withdraws the request and exits.
+async fn take(
+    socket: &Path,
+    target: &(String, String),
+    args: Value,
+    wait: bool,
+    as_json: bool,
+) -> anyhow::Result<Value> {
+    // One key for this request, kept across the retries below: the authority answers a retry with the same
+    // request (in its place in line, or held if it started meanwhile) instead of queueing another.
+    let mut in_line = InLine { as_json, said: None };
+    // The ID of the request in line (once the authority said it), so a Ctrl-C or a kill withdraws it.
+    let waiting = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
+    let w = waiting.clone();
+    // A wait cut off by the authority, its node or the control plane restarting asks again for up to ten
+    // minutes, rather than leaving the script to go without. The authority keeps the request in line for a
+    // minute with nobody waiting on it, so the pauses between tries stay well under that.
+    let asking = async {
+        let deadline = std::time::Instant::now() + Duration::from_secs(600);
+        let mut backoff = Duration::from_secs(2);
+        loop {
+            let r = call_following(socket, target, "acquire", args.clone(), |leases| {
+                if let Some(id) = in_line.heard(leases) {
+                    *w.lock().unwrap() = Some(id);
+                }
+            })
+            .await;
+            match r {
+                Err(e) if wait && transient(&e) && std::time::Instant::now() < deadline => {
+                    eprintln!("{e}; asking again in {}s", backoff.as_secs());
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(Duration::from_secs(15));
+                }
+                other => break other,
+            }
+        }
+    };
+    let v = tokio::select! {
+        r = asking => r?,
+        code = stopped() => {
+            // Stopped while in line (Ctrl-C, a timeout's kill): the request leaves the line now, rather than
+            // after the authority's grace.
+            let id = *waiting.lock().unwrap();
+            if let Some(id) = id {
+                let release = call(socket, target, "release", json!({"id": id}), false);
+                if tokio::time::timeout(Duration::from_secs(5), release).await.is_ok_and(|r| r.is_ok()) {
+                    eprintln!("Stopped waiting: withdrew lease #{id}.");
+                }
+            }
+            std::process::exit(code);
+        }
+    };
+    Ok(v)
+}
+
+/// Run `command` to its end and give its exit code: the shell's convention, 128 + the signal, when a signal ended it.
+/// A Ctrl-C, SIGTERM or SIGHUP to this process goes on to the command, and this waits for it to end, so the lease is
+/// released only once the work has stopped.
+async fn run_holding(command: &[String]) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut child = match tokio::process::Command::new(&command[0]).args(&command[1..]).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("can't run {}: {e}", command[0]);
+            return 127;
+        }
+    };
+    let (Ok(mut int), Ok(mut term), Ok(mut hup)) =
+        (signal(SignalKind::interrupt()), signal(SignalKind::terminate()), signal(SignalKind::hangup()))
+    else {
+        return child.wait().await.ok().and_then(|s| s.code()).unwrap_or(1);
+    };
+    let pid = child.id().map(|p| nix::unistd::Pid::from_raw(p as i32));
+    let pass = |sig: nix::sys::signal::Signal| {
+        if let Some(p) = pid {
+            let _ = nix::sys::signal::kill(p, sig);
+        }
+    };
+    let status = loop {
+        tokio::select! {
+            s = child.wait() => break s,
+            _ = int.recv() => pass(nix::sys::signal::Signal::SIGINT),
+            _ = term.recv() => pass(nix::sys::signal::Signal::SIGTERM),
+            _ = hup.recv() => pass(nix::sys::signal::Signal::SIGHUP),
+        }
+    };
+    match status {
+        Ok(s) => s.code().or_else(|| s.signal().map(|n| 128 + n)).unwrap_or(1),
+        Err(_) => 1,
+    }
 }
 
 /// Resolves with the exit code when this process is told to stop (Ctrl-C, SIGTERM, SIGHUP).
@@ -277,6 +376,23 @@ impl InLine {
     }
 }
 
+/// What a lease that started says. One tied to a process ends by itself when that process exits (a script's, such as
+/// `scripts/on-dev`): it says so, rather than asking to be released, which read as if it would stay held.
+fn held_line(lease: &Value) -> String {
+    let id = &lease["id"];
+    let (kind, until) = (lease["kind"].as_str().unwrap_or("?"), lease["expiresAt"].as_str().unwrap_or("?"));
+    let tie = &lease["tie"];
+    if tie["kind"] == "process" {
+        let by = tie["pid"].as_u64().map(|p| format!("process {p}")).unwrap_or_else(|| "the process".into());
+        return format!(
+            "Holding {kind} lease #{id} until {by} exits ({until} at the latest); it's released then, or with fleetlayer lease release {id}"
+        );
+    }
+    format!(
+        "Holding {kind} lease #{id} until {until} at the latest. Release it when you're done: fleetlayer lease release {id}"
+    )
+}
+
 /// The ID on stdout (for `id=$(fleetlayer lease acquire …)`), the rest on stderr.
 fn report(lease: &Value, as_json: bool) {
     if as_json {
@@ -285,11 +401,7 @@ fn report(lease: &Value, as_json: bool) {
     }
     let id = &lease["id"];
     match lease["phase"].as_str() {
-        Some("held") => eprintln!(
-            "Holding {} lease #{id} until {} at the latest. Release it when you're done: fleetlayer lease release {id}",
-            lease["kind"].as_str().unwrap_or("?"),
-            lease["expiresAt"].as_str().unwrap_or("?")
-        ),
+        Some("held") => eprintln!("{}", held_line(lease)),
         Some("asking") => eprintln!(
             "Lease #{id} waits for approval ({}). You'll get a message when it starts; `fleetlayer lease wait {id}` \
              waits for it here.",
@@ -706,6 +818,29 @@ fn list_text(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `lease run`'s command: its exit code passes through, a signal's as 128 + the signal, a missing program as 127.
+    #[tokio::test]
+    async fn a_run_passes_its_commands_exit_code_through() {
+        let args = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(run_holding(&args(&["true"])).await, 0);
+        assert_eq!(run_holding(&args(&["sh", "-c", "exit 7"])).await, 7);
+        assert_eq!(run_holding(&args(&["sh", "-c", "kill -TERM $$"])).await, 128 + 15);
+        assert_eq!(run_holding(&args(&["/no/such/program"])).await, 127);
+    }
+
+    /// A lease tied to a process (a script's build slot) says it ends when the process does, not "release it".
+    #[test]
+    fn a_process_tied_lease_says_it_ends_with_its_process() {
+        let lease = json!({"id": 7, "kind": "build-server-light", "expiresAt": "2026-12-01T01:00:00Z",
+            "tie": {"kind": "process", "pid": 4242}});
+        let line = held_line(&lease);
+        assert!(line.contains("until process 4242 exits") && line.contains("released then"), "{line}");
+        assert!(!line.contains("when you're done"), "{line}");
+        let session = json!({"id": 8, "kind": "gmail-filter", "expiresAt": "2026-12-02T00:00:00Z",
+            "tie": {"kind": "session"}});
+        assert!(held_line(&session).contains("Release it when you're done: fleetlayer lease release 8"));
+    }
 
     #[test]
     fn a_503_on_the_way_to_the_authority_is_tried_again() {

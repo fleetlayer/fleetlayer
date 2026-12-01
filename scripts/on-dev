@@ -71,6 +71,18 @@ slot_helper() {
   printf '%s' "$slot"
 }
 
+# The whole command under one build slot, held only while it runs: fleetlayer-dev-slot (on `fleetlayer lease run`)
+# takes it, runs this script again inside it, and releases it when that ends, however it ends (an error, Ctrl-C, a
+# kill). A helper of another kind (.dev-slot) takes a slot per remote command instead, as below.
+case "$cmd" in sync | clean | android-fetch) ;; *)
+  slot=$(slot_helper)
+  # (An older helper, or a fleetlayer CLI without `lease run`, takes the per-command slots below instead.)
+  if [ -n "$slot" ] && [ -z "${FLEETLAYER_DEV_SLOT_HELD:-}" ] && "$slot" can-run 2> /dev/null; then
+    export FLEETLAYER_DEV_SLOT_HELD=1 FLEETLAYER_DEV_SLOT_CLASS=$class
+    exec "$slot" run "fleetlayer on-dev $cmd ($name)" -- "$0" "$cmd" "$@"
+  fi ;;
+esac
+
 # One remote command, quoted for the remote shell, with the toolchain on PATH and the CPUs pinned.
 run() {
   local quoted
@@ -84,6 +96,8 @@ run() {
   slot=$(slot_helper)
   # fmt, check and clippy don't link: they take a light slot (more run at once); build and test take a heavy one.
   case "$cmd" in fmt | format | check | clippy | swift-test | android-core | android-test | android-essentials | android-app) export FLEETLAYER_DEV_SLOT_CLASS=light ;; *) export FLEETLAYER_DEV_SLOT_CLASS=heavy ;; esac
+  # Already held for the whole command (above): nothing more to take.
+  [ -n "${FLEETLAYER_DEV_SLOT_HELD:-}" ] && slot=
   if [ -n "$slot" ]; then
     # Without a slot it doesn't build: unlimited builds are what the slots prevent. FLEETLAYER_DEV_SLOT=none skips it.
     slot_id=$(FLEETLAYER_LEASE_PID=$$ "$slot" acquire "fleetlayer on-dev $cmd ($(basename "$dir"))") || {

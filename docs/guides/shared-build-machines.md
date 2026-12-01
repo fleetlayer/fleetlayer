@@ -87,10 +87,12 @@ kinds:
     slots: 2
     ttl: 2h
     stuck_after: 45m          # someone waiting this long is a problem
+    alert: { wait: 10m, count: 3, within: 1h }   # tell the capacity channel when builds really wait
   build-server-light:
     description: fmt, check and clippy (no linking)
     slots: 2
     ttl: 1h
+    idle: 10m                 # a session that stopped using its slot gives it back soon
     stuck_after: 30m
 ```
 
@@ -105,10 +107,13 @@ What a lease gives you that a lock file doesn't:
 - **A time limit.** Every lease ends at its TTL even if nothing else ends it.
 
 ```sh
-id=$(fleetlayer lease acquire build-server --reason "test fleetlayer-node (my-branch)" --wait)
-cargo test -j 8 -p fleetlayer-node
-fleetlayer lease release "$id"
+fleetlayer lease run build-server --reason "test fleetlayer-node (my-branch)" -- cargo test -j 8 -p fleetlayer-node
 ```
+
+`lease run` holds the slot only while the command runs and releases it however the command ends. Most waits for a
+shared build machine aren't missing room but slots held and unused after a build finished (a forgotten `release`):
+`lease run` leaves nothing to forget, and the `lease.kind` reading counts held-but-idle time apart from real waits,
+so you add a machine only when builds really wait (a kind's `alert` says when).
 
 ### Let the scripts take the slot
 

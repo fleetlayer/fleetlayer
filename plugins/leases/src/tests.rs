@@ -143,13 +143,68 @@ fn slots_are_handed_out_first_come_first_served() {
     assert_eq!(ended(&ch), vec![(b, EndReason::Released)]);
     assert_eq!(started(&ch), vec![c]);
     assert_eq!(e.position(d), Some(1));
-    // Only the holder's node may release it.
-    assert!(e.release(&s, a, Some("x@server"), t0()).unwrap_err().contains("only its own node"));
-    e.release(&s, a, Some("other-tab@laptop"), t0()).unwrap();
+    // Only its holder may release it: not another node, not another session on its node.
+    assert!(e.release(&s, a, Some("x@server"), t0()).unwrap_err().contains("only its holder"));
+    assert!(e.release(&s, a, Some("other-tab@laptop"), t0()).unwrap_err().contains("a@laptop's"));
+    e.release(&s, a, Some("a@laptop"), t0()).unwrap();
     assert_eq!(e.get(d).unwrap().phase, Phase::Held);
-    // Releasing again is fine.
+    // Releasing your own again is fine; someone else's that ended is refused, naming whose it was.
     assert!(e.release(&s, a, Some("a@laptop"), t0()).unwrap().is_empty());
+    assert!(e.release(&s, a, Some("c@laptop"), t0()).unwrap_err().contains("was a@laptop's"));
+    // The node's admin (no caller) may release any; a script on the node releases its own (`-@laptop`).
+    e.release(&s, d, None, t0()).unwrap();
+    let script = Request { tie: Some(Tie::Process { pid: 4242 }), ..build("-@laptop", false) };
+    let (x, _) = e.acquire(&s, script, t0()).unwrap();
+    e.release(&s, x, Some("-@laptop"), t0()).unwrap();
     assert!(e.release(&s, 999, None, t0()).is_err());
+}
+
+/// Held-but-idle time: a lease held while its session rests counts it, and a wait behind such a holder isn't a real
+/// wait (more room wouldn't have saved it).
+#[test]
+fn held_but_idle_time_is_counted_apart_from_real_waits() {
+    let s = s();
+    let mut e = Engine::new(State::default(), t0());
+    let (a, _) = e.acquire(&s, build("a@laptop", false), t0()).unwrap();
+    let (_b, _) = e.acquire(&s, build("b@laptop", false), t0()).unwrap();
+    // a's session goes idle 5 minutes in; c waits from 6 minutes.
+    e.tick(
+        &s,
+        Some(&fleet(&[("laptop", "a", "idle", t0() + mins(5)), ("laptop", "b", "working", t0())])),
+        t0() + mins(6),
+    );
+    let (c, _) = e.acquire(&s, build("c@laptop", true), t0() + mins(6)).unwrap();
+    e.tick(
+        &s,
+        Some(&fleet(&[
+            ("laptop", "a", "idle", t0() + mins(5)),
+            ("laptop", "b", "working", t0()),
+            ("laptop", "c", "working", t0()),
+        ])),
+        t0() + mins(16),
+    );
+    assert_eq!(e.held_idle_secs("build-server", t0(), t0() + mins(16)), 11 * 60);
+    assert!(e.real_waits("build-server", t0(), mins(5), t0() + mins(16)).is_empty(), "behind an idle holder");
+    // a releases at 20: c starts; its wait is recorded as behind an idle holder.
+    e.release(&s, a, Some("a@laptop"), t0() + mins(20)).unwrap();
+    assert_eq!(e.get(c).unwrap().phase, Phase::Held);
+    assert!(e.state.waits.back().unwrap().behind_idle);
+    assert_eq!(e.held_idle_secs("build-server", t0(), t0() + mins(20)), 15 * 60, "a's idle time, to its end");
+    assert_eq!(e.held_idle_secs("build-server", t0(), t0() + mins(40)), 15 * 60, "and no more after it");
+    // A wait with every holder at work is a real one.
+    let (d, _) = e.acquire(&s, build("d@laptop", true), t0() + mins(21)).unwrap();
+    e.tick(
+        &s,
+        Some(&fleet(&[
+            ("laptop", "b", "working", t0()),
+            ("laptop", "c", "working", t0()),
+            ("laptop", "d", "working", t0()),
+        ])),
+        t0() + mins(35),
+    );
+    let real = e.real_waits("build-server", t0(), mins(10), t0() + mins(35));
+    assert_eq!(real, vec![("d@laptop".to_string(), 14 * 60)]);
+    let _ = d;
 }
 
 const PER: &str = r#"
@@ -570,9 +625,9 @@ async fn callers_wait_in_line_through_the_socket() {
     eventually(|| !progress.lock().unwrap().is_empty()).await;
     assert!(progress.lock().unwrap()[0].contains("number 1 in line"), "{:?}", progress.lock().unwrap());
     let first = one["lease"]["id"].as_u64().unwrap();
-    // Another node can't release it; its own node can.
+    // Another node can't release it; its holder can.
     let e = crate::serve::ask(&sock, "release", Some("x@server"), json!({"id": first}), |_| {}).await.unwrap_err();
-    assert!(e.to_string().contains("only its own node"));
+    assert!(e.to_string().contains("only its holder"));
     crate::serve::ask(&sock, "release", Some("a@laptop"), json!({"id": first}), |_| {}).await.unwrap();
     let got = waiter.await.unwrap().unwrap();
     assert_eq!(got["lease"]["holder"], "c@laptop");
@@ -1238,4 +1293,44 @@ async fn a_cli_retry_after_its_connection_was_lost_rejoins_its_own_request() {
     crate::serve::ask(&sock, "release", Some("a@laptop"), json!({"id": held}), |_| {}).await.unwrap();
     let got = retry.await.unwrap().unwrap();
     assert_eq!((got["lease"]["id"].as_u64(), got["lease"]["phase"].as_str()), (Some(id), Some("held")));
+}
+
+/// A kind with an `alert`: real waits past it publish one `lease.slow` on the `capacity` channel with the numbers,
+/// nothing more while it stays slow, and `lease.ok` once they clear. Waits behind an idle holder don't count.
+#[tokio::test]
+async fn real_waits_past_a_kinds_alert_publish_once_and_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let a = authority(dir.path(), fake.clone()).await;
+    let with_alert =
+        SETTINGS.replace("    idle: 30m\n", "    idle: 30m\n    alert: { wait: 10m, count: 3, within: 1h }\n");
+    std::fs::write(dir.path().join("leases.yaml"), with_alert).unwrap();
+    let now = Timestamp::now();
+    let wait = |lease: u64, mins_waited: i64, behind_idle: bool| Wait {
+        lease,
+        kind: "build-server".into(),
+        requested_at: now - SignedDuration::from_mins(mins_waited + 1),
+        started_at: now - SignedDuration::from_mins(1),
+        blocked: true,
+        behind_idle,
+    };
+    {
+        let mut e = a.engine.lock().await;
+        e.state.waits.extend([wait(1, 12, false), wait(2, 15, false), wait(3, 20, true), wait(4, 5, false)]);
+    }
+    a.round().await;
+    let slow = |f: &Fake| f.events.lock().unwrap().iter().filter(|e| e.kind == "lease.slow").count();
+    assert_eq!(slow(&fake), 0, "two real waits of 10m+; the one behind an idle holder and the short one don't count");
+    a.engine.lock().await.state.waits.push_back(wait(5, 11, false));
+    a.round().await;
+    eventually(|| slow(&fake) == 1).await;
+    let e = fake.events.lock().unwrap().iter().find(|e| e.kind == "lease.slow").cloned().unwrap();
+    assert_eq!((e.channel.as_str(), e.subject.as_deref()), ("capacity", Some("build-server")));
+    assert_eq!(e.body["waits"].as_array().unwrap().len(), 3);
+    assert_eq!(e.body["alert"]["count"], 3);
+    a.round().await;
+    assert_eq!(slow(&fake), 1, "once while it stays slow");
+    a.engine.lock().await.state.waits.clear();
+    a.round().await;
+    eventually(|| fake.events.lock().unwrap().iter().any(|e| e.kind == "lease.ok")).await;
 }

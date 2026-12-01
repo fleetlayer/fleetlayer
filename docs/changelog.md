@@ -28,6 +28,14 @@ Most releases need only the installer or a node's own update. These need more, o
   went back and where it was compacted, and now includes pictures, thinking, `!` commands and what pi's extensions
   show. What pi has queued while it works shows on the session until it takes each in, and a prompt typed in pi's
   terminal counts as the person's. pi sessions the node starts or resumes get Fleetlayer's MCP tools.
+- **No more leaked build slots.** `fleetlayer lease run <kind> -- <command>` holds a lease only while the command
+  runs and releases it however it ends, passing the exit code through; `scripts/on-dev` runs under it (with
+  `scripts/fleetlayer-dev-slot` and a CLI that has it), and the leases skill teaches it as the default. Only a lease's
+  holder may release it. `acquire`'s waiting lines no longer name other leases' IDs, and a lease tied to a process
+  says it's released when that process exits instead of "Release it when you're done".
+- **Held-but-idle time and capacity alerts.** The `lease.kind` reading counts leases held while their session rests
+  (`heldIdle`) apart from real waits (`waits.realHour`), and a kind's `alert: {wait, count, within}` publishes one
+  `lease.slow` on the `capacity` channel when real waits pass it, then `lease.ok`.
 
 ## v0.4.22 (1 December 2026)
 
