@@ -32,6 +32,8 @@ mod socket;
 mod start;
 mod sync;
 mod terminals;
+#[cfg(test)]
+mod test_watchdog;
 mod tools;
 mod transcripts;
 mod update;
@@ -141,6 +143,7 @@ impl Node {
 
     /// The same with these plugins (`PluginHandle::running_for_test`).
     pub fn for_test_with(home: &std::path::Path, plugins: Vec<Arc<PluginHandle>>) -> Arc<Node> {
+        crate::test_watchdog::watch();
         let key = age::x25519::Identity::generate();
         Arc::new(Node {
             name: "n".into(),
