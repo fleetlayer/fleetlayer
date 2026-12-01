@@ -304,6 +304,11 @@ async fn register(app: &Arc<web::App>, key: &mut SoftPasskey) -> String {
 
 /// Sign in with the software passkey, as an authenticator holding a discoverable passkey would.
 async fn sign_in(app: &Arc<web::App>, key: &mut SoftPasskey) -> Resp {
+    sign_in_with(app, key, None).await
+}
+
+/// The same, from a browser that has `cookie` already.
+async fn sign_in_with(app: &Arc<web::App>, key: &mut SoftPasskey, cookie: Option<&str>) -> Resp {
     let (user_id, cred_id) = {
         let people = app.store.people.lock().await;
         let k = &people.people["p_a"].passkeys[0];
@@ -318,7 +323,8 @@ async fn sign_in(app: &Arc<web::App>, key: &mut SoftPasskey) -> Resp {
     let mut cred =
         key.do_authentication(Url::parse(ORIGIN).unwrap(), serde_json::from_value(options).unwrap()).unwrap();
     cred.response.user_handle = Some(user_id.as_bytes().to_vec());
-    post_json(app, "/passkey/login/finish", json!({"id": start.body["id"], "credential": cred, "return": "/"})).await
+    let body = json!({"id": start.body["id"], "credential": cred, "return": "/"}).to_string();
+    call(app, "POST", "/passkey/login/finish", cookie, Some(Body::from(body)), "application/json").await
 }
 
 fn pkce() -> (String, String) {
@@ -487,6 +493,11 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
         format!("{uri}&fleetlayer_confirm={confirm}")
     };
     let uri_yes = yes(&asked);
+    // The button's passkey, in the same browser: it keeps its session (verified now), so the yes it carries still
+    // counts. A new session here had the page ask again for ever.
+    let again = sign_in_with(&a, &mut key, Some(&cookie)).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.text);
+    assert!(again.cookie.is_none(), "signing in again as the same person keeps the session: {:?}", again.cookie);
     let r = call(&a, "GET", &uri_yes, Some(&cookie), None, "").await;
     let location = r.location.clone().expect("a redirect to the app");
     assert!(location.starts_with("ai.fleetlayer.app:/signin?code="), "{location}");

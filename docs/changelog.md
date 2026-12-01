@@ -28,6 +28,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Adding a phone works again.** "Add this device with your passkey" signed you in afresh, which made a new browser
+  session that the page's yes no longer matched, so it asked again for ever. Signing in again as the same person now
+  keeps the session and marks it verified.
 - **A person hears when a page is shared with them.** Sharing a page with someone (the Share pane's People, or
   `fleetlayer pages share`) now publishes `person.shared` on the `people` channel, once when it's made and again only
   if it now lets them ask the page's agent. The Slack plugin sends them a direct message: "Nathan shared “QA results”

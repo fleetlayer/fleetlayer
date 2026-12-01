@@ -1094,7 +1094,7 @@ pub struct LoginFinish {
     ret: Option<String>,
 }
 
-async fn login_finish(State(app): State<Arc<App>>, Json(f): Json<LoginFinish>) -> Response {
+async fn login_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Json<LoginFinish>) -> Response {
     let Some((state, _)) = app.pending.lock().await.authenticating.remove(&f.id) else {
         return bad(StatusCode::BAD_REQUEST, "that sign-in took too long; try again");
     };
@@ -1122,6 +1122,25 @@ async fn login_finish(State(app): State<Arc<App>>, Json(f): Json<LoginFinish>) -
         tracing::error!("saving people.json: {e}");
     }
     drop(people);
+    // Already signed in here as the same person (a passkey asked for again: adding a device, a step-up): the same
+    // session, verified now. A new cookie would break a yes bound to this one (`device_confirm`), and the page would
+    // ask again for ever.
+    if let Some((s, value)) = app.session(&headers).await
+        && s.person == person
+        && s.via_tenant.is_none()
+    {
+        let mut sessions = app.store.sessions.lock().await;
+        if let Some(live) = sessions.sessions.get_mut(&sha256_hex(&value)) {
+            live.verified_at = now_ms();
+            if let Err(e) = app.store.save_sessions(&sessions) {
+                tracing::error!("saving the session: {e:#}");
+                return bad(StatusCode::INTERNAL_SERVER_ERROR, "sign-in couldn't save that");
+            }
+            drop(sessions);
+            app.control.passkey_used(&person).await;
+            return Json(json!({"redirect": safe_return(f.ret.as_deref())})).into_response();
+        }
+    }
     match app.start_session(&person).await {
         Ok(cookie) => {
             let mut resp = Json(json!({"redirect": safe_return(f.ret.as_deref())})).into_response();
