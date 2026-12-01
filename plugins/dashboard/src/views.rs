@@ -662,6 +662,79 @@ fn usage_tag(x: &Session) -> String {
     }
 }
 
+/// The box that searches what every session said (`POST /_/search`): a form, so the text never goes in an address.
+pub fn search_form(csrf: &str, q: &str) -> String {
+    format!(
+        r#"<form class="search" method="post" action="/_/search" role="search"><input type="hidden" name="csrf" value="{}"><input type="search" name="q" value="{}" minlength="3" required placeholder="Search what the agents said" aria-label="Search every session's transcripts"><button class="btn btn-sm">Search</button></form>"#,
+        esc(csrf),
+        esc(q)
+    )
+}
+
+/// A search's answer (`POST /v1/search`): the hits, best first, each where to read it; then the nodes it couldn't
+/// search, and those still indexing. The excerpts are what the agents and people wrote: shown as text, never markup.
+pub fn search_results(q: &str, answer: Result<&serde_json::Value, &str>, csrf: &str) -> String {
+    let mut o = page_head("Search", "What every session you may read said, best matches first.");
+    o.push_str(&search_form(csrf, q));
+    let v = match answer {
+        Ok(v) => v,
+        Err(why) => {
+            let _ = write!(o, r#"<p class="hint" role="note">{}</p>"#, esc(why));
+            return o;
+        }
+    };
+    let hits = v["hits"].as_array().cloned().unwrap_or_default();
+    if hits.is_empty() {
+        o.push_str(r#"<p class="empty">Nothing found.</p>"#);
+    } else {
+        o.push_str(r#"<ul class="search-hits">"#);
+        for h in &hits {
+            let node = h["node"].as_str().unwrap_or("?");
+            let who = h["tab"].as_str().or(h["sessionId"].as_str()).unwrap_or("?");
+            let agent = h["agentId"].as_str().map(|a| format!(" · subagent {}", esc(a))).unwrap_or_default();
+            let when = h["timestamp"]
+                .as_str()
+                .map(|t| format!(r#" <time datetime="{0}">{0}</time>"#, esc(t)))
+                .unwrap_or_default();
+            let _ = write!(
+                o,
+                r#"<li><p class="hit-where"><a href="/sessions?node={}">{}@{}</a>{agent}{when}</p><p class="hit-text">{}</p><p class="hint">Read it: <code>fleetlayer transcript {}@{}{} --offset {}</code></p></li>"#,
+                esc(&enc(node)),
+                esc(who),
+                esc(node),
+                esc(h["excerpt"].as_str().unwrap_or("")),
+                esc(who),
+                esc(node),
+                h["agentId"].as_str().map(|a| format!(" --agent {}", esc(a))).unwrap_or_default(),
+                h["offset"].as_u64().unwrap_or(0)
+            );
+        }
+        o.push_str("</ul>");
+    }
+    let missing: Vec<String> = v["missing"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| format!("{} ({})", esc(m["node"].as_str().unwrap_or("?")), esc(m["why"].as_str().unwrap_or(""))))
+        .collect();
+    if !missing.is_empty() {
+        let _ = write!(o, r#"<p class="hint" role="note">Not searched: {}.</p>"#, missing.join(", "));
+    }
+    let indexing: Vec<String> =
+        v["indexing"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(esc).collect();
+    if !indexing.is_empty() {
+        let _ = write!(
+            o,
+            r#"<p class="hint" role="note">Still indexing, so searched newest first rather than ranked: {}.</p>"#,
+            indexing.join(", ")
+        );
+    }
+    if v["partial"].as_bool() == Some(true) {
+        o.push_str(r#"<p class="hint" role="note">There's more: narrow the text to see it.</p>"#);
+    }
+    o
+}
+
 pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>) -> String {
     let mut o = errors(s);
     let live: Vec<&Session> = s.live_sessions().filter(|x| node.is_none_or(|n| x.node == n)).collect();
@@ -670,6 +743,7 @@ pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>) -> String {
         "Sessions",
         &esc(&format!("{} running{where_}.", plural(live.len(), "session", "sessions"))),
     ));
+    o.push_str(&search_form(c.csrf, ""));
     o.push_str(r#"<nav class="filters" aria-label="Filter by node">"#);
     let _ = write!(o, r#"<a href="/sessions"{}>All</a>"#, if node.is_none() { r#" aria-current="page""# } else { "" });
     for n in &s.nodes {

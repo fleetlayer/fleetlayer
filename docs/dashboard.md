@@ -197,6 +197,10 @@ figures from an earlier month, and marks a figure not read for twice its interva
   channels (alerts, CI, `access`) show to admins, and to anyone else only where a rule lets them `subscribe` to the
   channel. People read what they own by default, admins included, so give each node an owner or share it with a rule
   (below). With a `read` token, or for the login key's holder, everyone sees the whole fleet.
+- **Search** on the Sessions page looks through what every session said (its transcripts), as the signed-in person:
+  only the nodes and sessions they may read, best matches first, each with the command that reads it from there, and
+  the nodes it couldn't search. It's a form, so the text never goes in an address or an access log. It needs the
+  delegate token (the control plane searches as the person) and a signed-in person, not the login key.
 - A node's **shared tools** show only to those who see the node. **Pending requests, role windows and approver keys**
   are the tenant's, not filtered per person, so they show only to the dashboard's admins (`admin` on
   `service:dashboard`) and the login key's holder.

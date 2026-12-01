@@ -42,7 +42,8 @@ Most releases need only the installer or a node's own update. These need more, o
   search scans as before. When the node's secrets change, what's stored is scrubbed again with them.
 - **One search across the fleet.** `fleetlayer transcript-search --all` prints one list, best first, each hit with its
   node, and names every node it couldn't search instead of leaving it out. `POST /v1/search` does the same for a
-  person (a device, a scoped read token, the dashboard on their behalf), with only the sessions they may read.
+  person (a device, a scoped read token, the dashboard on their behalf), with only the sessions they may read. The
+  dashboard's Sessions page has a search box that does this for whoever is signed in.
 - **The dashboard shows each person their own sessions and events.** With its delegate token, it reads the fleet and
   the events as each signed-in person, so two people signed in at once see only what the access policy lets each of
   them read (it used to build one view for everyone). Readings and a node's tools are each person's too; pending

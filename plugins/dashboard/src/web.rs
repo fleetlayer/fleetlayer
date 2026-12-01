@@ -282,6 +282,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/links", post(link_add))
         .route("/_/links/{name}/remove", post(link_remove))
         .route("/sessions", get(page_sessions))
+        .route("/_/search", post(search))
         .route("/events", get(page_events))
         .route("/access", get(page_access))
         .route("/graph", get(page_graph))
@@ -686,6 +687,51 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         return Html(main).into_response();
     }
     Html(shell(which, &v, &app, &refresh, &main)).into_response()
+}
+
+#[derive(Deserialize)]
+struct SearchForm {
+    csrf: String,
+    q: String,
+}
+
+/// `POST /_/search`: every session's transcripts searched as the signed-in person (`POST /v1/search` with their
+/// Fleetlayer-Person), shown on the Sessions page. A form, so the text is never in an address (or an access log), and
+/// it's never logged here. Anyone signed in may search: what they see is only what they may read.
+async fn search(State(app): St, headers: HeaderMap, Form(f): Form<SearchForm>) -> Response {
+    let v = match viewer(&app, &headers, "/sessions").await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !auth_eq(&v.csrf, &f.csrf) {
+        return simple(
+            StatusCode::FORBIDDEN,
+            "Try again",
+            "<p>That form had expired. Go back, reload and try again.</p>",
+        );
+    }
+    let q = f.q.trim().to_string();
+    let answer = if q.chars().count() < 3 {
+        Err("Search for at least 3 characters.".to_string())
+    } else {
+        match (&app.source, app.acting_as(&v)) {
+            (Source::Demo(d), _) => Ok(d.search(&q)),
+            (Source::Control(c), Some(person)) => {
+                let body = serde_json::json!({"q": q, "limit": 50});
+                c.post_for("/v1/search", &body, Some(person)).await.map_err(|e| failed_words(&e))
+            }
+            (Source::Control(_), None) if v.person.is_none() => Err(
+                "Search runs as a person, so it shows only what they may read: sign in with your account rather than the login key."
+                    .to_string(),
+            ),
+            (Source::Control(_), None) => Err(
+                "Search needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate)."
+                    .to_string(),
+            ),
+        }
+    };
+    let main = views::search_results(&q, answer.as_ref().map_err(String::as_str), &v.csrf);
+    Html(shell(Page::Sessions, &v, &app, "", &main)).into_response()
 }
 
 async fn not_found(State(app): St, headers: HeaderMap) -> Response {
@@ -1523,6 +1569,21 @@ mod tests {
         let router = Router::new()
             .route("/v1/token", get(move || async move { axum::Json(serde_json::json!({"scope": scope, "name": "dashboard", "tenant": "default", "tenantSlug": "home"})) }))
             .route(
+                "/v1/search",
+                post(|h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
+                    // As the real one: as the person the request names, only their sessions' hits.
+                    let hit = |tab: &str, node: &str, excerpt: &str| serde_json::json!({"node": node, "sessionId": format!("id-{tab}"),
+                        "tab": tab, "offset": 42, "excerpt": excerpt, "score": 900});
+                    let q = b["q"].as_str().unwrap_or_default().to_string();
+                    let hits = match h.get("fleetlayer-person").and_then(|v| v.to_str().ok()) {
+                        Some("p_sam") => vec![hit("api-tab", "laptop", &format!("deployed {q} <script>alert(1)</script>"))],
+                        Some("p_kim") => vec![hit("invoices-tab", "billing", &format!("{q} for invoices"))],
+                        _ => return (StatusCode::FORBIDDEN, "a transcript search runs as a person").into_response(),
+                    };
+                    axum::Json(serde_json::json!({"hits": hits, "missing": [{"node": "studio", "why": "offline"}]})).into_response()
+                }),
+            )
+            .route(
                 "/v1/fleet",
                 get(move |h: HeaderMap| async move {
                     // As the real one: with a delegate token, a named person gets only the sessions they may read
@@ -1732,6 +1793,44 @@ mod tests {
         let (admin_app, sam, _, _) = signed_in_person("delegate").await;
         let page = get_page(&admin_app, "/access", &sam).await;
         assert!(page.contains("tool:b@n"), "{page}");
+    }
+
+    /// The Sessions page's search runs as the signed-in person: their hits, never another's, the text shown as text,
+    /// the nodes it couldn't search named, and only from a form with its token (sc-8150).
+    #[tokio::test]
+    async fn the_search_box_searches_as_the_person() {
+        let (app, sam, csrf, _) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/sessions", &sam).await;
+        assert!(page.contains(r#"action="/_/search""#) && page.contains(r#"name="q""#), "the box is on Sessions");
+        let r = post_form(&app, "/_/search", &sam, format!("csrf={csrf}&q=deploy")).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        let page = String::from_utf8(b.to_vec()).unwrap();
+        assert!(page.contains("api-tab@laptop") && !page.contains("invoices-tab"), "{page}");
+        assert!(page.contains("&lt;script&gt;") && !page.contains("<script>alert"), "an excerpt is text: {page}");
+        assert!(page.contains("Not searched: studio (offline)"), "{page}");
+        assert!(page.contains("--offset 42"), "{page}");
+        // Kim, signed in at the same time, gets her own.
+        let kim = fleetlayer_oidc::Person {
+            sub: "p_kim".into(),
+            tenant: "home".into(),
+            handle: Some("kim".into()),
+            name: None,
+            sid: None,
+        };
+        let kim = format!("{}={}", auth::COOKIE, app.auth.start(Some(kim)).await);
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, kim.parse().unwrap());
+        let kim_csrf = app.auth.viewer(&h).await.unwrap().csrf;
+        let r = post_form(&app, "/_/search", &kim, format!("csrf={kim_csrf}&q=deploy")).await;
+        let page = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        assert!(page.contains("invoices-tab@billing") && !page.contains("api-tab"), "{page}");
+        // A form without its token, or too short a text, searches nothing.
+        let r = post_form(&app, "/_/search", &sam, "csrf=wrong&q=deploy".into()).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let r = post_form(&app, "/_/search", &sam, format!("csrf={csrf}&q=ab")).await;
+        let page = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        assert!(page.contains("at least 3 characters"), "{page}");
     }
 
     #[tokio::test]

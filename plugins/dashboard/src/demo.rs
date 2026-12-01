@@ -27,6 +27,21 @@ impl Demo {
         self.snapshot_at(now_ms())
     }
 
+    /// A search's answer in the demo: made-up hits for any text, and one node that couldn't be searched.
+    pub fn search(&self, q: &str) -> serde_json::Value {
+        serde_json::json!({
+            "hits": [
+                {"node": "studio", "sessionId": "d3m0-0001", "tab": "api", "offset": 18432, "kind": "assistant",
+                 "timestamp": "2026-11-30T14:02:11Z", "score": 2140,
+                 "excerpt": format!("…ran the migration again after the fix; {q} now passes on staging…")},
+                {"node": "laptop", "sessionId": "d3m0-0002", "tab": "docs", "offset": 4096, "kind": "user",
+                 "timestamp": "2026-11-29T09:41:00Z", "score": 1210,
+                 "excerpt": format!("…can you write up how {q} works for the guide…")},
+            ],
+            "missing": [{"node": "build", "why": "offline"}],
+        })
+    }
+
     /// The fleet as it is at `now`: the same `now` gives the same fleet, byte for byte.
     pub fn snapshot_at(&self, now: i64) -> Snapshot {
         let min = 60_000;
