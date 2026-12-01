@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.24 (1 December 2026)
+
 - **Approve from your phone or your Mac, with Face ID or Touch ID.** Any request your agents make that waits for you
   can now be decided on a device of your own. The device signs that very request with a key in its Secure Enclave,
   which works only after your fingerprint or face. The control plane checks the signature against the request as it
