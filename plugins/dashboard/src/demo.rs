@@ -464,9 +464,9 @@ type Acct = (&'static str, f64, i64, f64);
 fn trend(now: i64) -> Value {
     let hour = 3_600_000_i64;
     let day = 24 * hour;
-    // How much work by `t`: an hour counts 1.4 in the day (09:00-19:00 UTC), 0.35 at night.
+    // How much work by `t`: busiest around 14:00 UTC, quiet at night.
     let work = |t: i64| -> f64 {
-        let w = |h: i64| if (9..19).contains(&h.rem_euclid(24)) { 1.4 } else { 0.35 };
+        let w = |h: i64| 0.3 + 1.2 * (std::f64::consts::PI * (h.rem_euclid(24) as f64 - 7.0) / 14.0).sin().max(0.0);
         let whole = t.div_euclid(hour);
         let days = whole.div_euclid(24);
         let full: f64 = (0..24).map(w).sum::<f64>() * days as f64 + (days * 24..whole).map(w).sum::<f64>();

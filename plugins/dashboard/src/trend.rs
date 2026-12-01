@@ -157,20 +157,14 @@ fn pool_figures(harness: &str, f: &Value, now: i64) -> String {
             format!("{:.0}%", left / cap * 100.0),
             format!("of the week left across {accounts} account{}", if accounts == 1 { "" } else { "s" }),
         ));
-        if let Some(r) = f["ratePerHour"].as_f64() {
-            tiles.push((
-                format!("{:.0}%", r / cap * 100.0 * 24.0),
-                "of the week used a day, at the last two hours' rate".into(),
-            ));
-        }
         if let Some(a) = f["avgPerHour"].as_f64() {
-            tiles.push((format!("{:.0}%", a / cap * 100.0 * 24.0), "a day, at the last day's rate".into()));
+            tiles.push((format!("{:.0}%", a / cap * 100.0 * 24.0), "of the week used a day, over the last day".into()));
         }
     }
-    if let Some(t) = f["tokensPerHour"].as_f64() {
-        tiles.push((count(t), "tokens an hour".into()));
+    if let Some(t) = f["avgTokensPerHour"].as_f64() {
+        tiles.push((count(t), "tokens an hour, over the last day".into()));
     }
-    if let Some(c) = f["costPerHour"].as_f64() {
+    if let Some(c) = f["avgCostPerHour"].as_f64() {
         tiles.push((dollars(c), "an hour at API prices".into()));
     }
     if let Some(c) = f["apiCostToNextReset"].as_f64() {
@@ -330,7 +324,7 @@ mod tests {
                 "series": [{"at": at(2), "sevenDay": 88}, {"at": at(1), "sevenDay": 89}, {"at": at(0), "sevenDay": 90}],
                 "tokens": {"avgPerHour": 1.8e6, "avgCostPerHour": 9.5}}],
             "fleets": {"claude": {"accounts": 5, "capacity": 500.0, "left": 252.0, "ratePerHour": 1.0, "avgPerHour": 0.9,
-                "tokensPerHour": 2.0e6, "costPerHour": 11.0, "apiCostToNextReset": 420.0,
+                "avgTokensPerHour": 2.0e6, "avgCostPerHour": 11.0, "apiCostToNextReset": 420.0,
                 "atAvg": {"dryAt": at(-14), "backAt": at(-48), "gapHours": 34.0, "apiCost": 410.0},
                 "series": series}}
         })

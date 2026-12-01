@@ -373,7 +373,10 @@ mod tests {
         let now = now_ms();
         let o = page(&s, &ctx(now), None);
         assert!(o.contains("<h1>Usage</h1>"), "{o}");
-        assert!(o.contains("Claude: 1.3 of 3 accounts&#39; weekly use left. Next weekly reset in 19 h."), "{o}");
+        assert!(o.contains("Claude: 0.4 of 3 accounts&#39; weekly use left. Next weekly reset in 19 h."), "{o}");
+        // The trend first: the pool's forecast and charts, and each account's week in its row.
+        assert!(o.find("Burn rate and forecast") < o.find("alex@example.com"), "{o}");
+        assert!(o.contains("every Claude account runs out in") && o.contains("trend-spark"), "{o}");
         assert!(o.contains("alex@example.com") && o.contains("Max 20x") && o.contains("5 hours"), "{o}");
         assert!(o.contains("resets in 2 days") && o.contains(r#"id="acct-account-1""#), "{o}");
         assert!(o.contains("Fable week"), "the hub's per-model weeks show: {o}");

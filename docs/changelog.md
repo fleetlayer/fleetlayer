@@ -78,7 +78,8 @@ Most releases need only the installer or a node's own update. These need more, o
   (five-minute detail for 14 days, hourly for 400) and works out each account's burn rate, when each window runs out
   against its reset, and when all your accounts run dry together and for how long. `GET /v1/usage/trend` serves it;
   a `usage.forecast` event on the `usage` channel warns once when the last day's rate would run them all dry before
-  they're topped up, and `usage.ok` follows when that's no longer so ([Usage](usage.md)).
+  they're topped up, and `usage.ok` follows when that's no longer so. The dashboard's Usage page opens with it: each
+  pool's figures, forecast and week of charts, and each account's own line and when it runs out ([Usage](usage.md)).
 - **Tokens an hour and what they'd cost on the API.** Each machine's Claude accounts plugin counts the tokens its
   sessions use per account and model (`claude.tokens`), and the usage trend shows tokens and API-equivalent dollars an
   hour per account and in total, the cost to the next reset, and the cost of the hours when every account is empty.
