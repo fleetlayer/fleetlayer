@@ -162,7 +162,8 @@ through Codex's own API:
   (`codex.tokens`), like Claude accounts' usage, for the usage views and their history.
 
 A session Fleetlayer starts is created through the daemon and opened with `codex resume <id>`, so it's tied to its
-tab from the start. One you start yourself is tied to its tab only when nothing else could be meant (one Codex pane
+tab from the start. Its first prompt (`--prompt`, on a start or a resume) goes in through the daemon too, once the
+session is listed, rather than typed into the pane, where a screen Codex shows first would swallow it. One you start yourself is tied to its tab only when nothing else could be meant (one Codex pane
 and one active thread in that folder); otherwise it shows as a session of its own, which you can still message and
 answer, beside the pane. herdr's own Codex integration can't tell which thread a pane shows since Codex moved to its
 daemon, and it stops each new Codex TUI at a "hooks need review" screen until you trust its hook once. Codex keeps

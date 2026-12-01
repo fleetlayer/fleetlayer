@@ -227,12 +227,16 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
     // Trusting the folder comes last before opening (the agent reads it as it starts), and is taken back if the
     // session doesn't open.
     let trusted = prepare(node, &plan.harness, &plan.cwd).await?;
+    // A harness that made the thread itself (Codex's daemon) takes the first prompt through its own channel once the
+    // session is listed: typed into the pane, it can land in a screen the agent shows first (Codex's hooks review on a
+    // resume) and be lost (sc-8652).
+    let through_harness = created.is_some();
     let open = OpenSession {
         label: plan.tab.clone(),
         cwd: plan.cwd.clone(),
         harness: plan.harness.clone(),
         args: plan.args.clone(),
-        prompt: spec.prompt.clone(),
+        prompt: if through_harness { None } else { spec.prompt.clone() },
     };
     // Watch for the session before opening it, so its first listing isn't missed; the sessions listed before it
     // opened aren't it.
@@ -260,7 +264,22 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
     {
         node.registry.alias(name, id, &format!("start:{}", manager.name()));
     }
-    if let Some(e) = &opened.prompt_error {
+    let mut prompt_error = opened.prompt_error.clone();
+    if through_harness && let Some(prompt) = spec.prompt.clone() {
+        match session_id.clone() {
+            Some(id) => {
+                match first_prompt_through_harness(node, &id, &prompt).await {
+                    // The turn is the starter's (detail start), not a message's.
+                    Ok(()) => node.registry.note_turn(&id, start_turn(from, opened_at)).await,
+                    Err(e) => {
+                        tracing::warn!(tab = %plan.tab, "the session started but its first prompt didn't go in: {e}");
+                        prompt_error = Some(e);
+                    }
+                }
+            }
+            None => prompt_error = Some("the session didn't show up in time to take its first prompt".into()),
+        }
+    } else if let Some(e) = &opened.prompt_error {
         tracing::warn!(tab = %plan.tab, "the session started but its first prompt didn't go in: {e}");
     } else if let Some(prompt) = spec.prompt.clone()
         && let Some(id) = session_id.clone()
@@ -271,13 +290,48 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
         node.registry.note_turn(&id, start_turn(from, opened_at)).await;
         tokio::spawn(make_sure_submitted(node.clone(), id, opened_at, prompt));
     }
-    Ok(SessionStarted {
-        node: node.name.clone(),
-        tab: plan.tab,
-        address: opened.address,
-        session_id,
-        prompt_error: opened.prompt_error,
-    })
+    Ok(SessionStarted { node: node.name.clone(), tab: plan.tab, address: opened.address, session_id, prompt_error })
+}
+
+/// How long a start waits for a harness to take its first prompt (the session listed, its harness's channel ready).
+const FIRST_PROMPT_THROUGH_HARNESS: Duration = Duration::from_secs(60);
+
+/// Give a just-started session its first prompt through its harness plugin (as any message to it goes), as soon as
+/// the harness knows the session, trying again until [`FIRST_PROMPT_THROUGH_HARNESS`]. The prompt goes in as it is:
+/// a session's prompt was already written as a message from it.
+async fn first_prompt_through_harness(node: &Arc<Node>, id: &str, prompt: &str) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + FIRST_PROMPT_THROUGH_HARNESS;
+    let mut last = "its harness didn't take it".to_string();
+    while std::time::Instant::now() < deadline {
+        if let Some(s) = node.registry.get(id).await
+            && s.harness_plugin.is_some()
+        {
+            let d = ext::Deliver {
+                session_id: s.session_id.clone(),
+                address: s.meta.address.clone().unwrap_or_default(),
+                delivery_id: format!("start-{}", uuid_like()),
+                kind: ext::DeliveryKind::Wake,
+                subkind: Some("start".into()),
+                untrusted: false,
+                from: ext::From { label: "start".into(), ..Default::default() },
+                text: prompt.to_string(),
+                body: None,
+            };
+            match crate::deliver::deliver(node, &s, &d, true, crate::deliver::Hold::default()).await {
+                Ok(_) => return Ok(()),
+                Err(e) => last = e.message,
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    Err(last)
+}
+
+/// A delivery ID of its own.
+fn uuid_like() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}", jiff::Timestamp::now().as_millisecond(), N.fetch_add(1, Ordering::Relaxed))
 }
 
 /// What will run: the tab, folder, harness and the agent's arguments.

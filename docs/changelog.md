@@ -127,6 +127,9 @@ Most releases need only the installer or a node's own update. These need more, o
   "reports capacity for more than one machine", when a reading lingered under the hostname the Mac had before DHCP
   renamed it: only fresh readings count now. And on a Mac the capacity plugin keys its readings by the LocalHostName
   (which you set, and DHCP doesn't change), or by its config's `machine:`. ([Capacity](plugins/capacity.md))
+- **A Codex session resumed with `--prompt` gets its prompt.** The prompt was typed into the pane, where the screen
+  Codex shows first on a resume (herdr's "hooks need review") swallowed it. It now goes in through Codex's daemon
+  once the session is listed, as messages to it do, for starts as well as resumes. ([Harnesses](harnesses.md))
 
 ## v0.4.25 (1 December 2026)
 

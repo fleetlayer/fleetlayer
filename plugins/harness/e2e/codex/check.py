@@ -242,6 +242,13 @@ if tid:
     subprocess.run(T + ["new-session", "-d", "-s", "c", "-x", "120", "-y", "40", f"cd {work}/started && codex resume {tid}"])
     mcp = wait_for(lambda: "@start-resumed" in open(os.path.join(work, "mcp.log")).read() and open(os.path.join(work, "mcp.log")).read(), 20) or ""
     check("and the resumed thread has Fleetlayer's MCP server again, under the resume's name", "FLEETLAYER_SESSION_ID=@start-resumed" in mcp, mcp[-400:])
+    # A resume's first prompt goes in through the daemon (the node hands it to the plugin as a delivery once the
+    # session is listed): typed into the pane, it could land in a screen Codex shows first and be lost (sc-8652).
+    r = call("_fleetlayer.dev/session/deliver", {"sessionId": tid, "address": "", "deliveryId": "start-1", "kind": "wake",
+                                               "subkind": "start", "untrusted": False, "from": {"label": "start"},
+                                               "text": "resume prompt"}, wait=30)
+    check("a resumed thread takes its first prompt through the daemon", r.get("result", {}).get("via") == "harness_channel", r)
+    check("and it reaches the thread", wait_for(lambda: "pong: resume prompt" in screen(), 30), screen()[-500:])
     r = call("_fleetlayer.dev/harness/create", dict(req, resume="../etc"), wait=10)
     check("a resume names a thread ID, nothing else", "error" in r, r)
 
