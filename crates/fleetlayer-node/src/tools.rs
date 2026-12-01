@@ -75,6 +75,14 @@ pub struct ToolConfig {
     /// the 1Password plugin's `[reveal]`. Needs `check_calls: true`.
     #[serde(default)]
     pub always_ask: Vec<String>,
+    /// For a shared browser: more origins it refuses, besides the fleet's own (`browser_guard.rs`), such as another
+    /// fleet's sign-in service.
+    #[serde(default)]
+    pub refuse_origins: Vec<String>,
+    /// For a shared browser: let agents use the fleet's own pages (its control plane, sign-in service and dashboard)
+    /// in the person's browser, where they'd act as the person on Fleetlayer itself. Off unless the person writes it.
+    #[serde(default)]
+    pub allow_fleet_pages: bool,
     /// How long a call that waits for the person is held before the agent is told it's still waiting (seconds,
     /// default 120).
     #[serde(default)]
@@ -1247,6 +1255,8 @@ async fn mcp_pipe<R, W, S>(
                 _ => line,
             };
             let line = if focus_tx.is_some() { Focus::list(&line).into_owned() } else { line };
+            // A page the guard failed shows only as Chrome's "blocked by client": say why, in the agent's result.
+            let line = if focus_tx.is_some() { crate::browser_guard::explain(&line).unwrap_or(line) } else { line };
             let line = outbound(f2.as_ref(), &line);
             let line = crate::gate::scrub(&down_node, &line, &down_ctx);
             if down_tx.send(Message::Binary(format!("{line}\n").into_bytes().into())).await.is_err() {
@@ -1508,6 +1518,25 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
         && open_chrome(&node.home, chrome).map_err(RpcError::refused)?
     {
         focus = Focus::start(&node, &tool.name, &mut env);
+        // The fleet's own pages, which the bridge refuses (`browser_guard.rs`), unless the person allowed them.
+        if focus.is_some() {
+            let refused = if tool.allow_fleet_pages {
+                tracing::warn!(tool = %tool.name, "allow_fleet_pages: agents may use the fleet's own pages in this browser");
+                vec![]
+            } else {
+                let dir = node.home.join(".local/state/fleetlayer/tools");
+                let _ = std::fs::create_dir_all(&dir);
+                let link = node.control.as_ref().map(|c| c.url.as_str());
+                let (origins, problem) =
+                    crate::browser_guard::fleet_origins(link, &tool.refuse_origins, &dir.join("fleet-origins.json"))
+                        .await;
+                if let Some(p) = problem {
+                    tracing::warn!(tool = %tool.name, "{p}: refusing what's known ({})", origins.join(" "));
+                }
+                origins
+            };
+            env.insert(crate::browser_guard::ORIGINS_ENV.into(), refused.join(" "));
+        }
     }
     for (var, file) in &tool.env_files {
         let file = expand(&node, file);
@@ -1698,6 +1727,8 @@ mod tests {
             check_calls: false,
             call_targets: Default::default(),
             always_ask: vec![],
+            refuse_origins: vec![],
+            allow_fleet_pages: false,
             approval_wait: None,
             args: vec![],
             env: HashMap::new(),

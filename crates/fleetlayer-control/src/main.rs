@@ -708,6 +708,7 @@ async fn main() -> anyhow::Result<()> {
     handoffs::keep_for(settings.handoff_days.unwrap_or(handoffs::DEFAULT_DAYS));
     status::keep_events_for(settings.event_days.unwrap_or(status::DEFAULT_EVENT_DAYS));
     api::signin_is(settings.signin.clone());
+    api::dashboard_is(settings.dashboard.clone());
     if cli.db.is_none() {
         cli.db = settings.db.clone();
     }
