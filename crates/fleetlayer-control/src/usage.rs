@@ -552,19 +552,67 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
         let mut p = pool(&mine, now, since, step);
         if let Some(o) = overflow_of(&h) {
             let key = o["account"].as_str().unwrap_or_default();
-            // Its extra usage as Claude reports it, newest from any node, passed on as it is.
-            let extra = usage
+            // Its extra usage as Claude reports it, from the hub's polls.
+            let mut rows: Vec<&Past> = usage
                 .iter()
-                .filter(|r| r.key == key && r.kind == format!("{h}.usage") && !r.data["extraUsage"].is_null())
-                .max_by_key(|r| r.at)
-                .map(|r| r.data["extraUsage"].clone());
-            p["overflow"] = json!({"account": key, "email": o["email"], "inUse": o["released"] == true,
+                .filter(|r| r.key == key && r.kind == format!("{h}.usage") && r.data["extraUsage"].is_object())
+                .collect();
+            rows.sort_by_key(|r| r.at);
+            let extra = rows.last().map(|r| r.data["extraUsage"].clone());
+            let mut o = json!({"account": key, "email": o["email"], "inUse": o["released"] == true,
                 "extraUsage": extra});
+            if let Some(x) = extra_spend(&rows, now) {
+                let to_reset = p["nextResetAt"]
+                    .as_str()
+                    .and_then(ms)
+                    .zip(x["avgPerHour"].as_f64().or(p["avgCostPerHour"].as_f64()))
+                    .map(|(r, rate)| round2(rate * (r - now).max(0) as f64 / HOUR as f64));
+                for (k, v) in x.as_object().into_iter().flatten() {
+                    o[k] = v.clone();
+                }
+                o["toNextReset"] = json!(to_reset);
+            }
+            p["overflow"] = o;
         }
         fleets.insert(h, p);
     }
     json!({"now": iso(now), "since": iso(since), "accounts": accounts.into_iter().map(|a| a.json).collect::<Vec<_>>(),
         "fleets": fleets})
+}
+
+/// An overflow account's spend from its extra usage readings (oldest first): Claude reports amounts in the currency's
+/// smallest unit (`decimal_places`), so `monthly_limit` 50000 with 2 places is 500.00. Answers `{ready, enabled,
+/// spent, limit, utilization, currency, disabledReason, perHour, avgPerHour}`, `ready` when it can actually spend
+/// (enabled, under its limit); rates from the rises in credits used (a drop is a new month).
+fn extra_spend(rows: &[&Past], now: i64) -> Option<Value> {
+    let last = &rows.last()?.data["extraUsage"];
+    let scale = 10f64.powi(last["decimal_places"].as_i64().unwrap_or(2) as i32);
+    let enabled = last["is_enabled"] == true;
+    let spent = last["used_credits"].as_f64().map(|c| round2(c / scale));
+    let limit = last["monthly_limit"].as_f64().map(|c| round2(c / scale));
+    let points: Vec<(i64, f64)> =
+        rows.iter().filter_map(|r| Some((r.at, r.data["extraUsage"]["used_credits"].as_f64()? / scale))).collect();
+    let rate = |window: i64| -> Option<f64> {
+        let first = points.first()?.0;
+        let start = (now - window).max(first);
+        if now - start < window / 4 {
+            return None;
+        }
+        let rises: f64 =
+            points.windows(2).filter(|w| w[1].0 > start && w[1].0 <= now).map(|w| (w[1].1 - w[0].1).max(0.0)).sum();
+        Some(round2(rises / ((now - start) as f64 / HOUR as f64)))
+    };
+    Some(json!({
+        "ready": enabled && last["spend_limit_reached"] != true,
+        "enabled": enabled,
+        "spent": spent,
+        "limit": limit,
+        "utilization": last["utilization"],
+        "currency": last["currency"],
+        "disabledReason": last["disabled_reason"],
+        "perHour": rate(NOW_WINDOW),
+        "avgPerHour": rate(AVG_WINDOW),
+    }))
 }
 
 fn strip_private(w: &mut serde_json::Map<String, Value>) {
@@ -727,6 +775,32 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
 /// `usage.overflow` when a pool's overflow account comes into use (every subscription account spent), and
 /// `usage.overflow_ended` when it's held back again: once each per episode, kept in `usage_alerts`.
 async fn overflow_events(app: &App, tenant: &str, harness: &str, pool: &Value, now: i64) -> anyhow::Result<()> {
+    // Its monthly limit nearly reached: once a month, at 80%.
+    let used = pool["overflow"]["utilization"].as_f64().unwrap_or(0.0);
+    let month = jiff::Timestamp::from_millisecond(now).map(|t| t.strftime("%Y-%m").to_string()).unwrap_or_default();
+    let limit_key = format!("{tenant}/{harness}/overflow-limit/{month}");
+    if used >= 80.0
+        && sqlx::query("INSERT OR IGNORE INTO usage_alerts (tenant, since) VALUES (?, ?)")
+            .bind(&limit_key)
+            .bind(now)
+            .execute(&app.db)
+            .await?
+            .rows_affected()
+            == 1
+    {
+        let o = &pool["overflow"];
+        let money = |v: &Value| {
+            v.as_f64().map(|x| format!("{x:.2} {}", o["currency"].as_str().unwrap_or(""))).unwrap_or_default()
+        };
+        let summary = format!(
+            "{} has used {used:.0}% of its extra usage this month ({} of {}): raise its limit on claude.ai, or more \
+             optional work will have to pause.",
+            o["email"].as_str().unwrap_or("The overflow account"),
+            money(&o["spent"]),
+            money(&o["limit"])
+        );
+        publish(app, tenant, "usage.overflow_limit", harness, now, summary, pool).await;
+    }
     let in_use = pool["overflow"]["inUse"] == true;
     let key = format!("{tenant}/{harness}/overflow");
     let since: Option<i64> = sqlx::query_scalar("SELECT since FROM usage_alerts WHERE tenant = ?")

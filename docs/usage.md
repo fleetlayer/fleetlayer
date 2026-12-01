@@ -142,11 +142,14 @@ overflow account at a time, and only you set it: it spends money.
 - **The pool leaves it out.** The share of the week left (the Usage page, the forecast, pausing) counts only the
   subscriptions. Optional sessions pause at their thresholds as before, so by default they never spend money; name the
   tiers that may keep running on the overflow account with `usage.pause.overflow_spends: [2]`.
-- **What it costs.** The pool's `apiCost` and `apiCostToNextReset` estimate what the gap would cost, and the Usage
-  page names the overflow account and says when sessions are using it. The hub passes on the account's extra usage as
-  Claude reports it (`extraUsage` in its `claude.usage` readings, `overflow.extraUsage` in the trend).
+- **What it costs.** The hub reads the account's extra usage from Claude with each poll (`extraUsage` in its
+  `claude.usage` readings, as Claude answers it: amounts in the currency's smallest unit). The trend's `overflow` has
+  what was spent this month and the monthly limit, dollars an hour now and over the last day (from the rises in what
+  was spent), `toNextReset` at the day's rate (or, before it's been used, the pool's API-equivalent rate), and `ready`:
+  whether it can spend at all. The Usage page shows them, and warns when it can't take over (extra usage off, out of
+  credits, or the monthly limit reached), since then it's no backstop.
 - **Events:** `usage.overflow` when sessions start spending on it (with the day's dollars an hour), `usage.overflow_ended`
-  when it's held back again.
+  when it's held back again, and `usage.overflow_limit` once a month when it has used 80% of its monthly limit.
 
 ## How it's worked out
 

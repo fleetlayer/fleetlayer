@@ -183,15 +183,33 @@ fn pool_figures(harness: &str, f: &Value, now: i64) -> String {
 fn overflow_line(f: &Value) -> String {
     let o = &f["overflow"];
     let Some(who) = o["email"].as_str().or(o["account"].as_str()) else { return String::new() };
+    let who = esc(who);
+    // It can only spend with extra usage on and credit left: say so, or it's a backstop that isn't there.
+    if o["ready"] == false {
+        let why = match o["disabledReason"].as_str() {
+            Some("out_of_credits") => "it's out of credits",
+            _ if o["enabled"] == false => "extra usage is off for it",
+            _ => "it has reached its monthly limit",
+        };
+        return format!(
+            r#"<p class="trend-forecast is-warn">Overflow account {who} can't take over: {why}. Turn extra usage on for it on claude.ai.</p>"#
+        );
+    }
+    let money = |v: &Value| v.as_f64().map(dollars);
+    let spend = match (money(&o["spent"]), money(&o["limit"])) {
+        (Some(s), Some(l)) => format!(" {s} of {l} this month."),
+        (Some(s), None) => format!(" {s} this month."),
+        _ => String::new(),
+    };
     if o["inUse"] == true {
+        let rate = money(&o["perHour"]).map(|r| format!(" {r} an hour now.")).unwrap_or_default();
+        let to = money(&o["toNextReset"]).map(|t| format!(" About {t} until the next reset.")).unwrap_or_default();
         format!(
-            r#"<p class="trend-forecast is-warn">Every subscription is spent: sessions are using {}, the overflow account, which spends extra usage.</p>"#,
-            esc(who)
+            r#"<p class="trend-forecast is-warn">Every subscription is spent: sessions are using {who}, the overflow account, which spends extra usage.{spend}{rate}{to}</p>"#
         )
     } else {
         format!(
-            r#"<p class="trend-forecast">Overflow account: {}, used only once every subscription is spent.</p>"#,
-            esc(who)
+            r#"<p class="trend-forecast">Overflow account: {who}, used only once every subscription is spent.{spend}</p>"#
         )
     }
 }
@@ -369,6 +387,15 @@ mod tests {
         );
         t["fleets"]["claude"]["overflow"]["inUse"] = json!(true);
         assert!(section(Some(&t)).contains("sessions are using spare@example.com, the overflow account"));
+        t["fleets"]["claude"]["overflow"] = json!({"account": "u9", "email": "spare@example.com", "inUse": true, "ready": true,
+            "spent": 41.0, "limit": 500.0, "perHour": 6.2, "toNextReset": 120.0});
+        assert!(
+            section(Some(&t))
+                .contains("$41.00 of $500 this month. $6.20 an hour now. About $120 until the next reset.")
+        );
+        t["fleets"]["claude"]["overflow"] = json!({"account": "u9", "email": "spare@example.com", "ready": false,
+            "enabled": false, "disabledReason": "out_of_credits"});
+        assert!(section(Some(&t)).contains("can't take over: it's out of credits"));
     }
 
     #[test]

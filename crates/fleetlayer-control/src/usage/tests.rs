@@ -377,3 +377,34 @@ fn the_overflow_account_is_marked_and_left_out_of_the_pools_capacity() {
     let o = t["accounts"].as_array().unwrap().iter().find(|a| a["key"] == "o").unwrap();
     assert_eq!(o["overflow"], true);
 }
+
+#[test]
+fn the_overflow_accounts_spend_is_read_from_its_extra_usage() {
+    let now = T0 + 30 * HOUR;
+    let mut rows = steady("a", T0, now, 99.0, 0.0, now + 2 * DAY);
+    let mut over = steady("o", T0, now, 5.0, 0.0, now + 4 * DAY);
+    // Two dollars an hour for the last ten hours, in cents.
+    for r in over.iter_mut() {
+        let h = ((r.at - (now - 10 * HOUR)).max(0) as f64 / HOUR as f64).min(10.0);
+        r.data["extraUsage"] = json!({"is_enabled": true, "monthly_limit": 50000, "used_credits": 1000.0 + h * 200.0,
+            "utilization": 6.0, "currency": "USD", "decimal_places": 2, "spend_limit_reached": false});
+    }
+    rows.extend(over);
+    let names = vec![json!({"kind": "claude.overflow", "key": "fleet", "node": "hub", "at": iso(now),
+        "data": {"account": "o", "email": "o@x", "released": true}})];
+    let t = trend(&rows, &[], &[], &names, now, now - DAY);
+    let o = &t["fleets"]["claude"]["overflow"];
+    assert_eq!(o["ready"], true);
+    assert_eq!((o["spent"].as_f64(), o["limit"].as_f64()), (Some(30.0), Some(500.0)));
+    assert!((o["perHour"].as_f64().unwrap() - 2.0).abs() < 0.2, "{o}");
+    // Ten hours at $2 over the day's 24: about $0.83 an hour on average.
+    assert!((o["avgPerHour"].as_f64().unwrap() - 0.83).abs() < 0.1, "{o}");
+    assert!(o["toNextReset"].as_f64().unwrap() > 30.0, "{o}");
+    // Off, out of credits: not ready, and says why.
+    let mut off = rows.clone();
+    off.last_mut().unwrap().data["extraUsage"] = json!({"is_enabled": false, "disabled_reason": "out_of_credits",
+        "monthly_limit": 50000, "used_credits": 0.0, "decimal_places": 2});
+    let t = trend(&off, &[], &[], &names, now, now - DAY);
+    let o = &t["fleets"]["claude"]["overflow"];
+    assert_eq!((o["ready"].clone(), o["disabledReason"].clone()), (json!(false), json!("out_of_credits")));
+}

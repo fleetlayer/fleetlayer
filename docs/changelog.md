@@ -145,8 +145,10 @@ Most releases need only the installer or a node's own update. These need more, o
 - **An overflow account.** Choose one Claude account with extra usage on as the overflow account (the hub's page,
   its menu). Sessions move to it only once every other account is spent, by one decision for the whole fleet that
   the hub publishes (`claude.overflow`) and every machine's rotator coordinator applies; it's held back again after a
-  reset. Optional sessions still pause first unless `usage.pause.overflow_spends` names their tier. The Usage page and
-  the `usage.overflow` / `usage.overflow_ended` events say when it's in use
+  reset. Optional sessions still pause first unless `usage.pause.overflow_spends` names their tier. The Usage page shows
+  what it has spent this month against its limit, dollars an hour and the cost to the next reset, and warns when it
+  can't take over (extra usage off or out of credits); `usage.overflow`, `usage.overflow_ended` and
+  `usage.overflow_limit` (80% of the monthly limit) say when it's in use
   ([Usage](usage.md#an-overflow-account)).
 - **Token totals and each account's sessions count again.** In v0.4.25 the Claude accounts plugin looked up
   transcripts and listed sessions by the account rotator's own session names (`<session>:<pid>`), so it published no
