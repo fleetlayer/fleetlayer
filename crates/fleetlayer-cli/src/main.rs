@@ -1487,6 +1487,58 @@ fn print_hits(v: &Value) {
     eprintln!("-- {node}: {} hits ({})", v["hits"].as_array().map_or(0, Vec::len), notes.join("; "));
 }
 
+/// Several nodes' answers as one list, best first: ranked hits (a node's index) by score, then scanned ones (a node
+/// still indexing) newest first, each with its node. At most `limit`.
+fn merge_answers(answers: &[Value], limit: usize) -> Vec<Value> {
+    let mut all: Vec<Value> = vec![];
+    for a in answers {
+        for h in a["hits"].as_array().into_iter().flatten() {
+            let mut h = h.clone();
+            h["node"] = a["node"].clone();
+            all.push(h);
+        }
+    }
+    all.sort_by(|a, b| match (a["score"].as_u64(), b["score"].as_u64()) {
+        (Some(x), Some(y)) => y.cmp(&x),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => b["timestamp"].as_str().cmp(&a["timestamp"].as_str()),
+    });
+    all.truncate(limit);
+    all
+}
+
+/// [`merge_answers`]'s list, then each node's count and the nodes that couldn't be searched.
+fn print_merged(merged: &[Value], answers: &[Value], missing: &[(String, String)]) {
+    for h in merged {
+        let node = h["node"].as_str().unwrap_or("?");
+        let who = h["tab"].as_str().or(h["sessionId"].as_str()).unwrap_or("?");
+        let agent = h["agentId"].as_str().map(|a| format!(" --agent {a}")).unwrap_or_default();
+        let when = h["timestamp"].as_str().map(|t| format!(" {t}")).unwrap_or_default();
+        let kind = h["kind"].as_str().map(|k| format!(" {k}")).unwrap_or_default();
+        println!("{who}@{node}{agent} --offset {}{when}{kind}", h["offset"].as_u64().unwrap_or(0));
+        println!("    {}", h["excerpt"].as_str().unwrap_or(""));
+    }
+    for a in answers {
+        let mut notes = vec![format!("{} transcripts searched", a["searched"].as_u64().unwrap_or(0))];
+        if a["indexing"].as_bool() == Some(true) {
+            notes.push("its index is still catching up: scanned, newest first".into());
+        }
+        if a["partial"].as_bool() == Some(true) {
+            notes.push("stopped early".into());
+        }
+        eprintln!(
+            "-- {}: {} hits ({})",
+            a["node"].as_str().unwrap_or("?"),
+            a["hits"].as_array().map_or(0, Vec::len),
+            notes.join("; ")
+        );
+    }
+    for (n, why) in missing {
+        eprintln!("-- {n}: not searched ({why})");
+    }
+}
+
 /// The session this command runs in, from the environment its harness and session manager set.
 /// ` (started by <parent>)` for a session with a recorded parent, else nothing.
 fn started_by(s: &Value) -> String {
@@ -1942,20 +1994,26 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::TranscriptSearch { text, on, all, limit, per_session } => {
+            // Nodes that can't be asked are named, never silently left out.
+            let mut missing: Vec<(String, String)> = vec![];
             let nodes: Vec<Option<String>> = if all {
                 let v: Value = peer.request("node/fleet", &json!({})).await?;
-                v["nodes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|n| n["online"].as_bool() == Some(true))
-                    .filter_map(|n| n["name"].as_str().map(|n| Some(n.to_string())))
-                    .collect()
+                let mut up = vec![];
+                for n in v["nodes"].as_array().into_iter().flatten() {
+                    let Some(name) = n["name"].as_str() else { continue };
+                    if n["online"].as_bool() == Some(true) {
+                        up.push(Some(name.to_string()));
+                    } else {
+                        missing.push((name.to_string(), "offline".into()));
+                    }
+                }
+                up
             } else if on.is_empty() {
                 vec![None]
             } else {
                 on.into_iter().map(Some).collect()
             };
+            let several = nodes.len() > 1;
             let mut asks = tokio::task::JoinSet::new();
             for n in nodes {
                 let (peer, text) = (peer.clone(), text.clone());
@@ -1966,19 +2024,37 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     (n, r)
                 });
             }
-            let mut failed = false;
+            let mut answers = vec![];
             while let Some(done) = asks.join_next().await {
                 let (n, r) = done?;
                 match r {
-                    Ok(v) if cli.json => println!("{v}"),
-                    Ok(v) => print_hits(&v),
-                    Err(e) => {
-                        failed = true;
-                        eprintln!("{}: {}", n.as_deref().unwrap_or("this node"), e.message);
-                    }
+                    Ok(v) => answers.push(v),
+                    Err(e) => missing.push((n.unwrap_or_else(|| "this node".into()), e.message)),
                 }
             }
-            anyhow::ensure!(!failed, "some nodes couldn't be searched");
+            if !several && missing.is_empty() {
+                let v = answers.pop().unwrap_or_default();
+                if cli.json {
+                    println!("{v}");
+                } else {
+                    print_hits(&v);
+                }
+                return Ok(());
+            }
+            let merged = merge_answers(&answers, limit as usize);
+            if cli.json {
+                let missing: Vec<Value> = missing.iter().map(|(n, why)| json!({"node": n, "why": why})).collect();
+                println!(
+                    "{}",
+                    json!({"hits": merged, "missing": missing, "nodes": answers.iter()
+                    .map(|a| json!({"node": a["node"], "hits": a["hits"].as_array().map_or(0, Vec::len),
+                        "searched": a["searched"], "partial": a["partial"], "indexing": a["indexing"]}))
+                    .collect::<Vec<_>>()})
+                );
+            } else {
+                print_merged(&merged, &answers, &missing);
+            }
+            anyhow::ensure!(!answers.is_empty(), "no node could be searched");
         }
         Command::Transcript { to, tail, offset, max, before, line_max, types, agent, why } => {
             let tail = if offset.is_none() && tail.is_none() { Some(65536) } else { tail };
@@ -2820,6 +2896,20 @@ mod tool_call_tests {
         assert_eq!(call_text(&ok), ("Posted.\n(image content: use `fleetlayer mcp` to see it)".into(), false));
         let err = json!({"content": [{"type": "text", "text": "no room"}], "isError": true});
         assert_eq!(call_text(&err), ("no room".into(), true));
+    }
+
+    /// Several nodes' answers merge into one list, ranked hits first by score, scanned ones newest first, each named
+    /// with its node (sc-8150).
+    #[test]
+    fn search_answers_merge_best_first() {
+        let a = json!({"node": "a", "hits": [{"sessionId": "a1", "offset": 0, "excerpt": "", "score": 300},
+            {"sessionId": "a2", "offset": 0, "excerpt": "", "score": 900}]});
+        let b = json!({"node": "b", "indexing": true, "hits": [{"sessionId": "b1", "offset": 0, "excerpt": "",
+            "timestamp": "2026-12-01T09:00:00Z"}, {"sessionId": "b2", "offset": 0, "excerpt": "", "timestamp": "2026-12-01T11:00:00Z"}]});
+        let merged = merge_answers(&[a, b], 3);
+        let order: Vec<(&str, &str)> =
+            merged.iter().map(|h| (h["node"].as_str().unwrap(), h["sessionId"].as_str().unwrap())).collect();
+        assert_eq!(order, [("a", "a2"), ("a", "a1"), ("b", "b2")]);
     }
 
     #[test]

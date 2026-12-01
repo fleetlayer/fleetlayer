@@ -1402,6 +1402,30 @@ mod tests {
         assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{}", e.1);
     }
 
+    /// `POST /v1/search` runs as a person: a token that reads everything is refused, a scoped one and a device search
+    /// as theirs; nodes that aren't linked are named, not skipped (sc-8150).
+    #[tokio::test]
+    async fn a_fleet_search_runs_as_a_person() {
+        let (app, sam, device) = sam().await;
+        let scoped = db::add_scoped_token(&app.db, DEFAULT_TENANT, "deck", "read", Some(&sam), None).await.unwrap();
+        let full = db::add_token(&app.db, DEFAULT_TENANT, "full", "read").await.unwrap();
+        let body = || Json(serde_json::from_value(json!({"q": "deploy"})).unwrap());
+        let e = crate::api::post_search(State(app.clone()), bearer(&full), body()).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN);
+        assert!(e.1.contains("runs as a person"), "{}", e.1);
+        for token in [&scoped, &device] {
+            let Json(v) = crate::api::post_search(State(app.clone()), bearer(token), body()).await.unwrap();
+            let missing: Vec<&str> =
+                v["missing"].as_array().unwrap().iter().map(|m| m["node"].as_str().unwrap()).collect();
+            assert_eq!(missing, ["billing", "laptop"], "{v}");
+        }
+        let short = Json(serde_json::from_value(json!({"q": "ab"})).unwrap());
+        assert_eq!(
+            crate::api::post_search(State(app.clone()), bearer(&scoped), short).await.unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
     #[tokio::test]
     async fn a_device_sees_the_fleet_as_its_person_does() {
         let (app, sam, token) = sam().await;

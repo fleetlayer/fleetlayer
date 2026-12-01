@@ -1765,6 +1765,7 @@ async fn serve(
         .route("/v1/endpoints", get(api::get_endpoints))
         .route("/v1/summaries", get(api::get_summaries))
         .route("/v1/sessions/{id}/catchup", axum::routing::post(api::post_catchup))
+        .route("/v1/search", axum::routing::post(api::post_search))
         .route("/v1/sessions/act", axum::routing::post(api::post_session_act))
         .route("/v1/sessions/say", axum::routing::post(api::post_say))
         .route("/v1/shares", axum::routing::get(shares::get).post(shares::post))

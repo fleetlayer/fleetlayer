@@ -219,6 +219,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | Call | For |
 |---|---|
 | `GET /v1/fleet` | Nodes (linked or not, version, last seen) and sessions with their summaries, and the handoffs that link them (`handoffFrom`, `handoffTo`). |
+| `POST /v1/search` | `{q, limit?, perSession?}`: every node's transcripts searched as the person named in `Fleetlayer-Person` (or a device's, or a scoped read token's), best first, with the nodes that couldn't answer in `missing` ([Transcript search](protocol.md#transcript-search)). |
 | `GET /v1/handoffs` | The newest 200 handoffs; `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |
 | `GET /v1/events` | The newest hundred events and their deliveries. `?after=<id>` is the cursor feed services read events with ([Events](events.md)). |
 | `GET /v1/approvals` | Requests waiting for a person. |

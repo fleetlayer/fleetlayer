@@ -76,7 +76,7 @@ transcripts, so the best matches come first; the text is plain words and "quoted
 ```sh
 fleetlayer transcript-search sc-4242                  # this node
 fleetlayer transcript-search "order 77881" --on server,laptop
-fleetlayer transcript-search sc-4242 --all            # every linked node, each as it answers
+fleetlayer transcript-search sc-4242 --all            # every linked node: one list, best first, and the nodes it couldn't search
 ```
 
 Each hit prints as `<tab or session ID>@<node> [--agent <id>] --offset <n>`: add those to `fleetlayer transcript` to

@@ -114,7 +114,7 @@ async fn refuse_scoped(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode
             StatusCode::FORBIDDEN,
             format!(
                 "a read token scoped to {who} reads only /v1/fleet, /v1/events, /v1/summaries, /v1/handoffs, \
-                 /v1/readings and a session's catch-up"
+                 /v1/readings, /v1/search and a session's catch-up"
             ),
         ));
     }
@@ -762,6 +762,46 @@ pub async fn post_catchup(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e.message))?;
     Ok(Json(c))
+}
+
+#[derive(serde::Deserialize)]
+pub struct SearchBody {
+    /// The text: words and "quoted phrases", all of them required.
+    q: String,
+    limit: Option<u32>,
+    #[serde(rename = "perSession")]
+    per_session: Option<u32>,
+}
+
+/// `POST /v1/search` `{q, limit?, perSession?}`: every node's transcripts searched as a person, at once, best first:
+/// only hits in sessions they may read, and the nodes that couldn't answer named (`missing`). The text is in the body,
+/// never the address, so no access log keeps it, and it's never logged here. It runs as a person: a device, a read
+/// token scoped to one, or a delegate request naming one; any other token is refused, since a search reads into
+/// transcripts and has to be filtered for someone.
+pub async fn post_search(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<SearchBody>) -> ApiResult {
+    let who = match crate::devices::of(&app, &headers).await? {
+        Some(d) => d.who(),
+        None => {
+            guard_reader(&app, &headers).await?;
+            match reader(&app, &headers).await? {
+                Reader::As { who, .. } => who,
+                Reader::All => {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "a transcript search runs as a person: a device, a read token with --owner, or a delegate \
+                         token naming one in Fleetlayer-Person"
+                            .into(),
+                    ));
+                }
+            }
+        }
+    };
+    let q = fleetlayer_protocol::link::TranscriptQuery { text: b.q, limit: b.limit, per_session: b.per_session };
+    if q.text.trim().chars().count() < 3 {
+        return Err((StatusCode::BAD_REQUEST, "search for at least 3 characters".into()));
+    }
+    let v = crate::route::search_fleet(&app, DEFAULT_TENANT, q, &who).await.map_err(rpc_status)?;
+    Ok(Json(v))
 }
 
 /// `GET /v1/token`: what the request's token is, so a service can show only what it may do, and which tenant it

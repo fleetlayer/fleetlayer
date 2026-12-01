@@ -8,6 +8,8 @@ use fleetlayer_protocol::ext::{Delivered, DeliveryKind, Event, From};
 use fleetlayer_protocol::link::{self as l, DeliverRequest, PublishResult, SendRequest, TargetResult};
 use fleetlayer_protocol::rpc::RpcError;
 
+use serde_json::{Value, json};
+
 use crate::App;
 use crate::db;
 
@@ -1007,20 +1009,32 @@ pub async fn search_transcripts(
 ) -> Result<l::TranscriptHits, RpcError> {
     let caller = format!("{}@{from_node}", s.caller);
     crate::authz::search_rate(app, &caller)?;
-    let server = app
-        .links
-        .peer(tenant, &s.node)
-        .await
-        .ok_or_else(|| RpcError::not_here(format!("node {} is offline", s.node)))?;
-    let limit = s.query.limit.unwrap_or(50).clamp(1, l::TRANSCRIPT_SEARCH_MAX) as usize;
-    let query = l::TranscriptQuery { limit: Some(l::TRANSCRIPT_SEARCH_MAX), ..s.query };
-    let serve = l::TranscriptSearchServe { query, caller: caller.clone() };
+    search_node_as(app, tenant, &s.node, s.query, &caller).await
+}
+
+/// Node `node`'s transcripts searched for `who` (a session `<tab>@<node>` or a person `person:<handle>`): only hits in
+/// sessions `who` may read without asking come back, each checked under every name its session goes by (a subagent's
+/// under its session's, an ended session's under the tabs it had); how many were left out isn't said. The node is
+/// asked for its most hits and the caller's limit applies to what's left. The control plane passes them on and keeps
+/// none, and never logs the text.
+pub async fn search_node_as(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    query: l::TranscriptQuery,
+    who: &str,
+) -> Result<l::TranscriptHits, RpcError> {
+    let server =
+        app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
+    let limit = query.limit.unwrap_or(50).clamp(1, l::TRANSCRIPT_SEARCH_MAX) as usize;
+    let query = l::TranscriptQuery { limit: Some(l::TRANSCRIPT_SEARCH_MAX), ..query };
+    let serve = l::TranscriptSearchServe { query, caller: who.to_string() };
     let mut found: l::TranscriptHits = server
         .request_within(l::method::TRANSCRIPT_SEARCH_SERVE, &serve, Duration::from_secs(40))
         .await
         .map_err(|e| {
             if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-                RpcError::refused(format!("node {} is too old to search its transcripts: update it", s.node))
+                RpcError::refused(format!("node {node} is too old to search its transcripts: update it"))
             } else {
                 e
             }
@@ -1032,13 +1046,13 @@ pub async fn search_transcripts(
         let allowed = match decided.get(&key) {
             Some(a) => *a,
             None => {
-                let mut names = crate::authz::session_names(app, tenant, &format!("{}@{}", h.session_id, s.node)).await;
-                if let Some(t) = h.tab.as_ref().map(|t| format!("{t}@{}", s.node))
+                let mut names = crate::authz::session_names(app, tenant, &format!("{}@{node}", h.session_id)).await;
+                if let Some(t) = h.tab.as_ref().map(|t| format!("{t}@{node}"))
                     && !names.contains(&t)
                 {
                     names.push(t);
                 }
-                let ok = crate::authz::may_names(app, tenant, &caller, "read", &names, false).await;
+                let ok = crate::authz::may_names(app, tenant, who, "read", &names, false).await;
                 decided.insert(key, ok);
                 ok
             }
@@ -1053,8 +1067,80 @@ pub async fn search_transcripts(
     }
     found.hits = kept;
     found.hidden = 0;
-    found.node = s.node;
+    found.node = node.to_string();
     Ok(found)
+}
+
+/// How long the fleet's search waits for one node.
+const FLEET_SEARCH_WAIT: Duration = Duration::from_secs(35);
+
+/// Every node's transcripts searched for `who` at once (`POST /v1/search`): each node's hits filtered as
+/// [`search_node_as`] does, merged best first, and the nodes that couldn't answer named in `missing` (offline, too
+/// slow, failed), never silently left out. `{hits: [{node, sessionId, …, excerpt, score?}], missing: [{node, why}],
+/// partial?, indexing?: [node]}`.
+pub async fn search_fleet(app: &App, tenant: &str, query: l::TranscriptQuery, who: &str) -> Result<Value, RpcError> {
+    crate::authz::search_rate(app, who)?;
+    let limit = query.limit.unwrap_or(50).clamp(1, l::TRANSCRIPT_SEARCH_MAX) as usize;
+    let nodes = db::nodes(&app.db, tenant).await.map_err(RpcError::internal)?;
+    let online = app.links.online(tenant).await;
+    let mut missing = vec![];
+    let mut asks = vec![];
+    for n in nodes {
+        if !online.contains(&n.name) {
+            missing.push(json!({"node": n.name, "why": "offline"}));
+            continue;
+        }
+        let q = query.clone();
+        asks.push(async move {
+            let r = tokio::time::timeout(FLEET_SEARCH_WAIT, search_node_as(app, tenant, &n.name, q, who)).await;
+            (n.name, r)
+        });
+    }
+    let mut answers = vec![];
+    for (node, r) in futures::future::join_all(asks).await {
+        match r {
+            Ok(Ok(h)) => answers.push(h),
+            Ok(Err(e)) => missing.push(json!({"node": node, "why": e.message})),
+            Err(_) => missing.push(json!({"node": node, "why": "didn't answer in time"})),
+        }
+    }
+    let (hits, partial) = merge_hits(answers.clone(), limit);
+    let indexing: Vec<&str> = answers.iter().filter(|a| a.indexing).map(|a| a.node.as_str()).collect();
+    let mut out = json!({"hits": hits, "missing": missing});
+    if partial {
+        out["partial"] = json!(true);
+    }
+    if !indexing.is_empty() {
+        out["indexing"] = json!(indexing);
+    }
+    Ok(out)
+}
+
+/// Nodes' answers as one list, best first: ranked hits (from a node's index) by score, then scanned ones (a node still
+/// indexing) newest first, each with its `node`. At most `limit`; true when some were left out.
+pub fn merge_hits(answers: Vec<l::TranscriptHits>, limit: usize) -> (Vec<Value>, bool) {
+    let mut partial = answers.iter().any(|a| a.partial);
+    let mut all: Vec<(String, l::TranscriptHit)> =
+        answers.into_iter().flat_map(|a| a.hits.into_iter().map(move |h| (a.node.clone(), h))).collect();
+    all.sort_by(|(_, a), (_, b)| match (a.score, b.score) {
+        (Some(x), Some(y)) => y.cmp(&x),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => b.timestamp.cmp(&a.timestamp),
+    });
+    if all.len() > limit {
+        all.truncate(limit);
+        partial = true;
+    }
+    let hits = all
+        .into_iter()
+        .map(|(node, h)| {
+            let mut v = serde_json::to_value(h).unwrap_or_default();
+            v["node"] = json!(node);
+            v
+        })
+        .collect();
+    (hits, partial)
 }
 
 /// A node gets up to two and a half minutes to start a session; this is a little more.
@@ -2561,6 +2647,76 @@ mod tests {
             assert_eq!(home.served.lock().await[0]["caller"], "planning@laptop");
             assert_eq!(home.served.lock().await[0]["text"], "sc-1");
             assert_eq!(home.served.lock().await[0]["limit"], 500, "the node is asked for its most, then filtered");
+        }
+
+        /// The whole fleet searched as a person (`POST /v1/search`): every node at once, only the hits in sessions
+        /// they may read, the node that couldn't answer named, never skipped (sc-8150).
+        #[tokio::test]
+        async fn a_fleet_search_as_a_person_keeps_their_hits_and_names_missing_nodes() {
+            let (app, home) = fleet().await;
+            let i = crate::people::NewInvite { handle: "sam", role: "member", teams: &[], person: None };
+            let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+            let who = crate::people::Redeemer::New { display_name: "sam" };
+            crate::people::invite_redeem(&app.db, &code, who).await.unwrap();
+            let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"person:sam\", can: read, to: [\"review@home\"] }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            crate::db::replace_sessions(
+                &app.db,
+                "default",
+                "home",
+                &[
+                    json!({"sessionId": "id-review", "meta": {"tab": "review"}}),
+                    json!({"sessionId": "id-private", "meta": {"tab": "private"}}),
+                ],
+            )
+            .await
+            .unwrap();
+            let q = l::TranscriptQuery { text: "sc-1".into(), limit: Some(10), ..Default::default() };
+            let v = search_fleet(&app, "default", q, "person:sam").await.unwrap();
+            let tabs: Vec<_> =
+                v["hits"].as_array().unwrap().iter().map(|h| (h["node"].clone(), h["tab"].clone())).collect();
+            assert_eq!(tabs, [(json!("home"), json!("review"))], "{v}");
+            assert_eq!(v["missing"], json!([{"node": "laptop", "why": "offline"}]), "laptop isn't linked: {v}");
+            assert_eq!(home.served.lock().await[0]["caller"], "person:sam");
+        }
+
+        #[test]
+        fn fleet_hits_merge_ranked_first_then_newest() {
+            let hit = |sid: &str, score: Option<u64>, at: &str| l::TranscriptHit {
+                session_id: sid.into(),
+                agent_id: None,
+                tab: None,
+                offset: 0,
+                kind: None,
+                timestamp: Some(at.into()),
+                excerpt: String::new(),
+                score,
+            };
+            let a = l::TranscriptHits {
+                node: "a".into(),
+                hits: vec![hit("a1", Some(900), "2026-12-01T10:00:00Z"), hit("a2", Some(100), "2026-12-01T12:00:00Z")],
+                ..Default::default()
+            };
+            let b = l::TranscriptHits {
+                node: "b".into(),
+                hits: vec![hit("b1", None, "2026-12-01T09:00:00Z"), hit("b2", None, "2026-12-01T11:00:00Z")],
+                indexing: true,
+                ..Default::default()
+            };
+            let c = l::TranscriptHits {
+                node: "c".into(),
+                hits: vec![hit("c1", Some(500), "2026-11-01T00:00:00Z")],
+                ..Default::default()
+            };
+            let (hits, partial) = merge_hits(vec![a, b, c], 4);
+            let order: Vec<(&str, &str)> =
+                hits.iter().map(|h| (h["node"].as_str().unwrap(), h["sessionId"].as_str().unwrap())).collect();
+            assert_eq!(
+                order,
+                [("a", "a1"), ("c", "c1"), ("a", "a2"), ("b", "b2")],
+                "ranked by score, then scanned newest first"
+            );
+            assert!(partial, "one was left out");
         }
 
         /// A session's subagents are its transcript's to read: refused without `read` before the node hears of it,

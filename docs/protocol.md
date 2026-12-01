@@ -856,7 +856,16 @@ Another node's search goes through the control plane (`link/transcript_search` â
 minute per caller. It asks the node for its most hits, keeps only those in sessions the caller may read without asking,
 each checked under every name the session goes by (a subagent's under its session's; an ended session's under every tab
 it had, which the control plane records), then applies the caller's limit. How many were left out isn't said (`hidden`
-is always 0). With `--all` the CLI asks each linked node at once and prints each answer as it comes.
+is always 0). With `--all` (or several `--on` nodes) the CLI asks each linked node at once and prints one list, best
+first (ranked hits by `score`, then a still-indexing node's scanned hits newest first), each with its node, then each
+node's count and every node it couldn't search (offline, refused, too slow), never leaving one out silently.
+
+`POST /v1/search` `{q, limit?, perSession?}` does the same over HTTP for a person: the control plane asks every node at
+once (35 seconds each) as that person, keeps the hits in sessions they may read, and answers `{hits: [{node, sessionId,
+agentId?, tab?, offset, kind?, timestamp?, excerpt, score?}], missing: [{node, why}], partial?, indexing?: [node]}`.
+It runs as a person only (a device, a read token with `--owner`, or a delegate token naming one in
+`Fleetlayer-Person`); any other token is refused. The text goes in the body, never the address, so no access log
+keeps it, and it's counted against the person's 10 searches a minute but never logged.
 
 `fleetlayer transcript <session> --agent <agentId>` (`agentId` in a read: hex digits, or a UUID for a Codex subagent's thread) reads a subagent's transcript,
 and a session ID the node no longer lists (a UUID; never other text) is read from the harness plugins that know it,
