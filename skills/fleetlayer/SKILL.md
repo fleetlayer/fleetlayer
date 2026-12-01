@@ -590,6 +590,11 @@ once for everything only they can do. The overview is docs/guides/server-setup.m
 Skills and instructions may be kept the same on every machine by the file-sync plugin, from one source machine. A copy
 here is overwritten by the next sync: to change one, ask a session on the source machine to change it there.
 
+The fleet's instructions (`~/.claude/fleetlayer.md`, `~/.gemini/fleetlayer.md`, or the block marked "fleetlayer
+instructions" in `~/.codex/AGENTS.md`) come from the control plane and are replaced with each version: never edit them,
+and leave their import line where it is. To change them, tell your person what to change; an admin sets them with
+`fleetlayer-control instructions set`.
+
 ## When `fleetlayer` doesn't answer
 
 "can't reach the node" means the node isn't running on this machine: tell your person (`fleetlayer status` shows it

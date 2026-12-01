@@ -15,6 +15,7 @@ mod heartbeat;
 mod hold;
 mod inbox;
 mod index;
+mod instructions;
 mod keys;
 mod lazy;
 mod link;
@@ -142,6 +143,8 @@ pub struct Node {
     pub holds: hold::Holds,
     /// The full-text index of this node's transcripts (`index.rs`).
     pub transcript_index: Arc<index::TranscriptIndex>,
+    /// `instructions:` in node.yaml: write the fleet's instructions here (`instructions.rs`).
+    pub instructions: bool,
 }
 
 #[cfg(test)]
@@ -193,6 +196,7 @@ impl Node {
                 &home.join(".local/state/fleetlayer"),
                 index::IndexConfig { enabled: false, ..Default::default() },
             )),
+            instructions: true,
         })
     }
 }
@@ -323,6 +327,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
             &config::home().join(".local/state/fleetlayer"),
             cfg.transcript_index.clone(),
         )),
+        instructions: cfg.instructions,
     });
     tracing::info!(node = %node.name, machine = %node.machine, plugins = node.plugins.len(), "fleetlayer-node starting");
     for p in &node.plugins {

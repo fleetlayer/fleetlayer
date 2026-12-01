@@ -43,6 +43,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Executor's MCP tools, with each call checked by your policy](guides/executor.md)
 - [Leases, so many agents can share a few build machines, with queues that wait until one has room](guides/shared-build-machines.md)
 - [Notes, skills and instructions kept the same on every machine](guides/sync.md)
+- [One set of instructions for every agent, set once and written for Claude Code, Codex and Gemini on each machine](guides/agent-instructions.md#fleet-instructions)
 - [Your browser's cookies for command-line tools on other machines](plugins/cookies.md)
 
 ## Pages and apps

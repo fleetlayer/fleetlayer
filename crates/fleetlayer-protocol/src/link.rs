@@ -153,6 +153,10 @@ pub mod method {
     /// Node → control plane: search every transcript on another node for a text. Only hits in sessions the caller
     /// may read without asking come back. `TranscriptSearch` → `TranscriptHits`.
     pub const TRANSCRIPT_SEARCH: &str = "link/transcript_search";
+    /// Control plane → node: the fleet's instructions for this node, to write for its harnesses (or, with no text,
+    /// to remove what Fleetlayer wrote). Sent when the node connects and whenever they change. `Instructions` →
+    /// `{applied: version, harnesses: [..]}`.
+    pub const INSTRUCTIONS: &str = "link/instructions";
     /// Control plane → node: search its transcripts for a caller. `TranscriptSearchServe` → `TranscriptHits`.
     pub const TRANSCRIPT_SEARCH_SERVE: &str = "link/transcript_search_serve";
     /// Node → control plane: search every node's transcripts at once for a caller, counted as one search: the nodes
@@ -1013,6 +1017,16 @@ pub struct TranscriptSearchAll {
     pub query: TranscriptQuery,
     /// The calling session's name (its tab), or `-` for a shell.
     pub caller: String,
+}
+
+/// `link/instructions`: the tenant's instructions version and the text composed for this node (`everyone` and the
+/// parts whose node pattern matches it), or none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Instructions {
+    pub version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// `link/transcript_search_serve`

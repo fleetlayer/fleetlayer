@@ -632,6 +632,8 @@ impl Handler for FromNode {
                     if let Err(e) = crate::windows::on_link(&app2, &tenant2, &me, &watched).await {
                         tracing::warn!(node = me, "telling a node about role windows: {e}");
                     }
+                    // The fleet's instructions, again: it may have been opted out, or its files edited, meanwhile.
+                    crate::instructions::push_to(&app2, &tenant2, &me).await;
                 });
                 answer(&Welcome { node: self.node.clone() })
             }

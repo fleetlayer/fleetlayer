@@ -92,6 +92,10 @@ pub struct NodeConfig {
     /// what tools answered too; `max_size_mb` (default 2048) is where its size becomes a problem on the node's health.
     #[serde(default)]
     pub transcript_index: crate::index::IndexConfig,
+    /// Write the fleet's instructions (`crate::instructions`) for this node's harnesses, once an admin has set some:
+    /// on by default; `false` removes what Fleetlayer wrote and writes nothing.
+    #[serde(default = "yes")]
+    pub instructions: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

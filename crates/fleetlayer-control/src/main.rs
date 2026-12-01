@@ -18,6 +18,7 @@ mod directory;
 mod endpoint_config;
 mod handoffs;
 mod hooks;
+mod instructions;
 mod link;
 mod me;
 mod mentions;
@@ -221,12 +222,45 @@ enum Command {
         #[command(subcommand)]
         command: AclCommand,
     },
+    /// The fleet's instructions: text every agent reads, written by each node where its harnesses read their global
+    /// instructions (`docs/guides/agent-instructions.md`).
+    Instructions {
+        #[command(subcommand)]
+        command: InstructionsCommand,
+    },
     /// Where a channel's events go when nobody subscribes (`<tab>@<node>`), or `--none`.
     Fallback {
         channel: String,
         target: Option<String>,
         #[arg(long)]
         none: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum InstructionsCommand {
+    /// Set a part's text from a file (`-`: stdin), as a new version every node is sent within seconds.
+    Set {
+        file: PathBuf,
+        /// `everyone` (the default), or `node:<pattern>` for the nodes a pattern matches (`node:build-*`).
+        #[arg(long = "for", default_value = "everyone")]
+        part: String,
+    },
+    /// Remove a part. With none left, every node removes what Fleetlayer wrote.
+    Clear {
+        #[arg(long = "for", default_value = "everyone")]
+        part: String,
+    },
+    /// The parts with their size and about how many tokens each costs, and each node's version; with --node, the text
+    /// that node gets.
+    Show {
+        #[arg(long)]
+        node: Option<String>,
+    },
+    /// The changes, newest first, with who made them.
+    History {
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
     },
 }
 
@@ -797,6 +831,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(starts::run(app.clone()));
             tokio::spawn(link::sync_approved(app.clone()));
             tokio::spawn(windows::run(app.clone()));
+            tokio::spawn(instructions::run(app.clone()));
             tokio::spawn(status::prune_events(app.clone()));
             tokio::spawn(status::resume_pending(app.clone()));
             tokio::spawn(watches::run(app.clone()));
@@ -1727,6 +1762,95 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        Command::Instructions { command } => {
+            let t = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
+            let when = |ms: i64| {
+                jiff::Timestamp::from_millisecond(ms)
+                    .map(|t| t.strftime("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_default()
+            };
+            match command {
+                InstructionsCommand::Set { file, part } => {
+                    let text = if file.as_os_str() == "-" {
+                        std::io::read_to_string(std::io::stdin())?
+                    } else {
+                        std::fs::read_to_string(&file)
+                            .map_err(|e| anyhow::anyhow!("reading {}: {e}", file.display()))?
+                    };
+                    anyhow::ensure!(
+                        !text.trim().is_empty(),
+                        "{} is empty: to remove the part, use clear",
+                        file.display()
+                    );
+                    match instructions::set(&db, &t.id, &part, Some(&text), &cli.actor).await? {
+                        Some(v) => println!(
+                            "Version {v}: {part} is {} bytes (about {} tokens). Nodes online get it within seconds.",
+                            text.trim_end().len(),
+                            instructions::approx_tokens(text.trim_end())
+                        ),
+                        None => println!("{part} already says that: nothing changed."),
+                    }
+                }
+                InstructionsCommand::Clear { part } => {
+                    match instructions::set(&db, &t.id, &part, None, &cli.actor).await? {
+                        Some(v) => println!("Version {v}: {part} removed."),
+                        None => println!("There's no {part} part."),
+                    }
+                }
+                InstructionsCommand::Show { node: Some(node) } => {
+                    let parts = instructions::parts(&db, &t.id).await?;
+                    match instructions::compose(&parts, &node) {
+                        Some(text) => {
+                            eprintln!(
+                                "{node} gets {} bytes, about {} tokens:",
+                                text.len(),
+                                instructions::approx_tokens(&text)
+                            );
+                            println!("{text}");
+                        }
+                        None => println!("{node} gets no instructions."),
+                    }
+                }
+                InstructionsCommand::Show { node: None } => {
+                    let v = instructions::version(&db, &t.id).await?;
+                    if v == 0 {
+                        println!(
+                            "No fleet instructions: nothing is written on any node. Set some with `instructions set`."
+                        );
+                        return Ok(());
+                    }
+                    let parts = instructions::parts(&db, &t.id).await?;
+                    println!("Version {v}.");
+                    let total: usize = parts.iter().map(|(_, t)| t.len()).sum();
+                    for (p, text) in &parts {
+                        println!("  {p}: {} bytes, about {} tokens", text.len(), instructions::approx_tokens(text));
+                    }
+                    println!("  together: {} of {} KB", total.div_ceil(1024), instructions::MAX_BYTES / 1024);
+                    let applied = instructions::applied(&db, &t.id).await?;
+                    if !applied.is_empty() {
+                        println!("Nodes:");
+                    }
+                    for (node, have, at, error) in applied {
+                        let state = if have == v { "current".to_string() } else { format!("at version {have}") };
+                        println!(
+                            "  {node}: {state}{}{}",
+                            at.map(|a| format!(", written {}", when(a))).unwrap_or_default(),
+                            error.map(|e| format!(" ({e})")).unwrap_or_default()
+                        );
+                    }
+                }
+                InstructionsCommand::History { limit } => {
+                    for c in instructions::history(&db, &t.id, limit).await? {
+                        let what = match &c.text {
+                            Some(text) => format!("set, {} bytes", text.len()),
+                            None => "removed".into(),
+                        };
+                        println!("{:>4}  {}  {}  {}  by {}", c.version, when(c.at), c.part, what, c.by);
+                    }
+                }
+            }
+            Ok(())
+        }
         Command::Fallback { channel, target, none } => {
             anyhow::ensure!(none != target.is_some(), "give a target or --none");
             if let Some(t) = &target {
@@ -1967,6 +2091,7 @@ fn reads_only(c: &Command) -> bool {
             | Command::Approvals { command: ApprovalsCommand::List { .. } }
             | Command::Shares { command: SharesCommand::List { .. } }
             | Command::Tools { .. }
+            | Command::Instructions { command: InstructionsCommand::Show { .. } | InstructionsCommand::History { .. } }
             | Command::Tenant { command: TenantCommand::List }
             | Command::Person { command: PersonCommand::List }
             | Command::Member { command: MemberCommand::List }

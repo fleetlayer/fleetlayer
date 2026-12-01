@@ -6,12 +6,57 @@ the same file is mostly right everywhere and slightly wrong on each: the server 
 ID, the laptop reaches the others differently. Agents either get told things that aren't true where they run, or you
 keep several copies that drift apart.
 
-This guide covers three habits the author's fleet runs on, each small, each written into the global instructions so
-every agent follows it without being reminded:
+Fleetlayer can keep the shared part for you: set the fleet's instructions once on the control plane, and every node
+writes them where its agents read their global instructions ([Fleet instructions](#fleet-instructions), below). The
+rest of this guide covers three habits the author's fleet runs on, each small, each written into the global
+instructions so every agent follows it without being reminded:
 
 - **One shared global file, plus one file per machine** for what holds only there.
 - **Two scratchpads per agent:** one that's wiped, one that's kept.
 - **The agent creates the secrets item before you paste a secret in**, so your part takes seconds.
+
+## Fleet instructions
+
+The control plane keeps one text for every agent in the fleet, and each node writes it for the harnesses it has. An
+admin sets it from a file:
+
+```sh
+fleetlayer-control instructions set fleet.md                     # everyone
+fleetlayer-control instructions set build.md --for 'node:build-*'  # only nodes whose name matches
+fleetlayer-control instructions show                             # the parts, their size, each node's version
+fleetlayer-control instructions show --node build-1              # exactly what that node gets
+fleetlayer-control instructions history                          # who changed what, newest first
+fleetlayer-control instructions clear --for 'node:build-*'
+```
+
+Nodes online get a change within seconds; a node that was off gets it when it connects. A node gets `everyone` first
+and then each `node:` part whose pattern matches its name, a blank line between. Every agent reads all of it in every
+session, so the parts may hold 64 KB together, and `show` gives each part's size in bytes and about how many tokens it
+costs.
+
+On each node, Fleetlayer writes only files of its own, and only for the harnesses whose folder exists there:
+
+| Harness | What Fleetlayer writes |
+| --- | --- |
+| Claude Code | `~/.claude/fleetlayer.md`, and a line `@~/.claude/fleetlayer.md` at the end of `~/.claude/CLAUDE.md` if it isn't already there |
+| Gemini CLI | `~/.gemini/fleetlayer.md`, and a line `@./fleetlayer.md` at the end of `~/.gemini/GEMINI.md` the same way |
+| Codex | a block between two marked lines at the end of `~/.codex/AGENTS.md` (Codex can't import a file) |
+
+Your own text in those files is never moved or rewritten: the line goes after it, and you can move the line anywhere
+you like afterwards (Fleetlayer looks for it before adding one). Nothing is written until an admin sets instructions.
+Clearing every part, or `instructions: false` in a node's `node.yaml`, removes Fleetlayer's file, its line and its
+block, and leaves your files as they were before, byte for byte (a file Fleetlayer created for its line goes too).
+Don't edit Fleetlayer's copy: the next version replaces it.
+
+The control plane keeps this text as it is, readable to whoever runs it, like your policy. Put no secrets in it.
+
+A node still behind an hour after a version was set, while it's online, shows on the control plane's `/healthz` with
+the reason (a node too old to write instructions says so: update it).
+
+**With file sync instead.** If you'd rather keep the shared instructions in a folder you edit by hand, sealed so the
+control plane can't read them, publish them with file sync ([Keep notes, skills and instructions the same on every
+machine](sync.md#2-skills-and-instructions-one-way-from-one-source)) and import them yourself, as section 1 shows.
+Use one or the other for a given text, so agents don't read it twice.
 
 ## 1. A shared global file and a per-machine file
 

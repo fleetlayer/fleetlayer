@@ -1716,6 +1716,7 @@ pub async fn healthz(
         degraded.extend(crate::hooks::parser_problems(&app.db).await);
         degraded.extend(crate::starts::problems(&app.db).await);
         degraded.extend(crate::pausing::problems(&app.db).await);
+        degraded.extend(crate::instructions::problems(&app).await);
     }
     let ok = degraded.is_empty();
     let status = if !ok && q.contains_key("strict") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };

@@ -403,6 +403,7 @@ impl Handler for FromControl {
                 tracing::info!(caller = %r.caller, "transcript search");
                 answer(&crate::transcripts::search_here(&self.node, &r.query).await?)
             }
+            l::method::INSTRUCTIONS => crate::instructions::serve(&self.node, params(p)?).await,
             l::method::CATCHUP => {
                 self.node.ask_observer(ext::method::SUMMARY_CATCHUP, &p, Duration::from_secs(480)).await
             }

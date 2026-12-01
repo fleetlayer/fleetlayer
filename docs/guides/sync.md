@@ -202,7 +202,9 @@ both the shared file and its own. With Claude Code, `~/.claude/CLAUDE.md` on eac
 
 The shared file arrives through the `instructions` set; `CLAUDE.this-machine.md` is written by hand on that machine
 and stays there. If you sync `~/.claude` with a two-way tool instead, put `CLAUDE.this-machine.md` in its ignore list.
-What goes in each file: [Instructions that follow your agents to every machine](agent-instructions.md).
+What goes in each file: [Instructions that follow your agents to every machine](agent-instructions.md). For one text
+every agent reads, set on the control plane and written for Claude Code, Codex and Gemini CLI by each node, see
+[Fleet instructions](agent-instructions.md#fleet-instructions).
 
 ## 4. Check that sync is working
 
