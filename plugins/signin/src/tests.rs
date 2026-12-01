@@ -478,11 +478,13 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
     let r = call(&a, "GET", &made_up, Some(&cookie), None, "").await;
     assert!(r.location.is_none(), "a yes nobody gave gets no code: {:?}", r.location);
     // Their yes is the page's own link: then a code, sent to the app's own scheme.
+    // The button signs them in with their passkey once more, then comes back with the yes.
     let yes = |text: &str| {
-        assert_eq!(text.matches("fleetlayer_confirm=").count(), 1, "the page's link carries one yes: {text}");
-        let at = text.find("fleetlayer_confirm=").expect("the page's link");
-        let confirm: String = text[at..].chars().take_while(|c| *c != '"' && *c != '&').collect();
-        format!("{uri}&{confirm}")
+        assert!(text.contains("/login?return="), "the yes goes through a fresh passkey: {text}");
+        assert_eq!(text.matches("fleetlayer_confirm%3D").count(), 1, "the page's link carries one yes: {text}");
+        let at = text.find("fleetlayer_confirm%3D").expect("the page's link") + "fleetlayer_confirm%3D".len();
+        let confirm: String = text[at..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        format!("{uri}&fleetlayer_confirm={confirm}")
     };
     let uri_yes = yes(&asked);
     let r = call(&a, "GET", &uri_yes, Some(&cookie), None, "").await;
@@ -526,7 +528,16 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
     {
         let mut sessions = a.store.sessions.lock().await;
         for s in sessions.sessions.values_mut() {
-            s.verified_at -= 600_000;
+            s.verified_at -= 120_000;
+        }
+    }
+    // A yes with a passkey from two minutes ago isn't enough: adding a device takes one used for it, just now.
+    let r = call(&a, "GET", &uri_yes, Some(&cookie), None, "").await;
+    assert!(r.location.as_deref().is_some_and(|l| l.starts_with("/login?return=%2Fauthorize")), "{:?}", r.location);
+    {
+        let mut sessions = a.store.sessions.lock().await;
+        for s in sessions.sessions.values_mut() {
+            s.verified_at -= 480_000;
         }
     }
     for stale in [uri_yes.clone(), format!("{uri_yes}&max_age=86400")] {
