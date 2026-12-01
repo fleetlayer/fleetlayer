@@ -33,12 +33,11 @@ https://fleetlayer.ai/docs/claude-code/
 Fleetlayer works for a company as well as for one person, and we run our own company on it. Your team signs in with
 your company's account, and each person, team and machine gets its own permissions.
 
-- **Sign in with your company's account.** Your team signs in with Google Workspace or any OpenID Connect provider.
-  Put people in teams, and decide what each team's agents may do. https://fleetlayer.ai/docs/guides/sign-in/
+- **Sign in with your company's account.** Your team signs in with Google Workspace, Okta, or any OpenID Connect provider.
+  Add people to teams, and decide what each team's agents may do. https://fleetlayer.ai/docs/guides/sign-in/
 - **Agents your whole team can use.** Run agents on your team's machines. Anyone you allow can type into their
   sessions, and the audit log records who typed what. https://fleetlayer.ai/docs/access-control/
-- **Work and home, kept apart.** You can belong to your company and to your own household at the same time. A solo
-  founder's company agents and personal agents share one sign-in, but never each other's data.
+- **Work and home, kept apart.** You can belong to your company and to your own household at the same time. Each has its own agents and rules, and you choose which agents may work in both.
   https://fleetlayer.ai/docs/sso/
 
 Coming next: agents that know which teammate is talking to them, mentions that reach a teammate directly, and a
