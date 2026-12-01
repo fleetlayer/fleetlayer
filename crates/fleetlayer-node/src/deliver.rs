@@ -248,6 +248,7 @@ pub fn refusal(session: &Session, node: &str) -> RpcError {
             format!("a question: \"{q}\"")
         }
         Some(p) if p.kind == ext::PromptKind::Plan => "a plan to approve".to_string(),
+        Some(p) if p.kind == ext::PromptKind::Startup => "a start-up screen (Claude Code's folder trust)".to_string(),
         Some(p) => {
             let tool = p.tool.as_ref().map(|t| t.name.as_str()).unwrap_or("a tool");
             let cmd = p.tool.as_ref().and_then(|t| t.input.get("command")).and_then(|c| c.as_str());

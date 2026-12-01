@@ -98,6 +98,11 @@ Most releases need only the installer or a node's own update. These need more, o
   error 32)" right after its health check, and undo the move: a step that takes no input (confirming the move) had
   already finished when its empty input was sent. That no longer counts as a failure.
 
+- **A Claude Code session stopped at its folder trust screen says so.** A new session in a folder Claude Code doesn't
+  trust yet used to show only as blocked. It now carries a `startup` prompt: the folder, the question and the two
+  choices, on the deck, the dashboard and in a refused message's reason. It's answered in its terminal
+  (`fleetlayer attach`). Closing such a tab gives `session.gone` like any other (checked with herdr; a test keeps it).
+
 ## v0.4.24 (1 December 2026)
 
 - **Approve from your phone or your Mac, with Face ID or Touch ID.** Any request your agents make that waits for you

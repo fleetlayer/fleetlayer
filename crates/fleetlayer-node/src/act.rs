@@ -1996,6 +1996,11 @@ async fn answer(
         )));
     }
     let prompt = session.meta.blocked_prompt().filter(|p| p.id == prompt_id).ok_or_else(gone)?.clone();
+    if prompt.kind == PromptKind::Startup {
+        return Err(RpcError::refused(
+            "a start-up screen (Claude Code's folder trust) is answered in its terminal: fleetlayer attach",
+        ));
+    }
     let shown = screen(peer, session.manager_session_id(), false).await?;
     let menu = parse_menu(&shown);
     if !showing(&prompt, &shown, &menu) {
@@ -2055,6 +2060,7 @@ fn showing(p: &BlockedPrompt, screen: &str, menu: &[PromptOption]) -> bool {
         PromptKind::Permission | PromptKind::Plan => {
             !menu.is_empty() && (p.options.is_empty() || same_labels(&p.options, menu))
         }
+        PromptKind::Startup => false,
     }
 }
 
@@ -2126,6 +2132,7 @@ fn keys_for(p: &BlockedPrompt, menu: &[PromptOption], answers: &[PromptAnswer]) 
                 _ => bad(format!("pick one of the menu's options, 1 to {}", menu.len())),
             }
         }
+        PromptKind::Startup => bad("a start-up screen is answered in its terminal".into()),
     }
 }
 
@@ -2264,6 +2271,83 @@ pub fn read_dialog(screen: &str) -> Option<Dialog> {
         format!("{SCREEN_ID}{:016x}", h.finish())
     };
     Some(Dialog { id, tool, asked_by, description, command, warning, options })
+}
+
+/// Claude Code's folder trust screen, shown while it starts in a folder not trusted yet, as a `startup` prompt: the
+/// folder, what it asks and its options (unnumbered: `❯ No, exit` / `Yes, I trust this folder`). Its id is the same
+/// for as long as the screen shows that folder. None for any other screen.
+///
+/// ```text
+/// ────────────────────────────────────────────
+///  Accessing workspace:
+///
+///  /home/sam/new-project
+///
+///  Quick safety check: Is this a project you created or one you trust? (Like your own code, …)
+///  …
+///  ❯ No, exit
+///    Yes, I trust this folder
+///
+///  Enter to confirm · Esc to cancel
+/// ```
+pub fn read_startup(screen: &str) -> Option<BlockedPrompt> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let asks = lines.iter().position(|l| {
+        l.contains("Is this a project you created or one you trust?")
+            || l.contains("Do you trust the files in this folder?")
+    })?;
+    let folder = lines[..asks]
+        .iter()
+        .position(|l| l.starts_with("Accessing workspace:"))
+        .and_then(|at| lines[at + 1..asks].iter().find(|l| !l.is_empty()))
+        .map(|f| f.to_string());
+    let cursor = lines[asks..].iter().position(|l| l.starts_with('❯'))? + asks;
+    let first = (asks..cursor).rev().find(|i| lines[*i].is_empty()).map_or(cursor, |i| i + 1);
+    let options: Vec<PromptOption> = lines[first..]
+        .iter()
+        .take_while(|l| !l.is_empty() && !l.starts_with("Enter to confirm"))
+        .map(|l| l.trim_start_matches('❯').trim())
+        .enumerate()
+        .map(|(i, label)| PromptOption { n: i as u32 + 1, label: label.to_string(), description: None })
+        .collect();
+    if options.is_empty() {
+        return None;
+    }
+    let question = match &folder {
+        Some(f) => format!(
+            "Claude Code is starting in {f} and asks whether you trust this folder: it can read, edit and run files there."
+        ),
+        None => {
+            "Claude Code is starting and asks whether you trust this folder: it can read, edit and run files there."
+                .to_string()
+        }
+    };
+    let id = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ("trust", &folder).hash(&mut h);
+        format!("{SCREEN_ID}trust-{:016x}", h.finish())
+    };
+    Some(BlockedPrompt {
+        id,
+        kind: PromptKind::Startup,
+        at: jiff::Timestamp::now(),
+        source: "screen".into(),
+        questions: vec![ext::PromptQuestion {
+            header: "Folder trust".into(),
+            question,
+            multi_select: false,
+            options: options.clone(),
+            other: None,
+        }],
+        tool: None,
+        plan: None,
+        options,
+        options_from: Some("screen".into()),
+        asked_by: None,
+        warning: None,
+        tool_use_id: None,
+    })
 }
 
 /// Whether a permission prompt is the one on `screen` now, before a key is pressed for it: only when the dialog there
@@ -2445,6 +2529,14 @@ pub async fn screen_tick(node: &Node, session: &Session, peer: &fleetlayer_plugi
     let Ok(text) = screen(peer, session.manager_session_id(), false).await else { return };
     // Written only over the prompt this read started from: one cleared or replaced meanwhile isn't brought back.
     let expected = now.map(|p| p.id.clone());
+    // A start-up screen (folder trust) shows as what it is, while it shows.
+    if let Some(p) = read_startup(&text) {
+        w.missed = 0;
+        if expected.as_deref() != Some(p.id.as_str()) {
+            node.registry.set_startup_prompt(&session.session_id, expected.as_deref(), p).await;
+        }
+        return;
+    }
     match read_dialog(&text) {
         // The dialog just answered, still drawn while Claude Code takes the keys: not a new prompt.
         Some(d) if now.is_none() && node.registry.just_answered(&session.session_id, &d.id) => {}
@@ -4952,5 +5044,50 @@ mod live_tests {
         first_turn(&node, "s1", soon()).await;
         assert!(t.elapsed() < Duration::from_secs(2));
         assert!(!first_turn(&node, "s1", soon()).await, "past its cap, no wait at all");
+    }
+
+    /// Claude Code 2.1.33x's folder trust screen, as herdr reads it (a new folder; the long line cut by the pane).
+    const TRUST_SCREEN: &str = "nathan@agents:/tmp/fl8169.YP5s$ claude
+
+────────────────────────────────────────────────────────────────────────────────
+ Accessing workspace:
+
+ /tmp/fl8169.YP5s
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source proje
+ this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Security guide
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+";
+
+    #[test]
+    fn the_folder_trust_screen_is_a_start_up_prompt() {
+        let p = read_startup(TRUST_SCREEN).unwrap();
+        assert_eq!((p.kind, p.source.as_str()), (PromptKind::Startup, "screen"));
+        assert!(p.id.starts_with("screen-trust-"), "{}", p.id);
+        let labels: Vec<_> = p.options.iter().map(|o| (o.n, o.label.as_str())).collect();
+        assert_eq!(labels, [(1, "No, exit"), (2, "Yes, I trust this folder")]);
+        assert_eq!(
+            p.questions[0].question,
+            "Claude Code is starting in /tmp/fl8169.YP5s and asks whether you trust this folder: it can read, edit and \
+             run files there."
+        );
+        // The same folder's screen read again is the same prompt; another folder's isn't.
+        assert_eq!(read_startup(TRUST_SCREEN).unwrap().id, p.id);
+        assert_ne!(read_startup(&TRUST_SCREEN.replace("YP5s", "zzzz")).unwrap().id, p.id);
+        // Nothing else is one: a permission dialog, an idle prompt, a numbered menu.
+        assert!(read_startup(BASH_DIALOG).is_none());
+        assert!(read_startup("> \n  ? for shortcuts").is_none());
+        assert!(read_startup(&TRUST_SCREEN.replace("❯ No, exit", "No, exit")).is_none(), "no cursor, no menu");
+        // It can't be answered from elsewhere.
+        assert!(keys_for(&p, &[], &[PromptAnswer { pick: Some(2), ..Default::default() }]).is_err());
+        assert!(!showing(&p, TRUST_SCREEN, &[]));
     }
 }

@@ -855,6 +855,38 @@ mod tests {
         assert_eq!(kinds(&e).iter().filter(|k| *k == "session.gone").count(), 1, "{:?}", kinds(&e));
     }
 
+    /// A tab closed while its agent stood at a start-up screen (Claude Code's folder trust): the session never got
+    /// its harness's ID or record, only the pane's (`@<pane>`), and it was blocked with no hook's prompt. Its going is
+    /// still `gone`, with its last status and address (sc-8169).
+    #[tokio::test]
+    async fn a_session_closed_at_its_start_up_screen_is_gone() {
+        let app = app().await;
+        let mut trust = s("@w1:p4M", "blocked");
+        trust["meta"]["tab"] = json!("trying");
+        trust["meta"]["address"] = json!("w1:p4M");
+        trust["meta"]["named"] = json!(false);
+        trust["meta"]["prompt"] = json!({"id": "screen-trust-1", "kind": "startup", "at": "2026-12-01T07:30:00Z",
+            "source": "screen", "options": [{"n": 1, "label": "No, exit"}, {"n": 2, "label": "Yes, I trust this folder"}]});
+        // Beside it, the session that opened the tab, whose tab name starts the same.
+        let mut opener = s("6b1f", "working");
+        opener["meta"]["tab"] = json!("trying it");
+        opener["meta"]["address"] = json!("w1:p2");
+        push(&app, vec![opener.clone(), trust]).await;
+        push(&app, vec![opener]).await;
+        for _ in 0..50 {
+            if all_events(&app).await.iter().any(|e| e["kind"] == json!("session.gone")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let e = all_events(&app).await;
+        let gone: Vec<&Value> = e.iter().filter(|e| e["kind"] == json!("session.gone")).collect();
+        assert_eq!(gone.len(), 1, "{:?}", kinds(&e));
+        assert_eq!(gone[0]["body"]["sessionId"], "@w1:p4M");
+        assert_eq!(gone[0]["body"]["previous"], "blocked");
+        assert_eq!(gone[0]["body"]["tab"], "trying");
+    }
+
     #[tokio::test]
     async fn a_session_that_ended_is_gone_at_once() {
         let app = app().await;
