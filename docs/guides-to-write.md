@@ -1667,6 +1667,12 @@ managers, machines that sleep.
   it's answered in its terminal. Avoid them for unattended starts: sign each agent in once per Unix user (`codex
   login`, `GEMINI_API_KEY`), and after changing hooks, run Codex there once to trust them. Written: `docs/protocol.md`
   (prompt kinds), `docs/harnesses.md`; to write: a section in the guide on starting sessions.
+- **Codex asks about each new folder before it starts.** Codex 0.172 shows "Folder access … Trust this folder?" in a
+  folder `~/.codex/config.toml` doesn't trust, and answering it in the TUI trusts the whole Git repository from its
+  root (`[projects."<repo root>"]`). An entry for the exact folder works too, even inside a repository, which is what
+  Fleetlayer's harness plugin writes before a start (refusing `/`, the home folder and shared folders). Codex itself
+  writes more settings into the same file (`[tui]`, notices), so an edit must keep the file as it is. Written:
+  `docs/plugins/harness.md`; to write: the starting-sessions guide.
 - **An agent that exits leaves its herdr pane, and herdr can start it again.** When a Claude Code session ends but
   its tab stays (it exited, or something ended the process instead of closing the tab), herdr keeps a shell there and
   can resume the same session in it by itself, while Fleetlayer resumes it in a new tab: two agents on one

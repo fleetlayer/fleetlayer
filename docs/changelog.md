@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A Codex session started in a new folder no longer stops at Codex's folder question.** The harness plugin trusts
+  the folder in `~/.codex/config.toml` before the start, as it does for pi, Gemini CLI and Cursor, under the same rule:
+  a folder only you can write in, never `/` or your home folder, taken back if the start fails or with `install:
+  false`. The rest of `config.toml` is left exactly as it was, and a folder you set yourself stays yours. Codex's
+  "Folder access" question is also read as a `startup` prompt when it does show.
 - **Codex and Gemini CLI stopped at a start-up screen say so.** Codex's "Hooks need review" and sign-in screens and
   Gemini CLI's sign-in and folder trust questions used to read as idle, and `fleetlayer session start` said Started. The session now
   shows blocked with a `startup` prompt (the question and its choices, answered in its terminal), and a start that

@@ -96,9 +96,11 @@ comes from `opencode export` (at most once every five seconds). Search covers th
 - **Getting a folder ready** (`harness/prepare`, right before a session opens there with nobody watching): pi gets the
   folder in `~/.pi/agent/trust.json` (`"<folder>": true`, so pi loads the project's own extensions and settings
   without asking), Gemini CLI in `~/.gemini/trustedFolders.json` (`"<folder>": "TRUST_FOLDER"`), Cursor a
-  `.workspace-trusted` file in `~/.cursor/projects/<folder as a slug>/`. OpenCode doesn't ask. Both pi's and Gemini
-  CLI's trust cover every folder below, so for them the plugin refuses `/`, the home folder and any folder above it:
-  start a session in a project's own folder. Every harness refuses a folder another user owns or can write in (a
+  `.workspace-trusted` file in `~/.cursor/projects/<folder as a slug>/`, Codex a `[projects."<folder>"] trust_level =
+  "trusted"` table at the end of `~/.codex/config.toml` (the rest of the file left exactly as it was; a folder whose
+  trust the file already sets, `untrusted` included, is left to you). OpenCode doesn't ask. pi's and Gemini CLI's
+  trust cover every folder below, and Codex's a whole Git repository from its root, so for them the plugin refuses
+  `/`, the home folder and any folder above it: start a session in a project's own folder. Every harness refuses a folder another user owns or can write in (a
   shared folder such as `/tmp`, anything with the sticky bit), since the harness would run what they put there. Each folder it trusts is recorded in `trusted.json` in its state folder;
   a start that fails takes that folder's entry back if that start added it (never one a running session relies on),
   and `install: false` takes back every entry it added. A folder

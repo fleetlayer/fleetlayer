@@ -2327,6 +2327,14 @@ const OTHER_STARTUPS: &[OtherStartup] = &[
                them",
     },
     OtherStartup {
+        key: "codex-trust",
+        header: "Folder trust",
+        shows: &["Folder access", "Trust this folder? Codex can read, edit, and run files here"],
+        question: "Codex is starting and asks whether you trust this folder: it can read, edit and run files there.",
+        todo: "Codex asks whether to trust this folder, and waits for a person: answer it in the tab (fleetlayer attach), \
+               or start in a folder the harness plugin may trust (one {user} alone owns, below the home folder)",
+    },
+    OtherStartup {
         key: "codex-signin",
         header: "Sign-in",
         shows: &["Welcome to Codex, OpenAI's command-line coding agent", "Choose how you want to use Codex."],
@@ -5308,6 +5316,20 @@ pub(crate) mod live_tests {
   enter confirm · esc skip
 ";
 
+    /// Codex 0.172 in a folder it doesn't trust, a Git repository's subfolder (a captured pane).
+    const CODEX_TRUST: &str = "
+  Folder access
+  /tmp/fl-cdx-repo/sub
+  Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:
+  /tmp/fl-cdx-repo
+  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings
+  can run code automatically, even without a model request. Continue only if you trust these files. Your trust
+  decision will be saved.
+› 1. Trust and continue
+  2. Back to Agent Command Center
+  enter continue · esc back
+";
+
     /// Codex 0.172 not signed in (a captured pane).
     const CODEX_SIGN_IN: &str = "
   Welcome to Codex, OpenAI's command-line coding agent
@@ -5396,6 +5418,12 @@ Tips for getting started:
             ]
         );
         assert_eq!(sign_in.options[2].description.as_deref(), Some("Use an API key or another provider"));
+        let codex_trust = read_startup(CODEX_TRUST).unwrap();
+        assert_eq!(codex_trust.id, "screen-codex-trust");
+        assert_eq!(
+            labels(&codex_trust),
+            [(1, "Trust and continue".into()), (2, "Back to Agent Command Center".into())]
+        );
         let trust = read_startup(GEMINI_TRUST).unwrap();
         assert_eq!((trust.id.as_str(), trust.questions[0].header.as_str()), ("screen-gemini-trust", "Folder trust"));
         assert_eq!(labels(&trust)[1], (2, "Trust parent folder (tmp)".into()), "not the tips above it");

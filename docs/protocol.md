@@ -361,10 +361,10 @@ overseer agent speaking for them) can answer from anywhere:
 - `kind` is `startup` for a screen the agent shows while it starts, before its session begins: Claude Code's folder
   trust ("Is this a project you created or one you trust?"), read off the screen by the node, with one question
   (`header` "Folder trust", the folder in its text) and the screen's `options`. Its `id` is
-  `screen-trust-<hash of the folder>`. Codex's "Hooks need review" screen and its sign-in, and Gemini CLI's "How
+  `screen-trust-<hash of the folder>`. Codex's "Hooks need review" screen, its folder access question and its sign-in, and Gemini CLI's "How
   would you like to authenticate for this project?" and its folder trust question, are `startup` prompts too, while
   such an agent hasn't worked yet (`header` "Hooks to review", "Sign-in" or "Folder trust"; `id`
-  `screen-codex-hooks`, `screen-codex-signin`, `screen-gemini-auth` or `screen-gemini-trust`),
+  `screen-codex-hooks`, `screen-codex-trust`, `screen-codex-signin`, `screen-gemini-auth` or `screen-gemini-trust`),
   and the session shows as `blocked` while it shows. It's answered in the session's terminal (`fleetlayer attach`): an answer from
   elsewhere is refused. An app that doesn't know a kind shows the session as waiting on a prompt in its terminal.
 - `id` stays the same while the prompt shows and is new for every prompt. `source` is `hook` when the agent's own
@@ -982,7 +982,8 @@ Two more help start sessions, each announced in the harness role (`"prepare": tr
   something, and only then does the node ask again with `undo: true` when the open fails, so the plugin takes back what
   it added (never trust that was there already: the person's own, or a running session's). Claude Code's plugin marks that exact folder trusted (`projects.<path>.hasTrustDialogAccepted` in
   `~/.claude.json`, replaced in one rename with every other key kept), since Claude Code asks about each folder, even
-  inside a trusted one. A failure stops the start.
+  inside a trusted one. The harness plugin does the same for pi, Gemini CLI, Cursor and Codex (`docs/plugins/harness.md`).
+  A failure stops the start.
 - `_fleetlayer.dev/harness/locate` `{sessionId}` → `{cwd, harness}`: where a stored session worked, for resuming it
   by its ID alone; `-32002` when the plugin doesn't know it.
 

@@ -637,12 +637,13 @@ impl Plugin {
         if undo {
             return self.untrust(Some(cwd)).map(|()| false);
         }
-        if matches!(self.kind, Kind::Opencode | Kind::Codex) {
-            return Ok(false); // OpenCode doesn't ask; Codex's trust is the person's own setting
+        if self.kind == Kind::Opencode {
+            return Ok(false); // OpenCode doesn't ask
         }
         // pi's trust covers every folder below (the nearest trusted folder wins) and Gemini CLI's TRUST_FOLDER its
         // subfolders: trusting `/` or the home folder would trust every project in it, and pi would run their code.
-        if matches!(self.kind, Kind::Pi | Kind::Gemini) {
+        // Codex's covers a Git repository from its root: never one that big either.
+        if matches!(self.kind, Kind::Pi | Kind::Gemini | Kind::Codex) {
             narrow_enough(cwd, &s.home)?;
         }
         ours_alone(cwd, &s.home)?;
@@ -661,7 +662,8 @@ impl Plugin {
                     true
                 }
             }
-            Kind::Opencode | Kind::Codex => false,
+            Kind::Codex => codex_trust(&s.dir.join("config.toml"), cwd)?,
+            Kind::Opencode => false,
         };
         if added {
             let mut list = self.trusted();
@@ -692,7 +694,7 @@ impl Plugin {
         }
         for dir in &gone {
             match self.kind {
-                Kind::Codex => {}
+                Kind::Codex => codex_untrust(&s.dir.join("config.toml"), dir)?,
                 Kind::Pi => remove_key(&s.dir.join("trust.json"), dir, &Value::Bool(true))?,
                 Kind::Gemini => remove_key(&s.dir.join("trustedFolders.json"), dir, &json!("TRUST_FOLDER"))?,
                 Kind::Cursor => {
@@ -711,8 +713,14 @@ impl Plugin {
             return Ok(false); // the harness isn't set up for this user (yet)
         }
         match self.kind {
-            // Nothing to install: the plugin attaches to Codex's own daemon.
-            Kind::Codex => Ok(false),
+            // Nothing to install: the plugin attaches to Codex's own daemon. `install: false` still takes back the
+            // folders it trusted.
+            Kind::Codex => {
+                if !s.install {
+                    self.untrust(None)?;
+                }
+                Ok(false)
+            }
             Kind::Pi | Kind::Opencode => {
                 let (file, body) = match self.kind {
                     Kind::Pi => (s.dir.join("extensions/fleetlayer.ts"), PI_SHIM),
@@ -770,6 +778,81 @@ fn ours_alone(cwd: &str, home: &Path) -> Result<(), String> {
         return Err(format!("won't trust {cwd}: other users can write in it (a shared folder such as /tmp)"));
     }
     Ok(())
+}
+
+/// The table Codex keeps a folder's trust in (`~/.codex/config.toml`), as Codex itself writes it.
+fn codex_block(dir: &str) -> String {
+    let key = dir.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("[projects.\"{key}\"]\ntrust_level = \"trusted\"\n")
+}
+
+/// What `config.toml` says of `dir`'s trust: None for no table, Some(None) for a table without `trust_level`.
+fn codex_trust_level(text: &str, dir: &str) -> Result<Option<Option<String>>, String> {
+    let t: toml::Table = text.parse().map_err(|e| format!("Codex's config.toml isn't valid TOML: {e}"))?;
+    Ok(t.get("projects")
+        .and_then(|p| p.get(dir))
+        .map(|d| d.get("trust_level").and_then(|l| l.as_str()).map(str::to_string)))
+}
+
+/// Trust `dir` for Codex: `[projects."<dir>"] trust_level = "trusted"` added to the end of its `config.toml`, the rest
+/// of the file left as it is (comments and order included). True when this call added it; false when the file already
+/// says anything of the folder's trust (the person's answer, "untrusted" included, stays theirs).
+fn codex_trust(file: &Path, dir: &str) -> Result<bool, String> {
+    let mut text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("reading {}: {e}", file.display())),
+    };
+    match codex_trust_level(&text, dir)? {
+        Some(Some(_)) => return Ok(false),
+        Some(None) => {
+            return Err(format!(
+                "{} has a [projects.\"{dir}\"] table without trust_level: set it there (trust_level = \"trusted\")",
+                file.display()
+            ));
+        }
+        None => {}
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(&codex_block(dir));
+    if codex_trust_level(&text, dir)? != Some(Some("trusted".into())) {
+        return Err(format!("couldn't add {dir}'s trust to {}", file.display()));
+    }
+    files::write_atomic(file, text.as_bytes())?;
+    Ok(true)
+}
+
+/// Take back the trust `codex_trust` added for `dir`: its table, only while it's still exactly as written (nothing
+/// added to it, the level not changed). A file left empty is removed.
+fn codex_untrust(file: &Path, dir: &str) -> Result<(), String> {
+    let Ok(text) = std::fs::read_to_string(file) else { return Ok(()) };
+    let block = codex_block(dir);
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let first = block.lines().next().expect("a header");
+    let Some(at) = lines.iter().position(|l| l.trim_end() == first) else { return Ok(()) };
+    let ours = lines.get(at + 1).is_some_and(|l| l.trim_end() == "trust_level = \"trusted\"")
+        && lines[at + 2..].iter().find(|l| !l.trim().is_empty()).is_none_or(|l| l.trim_start().starts_with('['));
+    if !ours {
+        return Ok(());
+    }
+    let mut from = at;
+    if from > 0 && lines[from - 1].trim().is_empty() {
+        from -= 1; // the blank line written before it
+    }
+    lines.drain(from..at + 2);
+    let left = lines.concat();
+    if codex_trust_level(&left, dir)?.is_some() {
+        return Ok(());
+    }
+    if left.trim().is_empty() {
+        return files::remove(file).map(|_| ());
+    }
+    files::write_atomic(file, left.as_bytes())
 }
 
 /// Set `key` to `value` in a JSON object file, unless it's already that. True when it was added (or changed).
@@ -1719,6 +1802,52 @@ mod tests {
         let list = p.transcripts().unwrap();
         assert_eq!((list.len(), list[0].format.as_str()), (1, "fleetlayer-jsonl"));
         assert!(p.transcript("nope").is_err());
+    }
+
+    /// Codex keeps a folder's trust in config.toml beside the person's own settings, which a start never disturbs
+    /// (sc-8650).
+    #[test]
+    fn codex_folders_are_trusted_in_its_config_keeping_everything_else() {
+        let home = tempfile::tempdir().unwrap();
+        let (project, codex) = (home.path().join("w/app"), plugin(Kind::Codex, home.path()));
+        std::fs::create_dir_all(&project).unwrap();
+        let project = project.to_str().unwrap();
+        let config = home.path().join(".codex/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let mine = "# my settings\nmodel = \"gpt-6\"\n\n[projects.\"/srv/mine\"]\ntrust_level = \"trusted\"\n\n[tui]\nscreen_reader_detection_done = true";
+        std::fs::write(&config, mine).unwrap();
+        for broad in ["/", home.path().to_str().unwrap()] {
+            assert!(codex.prepare(broad, false).is_err(), "{broad}");
+        }
+        assert!(codex.prepare(project, false).unwrap(), "added by this call");
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.starts_with(mine), "the person's file is kept as it was:\n{text}");
+        let t: toml::Table = text.parse().unwrap();
+        assert_eq!(t["projects"][project]["trust_level"].as_str(), Some("trusted"));
+        assert!(!codex.prepare(project, false).unwrap(), "already there: not this call's");
+        // Codex writes its own settings after it; a failed start takes back only the folder's table.
+        std::fs::write(&config, format!("{text}\n[notice]\nhide = true\n")).unwrap();
+        codex.prepare(project, true).unwrap();
+        let after = std::fs::read_to_string(&config).unwrap();
+        assert_eq!(after, format!("{mine}\n\n[notice]\nhide = true\n"));
+        // The person's own answer stays theirs, an untrusted one too, and is never taken back.
+        let untrusted = format!("{after}\n[projects.\"{project}\"]\ntrust_level = \"untrusted\"\n");
+        std::fs::write(&config, &untrusted).unwrap();
+        assert!(!codex.prepare(project, false).unwrap());
+        codex.prepare(project, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), untrusted);
+        // `install: false` takes back what it added; a file it created and left empty goes.
+        std::fs::remove_file(&config).unwrap();
+        assert!(codex.prepare(project, false).unwrap());
+        assert!(std::fs::read_to_string(&config).unwrap().starts_with("[projects."));
+        codex.untrust(None).unwrap();
+        assert!(!config.exists());
+        // A table the person extended since isn't taken back.
+        assert!(codex.prepare(project, false).unwrap());
+        let extended = format!("{}sandbox = \"read-only\"\n", std::fs::read_to_string(&config).unwrap());
+        std::fs::write(&config, &extended).unwrap();
+        codex.prepare(project, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), extended);
     }
 
     #[test]

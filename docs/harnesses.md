@@ -29,7 +29,8 @@ Code, pi and Codex today; for the others you see what it waits on and answer in 
 `fleetlayer attach`.
 
 A start-up screen that waits for a person shows as blocked, with a `startup` prompt answered in the terminal: Claude
-Code's folder trust, Codex's "Hooks need review" (a hook new or changed since it was trusted) and its sign-in, and
+Code's folder trust, Codex's "Hooks need review" (a hook new or changed since it was trusted), its folder access
+question and its sign-in, and
 Gemini CLI's sign-in and folder trust questions. `fleetlayer session start` that finds one fails with which screen and what to do,
 leaving the tab open for it.
 
@@ -173,7 +174,8 @@ and one active thread in that folder); otherwise it shows as a session of its ow
 answer, beside the pane. herdr's own Codex integration can't tell which thread a pane shows since Codex moved to its
 daemon, and it stops each new Codex TUI at a "hooks need review" screen until you trust its hook once. Codex keeps
 threads loaded after their TUI closes; the plugin lists only the ones with something in the last 12 hours or a
-prompt waiting. Tested with Codex 0.172, with an end-to-end check in `plugins/harness/e2e/codex/run`.
+prompt waiting. Tested with Codex 0.172, with an end-to-end check in `plugins/harness/e2e/codex/run`. Before a start, the harness plugin trusts the folder in Codex's `config.toml`, as it
+does for the other agents, so a new folder doesn't stop at Codex's "Folder access" question.
 
 **OpenCode.** The plugin installs an OpenCode plugin (`~/.config/opencode/plugins/fleetlayer.js`) that does the same
 inside each OpenCode process, through OpenCode's own `session.promptAsync`, so the message appears in the TUI like any

@@ -21,6 +21,8 @@ nix = { version = "0.32.0", default-features = false, features = ["signal", "use
 # Codex's app-server daemon speaks JSON-RPC over a WebSocket on its Unix socket.
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 futures = "0.3.34"
+# Codex's config.toml, read to check a folder's trust before adding it.
+toml = "1.2.2"
 
 [dev-dependencies]
 tempfile = "3.27.0"
