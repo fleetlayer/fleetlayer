@@ -39,6 +39,9 @@ Most releases need only the installer or a node's own update. These need more, o
   (Chrome refuses Playwright's way of setting a file input from an extension). `fleetlayer mcp` on the agent's machine
   now reads the files there and sets them on the input the agent names, firing its change event; nothing on the
   person's laptop is read. ([Browser](guides/browser.md))
+- **A Claude account's plan change shows within the hour.** The Claude hub asks each signed-in account's profile every
+  15 minutes, so an upgrade's tier reaches the hub page, its readings and the phone, and the rotator asks again
+  hourly, so it weighs the account by its new plan. Before, both kept the tier from sign-in.
 
 ## v0.4.24 (1 December 2026)
 

@@ -23,6 +23,9 @@ use tokio::task::JoinHandle;
 use super::ReadingSource;
 use super::model::*;
 
+/// How long a login's profile (who it is, its plan's tier) is trusted before it's asked again while its token is live.
+const PROFILE_EVERY_MS: Ms = 60 * 60 * 1000;
+
 /// How often the monitor re-reads every sign-in and prunes dead sessions.
 pub const TICK_MS: Ms = 60_000;
 /// A login's usage is polled once its last reading is this old: sessions' responses keep busy logins fresher.
@@ -831,13 +834,11 @@ impl<D: Deps> Coordinator<D> {
     /// Who a login's sign-in belongs to: as answered for its token before, else asked while the token is live.
     async fn holder_of(&self, account: &Account, credential: &Credential, is_live: bool) -> Option<Holder> {
         let token = fingerprint(credential.refresh_token.as_deref().unwrap_or(&credential.access_token));
-        // One answered before the profile's account UUID was kept is asked again while the token is live.
-        if let Some(known) = self
-            .st()
-            .holders
-            .get(&account.id)
-            .filter(|h| h.token == token && (h.who.account_uuid.is_some() || !is_live))
-        {
+        // One answered before the profile's account UUID was kept is asked again while the token is live, and so is
+        // one older than an hour: the plan (its tier, which weighs the account) can change under the same token.
+        let now = self.deps().now();
+        let fresh = |h: &Holder| h.who.account_uuid.is_some() && now.saturating_sub(h.at) < PROFILE_EVERY_MS;
+        if let Some(known) = self.st().holders.get(&account.id).filter(|h| h.token == token && (fresh(h) || !is_live)) {
             return Some(known.clone());
         }
         if !is_live {
@@ -849,7 +850,8 @@ impl<D: Deps> Coordinator<D> {
         if who.email.is_none() || st.find(&account.id).is_none() {
             return None;
         }
-        let holder = Holder { token, who: Identity { plan: credential.plan.clone().or(who.plan.clone()), ..who } };
+        let holder =
+            Holder { token, who: Identity { plan: credential.plan.clone().or(who.plan.clone()), ..who }, at: now };
         st.holders.insert(account.id.clone(), holder.clone());
         self.changed(&mut st);
         Some(holder)

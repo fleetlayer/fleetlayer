@@ -207,9 +207,6 @@ impl Flow {
     }
 }
 
-/// How often the hub reads each account's plan again.
-const TIER_EVERY: Duration = Duration::from_secs(6 * 3600);
-
 pub struct Hub {
     cfg: HubConfig,
     store: Mutex<Store>,
@@ -219,8 +216,9 @@ pub struct Hub {
     sessions: Mutex<HashMap<String, (Instant, Option<fleetlayer_oidc::Person>)>>,
     failures: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
     polled: Mutex<HashMap<u32, Polled>>,
-    /// When each account's plan was last read from its profile, so a plan change shows within `TIER_EVERY`.
-    tiers_checked: Mutex<HashMap<u32, Instant>>,
+    /// When each account's profile (its plan's tier, its organization) was last asked, so a plan change shows within
+    /// [`PROFILE_EVERY`].
+    profiled: Mutex<HashMap<u32, Instant>>,
     login: Option<String>,
     oidc: Option<fleetlayer_oidc::Oidc>,
 }
@@ -427,6 +425,23 @@ fn days_since(t: Timestamp) -> i64 {
     Timestamp::now().duration_since(t).as_secs() / 86_400
 }
 
+/// How often each signed-in account's profile is asked again for its plan's tier and its organization.
+const PROFILE_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// An account's plan tier and organization as its profile says now. True when either changed.
+fn refresh_profile(a: &mut HubAccount, who: &Who) -> bool {
+    let mut changed = false;
+    if who.tier.is_some() && who.tier != a.tier {
+        a.tier = who.tier.clone();
+        changed = true;
+    }
+    if who.org.is_some() && who.org != a.org_id {
+        a.org_id = who.org.clone();
+        changed = true;
+    }
+    changed
+}
+
 impl Hub {
     pub fn open(cfg: HubConfig) -> anyhow::Result<Arc<Hub>> {
         use std::os::unix::fs::PermissionsExt;
@@ -462,7 +477,7 @@ impl Hub {
             sessions: Mutex::default(),
             failures: Mutex::default(),
             polled: Mutex::default(),
-            tiers_checked: Mutex::default(),
+            profiled: Mutex::default(),
             login,
             oidc,
         }))
@@ -1012,57 +1027,32 @@ impl Hub {
                 }
             }
         }
-        // Each account's plan, every few hours: a bigger plan changes what its 100% means, and the usage history marks it.
+        // Each signed-in account's plan and organization, from its profile every PROFILE_EVERY: a plan changed (an
+        // upgrade) shows within that on the hub's page, its readings, the phone and the rotator.
         let due: Vec<u32> = {
-            let checked = self.tiers_checked.lock().await;
-            self.store
-                .lock()
-                .await
+            let store = self.store.lock().await;
+            let profiled = self.profiled.lock().await;
+            store
                 .accounts
                 .iter()
                 .filter(|(slot, a)| {
                     a.signed_in_at.is_some()
                         && !sign_in_needed.contains_key(*slot)
-                        && checked.get(*slot).is_none_or(|t| t.elapsed() >= TIER_EVERY)
+                        && profiled.get(slot).is_none_or(|at| at.elapsed() >= PROFILE_EVERY)
                 })
                 .map(|(slot, _)| *slot)
                 .collect()
         };
         for slot in due {
-            self.tiers_checked.lock().await.insert(slot, Instant::now());
-            let Some(tier) = self.identify(slot).await.and_then(|w| w.tier) else { continue };
-            let mut store = self.store.lock().await;
-            let Some(a) = store.accounts.get_mut(&slot) else { continue };
-            if a.tier.as_deref() == Some(tier.as_str()) {
-                continue;
-            }
-            tracing::info!(slot, from = ?a.tier, to = %tier, "an account's plan changed");
-            a.tier = Some(tier);
-            let snapshot = store.clone();
-            drop(store);
-            let _ = self.save(&snapshot).await;
-        }
-        // Accounts signed in before the hub kept their organization: from the stored sign-in's profile, once.
-        let unknown: Vec<u32> = self
-            .store
-            .lock()
-            .await
-            .accounts
-            .iter()
-            .filter(|(_, a)| a.org_id.is_none() && a.signed_in_at.is_some())
-            .map(|(slot, _)| *slot)
-            .collect();
-        for slot in unknown {
+            // Noted before asking: an account whose profile can't be read isn't asked again every poll.
+            self.profiled.lock().await.insert(slot, Instant::now());
             let Some(who) = self.identify(slot).await else { continue };
             let mut store = self.store.lock().await;
             let Some(a) = store.accounts.get_mut(&slot) else { continue };
-            if a.org_id.is_some() || who.org.is_none() {
+            if !refresh_profile(a, &who) {
                 continue;
             }
-            a.org_id = who.org;
-            if a.tier.is_none() {
-                a.tier = who.tier;
-            }
+            tracing::info!(slot, tier = ?a.tier, "account {slot}'s plan or organization changed");
             let snapshot = store.clone();
             drop(store);
             let _ = self.save(&snapshot).await;
@@ -1539,6 +1529,25 @@ const PAGE_HTML: &str = include_str!("../web/app.html");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plan changed since sign-in (an upgrade) replaces the stored tier; nothing changed, or nothing known, leaves
+    /// it.
+    #[test]
+    fn a_changed_plan_replaces_the_stored_tier() {
+        let mut a =
+            HubAccount { tier: Some("default_claude_max_5x".into()), org_id: Some("o1".into()), ..Default::default() };
+        let who = |tier: Option<&str>, org: Option<&str>| Who {
+            email: "n@example.com".into(),
+            uuid: None,
+            expires: None,
+            tier: tier.map(str::to_string),
+            org: org.map(str::to_string),
+        };
+        assert!(!refresh_profile(&mut a, &who(Some("default_claude_max_5x"), Some("o1"))));
+        assert!(!refresh_profile(&mut a, &who(None, None)), "an answer without them changes nothing");
+        assert!(refresh_profile(&mut a, &who(Some("default_claude_max_20x"), Some("o1"))));
+        assert_eq!(a.tier.as_deref(), Some("default_claude_max_20x"));
+    }
 
     #[test]
     fn urls_and_tokens_are_found_in_terminal_output() {
