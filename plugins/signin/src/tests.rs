@@ -217,15 +217,17 @@ fn app_with(dir: &std::path::Path, control: &str, backchannel: Option<String>) -
         post_logout_redirect_uris: vec![],
         backchannel_logout_uri: if name == "hub" { backchannel.clone() } else { None },
         device: false,
+        label: None,
     };
     // The phone app: a public client that returns to its own scheme.
-    let phone = web::Client {
-        name: "phone".into(),
-        redirect_uris: vec![PHONE_RETURN.into()],
+    let device = |name: &str, label: Option<&str>| web::Client {
+        name: name.into(),
+        redirect_uris: vec![PHONE_RETURN.into(), "ai.fleetlayer.app:/other".into()],
         secret: None,
         post_logout_redirect_uris: vec![],
         backchannel_logout_uri: None,
         device: true,
+        label: label.map(String::from),
     };
     let settings = web::Settings {
         issuer: ORIGIN.into(),
@@ -236,7 +238,12 @@ fn app_with(dir: &std::path::Path, control: &str, backchannel: Option<String>) -
         forward: None,
         stepup_return_origins: vec![],
         dashboard: Some("https://dashboard.example.com".into()),
-        clients: vec![client("hub"), client("vault"), phone],
+        clients: vec![
+            client("hub"),
+            client("vault"),
+            device("phone", Some("Fleetlayer <app>")),
+            device("tablet", None),
+        ],
     };
     Arc::new(web::App::new(settings, store, keys, crate::control::Control::new(control, "fls_test")).unwrap())
 }
@@ -491,6 +498,7 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.location);
     assert!(r.location.is_none() && r.text.contains("Add this device?"), "{}", r.text);
     assert!(r.text.contains("Signed in as <b>"), "says who: {}", r.text);
+    assert!(r.text.contains("<b>Fleetlayer &lt;app&gt;</b> on this device"), "names the app, escaped: {}", r.text);
     assert!(r.text.contains("/logout?return=%2Fauthorize"), "and how to use another account: {}", r.text);
     assert!(r.text.contains("{device: true}") && !r.text.contains("fleetlayer_confirm"), "{}", r.text);
     let made_up = format!("{uri}&fleetlayer_confirm={}", "0".repeat(64));
@@ -513,6 +521,15 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
     let r = call(&a, "GET", &uri_yes, Some(&cookie), None, "").await;
     let location = r.location.clone().expect("a redirect to the app");
     assert!(location.starts_with("ai.fleetlayer.app:/signin?code="), "{location}");
+    // The yes is for this request only: another device client, return address or tenant is asked again.
+    for other in [
+        uri_yes.replace("client_id=phone", "client_id=tablet"),
+        uri_yes.replace("ai.fleetlayer.app%3A%2Fsignin", "ai.fleetlayer.app%3A%2Fother"),
+        format!("{uri_yes}&tenant=acme"),
+    ] {
+        let r = call(&a, "GET", &other, Some(&cookie), None, "").await;
+        assert!(r.location.is_none() && r.text.contains("Add this device?"), "{other}: {:?}", r.location);
+    }
     let form = |code: &str, extra: &str| {
         format!(
             "grant_type=authorization_code&client_id=phone&code={code}&redirect_uri=ai.fleetlayer.app%3A%2Fsignin&code_verifier={verifier}{extra}"
@@ -547,6 +564,11 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
     let r = call(&a, "GET", &authorize_uri("hub", &challenge), Some(&cookie), None, "").await;
     let t = exchange(&a, &code_of(r.location.as_deref().unwrap()), &verifier).await;
     assert!(t.body.get("fleetlayer_device_token").is_none(), "{}", t.text);
+    // Any later passkey in the session makes an earlier yes stale.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    assert_eq!(sign_in_with(&a, &mut key, Some(&cookie)).await.status, StatusCode::OK);
+    let r = call(&a, "GET", &uri_yes, Some(&cookie), None, "").await;
+    assert!(r.location.is_none() && r.text.contains("Add this device?"), "{:?}", r.location);
     // A yes with a passkey from two minutes ago isn't enough, whatever max_age the app asks for: the page asks again.
     {
         let mut sessions = a.store.sessions.lock().await;
@@ -565,7 +587,7 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
     // Not signed in: one page, one passkey, and back to the app. That passkey signs them in and is their yes.
     let r = call(&a, "GET", &uri, None, None, "").await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.location);
-    assert!(r.text.contains("Signing in adds the Fleetlayer app on this device"), "{}", r.text);
+    assert!(r.text.contains("Signing in adds <b>Fleetlayer &lt;app&gt;</b> on this device"), "{}", r.text);
     assert!(!r.text.contains("Signed in as"), "{}", r.text);
     let fresh = passkey_for(&a, &mut key, None, &uri, true).await;
     let new_cookie = fresh.cookie.clone().expect("a session");
@@ -587,7 +609,8 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
     )
     .await;
     assert_eq!(r.location.as_deref(), Some(uri.as_str()));
-    // Signed in through another provider (no passkey of their own here): asked to sign in with a passkey.
+    // Signed in through another provider (no passkey of their own here): asked to sign in with a passkey, which
+    // starts a session of their own and is the yes.
     {
         let mut sessions = a.store.sessions.lock().await;
         for s in sessions.sessions.values_mut() {
@@ -595,7 +618,40 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
         }
     }
     let r = call(&a, "GET", &uri, Some(&again), None, "").await;
-    assert!(r.text.contains("Signing in adds the Fleetlayer app"), "{}", r.text);
+    assert!(r.text.contains("Signing in adds <b>Fleetlayer &lt;app&gt;</b>"), "{}", r.text);
+    let tapped = passkey_for(&a, &mut key, Some(&again), &uri, true).await;
+    let own = tapped.cookie.clone().expect("a session of their own, not the provider's");
+    assert_ne!(own, again);
+    let r = call(&a, "GET", tapped.body["redirect"].as_str().unwrap(), Some(&own), None, "").await;
+    assert!(
+        r.location.as_deref().is_some_and(|l| l.starts_with("ai.fleetlayer.app:/signin?code=")),
+        "{:?}",
+        r.location
+    );
+}
+
+#[tokio::test]
+async fn a_return_address_stays_on_this_site() {
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    for bad in ["//x", "/\\x", "/\t/x", "/\n/x", "/ /x", "https:x", "x"] {
+        assert_eq!(web::safe_return(Some(bad)), "/", "{bad:?}");
+    }
+    assert_eq!(web::safe_return(Some("/authorize?a=b")), "/authorize?a=b");
+    // Signing out goes back only to a device's sign-in, never elsewhere: a tab or newline is dropped by browsers.
+    for bad in ["//x", "/%5Cx", "/%09/x", "/%0a/x", "/%0d%0aSet-Cookie:%20a=b", "https:x", "/dashboard"] {
+        let r = call(&a, "GET", &format!("/logout?return={bad}"), None, None, "").await;
+        assert_eq!(r.status, StatusCode::OK, "{bad}: {:?}", r.location);
+        assert!(r.location.is_none() && r.text.contains("Signed out"), "{bad}: {:?}", r.location);
+    }
+    let r = call(&a, "GET", "/logout?return=%2Fauthorize%3Fclient_id%3Dphone", None, None, "").await;
+    assert_eq!(r.location.as_deref(), Some("/authorize?client_id=phone"));
+    // Nor does a passkey's return.
+    let mut key = SoftPasskey::new(true);
+    register(&a, &mut key).await;
+    let r = passkey_for(&a, &mut key, None, "/\t/evil.example", true).await;
+    assert_eq!(r.body["redirect"], "/", "{}", r.text);
 }
 
 #[tokio::test]
@@ -730,6 +786,7 @@ async fn with_upstream(
             post_logout_redirect_uris: vec![],
             backchannel_logout_uri: None,
             device: false,
+            label: None,
         }],
     };
     let oidc = fleetlayer_oidc::Oidc::with_redirect(

@@ -71,6 +71,9 @@ struct ClientConfig {
     /// reverse-domain form (`ai.fleetlayer.app:/signin`).
     #[serde(default)]
     device: bool,
+    /// What the sign-in pages call it (`Fleetlayer app`), when its name isn't for people.
+    #[serde(default)]
+    label: Option<String>,
 }
 
 /// A provider people may sign in with (`docs/sso.md`, "Upstream providers").
@@ -331,6 +334,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
             post_logout_redirect_uris: c.post_logout_redirect_uris,
             backchannel_logout_uri: c.backchannel_logout_uri,
             device: c.device,
+            label: c.label,
         });
     }
     let dir = expand(home, &cfg.dir);

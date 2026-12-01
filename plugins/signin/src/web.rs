@@ -47,6 +47,8 @@ pub struct Client {
     pub backchannel_logout_uri: Option<String>,
     /// An app on a person's own device: its token response carries a device token for the control plane.
     pub device: bool,
+    /// What the sign-in pages call it (`Fleetlayer app`); its name when none.
+    pub label: Option<String>,
 }
 
 pub struct Settings {
@@ -361,7 +363,16 @@ pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 /// A path on this site to go back to after signing in: relative, and never to another site.
 pub(crate) fn safe_return(r: Option<&str>) -> String {
     match r {
-        Some(r) if r.starts_with('/') && !r.starts_with("//") && !r.contains('\\') => r.to_string(),
+        // No control characters or spaces: browsers drop a tab or newline, so `/<tab>/evil.example` is
+        // `//evil.example`, another site (and a newline can't go in a Location header).
+        Some(r)
+            if r.starts_with('/')
+                && !r.starts_with("//")
+                && !r.contains('\\')
+                && !r.chars().any(|c| c.is_control() || c.is_whitespace()) =>
+        {
+            r.to_string()
+        }
         _ => "/".to_string(),
     }
 }
@@ -523,21 +534,34 @@ async fn authorize(
     // address, bound to this browser's session and this request's challenge), whether it also signs them in or not.
     if client.device {
         let given = q.fleetlayer_confirm.as_deref().unwrap_or("");
+        let request = without_yes(&here);
         let current = app.session(&headers).await;
         let yes = current.as_ref().is_some_and(|(s, value)| {
             s.via_tenant.is_none()
                 && now_ms() - s.verified_at <= DEVICE_ADD_FRESH_MS + MAX_AGE_SLACK_MS
-                && bool::from(device_confirm(value, &challenge).as_bytes().ct_eq(given.as_bytes()))
+                && bool::from(device_confirm(value, s.verified_at, &request).as_bytes().ct_eq(given.as_bytes()))
         });
         if !yes {
-            // Signed in here with their passkey: who as, so someone else can sign out first.
+            // Signed in here with their passkey: who as, and where the device would act, so someone else can sign
+            // out first.
             let who = match &current {
                 Some((s, _)) if s.via_tenant.is_none() => {
-                    Some(app.control.person(&s.person).await.ok().flatten().map(|p| p.display_name).unwrap_or_default())
+                    let view = app.control.person(&s.person).await.ok().flatten();
+                    let wanted = q.tenant.as_deref().or(q.fleetlayer_tenant.as_deref());
+                    // Named only among several (with one there's nothing to tell apart), and only once the request
+                    // says which; without that, they choose after their passkey.
+                    let place = view
+                        .as_ref()
+                        .filter(|p| p.tenants.len() > 1)
+                        .and_then(|p| p.tenants.iter().find(|m| wanted.is_some_and(|w| m.slug == w || m.tenant == w)));
+                    Some(Who {
+                        name: view.as_ref().map(|p| p.display_name.clone()).unwrap_or_default(),
+                        place: place.map(|m| m.name.clone()),
+                    })
                 }
                 _ => None,
             };
-            return device_page(&without_yes(&here), who.as_deref());
+            return device_page(client.label.as_deref().unwrap_or(&client.name), &request, who);
         }
     }
     let Some((session, cookie_value)) = app.session(&headers).await else {
@@ -731,8 +755,11 @@ pub struct TokenForm {
 
 /// What a person's yes to adding a device looks like in the address: only their browser, holding their session's
 /// cookie, can make it, and only for the request that carries this challenge.
-fn device_confirm(cookie_value: &str, challenge: &str) -> String {
-    sha256_hex(&format!("device-confirm:{cookie_value}:{challenge}"))
+///
+/// It's bound to the whole request (client, return address, challenge, tenant), and to when the session last used a
+/// passkey: any later passkey use in that session makes it stale.
+fn device_confirm(cookie_value: &str, verified_at: i64, request: &str) -> String {
+    sha256_hex(&format!("device-confirm:{cookie_value}:{verified_at}:{request}"))
 }
 
 /// An authorize address without any yes it came with.
@@ -745,27 +772,35 @@ fn without_yes(here: &str) -> String {
 
 /// Where a passkey used on a device's page goes next: its authorize address with the person's yes, bound to the
 /// session that passkey left this browser with. Only that page's own script asks for it, right after the passkey.
-fn with_yes(ret: &str, cookie_value: &str) -> String {
-    let Some(query) = ret.strip_prefix("/authorize?") else { return ret.to_string() };
-    let Some(challenge) = form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "code_challenge").map(|(_, v)| v)
-    else {
+fn with_yes(ret: &str, cookie_value: &str, verified_at: i64) -> String {
+    if !ret.starts_with("/authorize?") {
         return ret.to_string();
-    };
-    format!("{}&fleetlayer_confirm={}", without_yes(ret), device_confirm(cookie_value, &challenge))
+    }
+    let request = without_yes(ret);
+    let yes = device_confirm(cookie_value, verified_at, &request);
+    format!("{request}&fleetlayer_confirm={yes}")
+}
+
+/// Who is signed in on a device's page, and where the device would act when it's one of several places.
+struct Who {
+    name: String,
+    place: Option<String>,
 }
 
 /// The page a device's sign-in shows until the person says yes: one passkey, which signs them in if they aren't and
-/// is their yes either way. `who`: the name of the person signed in here, if they are (empty when it couldn't be read).
-fn device_page(here: &str, who: Option<&str>) -> Response {
+/// is their yes either way. `who`: who is signed in here, if anyone is (an empty name when it couldn't be read).
+fn device_page(app_name: &str, here: &str, who: Option<Who>) -> Response {
     let acts = "read your sessions, send them messages and answer their prompts, until you remove the device";
+    let app_name = esc(app_name);
     let (title, text, button, after) = match who {
-        Some(name) => {
+        Some(who) => {
             let out =
                 format!("/logout?return={}", form_urlencoded::byte_serialize(here.as_bytes()).collect::<String>());
-            let as_whom = if name.is_empty() { String::new() } else { format!(" as <b>{}</b>", esc(name)) };
+            let as_whom = if who.name.is_empty() { String::new() } else { format!(" as <b>{}</b>", esc(&who.name)) };
+            let place = who.place.map(|p| format!(" in <b>{}</b>", esc(&p))).unwrap_or_default();
             (
                 "Add this device?",
-                format!("<p>The Fleetlayer app on this device will act as you: {acts}.</p>"),
+                format!("<p><b>{app_name}</b> on this device will act as you{place}: {acts}.</p>"),
                 "Add this device with your passkey",
                 format!(
                     "<p class=\"hint\">Signed in{as_whom}. <a href=\"{}\">Sign out</a> to use another account.</p>",
@@ -775,7 +810,7 @@ fn device_page(here: &str, who: Option<&str>) -> Response {
         }
         None => (
             "Sign in",
-            format!("<p>Signing in adds the Fleetlayer app on this device. It will act as you: {acts}.</p>"),
+            format!("<p>Signing in adds <b>{app_name}</b> on this device. It will act as you: {acts}.</p>"),
             "Sign in with a passkey",
             String::new(),
         ),
@@ -969,7 +1004,11 @@ async fn logout(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query
             }
             Redirect::to(url.as_str()).into_response()
         }
-        None if q.ret.is_some() => Redirect::to(&safe_return(q.ret.as_deref())).into_response(),
+        // Only back to a device's sign-in (its "Sign out to use another account"): logout is a GET, so it mustn't
+        // send anyone anywhere else.
+        None if q.ret.as_deref().is_some_and(|r| r.starts_with("/authorize?") && safe_return(Some(r)) == r) => {
+            Redirect::to(q.ret.as_deref().unwrap_or("/")).into_response()
+        }
         None => page_with(
             StatusCode::OK,
             Some(Mark::Ok),
@@ -1168,9 +1207,9 @@ async fn login_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): 
         tracing::error!("saving people.json: {e}");
     }
     drop(people);
-    let next = |cookie_value: &str| {
+    let next = |cookie_value: &str, verified_at: i64| {
         let ret = safe_return(f.ret.as_deref());
-        if f.device { with_yes(&ret, cookie_value) } else { ret }
+        if f.device { with_yes(&ret, cookie_value, verified_at) } else { ret }
     };
     // Already signed in here as the same person (a passkey asked for again: adding a device, a step-up): the same
     // session, verified now. A new cookie would break a yes bound to this one (`device_confirm`), and the page would
@@ -1182,18 +1221,21 @@ async fn login_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): 
         let mut sessions = app.store.sessions.lock().await;
         if let Some(live) = sessions.sessions.get_mut(&sha256_hex(&value)) {
             live.verified_at = now_ms();
+            let verified_at = live.verified_at;
             if let Err(e) = app.store.save_sessions(&sessions) {
                 tracing::error!("saving the session: {e:#}");
                 return bad(StatusCode::INTERNAL_SERVER_ERROR, "sign-in couldn't save that");
             }
             drop(sessions);
             app.control.passkey_used(&person).await;
-            return Json(json!({"redirect": next(&value)})).into_response();
+            return Json(json!({"redirect": next(&value, verified_at)})).into_response();
         }
     }
     match app.start_session(&person).await {
         Ok((value, cookie)) => {
-            let mut resp = Json(json!({"redirect": next(&value)})).into_response();
+            let verified_at =
+                app.store.sessions.lock().await.sessions.get(&sha256_hex(&value)).map(|s| s.verified_at).unwrap_or(0);
+            let mut resp = Json(json!({"redirect": next(&value, verified_at)})).into_response();
             resp.headers_mut().append(header::SET_COOKIE, cookie);
             resp
         }

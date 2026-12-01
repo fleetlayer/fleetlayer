@@ -154,7 +154,7 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Adding a phone takes one passkey.** The phone's sign-in page now asks for your passkey once and goes straight back
   to the app. Signed out, it's "Sign in with a passkey", which signs you in and adds the device. Signed in, it's "Add
   this device?", which says who you're signed in as and lets you sign out to use another account; its button uses your
-  passkey right there. Before, the button sent you to the sign-in page to use it again, and at first that loop never
+  passkey right there. A device client's new `label` setting is what the page calls the app. Before, the button sent you to the sign-in page to use it again, and at first that loop never
   ended.
 - **A person hears when a page is shared with them.** Sharing a page with someone (the Share pane's People, or
   `fleetlayer pages share`) now publishes `person.shared` on the `people` channel, once when it's made and again only

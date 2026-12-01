@@ -239,16 +239,21 @@ one more thing in the token response: a device token for the control plane (`fle
 ```yaml
 clients:
   - name: phone
+    label: Fleetlayer app
     device: true
     redirect_uris: ["ai.example.app:/signin"]
 ```
+
+`label` is what its sign-in page calls it ("Fleetlayer app on this device will act as you"); without one, its name.
 
 - It is a public client: no `secret_file`. PKCE keeps a code from being used by anyone but the app that asked for
   it.
 - The person always says yes first, with their passkey: any app can open the sign-in address, so no code is handed
   over without it. The page takes one passkey and goes back to the app. Signed out, it's "Sign in with a passkey",
-  which signs them in and is their yes. Signed in, it's "Add this device?", naming who they're signed in as with a
-  link to sign out and use another account; its button takes their passkey for the yes.
+  which signs them in and is their yes. Signed in, it's "Add this device?", naming who they're signed in as (and
+  the place, when they're in several and the app asked for one) with a link to sign out and use another account; its
+  button takes their passkey for the yes. The yes is good for that request only (the client, return address, challenge
+  and tenant), for about a minute, and until the next passkey used in that session.
 - Its return address may be the app's own scheme, in reverse-domain form with a path and nothing else
   (`ai.example.app:/signin`), or an https address the app has claimed (a universal link), which no other app can
   take. Every other address stays https.
