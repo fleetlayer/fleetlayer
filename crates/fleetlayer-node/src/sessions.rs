@@ -888,6 +888,24 @@ impl Registry {
 
     /// The screen no longer shows session `session_id`'s screen prompt: cleared, if it's still `expected` and still
     /// the screen's.
+    /// Show a start-up screen read off the terminal (`act::read_startup`) as the session's prompt, if its prompt is
+    /// still `expected` (none, or one read off the screen before).
+    pub async fn set_startup_prompt(&self, session_id: &str, expected: Option<&str>, p: BlockedPrompt) {
+        let mut sessions = self.sessions.write().await;
+        let Some(s) = sessions.get_mut(session_id) else { return };
+        let now = s.meta.blocked_prompt();
+        if now.map(|p| p.id.as_str()) != expected || now.is_some_and(|n| n.source != "screen") {
+            return;
+        }
+        if let Some(old) = now.cloned() {
+            self.end_prompt(session_id, &old);
+        }
+        s.meta.prompt = Some(Some(p));
+        let session = Box::new(s.clone());
+        drop(sessions);
+        self.emit(Change::Updated { session });
+    }
+
     pub async fn clear_screen_prompt(&self, session_id: &str, expected: Option<&str>) {
         let mut sessions = self.sessions.write().await;
         let Some(s) = sessions.get_mut(session_id) else { return };

@@ -109,6 +109,10 @@ Most releases need only the installer or a node's own update. These need more, o
   come by then (GitHub doesn't retry a delivery that failed, as during a control-plane restart), the agent is told
   what's still pending and how to check, and the subscription ends. Subscribing right after `gh run rerun` hears the
   re-run, where it used to end at once on the first attempt's result. ([CI results](guides/ci-results.md))
+- **A Claude Code session stopped at its folder trust screen says so.** A new session in a folder Claude Code doesn't
+  trust yet used to show only as blocked. It now carries a `startup` prompt: the folder, the question and the two
+  choices, on the deck, the dashboard and in a refused message's reason. It's answered in its terminal
+  (`fleetlayer attach`). Closing such a tab gives `session.gone` like any other (checked with herdr; a test keeps it).
 
 ## v0.4.24 (1 December 2026)
 

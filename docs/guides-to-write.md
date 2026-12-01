@@ -1589,3 +1589,10 @@ managers, machines that sleep.
   lines without other leases' IDs, a short `idle:` on light kinds, held-but-idle time counted apart from real waits,
   and a kind's `alert` for when builds really wait. Where it lives: `docs/plugins/leases.md`, the leases skill,
   `docs/guides/shared-build-machines.md`.
+- **A new agent in a new folder stops at Claude Code's folder trust screen.** Starting Claude Code in a folder it
+  hasn't been told to trust (a scratch folder, a fresh worktree outside a trusted parent) shows "Is this a project you
+  created or one you trust?" before anything else: no hooks run, so the agent can't report anything, and the session
+  waits for a person. Fleetlayer reads the screen and shows it as a `startup` prompt (the folder and the choices);
+  it's answered in the terminal. Avoid it for unattended starts by trusting the parent folder once, or starting in
+  folders already trusted. Written: `docs/protocol.md` (prompt kinds); to write: a section in the guide on starting
+  sessions.

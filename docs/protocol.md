@@ -343,6 +343,11 @@ overseer agent speaking for them) can answer from anywhere:
   A `permission` prompt also carries `askedBy` when a subagent asks ("the general-purpose agent", "the fork agent")
   and `warning` when the dialog shows one ("Claude Code can't be sure it read this command the way the shell will…"),
   both read off the screen, and `toolUseId` when the harness could tell which tool call it's about.
+- `kind` is `startup` for a screen the agent shows while it starts, before its session begins: Claude Code's folder
+  trust ("Is this a project you created or one you trust?"), read off the screen by the node, with one question
+  (`header` "Folder trust", the folder in its text) and the screen's `options`. Its `id` is
+  `screen-trust-<hash of the folder>`. It's answered in the session's terminal (`fleetlayer attach`): an answer from
+  elsewhere is refused. An app that doesn't know a kind shows the session as waiting on a prompt in its terminal.
 - `id` stays the same while the prompt shows and is new for every prompt. `source` is `hook` when the agent's own
   hooks said so, `screen` for a permission prompt backed only by the terminal (its `id` is `screen-<hash of what the
   dialog says>-<n>`, new each time the dialog shows, so the same command asked again after a No is another prompt).
