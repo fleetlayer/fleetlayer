@@ -14,6 +14,7 @@
 //!   It also checks that each managed slot's token works (`health.rs`), as the `claude.token_health` reading.
 
 mod claude;
+mod codex;
 mod coordinator;
 mod health;
 mod hub;
@@ -73,6 +74,14 @@ struct Config {
     targets: Vec<String>,
     /// Hub: run the sign-in hub (its web page, usage polling and the tokens file) here.
     hub: Option<HubSection>,
+    /// Node: let the hub sign this machine's Codex in (`codex.rs`), replacing a sign-in made by hand. Default false: a
+    /// hub never takes over a machine's own Codex sign-in unless the machine says so.
+    #[serde(default)]
+    codex: bool,
+    /// Node: the hub's Codex account number this machine uses. Default 1.
+    codex_account: Option<u32>,
+    /// Node: the Codex binary. Default: `codex` on PATH, then the usual install places.
+    codex_bin: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,6 +138,12 @@ struct Plugin {
     home: Mutex<Option<PathBuf>>,
     /// The hub's node, when the config names it.
     from: Mutex<Option<String>>,
+    /// This node's Codex settings, when it applies bundles.
+    codex: Mutex<Option<codex::NodeCfg>>,
+    /// Bumps after the Codex bundle is applied: the Codex checks follow it.
+    codex_applied: tokio::sync::watch::Sender<u64>,
+    /// The hub, when it runs here: it hears the machines' Codex readings.
+    hub: Mutex<Option<Arc<hub::Hub>>>,
 }
 
 impl Default for Plugin {
@@ -142,7 +157,38 @@ impl Default for Plugin {
             kept: Mutex::default(),
             home: Mutex::default(),
             from: Mutex::default(),
+            codex: Mutex::default(),
+            codex_applied: tokio::sync::watch::channel(0).0,
+            hub: Mutex::default(),
         }
+    }
+}
+
+/// The reading kinds this plugin subscribes to: claude.usage and claude.overflow for the node half's coordinator, the machines' Codex
+/// readings for the hub. The node keeps one subscription per plugin, so both halves ask for all of them.
+fn subscribed(applies: bool, hub: bool) -> Vec<String> {
+    let mut kinds = vec![];
+    if applies {
+        kinds.extend([coordinator::USAGE_KIND.to_string(), overflow::KIND.to_string()]);
+    }
+    if hub {
+        kinds.extend([codex::ACCOUNT_KIND.to_string(), codex::HEALTH_KIND.to_string()]);
+    }
+    kinds
+}
+
+/// List the delivered Codex credential this node signed in with as `codex://account/<n>`, under a source of its own,
+/// so the node redacts it.
+fn register_codex(home: &Path, signed_in: Option<&codex::Delivered>) {
+    let secrets: Vec<fleetlayer_secrets::Secret> = signed_in
+        .map(|d| fleetlayer_secrets::Secret {
+            reference: format!("codex://account/{}", d.number),
+            value: d.secret.clone(),
+        })
+        .into_iter()
+        .collect();
+    if let Err(e) = fleetlayer_secrets::registry::register(home, "claude-auth-manager-codex", &secrets) {
+        tracing::warn!("listing the Codex credential in the secrets registry: {e}");
     }
 }
 
@@ -269,6 +315,7 @@ impl Handler for Shared {
                         home: home.clone(),
                         claude: PathBuf::from(find()),
                         node: node.node.clone(),
+                        also: subscribed(false, config.hub.is_some()),
                     };
                     tokio::spawn(coordinator::run_node(
                         peer.clone(),
@@ -285,11 +332,26 @@ impl Handler for Shared {
                         self.0.applied.subscribe(),
                         self.0.coordinator.clone(),
                     ));
+                    let codex_cfg = codex::NodeCfg {
+                        enabled: config.codex,
+                        account: config.codex_account.unwrap_or(1),
+                        bin: codex::find_codex(&home, config.codex_bin.as_deref()),
+                        state: home.join(".local/state/fleetlayer/claude-auth-manager"),
+                        signal: codex::signal_file(&home),
+                    };
+                    *self.0.codex.lock().await = Some(codex_cfg.clone());
+                    tokio::spawn(codex_loop(
+                        peer.clone(),
+                        codex_cfg,
+                        node.node.clone(),
+                        self.0.codex_applied.subscribe(),
+                    ));
                 }
                 if config.hub.is_some() && !publishes {
                     return Err(RpcError::refused("hub: needs role: hub"));
                 }
                 let mut tokens_file = config.tokens_file.clone();
+                let mut codex_file: Option<PathBuf> = None;
                 let mut signing_key: Option<PathBuf> = None;
                 if let Some(h) = &config.hub {
                     let dir = expand(&home, h.dir.as_deref().unwrap_or("~/.local/state/fleetlayer/claude-hub"));
@@ -318,6 +380,9 @@ impl Handler for Shared {
                     })
                     .map_err(|e| RpcError::refused(format!("the hub: {e}")))?;
                     tokens_file.get_or_insert_with(|| hub.tokens_file());
+                    codex_file = Some(hub.codex_file());
+                    *self.0.hub.lock().await = Some(hub.clone());
+                    tokio::spawn(hub_subscribe(peer.clone(), hub.clone(), subscribed(applies, true)));
                     {
                         let hub = hub.clone();
                         let (peer, name) = (peer.clone(), h.service.clone().unwrap_or_else(|| "claude-hub".into()));
@@ -348,11 +413,18 @@ impl Handler for Shared {
                     let key = fleetlayer_secrets::sign::BundleKey::load_or_create(&key_path)
                         .map_err(|e| RpcError::refused(format!("the hub's bundle signing key: {e}")))?;
                     tracing::info!(key = %key.id(), "signing the tokens bundle");
-                    tokio::spawn(publish_loop(peer.clone(), file, config.targets.clone(), key));
+                    if let Some(cf) = codex_file {
+                        // The same key, from the same file: the Codex bundle is the hub's as much as the tokens are.
+                        let codex_key = fleetlayer_secrets::sign::BundleKey::load_or_create(&key_path)
+                            .map_err(|e| RpcError::refused(format!("the hub's bundle signing key: {e}")))?;
+                        tokio::spawn(publish_loop(peer.clone(), Bundle::Codex, cf, config.targets.clone(), codex_key));
+                    }
+                    tokio::spawn(publish_loop(peer.clone(), Bundle::Tokens, file, config.targets.clone(), key));
                 }
+                let bundles = || vec![BUNDLE.into(), codex::BUNDLE.into()];
                 let roles = Roles {
-                    sync_target: applies.then(|| SyncRole { bundles: vec![BUNDLE.into()] }),
-                    sync_source: publishes.then(|| SyncRole { bundles: vec![BUNDLE.into()] }),
+                    sync_target: applies.then(|| SyncRole { bundles: bundles() }),
+                    sync_source: publishes.then(|| SyncRole { bundles: bundles() }),
                     ..Default::default()
                 };
                 answer(&InitializeResponse {
@@ -375,8 +447,11 @@ impl Handler for Shared {
             ext::method::PING => Ok(json!({})),
             ext::method::SYNC_APPLY => {
                 let a: SyncApply = params(p)?;
+                if a.bundle == codex::BUNDLE {
+                    return self.apply_codex(&a).await;
+                }
                 if a.bundle != BUNDLE {
-                    return Err(RpcError::not_here(format!("this plugin applies only {BUNDLE}")));
+                    return Err(RpcError::not_here(format!("this plugin applies only {BUNDLE} and {}", codex::BUNDLE)));
                 }
                 let layout = self.0.layout.lock().await.clone().ok_or_else(|| RpcError::refused("not a node"))?;
                 let store = self.0.store.lock().await.clone().ok_or_else(|| RpcError::refused("not a node"))?;
@@ -435,6 +510,18 @@ impl Handler for Shared {
                 if let Some(kept) = self.0.kept.lock().await.clone() {
                     keep(store.as_ref(), &kept, "[]");
                 }
+                // The Codex sign-in the hub made, and only that one.
+                if let Some(cfg) = self.0.codex.lock().await.clone() {
+                    match codex::forget(&cfg).await {
+                        Ok(true) => tracing::warn!("signed out the Codex sign-in the hub made"),
+                        Ok(false) => {}
+                        Err(e) => tracing::error!("signing Codex out: {e}"),
+                    }
+                    if let Some(home) = self.0.home.lock().await.clone() {
+                        register_codex(&home, None);
+                    }
+                    self.0.codex_applied.send_modify(|v| *v += 1);
+                }
                 match slots::apply(&layout, store.as_ref(), &[]) {
                     Ok(r) => {
                         self.0.applied.send_modify(|v| *v += 1);
@@ -459,6 +546,119 @@ impl Handler for Shared {
         if let Some(c) = coordinator::current(&self.0.coordinator) {
             let node = self.0.node.lock().await.clone();
             coordinator::take_readings(&c, &node, &update.readings);
+        }
+        if let Some(hub) = self.0.hub.lock().await.clone() {
+            for r in &update.readings {
+                hub.take_codex_reading(r).await;
+            }
+        }
+    }
+}
+
+impl Shared {
+    /// The Codex bundle, on a node: from the hub's pinned key only, then applied when this machine opted in.
+    async fn apply_codex(&self, a: &SyncApply) -> Result<Value, RpcError> {
+        let cfg = self.0.codex.lock().await.clone().ok_or_else(|| RpcError::refused("not a node"))?;
+        let home = self.0.home.lock().await.clone().ok_or_else(|| RpcError::refused("not a node"))?;
+        let pins = home.join(".local/state/fleetlayer/claude-auth-manager/sources.json");
+        let from = self.0.from.lock().await.clone();
+        let pin_change = match check_source(&pins, a, from.as_deref()) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!("{e}");
+                return Ok(json!({"applied": false, "error": e}));
+            }
+        };
+        let item = a
+            .items
+            .iter()
+            .find(|i| i.name == codex::ITEM)
+            .ok_or_else(|| RpcError::invalid_params(format!("no {}", codex::ITEM)))?;
+        let delivered: Vec<codex::Delivered> = serde_json::from_str(&item.content).map_err(RpcError::invalid_params)?;
+        let mine = delivered.iter().find(|d| cfg.enabled && d.number == cfg.account);
+        register_codex(&home, mine);
+        let mut answer = match codex::apply(&cfg, &delivered).await {
+            Ok(done) => {
+                tracing::info!(version = a.version, outcome = ?done, "applied the Codex bundle");
+                self.0.codex_applied.send_modify(|v| *v += 1);
+                let outcome = match done {
+                    codex::Applied::NotOptedIn => "not opted in (codex: true)".to_string(),
+                    codex::Applied::SignedIn(n) => format!("signed in with account {n}"),
+                    codex::Applied::Unchanged(n) => format!("already signed in with account {n}"),
+                    codex::Applied::SignedOut => "signed out".to_string(),
+                    codex::Applied::Missing => format!("no account {} in the bundle", cfg.account),
+                };
+                json!({"applied": true, "codex": outcome})
+            }
+            Err(e) => {
+                tracing::error!("signing Codex in: {e}");
+                json!({"applied": false, "error": e})
+            }
+        };
+        if let Some(c) = &pin_change {
+            answer["pinChanged"] = c.to_json();
+        }
+        Ok(answer)
+    }
+}
+
+/// The node's Codex rounds: a `codex.account` reading after each bundle and every half hour, and a
+/// `codex.token_health` check when the hub's sign-in is new, a day after the last, and an hour after a failed one.
+async fn codex_loop(peer: Peer, cfg: codex::NodeCfg, node: String, mut applied: tokio::sync::watch::Receiver<u64>) {
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    let mut last_check: Option<(jiff::Timestamp, bool, String)> = None;
+    let mut last_account: Option<std::time::Instant> = None;
+    let mut changed = true;
+    while !peer.is_closed() {
+        let mut readings = vec![];
+        if changed || last_account.is_none_or(|t| t.elapsed() >= Duration::from_secs(1800)) {
+            readings.push(codex::account_reading(&cfg, &node).await);
+            last_account = Some(std::time::Instant::now());
+        }
+        let fp = codex::managed(&cfg).map(|m| m.fingerprint);
+        if codex::check_due(last_check.clone(), fp.as_deref(), jiff::Timestamp::now())
+            && let Some(r) = codex::check(&cfg, &node).await
+        {
+            let ok = r["data"]["ok"] == true;
+            if !ok {
+                tracing::warn!("Codex doesn't work with the hub's sign-in: {}", r["data"]["error"]);
+            }
+            last_check = Some((jiff::Timestamp::now(), ok, fp.unwrap_or_default()));
+            readings.push(r);
+        }
+        let readings: Vec<ext::Reading> = readings.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+        if !readings.is_empty() {
+            peer.notify(ext::method::READING_PUBLISH, &ext::Readings { readings });
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(240)) => changed = false,
+            _ = applied.changed() => changed = true,
+        }
+    }
+}
+
+/// The hub's subscription to the machines' Codex readings (with claude.usage when the node half runs here too): the
+/// latest of each now, then updates (`notification`).
+async fn hub_subscribe(peer: Peer, hub: Arc<hub::Hub>, kinds: Vec<String>) {
+    loop {
+        let asked = peer
+            .request_within::<_, ext::Readings>(
+                ext::method::READING_SUBSCRIBE,
+                &json!({ "kinds": kinds }),
+                Duration::from_secs(30),
+            )
+            .await;
+        match asked {
+            Ok(latest) => {
+                for r in &latest.readings {
+                    hub.take_codex_reading(r).await;
+                }
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("subscribing to the machines' Codex readings: {e}; trying again in a minute");
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
         }
     }
 }
@@ -538,16 +738,61 @@ fn signing_key_beside(tokens_file: &Path) -> PathBuf {
     tokens_file.with_file_name(name)
 }
 
-/// The tokens bundle's items for `version`, signed with the hub's key so targets trust it wherever the hub runs.
-fn signed_items(key: &fleetlayer_secrets::sign::BundleKey, version: u64, accounts_json: String) -> Vec<SyncItem> {
-    let item = SyncItem::text("accounts.json", accounts_json);
+/// The two bundles the hub publishes: Claude's setup tokens, and the Codex credentials.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Bundle {
+    Tokens,
+    Codex,
+}
+
+impl Bundle {
+    fn name(self) -> &'static str {
+        match self {
+            Bundle::Tokens => BUNDLE,
+            Bundle::Codex => codex::BUNDLE,
+        }
+    }
+
+    fn item(self) -> &'static str {
+        match self {
+            Bundle::Tokens => "accounts.json",
+            Bundle::Codex => codex::ITEM,
+        }
+    }
+
+    /// The file's accounts, checked, written again as the bundle carries them; with how many there are.
+    fn parse(self, text: &str) -> Result<(String, usize), String> {
+        match self {
+            Bundle::Tokens => serde_json::from_str::<Vec<slots::Account>>(text)
+                .map(|a| (serde_json::to_string(&a).unwrap_or_default(), a.len())),
+            Bundle::Codex => serde_json::from_str::<Vec<codex::Delivered>>(text)
+                .map(|a| (serde_json::to_string(&a).unwrap_or_default(), a.len())),
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// A bundle's items for `version`, signed with the hub's key so targets trust it wherever the hub runs.
+fn signed_items(
+    key: &fleetlayer_secrets::sign::BundleKey,
+    bundle: Bundle,
+    version: u64,
+    json: String,
+) -> Vec<SyncItem> {
+    let item = SyncItem::text(bundle.item(), json);
     let part = fleetlayer_secrets::sign::Part { name: &item.name, content: &item.content, mode: None, link: None };
-    let sig = key.sign(BUNDLE, version, &[part]);
+    let sig = key.sign(bundle.name(), version, &[part]);
     vec![item, SyncItem::text(fleetlayer_secrets::sign::SIGNATURE_ITEM, sig)]
 }
 
-/// Publish the tokens file whenever its contents change.
-async fn publish_loop(peer: Peer, file: PathBuf, targets: Vec<String>, key: fleetlayer_secrets::sign::BundleKey) {
+/// Publish a bundle's file whenever its contents change.
+async fn publish_loop(
+    peer: Peer,
+    bundle: Bundle,
+    file: PathBuf,
+    targets: Vec<String>,
+    key: fleetlayer_secrets::sign::BundleKey,
+) {
     let mut last = String::new();
     tokio::time::sleep(Duration::from_secs(3)).await;
     while !peer.is_closed() {
@@ -555,30 +800,26 @@ async fn publish_loop(peer: Peer, file: PathBuf, targets: Vec<String>, key: flee
             Ok(text) => {
                 let digest = hex::encode(Sha256::digest(text.as_bytes()));
                 if digest != last {
-                    match serde_json::from_str::<Vec<slots::Account>>(&text) {
+                    match bundle.parse(&text) {
                         Err(e) => tracing::error!("{}: {e}", file.display()),
-                        Ok(accounts) => {
+                        Ok((json, accounts)) => {
                             let version = jiff::Timestamp::now().as_millisecond() as u64;
                             let p = SyncPublish {
-                                bundle: BUNDLE.into(),
+                                bundle: bundle.name().into(),
                                 version,
                                 secret: true,
                                 targets: targets.iter().map(|n| SyncTarget { node: n.clone() }).collect(),
-                                items: signed_items(
-                                    &key,
-                                    version,
-                                    serde_json::to_string(&accounts).unwrap_or_default(),
-                                ),
+                                items: signed_items(&key, bundle, version, json),
                             };
                             match peer
                                 .request_within::<_, Value>(ext::method::SYNC_PUBLISH, &p, Duration::from_secs(90))
                                 .await
                             {
                                 Ok(r) => {
-                                    tracing::info!(accounts = accounts.len(), version, results = %r["results"], "published the tokens");
+                                    tracing::info!(bundle = bundle.name(), accounts, version, results = %r["results"], "published");
                                     last = digest;
                                 }
-                                Err(e) => tracing::warn!("publishing the tokens: {e}"),
+                                Err(e) => tracing::warn!("publishing {}: {e}", bundle.name()),
                             }
                         }
                     }
@@ -645,7 +886,7 @@ mod signing_tests {
         let apply = |from: &str, version: u64| SyncApply {
             bundle: BUNDLE.into(),
             version,
-            items: signed_items(&key, version, "[]".into()),
+            items: signed_items(&key, Bundle::Tokens, version, "[]".into()),
             from: Some(from.into()),
         };
         let pins = d.path().join("sources.json");

@@ -54,7 +54,9 @@ Everything stays on the machine, under `~/.local/state/fleetlayer/harness/<harne
   (`thread/start` with Fleetlayer's MCP server, `thread/name/set`), starting the daemon first when no Codex runs.
   A resume gives the existing thread the server the same way (`thread/resume` with it in the config), since Codex
   keeps a thread's config only while its daemon runs. When the daemon goes away, the plugin notices at once and
-  starts a new one for the next start or resume.
+  starts a new one for the next start or resume. When claude-auth-manager changes Codex's sign-in (it touches
+  `~/.local/state/fleetlayer/codex-signin-changed`), the plugin restarts the daemon, which reads its sign-in only when
+  it starts: at once when no thread is working, else once none is, saying so in its status meanwhile.
   Its subagents (child threads spawned with `spawn_agent`) are read from the rollouts, so they're there with no
   daemon too: the parent's `CollabAgentToolCall` spawns give each one's task and nickname, and the child's own rollout
   (`parent_thread_id` on its first line) its transcript and whether its last turn ended. A child thread is never a

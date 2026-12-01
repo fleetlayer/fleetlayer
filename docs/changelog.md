@@ -38,6 +38,12 @@ Most releases need only the installer or a node's own update. These need more, o
   those links. The Slack plugin's `mentions: true` is now `tell_people: true` and covers mentions and shares, and its
   deliveries are `people.delivered` on the `notices` channel (they were `mention.delivered` on `mentions`).
   ([Events](events.md#people-mentions-and-shares), [Slack](plugins/slack.md#telling-people-of-mentions-and-shares))
+- **Codex sign-ins in the Claude hub.** The hub's page now takes Codex accounts too: an OpenAI API key, or a Codex
+  access token (ChatGPT Business and Enterprise). It sends them sealed, like the Claude tokens, to the machines whose
+  claude-auth-manager config says `codex: true` (`codex_account` picks which), which sign Codex in with it, and shows
+  which machine uses which and whether it works (`codex.account`, `codex.token_health`). Codex's daemon restarts for
+  the new sign-in once no thread is working. A ChatGPT Plus or Pro sign-in can't be shared between machines, so it
+  stays a sign-in by hand on each. ([Codex sign-ins](plugins/claude-auth-manager.md#codex-sign-ins))
 - **Fleetlayer's tools in resumed Codex sessions.** `fleetlayer session resume` of a Codex session now gives it
   Fleetlayer's MCP tools too, as a start does (Codex forgets a session's tools when its background service restarts).
   Also fixed: after Codex's background service stopped, the next Codex start or resume waited 15 seconds and failed

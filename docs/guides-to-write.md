@@ -17,6 +17,14 @@ managers, machines that sleep.
   every new TUI stops at "hooks need review" until a hook is trusted once; the daemon keeps threads loaded after their
   TUI closes; `codex app-server proxy` relays raw bytes, so a client must speak WebSocket itself. Where it lives:
   `plugins/harness/src/codex.rs`, `docs/harnesses.md` (Codex), `plugins/harness/e2e/codex/run`.
+- **Giving every machine the same Codex sign-in.** Only an OpenAI API key or a Codex access token (Business and
+  Enterprise workspaces, chatgpt.com/admin/access-tokens, 1 to 90 days) can be shared: a ChatGPT sign-in's refresh
+  token is single-use (`refresh_token_reused` on the other machines). `codex login --with-api-key` and
+  `--with-access-token` read the secret from stdin into Codex's own storage, but a running daemon doesn't notice (its
+  `account/read` doesn't change) until it restarts; an idle TUI reconnects to a restarted daemon by itself
+  ("Reconnecting to server…"). Solved by the Claude hub's Codex section, opt-in per machine (`codex: true`). Where it
+  lives: `plugins/claude-auth-manager/src/codex.rs`, `docs/plugins/claude-auth-manager.md` (Codex sign-ins), the
+  harness plugin's `watch_codex_signin`.
 - **Codex keeps a thread's MCP servers only while its daemon runs.** A thread made with `thread/start` and
   `config.mcp_servers` loses the server once the daemon restarts (the config isn't in the rollout), and `codex
   resume <id>` can't add one (any `-c` other than `features.*` takes the TUI off the daemon). `thread/resume` with

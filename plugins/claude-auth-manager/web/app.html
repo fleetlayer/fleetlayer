@@ -40,7 +40,43 @@
       <div class="acct-actions"></div>
     </div>
   </section>
+
+  <div class="page-head section-head">
+    <h2>Codex</h2>
+    <button class="btn btn-sm" type="button" data-act="codex_add">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add Codex account
+    </button>
+  </div>
+  <p class="section-note">An OpenAI API key or a Codex access token goes to every machine that set <code>codex: true</code>. A ChatGPT sign-in can't be shared: sign each machine in by hand.</p>
+  <section class="list" id="codex" aria-label="Codex accounts"></section>
+  <section class="machines" id="codex-machines" aria-label="Machines and their Codex sign-in"></section>
 </main>
+
+<dialog id="codex-dlg" aria-labelledby="codex-title">
+  <form method="dialog" id="codex-form" novalidate>
+    <div class="dlg-head"><div><h2 id="codex-title">Add a Codex account</h2><p class="dlg-sub">It goes, sealed, to the machines that opted in.</p></div></div>
+    <div class="dlg-body codex-fields">
+      <fieldset class="kind">
+        <legend class="label">What it is</legend>
+        <label><input type="radio" name="kind" value="apiKey" checked> OpenAI API key <span class="hint">(platform.openai.com, sk-…)</span></label>
+        <label><input type="radio" name="kind" value="accessToken"> Codex access token <span class="hint">(Business or Enterprise: chatgpt.com/admin/access-tokens)</span></label>
+      </fieldset>
+      <label class="label" for="codex-secret">Paste it</label>
+      <input class="input mono" id="codex-secret" type="password" autocomplete="off" spellcheck="false" aria-describedby="codex-error">
+      <label class="label" for="codex-label">A name for it <span class="hint">(optional: whose it is)</span></label>
+      <input class="input" id="codex-label" maxlength="80" autocomplete="off">
+      <div id="codex-days-row" hidden>
+        <label class="label" for="codex-days">Days it was made for <span class="hint">(as chosen when you made it; empty if it doesn't expire)</span></label>
+        <input class="input" id="codex-days" type="number" min="1" max="3650" inputmode="numeric">
+      </div>
+      <p class="field-error" id="codex-error" hidden></p>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn" type="button" id="codex-cancel">Cancel</button>
+      <button class="btn btn-primary" type="submit" id="codex-save">Add</button>
+    </div>
+  </form>
+</dialog>
 
 <div class="menu" id="menu" popover role="menu" aria-label="Account actions"></div>
 
@@ -50,7 +86,7 @@
   <div class="dlg-head"><div><h2 id="confirm-title"></h2><p class="dlg-sub" id="confirm-sub"></p></div></div>
   <div class="dlg-body">
     <p id="confirm-text"></p>
-    <p>Its setup token stays valid until you revoke it on claude.ai.</p>
+    <p id="confirm-note">Its setup token stays valid until you revoke it on claude.ai.</p>
   </div>
   <div class="dlg-foot">
     <button class="btn" type="button" id="confirm-no">Cancel</button>

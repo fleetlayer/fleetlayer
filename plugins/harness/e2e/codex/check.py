@@ -175,6 +175,28 @@ check("the transcript is the rollout, as codex-jsonl", res.get("format") == "cod
 if res.get("path"):
     text = open(res["path"]).read()
     check("which has the person's words", "from the phone" in text and "typed in the terminal" in text)
+# A new sign-in: claude-auth-manager signs Codex in and touches the signal file; the daemon reads a sign-in only when it
+# starts, so the plugin restarts it once no thread is working (the status says so meanwhile), and the TUI reconnects.
+home = os.environ["HOME"]
+signal = os.path.join(home, ".local/state/fleetlayer/codex-signin-changed")
+seen = os.path.join(home, ".local/state/fleetlayer/harness/codex/codex-signin-seen")
+os.makedirs(os.path.dirname(signal), exist_ok=True)
+stamp = "e2e-%d" % time.time()
+call("_fleetlayer.dev/harness/say", {"sessionId": sid, "text": "SLOW while the sign-in changes", "messageId": "m11"})
+time.sleep(3)
+mark = len(notes)
+open(signal, "w").write(stamp)
+def status_says(since):
+    with lock: ns = notes[since:]
+    return [n for n in ns if n["method"] == "_fleetlayer.dev/plugin/status" and "codexSignin" in n["params"].get("detail", {})]
+check("a new sign-in while a thread works waits, and the status says so", bool(wait_for(lambda: status_says(mark), 12)), [n["method"] for n in notes[mark:]])
+check("and the daemon isn't restarted yet", not os.path.exists(seen) or open(seen).read() != stamp)
+restarted = wait_for(lambda: os.path.exists(seen) and open(seen).read() == stamp, 40)
+check("once the turn ends, the daemon restarts for the new sign-in", bool(restarted))
+time.sleep(6)
+r = call("_fleetlayer.dev/harness/say", {"sessionId": sid, "text": "after the restart", "messageId": "m12"}, wait=30)
+check("and the session carries on: the TUI reconnected and a say goes in", "result" in r and wait_for(lambda: "pong: after the restart" in screen(), 20), (r, screen()[-400:]))
+
 MCP_STUB = r"""
 import json, sys
 for line in sys.stdin:

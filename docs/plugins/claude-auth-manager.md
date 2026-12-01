@@ -170,6 +170,9 @@ The settings refuse unknown keys. Besides the ones above:
 | `slot_dir` | `~/.claude/accounts/{slot}` | Where account 2 and up go, the rotator's slots |
 | `claude` | `claude` on the `PATH`, then the usual install places | Node: the Claude Code binary for the token checks |
 | `from` | the first node that sent a bundle, remembered | Node: the hub's node, the only one whose tokens it applies |
+| `codex` | `false` | Node: let the hub sign this machine's Codex in ([Codex sign-ins](#codex-sign-ins)) |
+| `codex_account` | `1` | Node: the hub's Codex account this machine uses |
+| `codex_bin` | `codex` on the `PATH`, then the usual install places | Node: the Codex binary |
 | `tokens_file` | `tokens.json` in `hub.dir` | Hub: the tokens bundle it publishes |
 | `hub.service` | `claude-hub` | The name it gives the node's gateway (`claude-hub.localhost`) |
 | `hub.signin.client` | `hub` | The hub's client ID at the sign-in service |
@@ -222,6 +225,55 @@ The settings refuse unknown keys. Besides the ones above:
 - **What it protects against:** run it as a system service with its own user and hardening, and the agent users on
   the same machine can't read its sign-ins. Whoever administers the machine as root still can: that holds for anything
   on a host someone else manages.
+## Codex sign-ins
+
+The hub keeps Codex sign-ins beside the Claude accounts, numbered on their own, and sends them sealed the same way, in a
+second signed bundle, `claude-auth-manager/codex`. Only two kinds can go to many machines at once, since neither
+refreshes:
+
+- **An OpenAI API key** (`sk-…`, from platform.openai.com), billed per token. It doesn't expire.
+- **A Codex access token**, for ChatGPT Business and Enterprise workspaces, made at chatgpt.com/admin/access-tokens
+  with the number of days it lasts. Runs act as the person who made it.
+
+A ChatGPT sign-in (Plus or Pro) can't be shared: its refresh token works once, so whichever machine refreshes first
+signs the others out. Sign each machine in to that by hand (`codex login`). Having the hub refresh one sign-in for
+every machine is being tested.
+
+- **On the hub's page**, "Add Codex account" takes the kind, the pasted secret (checked: an API key starts `sk-`, a
+  token doesn't), an optional name for it, and for a token the days it was made for. The page shows each account by
+  its last four characters, when it expires (warning from 14 days ahead), and the machines signed in with it, from
+  their `codex.account` readings; the machines that haven't opted in are listed too. Delete takes it out of the
+  bundle, and every machine signed in with it signs out (revoke the key or token itself where you made it).
+- **On each node, only with `codex: true`** in its claude-auth-manager config, so a hub never takes over a machine's
+  own Codex sign-in unless the machine says so. `codex_account: <n>` picks the hub's account (default 1), and
+  `codex_bin` the Codex binary (default: `codex` on PATH, then `~/.local/bin`, `/opt/homebrew/bin`,
+  `/usr/local/bin`). The node signs in through Codex's own command (`codex login --with-api-key` or
+  `--with-access-token`, the secret on stdin, never in a process list), so it lands wherever Codex keeps it (its
+  `auth.json` or the keyring), and remembers what it signed in with in `codex-managed.json` beside its other state
+  (a digest of the secret, never the secret). The same credential again changes nothing. When the account leaves
+  the bundle, or the node's secrets window ends (`sync/forget`), it signs out with `codex logout`, but only a sign-in
+  it made itself. The secret is listed in the node's secrets registry as `codex://account/<n>`, so it's redacted.
+- **Codex's daemon reads its sign-in only when it starts**, so after a change the node touches
+  `~/.local/state/fleetlayer/codex-signin-changed`, and Codex's harness plugin restarts the daemon: at once when no
+  thread is working or waiting on the person, else once none is, with "its daemon restarts once no thread is working"
+  in its status meanwhile. An open Codex TUI shows "Reconnecting to server…" and carries on. A sign-in through the
+  daemon itself (`account/login/start`) would take effect without a restart, but would hand the secret to a second
+  process.
+- **Readings** (never a secret): `codex.account`, keyed by node, `{optedIn, managed, number, credential, last4,
+  expiresAt, status}` (`status` is `codex login status`'s first line), after each bundle and every half hour; and
+  `codex.token_health`, keyed by node, `{ok, error?, number, credential, codexVersion}`, from one tiny `codex exec`
+  in an empty folder when the sign-in is new, then daily, and hourly after a failure. The hub subscribes to both; an
+  expired account, or a machine whose check fails, fails its heartbeat.
+
+```yaml
+plugins:
+  - name: claude-auth-manager
+    command: fleetlayer-claude-auth-manager
+    config:
+      codex: true          # let the hub sign this machine's Codex in
+      codex_account: 2     # the hub's Codex account 2 (default 1)
+```
+
 ## Signing in headless
 
 The hub runs on an always-on machine with no browser; the person opens its web UI from their own browser and does

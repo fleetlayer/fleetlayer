@@ -1,6 +1,6 @@
 ---
 name: fleetlayer-claude-accounts
-description: What Fleetlayer's Claude account setup means for a Claude Code session: year-long setup tokens sent to every machine by a hub, each account's usage visible across the fleet, and an account rotator that can move sessions between accounts. Use when you're asked to log in or see "signed in to a different account", when claude.ai connectors, Claude in Chrome or artifacts are missing, when the person asks how much Claude usage is left on each account, or when a Claude credential, account slot or token check fails.
+description: What Fleetlayer's Claude account setup means for a Claude Code session: year-long setup tokens sent to every machine by a hub, each account's usage visible across the fleet, and an account rotator that can move sessions between accounts; and the same hub's Codex sign-ins (API keys and access tokens). Use when you're asked to log in or see "signed in to a different account", when claude.ai connectors, Claude in Chrome or artifacts are missing, when the person asks how much Claude usage is left on each account, when a Claude credential, account slot or token check fails, or when Codex asks to log in or its sign-in check fails.
 ---
 
 # Claude accounts on a Fleetlayer machine
@@ -48,6 +48,17 @@ One line per account and node: its kind, account ID, node, time and data.
   accounts.
 
 Add `--json` for the whole readings.
+
+## Codex sign-ins
+
+The same hub can sign Codex in on machines whose node has `codex: true` (an OpenAI API key or a Codex access token;
+a ChatGPT Plus or Pro sign-in can't be shared, so those machines are signed in by hand).
+
+- **On such a machine, never run `codex login` or `codex logout`, and never edit `~/.codex/auth.json`**: the node
+  owns that sign-in. If Codex says it isn't signed in, tell your person: they fix it on the hub's page. After a
+  change, Codex's daemon restarts once no thread is working; an open Codex reconnects by itself.
+- `fleetlayer readings codex.account codex.token_health`: per machine, whether it opted in, the hub's account number
+  it's signed in with (`managed`), Codex's own `status`, and whether a check with it passed (`ok`, `error`).
 
 ## Running one command as a given account
 

@@ -200,6 +200,9 @@ pub struct NodeEnv {
     pub claude: PathBuf,
     /// This node's name, to skip its own readings.
     pub node: String,
+    /// More reading kinds to subscribe to with claude.usage: the node keeps one subscription per plugin, so the hub
+    /// half's (`codex.account`, `codex.token_health`) go in the same one when both halves run.
+    pub also: Vec<String>,
 }
 
 /// Runs the node's coordinator for as long as the plugin runs: takes the lock (asking a rotator's own coordinator to
@@ -333,13 +336,13 @@ async fn serve(peer: &Peer, env: &NodeEnv, layout: &Layout, mut applied: watch::
     }));
     // Readings from elsewhere: the latest of each now, then updates (`main.rs` passes those on).
     tasks.push(tokio::spawn({
-        let (c, peer, node) = (c.clone(), peer.clone(), env.node.clone());
+        let (c, peer, node, also) = (c.clone(), peer.clone(), env.node.clone(), env.also.clone());
         async move {
             loop {
                 let asked = peer
                     .request_within::<_, ext::Readings>(
                         ext::method::READING_SUBSCRIBE,
-                        &json!({ "kinds": [USAGE_KIND, crate::overflow::KIND] }),
+                        &json!({ "kinds": [USAGE_KIND.to_string(), crate::overflow::KIND.to_string()].into_iter().chain(also.iter().cloned()).collect::<Vec<_>>() }),
                         Duration::from_secs(30),
                     )
                     .await;

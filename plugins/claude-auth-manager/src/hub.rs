@@ -80,6 +80,9 @@ pub struct HubAccount {
 pub struct Store {
     #[serde(default)]
     pub accounts: BTreeMap<u32, HubAccount>,
+    /// Codex accounts, numbered on their own (`codex.rs`).
+    #[serde(default)]
+    pub codex: BTreeMap<u32, crate::codex::Account>,
 }
 
 pub struct HubConfig {
@@ -227,6 +230,9 @@ pub struct Hub {
     overflow_released: Mutex<bool>,
     login: Option<String>,
     oidc: Option<fleetlayer_oidc::Oidc>,
+    /// The latest `codex.account` and `codex.token_health` reading of each node, by node name.
+    codex_seen: Mutex<BTreeMap<String, Value>>,
+    codex_health: Mutex<BTreeMap<String, Value>>,
 }
 
 fn new_id() -> String {
@@ -487,11 +493,83 @@ impl Hub {
             overflow_released: Mutex::default(),
             login,
             oidc,
+            codex_seen: Mutex::default(),
+            codex_health: Mutex::default(),
         }))
     }
 
     pub fn tokens_file(&self) -> PathBuf {
         self.cfg.dir.join("tokens.json")
+    }
+
+    /// The Codex bundle: its accounts that haven't expired (`codex.rs`), 0600.
+    pub fn codex_file(&self) -> PathBuf {
+        self.cfg.dir.join("codex-tokens.json")
+    }
+
+    /// Write the Codex bundle when it differs from what's there (an account added, removed or just expired).
+    fn write_codex(&self, store: &Store) -> anyhow::Result<()> {
+        let text = serde_json::to_string_pretty(&crate::codex::bundle(&store.codex, Timestamp::now()))?;
+        if std::fs::read_to_string(self.codex_file()).ok().as_deref() != Some(text.as_str()) {
+            write_private(&self.codex_file(), text.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// A Codex account from the page: its kind, the pasted secret (checked, never echoed), a name for it and, for an
+    /// access token, how many days it was made for. Answers its number: the lowest free one.
+    pub async fn add_codex(
+        &self,
+        kind: crate::codex::Kind,
+        secret: &str,
+        label: Option<String>,
+        days: Option<i64>,
+    ) -> Result<u32, String> {
+        let secret = crate::codex::check_secret(kind, secret)?;
+        if days.is_some_and(|d| !(1..=3650).contains(&d)) {
+            return Err("Give the days it's valid for as a number from 1 to 3650, or leave it empty.".into());
+        }
+        let label = label.map(|l| l.trim().chars().take(80).collect::<String>()).filter(|l| !l.is_empty());
+        let now = Timestamp::now();
+        let mut store = self.store.lock().await;
+        if store.codex.values().any(|a| a.secret == secret) {
+            return Err("That one is already here.".into());
+        }
+        let number = (1..).find(|n| !store.codex.contains_key(n)).unwrap_or(1);
+        let expires_at = days.map(|d| now + SignedDuration::from_hours(24 * d));
+        store.codex.insert(number, crate::codex::Account { kind, secret, label, added_at: now, expires_at });
+        let snapshot = store.clone();
+        drop(store);
+        self.save(&snapshot).await.map_err(|e| e.to_string())?;
+        tracing::info!(number, kind = kind.title(), "Codex account added");
+        Ok(number)
+    }
+
+    /// Removes a Codex account: every machine that used it signs it out on the next publish (an access token itself is
+    /// revoked at chatgpt.com, an API key at platform.openai.com). False when there was none.
+    pub async fn delete_codex(&self, number: u32) -> anyhow::Result<bool> {
+        let mut store = self.store.lock().await;
+        if store.codex.remove(&number).is_none() {
+            return Ok(false);
+        }
+        let snapshot = store.clone();
+        drop(store);
+        self.save(&snapshot).await?;
+        tracing::info!(number, "Codex account removed");
+        Ok(true)
+    }
+
+    /// A `codex.account` or `codex.token_health` reading from a node.
+    pub async fn take_codex_reading(&self, r: &ext::Reading) {
+        let Some(node) = r.node.clone().or_else(|| Some(r.key.clone())) else { return };
+        let map = match r.kind.as_str() {
+            crate::codex::ACCOUNT_KIND => &self.codex_seen,
+            crate::codex::HEALTH_KIND => &self.codex_health,
+            _ => return,
+        };
+        let mut data = r.data.clone();
+        data["at"] = json!(r.at);
+        map.lock().await.insert(node, data);
     }
 
     fn slot_path(&self, slot: u32) -> PathBuf {
@@ -523,6 +601,7 @@ impl Hub {
             })
             .collect();
         write_private(&self.tokens_file(), serde_json::to_string_pretty(&tokens)?.as_bytes())?;
+        self.write_codex(store)?;
         Ok(())
     }
 
@@ -896,6 +975,31 @@ impl Hub {
                     "tokenWarn": token_left.is_some_and(|l| l <= TOKEN_WARN_DAYS_LEFT)})
             })
             .collect();
+        let now = Timestamp::now();
+        let seen = self.codex_seen.lock().await.clone();
+        let health = self.codex_health.lock().await.clone();
+        // Each machine the hub has heard from: whether it opted in, the account it's signed in with, its last check.
+        let machines: Vec<Value> = seen
+            .iter()
+            .map(|(node, s)| {
+                let h = health.get(node);
+                json!({"node": node, "optedIn": s["optedIn"], "managed": s["managed"], "number": s["number"],
+                    "status": s["status"], "ok": h.map(|h| h["ok"].clone()), "error": h.map(|h| h["error"].clone()),
+                    "at": s["at"]})
+            })
+            .collect();
+        let codex: Vec<Value> = store
+            .codex
+            .iter()
+            .map(|(n, a)| {
+                let on: Vec<Value> = machines
+                    .iter()
+                    .filter(|m| m["managed"] == true && m["number"].as_u64() == Some(u64::from(*n)))
+                    .cloned()
+                    .collect();
+                crate::codex::shown(*n, a, now, &on)
+            })
+            .collect();
         drop(store);
         let flows: Vec<Value> = self
             .flows
@@ -906,7 +1010,8 @@ impl Hub {
             .map(|(id, f)| json!({"id": id, "kind": f.kind, "slot": f.slot}))
             .collect();
         let overflow_released = *self.overflow_released.lock().await;
-        json!({"accounts": accounts, "flows": flows, "overflowReleased": overflow_released})
+        json!({"accounts": accounts, "flows": flows, "overflowReleased": overflow_released, "codex": codex,
+            "codexMachines": machines})
     }
 
     /// The readings the hub publishes about its accounts: sign-in and setup-token ages, with warnings.
@@ -1114,6 +1219,13 @@ impl Hub {
             }
         }
         readings.push(self.overflow_reading().await);
+        // Codex: an account that just expired leaves the bundle; an expired one or a failing machine fails the beat.
+        let store = self.store.lock().await.clone();
+        if let Err(e) = self.write_codex(&store) {
+            problems.push(format!("writing the Codex bundle: {e}"));
+        }
+        let health = self.codex_health.lock().await.clone();
+        problems.extend(crate::codex::problems(&store.codex, &health, Timestamp::now()));
         (readings, problems)
     }
 
@@ -1235,6 +1347,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/accounts/{slot}/sign-in", post(api_sign_in))
         .route("/api/accounts/{slot}/setup-token", post(api_setup_token))
         .route("/api/accounts/{slot}/overflow", post(api_overflow))
+        .route("/api/codex", post(api_codex_add))
+        .route("/api/codex/{number}", axum::routing::delete(api_codex_delete))
         .route("/api/flows/{id}", get(api_flow).delete(api_cancel))
         .route("/api/flows/{id}/code", post(api_code))
         .route("/assets/{name}", get(asset))
@@ -1590,6 +1704,35 @@ async fn api_cancel(State(hub): Ctx, headers: HeaderMap, UrlPath(id): UrlPath<St
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexBody {
+    kind: crate::codex::Kind,
+    secret: String,
+    #[serde(default)]
+    label: Option<String>,
+    /// For an access token: the days it was made for.
+    #[serde(default)]
+    days: Option<i64>,
+}
+
+async fn api_codex_add(State(hub): Ctx, headers: HeaderMap, Json(b): Json<CodexBody>) -> Response {
+    guard!(hub, headers);
+    match hub.add_codex(b.kind, &b.secret, b.label, b.days).await {
+        Ok(number) => Json(json!({"number": number})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_codex_delete(State(hub): Ctx, headers: HeaderMap, UrlPath(number): UrlPath<u32>) -> Response {
+    guard!(hub, headers);
+    match hub.delete_codex(number).await {
+        Ok(true) => Json(json!({"ok": true})).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({"error": "no such Codex account"}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 struct CodeBody {
     code: String,
 }
@@ -1770,6 +1913,81 @@ mod tests {
         assert!(!hub.delete(2).await.unwrap());
         let tokens: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(hub.tokens_file()).unwrap()).unwrap();
         assert!(tokens.is_empty());
+    }
+
+    /// Codex accounts: added from the page with their secret checked, sent in their own bundle (0600) and never shown;
+    /// the machines' readings say which uses which; an expired one leaves the bundle and fails the heartbeat.
+    #[tokio::test]
+    async fn codex_accounts_go_in_their_own_bundle_and_the_page_shows_which_machine_uses_each() {
+        use crate::codex::Kind;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("login"), "y".repeat(40)).unwrap();
+        let hub = Hub::open(HubConfig {
+            dir: d.path().join("hub"),
+            claude: "claude".into(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            login_file: Some(d.path().join("login")),
+            signin: None,
+            trusted_proxies: vec![],
+            heartbeat: None,
+            login_hint: None,
+        })
+        .unwrap();
+        let key = "sk-proj-abcdefghijklmnopqrstuvwxyz1234";
+        assert_eq!(hub.add_codex(Kind::ApiKey, key, Some(" Work ".into()), None).await.unwrap(), 1);
+        assert!(hub.add_codex(Kind::ApiKey, key, None, None).await.unwrap_err().contains("already"));
+        assert!(hub.add_codex(Kind::AccessToken, key, None, Some(30)).await.is_err(), "a key isn't a token");
+        let token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhIn0.sig0123456789abcdefghijklmnop";
+        assert_eq!(hub.add_codex(Kind::AccessToken, token, None, Some(30)).await.unwrap(), 2);
+        let file: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(hub.codex_file()).unwrap()).unwrap();
+        assert_eq!(file.len(), 2);
+        assert_eq!((file[0]["kind"].as_str(), file[0]["label"].as_str()), (Some("apiKey"), Some("Work")));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(hub.codex_file()).unwrap().permissions().mode() & 0o777, 0o600);
+        // A machine reports it signed in with account 2; another didn't opt in.
+        let reading = |kind: &str, node: &str, data: Value| ext::Reading {
+            kind: kind.into(),
+            key: node.into(),
+            at: Timestamp::now(),
+            node: Some(node.into()),
+            data,
+        };
+        hub.take_codex_reading(&reading(
+            crate::codex::ACCOUNT_KIND,
+            "server",
+            json!({"optedIn": true, "managed": true, "number": 2, "status": "Logged in"}),
+        ))
+        .await;
+        hub.take_codex_reading(&reading(
+            crate::codex::ACCOUNT_KIND,
+            "laptop",
+            json!({"optedIn": false, "managed": false}),
+        ))
+        .await;
+        hub.take_codex_reading(&reading(
+            crate::codex::HEALTH_KIND,
+            "server",
+            json!({"ok": false, "error": "401 Unauthorized"}),
+        ))
+        .await;
+        let st = hub.state_json().await;
+        assert!(!st.to_string().contains(key) && !st.to_string().contains(token), "never a secret on the page");
+        assert_eq!(st["codex"][1]["machines"][0]["node"], "server");
+        assert_eq!(st["codex"][0]["machines"].as_array().unwrap().len(), 0);
+        assert_eq!(st["codexMachines"].as_array().unwrap().len(), 2);
+        let (_, problems) = hub.poll().await;
+        assert!(problems.iter().any(|p| p.contains("server") && p.contains("401")), "{problems:?}");
+        // Expired: it leaves the bundle at the next round, and the heartbeat says so.
+        {
+            let mut st = hub.store.lock().await;
+            st.codex.get_mut(&2).unwrap().expires_at = Some(Timestamp::now() - SignedDuration::from_hours(1));
+        }
+        let (_, problems) = hub.poll().await;
+        assert!(problems.iter().any(|p| p.contains("account 2") && p.contains("expired")), "{problems:?}");
+        let file: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(hub.codex_file()).unwrap()).unwrap();
+        assert_eq!(file.len(), 1);
+        assert!(hub.delete_codex(1).await.unwrap() && !hub.delete_codex(1).await.unwrap());
+        assert_eq!(std::fs::read_to_string(hub.codex_file()).unwrap().trim(), "[]");
     }
 
     async fn get(hub: &Arc<Hub>, uri: &str, cookie: Option<&str>) -> (StatusCode, Vec<String>, Option<String>, String) {

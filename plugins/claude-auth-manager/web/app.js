@@ -93,6 +93,8 @@ function tokenStatus(a) {
 // ------------------------------------------------------------------ state
 
 let accounts = [];
+let codex = [];
+let machines = [];
 let running = [];
 let overflowReleased = false;
 let loaded = false;
@@ -104,8 +106,11 @@ async function load() {
     accounts = (s.accounts || []).sort((x, y) => x.slot - y.slot);
     running = s.flows || [];
     overflowReleased = s.overflowReleased === true;
+    codex = (s.codex || []).sort((x, y) => x.number - y.number);
+    machines = s.codexMachines || [];
     loaded = true;
     render();
+    renderCodex();
   } catch (e) {
     if (e.status === 401) return;
     if (loaded) setSummary('bad', e.message);
@@ -188,6 +193,97 @@ function render() {
   if (attention.length === 0) setSummary('ok', accounts.length === 1 ? 'Ready' : `All ${accounts.length} ready`);
   else setSummary(bad ? 'bad' : 'warn', `${attention.length} of ${accounts.length} need${attention.length === 1 ? 's' : ''} attention`);
 }
+
+// ------------------------------------------------------------------ Codex
+
+const KIND_LABEL = { apiKey: 'API key', accessToken: 'Access token' };
+
+function codexExpiry(c) {
+  if (c.expired) return { tone: 'bad', text: 'Expired', sub: `on ${fmtDate(c.expiresAt)}` };
+  if (c.daysLeft == null) return { tone: 'ok', text: c.kind === 'apiKey' ? "Doesn't expire" : 'Expiry not given' };
+  return { tone: c.warn ? 'warn' : 'ok', text: `${days(c.daysLeft)} left`, sub: fmtDate(c.expiresAt) };
+}
+
+function codexMachinesStat(c) {
+  const on = c.machines || [];
+  if (on.length === 0) return { tone: 'off', text: 'No machine yet' };
+  const bad = on.filter((m) => m.ok === false);
+  const names = on.map((m) => m.node).join(', ');
+  if (bad.length) return { tone: 'bad', text: `Failing on ${bad.map((m) => m.node).join(', ')}`, sub: bad[0].error || '' };
+  return { tone: 'ok', text: on.length === 1 ? names : `${on.length} machines`, sub: on.length === 1 ? '' : names };
+}
+
+function codexRow(c) {
+  const name = c.label || `Codex account ${c.number}`;
+  return `<article class="acct" data-codex="${c.number}">
+    <div class="acct-id"><span class="num" aria-label="Codex account ${c.number}">${c.number}</span>
+      <div class="who"><div class="email" title="${esc(name)}">${esc(name)}</div><div class="meta"><span class="tier">${KIND_LABEL[c.kind] || esc(c.kind)}</span> ending ${esc(c.last4)}</div></div></div>
+    <dl class="acct-stats">${stat('Expires', codexExpiry(c))}${stat('Used on', codexMachinesStat(c))}</dl>
+    <div class="acct-actions"><button class="icon-btn" type="button" data-act="codex_delete" data-number="${c.number}" aria-label="Delete Codex account ${c.number}">${icon('trash')}</button></div>
+  </article>`;
+}
+
+function renderCodex() {
+  const el = $('#codex');
+  el.setAttribute('aria-busy', 'false');
+  el.hidden = codex.length === 0;
+  el.innerHTML = codex.map(codexRow).join('');
+  const m = $('#codex-machines');
+  if (machines.length === 0) { m.innerHTML = ''; return; }
+  const line = (x) => {
+    const what = !x.optedIn ? 'not opted in (codex: true), so its own sign-in stays'
+      : x.managed ? `signed in with Codex account ${x.number}${x.ok === false ? ` — failing: ${x.error || ''}` : ''}`
+        : 'opted in, waiting for its account';
+    return `<li><span class="node">${esc(x.node)}</span><span>${esc(what)}</span>${x.status ? `<span class="hint">Codex says: ${esc(x.status)}</span>` : ''}</li>`;
+  };
+  m.innerHTML = `<h3 class="label">Machines</h3><ul>${machines.map(line).join('')}</ul>`;
+}
+
+const codexDlg = $('#codex-dlg');
+const codexKind = () => (codexDlg.querySelector('input[name="kind"]:checked') || {}).value || 'apiKey';
+
+function codexError(msg) {
+  const e = $('#codex-error');
+  e.textContent = msg || '';
+  e.hidden = !msg;
+  $('#codex-secret').setAttribute('aria-invalid', msg ? 'true' : 'false');
+}
+
+function openCodexAdd() {
+  $('#codex-form').reset();
+  codexError('');
+  $('#codex-days-row').hidden = true;
+  codexDlg.showModal();
+  $('#codex-secret').focus();
+}
+
+codexDlg.addEventListener('change', (e) => {
+  if (e.target.name === 'kind') $('#codex-days-row').hidden = codexKind() !== 'accessToken';
+});
+$('#codex-cancel').addEventListener('click', () => { $('#codex-form').reset(); codexDlg.close(); });
+codexDlg.addEventListener('close', () => { $('#codex-secret').value = ''; });
+$('#codex-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('#codex-save');
+  const daysText = $('#codex-days').value.trim();
+  const body = {
+    kind: codexKind(),
+    secret: $('#codex-secret').value,
+    label: $('#codex-label').value || null,
+    days: codexKind() === 'accessToken' && daysText ? Number(daysText) : null,
+  };
+  btn.classList.add('is-loading');
+  try {
+    await api('/api/codex', { method: 'POST', body });
+    $('#codex-form').reset();
+    codexDlg.close();
+    await load();
+  } catch (err) {
+    if (err.status !== 401) codexError(err.message);
+  } finally {
+    btn.classList.remove('is-loading');
+  }
+});
 
 function renderError(message) {
   list.setAttribute('aria-busy', 'false');
@@ -284,13 +380,29 @@ async function addAccount(btn) {
 
 const confirmDlg = $('#confirm');
 let confirmSlot = null;
+let confirmCodex = null;
 
 function askDelete(slot) {
   const a = find(slot);
   confirmSlot = slot;
+  confirmCodex = null;
   $('#confirm-title').textContent = `Delete account ${slot}?`;
   $('#confirm-sub').textContent = a.email || '';
   $('#confirm-text').textContent = `The hub signs it out, and every machine clears account ${slot}.`;
+  $('#confirm-note').textContent = 'Its setup token stays valid until you revoke it on claude.ai.';
+  confirmDlg.showModal();
+  $('#confirm-no').focus();
+}
+
+function askDeleteCodex(number) {
+  const c = codex.find((x) => x.number === number) || { number };
+  confirmCodex = number;
+  $('#confirm-title').textContent = `Delete Codex account ${number}?`;
+  $('#confirm-sub').textContent = c.label || '';
+  $('#confirm-text').textContent = `Every machine signed in with it signs Codex out.`;
+  $('#confirm-note').textContent = c.kind === 'apiKey'
+    ? 'The key stays valid until you revoke it at platform.openai.com.'
+    : 'The token stays valid until you revoke it at chatgpt.com/admin/access-tokens.';
   confirmDlg.showModal();
   $('#confirm-no').focus();
 }
@@ -299,12 +411,13 @@ $('#confirm-no').addEventListener('click', () => confirmDlg.close());
 $('#confirm-yes').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
   btn.classList.add('is-loading');
+  const what = confirmCodex != null ? `Codex account ${confirmCodex}` : `account ${confirmSlot}`;
   try {
-    await api(`/api/accounts/${confirmSlot}`, { method: 'DELETE' });
+    await api(confirmCodex != null ? `/api/codex/${confirmCodex}` : `/api/accounts/${confirmSlot}`, { method: 'DELETE' });
     confirmDlg.close();
     await load();
   } catch (err) {
-    if (err.status !== 401) toast(`Couldn't delete account ${confirmSlot}: ${err.message}`);
+    if (err.status !== 401) toast(`Couldn't delete ${what}: ${err.message}`);
     confirmDlg.close();
   } finally {
     btn.classList.remove('is-loading');
@@ -328,6 +441,8 @@ document.addEventListener('click', (e) => {
     }
     case 'delete': return askDelete(slot);
     case 'overflow': return setOverflow(slot);
+    case 'codex_add': return openCodexAdd();
+    case 'codex_delete': return askDeleteCodex(Number(el.dataset.number));
     default: return undefined;
   }
 });

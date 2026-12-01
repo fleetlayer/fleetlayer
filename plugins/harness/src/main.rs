@@ -199,6 +199,8 @@ struct Plugin {
     tracker: Mutex<hooks::Tracker>,
     /// A problem that stops it doing its job (the shim or hooks couldn't be installed, the hook socket couldn't open).
     problem: Mutex<Option<String>>,
+    /// Codex: its sign-in changed while threads work, so its daemon restarts once none does.
+    codex_restart: Mutex<Option<String>>,
 }
 
 impl Plugin {
@@ -1007,7 +1009,73 @@ fn report_status(plugin: &Plugin, peer: &Peer) {
         }
     }
     let sessions = plugin.sessions().map(|s| s.len()).unwrap_or(0);
-    peer.notify(ext::method::PLUGIN_STATUS, &PluginStatusReport { problem, detail: json!({"sessions": sessions}) });
+    let mut detail = json!({"sessions": sessions});
+    if let Some(w) = plugin.codex_restart.lock().expect("codex_restart").clone() {
+        detail["codexSignin"] = json!(w);
+    }
+    peer.notify(ext::method::PLUGIN_STATUS, &PluginStatusReport { problem, detail });
+}
+
+/// Codex's daemon reads its sign-in only when it starts. When claude-auth-manager signs this machine's Codex in or out,
+/// it touches `~/.local/state/fleetlayer/codex-signin-changed`; then the daemon is restarted, at once when no thread is
+/// working or waiting on the person, else once none is (the status says so meanwhile). An open TUI reconnects by
+/// itself. A daemon that isn't running reads the new sign-in when it next starts.
+async fn watch_codex_signin(plugin: Arc<Plugin>, peer: Peer) {
+    let Ok(s) = plugin.s() else { return };
+    let signal = s.home.join(".local/state/fleetlayer/codex-signin-changed");
+    let seen_file = s.state.join("codex-signin-seen");
+    while !peer.is_closed() {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let Ok(changed) = std::fs::read_to_string(&signal) else { continue };
+        if std::fs::read_to_string(&seen_file).ok().as_deref() == Some(changed.as_str()) {
+            continue;
+        }
+        let busy = plugin.codex.attached()
+            && plugin.codex.threads.lock().expect("threads").values().any(|t| {
+                t.waiting.is_some()
+                    || t.turn_id.is_some()
+                    || matches!(t.status, ext::Status::Working | ext::Status::Blocked)
+            });
+        if busy {
+            let mut w = plugin.codex_restart.lock().expect("codex_restart");
+            if w.is_none() {
+                *w = Some("Codex's sign-in changed: its daemon restarts once no thread is working".into());
+                drop(w);
+                tracing::info!("Codex's sign-in changed; waiting for its threads before restarting its daemon");
+                report_status(&plugin, &peer);
+            }
+            continue;
+        }
+        if plugin.codex.attached() {
+            let stopped = tokio::process::Command::new(&s.program)
+                .args(["app-server", "daemon", "stop"])
+                .env("CODEX_HOME", &s.dir)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .await;
+            if let Err(e) = &stopped {
+                tracing::warn!("stopping Codex's daemon for its new sign-in: {e}");
+            }
+            // Detached once the connection closes; then started again with the new sign-in.
+            for _ in 0..40 {
+                if !plugin.codex.attached() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            if let Err(e) = plugin.codex_daemon().await {
+                tracing::warn!("starting Codex's daemon again: {e}");
+                continue;
+            }
+            tracing::info!("restarted Codex's daemon for its new sign-in");
+        }
+        if let Err(e) = std::fs::write(&seen_file, &changed) {
+            tracing::warn!("remembering Codex's sign-in change: {e}");
+        }
+        if plugin.codex_restart.lock().expect("codex_restart").take().is_some() {
+            report_status(&plugin, &peer);
+        }
+    }
 }
 
 /// Keep the shim or hooks installed (something may rewrite the harness's settings), every five minutes.
@@ -1283,6 +1351,7 @@ impl Handler for Shared {
                     if kind == Kind::Codex {
                         let _ = files::make_private_dir(&plugin.s()?.state);
                         tokio::spawn(follow_codex(plugin.clone(), peer.clone()));
+                        tokio::spawn(watch_codex_signin(plugin.clone(), peer.clone()));
                     } else if kind == Kind::Cursor || kind == Kind::Gemini {
                         let s = plugin.s()?;
                         *plugin.tracker.lock().expect("tracker") = hooks::Tracker::load(&s.state.join("sessions.json"));
@@ -1499,6 +1568,7 @@ async fn main() {
                 codex: Default::default(),
                 tracker: Mutex::default(),
                 problem: Mutex::default(),
+                codex_restart: Mutex::default(),
             };
             fleetlayer_plugin::serve_stdio(Arc::new(Shared(Arc::new(plugin)))).await;
         }
@@ -1596,6 +1666,7 @@ mod tests {
             codex: Default::default(),
             tracker: Mutex::default(),
             problem: Mutex::default(),
+            codex_restart: Mutex::default(),
         };
         let _ = p.settings.set(Settings {
             home: home.into(),
