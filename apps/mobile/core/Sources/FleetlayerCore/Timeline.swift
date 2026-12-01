@@ -149,7 +149,7 @@ public struct Fold: Equatable, Sendable {
     }
 }
 
-/// Whether a tool, by its harness's name for it, runs a shell command.
+/// Whether a tool, by its harness's name for it, runs a shell command (for nodes that give no kind).
 func runsShell(_ name: String?) -> Bool {
     ["bash", "shell", "exec_command", "local_shell", "run_shell_command"].contains((name ?? "").lowercased())
 }
@@ -211,7 +211,7 @@ public func rows(_ items: [TimelineItem], _ detail: RowDetail) -> [TimelineRow] 
             if calls > 0, let first = run.first, let last = run.last {
                 var seconds: Int?
                 if let a = first.date, let b = last.date { seconds = max(0, Int(b.timeIntervalSince(a).rounded())) }
-                let shells = run.filter { $0.kind == .tool && runsShell($0.tool?.name) }.count
+                let shells = run.filter { $0.kind == .tool && $0.tool?.isShell == true }.count
                 out.append(
                     .fold(Fold(first: first.id, last: last.id, toolCalls: calls, shellCommands: shells, seconds: seconds)))
             }

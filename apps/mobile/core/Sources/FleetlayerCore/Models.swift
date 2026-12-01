@@ -253,50 +253,82 @@ public struct BlockedPrompt: Decodable, Equatable, Sendable, Identifiable {
     /// The tool call a permission prompt asks about: its name, and what of its input a person reads to decide.
     public struct Tool: Decodable, Equatable, Sendable {
         public var name: String
+        /// What the call does, whatever its harness calls it. Nil from a node that doesn't say yet.
+        public var kind: ToolKind?
         /// A shell command, whole, as the harness would run it.
         public var command: String?
         /// The harness's own line about what the call is for.
         public var description: String?
         /// The file a call reads or changes.
         public var file: String?
+        /// The page a call opens.
+        public var url: String?
+        /// The MCP server's tool, when it is one.
+        public var mcp: MCPTool?
         /// The start of an input too long to send whole.
         public var preview: String?
 
-        private enum Keys: String, CodingKey { case name, input }
+        private enum Keys: String, CodingKey { case name, input, kind, command, file, url, description, mcp }
         private enum Input: String, CodingKey { case command, description, filePath = "file_path", path, preview }
 
-        public init(name: String, command: String? = nil, description: String? = nil, file: String? = nil) {
+        public init(
+            name: String, kind: ToolKind? = nil, command: String? = nil, description: String? = nil, file: String? = nil,
+            url: String? = nil, mcp: MCPTool? = nil
+        ) {
             self.name = name
+            self.kind = kind
             self.command = command
             self.description = description
             self.file = file
+            self.url = url
+            self.mcp = mcp
         }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
             name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+            let said = { (key: Keys) in (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
+            kind = (try? c.decodeIfPresent(ToolKind.self, forKey: .kind)) ?? nil
+            mcp = (try? c.decodeIfPresent(MCPTool.self, forKey: .mcp)) ?? nil
+            command = said(.command)
+            description = said(.description)
+            file = said(.file)
+            url = said(.url)
+            // What the node didn't say itself (a node before kinds), read from the harness's input.
             guard let input = try? c.nestedContainer(keyedBy: Input.self, forKey: .input) else { return }
             let text = { (key: Input) in (try? input.decodeIfPresent(String.self, forKey: key)) ?? nil }
-            command = text(.command)
-            description = text(.description)
-            file = text(.filePath) ?? text(.path)
+            command = command ?? text(.command)
+            description = description ?? text(.description)
+            file = file ?? text(.filePath) ?? text(.path)
             preview = text(.preview)
         }
 
-        /// What the call is, in a few words: "Bash command", "Shell command" (Codex and the others), "Edit notes.md",
-        /// "Change notes.md" (Codex's apply_patch), else the tool's name.
+        /// What the call is, in a few words: "Bash command", "Shell command", "Change notes.md", "Read notes.md",
+        /// "Open example.com", "fleetlayer: me", else the tool's name. By the node's kind when it gives one, else by
+        /// the harness's name for the tool.
         public var title: String {
-            if name == "Bash" || (name.isEmpty && command != nil) { return "Bash command" }
-            if runsShell(name) { return "Shell command" }
-            if let file, !file.isEmpty {
-                return "\(name == "apply_patch" ? "Change" : name) \(file.split(separator: "/").last.map(String.init) ?? file)"
+            let named = file.flatMap { $0.isEmpty ? nil : $0.split(separator: "/").last.map(String.init) ?? $0 }
+            if name == "Bash" || (name.isEmpty && kind == nil && command != nil) { return "Bash command" }
+            switch kind {
+            case .shell: return "Shell command"
+            case .edit: return named.map { "Change \($0)" } ?? "File change"
+            case .read: return named.map { "Read \($0)" } ?? "Read a file"
+            case .web:
+                guard let url, !url.isEmpty else { return "Web search" }
+                return "Open \(URL(string: url)?.host() ?? url)"
+            case .search: return "Search"
+            case .agent: return "Start a subagent"
+            case .other, nil: break
             }
+            if let mcp { return mcp.label }
+            if runsShell(name) { return "Shell command" }
+            if let named { return "\(name == "apply_patch" ? "Change" : name) \(named)" }
             if name == "apply_patch" { return "File change" }
             return name.isEmpty ? "Tool call" : name
         }
 
-        /// What it would run or change, to read before answering.
-        public var detail: String? { [command, file, preview].lazy.compactMap { $0 }.first { !$0.isEmpty } }
+        /// What it would run, change or open, to read before answering.
+        public var detail: String? { [command, file, url, preview].lazy.compactMap { $0 }.first { !$0.isEmpty } }
     }
 
     public var id: String
@@ -467,6 +499,28 @@ public struct ItemID: Hashable, Comparable, Sendable, Codable, CustomStringConve
 }
 
 /// One item of a session's timeline (`GET /v1/sessions/timeline`).
+/// What a tool call does, as the node says it for every harness.
+public enum ToolKind: String, Codable, Sendable {
+    case shell, edit, read, search, web, agent, other
+
+    public init(from decoder: Decoder) throws {
+        self = ToolKind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
+    }
+}
+
+/// A tool an MCP server offers.
+public struct MCPTool: Codable, Equatable, Sendable {
+    public var server: String
+    public var tool: String
+
+    public init(server: String, tool: String) {
+        self.server = server
+        self.tool = tool
+    }
+
+    public var label: String { "\(server): \(tool)" }
+}
+
 public struct TimelineItem: Codable, Equatable, Sendable, Identifiable {
     public enum Kind: String, Codable, Sendable {
         case user, peer, assistant, thought, tool, result, notice, other
@@ -480,12 +534,31 @@ public struct TimelineItem: Codable, Equatable, Sendable, Identifiable {
         public var id: String?
         public var name: String?
         public var summary: String?
+        /// What the call does, whatever its harness calls it. Nil from a node that doesn't say yet.
+        public var kind: ToolKind?
+        public var command: String?
+        public var file: String?
+        public var url: String?
+        public var mcp: MCPTool?
 
-        public init(id: String? = nil, name: String? = nil, summary: String? = nil) {
+        public init(
+            id: String? = nil, name: String? = nil, summary: String? = nil, kind: ToolKind? = nil,
+            command: String? = nil, file: String? = nil, url: String? = nil, mcp: MCPTool? = nil
+        ) {
             self.id = id
             self.name = name
             self.summary = summary
+            self.kind = kind
+            self.command = command
+            self.file = file
+            self.url = url
+            self.mcp = mcp
         }
+
+        /// The tool's name as a row shows it: "fleetlayer: me" for an MCP server's tool.
+        public var label: String? { mcp?.label ?? name }
+        /// Whether it runs a shell command: by kind, or by the harness's name on a node that gives no kind.
+        public var isShell: Bool { kind.map { $0 == .shell } ?? runsShell(name) }
     }
 
     /// Who said a `user` item, when the control plane named them (a say on a node that isn't the person's own).

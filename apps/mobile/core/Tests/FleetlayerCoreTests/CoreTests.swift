@@ -509,6 +509,32 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(patch.tool?.title == "Change retry.rs" && patch.tool?.description == "Fix the retry")
     }
 
+    @Test func aToolIsReadByItsKindWhateverItsHarnessCallsIt() throws {
+        func tool(_ json: String) throws -> BlockedPrompt.Tool {
+            try JSONDecoder().decode(BlockedPrompt.Tool.self, from: Data(json.utf8))
+        }
+        let shell = try tool(#"{"name": "run_terminal", "kind": "shell", "command": "make release", "description": "Build it", "input": {"script": "bash -lc 'make release'"}}"#)
+        #expect(shell.title == "Shell command" && shell.detail == "make release" && shell.description == "Build it")
+        #expect(try tool(#"{"name": "Bash", "kind": "shell", "command": "ls"}"#).title == "Bash command")
+        #expect(try tool(#"{"name": "apply_patch", "kind": "edit", "file": "/home/sam/app/retry.rs"}"#).title == "Change retry.rs")
+        #expect(try tool(#"{"name": "view", "kind": "read", "file": "notes.md"}"#).title == "Read notes.md")
+        let web = try tool(#"{"name": "fetch", "kind": "web", "url": "https://example.com/docs/a"}"#)
+        #expect(web.title == "Open example.com" && web.detail == "https://example.com/docs/a")
+        #expect(try tool(#"{"name": "mcp__fleetlayer__me", "kind": "other", "mcp": {"server": "fleetlayer", "tool": "me"}}"#).title == "fleetlayer: me")
+        // A kind this build doesn't know reads as the tool's name.
+        #expect(try tool(#"{"name": "Paint", "kind": "draw"}"#).title == "Paint")
+
+        // In the timeline: the fold counts shell commands by kind, and by name only when no kind came.
+        var a = item(1, .tool, nil); a.tool = .init(id: "t1", name: "run_terminal", kind: .shell)
+        var b = item(2, .tool, nil); b.tool = .init(id: "t2", name: "bash", kind: .read)
+        var c = item(3, .tool, nil); c.tool = .init(id: "t3", name: "exec_command")
+        var d = item(4, .tool, nil); d.tool = .init(id: "t4", name: "mcp__fleetlayer__me", kind: .other, mcp: .init(server: "fleetlayer", tool: "me"))
+        #expect(a.tool?.isShell == true && b.tool?.isShell == false && c.tool?.isShell == true)
+        #expect(d.tool?.label == "fleetlayer: me" && a.tool?.label == "run_terminal")
+        let json = #"{"id": "5.0", "kind": "tool", "tool": {"id": "t5", "name": "exec_command", "summary": "ls", "kind": "shell", "command": "ls"}}"#
+        #expect(try JSONDecoder().decode(TimelineItem.self, from: Data(json.utf8)).tool?.command == "ls")
+    }
+
     @Test func aNamedSpeakersLineIsLeftOutAndALookAlikeStays() throws {
         let line = "From Sam Lee (the Fleetlayer app):"
         let json = """

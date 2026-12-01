@@ -326,7 +326,7 @@ private struct EntryView: View {
                     Image(systemName: tool.result == nil ? "circle.dotted" : tool.failed ? "xmark.circle" : "checkmark.circle")
                         .foregroundStyle(tool.failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(tool.call.tool?.name ?? "Tool").font(.footnote.weight(.medium))
+                        Text(tool.call.tool?.label ?? "Tool").font(.footnote.weight(.medium))
                         if let summary = tool.call.tool?.summary, !summary.isEmpty {
                             Text(homeAsTilde(summary, user: user)).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
                         }
@@ -788,7 +788,7 @@ private struct ToolDetail: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationTitle(tool.call.tool?.name ?? "Tool")
+            .navigationTitle(tool.call.tool?.label ?? "Tool")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
