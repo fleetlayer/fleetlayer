@@ -82,6 +82,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::ROLE_ACTIVATE, None),
     (m::ROLE_DEACTIVATE, None),
     (m::ROLE_WINDOWS, None),
+    // Always the person's: files a request only they can approve, with their passkey (`approvers.rs`).
+    (m::APPROVER_ENROLL, None),
     (m::WINDOW_CLOSED, None),
     // Only the endpoints the caller may `read` (`endpoint:<label>`).
     (m::ENDPOINTS, Some("read")),
@@ -222,6 +224,9 @@ pub struct CallContext<'a> {
     /// What the audit entry keeps besides the decision: a shared command's run (its program and typed arguments,
     /// files by name, size and hash, never contents). A tool call's arguments stay out of it (None).
     pub audit: Option<&'a str>,
+    /// Ask the person even where the policy allows it without asking (`ToolCall::always_ask`): approved once, or for
+    /// an `ask:` rule's hold when one matches. Not skipped in a role's window either.
+    pub always_ask: bool,
 }
 
 /// Whether `who` may `verb` `target`, publishing refusals and audit matches. Err is the refusal to send back.
@@ -734,11 +739,20 @@ async fn decide_in(
     // A tool call too long to show the person whole can't be put to them: they'd approve what they didn't see.
     let mut unshowable = false;
     if no_reason.is_none() {
+        let forced = call.is_some_and(|c| c.always_ask);
         for s in &says {
-            let Some(p) = &s.policy else { continue };
             let Some(t) = fleet.tenant(&s.tenant) else { continue };
-            let Some(hold) = p.ask_for_in(Some(Scope { fleet, tenant: t }), who, verb, target) else { continue };
-            if in_window(app, &s.tenant, p, who).await? {
+            let asked =
+                s.policy.as_ref().and_then(|p| p.ask_for_in(Some(Scope { fleet, tenant: t }), who, verb, target));
+            let hold = match (asked, forced) {
+                (Some(h), _) => h,
+                (None, true) => crate::policy::ONCE,
+                (None, false) => continue,
+            };
+            if !forced
+                && let Some(p) = &s.policy
+                && in_window(app, &s.tenant, p, who).await?
+            {
                 continue;
             }
             let mut held = crate::policy::approval_target(target);
@@ -1549,6 +1563,7 @@ mod tests {
             justification: None,
             audit: None,
             peek: None,
+            always_ask: false,
         };
         let ask = |c: ToolCall| crate::link::tool_call(&app, "default", "laptop", c);
         assert_eq!(ask(call(&["search"], "h0")).await.unwrap().decision, "allowed");
@@ -1616,6 +1631,7 @@ mod tests {
             justification: None,
             audit: None,
             peek: None,
+            always_ask: false,
         };
         let ask = |c: ToolCall| crate::link::tool_call(&app, "default", "laptop", c);
         let id = ask(call(&["send"])).await.unwrap().approval.unwrap();
@@ -1626,6 +1642,54 @@ mod tests {
         let all = futures::future::join_all((0..10).map(|_| ask(call(&["send"])))).await;
         let allowed = all.iter().filter(|d| d.as_ref().is_ok_and(|d| d.decision == "allowed")).count();
         assert_eq!(allowed, 1, "{:?}", all.iter().map(|d| d.as_ref().map(|d| d.decision.clone())).collect::<Vec<_>>());
+    }
+
+    /// A tool's `always_ask:` calls (a 1Password reveal) go to the person even where the policy allows them without
+    /// asking: approved once for exactly those arguments, or for an `ask:` rule's hold; a `deny:` still refuses.
+    #[tokio::test]
+    async fn always_ask_calls_ask_whatever_the_policy_allows() {
+        use fleetlayer_protocol::link::ToolCall;
+        let (app, _) = example().await;
+        store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        let stream =
+            app.streams.create(&app.db, "default", "1password", "laptop", "laptop", "recipes@laptop").await.unwrap();
+        let call = |hash: &str, always_ask: bool| ToolCall {
+            stream_id: stream.clone(),
+            targets: vec!["reveal/ab12".into()],
+            args_hash: hash.into(),
+            detail: Some("{\"refs\":[\"op://infra/db/password\"],\"why\":\"apply\"}".into()),
+            justification: None,
+            audit: None,
+            peek: None,
+            always_ask,
+        };
+        let ask = |c: ToolCall| crate::link::tool_call(&app, "default", "laptop", c);
+        assert_eq!(ask(call("h0", false)).await.unwrap().decision, "allowed", "the policy allows it");
+        let d = ask(call("h1", true)).await.unwrap();
+        assert_eq!(d.decision, "pending", "{}", d.reason);
+        crate::approvals::decide(&app.db, "default", &d.approval.unwrap(), true, None, "admin").await.unwrap();
+        assert_eq!(ask(call("h2", true)).await.unwrap().decision, "pending", "other arguments ask again");
+        assert_eq!(ask(call("h1", true)).await.unwrap().decision, "allowed");
+        assert_eq!(ask(call("h1", true)).await.unwrap().decision, "pending", "once: spent");
+        // An `ask:` rule's hold applies: the same set for ten minutes.
+        store(
+            &app.db,
+            "default",
+            "version: 2\ndefault: allow\nask:\n  - { who: \"*\", can: call, to: \"tool:1password/reveal/*@*\", for: 10m }\n",
+        )
+        .await
+        .unwrap();
+        let d = ask(call("h3", true)).await.unwrap();
+        crate::approvals::decide(&app.db, "default", &d.approval.unwrap(), true, None, "admin").await.unwrap();
+        assert_eq!(ask(call("h4", true)).await.unwrap().decision, "allowed", "held for the set, not the arguments");
+        store(
+            &app.db,
+            "default",
+            "version: 2\ndefault: allow\ndeny:\n  - { who: \"*\", can: call, to: \"tool:1password/*@*\" }\n",
+        )
+        .await
+        .unwrap();
+        assert_eq!(ask(call("h5", true)).await.unwrap().decision, "denied");
     }
 
     /// Shared commands: a run is decided as `run` on `command:<name>@<node>` for the stream's caller, with its detail
@@ -1647,6 +1711,7 @@ mod tests {
             justification: None,
             audit: Some("rack-gateway deploy --app web --script fix.rb (7 bytes, sha256 ab)".into()),
             peek: None,
+            always_ask: false,
         };
         let ask = |c: ToolCall| crate::link::command_call(&app, "default", "laptop", c);
         // No policy: the built-in default asks before every run, once.

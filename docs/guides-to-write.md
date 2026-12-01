@@ -952,6 +952,29 @@ managers, machines that sleep.
   (`op service-account ratelimit`), and the plugin reads an item only when its version moved. Written:
   `docs/plugins/1password.md`, `docs/credentials.md`. To write: a guide that walks from "token in my shell" to roles,
   with the Unix users and the first approvals.
+- **Blind Touch ID prompts from `op`, and approving secrets with the reason shown.** An agent on a Mac using the
+  person's own `op` sign-in makes 1Password ask for Touch ID on every read. The prompt names only the terminal app
+  ("herdr"), never which agent wants what or why. An Ansible run fires one prompt per secret, and the person ends up
+  approving blind. `op` has no reason option and is closed source, its code signature checked by the 1Password app, so
+  it can't be wrapped or forked. What solved it: items granted "ask each time" in Fleetlayer's 1Password plugin, read
+  by a service account under its own Unix user, and one approval per run (`fleetlayer secrets run --why`) showing the
+  session, references, command and reason, approved with Face ID or Touch ID.
+  Footguns:
+  - The built-in policy allows everything, so a gate call that "should ask" needs `always_ask:` on the tool, not only
+    an `ask:` rule.
+  - A Touch ID helper must fetch the request itself by ID. Text passed on its command line lets an agent running as
+    the person put a misleading reason in front of a real fingerprint prompt.
+  - Secure Enclave keys need the data-protection keychain, which needs the keychain-access-groups entitlement and a
+    provisioning profile (Developer ID for distribution). That's also what stops another program running as the
+    person from using the key.
+  - A refusal shouldn't need a fingerprint; an approval should.
+  Written: `docs/approvals.md`, `docs/plugins/1password.md`, `docs/credentials.md`. To write: a guide from "op on my
+  Mac" to ask-each-time roles, including moving an existing Ansible or Terraform setup off `op read`.
+- **One approval system on the phone and the Mac.** Requests reach every device, and the first answer wins: an
+  `access.decided` event closes the others. Each device enrols a key once with the person's passkey, and the step-up
+  for that is the same as for role windows. The device signs canonical bytes of the stored request (length-prefixed
+  fields, the detail by its SHA-256), so a signature can't be reused for another request or another hold. Written:
+  `docs/approvals.md`.
 - **Keeping secrets out of transcripts that get synced or backed up.** Claude Code and Codex transcripts hold every
   tool result, so a token an agent printed is in them, and then in whatever search index or backup they're copied to.
   Scrub the copy, never the live file (rewriting a `.jsonl` a session appends to loses lines): copy first, then

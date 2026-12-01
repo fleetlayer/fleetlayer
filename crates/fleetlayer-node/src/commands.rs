@@ -1070,6 +1070,7 @@ where
         justification: req.justification.clone(),
         audit: Some(audit.clone()),
         peek: None,
+        always_ask: false,
     };
     match decide(&node, &call, cmd.approval_wait(), &mut out, &mut cancel).await {
         Ok(()) => {}

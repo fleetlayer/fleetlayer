@@ -79,6 +79,10 @@ pub mod method {
     pub const ACTION_RUN: &str = "_fleetlayer.dev/action/run";
     pub const ACTION_PROGRESS: &str = "_fleetlayer.dev/action/progress";
     pub const SYNC_PUBLISH: &str = "_fleetlayer.dev/sync/publish";
+    /// Plugin → node: seal items to one node's key, pinned as for bundles, and answer the ciphertext, for a plugin that
+    /// hands a secret back in an answer instead of a bundle (the 1Password plugin's `reveal`). `SyncSeal` →
+    /// `{sealed}` (grant `sync.publish`).
+    pub const SYNC_SEAL: &str = "_fleetlayer.dev/sync/seal";
     pub const SYNC_APPLY: &str = "_fleetlayer.dev/sync/apply";
     /// Node to a `sync_target` plugin: remove everything you wrote from every bundle (a role's window ended).
     pub const SYNC_FORGET: &str = "_fleetlayer.dev/sync/forget";
@@ -1193,6 +1197,14 @@ impl SyncItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncTarget {
     pub node: String,
+}
+
+/// `_fleetlayer.dev/sync/seal`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncSeal {
+    /// The node whose key seals it.
+    pub target: String,
+    pub items: Vec<SyncItem>,
 }
 
 /// `_fleetlayer.dev/sync/publish`

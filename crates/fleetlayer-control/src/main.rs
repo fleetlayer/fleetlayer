@@ -9,6 +9,7 @@
 mod acl;
 mod api;
 mod approvals;
+mod approvers;
 mod audit;
 mod authz;
 mod db;
@@ -1759,7 +1760,9 @@ async fn serve(
         .route("/v1/approvals", get(api::get_approvals))
         .route("/v1/audit/verify", get(api::get_audit_verify))
         .route("/v1/messages", axum::routing::post(api::post_message))
-        .route("/v1/approvals/{id}", axum::routing::post(api::post_approval))
+        .route("/v1/approvals/{id}", get(api::get_approval).post(api::post_approval))
+        .route("/v1/approver_keys", get(api::get_approver_keys).post(api::post_approver_key))
+        .route("/v1/approver_keys/{id}", axum::routing::delete(api::delete_approver_key))
         .route("/v1/windows", get(api::get_windows))
         .route("/v1/windows/{role}", axum::routing::delete(api::delete_window))
         .route("/v1/signin/person", axum::routing::post(signin::post_person))

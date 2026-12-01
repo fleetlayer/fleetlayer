@@ -22,6 +22,7 @@
 //! ```
 
 mod op;
+mod reveal;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -58,8 +59,13 @@ struct Role {
     role: String,
     /// The nodes (Unix users) in this role: one, or the same role on several machines.
     nodes: Vec<String>,
-    /// The items this role may read.
+    /// The items this role may read: delivered to its nodes and kept there.
+    #[serde(default)]
     read: Vec<String>,
+    /// The items this role may read only when the person approves each run (`fleetlayer secrets run --why`): never
+    /// delivered ahead, read and sealed for one run at a time (`reveal.rs`).
+    #[serde(default)]
+    ask: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -172,8 +178,11 @@ fn load(home: &Path, raw: &Value) -> Result<Config, String> {
             if r.nodes.is_empty() || !r.nodes.iter().all(|n| name_ok(n)) {
                 return Err(format!("source role {}: nodes must name at least one node", r.role));
             }
-            for x in &r.read {
+            for x in r.read.iter().chain(&r.ask) {
                 Reference::parse(x).map_err(|e| format!("source role {}: {e}", r.role))?;
+            }
+            if r.read.is_empty() && r.ask.is_empty() {
+                return Err(format!("source role {}: grant it something to read or ask for", r.role));
             }
         }
     }
@@ -231,14 +240,27 @@ struct Delivered {
     updated_at: Option<String>,
 }
 
-/// Each node's references, from every role that names it.
+/// Each node's delivered references, from every role that names it with something to read. A role that only asks
+/// sends nothing ahead.
 fn grants_by_node(roles: &[Role]) -> BTreeMap<String, BTreeSet<String>> {
     let mut by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for r in roles {
+    for r in roles.iter().filter(|r| !r.read.is_empty()) {
         for n in &r.nodes {
             by.entry(n.clone()).or_default().extend(r.read.iter().cloned());
         }
     }
+    by
+}
+
+/// Each node's 'ask each time' references, from every role that names it.
+fn asks_by_node(roles: &[Role]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for r in roles {
+        for n in &r.nodes {
+            by.entry(n.clone()).or_default().extend(r.ask.iter().cloned());
+        }
+    }
+    by.retain(|_, refs| !refs.is_empty());
     by
 }
 
@@ -589,6 +611,8 @@ struct Plugin {
     started: Timestamp,
     received: Mutex<Received>,
     source_problem: Mutex<Option<String>>,
+    /// Why the source's reveal socket isn't listening, when it isn't.
+    reveal_problem: Mutex<Option<String>>,
     /// The last bundle refused for coming from the wrong node, and when.
     refused: Mutex<Option<(String, Timestamp)>>,
 }
@@ -704,11 +728,26 @@ impl Handler for Shared {
                     started: Timestamp::now(),
                     received: Mutex::new(Received::default()),
                     source_problem: Mutex::new(None),
+                    reveal_problem: Mutex::new(None),
                     refused: Mutex::new(None),
                 });
                 *plugin.received.lock().await = plugin.load_received();
                 let first = self.0.lock().await.replace(plugin.clone()).is_none();
                 if first {
+                    if let Some(s) = &config.source
+                        && !asks_by_node(&s.roles).is_empty()
+                    {
+                        let source = Arc::new(reveal::Source {
+                            home: home.clone(),
+                            op: Op { bin: s.op.clone() },
+                            token_files: s.token_files.clone(),
+                            asks: asks_by_node(&s.roles),
+                        });
+                        if let Err(e) = reveal::listen(source, peer.clone()).await {
+                            *plugin.reveal_problem.lock().await =
+                                Some(format!("1password: can't listen for 'ask each time' requests: {e}"));
+                        }
+                    }
                     if let Some(s) = config.source {
                         tokio::spawn(source_loop(plugin.clone(), s, peer.clone()));
                     }
@@ -824,7 +863,9 @@ async fn source_loop(plugin: Arc<Plugin>, s: Source, peer: Peer) {
                 at: now,
                 node: None,
                 data: json!({"source": SOURCE, "role": r.role, "nodes": r.nodes,
-                    "items": r.read.iter().map(|x| json!({"ref": x, "access": "read"})).collect::<Vec<_>>()}),
+                    "items": r.read.iter().map(|x| json!({"ref": x, "access": "read"}))
+                        .chain(r.ask.iter().map(|x| json!({"ref": x, "access": "ask"})))
+                        .collect::<Vec<_>>()}),
             })
             .collect();
         peer.notify(ext::method::READING_PUBLISH, &ext::Readings { readings: grants });
@@ -924,6 +965,7 @@ async fn status_loop(plugin: Arc<Plugin>, peer: Peer) {
     while !peer.is_closed() {
         let now = Timestamp::now();
         let mut problems: Vec<String> = plugin.source_problem.lock().await.iter().cloned().collect();
+        problems.extend(plugin.reveal_problem.lock().await.iter().cloned());
         if let Some(rc) = &plugin.receive {
             let st = plugin.received.lock().await.clone();
             let mut problem = receive_problem(rc, &st, now, plugin.started);
@@ -996,6 +1038,16 @@ async fn main() {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+    // `reveal --caller <tab>@<node>`: the MCP server the node runs for each connection to the shared tool.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("reveal") {
+        let caller = args.iter().position(|a| a == "--caller").and_then(|i| args.get(i + 1)).cloned();
+        match caller {
+            Some(c) => reveal::serve(&c).await,
+            None => eprintln!("fleetlayer-1password reveal --caller {{caller}}: the node fills in the caller"),
+        }
+        return;
+    }
     fleetlayer_plugin::serve_stdio(Arc::new(Shared(Mutex::new(None)))).await;
 }
 

@@ -202,9 +202,10 @@ fn approval_buttons(id: &str, verb: &str, c: &Ctx) -> String {
     if !c.can_act {
         return String::new();
     }
-    // Opening a role window needs the approver's passkey for that very request (`docs/access-control.md`): approving
-    // goes through the sign-in service's step-up page, and comes back to confirm.
-    if verb == "activate" {
+    // Opening a role window or enrolling an approver key needs the approver's passkey for that very request
+    // (`docs/access-control.md`, `docs/approvals.md`): approving goes through the sign-in service's step-up page, and
+    // comes back to confirm.
+    if verb == "activate" || verb == "enroll" {
         let deny = format!(
             r#"<form class="row-actions" method="post" action="/_/approvals/{id}"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="back" value="{here}"><button class="btn btn-sm" name="decision" value="deny">Deny</button>{approve}</form>"#,
             id = esc(&enc(id)),

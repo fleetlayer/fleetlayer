@@ -747,6 +747,10 @@ impl Handler for FromPlugin {
                 self.grant("sync.publish")?;
                 crate::sync::publish(&self.node, self.plugin.name(), params(p)?).await
             }
+            ext::method::SYNC_SEAL => {
+                self.grant("sync.publish")?;
+                crate::sync::seal_for(&self.node, self.plugin.name(), params(p)?).await
+            }
             ext::method::ACCESS_CHECK => {
                 // A service (pages, the hub) asking whether someone may do something; the control plane decides.
                 self.grant("access.check")?;

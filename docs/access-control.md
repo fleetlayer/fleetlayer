@@ -502,6 +502,7 @@ tools:
     check_calls: true
     call_targets:                            # argument rules: more of the call's name, from its arguments
       call: ["/calls/*/path"]
+    # always_ask: [execute]                  # these calls always go to the person (below)
 ```
 
 With `check_calls: true`, the node asks the control plane about each request before the server sees it
@@ -546,6 +547,10 @@ ask:
   and is spent by one call: identical calls arriving together get one approval between them, and a call refused for
   another of its targets spends nothing. A call too long to show the person whole (about 8,000 characters) isn't put
   to them at all: it's refused, and the agent is told to make smaller calls.
+- **Calls that always ask.** A tool can name MCP tools whose every call goes to the person, whatever the policy
+  allows: `always_ask: [reveal]` (the 1Password plugin's 'ask each time' items). A `deny:` rule still refuses such a
+  call, and an `ask:` rule's hold still applies; without one, each approval covers that one call. An open role window
+  doesn't skip it.
 - Use `for: once` for calls: a timed approval (`for: 1h`) allows every call to its target for that long, whatever the
   arguments, though the person saw only the first. `acl apply` warns about one.
 - **Every** decision is in the audit log with its caller and the full target. Arguments are not: the log says who

@@ -349,7 +349,12 @@ pub(crate) async fn tool_call(
         }
         targets.push(format!("tool:{tool}/{t}@{node}"));
     }
-    let call = crate::authz::CallContext { args_hash: &c.args_hash, detail: c.detail.as_deref(), audit: None };
+    let call = crate::authz::CallContext {
+        args_hash: &c.args_hash,
+        detail: c.detail.as_deref(),
+        audit: None,
+        always_ask: c.always_ask,
+    };
     let mut reasons = vec![];
     let mut approval = None;
     let mut to_spend = vec![];
@@ -439,7 +444,12 @@ pub(crate) async fn command_call(
         return Err(RpcError::invalid_params("a command run's detail is 1 to 8192 bytes"));
     }
     let target = format!("command:{command}@{node}");
-    let call = crate::authz::CallContext { args_hash: &c.args_hash, detail: c.detail.as_deref(), audit: Some(audit) };
+    let call = crate::authz::CallContext {
+        args_hash: &c.args_hash,
+        detail: c.detail.as_deref(),
+        audit: Some(audit),
+        always_ask: false,
+    };
     let out = crate::authz::check_call(app, tenant, &caller, "run", &target, call, c.justification.as_deref()).await?;
     if let Some(e) = out.refusal {
         let decision = if out.pending.is_some() { "pending" } else { "denied" };
@@ -974,6 +984,23 @@ impl Handler for FromNode {
                     )
                     .await?,
                 )
+            }
+            l::method::APPROVER_ENROLL => {
+                let req: l::ApproverEnroll = params(p)?;
+                let who = format!("{}@{}", req.caller, self.node);
+                let e = crate::approvers::enroll(
+                    app,
+                    tenant,
+                    &who,
+                    &self.node,
+                    &req.person,
+                    &req.name,
+                    &req.sign_key,
+                    &req.read_key,
+                )
+                .await
+                .map_err(RpcError::refused)?;
+                answer(&e)
             }
             l::method::ROLE_DEACTIVATE => {
                 let req: l::RoleDeactivate = params(p)?;

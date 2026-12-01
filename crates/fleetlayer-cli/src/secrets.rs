@@ -28,6 +28,13 @@ pub enum SecretsCommand {
         /// line by line.
         #[arg(long)]
         no_masking: bool,
+        /// Why this run needs its secrets, in one line. Required when a reference is 'ask each time': the person sees
+        /// it with the command and the references, and approves the whole run once. Default: $FLEETLAYER_WHY.
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+        /// How long to wait for the person to approve before giving up (`10m`, `1h`).
+        #[arg(long, default_value = "10m")]
+        wait: String,
         /// The command and its arguments, after `--`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
@@ -174,9 +181,12 @@ fn resolve_env(
     Ok(env.into_iter().collect())
 }
 
-pub async fn run(cmd: SecretsCommand) -> anyhow::Result<i32> {
+pub async fn run(cmd: SecretsCommand, socket: &Path) -> anyhow::Result<i32> {
     match cmd {
-        SecretsCommand::Run { env_files, no_masking, command } => run_command(env_files, no_masking, command).await,
+        SecretsCommand::Run { env_files, no_masking, why, wait, command } => {
+            let wait = parse_wait(&wait)?;
+            run_command(env_files, no_masking, command, Ask { socket, why: why.as_deref(), wait }).await
+        }
         SecretsCommand::Scrub { paths, gitleaks, check } => scrub(paths, gitleaks, check),
         SecretsCommand::List => {
             let (secrets, errors) = registry::load(&home());
@@ -243,14 +253,187 @@ pub fn print_grants(readings: &serde_json::Value) {
     }
 }
 
-async fn run_command(env_files: Vec<PathBuf>, no_masking: bool, command: Vec<String>) -> anyhow::Result<i32> {
-    let values = delivered()?;
+/// What a run needs to ask for 'ask each time' references: the node's socket, the reason, how long to wait.
+struct Ask<'a> {
+    socket: &'a Path,
+    why: Option<&'a str>,
+    wait: std::time::Duration,
+}
+
+fn parse_wait(s: &str) -> anyhow::Result<std::time::Duration> {
+    let s = s.trim();
+    let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let n: u64 = n.parse().map_err(|_| anyhow::anyhow!("--wait takes 90s, 10m or 1h"))?;
+    let secs = match unit {
+        "s" | "" => n,
+        "m" => n * 60,
+        "h" => n * 3600,
+        _ => anyhow::bail!("--wait takes 90s, 10m or 1h"),
+    };
+    Ok(std::time::Duration::from_secs(secs))
+}
+
+/// The references in an environment that aren't delivered here.
+fn undelivered(env: &[(String, String)], values: &BTreeMap<String, String>) -> Vec<String> {
+    let mut out: Vec<String> = env
+        .iter()
+        .map(|(_, v)| v.trim())
+        .filter(|v| looks_like_reference(v) && !values.contains_key(*v))
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The SHA-256 (hex) of a set of references, sorted and one per line: the name the person approves a run by, so an
+/// approval that holds a while (`for: 10m`) holds for exactly that set (`docs/plugins/1password.md`).
+pub fn reference_set(refs: &[String]) -> String {
+    use sha2::Digest;
+    let mut sorted = refs.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    hex::encode(sha2::Sha256::digest(sorted.join("\n").as_bytes()))
+}
+
+/// Which 1Password source (its node) grants this node each reference as 'ask each time', from the `secrets.grants`
+/// readings: `{reference: source node}`.
+fn ask_sources(readings: &serde_json::Value, node: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for r in readings.as_array().into_iter().flatten() {
+        let (Some(source), d) = (r["node"].as_str(), &r["data"]) else { continue };
+        if d["source"] != "1password" || !d["nodes"].as_array().is_some_and(|n| n.iter().any(|n| n == node)) {
+            continue;
+        }
+        for i in d["items"].as_array().into_iter().flatten() {
+            if i["access"] == "ask"
+                && let Some(x) = i["ref"].as_str()
+            {
+                out.insert(x.to_string(), source.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Ask the 1Password source for 'ask each time' references, once for the whole run, and wait for the person.
+async fn ask_values(ask: &Ask<'_>, refs: &[String], command: &[String]) -> anyhow::Result<BTreeMap<String, String>> {
+    use serde_json::{Value, json};
+    let stream = tokio::net::UnixStream::connect(ask.socket).await.map_err(|e| {
+        anyhow::anyhow!(
+            "{} {} delivered here; asking for them needs the node, which isn't reachable at {} ({e})",
+            refs.join(", "),
+            if refs.len() == 1 { "isn't" } else { "aren't" },
+            ask.socket.display()
+        )
+    })?;
+    let (r, w) = stream.into_split();
+    let (peer, _task) = fleetlayer_plugin::connect(r, w, std::sync::Arc::new(crate::NoRequests));
+    let status: Value = peer.request("node/status", &json!({})).await?;
+    let node = status["node"].as_str().unwrap_or_default().to_string();
+    let grants: Value = peer.request("node/readings", &json!({"kinds": ["secrets.grants"]})).await?;
+    let sources = ask_sources(&grants["readings"], &node);
+    let mut by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut ungranted = vec![];
+    for r in refs {
+        match sources.get(r) {
+            Some(s) => by_source.entry(s.clone()).or_default().push(r.clone()),
+            None => ungranted.push(r.clone()),
+        }
+    }
+    if !ungranted.is_empty() {
+        anyhow::bail!(
+            "not delivered to this node: {}. A secret reaches a role only through a grant in its source's settings \
+             (`fleetlayer secrets grants` shows them); ask the person to grant it to this role",
+            ungranted.join(", ")
+        );
+    }
+    let Some(why) = ask.why.map(str::trim).filter(|w| !w.is_empty()) else {
+        anyhow::bail!(
+            "{} {} 'ask each time': the person approves each run, so say why with --why \"<one line>\" (it's shown \
+             with the command and the references)",
+            refs.join(", "),
+            if refs.len() == 1 { "is" } else { "are" }
+        );
+    };
+    let cwd = std::env::current_dir().ok().map(|d| d.display().to_string());
+    let tools = ask.socket.with_extension("tools.sock");
+    let started = std::time::Instant::now();
+    let mut out = BTreeMap::new();
+    for (source, refs) in by_source {
+        let target = format!("1password@{source}");
+        let args = json!({"refs": refs, "set": reference_set(&refs), "why": why, "command": command, "cwd": cwd});
+        let mut told = false;
+        let result = loop {
+            let r = crate::tool_once(
+                &tools,
+                &target,
+                Some(why),
+                "tools/call",
+                json!({"name": "reveal", "arguments": args}),
+                std::time::Duration::from_secs(180),
+            )
+            .await?;
+            let text = r["content"][0]["text"].as_str().unwrap_or_default().to_string();
+            if r["isError"] != true {
+                break text;
+            }
+            let waiting = text.contains("haven't answered yet");
+            if !waiting || started.elapsed() >= ask.wait {
+                anyhow::bail!("{target} refused: {text}");
+            }
+            if !told {
+                let id = text.split("(request ").nth(1).and_then(|t| t.split(')').next()).unwrap_or("?");
+                eprintln!(
+                    "fleetlayer: waiting for your person to approve request {id} ({} secret(s) for this run); they can \
+                     answer on their phone, on their Mac or in the dashboard",
+                    refs.len()
+                );
+                told = true;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        };
+        let answer: Value =
+            serde_json::from_str(&result).map_err(|_| anyhow::anyhow!("{target} answered: {result}"))?;
+        let sealed = answer["sealed"].as_str().ok_or_else(|| anyhow::anyhow!("{target} answered: {result}"))?;
+        let opened: Value = peer.request("node/secrets_open", &json!({"sealed": sealed})).await?;
+        let content = opened["items"][0]["content"].as_str().unwrap_or_default();
+        let body: Value = serde_json::from_str(content).map_err(|e| anyhow::anyhow!("{target}'s answer: {e}"))?;
+        for s in body["secrets"].as_array().into_iter().flatten() {
+            if let (Some(r), Some(v)) = (s["ref"].as_str(), s["value"].as_str())
+                && refs.iter().any(|x| x == r)
+            {
+                out.insert(r.to_string(), v.to_string());
+            }
+        }
+        let missing: Vec<&String> = refs.iter().filter(|r| !out.contains_key(*r)).collect();
+        if !missing.is_empty() {
+            anyhow::bail!("{target} didn't send {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+        }
+    }
+    Ok(out)
+}
+
+async fn run_command(
+    env_files: Vec<PathBuf>,
+    no_masking: bool,
+    command: Vec<String>,
+    ask: Ask<'_>,
+) -> anyhow::Result<i32> {
+    let mut values = delivered()?;
     let mut file_vars = vec![];
     for f in &env_files {
         let text = std::fs::read_to_string(f).map_err(|e| anyhow::anyhow!("reading {}: {e}", f.display()))?;
         file_vars.extend(parse_env_file(&text).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?);
     }
     let base: Vec<(String, String)> = std::env::vars().collect();
+    // 'Ask each time' references: one request for all of them, before anything runs.
+    let mut all = base.clone();
+    all.extend(file_vars.iter().cloned());
+    let wanted = undelivered(&all, &values);
+    if !wanted.is_empty() {
+        values.extend(ask_values(&ask, &wanted, &command).await?);
+    }
     let env = resolve_env(base, file_vars, &values).map_err(|e| anyhow::anyhow!("{e}"))?;
     let (program, args) = command.split_first().ok_or_else(|| anyhow::anyhow!("give a command after --"))?;
     let mut cmd = tokio::process::Command::new(program);
@@ -459,6 +642,31 @@ mod tests {
         let e = resolve_env(vec![("X".into(), "op://nope/i/f".into())], vec![], &values).unwrap_err();
         assert!(e.contains("X=op://nope/i/f") && e.contains("grant"), "{e}");
         assert!(parse_env_file("1X=y").is_err());
+    }
+
+    #[test]
+    fn ask_grants_and_reference_sets() {
+        let readings = serde_json::json!([
+            {"node": "secrets", "data": {"source": "1password", "role": "infra", "nodes": ["mac", "agents"],
+                "items": [{"ref": "op://infra/db/password", "access": "ask"}, {"ref": "op://gh/bot/token", "access": "read"}]}},
+            {"node": "other", "data": {"source": "1password", "role": "x", "nodes": ["elsewhere"],
+                "items": [{"ref": "op://infra/k/v", "access": "ask"}]}}
+        ]);
+        let s = ask_sources(&readings, "mac");
+        assert_eq!(s.len(), 1);
+        assert_eq!(s["op://infra/db/password"], "secrets");
+        let a = reference_set(&["op://b/i/f".into(), "op://a/i/f".into()]);
+        assert_eq!(
+            a,
+            reference_set(&["op://a/i/f".into(), "op://b/i/f".into(), "op://a/i/f".into()]),
+            "order, repeats"
+        );
+        assert_eq!(a.len(), 64);
+        let values: BTreeMap<String, String> = [("op://gh/bot/token".to_string(), "x".to_string())].into();
+        let env = vec![("A".into(), "op://gh/bot/token".into()), ("B".into(), " op://infra/db/password".into())];
+        assert_eq!(undelivered(&env, &values), ["op://infra/db/password"]);
+        assert_eq!(parse_wait("10m").unwrap().as_secs(), 600);
+        assert!(parse_wait("soon").is_err());
     }
 
     #[test]
