@@ -33,8 +33,34 @@ pub async fn open(path: &Path) -> anyhow::Result<Db> {
         .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
         .foreign_keys(true);
     let db = SqlitePoolOptions::new().max_connections(8).connect_with(opts).await?;
+    refuse_newer(&db, path).await?;
     sqlx::migrate!("./migrations").run(&db).await?;
     Ok(db)
+}
+
+/// A database a newer fleetlayer-control has migrated (an image rolled back past a migration) is refused at start,
+/// saying so, rather than with sqlx's "migration N was previously applied but is missing" on every restart.
+async fn refuse_newer(db: &Db, path: &Path) -> anyhow::Result<()> {
+    let known = sqlx::migrate!("./migrations").migrations.iter().map(|m| m.version).max().unwrap_or(0);
+    // A new database has no table yet: nothing to compare.
+    let Ok(newest) = sqlx::query_as::<_, (i64, String)>(
+        "SELECT version, description FROM _sqlx_migrations WHERE success ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_optional(db)
+    .await
+    else {
+        return Ok(());
+    };
+    if let Some((version, description)) = newest.filter(|(v, _)| *v > known) {
+        anyhow::bail!(
+            "the database at {} was migrated by a newer fleetlayer-control (its newest migration is {version:04} \
+             \"{description}\"; this {} knows up to {known:04}), so this one won't start on it. Run the newer build \
+             again, or restore the backup taken before that upgrade (control-pre-<commit>.db) to run this one",
+            path.display(),
+            fleetlayer_protocol::build::VERSION_LINE
+        );
+    }
+    Ok(())
 }
 
 /// Open the database for a command that only reads (`audit verify`, `acl explain`, the lists), next to a running
@@ -1550,6 +1576,31 @@ pub async fn recent_events(db: &Db, tenant: &str, limit: i64) -> anyhow::Result<
 
 #[cfg(test)]
 mod tests {
+    /// A database a newer build migrated is refused at start, naming its newest migration and what to do, instead of
+    /// sqlx's bare error (sc-8627: a rolled-back image crash-looped on it).
+    #[tokio::test]
+    async fn a_database_from_a_newer_build_is_refused_saying_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.db");
+        let db = open(&path).await.unwrap();
+        sqlx::query(
+            "INSERT INTO _sqlx_migrations (version, description, installed_on, success, checksum, execution_time)
+             VALUES (9999, 'from the future', CURRENT_TIMESTAMP, 1, x'00', 0)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        db.close().await;
+        let e = open(&path).await.err().unwrap().to_string();
+        assert!(e.contains("migrated by a newer fleetlayer-control"), "{e}");
+        assert!(e.contains("9999 \"from the future\""), "{e}");
+        assert!(e.contains("control-pre-<commit>.db"), "{e}");
+        // A database of this build's own starts as ever.
+        let fresh = dir.path().join("fresh.db");
+        open(&fresh).await.unwrap();
+        open(&fresh).await.unwrap();
+    }
+
     /// A node's hello says which commit its build is from, and the fleet shows it; anything that isn't a commit is
     /// dropped (sc-8599).
     #[tokio::test]
