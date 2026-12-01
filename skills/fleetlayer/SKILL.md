@@ -419,8 +419,8 @@ The control plane checks every message, tool use, start and sync against the per
   `FLEETLAYER_WHY` for an MCP server. It goes in the audit log, so make it true and specific.
 
 Your person answers requests on their phone (Face ID), on their Mac (Touch ID) or in the dashboard, whichever they see
-first. To set up Touch ID on a Mac for them, run `fleetlayer approver enroll --person <their handle>` there; they then
-approve the enrolment with their passkey (`docs/approvals.md`).
+first. Setting up a device for that is theirs alone: they open the Fleetlayer Approve app on their Mac (or Settings in
+the phone app) and confirm with their passkey. You can't enrol one for them, by design (`docs/approvals.md`).
 
 ## A role that's off until a window is open (the admin window)
 

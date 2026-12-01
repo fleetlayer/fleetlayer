@@ -1774,6 +1774,7 @@ async fn serve(
         .route("/v1/signin/passkey", axum::routing::post(signin::post_passkey))
         .route("/v1/signin/approval_view", axum::routing::post(signin::post_approval_view))
         .route("/v1/signin/stepup", axum::routing::post(signin::post_stepup))
+        .route("/v1/signin/enrol_confirm", axum::routing::post(signin::post_enrol_confirm))
         .route("/v1/signin/join", axum::routing::post(signin::post_join))
         .route("/v1/signin/teams_sync", axum::routing::post(signin::post_teams_sync))
         .with_state(app.clone());

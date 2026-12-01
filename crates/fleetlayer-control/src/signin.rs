@@ -334,11 +334,120 @@ pub async fn post_approval_view(
     guard(&app, &headers).await?;
     let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
     let tenant = fleet.tenant(&r.tenant).ok_or((StatusCode::NOT_FOUND, format!("no tenant {}", r.tenant)))?;
-    let v = crate::stepup::view(&app.db, &tenant.id, &r.approval)
+    let mut v = crate::stepup::view(&app.db, &tenant.id, &r.approval)
         .await
         .map_err(internal)?
         .ok_or((StatusCode::NOT_FOUND, format!("no request {}", r.approval)))?;
+    // An enrolment shows the key it's for: its name, where it came from and its fingerprints, to compare with the
+    // device's.
+    let (verb, to) =
+        (v["verb"].as_str().unwrap_or_default().to_string(), v["to"].as_str().unwrap_or_default().to_string());
+    if let Some(k) = crate::approvers::enrolment_view(&app.db, &tenant.id, &verb, &to).await.map_err(internal)? {
+        v["approverKey"] = k;
+    }
     Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+pub struct EnrolConfirm {
+    tenant: String,
+    /// The person's ID (the sign-in's `sub`).
+    person: String,
+    approval: String,
+    /// Whether they said the page's fingerprints match the device's.
+    matches: bool,
+}
+
+/// `POST /v1/signin/enrol_confirm` `{tenant, person, approval, matches}`: the person, back from their passkey on an
+/// enrolment request, says whether the fingerprints on the page match the ones their device shows. Matching, with a
+/// step-up of theirs for this very request (single use, five minutes) and their own pending key that hasn't lapsed,
+/// approves the request and activates the key; not matching refuses it and removes the key. The only way a key
+/// becomes active.
+pub async fn post_enrol_confirm(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(r): Json<EnrolConfirm>,
+) -> ApiResult {
+    let by = guard(&app, &headers).await?;
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    let tenant = fleet.tenant(&r.tenant).ok_or((StatusCode::NOT_FOUND, format!("no tenant {}", r.tenant)))?;
+    let handle = tenant
+        .handles
+        .get(&r.person)
+        .cloned()
+        .ok_or((StatusCode::FORBIDDEN, "this person isn't a member of the tenant".to_string()))?;
+    let view = crate::stepup::view(&app.db, &tenant.id, &r.approval)
+        .await
+        .map_err(internal)?
+        .filter(|v| v["status"] == "pending")
+        .ok_or((StatusCode::NOT_FOUND, format!("no pending request {}", r.approval)))?;
+    let (verb, to) = (view["verb"].as_str().unwrap_or_default(), view["to"].as_str().unwrap_or_default());
+    let Some((key, key_handle)) = crate::approvers::enrols(verb, to) else {
+        return Err((StatusCode::BAD_REQUEST, format!("request {} doesn't enrol an approver key", r.approval)));
+    };
+    let person = format!("person:{handle}");
+    if key_handle != handle {
+        return Err((StatusCode::FORBIDDEN, format!("only person:{key_handle} enrols their own key")));
+    }
+    let k = crate::approvers::get(&app.db, &tenant.id, &key)
+        .await
+        .map_err(internal)?
+        .filter(|k| k.request == r.approval)
+        .ok_or((StatusCode::NOT_FOUND, format!("no approver key for request {}", r.approval)))?;
+    let by_whom = format!("{person} (passkey at signin:{by})");
+    if !r.matches {
+        let entry = crate::audit::Entry {
+            decision: "refused".into(),
+            subject: by_whom.clone(),
+            verb: "approve".into(),
+            target: r.approval.clone(),
+            reason: format!("the fingerprints of approver key {} didn't match the device's", k.id),
+        };
+        app.audit.record(&app.db, &tenant.id, entry).await.map_err(internal)?;
+        if let Some(d) =
+            crate::approvals::decide(&app.db, &tenant.id, &r.approval, false, None, &by_whom).await.map_err(internal)?
+        {
+            crate::approvers::remove(&app.db, &tenant.id, &k.id).await.map_err(internal)?;
+            crate::approvals::announce_decided(&app, &tenant.id, &r.approval, &d, false, &by_whom).await;
+        }
+        return Ok(Json(json!({"approval": r.approval, "enrolled": false})));
+    }
+    let lapsed = crate::approvers::enrolment_view(&app.db, &tenant.id, verb, to)
+        .await
+        .map_err(internal)?
+        .is_none_or(|v| v["lapsed"] == true || v["status"] != "pending");
+    if lapsed {
+        return Err((StatusCode::CONFLICT, format!("approver key {} lapsed: enrol the device again", k.id)));
+    }
+    // Their passkey on this very request, within five minutes, used once.
+    if !crate::stepup::consume(&app.db, &tenant.id, &r.approval, &r.person, crate::policy::ONCE)
+        .await
+        .map_err(internal)?
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "confirm this request with your passkey first (it holds for 5 minutes)".into(),
+        ));
+    }
+    let entry = crate::audit::Entry {
+        decision: "approved".into(),
+        subject: by_whom.clone(),
+        verb: "approve".into(),
+        target: r.approval.clone(),
+        reason: format!(
+            "{} may enroll {to} (confirmed with a passkey, fingerprints matched)",
+            view["from"].as_str().unwrap_or("?")
+        ),
+    };
+    app.audit.record(&app.db, &tenant.id, entry).await.map_err(internal)?;
+    if !crate::approvers::activate(&app.db, &tenant.id, &k.id, &r.person, &r.approval).await.map_err(internal)? {
+        return Err((StatusCode::CONFLICT, format!("approver key {} lapsed: enrol the device again", k.id)));
+    }
+    let d = crate::approvals::decide(&app.db, &tenant.id, &r.approval, true, None, &by_whom).await.map_err(internal)?;
+    if let Some(d) = d {
+        crate::approvals::announce_decided(&app, &tenant.id, &r.approval, &d, true, &by_whom).await;
+    }
+    Ok(Json(json!({"approval": r.approval, "enrolled": k.id})))
 }
 
 #[derive(Deserialize)]
@@ -379,32 +488,12 @@ pub async fn post_stepup(State(app): State<Arc<App>>, headers: HeaderMap, Json(r
     let hold = view["holdMs"].as_i64().unwrap_or(0);
     let expires =
         crate::stepup::record(&app.db, &tenant.id, &r.approval, &r.person, &by, hold).await.map_err(internal)?;
-    // Enrolling one of their own approver keys: the passkey on this very request is the whole approval (nothing more
-    // to click, from a phone's sign-in sheet), so it's decided here as theirs.
+    // Enrolling one of their own approver keys: the page asks them next whether the fingerprints match
+    // (`post_enrol_confirm`); the passkey alone enrols nothing.
     let verb = view["verb"].as_str().unwrap_or_default().to_string();
     let to = view["to"].as_str().unwrap_or_default().to_string();
-    if let Some((key, key_handle)) = crate::approvers::enrols(&verb, &to)
-        && key_handle == handle
-        && view["status"] == "pending"
-    {
-        let entry = crate::audit::Entry {
-            decision: "approved".into(),
-            subject: format!("{person} (passkey at signin:{by})"),
-            verb: "approve".into(),
-            target: r.approval.clone(),
-            reason: format!("{} may enroll {to} (confirmed with a passkey)", view["from"].as_str().unwrap_or("?")),
-        };
-        app.audit.record(&app.db, &tenant.id, entry).await.map_err(internal)?;
-        let by_whom = format!("{person} (passkey)");
-        if let Some(d) =
-            crate::approvals::decide(&app.db, &tenant.id, &r.approval, true, None, &by_whom).await.map_err(internal)?
-        {
-            crate::approvers::activate(&app.db, &tenant.id, &key, Some(&r.person)).await.map_err(internal)?;
-            crate::approvals::announce_decided(&app, &tenant.id, &r.approval, &d, true, &by_whom).await;
-            return Ok(Json(json!({"approval": r.approval, "person": person, "expiresAt": expires, "enrolled": key})));
-        }
-    }
-    Ok(Json(json!({"approval": r.approval, "person": person, "expiresAt": expires})))
+    let confirm = crate::approvers::enrols(&verb, &to).filter(|(_, h)| *h == handle).map(|_| "enrol");
+    Ok(Json(json!({"approval": r.approval, "person": person, "expiresAt": expires, "confirm": confirm})))
 }
 
 #[derive(Deserialize)]
@@ -640,40 +729,67 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(logged, 1);
-        // A step-up on enrolling one's own approver key is the whole approval: the key is active at once. Another
-        // admin's step-up on it only records the step-up (and can't approve it either).
-        let key = |id: &str| {
+        // Enrolling one's own approver key: the passkey alone enrols nothing. The page then asks whether the
+        // fingerprints match, and only "they match", after a step-up of theirs on that request, activates it.
+        let now = crate::db::now_ms();
+        for id in ["apk_1", "apk_2", "apk_3"] {
             sqlx::query(
                 "INSERT INTO approver_keys (tenant, id, handle, name, node, sign_key, read_key, status, request, created_at)
-                 VALUES ('default', ?, 'a', 'phone', 'device', 'x', 'y', 'pending', ?, 0)",
+                 VALUES ('default', ?, 'a', 'phone', 'device', 'x', 'y', 'pending', ?, ?)",
             )
             .bind(id)
             .bind(format!("ap_{id}"))
-        };
-        let request = |id: &str| {
+            .bind(now)
+            .execute(&app.db)
+            .await
+            .unwrap();
             sqlx::query(
                 "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail)
                  VALUES ('default', ?, 'person:a', 'enroll', ?, 'pending', 0, 0, 'enrol')",
             )
             .bind(format!("ap_{id}"))
             .bind(format!("approver:a/{id}"))
-        };
-        for id in ["apk_1", "apk_2"] {
-            key(id).execute(&app.db).await.unwrap();
-            request(id).execute(&app.db).await.unwrap();
+            .execute(&app.db)
+            .await
+            .unwrap();
         }
         let c = join("c", "admin").await;
         let step_on = |person: &str, id: &str| {
             Json(StepupRequest { tenant: "default".into(), person: person.into(), approval: format!("ap_{id}") })
         };
-        let Json(other) = post_stepup(State(app.clone()), h.clone(), step_on(&c, "apk_2")).await.unwrap();
-        assert!(other.get("enrolled").is_none());
-        let Json(own) = post_stepup(State(app.clone()), h.clone(), step_on(&a, "apk_1")).await.unwrap();
-        assert_eq!(own["enrolled"], "apk_1");
+        let confirm = |person: &str, id: &str, matches: bool| {
+            Json(EnrolConfirm {
+                tenant: "default".into(),
+                person: person.into(),
+                approval: format!("ap_{id}"),
+                matches,
+            })
+        };
         let status = |id: &'static str| {
             sqlx::query_scalar::<_, String>("SELECT status FROM approver_keys WHERE id = ?").bind(id).fetch_one(&app.db)
         };
+        // The page shows the key's name and fingerprints.
+        let Json(v) = post_approval_view(State(app.clone()), h.clone(), view("default", "ap_apk_1")).await.unwrap();
+        assert_eq!(v["approverKey"]["name"], "phone");
+        // Not without a step-up first, and never someone else's key.
+        let e = post_enrol_confirm(State(app.clone()), h.clone(), confirm(&a, "apk_1", true)).await.unwrap_err();
+        assert!(e.1.contains("passkey"), "{}", e.1);
+        let Json(other) = post_stepup(State(app.clone()), h.clone(), step_on(&c, "apk_1")).await.unwrap();
+        assert!(other["confirm"].is_null(), "another admin's step-up asks nothing more");
+        assert!(post_enrol_confirm(State(app.clone()), h.clone(), confirm(&c, "apk_1", true)).await.is_err());
+        let Json(own) = post_stepup(State(app.clone()), h.clone(), step_on(&a, "apk_1")).await.unwrap();
+        assert_eq!(own["confirm"], "enrol");
+        assert_eq!(status("apk_1").await.unwrap(), "pending", "the passkey alone enrols nothing");
+        let Json(ok) = post_enrol_confirm(State(app.clone()), h.clone(), confirm(&a, "apk_1", true)).await.unwrap();
+        assert_eq!(ok["enrolled"], "apk_1");
         assert_eq!(status("apk_1").await.unwrap(), "active");
-        assert_eq!(status("apk_2").await.unwrap(), "pending");
+        // "They don't match" refuses it and removes the key.
+        let _ = post_enrol_confirm(State(app.clone()), h.clone(), confirm(&a, "apk_2", false)).await.unwrap();
+        assert_eq!(status("apk_2").await.unwrap(), "removed");
+        // A lapsed key isn't activated, even with a step-up.
+        sqlx::query("UPDATE approver_keys SET created_at = 0 WHERE id = 'apk_3'").execute(&app.db).await.unwrap();
+        let _ = post_stepup(State(app.clone()), h.clone(), step_on(&a, "apk_3")).await.unwrap();
+        let e = post_enrol_confirm(State(app.clone()), h.clone(), confirm(&a, "apk_3", true)).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT, "{}", e.1);
     }
 }

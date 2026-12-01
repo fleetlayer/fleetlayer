@@ -275,14 +275,36 @@ async fn ask_source(home: &Path, req: &Value) -> Result<Value, String> {
     serde_json::from_str(&line).map_err(|e| format!("the source's answer: {e}"))
 }
 
+/// Why this server mustn't answer, when the node in front of it doesn't put every `reveal` call to the person: the
+/// tool needs `check_calls: true` and `always_ask: [reveal]`, which the node passes as `FLEETLAYER_ALWAYS_ASK`. Without
+/// them a call would reach the source with nobody having approved it.
+pub fn ungated(always_ask: Option<&str>) -> Option<String> {
+    let gated = always_ask.is_some_and(|v| v.split(',').any(|t| t.trim() == TOOL));
+    (!gated).then(|| {
+        "this node shares 1Password's reveal without putting each call to the person: its tools: entry needs \
+         check_calls: true and always_ask: [reveal] (docs/plugins/1password.md, \"Ask each time\")"
+            .to_string()
+    })
+}
+
 /// `fleetlayer-1password reveal --caller <tab>@<node>`: the MCP server the node runs for each connection.
 pub async fn serve(caller: &str) {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    let refusal = ungated(std::env::var("FLEETLAYER_ALWAYS_ASK").ok().as_deref());
+    if let Some(r) = &refusal {
+        tracing::error!("{r}");
+    }
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut out = tokio::io::stdout();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        if let Some(a) = handle(&home, caller, &msg).await
+        let answer = match &refusal {
+            Some(r) if msg["method"] == "tools/call" => msg.get("id").map(|id| {
+                json!({"jsonrpc": "2.0", "id": id, "result": {"isError": true, "content": [{"type": "text", "text": r}]}})
+            }),
+            _ => handle(&home, caller, &msg).await,
+        };
+        if let Some(a) = answer
             && out.write_all(format!("{a}\n").as_bytes()).await.and(out.flush().await).is_err()
         {
             return;
@@ -328,6 +350,15 @@ mod tests {
         d.command = vec![];
         assert!(check(&d, "infra@mac", &asks()).is_err(), "a command");
         assert!(check(&a, "nobody", &asks()).is_err());
+    }
+
+    #[test]
+    fn it_answers_only_behind_a_gate_that_always_asks() {
+        assert!(ungated(None).is_some(), "no gate");
+        assert!(ungated(Some("")).is_some(), "a gate that asks only by policy");
+        assert!(ungated(Some("execute")).is_some());
+        assert!(ungated(Some("execute, reveal")).is_none());
+        assert!(ungated(Some("reveal")).is_none());
     }
 
     #[test]

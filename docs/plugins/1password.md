@@ -128,6 +128,10 @@ How it works:
   like any delivered secret.
 - **Every request and every answer is in the audit log.** The source also keeps `reveals.log` in its state folder:
   when, which session, which references, the reason, the command and the outcome. Values never appear there.
+- **The command and the reason are the agent's stated purpose, not a lock.** You see them, they're in the audit log,
+  and an approval covers exactly that request. But once the values reach the agent's machine, nothing stops the
+  agent using them for something else. Grant `ask:` items to a role whose agents you'd trust with them for the
+  length of a run, and rotate an item if a run looks wrong afterwards.
 
 On the source's node, share the tool and turn the gate on:
 
@@ -145,19 +149,21 @@ tools:
 
 The plugin needs the `sync.publish` grant, which it has already for bundles. `always_ask` puts every call to you even
 under a policy that allows it, so 'ask each time' never depends on an `ask:` rule. A `deny:` rule still refuses it.
-Each approval is for that run only (`once`), unless an `ask:` rule gives a hold:
+Without `check_calls: true` and `always_ask: [reveal]`, the `reveal` server refuses every call, so a
+misconfiguration fails closed: the node tells it which of its tools always ask (`FLEETLAYER_ALWAYS_ASK`), and no
+caller can set that. Each approval is for that one call (`once`), unless an `ask:` rule gives a hold:
 
 ```yaml
 ask:
   - who: "*"
     can: call
     to: "tool:1password/reveal/*@secrets"
-    for: once        # or 10m: the same session, the same references, for ten minutes
+    for: once        # or 10m: the same call again, for ten minutes
 ```
 
-`for: once` binds the approval to that run's exact references, command and reason. A longer hold remembers your yes
-for that session and that set of references only: a session asking for a different set, or another session asking,
-asks you again.
+An approval, held or not, covers exactly the call you saw: the same session, references, command, folder and reason.
+A call that differs in any of them is a request of its own, even while the first one waits. A hold (`for: 10m`) only
+saves you approving the identical run twice, such as a script that retries.
 
 ## Approving it, and who may read what
 

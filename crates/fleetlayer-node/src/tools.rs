@@ -25,6 +25,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fleetlayer_protocol::link::{self as l, ToolOpen, ToolOpened, ToolServe};
+
+/// The environment variable a shared MCP server started by the node finds its `always_ask:` tools in (comma-separated;
+/// empty when the gate is off or names none).
+pub const ALWAYS_ASK_ENV: &str = "FLEETLAYER_ALWAYS_ASK";
 use fleetlayer_protocol::rpc::RpcError;
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -1511,6 +1515,11 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
             .map_err(|e| RpcError::refused(format!("{} can't start: reading {}: {e}", tool.name, file.display())))?;
         env.insert(var.clone(), value.trim().to_string());
     }
+    // Which of its tools the gate puts to the person on every call, so a server that must never answer without an
+    // approval (the 1Password plugin's `reveal`) can refuse to run without one. Set by the node, always, over anything
+    // inherited: no caller reaches a server's environment.
+    let always_ask = if tool.check_calls { tool.always_ask.join(",") } else { String::new() };
+    env.insert(ALWAYS_ASK_ENV.into(), always_ask);
     let cwd = match &tool.cwd {
         Some(c) => expand(&node, c),
         None => node.home.join(".local/state/fleetlayer/tools").join(&tool.name),

@@ -82,8 +82,6 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::ROLE_ACTIVATE, None),
     (m::ROLE_DEACTIVATE, None),
     (m::ROLE_WINDOWS, None),
-    // Always the person's: files a request only they can approve, with their passkey (`approvers.rs`).
-    (m::APPROVER_ENROLL, None),
     (m::WINDOW_CLOSED, None),
     // Only the endpoints the caller may `read` (`endpoint:<label>`).
     (m::ENDPOINTS, Some("read")),
@@ -757,9 +755,10 @@ async fn decide_in(
             }
             let mut held = crate::policy::approval_target(target);
             // `for: once` on a tool call: approved for exactly these arguments. A start is always approved for exactly
-            // what it starts (its folder, model, prompt...), however long the approval holds.
+            // what it starts (its folder, model, prompt...), however long the approval holds, and so is a call that
+            // always asks: a request and a hold are for its arguments alone, never shared with a call that differs.
             if let Some(c) = call
-                && (hold == crate::policy::ONCE || verb == "start")
+                && (hold == crate::policy::ONCE || verb == "start" || forced)
             {
                 held = format!("{held}#{}", c.args_hash);
             }
@@ -1671,7 +1670,7 @@ mod tests {
         assert_eq!(ask(call("h2", true)).await.unwrap().decision, "pending", "other arguments ask again");
         assert_eq!(ask(call("h1", true)).await.unwrap().decision, "allowed");
         assert_eq!(ask(call("h1", true)).await.unwrap().decision, "pending", "once: spent");
-        // An `ask:` rule's hold applies: the same set for ten minutes.
+        // An `ask:` rule's hold applies, to the same arguments only.
         store(
             &app.db,
             "default",
@@ -1680,8 +1679,15 @@ mod tests {
         .await
         .unwrap();
         let d = ask(call("h3", true)).await.unwrap();
-        crate::approvals::decide(&app.db, "default", &d.approval.unwrap(), true, None, "admin").await.unwrap();
-        assert_eq!(ask(call("h4", true)).await.unwrap().decision, "allowed", "held for the set, not the arguments");
+        let first = d.approval.unwrap();
+        // A different call meanwhile is its own request, never the first one's.
+        let other = ask(call("h4", true)).await.unwrap();
+        assert_eq!(other.decision, "pending");
+        assert_ne!(other.approval.as_deref(), Some(first.as_str()));
+        crate::approvals::decide(&app.db, "default", &first, true, None, "admin").await.unwrap();
+        assert_eq!(ask(call("h3", true)).await.unwrap().decision, "allowed");
+        assert_eq!(ask(call("h3", true)).await.unwrap().decision, "allowed", "held ten minutes for those arguments");
+        assert_eq!(ask(call("h4", true)).await.unwrap().decision, "pending", "not for other arguments");
         store(
             &app.db,
             "default",
