@@ -26,6 +26,20 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`chat: off` in a page's frontmatter** (`<meta name="fleetlayer-chat" content="off">` in a mock-up) says it has no
+  chat on purpose, so the page no longer lists "Nobody can chat about this page" as a problem.
+- **Tag a person in a page's chat.** A message that starts with `@david` is for David: he's told (by a Slack direct
+  message, with the Slack plugin's new `mentions: true`), and the agent never gets it. A mention further in reaches the
+  agent as usual and tells the person too, and an agent can tag its person in a reply. Only someone who may read the
+  page is told; for anyone else the chat offers **Share it with …**. Everyone who reads a page now sees its chat and
+  can tag people; asking the agent still needs `attach` or a page shared for asking. New: `POST /v1/mentions`,
+  `person.mentioned` on the `people` channel (the control plane's own; only plugins subscribe), `mention.delivered` on
+  `mentions`, and the Slack scopes `im:write` and
+  `users:read.email` (add them and reinstall an existing app). ([Pages](plugins/pages.md#chat), [Events](events.md#mentions-people))
+- **A teammate can ask a shared page's agent for changes.** Sharing a page with someone now has a tick, "Can ask this
+  page's agent for changes: it acts with your agent's access" (`fleetlayer pages share … --chat`): they chat with the
+  page's agent through that page, named in what it reads, and it does the work with the sharer's agent. Without the
+  tick a share gives reading only, as before. ([Pages](plugins/pages.md#sharing-a-page-with-people))
 - **Codex's and pi's accounts in the usage views.** Codex's plugin publishes its account's 5-hour and weekly limits
   (`codex.usage`, the same shape as Claude's) and the token counts of its threads (`codex.tokens`); pi's publishes
   its sessions' token counts and cost per provider and model (`pi.tokens`). **Read before upgrading:** add

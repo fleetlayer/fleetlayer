@@ -1438,6 +1438,10 @@ pub struct PostSay {
     #[serde(default)]
     #[allow(dead_code)]
     from: Option<String>,
+    /// From the pages service (its speak token): the page whose chat it was written in, `page:<space>/<folder>`. A
+    /// person the page was shared with for asking may then say it to the session the page names (`shares::chat_opens`).
+    #[serde(default)]
+    page: Option<String>,
     /// From a device: the device's own ID for this message. A repeat with the same ID is never typed twice.
     #[serde(default, rename = "messageId")]
     message_id: Option<String>,
@@ -1561,6 +1565,11 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
     // drops this request, but the say carries on at the node, so its outcome is still recorded (the audit's "carried
     // out" or "failed", and the message ID's state) and a repeat of the same ID gets it.
     let via = say_via(&app, &headers).await;
+    // Only the pages service's speak token speaks for a page's chat.
+    let page = match crate::shares::speak_token(&app, &headers).await? {
+        Some(_) => s.page.clone().filter(|p| crate::shares::shareable(p)),
+        None => None,
+    };
     let (app2, to, text, images) = (app.clone(), s.to.clone(), s.text.clone(), s.images);
     let task = tokio::spawn(async move {
         // The node keeps a message's ID with what a say left in the box: one person's IDs never meet another's.
@@ -1574,6 +1583,7 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
             node_id.as_deref(),
             images,
             via.as_deref(),
+            page.as_deref(),
         )
         .await;
         if let Some(id) = id
@@ -2136,6 +2146,7 @@ mod tests {
             to: "review@laptop".into(),
             text: "hi".into(),
             from: Some("a page".into()),
+            page: None,
             message_id: None,
             if_status_changed_at: None,
         });

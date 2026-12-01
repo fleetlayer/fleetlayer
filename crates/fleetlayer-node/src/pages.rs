@@ -118,6 +118,7 @@ pub async fn share(node: &Node, p: Value, caller: String) -> Result<Value, RpcEr
         until: s("until"),
         caller,
         justification: s("why"),
+        chat: p["chat"].as_bool().unwrap_or(false),
     };
     let peer = node
         .link

@@ -268,6 +268,9 @@ fn figure(img: &Img, class: &str) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Front {
     pub session: Option<String>,
+    /// `chat: off` (`<meta name="fleetlayer-chat" content="off">`): the page has no chat, on purpose, so saying it
+    /// names no session isn't a problem.
+    pub chat_off: bool,
 }
 
 /// The frontmatter at the top of a Markdown file (`---` lines around `key: value` lines), and where the body starts.
@@ -291,8 +294,10 @@ pub fn split_front(src: &str) -> (Front, usize) {
         if let Some((k, v)) = t.split_once(':') {
             let v = v.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string();
             let v = Some(v).filter(|v| !v.is_empty());
-            if k.trim() == "session" {
-                front.session = v;
+            match k.trim() {
+                "session" => front.session = v,
+                "chat" => front.chat_off = matches!(v.as_deref(), Some("off" | "false" | "no")),
+                _ => {}
             }
         }
     }
@@ -784,12 +789,13 @@ pub fn html(src: &str, space: &Path, page: &Path) -> Rendered {
             Dest::Refused => problems.push(Problem::new(format!("The mock-up refers to {r}, which isn't allowed."))),
         }
     }
-    let front = meta_named(src, "fleetlayer-session")
+    let mut front = meta_named(src, "fleetlayer-session")
         .map(|v| {
             let mut w = v.split_whitespace();
-            Front { session: w.next().map(str::to_string) }
+            Front { session: w.next().map(str::to_string), chat_off: false }
         })
         .unwrap_or_default();
+    front.chat_off = meta_named(src, "fleetlayer-chat").is_some_and(|v| matches!(v.trim(), "off" | "false" | "no"));
     Rendered { kind: Kind::Html, title, summary: meta_description(src), body: String::new(), problems, front }
 }
 

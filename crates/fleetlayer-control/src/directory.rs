@@ -43,7 +43,7 @@ pub struct Fleet {
 }
 
 /// The node a subject or target is on: the part after the last `@` (`tool:browser@laptop` is on `laptop`).
-fn node_of(name: &str) -> Option<&str> {
+pub fn node_of(name: &str) -> Option<&str> {
     if is_tenant_thing(name) {
         return None;
     }

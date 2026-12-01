@@ -20,6 +20,7 @@ mod handoffs;
 mod hooks;
 mod link;
 mod me;
+mod mentions;
 mod pages;
 mod parents;
 mod people;
@@ -1738,6 +1739,7 @@ async fn serve(
         .route("/v1/sessions/act", axum::routing::post(api::post_session_act))
         .route("/v1/sessions/say", axum::routing::post(api::post_say))
         .route("/v1/shares", axum::routing::get(shares::get).post(shares::post))
+        .route("/v1/mentions", axum::routing::post(mentions::post))
         .route("/v1/shares/people", axum::routing::get(shares::get_people))
         .route("/v1/shares/hosted", axum::routing::get(shares::get_hosted))
         .route("/v1/shares/{id}/end", axum::routing::post(shares::post_end))

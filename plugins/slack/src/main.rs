@@ -13,6 +13,7 @@ mod config;
 #[cfg(test)]
 mod fake_slack;
 mod mcp;
+mod mentions;
 mod render;
 mod route;
 mod socket;
@@ -110,6 +111,8 @@ pub fn create_link(m: &Value) -> String {
 #[derive(Default)]
 struct Plugin {
     started: Mutex<bool>,
+    /// Set once started, when `mentions: true`: what telling people of their mentions needs.
+    mentions: Mutex<Option<(Arc<Shared>, Peer)>>,
 }
 
 struct Shim(Arc<Plugin>);
@@ -156,7 +159,7 @@ async fn status_loop(shared: Arc<Shared>, peer: Peer) {
     }
 }
 
-fn start(cfg: Config, node: &NodeMeta, peer: Peer) -> Result<(), RpcError> {
+fn start(cfg: Config, node: &NodeMeta, peer: Peer) -> Result<Arc<Shared>, RpcError> {
     let convs = cfg.check().map_err(|e| RpcError::invalid_params(format!("the slack plugin's config: {e}")))?;
     let tool = cfg.tool.as_ref().map(|t| format!("{t}@{}", node.node));
     let shared = Arc::new(Shared::new(cfg, convs, PathBuf::from(&node.home), tool));
@@ -180,8 +183,11 @@ fn start(cfg: Config, node: &NodeMeta, peer: Peer) -> Result<(), RpcError> {
         }));
     }
     tokio::spawn(bot::send_loop(shared.clone(), Arc::new(ViaNode(peer.clone()))));
-    tokio::spawn(status_loop(shared, peer));
-    Ok(())
+    if shared.cfg.mentions {
+        tokio::spawn(mentions::subscribe(peer.clone()));
+    }
+    tokio::spawn(status_loop(shared.clone(), peer));
+    Ok(shared)
 }
 
 #[async_trait]
@@ -197,7 +203,10 @@ impl Handler for Shim {
                     .map_err(|e| RpcError::invalid_params(format!("the slack plugin's config: {e}")))?;
                 let mut started = self.0.started.lock().await;
                 if !*started {
-                    start(cfg, &node, peer.clone())?;
+                    let shared = start(cfg, &node, peer.clone())?;
+                    if shared.cfg.mentions {
+                        *self.0.mentions.lock().await = Some((shared, peer.clone()));
+                    }
                     *started = true;
                 }
                 let roles = Roles { event_source: Some(json!({"source": "slack"})), ..Default::default() };
@@ -217,6 +226,20 @@ impl Handler for Shim {
                 })
             }
             ext::method::PING => Ok(json!({})),
+            // Answered at once (the node waits 5 seconds); the message goes in the background, and how it went is
+            // published (`mention.delivered`).
+            ext::method::EVENT_DELIVER => {
+                // Only the control plane's own mentions: nothing else publishes on `people`, and nothing else is taken.
+                if p["event"]["kind"] == "person.mentioned"
+                    && p["event"]["channel"] == mentions::CHANNEL
+                    && p["source"] == mentions::SOURCE
+                    && let Some((shared, peer)) = self.0.mentions.lock().await.clone()
+                {
+                    let event = p["event"].clone();
+                    tokio::spawn(async move { mentions::deliver(&shared, &peer, &event).await });
+                }
+                Ok(json!({}))
+            }
             _ => Err(RpcError::method_not_found(method)),
         }
     }
@@ -347,10 +370,19 @@ mod tests {
         assert!(m["features"].get("agent_view").is_none() && m["features"].get("assistant_view").is_none());
         let scopes: Vec<&str> =
             m["oauth_config"]["scopes"]["bot"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
-        for s in ["app_mentions:read", "chat:write", "channels:history", "im:history", "users:read"] {
+        // im:write and users:read.email tell a person of a mention in a direct message (`mentions.rs`).
+        for s in [
+            "app_mentions:read",
+            "chat:write",
+            "channels:history",
+            "im:history",
+            "users:read",
+            "im:write",
+            "users:read.email",
+        ] {
             assert!(scopes.contains(&s), "{s}");
         }
-        for s in ["users:read.email", "files:read", "search:read.public", "channels:manage", "chat:write.public"] {
+        for s in ["files:read", "search:read.public", "channels:manage", "chat:write.public"] {
             assert!(!scopes.contains(&s), "{s} isn't used");
         }
         let named = manifest(Some("Acme Agents")).unwrap();

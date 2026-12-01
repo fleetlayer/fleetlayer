@@ -441,7 +441,7 @@ pub async fn say_as_person(
     id: Option<&str>,
     images: Vec<l::SayImage>,
 ) -> Result<l::SessionActed, RpcError> {
-    say_as_person_via(app, tenant, person, to, text, id, images, None).await
+    say_as_person_via(app, tenant, person, to, text, id, images, None, None).await
 }
 
 /// [`say_as_person`], saying where the person wrote it (`via`: `the Fleetlayer app`, `a page's chat: <space>/<folder>`,
@@ -458,8 +458,20 @@ pub async fn say_as_person_via(
     id: Option<&str>,
     images: Vec<l::SayImage>,
     via: Option<&str>,
+    page: Option<&str>,
 ) -> Result<l::SessionActed, RpcError> {
     let text = l::sayable_with(text, images.len()).map_err(RpcError::invalid_params)?;
+    // Through a page's chat (the pages service names the page): someone the page was shared with for asking may say
+    // this when their own access wouldn't let them (`shares::chat_opens`).
+    let mut grant = None;
+    if let (Some(page), Some((session, node))) = (page, split_target(to)) {
+        let target = format!("{session}@{node}");
+        if crate::shares::only_by_default(app, tenant, person, "attach", &target).await?
+            && !crate::authz::denied_under_any_name(app, tenant, person, "attach", &target).await
+        {
+            grant = crate::shares::chat_opens(app, tenant, person, page, &target).await.map_err(RpcError::internal)?;
+        }
+    }
     let named = match split_target(to) {
         Some((_, node)) => speaker_line(app, tenant, person, node, via).await?.map(|s| (node, s)),
         None => None,
@@ -483,7 +495,7 @@ pub async fn say_as_person_via(
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
     let action = l::SessionAction::Say { text, id: id.map(str::to_string), images };
-    act_as(app, tenant, person, session, node, action, None, true).await
+    act_as_with(app, tenant, person, session, node, action, None, true, grant).await
 }
 
 /// The longest name in a speaker line, in characters.
@@ -706,9 +718,26 @@ async fn act_as(
     caller: &str,
     session: &str,
     node: &str,
+    action: l::SessionAction,
+    why: Option<&str>,
+    person: bool,
+) -> Result<l::SessionActed, RpcError> {
+    act_as_with(app, tenant, caller, session, node, action, why, person, None).await
+}
+
+/// [`act_as`], with `grant`: why a person's say is allowed though their own access isn't enough (a share's
+/// `chat_opens`), in place of the access check and recorded with what's typed.
+#[allow(clippy::too_many_arguments)]
+async fn act_as_with(
+    app: &App,
+    tenant: &str,
+    caller: &str,
+    session: &str,
+    node: &str,
     mut action: l::SessionAction,
     why: Option<&str>,
     person: bool,
+    grant: Option<String>,
 ) -> Result<l::SessionActed, RpcError> {
     let target = format!("{session}@{node}");
     let verb = if person { action.person_verb() } else { action.verb() };
@@ -727,6 +756,7 @@ async fn act_as(
             };
             check_bound(app, tenant, caller, verb, &target, key, &detail, why).await?
         }
+        l::SessionAction::Say { .. } if grant.is_some() => {}
         _ => crate::authz::check_why(app, tenant, caller, verb, &target, why).await?,
     }
     // A say's pictures, looked at only now: the person may say this here and is within their rate.
@@ -771,7 +801,11 @@ async fn act_as(
         reason,
     };
     if let Some(t) = &typed {
-        app.audit.record(&app.db, tenant, record(format!("typing: {t}"))).await.map_err(|e| {
+        let reason = match &grant {
+            Some(g) => format!("typing: {t}; allowed {g}"),
+            None => format!("typing: {t}"),
+        };
+        app.audit.record(&app.db, tenant, record(reason)).await.map_err(|e| {
             tracing::error!("the audit log can't be written, so nothing is typed into {target}: {e}");
             RpcError::refused("the control plane's audit log can't be written now, so nothing is typed")
         })?;
@@ -1118,8 +1152,8 @@ pub fn render_event(e: &Event, source: &str) -> String {
 }
 
 /// Channels only the control plane publishes on: what a session's status is (`session.status`) and what access control
-/// decided (`access`). A node, a plugin or a webhook that publishes there could forge them.
-pub const OWN_CHANNELS: &[&str] = &[crate::status::CHANNEL, "access", crate::usage::CHANNEL];
+/// decided (`access`), usage and mentions (`people`). A node, a plugin or a webhook that publishes there could forge them.
+pub const OWN_CHANNELS: &[&str] = &[crate::status::CHANNEL, "access", crate::usage::CHANNEL, crate::mentions::CHANNEL];
 
 /// Refuse an event from outside the control plane on one of its own channels.
 pub fn outside_publish_allowed(channel: &str) -> Result<(), RpcError> {
@@ -1976,6 +2010,7 @@ mod tests {
                 None,
                 vec![],
                 Some("the Fleetlayer app"),
+                None,
             )
             .await
             .unwrap();
@@ -1988,6 +2023,7 @@ mod tests {
                 None,
                 vec![],
                 Some("dash\nboard"),
+                None,
             )
             .await
             .unwrap();
@@ -2009,11 +2045,91 @@ mod tests {
             )
             .await
             .unwrap();
-            say_as_person_via(&app, "default", "person:nathan", "review@home", "now named", None, vec![], None)
+            say_as_person_via(&app, "default", "person:nathan", "review@home", "now named", None, vec![], None, None)
                 .await
                 .unwrap();
             let served = home.served.lock().await.clone();
             assert_eq!(served[2]["text"], "From Nathan B: now named");
+        }
+
+        /// Someone a page was shared with for asking (a `chat` share) may say something to the page's session through
+        /// the page's chat only, named, while the sharer may still share the page and attach to the session.
+        #[tokio::test]
+        async fn a_chat_share_lets_someone_ask_a_pages_agent_through_its_chat() {
+            let (app, home) = fleet().await;
+            let mut ids = vec![];
+            for handle in ["nathan", "dana"] {
+                let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+                let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+                let who = crate::people::Redeemer::New { display_name: handle };
+                ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+            }
+            let owner = crate::people::Owner::Person(ids[0].clone());
+            crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            let policy = "version: 2\ndefault: allow\nask: []\nowners:\n  \"page:nathan/*\": person:nathan\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            let page = "page:nathan/2026-12-01-qa";
+            let say = |page: Option<&'static str>| {
+                let app = &app;
+                async move {
+                    say_as_person_via(
+                        app,
+                        "default",
+                        "person:dana",
+                        "review@home",
+                        "fix the header",
+                        None,
+                        vec![],
+                        Some("a page's chat"),
+                        page,
+                    )
+                    .await
+                }
+            };
+            assert!(say(Some(page)).await.is_err(), "no share yet");
+            let shared = crate::shares::create(&app, "default", &ids[0], "dana", page, None, None, None).await.unwrap();
+            assert!(matches!(shared, crate::shares::Shared::Done(_)));
+            assert!(say(Some(page)).await.is_err(), "a share for reading only");
+            crate::shares::create(&app, "default", &ids[0], "dana", page, None, None, Some("review@home"))
+                .await
+                .unwrap();
+            say(Some(page)).await.unwrap();
+            assert!(say(None).await.is_err(), "only through the page's chat");
+            assert!(say(Some("page:nathan/2026-12-01-other")).await.is_err(), "only that page");
+            // A rule about the teammate still decides: a share only fills the gap no rule decides.
+            let deny_dana = format!("{policy}deny:\n  - {{ who: person:dana, can: attach, to: review@home }}\n");
+            crate::authz::store(&app.db, "default", &deny_dana).await.unwrap();
+            assert!(say(Some(page)).await.is_err(), "an explicit deny on the teammate beats a chat share");
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            // A deny under another of the session's names (its ID) holds too.
+            crate::db::replace_sessions(
+                &app.db,
+                "default",
+                "home",
+                &[json!({"sessionId": "s-review", "manager": "herdr", "meta": {"tab": "review", "running": true}})],
+            )
+            .await
+            .unwrap();
+            let by_id = format!("{policy}deny:\n  - {{ who: person:dana, can: attach, to: s-review@home }}\n");
+            crate::authz::store(&app.db, "default", &by_id).await.unwrap();
+            assert!(say(Some(page)).await.is_err(), "a deny under the session's ID");
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            // Only for the session it was made for.
+            crate::shares::create(&app, "default", &ids[0], "dana", page, None, None, Some("other@home"))
+                .await
+                .unwrap();
+            assert!(say(Some(page)).await.is_err(), "a share made for another session");
+            crate::shares::create(&app, "default", &ids[0], "dana", page, None, None, Some("review@home"))
+                .await
+                .unwrap();
+            let served = home.served.lock().await.clone();
+            assert_eq!(served.len(), 1);
+            assert_eq!(served[0]["text"], "From dana (a page's chat): fix the header");
+            // The sharer may no longer attach to the session: nor may the person they shared with.
+            crate::people::node_owner(&app.db, "home", None, "admin", "default").await.unwrap();
+            let deny = format!("{policy}deny:\n  - {{ who: person:nathan, can: attach, to: review@home }}\n");
+            crate::authz::store(&app.db, "default", &deny).await.unwrap();
+            assert!(say(Some(page)).await.is_err());
         }
 
         #[test]

@@ -194,10 +194,16 @@ pub struct Message {
     /// The line that's said (built when it's sent). Never shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+    /// A person's message to people: it started with `@handle`s, so it's never said to the session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to_people: Vec<String>,
+    /// What became of telling the people it mentions (the control plane's `results`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<Value>,
 }
 
 impl Message {
-    /// What a browser or an agent sees: without the person's ID or the line that was said.
+    /// What a browser sees: without the person's ID or the line that was said.
     pub fn shown(&self) -> Value {
         let mut m = self.clone();
         m.sub = None;
@@ -205,6 +211,65 @@ impl Message {
         m.line = None;
         serde_json::to_value(m).unwrap_or_default()
     }
+
+    /// What an agent sees (`fleetlayer pages chat`): a message between people is only counted, never its words.
+    pub fn shown_to_agent(&self) -> Value {
+        if self.to_people.is_empty() {
+            return self.shown();
+        }
+        json!({"id": self.id, "at": self.at, "from": self.from, "betweenPeople": true,
+               "text": "(a message between people)"})
+    }
+}
+
+/// Whether the control plane's list of a page's shares (`GET /v1/shares?to=…`) has one for asking `session`, to the
+/// person `sub`.
+pub fn chat_share_for(v: &Value, sub: &str, session: &str) -> bool {
+    v["shares"].as_array().is_some_and(|a| {
+        a.iter().any(|s| {
+            s["with"]["id"].as_str() == Some(sub)
+                && s["chat"].as_bool() == Some(true)
+                && s["chatSession"].as_str() == Some(session)
+        })
+    })
+}
+
+/// The `@handle`s at the start of `text`: the people a message is addressed to (`@david can you look?`).
+pub fn leading_mentions(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    for word in text.split_whitespace() {
+        let Some(h) = word.strip_prefix('@') else { break };
+        let h = h.trim_end_matches([',', ':', ';', '.', '!', '?']);
+        if !mention_handle(h) {
+            break;
+        }
+        if !out.iter().any(|o| o == h) {
+            out.push(h.to_string());
+        }
+    }
+    out
+}
+
+/// Every `@handle` anywhere in `text`, each once (an email address's `@` isn't one).
+pub fn all_mentions(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for word in text.split_whitespace() {
+        let Some(i) = word.find('@') else { continue };
+        if i > 0 && word[..i].chars().last().is_some_and(|c| c.is_alphanumeric()) {
+            continue;
+        }
+        let h = word[i + 1..].trim_end_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        if mention_handle(h) && !out.iter().any(|o| o == h) {
+            out.push(h.to_string());
+        }
+    }
+    out
+}
+
+fn mention_handle(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 40
+        && h.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -318,8 +383,11 @@ impl Control {
     /// Says `text` in session `to` as the person `sub`, from a page.
     /// `message_id` is the page message's own: every try of it goes under it, so the node finishes or finds gone
     /// what an earlier try left, and never types it twice.
-    pub async fn say(&self, sub: &str, to: &str, text: &str, message_id: &str) -> Said {
-        let body = json!({"to": to, "text": text, "from": "a page", "messageId": format!("page-{message_id}")});
+    pub async fn say(&self, sub: &str, to: &str, text: &str, message_id: &str, page: &str) -> Said {
+        // The page names the session: the control plane lets someone the page was shared with for asking (a `chat`
+        // share) say this through this service only.
+        let body =
+            json!({"to": to, "text": text, "from": "a page", "page": page, "messageId": format!("page-{message_id}")});
         match self.post_raw("/v1/sessions/say", sub, &body).await {
             Ok(_) => Said::Sent,
             Err((0, e)) => Said::Later(e),
@@ -478,6 +546,9 @@ type DecisionKey = (String, String, String);
 /// Page chats: their history, the messages waiting to be said, and the sessions' statuses.
 pub struct Chat {
     pub control: Control,
+    /// The live shares with people of pages in this service's spaces (`(id, page:<space>/<folder>)`), refreshed every
+    /// minute and when one is made, so a page whose folder goes has its shares ended within seconds.
+    pub hosted: std::sync::Mutex<Vec<(String, String)>>,
     state: PathBuf,
     dir: PathBuf,
     write: tokio::sync::Mutex<()>,
@@ -521,6 +592,7 @@ impl Chat {
             write: Default::default(),
             waiting: Default::default(),
             statuses: Default::default(),
+            hosted: Default::default(),
             held: Default::default(),
             ids: std::sync::Mutex::new(ids),
             decisions: Default::default(),
@@ -626,6 +698,8 @@ impl Chat {
             sub: Some(sub),
             tenant: Some(tenant),
             line: Some(line),
+            to_people: vec![],
+            told: None,
         };
         let mm = m.clone();
         self.change(space, folder, move |h| {
@@ -671,12 +745,73 @@ impl Chat {
             sub: None,
             tenant: None,
             line: None,
+            to_people: vec![],
+            told: None,
         };
         self.change(space, folder, move |h| {
             h.messages.push(m);
             Ok(())
         })
         .await
+    }
+
+    /// A person's message to people (it starts with `@handle`s): kept in the chat, never said to the session.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn note(
+        &self,
+        space: &str,
+        folder: &str,
+        from: String,
+        text: String,
+        quote: Option<Quote>,
+        to_people: Vec<String>,
+        told: Option<Value>,
+    ) -> Result<Message, String> {
+        let m = Message {
+            id: new_id(),
+            at: now(),
+            from,
+            text,
+            quote,
+            state: Some("sent".into()),
+            error: None,
+            to: None,
+            other_agent: false,
+            outside: false,
+            sub: None,
+            tenant: None,
+            line: None,
+            to_people,
+            told,
+        };
+        let mm = m.clone();
+        self.change(space, folder, move |h| {
+            h.messages.push(mm);
+            Ok(())
+        })
+        .await?;
+        Ok(m)
+    }
+
+    /// Tell the people `to` that they were mentioned in a page's chat (`POST /v1/mentions`): as the person `sub`, or
+    /// with `from` (a session's reply) as this service. The control plane's `results`, or an error to show.
+    pub async fn tell(
+        &self,
+        sub: &str,
+        from: Option<&str>,
+        to: &[String],
+        page: &str,
+        text: &str,
+        link: Option<String>,
+    ) -> Value {
+        let mut body = json!({"to": to, "where": page, "text": text, "link": link});
+        if let Some(f) = from {
+            body["from"] = json!(f);
+        }
+        match self.control.post_as("/v1/mentions", sub, &body).await {
+            Ok(v) => v["results"].clone(),
+            Err((_, e)) => json!({"error": e}),
+        }
     }
 
     /// A problem for `/healthz` and the heartbeat while the fleet has been unreadable for a while: chats then show
@@ -877,6 +1012,15 @@ impl Chat {
     }
 
     /// Whether the person may attach to the session (and so say something in it), only looked at. Remembered a minute.
+    /// Whether the page was shared with `person` for asking its agent (a `chat` share, as the control plane lists it).
+    /// Only for `session`, the one the page names now: a share made for another session (before the page was pointed
+    /// elsewhere) doesn't let them ask this one.
+    pub async fn chat_shared(&self, person: &crate::auth::Person, space: &str, folder: &str, session: &str) -> bool {
+        let path = format!("/v1/shares?to={}", crate::web::page_query(space, folder));
+        let Ok(v) = self.control.get_as(&path, &person.sub).await else { return false };
+        chat_share_for(&v, &person.sub, session)
+    }
+
     pub async fn may_attach(
         &self,
         auth: &crate::auth::Auth,
@@ -966,7 +1110,7 @@ impl Chat {
             }
             Err(_) => return,
         }
-        match self.control.say(&sub, &to, &line, &m.id).await {
+        match self.control.say(&sub, &to, &line, &m.id, &format!("page:{space}/{folder}")).await {
             Said::Sent => {
                 let id = m.id.clone();
                 let _ = self
@@ -1040,7 +1184,7 @@ mod tests {
 
     #[test]
     fn a_page_names_a_session_by_frontmatter_or_by_its_push() {
-        let front = Front { session: Some("review@agents".into()) };
+        let front = Front { session: Some("review@agents".into()), ..Default::default() };
         let s = claimed(&front, None).unwrap();
         assert_eq!((s.tab.as_str(), s.node.as_str(), s.pushed), ("review", "agents", false));
         assert!(claimed(&Front::default(), None).is_none());

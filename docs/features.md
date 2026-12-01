@@ -11,6 +11,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Fleetlayer's messages, sessions, transcripts, watches and leases as MCP tools in every session](mcp.md)
 - [Stop an agent, see what's queued for it, and have it read your message now, from anywhere](harnesses.md#typing-ahead-stop-and-send-now)
 - [Sessions know who started them, and tell them when they're done](guides/day-to-day.md)
+- [In a session your team shares, the agent knows which of you is speaking](protocol.md)
 - [A summary of each hour of every session](plugins/summaries.md)
 - [Prompts sent to a session on a schedule](plugins/scheduler.md)
 - [Presence: agents know whether you're at your desk, away or asleep](plugins/presence.md)
@@ -44,6 +45,8 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 
 - [Pages and apps your agents publish, behind one sign-in](guides/pages.md)
 - [Chat with the agent that made a page, from inside the page](plugins/pages.md#chat)
+- [Share one page with a teammate, the rest stays private, and let them ask its agent for changes](plugins/pages.md#sharing-a-page-with-people)
+- [Tag a teammate in a page's chat: they hear about it directly, and the agent never sees it](plugins/pages.md#chat)
 - [Share one page publicly with a link, from the page](plugins/pages.md#sharing-a-page-with-a-link)
 
 ## Safety

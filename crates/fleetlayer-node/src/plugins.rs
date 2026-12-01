@@ -780,6 +780,11 @@ impl Handler for FromPlugin {
             }
             ext::method::EVENT_SUBSCRIBE | ext::method::EVENT_UNSUBSCRIBE | ext::method::EVENT_MISSED => {
                 self.grant("event.subscribe")?;
+                // Mentions carry people's addresses and words meant for them: only a notifier the operator named
+                // hears them, by this grant here and a rule naming it at the control plane.
+                if method == ext::method::EVENT_SUBSCRIBE && p["channel"] == "people" {
+                    self.grant("event.subscribe.people")?;
+                }
                 plugin_events(&self.node, self.plugin.name(), method, p).await
             }
             ext::method::SESSIONS_QUERY => {

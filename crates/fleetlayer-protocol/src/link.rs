@@ -743,6 +743,9 @@ pub struct PagesShare {
     pub caller: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
+    /// They may also ask the page's agent for changes through its chat (`add`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat: bool,
 }
 
 /// `link/pages_chat_serve` (and the plugin's `_fleetlayer.dev/pages/chat`): what reaches the pages service.

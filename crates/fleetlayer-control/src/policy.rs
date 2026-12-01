@@ -862,6 +862,16 @@ impl Compiled {
         })
     }
 
+    /// Whether an `allow` rule names `who` itself (not a pattern or a group), with `verb` and `target`: what an
+    /// operator writes to let one particular plugin do something nothing else may.
+    pub fn names_exactly(&self, who: &str, verb: &str, target: &str) -> bool {
+        self.file.allow.iter().any(|r| {
+            r.who.items().iter().any(|w| w == who)
+                && r.can.items().iter().any(|c| c == verb)
+                && r.to.as_ref().is_some_and(|t| t.items().iter().any(|x| x == target))
+        })
+    }
+
     /// The roles with `activation: window` that `name` is one of the agents of.
     pub fn window_roles(&self, name: &str) -> Vec<&str> {
         if name.starts_with("person:") {
@@ -1124,9 +1134,36 @@ pub struct Case {
     pub role: Option<String>,
     #[serde(default)]
     pub teams: Vec<String>,
+    /// For an agent (`from: <tab>@<node>`): who owns its node, `person:<handle>` or `team:<name>`, so rules about an
+    /// owner (`to: [owner]`, `owned-by:`) can be tested.
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 impl Case {
+    /// The fleet and tenant for a case about an agent whose node's owner it names.
+    fn owned(&self) -> Option<(Fleet, crate::directory::Tenant)> {
+        let owner = self.owner.as_deref()?;
+        let node = crate::directory::node_of(&self.from)?;
+        let mut t = crate::directory::Tenant { id: "test".into(), slug: "test".into(), ..Default::default() };
+        t.agents.push("*".into());
+        let mut fleet = Fleet::default();
+        let o = if let Some(h) = owner.strip_prefix("person:") {
+            t.people.insert(
+                h.into(),
+                crate::directory::Person { id: "p_owner".into(), role: "member".into(), teams: vec![] },
+            );
+            t.handles.insert("p_owner".into(), h.into());
+            crate::people::Owner::Person("p_owner".into())
+        } else {
+            let team = owner.strip_prefix("team:")?;
+            t.teams.insert(team.into(), None);
+            crate::people::Owner::Team { tenant: "test".into(), team: team.into() }
+        };
+        fleet.node_owners.insert(node.to_string(), o);
+        Some((fleet, t))
+    }
+
     /// A tenant for a case about a person: that person, with the role and teams the case gives, and every agent
     /// admitted. None for a case about agents, decided without membership.
     fn tenant(&self) -> Option<crate::directory::Tenant> {
@@ -1156,8 +1193,10 @@ pub fn run_cases(policy: &Compiled, cases: &[Case]) -> anyhow::Result<Vec<String
             "deny" => false,
             e => anyhow::bail!("expect is allow or deny (got {e})"),
         };
-        let tenant = c.tenant();
-        let fleet = Fleet::default();
+        let (fleet, tenant) = match c.owned() {
+            Some((f, t)) => (f, Some(t)),
+            None => (Fleet::default(), c.tenant()),
+        };
         let scope = tenant.as_ref().map(|tenant| Scope { fleet: &fleet, tenant });
         let d = policy.decide_in(scope, &c.from, &c.can, &c.to, c.reply)?;
         if d.allowed != want {
@@ -1570,6 +1609,20 @@ owners:
         assert!(!p.decide_in(s, "billing@laptop", "read", "service:quietdeck/c/inbox", false).unwrap().allowed);
         assert!(p.decide_in(s, "x@c-vm", "message", "y@build-vm", false).unwrap().allowed);
         assert!(!p.decide_in(s, "billing@laptop", "message", "y@build-vm", false).unwrap().allowed);
+    }
+
+    #[test]
+    fn agent_cases_can_name_their_nodes_owner() {
+        let p = Compiled::parse(
+            "version: 2\ndefault: allow\nowners:\n  \"page:nathan/*\": person:nathan\nonly:\n  - { who: \"*\", can: share, to: [owner] }\n",
+        )
+        .unwrap();
+        let cases: Vec<Case> = yaml_serde::from_str(
+            "- { from: mine@mac, owner: person:nathan, can: share, to: page:nathan/x, expect: allow }\n- { from: theirs@vm, owner: person:david, can: share, to: page:nathan/x, expect: deny }\n- { from: ci@shared, owner: team:docspring, can: share, to: page:nathan/x, expect: deny }\n",
+        )
+        .unwrap();
+        let failures = run_cases(&p, &cases).unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     #[test]

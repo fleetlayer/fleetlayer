@@ -83,8 +83,11 @@ Pages are private to the people who may read the space. To show one page to some
 it with them:
 
 ```bash
-fleetlayer pages share <space>/<folder> --with <handle> [--for 7d] --why "the QA results for their review"
+fleetlayer pages share <space>/<folder> --with <handle> [--for 7d] [--chat] --why "the QA results for their review"
 ```
+
+`--chat` also lets them ask this page's agent for changes through the page's chat, carried out with your access: add it
+only when your person says they may.
 
 They can then sign in and read that page, and nothing else in the space. Give your person the page's address to send
 them (the command doesn't message anyone). Your access rules decide whether you may: by default your person is asked
@@ -141,6 +144,9 @@ From a page: [personal/2026-11-27-signing-flow-qa, index.md line 13, under "Desk
 
   Say what changed or answer the question, nothing more: the page updates by itself, so "the page has updated" is
   noise. Markdown works; `-` reads a longer reply from stdin. Answer only in the chat they wrote in.
+- To get a person's attention (a decision only they can make, a review), name them with `@handle` in your reply: they're
+  told directly (a Slack message, say). Messages between people in the chat show to you as "(a message between
+  people)": they aren't for you.
 
 ## Keep the record
 

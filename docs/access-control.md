@@ -262,7 +262,8 @@ Someone who may `share` a page (`page:<space>/<folder>`) can open it to a person
 is shared: from the page's Share pane, or an agent with `fleetlayer pages share <space>/<folder> --with <handle>`.
 
 - **`share` is a verb like any other.** People may share what they own (`default_people: own`); an agent shares when a
-  rule allows it, and Fleetlayer's default `ask:` rules put each agent's share to its person (`for: once`, with the
+  rule allows it (to let each person's own agents share that person's pages and no one else's: `only: [{who: "*",
+  can: share, to: [owner]}]`), and Fleetlayer's default `ask:` rules put each agent's share to its person (`for: once`, with the
   page and the person in front of them). A policy with its own `ask:` list decides that for itself.
 - **A share opens `read` of that one page, and nothing else:** not the space's list (`page:<space>/*`), not another
   page, not writing.
@@ -271,7 +272,7 @@ is shared: from the page's Share pane, or an agent with `fleetlayer pages share 
   names the share (`shared with them by person:nathan (share sh_…)`).
 - **It lasts while its sharer may still share the page**, decided as their own request would be (a role's window
   that's closed ends an agent's shares), until it's ended or its `--for` runs out, and while the page's folder is
-  there: the pages service ends the shares of a folder that's gone within a minute, so a folder made again under the
+  there: the pages service ends the shares of a folder that's gone within seconds, so a folder made again under the
   same name opens to nobody. It's kept by the person's ID, so a handle given to someone else later doesn't inherit
   it. Each sharer has their own share: sharing again extends yours, never another's.
 - **Ending takes effect at once for decisions**; a page the person has open is refused at its next check, within a
@@ -280,6 +281,16 @@ is shared: from the page's Share pane, or an agent with `fleetlayer pages share 
 - **Recorded:** each share and each end is in the audit log, with the sharer's reason, and published as a
   `share.created` or `share.ended` event on the `access` channel. `fleetlayer-control shares list` shows them, `shares remove <id>`
   ends one. The sharer, the person it's shared with and anyone who may share the page can end it too.
+
+**Asking a page's agent.** A share can also let the person ask the page's agent for changes, through that page's
+chat only: the Share pane's "Can ask this page's agent for changes: it acts with your agent's access", or `fleetlayer
+pages share … --chat`. It's a `chat` share beside the `read` one. The control plane then lets that person say
+something to the page's session when the pages service sends it with its `speak` token, naming the page (the service
+decides which session a page names, as it does for chat), and only to the session the page named when it was shared.
+It fills only the gap no rule decides (a `deny`, an `only` or a `justify:` rule about the person still decides), and
+holds while the
+sharer may still share the page and attach to that session themselves, so nobody hands over more than they have.
+Ending the `read` share ends it too.
 
 Only pages for now; the store keeps any target, so other things can be shared the same way later.
 
@@ -583,7 +594,7 @@ who may connect, and the node's own `tools:` list filters by name.
 |---|---|
 | `acl apply <file> [--check]` | Make the stored policy match the file; `--check` prints the difference without applying |
 | `acl explain --from <who> --can <verb> --to <what>` | The decision in a tenant (`--tenant`), and the rules that made it |
-| `acl test <tests.yaml> --policy <file>` | Check expected decisions (`{from, can, to, expect: allow\|deny}`, with `role` and `teams` for a person) against a policy file, offline; exits non-zero on a mismatch |
+| `acl test <tests.yaml> --policy <file>` | Check expected decisions (`{from, can, to, expect: allow\|deny}`, with `role` and `teams` for a person, and `owner` (`person:<handle>` or `team:<name>`) for an agent's node, to test rules about an owner) against a policy file, offline; exits non-zero on a mismatch |
 | `acl suggest [--days 7]` | The smallest `only` rules that allow what each agent actually did, from the message log |
 | `acl log [--limit 30]` | Recent refusals, and what audit rules would have refused |
 | `role list` | Roles with windows, whether each is open, and recent windows (who asked, when it closed, nodes that haven't confirmed) |

@@ -295,6 +295,14 @@ fn name_deciders(fleet: &Fleet, who: &str, names: &[String]) -> Vec<String> {
 /// Refuse, audited, when a rule that holds under every name a session goes by refuses `who` doing `verb` to it under
 /// one of its other names (`names` after the first): a `deny` rule, a role window that's off, a version 1 rule. Allow
 /// rules and only lists are left to the decision under its canonical name.
+/// Whether a `deny` rule refuses `who` doing `verb` to the session `target` under any of the names it goes by (its
+/// ID, an old tab), as [`check_names`] checks before deciding: recorded like any refusal.
+pub async fn denied_under_any_name(app: &App, home: &str, who: &str, verb: &str, target: &str) -> bool {
+    let names = session_names(app, home, target).await;
+    let Ok(fleet) = app.authz.fleet(&app.db).await else { return true };
+    deny_under_names(app, &fleet, home, who, verb, &names, false).await.is_err()
+}
+
 async fn deny_under_names(
     app: &App,
     fleet: &Fleet,

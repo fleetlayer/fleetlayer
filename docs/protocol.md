@@ -622,7 +622,17 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   their `share` on it and audited. As a person from their device, or the pages service's `speak` token naming them;
   never a `delegate` token. With the `speak` token and no person, `GET /v1/shares/hosted?spaces=a,b` → `{shares: [{id,
   to}]}` and `POST /v1/shares/<id>/end` let the pages service end the shares of a folder that's gone ([Shares](access-control.md#shares-one-page-opened-to-one-person)). A share is
-  `{id, to, with: {id, handle, name}, by, at, until}`.
+  `{id, to, with: {id, handle, name}, by, at, until}`.. `POST /v1/shares` takes `chat: true` with `session: "<tab>@<node>"` (the page's agent) too, and a share then shows
+  `chat`: the person may also ask that session, and only it, through the page's chat (a `POST /v1/sessions/say` from the pages service's `speak` token carrying `page:
+  "page:<space>/<folder>"`, allowed while the sharer may still share the page and attach to the session).
+- `POST /v1/mentions` `{to: [handles], where: "page:<space>/<folder>", text, link?, from?}` → `{results: [{handle,
+  told, name?, reason?, shareOffer?, note?}]}`: tells each person they were mentioned there, as a person (a device, or
+  the `speak` token naming them), or with `from: "<tab>@<node>"` and the `speak` token alone, the pages service
+  relaying an agent's reply. Someone who may not read `where` isn't told (`reason`, and `shareOffer` when the speaker
+  may share it). The caller must see the page (a person's `read`, an agent's `write`); `link` is kept only from the
+  `speak` token and only when it ends with the page's own `/<space>/<folder>/`; each caller and each person mentioned
+  is rate-limited. Each one told is published as `person.mentioned` on the `people` channel ([Events](events.md)) and
+  audited
 - `POST /v1/sessions/mark` `{node, sessionId, read?, muted?}` → `{mark}`. `read: true` marks it read and `read:
   false` unread, each until the session next changes status; `muted` is for a long-running background session:
   never unread to them. With no mark, a session is unread when its status is `done` (a finished turn
@@ -997,6 +1007,8 @@ It's the subscriber itself, `plugin:<name>@<node>`, and gets each event as the e
 
 - `_fleetlayer.dev/event/subscribe` and `/unsubscribe` take `{channel, subject?}`; they need the `event.subscribe`
   grant, and the policy decides `subscribe` on `channel:<channel>` for `plugin:<name>@<node>`.
+- The channel `people` (mentions) needs the grant `event.subscribe.people` as well, and the access policy must name the
+  plugin in an `allow` rule for `subscribe` on `channel:people`, exactly ([Events](events.md#mentions-people)).
 - The node hands each event over as a `_fleetlayer.dev/event/deliver` request; answer `{}` once you've taken it. An
   error, no answer within 5 seconds, or a plugin that isn't running leaves it missed.
 - `_fleetlayer.dev/event/missed` `{channel?, all?, peek?, limit?}` answers the events it missed since it last asked,
