@@ -88,9 +88,11 @@ plugins:
   - name: pi
     command: fleetlayer-harness
     args: [pi]
+    grants: [reading.publish]   # its accounts' token counts
   - name: codex
     command: fleetlayer-harness
     args: [codex]
+    grants: [reading.publish]   # its account's usage and token counts
   - name: opencode
     command: fleetlayer-harness
     args: [opencode]
@@ -129,7 +131,8 @@ shows as waiting, to answer in the terminal. If a pi version doesn't let the ext
 still show, without choices, and the plugin's status says so. A pi started before the extension was updated takes
 neither until it restarts. It also follows what pi queues while it works (typed ahead, steered in, a follow-up),
 shown on the session until pi takes each in, and reports a prompt typed in pi's own terminal as the person's turn.
-Transcripts come from pi's own session files. pi keeps a session as a tree (going back to an earlier point with
+It publishes the token counts and cost of pi's sessions per provider and model (`pi.tokens`; pi has no rate-limit
+windows to report). Transcripts come from pi's own session files. pi keeps a session as a tree (going back to an earlier point with
 `/tree` or a fork leaves the other branch in the same file), so Fleetlayer shows the branch the session is on now, as
 pi does, with a line where it went back, and a compaction where it happened. Tested with pi 1.7
 (`@earendil-works/pi-coding-agent`; earlier releases were `@mariozechner/pi-coding-agent`), with an end-to-end check
@@ -149,7 +152,9 @@ through Codex's own API:
   delivers other sessions' messages the same way;
 - stops a running turn (Stop, `fleetlayer session interrupt`) through the daemon, so it works even for a thread no
   pane is known to show;
-- reports a prompt typed in the TUI as your turn, and hands the node Codex's own rollout as the transcript.
+- reports a prompt typed in the TUI as your turn, and hands the node Codex's own rollout as the transcript;
+- publishes the account's usage (`codex.usage`: its 5-hour and weekly windows, the plan) and its token counts
+  (`codex.tokens`), like Claude accounts' usage, for the usage views and their history.
 
 A session Fleetlayer starts is created through the daemon and opened with `codex resume <id>`, so it's tied to its
 tab from the start. One you start yourself is tied to its tab only when nothing else could be meant (one Codex pane

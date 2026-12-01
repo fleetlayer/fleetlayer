@@ -202,6 +202,9 @@ pub struct Thread {
     pub name: Option<String>,
     /// Its rollout file, as the daemon names it.
     pub path: Option<String>,
+    /// The model it runs, and its token counts so far (`thread/tokenUsage/updated`).
+    pub model: Option<String>,
+    pub tokens: Option<crate::usage::Totals>,
     pub status: Status,
     /// The turn running now, which a steer names.
     pub turn_id: Option<String>,
@@ -226,12 +229,43 @@ pub enum Change {
     Sessions,
     Prompt(String),
     Turn(String),
+    /// Usage readings to publish (`codex.usage`, `codex.tokens`).
+    Readings(Vec<fleetlayer_protocol::ext::Reading>),
+}
+
+/// How often usage readings go out while nothing changes, and at most how often a change of the rate limits does.
+const USAGE_EVERY: Duration = Duration::from_secs(5 * 60);
+const USAGE_AT_MOST: Duration = Duration::from_secs(60);
+
+/// The account the daemon runs on, and when its readings last went out.
+struct Usage {
+    /// `account/read`, and `account/rateLimits/read` (its `accountId`: none for an API key).
+    account: Value,
+    limits: Value,
+    usage_at: Option<std::time::Instant>,
+    tokens_at: Option<std::time::Instant>,
+    tokens_changed: bool,
+    since: jiff::Timestamp,
+}
+
+impl Default for Usage {
+    fn default() -> Self {
+        Usage {
+            account: Value::Null,
+            limits: Value::Null,
+            usage_at: None,
+            tokens_at: None,
+            tokens_changed: false,
+            since: jiff::Timestamp::now(),
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Follower {
     pub threads: Mutex<HashMap<String, Thread>>,
     client: Mutex<Option<Client>>,
+    usage: Mutex<Usage>,
 }
 
 impl Follower {
@@ -333,6 +367,8 @@ impl Follower {
     pub async fn follow(&self, path: &Path, version: &str, mut changed: impl FnMut(Change)) -> Result<(), String> {
         let (client, mut incoming) = Client::connect(path, version).await?;
         *self.client.lock().expect("client") = Some(client.clone());
+        // Counting starts again with each connection: its totals are this connection's.
+        *self.usage.lock().expect("usage") = Usage::default();
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tokio::select! {
@@ -343,15 +379,79 @@ impl Follower {
                     if self.attach_new(&client).await {
                         changed(Change::Sessions);
                     }
+                    let readings = self.usage_due(&client).await;
+                    if !readings.is_empty() {
+                        changed(Change::Readings(readings));
+                    }
                 }
                 msg = incoming.recv() => {
                     let Some(msg) = msg else { return Err("Codex's daemon closed the connection".into()) };
+                    if let Incoming::Notification { method, params } = &msg
+                        && method == "account/rateLimits/updated"
+                    {
+                        if let Some(r) = self.limits_changed(&params["rateLimits"]) {
+                            changed(Change::Readings(vec![r]));
+                        }
+                        continue;
+                    }
                     for c in self.take(msg) {
                         changed(c);
                     }
                 }
             }
         }
+    }
+
+    /// The readings due now: the account's usage every [`USAGE_EVERY`] (read again from the daemon), and its token
+    /// totals as often while they change.
+    async fn usage_due(&self, client: &Client) -> Vec<fleetlayer_protocol::ext::Reading> {
+        let mut out = vec![];
+        let due = |at: Option<std::time::Instant>| at.is_none_or(|t| t.elapsed() >= USAGE_EVERY);
+        let usage_due = due(self.usage.lock().expect("usage").usage_at);
+        if usage_due {
+            let account = client.call("account/read", json!({})).await.unwrap_or(Value::Null);
+            let limits = client.call("account/rateLimits/read", json!({})).await.unwrap_or(Value::Null);
+            let mut u = self.usage.lock().expect("usage");
+            u.usage_at = Some(std::time::Instant::now());
+            u.account = account;
+            u.limits = limits;
+            out.extend(crate::usage::codex_usage(&u.account, &u.limits));
+        }
+        // The threads' totals, read before the usage lock is taken (never the two the other way round).
+        let mut models: std::collections::BTreeMap<String, crate::usage::Totals> = Default::default();
+        for t in self.threads.lock().expect("threads").values() {
+            if let Some(n) = &t.tokens {
+                let m = models.entry(t.model.clone().unwrap_or_else(|| "unknown".into())).or_default();
+                m.input += n.input;
+                m.output += n.output;
+                m.cache_read += n.cache_read;
+                m.cache_write += n.cache_write;
+            }
+        }
+        let mut u = self.usage.lock().expect("usage");
+        if u.tokens_changed && due(u.tokens_at) {
+            u.tokens_changed = false;
+            u.tokens_at = Some(std::time::Instant::now());
+            // An API key names no account: its totals go under one key of their own.
+            let key = u.limits["accountId"].as_str().filter(|k| !k.is_empty()).unwrap_or("api-key").to_string();
+            out.push(crate::usage::tokens_reading("codex", &key, u.since, &models));
+        }
+        out
+    }
+
+    /// The rate limits changed: a `codex.usage` reading, at most once every [`USAGE_AT_MOST`].
+    fn limits_changed(&self, snapshot: &Value) -> Option<fleetlayer_protocol::ext::Reading> {
+        let mut u = self.usage.lock().expect("usage");
+        if !u.limits.is_object() {
+            return None; // not read yet: the first look reads it all
+        }
+        u.limits["rateLimits"] = snapshot.clone();
+        if u.usage_at.is_some_and(|t| t.elapsed() < USAGE_AT_MOST) {
+            return None;
+        }
+        let r = crate::usage::codex_usage(&u.account, &u.limits)?;
+        u.usage_at = Some(std::time::Instant::now());
+        Some(r)
     }
 
     /// Subscribe to the loaded threads not followed yet. A thread that has had no turn has no rollout and can't be
@@ -382,6 +482,8 @@ impl Follower {
             let t = Thread {
                 cwd: r["cwd"].as_str().or(thread["cwd"].as_str()).map(str::to_string),
                 path: thread["path"].as_str().map(str::to_string),
+                model: r["model"].as_str().or(thread["model"].as_str()).map(str::to_string),
+                tokens: None,
                 name: thread["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string),
                 status: status_of(&thread["status"]),
                 turn_id: None,
@@ -427,6 +529,12 @@ impl Follower {
                     }
                     "turn/completed" => {
                         t.turn_id = None;
+                        vec![]
+                    }
+                    // The thread's totals so far: its own count, summed into the account's (`codex.tokens`).
+                    "thread/tokenUsage/updated" => {
+                        t.tokens = Some(crate::usage::codex_totals(&params["tokenUsage"]["total"]));
+                        self.usage.lock().expect("usage").tokens_changed = true;
                         vec![]
                     }
                     "thread/status/changed" => {
@@ -779,6 +887,8 @@ mod tests {
             cwd: None,
             name: None,
             path: None,
+            model: None,
+            tokens: None,
             status: Status::Idle,
             turn_id: None,
             waiting: None,

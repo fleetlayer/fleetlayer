@@ -20,6 +20,7 @@ mod files;
 mod hooks;
 mod shim;
 mod transcript;
+mod usage;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1055,6 +1056,35 @@ async fn follow_shims(plugin: Arc<Plugin>, peer: Peer) {
     }
 }
 
+/// pi's token counts (`pi.tokens`), from its session files, every five minutes while they change: one reading per
+/// provider (pi names no account for an API key), its totals since this plugin started counting.
+async fn pi_tokens(plugin: Arc<Plugin>, peer: Peer) {
+    let Ok(s) = plugin.s() else { return };
+    let sessions = s.dir.join("sessions");
+    let since = jiff::Timestamp::now();
+    let mut counted = usage::PiTokens::default();
+    while !peer.is_closed() {
+        let (c, dir) = (std::mem::take(&mut counted), sessions.clone());
+        let (c, changed) = tokio::task::spawn_blocking(move || {
+            let mut c = c;
+            let changed = c.scan(&dir);
+            (c, changed)
+        })
+        .await
+        .unwrap_or_default();
+        counted = c;
+        if changed {
+            let readings = counted
+                .totals()
+                .iter()
+                .map(|(provider, models)| usage::tokens_reading("pi", provider, since, models))
+                .collect();
+            peer.notify(ext::method::READING_PUBLISH, &ext::Readings { readings });
+        }
+        tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+    }
+}
+
 /// Follow Codex's app-server daemon: attach whenever it's running (a Codex TUI starts it), and say what changes.
 async fn follow_codex(plugin: Arc<Plugin>, peer: Peer) {
     let Ok(s) = plugin.s() else { return };
@@ -1073,6 +1103,9 @@ async fn follow_codex(plugin: Arc<Plugin>, peer: Peer) {
                     codex::Change::Prompt(t) => {
                         let prompt = p.codex.threads.lock().expect("threads").get(&t).and_then(|x| x.waiting.clone());
                         prompt_update(&pe, &t, prompt.map(|w| w.prompt));
+                    }
+                    codex::Change::Readings(readings) => {
+                        pe.notify(ext::method::READING_PUBLISH, &ext::Readings { readings });
                     }
                     codex::Change::Turn(t) => {
                         let turn = p.codex.threads.lock().expect("threads").get(&t).and_then(|x| x.turn.clone());
@@ -1202,6 +1235,9 @@ impl Handler for Shared {
                     } else {
                         let _ = files::make_private_dir(&plugin.s()?.state);
                         tokio::spawn(follow_shims(plugin.clone(), peer.clone()));
+                        if kind == Kind::Pi {
+                            tokio::spawn(pi_tokens(plugin.clone(), peer.clone()));
+                        }
                     }
                     if kind != Kind::Codex {
                         tokio::spawn(keep_installed(plugin.clone(), peer.clone()));

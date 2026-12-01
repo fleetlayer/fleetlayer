@@ -74,6 +74,9 @@ struct Inner {
     failing: Option<String>,
     /// What it says is wrong (`_fleetlayer.dev/plugin/status`); cleared when it restarts.
     reported: Option<String>,
+    /// What it tried that node.yaml doesn't grant it (it publishes readings without `reading.publish`): shown as its
+    /// problem until it restarts, so a missing line in node.yaml doesn't go unnoticed.
+    ungranted: Option<String>,
     /// When it last sent a status report: one that reported once and then goes quiet is failing.
     last_report: Option<(Instant, Timestamp)>,
     /// HTTP services it announced (`_fleetlayer.dev/service/listening`), by name; cleared when it exits.
@@ -114,6 +117,7 @@ impl PluginHandle {
                 relist_pending: false,
                 failing: None,
                 reported: None,
+                ungranted: None,
                 last_report: None,
                 services: Default::default(),
                 pages_spaces: vec![],
@@ -331,6 +335,7 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
         i.peer = Some(peer.clone());
         i.failing = None;
         i.reported = None;
+        i.ungranted = None;
         i.last_report = None;
         i.state = State::Running { since: Timestamp::now() };
     }
@@ -478,6 +483,9 @@ const REPORT_SILENCE: Duration = Duration::from_secs(5 * 60);
 fn problem(i: &Inner, now: Instant) -> Option<String> {
     if let Some(f) = &i.failing {
         return Some(f.clone());
+    }
+    if let Some(u) = &i.ungranted {
+        return Some(u.clone());
     }
     if let Some((at, wall)) = i.last_report
         && now.saturating_duration_since(at) > REPORT_SILENCE
@@ -843,6 +851,11 @@ impl Handler for FromPlugin {
             ext::method::READING_PUBLISH => {
                 if !plugin.config.granted("reading.publish") {
                     tracing::warn!(plugin = plugin.name(), "reading.publish isn't granted in node.yaml; dropping");
+                    plugin.inner.lock().await.ungranted = Some(
+                        "it publishes readings, but node.yaml doesn't grant it reading.publish: add `grants: \
+                         [reading.publish]` to its entry"
+                            .into(),
+                    );
                     return;
                 }
                 crate::readings::publish(&node, &p).await;
@@ -950,6 +963,7 @@ mod tests {
             relist_pending: false,
             failing: None,
             reported: None,
+            ungranted: None,
             last_report: None,
             services: Default::default(),
             pages_spaces: vec![],
@@ -957,6 +971,10 @@ mod tests {
         let t0 = Instant::now();
         // Never reported: never "stopped reporting".
         assert_eq!(problem(&i, t0 + Duration::from_secs(3600)), None);
+        // Readings it may not publish (node.yaml lacks reading.publish): said, not silently dropped.
+        i.ungranted = Some("it publishes readings, but node.yaml doesn't grant it reading.publish".into());
+        assert!(problem(&i, t0).unwrap().contains("reading.publish"));
+        i.ungranted = None;
         let wall: Timestamp = "2026-11-27T10:00:00Z".parse().unwrap();
         i.last_report = Some((t0, wall));
         assert_eq!(problem(&i, t0 + Duration::from_secs(299)), None);

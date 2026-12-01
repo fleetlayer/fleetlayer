@@ -9,6 +9,9 @@ latest release.
 
 Most releases need only the installer or a node's own update. These need more, once:
 
+- **From v0.4.24 or earlier, with the pi or Codex plugin:** add `grants: [reading.publish]` to their entries in
+  node.yaml, so their accounts' usage reaches the usage views. Without it nothing breaks; the node drops the readings
+  and the plugin's status says why.
 - **From v0.3.12 or earlier to anything newer:** each release used to live in a folder of its own. The first newer node
   to start moves itself to one fixed path (`~/.local/lib/fleetlayer/`) and restarts once. On a Mac, that move is a new
   path, so macOS asks once more for the permissions you gave the node (Files and Folders, Local Network); after that,
@@ -22,6 +25,12 @@ Most releases need only the installer or a node's own update. These need more, o
   old binary after updating. Rerun the installer, then `fleetlayer-node install`.
 
 ## Unreleased
+
+- **Codex's and pi's accounts in the usage views.** Codex's plugin publishes its account's 5-hour and weekly limits
+  (`codex.usage`, the same shape as Claude's) and the token counts of its threads (`codex.tokens`); pi's publishes
+  its sessions' token counts and cost per provider and model (`pi.tokens`). **Read before upgrading:** add
+  `grants: [reading.publish]` to the `pi` and `codex` plugin entries in node.yaml (`fleetlayer up` does it for new
+  setups); without it the node drops the readings and the plugin's status says why.
 
 - **Every tool says what kind it is.** A permission prompt's tool and every tool call in a conversation now carry a
   `kind` (`shell`, `edit`, `read`, `search`, `web`, `agent`, `other`) with the command, file or address it acts on, and

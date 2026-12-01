@@ -57,6 +57,10 @@ Everything stays on the machine, under `~/.local/state/fleetlayer/harness/<harne
   everywhere. It never blocks or changes what the agent does, and does nothing when the plugin isn't running. The
   sessions seen are kept in `sessions.json`, and a session whose agent has exited is dropped.
 
+pi's and Codex's plugins publish their accounts' usage as readings (`pi.tokens`; `codex.usage`, `codex.tokens`:
+[protocol, readings](../protocol.md#9-readings)), which needs `grants: [reading.publish]` on their entry in node.yaml
+(`fleetlayer up` writes it). Without the grant the node drops them and shows the plugin's problem saying so.
+
 Any process of the same Unix user can reach those sockets, as it can reach the agents' own files: the node's Unix user
 is the trust boundary ([concepts](../concepts.md)).
 

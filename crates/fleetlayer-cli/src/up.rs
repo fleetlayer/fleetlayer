@@ -502,6 +502,10 @@ pub fn node_yaml_text(
         y.push_str(&format!(
             "  # {about} (docs/harnesses.md).\n  - name: {name}\n    command: fleetlayer-harness\n    args: [{name}]\n"
         ));
+        // pi's and Codex's plugins publish their accounts' usage (`pi.tokens`, `codex.usage`, `codex.tokens`).
+        if matches!(*name, "pi" | "codex") {
+            y.push_str("    grants: [reading.publish]\n");
+        }
         if matches!(*name, "opencode" | "codex") {
             y.push_str(&format!("    config:\n      program: {}\n", yaml_str(&program.display().to_string())));
         }
@@ -1048,6 +1052,8 @@ mod tests {
         assert_eq!(v["plugins"][4]["config"]["program"], "/usr/bin/tmux");
         assert_eq!(v["plugins"][5]["command"], "fleetlayer-claude-code");
         assert_eq!((v["plugins"][6]["name"].as_str(), v["plugins"][6]["args"][0].as_str()), (Some("pi"), Some("pi")));
+        assert_eq!(v["plugins"][6]["grants"][0], "reading.publish", "pi publishes its accounts' token counts");
+        assert!(v["plugins"][7].get("grants").is_none(), "OpenCode publishes none");
         assert_eq!(v["plugins"][7]["command"], "fleetlayer-harness");
         assert_eq!(v["plugins"][7]["config"]["program"], "/h/.npm/bin/opencode");
         assert!(v["plugins"].get(8).is_none(), "summaries only when asked for");

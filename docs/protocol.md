@@ -1208,6 +1208,15 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
   node keeps no copy of its own, so it answers only while linked. `fleetlayer-claude-accounts` is built on it.
 - What `data` holds is defined by the kind's plugin. Serving those figures to local programs in their own API (the
   Claude account rotator's coordinator socket, say) is the plugin's job, not the node's.
+- **Account usage, for every harness, in one shape.** `<harness>.usage` (`claude.usage`, `codex.usage`), keyed by the
+  account's stable ID: `{fiveHour?, sevenDay?, models?, at, source, email?, tier?}`, each window `{pct, resetsAt}`
+  (`pct` 0-100, `resetsAt` ISO, `at` epoch milliseconds), windows named by their length (5 hours `fiveHour`, 7 days
+  `sevenDay`, any other under `models` by name), `source` `session` (from the agents' sessions) or `poll`. A reading
+  with no window isn't published. `<harness>.tokens` (`codex.tokens`, `pi.tokens`), keyed the same way (pi: by
+  provider, since pi names no account for an API key): `{since, models: {<model>: {input, output, cacheRead,
+  cacheWrite, costUsd?}}}`, the running totals of the node's sessions, which only go up; a new `since` starts them
+  again. The control plane keeps the history of every `*.usage` kind and works out burn rates and forecasts from it
+  ([Usage](usage.md)). The harness plugin publishes them with `reading.publish` granted in node.yaml.
 
 ## 10. What plugins can ask the node
 
