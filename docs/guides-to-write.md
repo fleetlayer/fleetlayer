@@ -1226,6 +1226,12 @@ managers, machines that sleep.
   and the plugin runs its own small loop (pings every 30 s, a new connection after 90 s of silence). Written:
   `docs/plugins/slack.md`, `plugins/slack/skill/SKILL.md`. Still to write: the hosted path (a Marketplace app whose
   HTTP ingress seals bodies to the customer's node), and Slack's AI-app surfaces once the plugin uses them.
+- **`fleetlayer-dashboard demo` times out on a machine that also runs sign-in.** The demo listens on 127.0.0.1:7690,
+  and one setup ran the sign-in service on that same port behind a firewall rule that drops every connection to it
+  except from the proxy (`tcp dport 7690 drop`, which matches loopback too). The demo starts and says it's listening,
+  but every request times out. Solved for now with `fleetlayer-dashboard demo --listen 127.0.0.1:<other port>`. Still
+  to write: the demo's port in the dashboard doc next to `--listen`, and in the firewall guide, exempt loopback (`iif lo
+  accept`) or scope the rule to the address the service listens on.
 - **A person's Capacity page is empty, or shows fewer machines than exist.** The dashboard shows each person only
   readings from nodes the access policy lets them `read`, and people read only what they own (`default_people: own`).
   Nodes enrolled before owners were recorded have none. Solved: the page says "N machines hidden: you can't read their

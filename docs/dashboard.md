@@ -32,7 +32,7 @@ Teams, Rules).
   sessions of each harness are running; Codex and any other harness whose node reads its usage (a `<harness>.usage`
   reading, same shape as `claude.usage`). Each figure comes from the newest reading that has it, so the hub's
   per-model weeks stay when a session reports a newer week. **Spend this month** lists each `spend.month` reading
-  (below), with its budget and where the month is heading, and totals per category and currency; it shows only to
+  (below), with its budget and where the month is heading, filtered by purpose (tag); it shows only to
   people allowed to read the node the bills are read on.
 - **Services**: every web service the fleet runs (pages, the Claude hub, sign-in, the dashboard, and everything a
   gateway routes, such as a deck or Executor) with its link, the machine and plugin that run it, and whether it answers
@@ -168,7 +168,7 @@ account, keyed `<provider>/<account>`, from a node of its own that only the peop
 heading (optional), `budget` the period's limit (optional), `tags` its purposes (`agents`, `ci`, `production`...),
 `every` how often it's read, in seconds. A `spend.index` reading from the same node (`{accounts: [keys], budgets:
 [{tag, monthly, currency}]}`) says which accounts count now and each tag's budget. The Usage page filters spend by
-tag (`/usage?tag=ci`; an old `/capacity?tag=` link goes there), totals each tag against its budget (an account with several tags counts in each), skips
+tag (`/usage?tag=ci`; an old `/capacity?tag=` link goes there), skips
 figures from an earlier month, and marks a figure not read for twice its interval as possibly out of date.
 [`fleetlayer-spend`](plugins/spend.md) publishes all of it. Sums only: never invoices, card details or tokens.
 

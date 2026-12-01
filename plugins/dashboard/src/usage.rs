@@ -222,7 +222,7 @@ fn harness_word(h: &str) -> String {
 }
 
 /// Spend this month: each provider account's `spend.month` reading (AI extra usage, machines and hosting), with its
-/// budget and forecast, and totals per currency. Shown only to people who may read the node it comes from: the page's
+/// budget and forecast, filtered by purpose (tag). Shown only to people who may read the node it comes from: the page's
 /// readings are already the viewer's.
 fn spend_section(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
     // Only this month's figures, and only accounts the newest index from their node still lists: readings are never
@@ -265,8 +265,6 @@ fn spend_section(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
         }
         o.push_str("</nav>");
     }
-    // Totals per category and currency, spent and forecast.
-    let mut totals: BTreeMap<(String, String), (f64, f64, Option<f64>)> = BTreeMap::new();
     o.push_str(r#"<div class="list">"#);
     let mut rows: Vec<&&Reading> = spend.iter().collect();
     rows.sort_by(|a, b| {
@@ -281,12 +279,6 @@ fn spend_section(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
         let forecast = num(&d["forecast"]);
         let budget = num(&d["budget"]);
         let cat = d["category"].as_str().unwrap_or("other").to_string();
-        let t = totals.entry((cat.clone(), cur.clone())).or_insert((0.0, 0.0, None));
-        t.0 += spent;
-        t.1 += forecast.unwrap_or(spent);
-        if let Some(b) = budget {
-            t.2 = Some(t.2.unwrap_or(0.0) + b);
-        }
         let label = d["label"].as_str().map(str::to_string).unwrap_or_else(|| r.key.clone());
         let mut sub = vec![category_word(&cat).to_string()];
         if let Some(f) = forecast {
@@ -297,7 +289,7 @@ fn spend_section(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
                 let pct = forecast.unwrap_or(spent) * 100.0 / b;
                 sub.push(format!("budget {}", money(b, &cur)));
                 format!(
-                    r#"<div class="meters cap-usage">{}</div>"#,
+                    r#"<div class="meters use-spend">{}</div>"#,
                     meter(
                         "of budget",
                         pct,
@@ -334,57 +326,6 @@ fn spend_section(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
         );
     }
     o.push_str("</div>");
-    let lines: Vec<String> = totals
-        .iter()
-        .map(|((cat, cur), (spent, forecast, budget))| {
-            let mut l = format!(
-                "{}: {} so far, on course for {}",
-                category_word(cat),
-                money(*spent, cur),
-                money(*forecast, cur)
-            );
-            if let Some(b) = budget {
-                l.push_str(&format!(" against {}", money(*b, cur)));
-            }
-            l
-        })
-        .collect();
-    let _ = write!(o, r#"<p class="hint">{}.</p>"#, esc(&lines.join("; ")));
-    // Each purpose's month so far, against its budget (from the index).
-    let budgets: Vec<Value> =
-        indexes.values().flat_map(|ix| ix.data["budgets"].as_array().cloned().unwrap_or_default()).collect();
-    let mut by_tag: BTreeMap<(String, String), (f64, f64)> = BTreeMap::new();
-    for r in &spend {
-        let cur = r.data["currency"].as_str().unwrap_or("").to_string();
-        let spent = num(&r.data["spent"]).unwrap_or(0.0);
-        let forecast = num(&r.data["forecast"]).unwrap_or(spent);
-        for t in tags_of(r) {
-            let e = by_tag.entry((t, cur.clone())).or_insert((0.0, 0.0));
-            e.0 += spent;
-            e.1 += forecast;
-        }
-    }
-    if !by_tag.is_empty() {
-        let mut parts = vec![];
-        for ((t, cur), (spent, forecast)) in &by_tag {
-            let of_tag: Vec<&Value> = budgets.iter().filter(|b| b["tag"].as_str() == Some(t.as_str())).collect();
-            let b =
-                of_tag.iter().find(|b| b["currency"].as_str() == Some(cur.as_str())).and_then(|b| num(&b["monthly"]));
-            let over = b.is_some_and(|b| *forecast > b);
-            let mut p = format!("{t}: {} so far, on course for {}", money(*spent, cur), money(*forecast, cur));
-            if let Some(b) = b {
-                p.push_str(&format!(" of a {} budget{}", money(b, cur), if over { ", over" } else { "" }));
-            } else if let Some(other) = of_tag.first().and_then(|b| b["currency"].as_str()) {
-                p.push_str(&format!(" (its budget is in {other}, this spend in {cur})"));
-            }
-            parts.push(p);
-        }
-        let _ = write!(
-            o,
-            r#"<p class="hint">By purpose (an account with several counts in each): {}.</p>"#,
-            esc(&parts.join("; "))
-        );
-    }
     o + "</section>"
 }
 
@@ -441,15 +382,8 @@ mod tests {
         assert!(o.contains("Codex"), "{o}");
         assert!(o.contains("Spend this month") && o.contains("Claude extra usage") && o.contains("182.40 USD"), "{o}");
         assert!(o.contains("on course for 259.00 EUR") && o.contains("budget 250.00 EUR"), "{o}");
-        assert!(
-            o.contains("Machines and hosting: 168.20 EUR so far, on course for 259.00 EUR against 250.00 EUR"),
-            "{o}"
-        );
-        assert!(
-            o.contains("By purpose")
-                && o.contains("ci: 168.20 EUR so far, on course for 259.00 EUR of a 200.00 EUR budget, over"),
-            "{o}"
-        );
+        // The cards carry the numbers: no sentences or tables of totals under them.
+        assert!(!o.contains("so far, on course for") && !o.contains("By purpose") && !o.contains("<table"), "{o}");
         let ci = page(&s, &ctx(now), Some("ci"));
         assert!(ci.contains("Hetzner build server") && !ci.contains("Claude extra usage"), "{ci}");
         assert!(ci.contains(r#"href="/usage?tag=ci" aria-current="page""#), "{ci}");

@@ -38,7 +38,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; }
 body.app { display: grid; grid-template-columns: 15rem minmax(0, 1fr); min-height: 100dvh; }
 /* The sidebar's column keeps its colour and edge below the sticky sidebar, however long the page. */
 @media (min-width: 48rem) {
-  body.app { background: linear-gradient(to right, var(--color-surface) 15rem, var(--color-rule) 15rem, var(--color-rule) calc(15rem + 1px), var(--color-paper) calc(15rem + 1px)); }
+  body.app { background: linear-gradient(to right, var(--color-surface) calc(15rem - 1px), var(--color-rule) calc(15rem - 1px), var(--color-rule) 15rem, var(--color-paper) 15rem); }
 }
 .side {
   position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; min-width: 0;
@@ -286,7 +286,8 @@ code.json { font-size: var(--text-xs); color: var(--color-ink-2); overflow-wrap:
 .cap-body > * { min-width: 0; }
 .cap-group .mhead { flex-wrap: wrap; row-gap: 2px; }
 .cap-group .mhead h3 { overflow-wrap: normal; }
-.cap-usage { margin-top: var(--space-2xs); }
+.use-spend { margin-top: var(--space-2xs); }
+.use-spend .meter > span:first-child { font-family: var(--font-sans); }
 .cap-why { color: var(--color-warn-ink); }
 .cap-inside { margin-top: var(--space-3xs); }
 .cap-inside summary { cursor: pointer; width: fit-content; font-size: var(--text-sm); color: var(--color-ink-2); }
