@@ -23,6 +23,45 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Approve from your phone or your Mac, with Face ID or Touch ID.** Any request your agents make that waits for you
+  can now be decided on a device of your own. The device signs that very request with a key in its Secure Enclave,
+  which works only after your fingerprint or face. The control plane checks the signature against the request as it
+  stored it: its ID, who asked, the target with its arguments, the text you were shown, and the hold.
+  - Each device enrols itself over HTTPS with its own device sign-in, never through a node: Set up in the Mac app,
+    Settings in the phone app. You approve it with your passkey, then "These match" once the sign-in page and the
+    device show the same fingerprints. No token can enrol a key, and an unconfirmed one lapses after 15 minutes.
+  - A first device approves nothing for its first ten minutes and is listed at once on the dashboard's Access page,
+    where it can be removed. Every later device also needs a signed yes from one you already have.
+  - Calls a tool always asks about (a 1Password reveal) are approved only by Touch ID, Face ID or your passkey on that
+    request, never by a dashboard click or a token.
+  - Adding a device through the sign-in service now takes your passkey at that moment.
+  - The new `approve-mac` plugin opens the Fleetlayer Approve app for each request. The app fetches the request
+    itself by its ID, so nothing handed to it is ever shown or signed.
+  - The first answer wins, and an `access.decided` event closes the others.
+  - New endpoints: `GET /v1/approvals/<id>`, signed `POST /v1/approvals/<id>`, `/v1/approver_keys`, and the sign-in
+    service's `/stepup/match`.
+  ([Approvals](approvals.md))
+- **Agents can't use Fleetlayer's own pages in your browser.** The shared browser refuses the control plane, the
+  sign-in service and the dashboard to agents, so one driving your signed-in Chrome can't approve its own request,
+  confirm a passkey step-up or add a device as you. Fleetlayer's browser bridge enforces it:
+  - requests to those origins fail (navigations, redirects, links, forms, fetches);
+  - a tab already on one of them takes no input or scripts;
+  - the agent is told why.
+  Set `dashboard:` in `control.yaml` so the dashboard is known (it's now in `/.well-known/fleetlayer`, beside
+  `signin`). `refuse_origins:` on the tool adds more origins. Only `allow_fleet_pages: true`, which you write yourself,
+  turns the guard off. Names are matched on any scheme and port, `other_names:` in `control.yaml` lists the rest
+  (LAN address, tailnet name), a request can't be rewritten or redirected into them, and a node that can't learn
+  the list doesn't start the browser. The cookies plugin likewise never sends cookies that reach those hosts,
+  including a parent domain's, unless a share says `allow_fleet_hosts: true`.
+  ([browser guide](guides/browser.md#the-fleets-own-pages-are-off-limits))
+- **1Password items granted "ask each time".** A role's `ask:` items are never delivered ahead.
+  `fleetlayer secrets run --why "…"` asks for every one a run needs in one request. You see the session, the
+  references, the command and the reason, and approve it once. The source then reads them and seals them to that
+  machine for that run only. Its `reveals.log` records every request, never values. New pieces:
+  - the plugin's `reveal` tool behind the MCP gate;
+  - a tool setting, `always_ask:`, which puts its calls to you whatever the policy allows;
+  - `_fleetlayer.dev/sync/seal` for plugins that hand back a sealed answer.
+  ([1Password](plugins/1password.md#ask-each-time))
 - **The agent sees who is speaking.** In a session on a machine that isn't the speaker's own (a team's or a company's
   node, a colleague's machine), a person's message starts with a line naming them: `From Dana Scully (the Fleetlayer
   app): …`, or `(a page's chat)`, or the dashboard's token name. It can't be left out, so nobody's words pass for the
@@ -78,45 +117,6 @@ Most releases need only the installer or a node's own update. These need more, o
   yes-or-no, a line of text) show with their choices and are answered from the phone, a page or `fleetlayer session
   answer`; whichever answers first, Fleetlayer or the terminal, wins. Restart pi sessions once to load the updated
   extension. Tested with pi 1.7.
-- **Approve from your phone or your Mac, with Face ID or Touch ID.** Any request your agents make that waits for you
-  can now be decided on a device of your own. The device signs that very request with a key in its Secure Enclave,
-  which works only after your fingerprint or face. The control plane checks the signature against the request as it
-  stored it: its ID, who asked, the target with its arguments, the text you were shown, and the hold.
-  - Each device enrols itself over HTTPS with its own device sign-in, never through a node: Set up in the Mac app,
-    Settings in the phone app. You approve it with your passkey, then "These match" once the sign-in page and the
-    device show the same fingerprints. No token can enrol a key, and an unconfirmed one lapses after 15 minutes.
-  - A first device approves nothing for its first ten minutes and is listed at once on the dashboard's Access page,
-    where it can be removed. Every later device also needs a signed yes from one you already have.
-  - Calls a tool always asks about (a 1Password reveal) are approved only by Touch ID, Face ID or your passkey on that
-    request, never by a dashboard click or a token.
-  - Adding a device through the sign-in service now takes your passkey at that moment.
-  - The new `approve-mac` plugin opens the Fleetlayer Approve app for each request. The app fetches the request
-    itself by its ID, so nothing handed to it is ever shown or signed.
-  - The first answer wins, and an `access.decided` event closes the others.
-  - New endpoints: `GET /v1/approvals/<id>`, signed `POST /v1/approvals/<id>`, `/v1/approver_keys`, and the sign-in
-    service's `/stepup/match`.
-  ([Approvals](approvals.md))
-- **Agents can't use Fleetlayer's own pages in your browser.** The shared browser refuses the control plane, the
-  sign-in service and the dashboard to agents, so one driving your signed-in Chrome can't approve its own request,
-  confirm a passkey step-up or add a device as you. Fleetlayer's browser bridge enforces it:
-  - requests to those origins fail (navigations, redirects, links, forms, fetches);
-  - a tab already on one of them takes no input or scripts;
-  - the agent is told why.
-  Set `dashboard:` in `control.yaml` so the dashboard is known (it's now in `/.well-known/fleetlayer`, beside
-  `signin`). `refuse_origins:` on the tool adds more origins. Only `allow_fleet_pages: true`, which you write yourself,
-  turns the guard off. Names are matched on any scheme and port, `other_names:` in `control.yaml` lists the rest
-  (LAN address, tailnet name), a request can't be rewritten or redirected into them, and a node that can't learn
-  the list doesn't start the browser. The cookies plugin likewise never sends cookies that reach those hosts,
-  including a parent domain's, unless a share says `allow_fleet_hosts: true`.
-  ([browser guide](guides/browser.md#the-fleets-own-pages-are-off-limits))
-- **1Password items granted "ask each time".** A role's `ask:` items are never delivered ahead.
-  `fleetlayer secrets run --why "…"` asks for every one a run needs in one request. You see the session, the
-  references, the command and the reason, and approve it once. The source then reads them and seals them to that
-  machine for that run only. Its `reveals.log` records every request, never values. New pieces:
-  - the plugin's `reveal` tool behind the MCP gate;
-  - a tool setting, `always_ask:`, which puts its calls to you whatever the policy allows;
-  - `_fleetlayer.dev/sync/seal` for plugins that hand back a sealed answer.
-  ([1Password](plugins/1password.md#ask-each-time))
 
 - **Each session says what Fleetlayer can do with it** (`capabilities` in its meta): whether a person's message can be
   typed in (several lines, pictures and their limits, queued or waiting while it works), its queue (Edit, Send now),
