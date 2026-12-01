@@ -45,6 +45,20 @@ class AppModel(context: Context, private val demo: Boolean = false) {
         private set
     var busy by mutableStateOf(false)
         private set
+    /** The conversation on screen. */
+    var conversation by mutableStateOf<ConversationModel?>(null)
+        private set
+    private val files = Files(context.applicationContext)
+
+    fun open(session: SessionRow) {
+        val core = core ?: return
+        conversation = ConversationModel(core, session, SENDER, scope)
+    }
+
+    fun closeConversation() {
+        conversation?.close()
+        conversation = null
+    }
 
     init {
         account?.let { follow(it) }
@@ -82,6 +96,8 @@ class AppModel(context: Context, private val demo: Boolean = false) {
 
     fun signOut() {
         following?.cancel()
+        closeConversation()
+        files.clear()
         vault.forget()
         account = null
         sections = null
@@ -91,9 +107,17 @@ class AppModel(context: Context, private val demo: Boolean = false) {
 
     private fun follow(account: Account) {
         following?.cancel()
-        val core = FleetlayerCore(account.address) { request -> if (demo) Demo.answer(request) else carry(request, account.token) }
+        val core = FleetlayerCore(account.address, files) { request -> if (demo) Demo.answer(request) else carry(request, account.token) }
         this.core = core
         following = scope.launch {
+            // The fleet's sender: it keeps what's still to send in the app's files, and picks it up again here.
+            runCatching {
+                val kept = files.read(SENDER, "outbox")?.let { kotlinx.serialization.json.Json.parseToJsonElement(it.decodeToString()) }
+                core.start("senderOpen", buildJsonObject {
+                    put("sender", SENDER)
+                    kept?.let { put("outbox", it) }
+                })
+            }
             while (isActive) {
                 try {
                     val arranged = core.start("sessions", buildJsonObject {
@@ -116,6 +140,10 @@ class AppModel(context: Context, private val demo: Boolean = false) {
         }
     }
 
+    private companion object {
+        const val SENDER = "fleet"
+    }
+
     private fun read(arranged: JsonElement): List<Section> =
         arranged.jsonObject.getValue("sections").jsonArray.map { it.jsonObject }.map { section ->
             Section(
@@ -128,6 +156,31 @@ class AppModel(context: Context, private val demo: Boolean = false) {
                         row["summary"]?.jsonPrimitive?.content, row["queued"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0)
                 })
         }
+}
+
+/** What the core's senders keep between runs, as files of the app's own (never in a backup). */
+class Files(context: Context) : dev.fleetlayer.core.Store {
+    private val root = java.io.File(context.filesDir, "core")
+
+    private fun file(owner: String, name: String): java.io.File? {
+        // Names come from the core; anything that could leave the folder is refused.
+        if (listOf(owner, name).any { it.isEmpty() || it.contains("/") || it.contains("..") }) return null
+        return java.io.File(java.io.File(root, owner), name)
+    }
+
+    override suspend fun save(owner: String, name: String, bytes: ByteArray) {
+        val file = file(owner, name) ?: throw IllegalArgumentException("a name that can't be a file")
+        file.parentFile?.mkdirs()
+        val fresh = java.io.File(file.path + ".new")
+        fresh.writeBytes(bytes)
+        if (!fresh.renameTo(file)) throw java.io.IOException("couldn't save")
+    }
+
+    override suspend fun read(owner: String, name: String): ByteArray? = file(owner, name)?.takeIf { it.exists() }?.readBytes()
+
+    fun clear() {
+        root.deleteRecursively()
+    }
 }
 
 /** A made-up fleet, for trying the app with no control plane (`adb shell am start … --ez demo true`). */
@@ -143,6 +196,22 @@ object Demo {
  ]}
 """
 
-    fun answer(request: HttpRequest): HttpAnswer =
-        if (request.url.contains("/v1/fleet")) HttpAnswer(200, FLEET.toByteArray()) else HttpAnswer(404, "{}".toByteArray())
+    private const val PAGE = """
+{"sessionId": "a1", "epoch": "e1", "size": 600, "offset": 0, "next": 600, "items": [
+  {"id": "0.0", "kind": "user", "text": "Can the migration be split so the index builds separately?"},
+  {"id": "100.0", "kind": "tool", "tool": {"id": "t1", "name": "Read", "summary": "db/migrate/add_orders.sql"}},
+  {"id": "200.0", "kind": "result", "tool": {"id": "t1"}, "text": "42 lines"},
+  {"id": "300.0", "kind": "assistant", "text": "Yes. The table change is quick, but the index takes minutes on the full table, so it should be its own step."},
+  {"id": "400.0", "kind": "assistant", "text": "Split the migration in two?"}
+]}
+"""
+
+    fun answer(request: HttpRequest): HttpAnswer = when {
+        request.url.contains("/v1/fleet") -> HttpAnswer(200, FLEET.toByteArray())
+        request.url.contains("/v1/sessions/timeline") && request.url.contains("after=") ->
+            HttpAnswer(200, """{"sessionId": "a1", "epoch": "e1", "size": 600, "offset": 600, "next": 600, "items": []}""".toByteArray())
+        request.url.contains("/v1/sessions/timeline") -> HttpAnswer(200, PAGE.toByteArray())
+        request.url.contains("/v1/sessions/say") -> HttpAnswer(200, "{}".toByteArray())
+        else -> HttpAnswer(404, "{}".toByteArray())
+    }
 }

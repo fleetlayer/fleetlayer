@@ -80,6 +80,11 @@ private fun App(model: AppModel) {
         SignInScreen(model)
         return
     }
+    model.conversation?.let { conversation ->
+        BackHandler { model.closeConversation() }
+        ConversationScreen(conversation)
+        return
+    }
     BackHandler(screen != Screen.Sessions) {
         if (licence != null) licence = null else screen = if (screen == Screen.Licences) Screen.Settings else Screen.Sessions
     }
@@ -143,7 +148,7 @@ private fun SessionsScreen(model: AppModel, settings: () -> Unit) {
                     }
                 }
                 items(section.sessions, key = { it.id }) { row ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clickable { model.open(row) }.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Mark(row.mark)
                         Column(Modifier.padding(start = 14.dp)) {
                             Text(row.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
