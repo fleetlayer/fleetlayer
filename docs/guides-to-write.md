@@ -43,6 +43,12 @@ managers, machines that sleep.
   approval reaches clients with the child's `threadId`. Agent IDs are UUIDs, so anything that expects hex-only agent
   IDs (Claude Code's) drops them. Where it lives: `plugins/harness/src/codex.rs` (`spawned`, `child`),
   `plugins/harness/e2e/codex/check.py`, `plugins/harness/e2e/fake-model.py` (`SPAWN:`).
+- **Gemini CLI's queue lives only in its terminal.** In Gemini CLI 0.71, a message typed while it works is shown under
+  "Queued (press ↑ to edit):" and run, one turn each, when it's idle. No hook fires when it's queued (`BeforeAgent`,
+  with the `prompt`, comes only when it runs) and nothing reaches its chat file before then, so nothing outside the
+  terminal can list it; only reading the screen could. A quirk when driving it in tests: the first message typed after
+  it starts can be swallowed even once its prompt shows, so send a warm-up message first. Where it lives:
+  `docs/harnesses.md` (the Gemini CLI row).
 - **OpenCode has no queue events.** In OpenCode 1.19 a message typed (or sent through its API) while a session works
   becomes a user message at once (`message.updated`, role user), and when the turn ends the next answer's `parentID`
   is the newest of them: every one waiting is taken in together. A plugin finds the queue by keeping the user messages
