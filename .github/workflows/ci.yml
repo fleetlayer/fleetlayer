@@ -80,7 +80,25 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # The image's layers (the Swift toolchain, the Kotlin compiler, the kotlinx jars) are kept in the Actions cache,
+      # so a run downloads them only when versions.env or the Dockerfile changes: GitHub's runners are sometimes
+      # refused by the download hosts. The build's output is shown, so a refused download names its URL and status.
+      - id: versions
+        run: |
+          {
+            echo 'args<<END'
+            grep -E '^[A-Z_]+=' apps/mobile/android-core/versions.env
+            echo END
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: apps/mobile/android-core/docker
+          target: jvm
+          tags: android-core-jvm
+          load: true
+          build-args: ${{ steps.versions.outputs.args }}
+          cache-from: type=gha,scope=android-core-jvm
+          cache-to: type=gha,scope=android-core-jvm,mode=max
       - run: |
-          versions=$(sed -n 's/^\([A-Z_]*=.*\)$/--build-arg \1/p' apps/mobile/android-core/versions.env)
-          docker build -q $versions --target jvm -t android-core-jvm apps/mobile/android-core/docker
           docker run --rm -v "$PWD/apps/mobile:/w" -w /w/android-core android-core-jvm scripts/android-test.sh
