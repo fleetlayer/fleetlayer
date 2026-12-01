@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
   Fleetlayer's MCP tools too, as a start does (Codex forgets a session's tools when its background service restarts).
   Also fixed: after Codex's background service stopped, the next Codex start or resume waited 15 seconds and failed
   instead of starting it again.
+
+## v0.4.25 (1 December 2026)
+
 - **The dashboard's pages are down the left.** The tab bar had grown too long, so the pages now sit in a sidebar in
   three groups (what's happening, the fleet, admin), behind a Menu button on a phone. Every page keeps its address.
 - **A Usage page.** Each Claude account's 5-hour window, week and per-model weeks with when each resets, how many
