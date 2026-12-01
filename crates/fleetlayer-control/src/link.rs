@@ -985,23 +985,6 @@ impl Handler for FromNode {
                     .await?,
                 )
             }
-            l::method::APPROVER_ENROLL => {
-                let req: l::ApproverEnroll = params(p)?;
-                let who = format!("{}@{}", req.caller, self.node);
-                let e = crate::approvers::enroll(
-                    app,
-                    tenant,
-                    &who,
-                    &self.node,
-                    &req.person,
-                    &req.name,
-                    &req.sign_key,
-                    &req.read_key,
-                )
-                .await
-                .map_err(RpcError::refused)?;
-                answer(&e)
-            }
             l::method::ROLE_DEACTIVATE => {
                 let req: l::RoleDeactivate = params(p)?;
                 let who = format!("{}@{}", req.caller, self.node);

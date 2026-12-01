@@ -549,8 +549,10 @@ ask:
   to them at all: it's refused, and the agent is told to make smaller calls.
 - **Calls that always ask.** A tool can name MCP tools whose every call goes to the person, whatever the policy
   allows: `always_ask: [reveal]` (the 1Password plugin's 'ask each time' items). A `deny:` rule still refuses such a
-  call, and an `ask:` rule's hold still applies; without one, each approval covers that one call. An open role window
-  doesn't skip it.
+  call. Its requests and approvals are bound to its exact arguments: a call that differs is asked on its own, even
+  while another waits, and an `ask:` rule's hold (`for: 10m`) covers only the identical call. An open role window
+  doesn't skip it. The node tells the server which of its tools always ask (`FLEETLAYER_ALWAYS_ASK` in its
+  environment), so a server that must never answer unapproved can refuse to run without it.
 - Use `for: once` for calls: a timed approval (`for: 1h`) allows every call to its target for that long, whatever the
   arguments, though the person saw only the first. `acl apply` warns about one.
 - **Every** decision is in the audit log with its caller and the full target. Arguments are not: the log says who

@@ -12,9 +12,12 @@
 //! the person can't make the device sign behind a prompt of its own. And the app shows what it fetched from here by
 //! the request's ID, never text handed to it, so what the person reads is what they sign.
 //!
-//! A key is enrolled from a node (`fleetlayer approver enroll`): that files an `enroll` request on
-//! `approver:<handle>/<key>`, which only that person can approve, with their passkey (a step-up, as for role windows,
-//! or a key of theirs that's already active). Until then it decides nothing.
+//! A device enrols its key itself, over HTTPS with its own device token (`POST /v1/approver_keys`), never through a
+//! node: every process of a node's Unix user could otherwise enrol a key of its own. That files an `enroll` request
+//! on `approver:<handle>/<key>`, which only that person can approve, and only on the sign-in service's page: their
+//! passkey on that very request, then an explicit "These match" once the page and the device show the same
+//! fingerprints. No token, not even the admin token, approves an enrolment. A pending key that isn't approved within
+//! 15 minutes lapses.
 
 use base64::Engine;
 use sha2::Digest;
@@ -27,6 +30,8 @@ use crate::db::{Db, new_id, now_ms};
 pub const PREFIX: &str = "apk_";
 /// The most keys one person keeps (pending and active).
 const MAX_KEYS: i64 = 10;
+/// How long a key may wait for its person to approve it.
+pub const PENDING_MS: i64 = 15 * 60_000;
 /// How far a read's clock may be from ours.
 const READ_SKEW_MS: i64 = 5 * 60_000;
 
@@ -227,16 +232,17 @@ pub async fn enroll(
     let b64 = |k: &[u8]| base64::engine::general_purpose::STANDARD.encode(k);
     let (sf, rf) = (fingerprint(&sign), fingerprint(&read));
     let detail = format!(
-        "Enrol an approver key named {name:?}, made on {node}, for person:{handle}. From then on it decides requests \
-         as you, after a fingerprint on that device. Its fingerprints: sign {sf}, read {rf}. Approve only if you \
-         enrolled it just now and the app on that device shows the same fingerprints."
+        "Enrol an approver key named {name:?}, from {node}, for person:{handle}. From then on it decides requests \
+         as you, after a fingerprint or Face ID on that device. Its fingerprints: sign {sf}, read {rf}. Approve only \
+         if you're setting up that device right now and it shows the same fingerprints."
     );
     // The limit in the same statement as the insert, so two at once can't both pass it.
     let request_id = format!("ap_{}", new_id());
     let added = sqlx::query(
         "INSERT INTO approver_keys (tenant, id, handle, name, node, sign_key, read_key, status, request, created_at)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9
-         WHERE (SELECT COUNT(*) FROM approver_keys WHERE tenant = ?1 AND handle = ?3 AND status != 'removed') < ?10",
+         WHERE (SELECT COUNT(*) FROM approver_keys WHERE tenant = ?1 AND handle = ?3
+                AND (status = 'active' OR (status = 'pending' AND created_at > ?9 - ?11))) < ?10",
     )
     .bind(tenant)
     .bind(&id)
@@ -248,6 +254,7 @@ pub async fn enroll(
     .bind(&request_id)
     .bind(now_ms())
     .bind(MAX_KEYS)
+    .bind(PENDING_MS)
     .execute(&app.db)
     .await
     .map_err(|e| e.to_string())?
@@ -266,8 +273,8 @@ pub async fn enroll(
         sign_fingerprint: sf.clone(),
         read_fingerprint: rf.clone(),
         message: format!(
-            "Key {id} waits for person:{handle} to approve request {request_id} with their passkey (or a key of theirs \
-             that's already active). Its fingerprints: sign {sf}, read {rf}."
+            "Key {id} waits for person:{handle} to approve request {request_id} on the sign-in page, with their \
+             passkey, within 15 minutes. Its fingerprints: sign {sf}, read {rf}."
         ),
     })
 }
@@ -281,28 +288,44 @@ pub fn enrols(verb: &str, target: &str) -> Option<(String, String)> {
     id.starts_with(PREFIX).then(|| (id.to_string(), handle.to_string()))
 }
 
-/// Why `person` (`person:<handle>`, or None for the admin token) can't approve enrolling key `id` for `handle`.
-pub fn enrol_refusal(handle: &str, by_handle: Option<&str>) -> Option<String> {
-    match by_handle {
-        None => None,
-        Some(h) if h.strip_prefix("person:").unwrap_or(h) == handle => None,
-        Some(h) => Some(format!("only person:{handle} can approve enrolling a key of their own, not {h}")),
-    }
-}
-
-/// Activate key `id` for person ID `person`, after its enrolment was approved.
-pub async fn activate(db: &Db, tenant: &str, id: &str, person: Option<&str>) -> anyhow::Result<bool> {
+/// Activate key `id` for person ID `person`, after request `request`, its own enrolment, was approved: only while it's
+/// pending and hasn't lapsed.
+pub async fn activate(db: &Db, tenant: &str, id: &str, person: &str, request: &str) -> anyhow::Result<bool> {
+    let now = now_ms();
     let done = sqlx::query(
         "UPDATE approver_keys SET status = 'active', person = ?, activated_at = ? WHERE tenant = ? AND id = ?
-         AND status = 'pending'",
+         AND request = ? AND status = 'pending' AND created_at > ?",
     )
     .bind(person)
-    .bind(now_ms())
+    .bind(now)
     .bind(tenant)
     .bind(id)
+    .bind(request)
+    .bind(now - PENDING_MS)
     .execute(db)
     .await?;
     Ok(done.rows_affected() == 1)
+}
+
+/// What the sign-in page shows of the key an enrolment request is for: `{id, handle, name, node, status,
+/// signFingerprint, readFingerprint, lapsed}`, or None when the request doesn't enrol a key.
+pub async fn enrolment_view(
+    db: &Db,
+    tenant: &str,
+    verb: &str,
+    target: &str,
+) -> anyhow::Result<Option<serde_json::Value>> {
+    let Some((id, _)) = enrols(verb, target) else { return Ok(None) };
+    let row = sqlx::query("SELECT created_at FROM approver_keys WHERE tenant = ? AND id = ?")
+        .bind(tenant)
+        .bind(&id)
+        .fetch_optional(db)
+        .await?;
+    let Some(k) = get(db, tenant, &id).await? else { return Ok(None) };
+    let created: i64 = row.map(|r| r.get(0)).unwrap_or(0);
+    Ok(Some(serde_json::json!({"id": k.id, "handle": k.handle, "name": k.name, "node": k.node, "status": k.status,
+        "signFingerprint": fingerprint(&k.sign_key), "readFingerprint": fingerprint(&k.read_key),
+        "lapsed": k.status == "pending" && created <= now_ms() - PENDING_MS})))
 }
 
 /// Remove a key for good.
@@ -352,7 +375,18 @@ pub async fn request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<R
 async fn active(app: &App, tenant: &str, id: &str) -> Result<(Key, String), String> {
     let k = get(&app.db, tenant, id).await.map_err(|e| e.to_string())?.ok_or(format!("no approver key {id}"))?;
     if k.status != "active" {
-        return Err(format!("approver key {id} is {}", k.status));
+        // What a device shows while it waits: still pending, lapsed (start again), or removed (refused, or taken away).
+        let created: i64 = sqlx::query_scalar("SELECT created_at FROM approver_keys WHERE tenant = ? AND id = ?")
+            .bind(tenant)
+            .bind(id)
+            .fetch_one(&app.db)
+            .await
+            .map_err(|e| e.to_string())?;
+        let state = match k.status.as_str() {
+            "pending" if created <= now_ms() - PENDING_MS => "lapsed",
+            s => s,
+        };
+        return Err(format!("approver key {id} is {state}"));
     }
     let person = k.person.clone().ok_or(format!("approver key {id} has no person"))?;
     let fleet = app.authz.fleet(&app.db).await.map_err(|e| e.to_string())?;
@@ -512,9 +546,6 @@ mod tests {
         assert_eq!(enrols("enroll", "approver:nathan/apk_x"), Some(("apk_x".into(), "nathan".into())));
         assert_eq!(enrols("enroll", "approver:nathan/x"), None);
         assert_eq!(enrols("call", "approver:nathan/apk_x"), None);
-        assert!(enrol_refusal("nathan", Some("person:nathan")).is_none());
-        assert!(enrol_refusal("nathan", None).is_none(), "the admin token");
-        assert!(enrol_refusal("nathan", Some("person:david")).is_some());
         assert!(valid_name("MacBook Touch ID") && !valid_name("") && !valid_name(" x") && !valid_name("a\nb"));
     }
 }

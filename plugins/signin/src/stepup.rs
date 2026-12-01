@@ -111,6 +111,21 @@ fn describe(v: &Value) -> String {
         .map(|h| format!("<tr><th>For</th><td>{}</td></tr>", duration(h)))
         .unwrap_or_default();
     let detail = v["detail"].as_str().map(|d| format!("<p class=\"why\">{}</p>", esc(d))).unwrap_or_default();
+    // An enrolment: the device's key, to compare with what the device itself shows.
+    let key = &v["approverKey"];
+    let detail = if key.is_object() {
+        let k = |f: &str| key[f].as_str().map(esc).unwrap_or_default();
+        format!(
+            "<table class=\"kv\"><tr><th>Device</th><td>{}</td></tr><tr><th>From</th><td>{}</td></tr>\
+             <tr><th>Approves</th><td><code>{}</code></td></tr><tr><th>Reads</th><td><code>{}</code></td></tr></table>",
+            k("name"),
+            k("node"),
+            k("signFingerprint"),
+            k("readFingerprint")
+        )
+    } else {
+        detail
+    };
     format!(
         "<table class=\"kv\"><tr><th>From</th><td>{}</td></tr><tr><th>Asks to</th><td>{}</td></tr><tr><th>On</th><td>{}</td></tr>\
          {hold}</table>{detail}",
@@ -252,8 +267,16 @@ pub async fn finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Js
         }
     }
     match app.control.stepup(&st.tenant, &st.person, &st.approval).await {
-        Ok(_) => {
+        Ok(v) => {
             app.control.event(&st.tenant, &st.person, "stepup", None, &format!("approval {}", st.approval)).await;
+            // Enrolling one of their approver keys: one more page, to say whether the fingerprints match.
+            if v["confirm"] == "enrol" {
+                let mut to = format!("/stepup/match?tenant={}&approval={}", enc(&st.tenant), enc(&st.approval));
+                if let Some(r) = allowed_return(&app, st.ret.as_deref()) {
+                    to.push_str(&format!("&return={}", enc(&r)));
+                }
+                return Json(json!({"redirect": to})).into_response();
+            }
             let to = allowed_return(&app, st.ret.as_deref()).unwrap_or_else(|| "/stepup/done".into());
             Json(json!({"redirect": to})).into_response()
         }
@@ -267,5 +290,100 @@ pub async fn done() -> Response {
         Some(Mark::Ok),
         "Confirmed",
         "<p>Confirmed with your passkey. You can close this tab.</p>",
+    )
+}
+
+/// `/stepup/match`: after their passkey on an enrolment, the person compares the fingerprints here with the ones their
+/// device shows, and says whether they match. Only "These match" activates the key.
+pub async fn match_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<StepupQuery>) -> Response {
+    let (Some(tenant), Some(approval)) = (q.tenant.as_deref(), q.approval.as_deref()) else {
+        return page(
+            StatusCode::BAD_REQUEST,
+            "Incomplete link",
+            "<p>This link doesn't say which request it's for.</p>",
+        );
+    };
+    if app.signed_in(&headers).await.is_none() {
+        return Redirect::to("/login").into_response();
+    }
+    let view = match app.control.approval_view(tenant, approval).await {
+        Ok(Some(v)) if v["approverKey"].is_object() && v["status"] == "pending" => v,
+        Ok(_) => return page(StatusCode::NOT_FOUND, "Nothing to confirm", "<p>There's no enrolment waiting here.</p>"),
+        Err(e) => {
+            tracing::error!("reading approval {approval} in {tenant}: {e:#}");
+            return page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Try again soon",
+                "<p>Sign-in can't reach Fleetlayer now.</p>",
+            );
+        }
+    };
+    let ret = q.ret.as_deref().and_then(|r| allowed_return(&app, Some(r))).unwrap_or_default();
+    let body = json!({"tenant": tenant, "approval": approval, "return": ret});
+    page_with(
+        StatusCode::OK,
+        Some(Mark::Key),
+        "Do these match your device?",
+        &format!(
+            "<p>Your device shows two fingerprints. Check both are the same as these, character for character.</p>{}\
+             <button class=\"btn btn-primary btn-block\" data-matches=\"true\">These match</button>\
+             <button class=\"btn btn-block\" data-matches=\"false\">They don't match</button>\
+             <p id=\"msg\" role=\"alert\"></p>\
+             <p class=\"hint\">If they don't match, something else asked to act as you: say they don't, and tell \
+             whoever looks after your fleet.</p>\
+             <script>const body = {};\
+             document.querySelectorAll('[data-matches]').forEach(b => b.addEventListener('click', async () => {{\
+               const r = await fetch('/stepup/match', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
+                 body: JSON.stringify({{...body, matches: b.dataset.matches === 'true'}})}});\
+               const j = await r.json().catch(() => ({{}}));\
+               if (r.ok && j.redirect) {{ location.href = j.redirect; }}\
+               else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work: reload and try again.'; }}\
+             }}));</script>",
+            describe(&view),
+            serde_json::to_string(&body).unwrap_or_default().replace('<', "\\u003c")
+        ),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct MatchBody {
+    tenant: String,
+    approval: String,
+    matches: bool,
+    #[serde(rename = "return")]
+    ret: Option<String>,
+}
+
+/// `POST /stepup/match` (JSON, from the page above): tell the control plane whether the fingerprints matched.
+pub async fn match_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<MatchBody>) -> Response {
+    let Some(person) = app.signed_in(&headers).await else {
+        return bad(StatusCode::UNAUTHORIZED, "sign in first");
+    };
+    match app.control.enrol_confirm(&b.tenant, &person, &b.approval, b.matches).await {
+        Ok(_) if b.matches => {
+            app.control.event(&b.tenant, &person, "approver_enrolled", None, &format!("approval {}", b.approval)).await;
+            let to = allowed_return(&app, b.ret.as_deref()).unwrap_or_else(|| "/stepup/enrolled".into());
+            Json(json!({"redirect": to})).into_response()
+        }
+        Ok(_) => Json(json!({"redirect": "/stepup/refused"})).into_response(),
+        Err(why) => bad(StatusCode::FORBIDDEN, why),
+    }
+}
+
+pub async fn enrolled() -> Response {
+    page_with(
+        StatusCode::OK,
+        Some(Mark::Ok),
+        "Device enrolled",
+        "<p>That device now approves requests as you, with your fingerprint or face. You can close this tab.</p>",
+    )
+}
+
+pub async fn refused() -> Response {
+    page(
+        StatusCode::OK,
+        "Not enrolled",
+        "<p>The device wasn't enrolled, and its key is gone. If you didn't start this, tell whoever looks after your \
+         fleet.</p>",
     )
 }

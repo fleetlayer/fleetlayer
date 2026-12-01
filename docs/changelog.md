@@ -82,11 +82,14 @@ Most releases need only the installer or a node's own update. These need more, o
   can now be decided on a device of your own. The device signs that very request with a key in its Secure Enclave,
   which works only after your fingerprint or face. The control plane checks the signature against the request as it
   stored it: its ID, who asked, the target with its arguments, the text you were shown, and the hold.
-  - Devices are enrolled once, with your passkey: `fleetlayer approver enroll` on a Mac, Settings in the phone app.
+  - Each device enrols itself over HTTPS with its own device sign-in, never through a node: Set up in the Mac app,
+    Settings in the phone app. You approve it with your passkey, then "These match" once the sign-in page and the
+    device show the same fingerprints. No token can enrol a key, and an unconfirmed one lapses after 15 minutes.
   - The new `approve-mac` plugin opens the Fleetlayer Approve app for each request. The app fetches the request
     itself by its ID, so nothing handed to it is ever shown or signed.
   - The first answer wins, and an `access.decided` event closes the others.
-  - New endpoints: `GET /v1/approvals/<id>`, signed `POST /v1/approvals/<id>`, and `/v1/approver_keys`.
+  - New endpoints: `GET /v1/approvals/<id>`, signed `POST /v1/approvals/<id>`, `/v1/approver_keys`, and the sign-in
+    service's `/stepup/match`.
   ([Approvals](approvals.md))
 - **1Password items granted "ask each time".** A role's `ask:` items are never delivered ahead.
   `fleetlayer secrets run --why "…"` asks for every one a run needs in one request. You see the session, the

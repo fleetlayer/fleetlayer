@@ -296,44 +296,6 @@ enum Command {
         #[command(subcommand)]
         command: RoleCommand,
     },
-    /// Keys on the person's own devices that decide requests after a fingerprint (the Fleetlayer Approve app on a Mac).
-    Approver {
-        #[command(subcommand)]
-        command: ApproverCommand,
-    },
-}
-
-#[derive(Subcommand)]
-enum ApproverCommand {
-    /// Enrol this Mac's Touch ID as a way for a person to decide requests: the Fleetlayer Approve app makes its keys in
-    /// the Secure Enclave, and the control plane files a request that only that person can approve, with their passkey.
-    Enroll {
-        /// The person it decides as: their handle.
-        #[arg(long)]
-        person: String,
-        /// A name for people: `MacBook Touch ID`.
-        #[arg(long, default_value = "Mac Touch ID")]
-        name: String,
-        /// The app's program, inside its bundle.
-        #[arg(long, default_value = APPROVE_APP)]
-        app: std::path::PathBuf,
-    },
-}
-
-/// Where the Fleetlayer Approve app's program is on a Mac.
-const APPROVE_APP: &str = "/Applications/Fleetlayer Approve.app/Contents/MacOS/fleetlayer-approve";
-
-/// Run the Approve app with `args` and read its JSON answer.
-fn approve_app(app: &std::path::Path, args: &[&str]) -> anyhow::Result<Value> {
-    let out = std::process::Command::new(app)
-        .args(args)
-        .output()
-        .map_err(|e| anyhow::anyhow!("running {} ({e}): is the Fleetlayer Approve app installed?", app.display()))?;
-    if !out.status.success() {
-        anyhow::bail!("{} {}: {}", app.display(), args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
-    }
-    serde_json::from_slice(&out.stdout)
-        .map_err(|e| anyhow::anyhow!("{} answered something that isn't JSON: {e}", app.display()))
 }
 
 #[derive(Subcommand)]
@@ -2422,24 +2384,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let req = json!({"to": to, "prompt": prompt, "answers": answers, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/session_answer", &req, std::time::Duration::from_secs(60)).await?;
             print_acted(&v, cli.json);
-        }
-        Command::Approver { command: ApproverCommand::Enroll { person, name, app } } => {
-            let keys = approve_app(&app, &["keys"])?;
-            let (Some(sign), Some(read)) = (keys["signKey"].as_str(), keys["readKey"].as_str()) else {
-                anyhow::bail!("{} didn't give its keys", app.display());
-            };
-            let req = json!({"person": person, "name": name, "signKey": sign, "readKey": read, "caller": caller()});
-            let v: Value =
-                peer.request_within("node/approver_enroll", &req, std::time::Duration::from_secs(30)).await?;
-            let (Some(id), Some(server)) = (v["id"].as_str(), v["server"].as_str()) else {
-                anyhow::bail!("the control plane didn't say where this key is enrolled: {v}");
-            };
-            approve_app(&app, &["configure", "--server", server, "--key", id])?;
-            if cli.json {
-                println!("{v}");
-            } else {
-                println!("{}", v["message"].as_str().unwrap_or(""));
-            }
         }
         Command::Role { command } => {
             let (method, req) = match command {

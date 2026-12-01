@@ -433,36 +433,6 @@ impl Local {
                         .map_err(older),
                 }
             }
-            "node/approver_enroll" => {
-                let c =
-                    self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
-                let field = |k: &str| {
-                    p[k].as_str().map(str::to_string).ok_or_else(|| RpcError::invalid_params(format!("{k} is needed")))
-                };
-                let req = l::ApproverEnroll {
-                    caller,
-                    person: field("person")?,
-                    name: field("name")?,
-                    sign_key: field("signKey")?,
-                    read_key: field("readKey")?,
-                };
-                let peer = node.link.peer().await.ok_or_else(|| {
-                    RpcError::not_here(format!("{} isn't linked to a control plane now, so it can't enrol", node.name))
-                })?;
-                let mut v: Value = peer.request(l::method::APPROVER_ENROLL, &req).await.map_err(|e| {
-                    if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-                        RpcError::refused(
-                            "the control plane is older than this node and has no approver keys: update it",
-                        )
-                    } else {
-                        e
-                    }
-                })?;
-                // Where the device reaches the control plane over HTTPS: the link's address without its path.
-                v["server"] = json!(node.control.as_ref().and_then(|c| crate::local::http_base(&c.url)));
-                answer(&v)
-            }
             "node/host_ask" => {
                 // Always in this node's own name: the control plane files requests only for the node that asks.
                 let to = p["to"].as_str().unwrap_or_default().to_string();
@@ -533,27 +503,4 @@ fn not_a_plugin(target: String) -> Result<String, RpcError> {
         )));
     }
     Ok(target)
-}
-
-/// The control plane's HTTPS address from its link URL: `wss://cp.example/v1/link` → `https://cp.example`.
-pub fn http_base(link: &str) -> Option<String> {
-    let (scheme, rest) = link.split_once("://")?;
-    let scheme = match scheme {
-        "wss" => "https",
-        "ws" => "http",
-        "https" | "http" => scheme,
-        _ => return None,
-    };
-    let host = rest.split('/').next().filter(|h| !h.is_empty())?;
-    Some(format!("{scheme}://{host}"))
-}
-
-#[cfg(test)]
-mod http_base_tests {
-    #[test]
-    fn link_urls_become_https_bases() {
-        assert_eq!(super::http_base("wss://cp.example/v1/link").as_deref(), Some("https://cp.example"));
-        assert_eq!(super::http_base("ws://10.0.0.2:8080/v1/link").as_deref(), Some("http://10.0.0.2:8080"));
-        assert_eq!(super::http_base("nonsense"), None);
-    }
 }

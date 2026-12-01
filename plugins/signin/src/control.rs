@@ -248,6 +248,36 @@ impl Control {
         })
     }
 
+    /// Tell the control plane whether the fingerprints of an approver key matched the person's device
+    /// (`/v1/signin/enrol_confirm`). `Err` carries its reason.
+    pub async fn enrol_confirm(
+        &self,
+        tenant: &str,
+        person: &str,
+        approval: &str,
+        matches: bool,
+    ) -> Result<Value, String> {
+        let body = json!({"tenant": tenant, "person": person, "approval": approval, "matches": matches});
+        let r = self
+            .http
+            .post(format!("{}/v1/signin/enrol_confirm", self.base))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("the control plane didn't answer: {e}"))?;
+        let status = r.status();
+        let text = r.text().await.unwrap_or_default();
+        if status.is_success() {
+            return serde_json::from_str(&text).map_err(|e| format!("the control plane's answer: {e}"));
+        }
+        Err(if text.trim().is_empty() {
+            format!("the control plane answered {status}")
+        } else {
+            text.trim().to_string()
+        })
+    }
+
     /// Whether the control plane answers (`/healthz`).
     pub async fn reachable(&self) -> bool {
         matches!(self.http.get(format!("{}/healthz", self.base)).send().await, Ok(r) if r.status().is_success())

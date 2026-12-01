@@ -33,7 +33,8 @@ as the agent's. A long request that can't be shown whole (about 8,000 characters
 refused, and the agent is told to ask for less.
 
 `once` means the approval covers exactly that request, one time. A policy can let an approval hold for a while
-(`for: 10m`). It then covers the same session doing the same thing to the same target until it ends.
+(`for: 10m`). It then covers the same session doing the same thing to the same target until it ends. For calls that
+always ask (a 1Password reveal), it covers exactly the same call: the same references, command, folder and reason.
 
 ## Approving with Touch ID or Face ID
 
@@ -56,15 +57,20 @@ Three things make the prompt trustworthy even with agents running as you on the 
 ### Setting it up on a Mac
 
 1. Install the Fleetlayer Approve app (it ships with Fleetlayer's macOS release) in `/Applications`.
-2. Enrol it, from a terminal on the Mac:
+2. Open it and click **Set up**. It signs in through your sign-in page, the same way the phone app does, and becomes
+   a device of yours. Then it makes its keys and shows their two fingerprints. Your sign-in page opens on the
+   enrolment request:
+   - confirm it with your passkey;
+   - check the page shows the same two fingerprints as the app, then click **These match**.
+   Nothing else can enrol it: not an agent, not a terminal command, not the admin token.
 
-   ```sh
-   fleetlayer approver enroll --person <your handle> --name "MacBook Touch ID"
+   The sign-in service needs the app as a client, as it does the phone app ([An app on a person's own device](plugins/signin.md#an-app-on-a-persons-own-device)):
+   ```yaml
+   clients:
+     - name: approve-mac
+       device: true
+       redirect_uris: ["ai.fleetlayer.approve:/signin"]
    ```
-
-   This makes the keys and files a request that only you can approve. Approve it in the dashboard with your passkey
-   (the "Approve with passkey" button): your passkey on that request enrols the key. The request shows the key's
-   fingerprints: check they match the ones the command printed.
 3. Add the plugin that opens the app to the Mac's `node.yaml`, then restart the node:
 
    ```yaml
@@ -85,11 +91,21 @@ window. `fleetlayer status` shows a problem when the app isn't installed or the 
 ### Setting it up on a phone
 
 In the Fleetlayer app, open Settings and tap **Set up** under "Approve from this phone". The app makes its keys and
-shows their fingerprints ("Approves" and "Reads"). Then it opens the sign-in page, where your passkey approves the
-enrolment in one step. Until then, the Approvals tab says "Waiting for your passkey", and "Confirm with your passkey"
-opens the page again. "Remove from this phone" removes the key later. From then on
-the Approvals tab lists what waits for you, with a badge. Approve is a button behind Face ID, so a glance at the phone
-never approves anything. Refuse needs no Face ID.
+shows their fingerprints ("Approves" and "Reads"). Then it opens the sign-in page:
+- confirm with your passkey;
+- check the page shows the same two fingerprints, and tap **These match**.
+
+Until then, the Approvals tab says "Waiting for your passkey", and "Confirm with your passkey" opens the page again.
+"Remove from this phone" removes the key later. In the tab, Approve is a button behind Face ID, so a glance at the
+phone never approves anything. Refuse needs no Face ID.
+
+**Why it's done this way.** A key that approves as you mustn't be addable by anything running as you, so:
+- each device enrols its own key, over HTTPS with its own device sign-in, never through a Fleetlayer node or the
+  command line;
+- only you approve it, with your passkey and your own check of the fingerprints;
+- an enrolment you don't confirm within 15 minutes lapses.
+If the fingerprints on the page don't match your device, tap **They don't match**: the key is removed, and something
+else asked to act as you.
 
 ### Keys you no longer use
 
@@ -125,7 +141,7 @@ ASN.1 DER, in base64.
 | `GET /v1/approvals` | Pending requests (newest first) |
 | `GET /v1/approvals/<id>` | One request, `{request: {id, from, verb, to, detail, holdMs, createdAt, status}, line}` |
 | `POST /v1/approvals/<id>` `{approve}` | Decide it, signed |
-| `POST /v1/approver_keys` `{name, signKey, readKey}` | Enrol a key, with a phone's device token |
+| `POST /v1/approver_keys` `{name, signKey, readKey}` | Enrol a key, with the device's own device token (phone or Mac app) |
 | `GET /v1/approver_keys`, `DELETE /v1/approver_keys/<id>` | List and remove keys |
 
 A device signs with three headers: `Fleetlayer-Approver-Key` (its key's ID), `Fleetlayer-Approver-Signature`, and
@@ -159,12 +175,16 @@ A decision takes no `for`: it holds for what the request asked. `404` means some
 signature doesn't match the request as it stands, or the key isn't active. The control plane's tests hold a worked
 example (`approvers.rs`, `canonical_bytes_match_the_shared_test_vector`).
 
-Enrolling files an `enroll` request on `approver:<handle>/<key ID>`. Only that person can approve it, in one of two
-ways:
+Enrolling (`POST /v1/approver_keys` with the device's own token) files an `enroll` request on
+`approver:<handle>/<key ID>`. It's approved one way only:
+- the person's passkey on that request at the sign-in service's `/stepup?approval=<id>` page;
+- then "These match" on the page that follows (`/stepup/match`), which shows the key's name and fingerprints.
 
-- **With their passkey** at the sign-in service's `/stepup?approval=<id>` page. For an enrolment, that step-up is the
-  approval itself.
-- **By signing** with another active key of theirs.
+`POST /v1/approvals/<id>` refuses to approve an enrolment, whatever the token, the admin token included. It may still
+refuse one. Until it's approved the key decides nothing, and a pending key lapses after 15 minutes. A read signed by a
+key that isn't active answers `403`, saying whether the key "is pending", "is lapsed" or "is removed". A device token removes only its own person's keys.
 
-Until then the key decides nothing. A read signed by a key that isn't active answers `403`. `/stepup` returns to
-`return=` only at its own origin, at a client's redirect origin, or at the phone app's own `ai.fleetlayer.mobile:/stepup`.
+`/stepup` returns to `return=` only in three places:
+- its own origin;
+- a client's redirect origin;
+- the phone app's own `ai.fleetlayer.mobile:/stepup`.

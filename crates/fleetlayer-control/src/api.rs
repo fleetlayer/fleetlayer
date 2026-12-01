@@ -615,23 +615,19 @@ pub async fn post_approval(
         Some(_) => Some(crate::stepup::capped_hold(asked, request_hold)),
         None => asked,
     };
-    // Enrolling an approver key: only its own person decides it.
+    // Enrolling an approver key is approved only by its own person's passkey on the sign-in page, after they confirm
+    // the fingerprints match (`signin::post_enrol_confirm`): never by a token or a key, the admin token included.
     let enrols = crate::approvers::enrols(&verb, &to);
-    if body.approve
-        && let Some((_, handle)) = &enrols
-    {
-        let by_handle = match (&signed, &person) {
-            (Some((k, _)), _) => Some(format!("person:{}", k.handle)),
-            (None, Some(_)) => Some(by.split(' ').next().unwrap_or("").to_string()),
-            (None, None) => None,
-        };
-        if let Some(why) = crate::approvers::enrol_refusal(handle, by_handle.as_deref()) {
-            audit_refusal(&app, &by, &id, why.clone()).await;
-            return Err((StatusCode::FORBIDDEN, why));
-        }
+    if body.approve && enrols.is_some() {
+        let why = format!(
+            "request {id} enrols an approver key: only its own person approves it, on the sign-in service's page \
+             (/stepup?approval={id}), with their passkey and after checking its fingerprints"
+        );
+        audit_refusal(&app, &by, &id, why.clone()).await;
+        return Err((StatusCode::FORBIDDEN, why));
     }
-    // Opening a role window or enrolling a key from a deck needs its owner's passkey for this very request, covering
-    // what it grants (`stepup.rs`). A signed decision is that already: the device's key behind a fingerprint.
+    // Opening a role window from a deck needs its owner's passkey for this very request, covering what it grants
+    // (`stepup.rs`). A signed decision is that already: the device's key behind a fingerprint.
     let stepped = crate::stepup::needs_stepup(&verb, &to);
     if body.approve
         && stepped
@@ -641,10 +637,9 @@ pub async fn post_approval(
             .await
             .map_err(internal)?
     {
-        let what = if enrols.is_some() { "enrolling an approver key" } else { "opening a role window" };
         let why = format!(
-            "{what} needs {} to confirm request {id} with their passkey first, at the sign-in service's /stepup \
-             page; then approve within 5 minutes, for no longer than the page showed",
+            "opening a role window needs {} to confirm request {id} with their passkey first, at the sign-in \
+             service's /stepup page; then approve within 5 minutes, for no longer than the page showed",
             by.split(' ').next().unwrap_or("its owner")
         );
         audit_refusal(&app, &by, &id, why.clone()).await;
@@ -680,21 +675,9 @@ pub async fn post_approval(
         .await;
         return Err((StatusCode::NOT_FOUND, format!("no pending request {id}")));
     };
+    // A refused enrolment: the key is gone for good.
     if let Some((key, _)) = &enrols {
-        if body.approve {
-            // The admin token decides as nobody in particular: the key's own person, by handle.
-            let owner = match person.clone() {
-                Some(o) => Some(o),
-                None => {
-                    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
-                    let handle = to.strip_prefix("approver:").and_then(|t| t.split('/').next()).unwrap_or("");
-                    crate::stepup::admin_by_handle(&fleet, DEFAULT_TENANT, handle).ok()
-                }
-            };
-            crate::approvers::activate(&app.db, DEFAULT_TENANT, key, owner.as_deref()).await.map_err(internal)?;
-        } else {
-            crate::approvers::remove(&app.db, DEFAULT_TENANT, key).await.map_err(internal)?;
-        }
+        crate::approvers::remove(&app.db, DEFAULT_TENANT, key).await.map_err(internal)?;
     }
     crate::approvals::announce_decided(&app, DEFAULT_TENANT, &id, &d, body.approve, &by).await;
     // A window opens at once, rather than at the loop's next pass.
@@ -780,8 +763,15 @@ pub async fn delete_approver_key(
     headers: HeaderMap,
     axum::extract::Path(key): axum::extract::Path<String>,
 ) -> ApiResult {
+    // A device removes only its own person's keys; a token that decides requests removes any.
     let by = match crate::devices::of(&app, &headers).await? {
-        Some(d) => format!("person:{} (device {})", d.handle, d.id),
+        Some(d) => {
+            let k = crate::approvers::get(&app.db, DEFAULT_TENANT, &key).await.map_err(internal)?;
+            if k.is_none_or(|k| k.handle != d.handle) {
+                return Err((StatusCode::NOT_FOUND, format!("no approver key {key} of yours")));
+            }
+            format!("person:{} (device {})", d.handle, d.id)
+        }
         None => approver(&app, &headers, "removing an approver key", &key).await?.by,
     };
     let entry = crate::audit::Entry {
@@ -2086,11 +2076,13 @@ mod tests {
             h
         };
         let path = |id: &str| axum::extract::Path(id.to_string());
-        // Another admin can't enrol sam's key; sam needs a passkey step-up first.
-        let err = post_approval(State(app.clone()), with(&lee), path(&e.request), body(true)).await.unwrap_err();
-        assert!(err.1.contains("only person:sam"), "{}", err.1);
-        let err = post_approval(State(app.clone()), with(&sam), path(&e.request), body(true)).await.unwrap_err();
-        assert!(err.1.contains("passkey"), "{}", err.1);
+        // No token approves an enrolment, sam's own and the admin token included: only sam's passkey on the sign-in
+        // page, with the fingerprints confirmed (`signin::post_enrol_confirm`).
+        crate::stepup::record(db, DEFAULT_TENANT, &e.request, &sam, "signin", 0).await.unwrap();
+        for h in [with(&lee), with(&sam), bearer("admin-token")] {
+            let err = post_approval(State(app.clone()), h, path(&e.request), body(true)).await.unwrap_err();
+            assert!(err.1.contains("only its own person approves it"), "{}", err.1);
+        }
         // Pending, it decides nothing.
         pending(&app, "ap_tool", "call", "tool:1password/reveal/ab@secrets#h1").await;
         let signed = |k: &EcdsaKeyPair, msg: &[u8], at: Option<i64>| {
@@ -2105,8 +2097,9 @@ mod tests {
         let now = crate::db::now_ms();
         let read_h = |id: &str| signed(&read, &crate::approvers::read_bytes(&key, id, now), Some(now));
         assert!(get_approval(State(app.clone()), read_h("ap_tool"), path("ap_tool")).await.is_err(), "not active yet");
-        crate::stepup::record(db, DEFAULT_TENANT, &e.request, &sam, "signin", 3_600_000).await.unwrap();
-        let _ = post_approval(State(app.clone()), with(&sam), path(&e.request), body(true)).await.unwrap();
+        // Activation is bound to the key's own enrolment request.
+        assert!(!crate::approvers::activate(db, DEFAULT_TENANT, &key, &sam, "ap_other").await.unwrap());
+        assert!(crate::approvers::activate(db, DEFAULT_TENANT, &key, &sam, &e.request).await.unwrap());
         // Reads: the read key, for that request, at about now.
         let Json(v) = get_approval(State(app.clone()), read_h("ap_tool"), path("ap_tool")).await.unwrap();
         assert_eq!(v["request"]["to"], "tool:1password/reveal/ab@secrets#h1");
@@ -2131,6 +2124,32 @@ mod tests {
             sqlx::query_scalar("SELECT decided_by FROM approvals WHERE id = 'ap_tool'").fetch_one(db).await.unwrap();
         assert!(by.starts_with("person:sam (approver key"), "{by}");
         assert!(post_approval(State(app.clone()), h, path("ap_tool"), body(true)).await.is_err(), "once");
+        // A pending key lapses after 15 minutes: it can't be activated, and stops counting against the limit.
+        let late = crate::approvers::enroll(
+            &app,
+            DEFAULT_TENANT,
+            "person:sam",
+            "device phone",
+            "sam",
+            "old phone",
+            &b64(pair().public_key().as_ref()),
+            &b64(pair().public_key().as_ref()),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE approver_keys SET created_at = ? WHERE id = ?")
+            .bind(crate::db::now_ms() - crate::approvers::PENDING_MS - 1)
+            .bind(&late.id)
+            .execute(db)
+            .await
+            .unwrap();
+        assert!(!crate::approvers::activate(db, DEFAULT_TENANT, &late.id, &sam, &late.request).await.unwrap());
+        // A device removes only its own person's keys.
+        let (_, lee_phone) = crate::devices::add(db, DEFAULT_TENANT, &lee, "Lee's phone", "test").await.unwrap();
+        let (_, sam_phone) = crate::devices::add(db, DEFAULT_TENANT, &sam, "Sam's phone", "test").await.unwrap();
+        let del = |t: &str, k: &str| delete_approver_key(State(app.clone()), bearer(t), path(k));
+        assert_eq!(del(&lee_phone, &late.id).await.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert!(del(&sam_phone, &late.id).await.is_ok());
         // Refusing takes the read key; a removed key decides nothing.
         pending(&app, "ap_two", "call", "tool:1password/reveal/cd@secrets#h2").await;
         let r2 = crate::approvers::request(db, DEFAULT_TENANT, "ap_two").await.unwrap().unwrap();

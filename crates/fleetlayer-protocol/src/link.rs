@@ -161,10 +161,6 @@ pub mod method {
     /// Node → control plane: the roles with windows and their state (`fleetlayer role list`). `RoleWindowsRequest` →
     /// `RoleWindows`.
     pub const ROLE_WINDOWS: &str = "link/role_windows";
-    /// Node → control plane: enrol an approver key made on this machine (`fleetlayer approver enroll`): a device's own
-    /// key that decides requests after a fingerprint. It decides nothing until its person approves the request this
-    /// files, with their passkey. `ApproverEnroll` → `{id, request, signFingerprint, readFingerprint, message}`.
-    pub const APPROVER_ENROLL: &str = "link/approver_enroll";
     /// Control plane → node (notification): a window opened or closed. `WindowNotice`. The role's own nodes close its
     /// sessions, remove what was delivered to them and run their hook, then confirm with `link/window_closed`; nodes
     /// that watch the role (`windows:` in their config) run their hooks.
@@ -1152,22 +1148,6 @@ pub struct RoleActivated {
     pub ends_at: Option<i64>,
     /// One sentence for the person or agent.
     pub message: String,
-}
-
-/// Enrol an approver key (`method::APPROVER_ENROLL`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ApproverEnroll {
-    /// The session or shell asking (`<tab>` or `-`), on the asking node.
-    pub caller: String,
-    /// The person it decides as (`<handle>` or `person:<handle>`).
-    pub person: String,
-    /// A name for people: `MacBook Touch ID`.
-    pub name: String,
-    /// Base64 of the uncompressed P-256 public keys (X9.63): the one that signs decisions, behind a fingerprint, and
-    /// the one that signs reads.
-    pub sign_key: String,
-    pub read_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
