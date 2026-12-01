@@ -37,6 +37,8 @@ Most releases need only the installer or a node's own update. These need more, o
   sessions, and the node stays healthy instead of reporting that its sessions can't be read (and maybe paging).
   Elsewhere, where herdr runs as a service, it's still a problem. `server_stopped: note | problem` in the herdr
   plugin's config chooses. ([Laptop](guides/laptop.md))
+- **Paused sessions in the phone app.** A session the fleet paused because usage ran low says so in the session list,
+  with when it carries on.
 
 ## v0.4.25 (1 December 2026)
 
@@ -74,8 +76,6 @@ Most releases need only the installer or a node's own update. These need more, o
   `grants: [reading.publish]` to the `pi` and `codex` plugin entries in node.yaml (`fleetlayer up` does it for new
   setups); without it the node drops the readings and the plugin's status says why.
 
-- **Paused sessions in the phone app.** A session the fleet paused because usage ran low says so in the session list,
-  with when it carries on.
 - **Burn rate and forecasts in the phone app.** The Usage tab opens with all your accounts together: how much is
   left, a chart of the last week, when they'd run dry and for how long, the pace now and over the last day, and what
   the same work costs an hour on the API. An allowance that runs out before it resets says when. Needs a control
