@@ -46,6 +46,11 @@ fn free_port_pair() -> u16 {
     }
 }
 
+/// How long a node may take to link to a control plane that's back after being down for a while: its reconnect backoff
+/// doubles up to a minute (`fleetlayer-node`'s link.rs MAX_BACKOFF), then a connect may take up to 15 s, on a build
+/// server loaded with other tests. A move that fails puts the control plane back after the node has backed off.
+const RELINK_SECS: u64 = 180;
+
 fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < until {
@@ -529,7 +534,7 @@ fn a_move_that_cant_finish_puts_everything_back() {
     assert!(f.a.path(".config/fleetlayer/control.yaml").exists());
     assert!(!f.a.path(".local/state/fleetlayer/control/moved-to").exists());
     assert!(std::fs::read(f.a.path(".local/state/fleetlayer/control/control.db")).unwrap().len() >= db);
-    wait_until("the node to link here again", 60, || f.a.linked());
+    wait_until("the node to link here again", RELINK_SECS, || f.a.linked());
     assert!(f.a.read(".config/fleetlayer/node.yaml").contains(&format!("ws://127.0.0.1:{old}/v1/link")));
 }
 
@@ -565,7 +570,7 @@ fn nodes_keep_the_old_address_until_the_move_is_confirmed() {
         log.contains(&format!("linked to the control plane url=ws://127.0.0.1:{new}/v1/link")),
         "the node reached the new copy first:\n{log}"
     );
-    wait_until("the node to link here again", 180, || f.a.linked());
+    wait_until("the node to link here again", RELINK_SECS, || f.a.linked());
     let y = f.a.read(".config/fleetlayer/node.yaml");
     assert!(y.contains(&format!("ws://127.0.0.1:{old}/v1/link")), "{y}");
     assert!(!f.a.path(".local/state/fleetlayer/control/move-proof").exists());
@@ -592,7 +597,7 @@ fn a_destination_that_cant_be_confirmed_stopped_isnt_restarted_here() {
     let out = f.a.fleetlayer_with(&fail, &["move", "control", &f.dest(), "--rollback"]);
     assert!(!out.status.success());
     f.a.ok(&["move", "control", &f.dest(), "--rollback", "--force"]);
-    wait_until("the node to link here again", 60, || f.a.linked());
+    wait_until("the node to link here again", RELINK_SECS, || f.a.linked());
 }
 
 #[test]
