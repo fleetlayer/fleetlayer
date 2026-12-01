@@ -97,19 +97,6 @@ impl Secrets {
         }
     }
 
-    /// Which set of secrets the scrubber holds: changes whenever the registry is read again after a change (a secret
-    /// added, rotated or removed) or one is forgotten. Made from the registry's file stamps and counts, never from a
-    /// secret's value, so it can be kept on disk (the transcript index does, to know when to scrub again).
-    pub fn generation(&self) -> String {
-        use sha2::Digest;
-        let stamp = self.stamp.lock().map(|s| format!("{s:?}")).unwrap_or_default();
-        let forgotten = self.forgotten.lock().map(|f| f.len()).unwrap_or(0);
-        let held = self.scrubber().len();
-        let mut h = sha2::Sha256::new();
-        h.update(format!("{stamp}|{forgotten}|{held}"));
-        hex::encode(&h.finalize()[..8])
-    }
-
     /// Read the registry again if it changed. Answers whether it did.
     pub fn refresh(&self) -> bool {
         let now = registry::stamp(&self.home);

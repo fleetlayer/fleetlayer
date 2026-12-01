@@ -155,6 +155,10 @@ pub mod method {
     pub const TRANSCRIPT_SEARCH: &str = "link/transcript_search";
     /// Control plane → node: search its transcripts for a caller. `TranscriptSearchServe` → `TranscriptHits`.
     pub const TRANSCRIPT_SEARCH_SERVE: &str = "link/transcript_search_serve";
+    /// Node → control plane: search every node's transcripts at once for a caller, counted as one search: the nodes
+    /// it may read, each hit filtered, merged best first, the nodes that couldn't answer named.
+    /// `TranscriptSearchAll` → `{hits: [{node, …}], missing: [{node, why}], partial?, indexing?}`.
+    pub const TRANSCRIPT_SEARCH_ALL: &str = "link/transcript_search_all";
     /// Node → control plane: one handoff, for the session that took the work over, or a caller with `read` on the
     /// session it came from. `HandoffGet` → `Handoff`.
     pub const HANDOFF_GET: &str = "link/handoff_get";
@@ -1001,6 +1005,16 @@ pub struct TranscriptSearch {
     pub caller: String,
 }
 
+/// `link/transcript_search_all`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptSearchAll {
+    #[serde(flatten)]
+    pub query: TranscriptQuery,
+    /// The calling session's name (its tab), or `-` for a shell.
+    pub caller: String,
+}
+
 /// `link/transcript_search_serve`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1026,6 +1040,28 @@ pub struct TranscriptQuery {
 
 /// The most hits a transcript search returns.
 pub const TRANSCRIPT_SEARCH_MAX: u32 = 500;
+
+/// The longest text a transcript search takes, in characters, and the most words: every node does the work.
+pub const TRANSCRIPT_QUERY_CHARS: usize = 512;
+pub const TRANSCRIPT_QUERY_WORDS: usize = 32;
+
+/// Why a transcript search's text is refused, if it is: under 3 characters, over [`TRANSCRIPT_QUERY_CHARS`], or over
+/// [`TRANSCRIPT_QUERY_WORDS`] words. Checked by the control plane and again by each node.
+pub fn transcript_query_problem(text: &str) -> Option<String> {
+    let t = text.trim();
+    let chars = t.chars().count();
+    if chars < 3 {
+        return Some("search for at least 3 characters".into());
+    }
+    if chars > TRANSCRIPT_QUERY_CHARS {
+        return Some(format!("search for at most {TRANSCRIPT_QUERY_CHARS} characters"));
+    }
+    let words = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).count();
+    if words > TRANSCRIPT_QUERY_WORDS {
+        return Some(format!("search for at most {TRANSCRIPT_QUERY_WORDS} words"));
+    }
+    None
+}
 
 /// What a node's transcripts hold of a text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

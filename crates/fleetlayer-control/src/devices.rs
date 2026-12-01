@@ -1417,13 +1417,26 @@ mod tests {
             let Json(v) = crate::api::post_search(State(app.clone()), bearer(token), body()).await.unwrap();
             let missing: Vec<&str> =
                 v["missing"].as_array().unwrap().iter().map(|m| m["node"].as_str().unwrap()).collect();
-            assert_eq!(missing, ["billing", "laptop"], "{v}");
+            assert_eq!(missing, ["laptop"], "only the nodes Sam may read are asked or named, not billing: {v}");
         }
         let short = Json(serde_json::from_value(json!({"q": "ab"})).unwrap());
         assert_eq!(
             crate::api::post_search(State(app.clone()), bearer(&scoped), short).await.unwrap_err().0,
             StatusCode::BAD_REQUEST
         );
+        // Too long a text, or too many words, never reaches a node.
+        for q in ["x".repeat(513), vec!["ab"; 33].join(" ")] {
+            let b = Json(serde_json::from_value(json!({"q": q})).unwrap());
+            let e = crate::api::post_search(State(app.clone()), bearer(&scoped), b).await.unwrap_err();
+            assert_eq!(e.0, StatusCode::BAD_REQUEST, "{}", e.1);
+        }
+        // A token limited to channels reads events, not transcripts.
+        let rooms =
+            db::add_scoped_token(&app.db, DEFAULT_TENANT, "rooms", "read", Some(&sam), Some(&["rooms.*".into()]))
+                .await
+                .unwrap();
+        let e = crate::api::post_search(State(app.clone()), bearer(&rooms), body()).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
     }
 
     #[tokio::test]

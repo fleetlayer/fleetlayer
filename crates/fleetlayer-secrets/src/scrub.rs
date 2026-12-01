@@ -181,16 +181,47 @@ impl Scrubber {
     /// Whether `text` shares `min` or more characters in a row with a secret's value, in any case, as it is or
     /// JSON-escaped. A search for such a text would tell, by finding something or not, whether that piece of the
     /// secret is there, and so recover it a character at a time; searches refuse it.
+    /// Also compared with only their letters and digits, in any case: a full-text search reads "a1b2 c3d4 e5f6" as the
+    /// words a1b2, c3d4 and e5f6 in a row, which would find "a1b2-c3d4-e5f6".
     pub fn overlaps(&self, text: &str, min: usize) -> bool {
         let t = text.to_ascii_lowercase();
         if min == 0 || t.len() < min {
             return false;
         }
+        let shares = |t: &[u8], v: &[u8]| v.len() >= min && t.windows(min).any(|w| v.windows(min).any(|x| x == w));
+        let alnum = |s: &str| -> Vec<u8> {
+            s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect::<String>().into_bytes()
+        };
+        let t_alnum = alnum(text);
         self.values.iter().any(|v| {
             [v.to_ascii_lowercase(), json_inner(v).to_ascii_lowercase()]
                 .iter()
-                .any(|v| v.len() >= min && t.as_bytes().windows(min).any(|w| v.as_bytes().windows(min).any(|x| x == w)))
+                .any(|v| shares(t.as_bytes(), v.as_bytes()))
+                || shares(&t_alnum, &alnum(v))
         })
+    }
+
+    /// Sixteen random bytes: a salt for [`Scrubber::fingerprint`].
+    pub fn new_salt() -> [u8; 16] {
+        let mut s = [0u8; 16];
+        let _ = getrandom::fill(&mut s);
+        s
+    }
+
+    /// Which secrets it holds, as a hash of their values salted with `salt` (one per place that keeps it, such as a
+    /// transcript index): the same for the same values whatever files they were read from, and nothing a value can be
+    /// recovered or confirmed from without the salt.
+    pub fn fingerprint(&self, salt: &[u8]) -> String {
+        use sha2::Digest;
+        let mut values: Vec<&String> = self.values.iter().collect();
+        values.sort();
+        let mut h = sha2::Sha256::new();
+        h.update(salt);
+        for v in values {
+            h.update((v.len() as u64).to_le_bytes());
+            h.update(v.as_bytes());
+        }
+        h.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect()
     }
 
     pub fn scrub<'a>(&self, text: &'a str) -> (Cow<'a, str>, Vec<Hit>) {
@@ -240,6 +271,24 @@ impl Scrubber {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_sharing_a_secrets_letters_and_digits_overlaps_it_whatever_separates_them() {
+        let s = Scrubber::new(&[Secret { reference: "op://v/k".into(), value: "a1b2-c3d4-e5f6".into() }]);
+        assert!(s.overlaps("a1b2 c3d4 e5f6", 6), "words a full-text search reads in a row");
+        assert!(s.overlaps("A1B2.C3D4", 6));
+        assert!(!s.overlaps("deploy the api", 6));
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_the_values_and_the_salt_only() {
+        let one = Scrubber::new(&[Secret { reference: "op://v/k".into(), value: "value-number-one".into() }]);
+        let same = Scrubber::new(&[Secret { reference: "op://other/ref".into(), value: "value-number-one".into() }]);
+        let two = Scrubber::new(&[Secret { reference: "op://v/k".into(), value: "value-number-two".into() }]);
+        assert_eq!(one.fingerprint(b"salt"), same.fingerprint(b"salt"), "a value read again from another file");
+        assert_ne!(one.fingerprint(b"salt"), two.fingerprint(b"salt"));
+        assert_ne!(one.fingerprint(b"salt"), one.fingerprint(b"pepper"));
+    }
 
     #[test]
     fn a_text_sharing_six_characters_with_a_secret_overlaps_it() {

@@ -554,6 +554,17 @@ impl Handler for FromNode {
             tracing::warn!(node = %self.node, method, "refused a link method that isn't classified for authorization");
             return Err(RpcError::method_not_found(method));
         }
+        // A caller is one of the node's sessions (its tab or ID), `-` or `plugin:<name>`: never a name the policy reads
+        // as a person, a team or a role, which `<caller>@<node>` would let a session pose as (a tab named `person:sam`).
+        if let Some(c) = p.get("caller").and_then(Value::as_str)
+            && crate::authz::reserved_caller(c)
+        {
+            tracing::warn!(node = %self.node, method, "refused a caller named like a person, team or role");
+            return Err(RpcError::refused(format!(
+                "a session named {c:?} can't act through the control plane: rename its tab (names starting person:, \
+                 team:, role:, group:, service: or owned-by: are the access policy's)"
+            )));
+        }
         match method {
             ext::method::PING => Ok(json!({})),
             l::method::HELLO => {
@@ -848,6 +859,11 @@ impl Handler for FromNode {
             l::method::SESSION_TIER => answer(&crate::pausing::set_tier(app, tenant, &self.node, params(p)?).await?),
             l::method::TRANSCRIPT_SEARCH => {
                 answer(&crate::route::search_transcripts(app, tenant, &self.node, params(p)?).await?)
+            }
+            l::method::TRANSCRIPT_SEARCH_ALL => {
+                let s: l::TranscriptSearchAll = params(p)?;
+                let who = format!("{}@{}", s.caller, self.node);
+                answer(&crate::route::search_fleet(app, tenant, s.query, &who).await?)
             }
             l::method::TRANSCRIPT_READ => {
                 answer(&crate::route::read_transcript(app, tenant, &self.node, params(p)?).await?)

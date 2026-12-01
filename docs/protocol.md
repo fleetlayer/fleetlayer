@@ -835,8 +835,12 @@ Each node keeps a full-text index of its own transcripts (`transcript-index.db` 
 nudge to the recent), the text read as words and "quoted phrases", every one required, never as FTS5's own syntax.
 Indexed: what the person, a peer and the agent said, and the names of the tools it called; what a tool answered only
 with `transcript_index: {tool_output: true}` in node.yaml. Every text is scrubbed of delivered secrets before it's
-stored, and each excerpt again when it's served; when the node's secrets change, the stored rows are scrubbed again
-with them (50,000 a round), so a secret delivered after its text was indexed doesn't stay on disk either. An indexer reads what's new every 30 seconds, from where it stopped
+stored, and each excerpt is cut from a row scrubbed whole again; when the node's secrets change (a salted fingerprint
+of their values, kept in the index), the stored rows are scrubbed again with them (50,000 a round). With SQLite's and
+FTS5's secure delete on, and the segments merged and the write-ahead log emptied after rows are rewritten or deleted,
+neither such a secret nor a forgotten transcript's text stays in the file. A text is at most 512 characters and 32
+words, checked by the control plane and again by the node, and one sharing six letters or digits in a row with a
+delivered secret (whatever separates them) finds nothing. An indexer reads what's new every 30 seconds, from where it stopped
 in each file (a replaced or shortened file starts again), and forgets the files no harness lists. The node's health
 says when the index is failing, has been behind the transcripts for 15 minutes, or is over `max_size_mb` (2048), and
 its `node.status` reading carries `transcriptIndex: {enabled, caughtUp, sizeBytes, rows, toolOutput}`.
@@ -856,15 +860,19 @@ Another node's search goes through the control plane (`link/transcript_search` �
 minute per caller. It asks the node for its most hits, keeps only those in sessions the caller may read without asking,
 each checked under every name the session goes by (a subagent's under its session's; an ended session's under every tab
 it had, which the control plane records), then applies the caller's limit. How many were left out isn't said (`hidden`
-is always 0). With `--all` (or several `--on` nodes) the CLI asks each linked node at once and prints one list, best
-first (ranked hits by `score`, then a still-indexing node's scanned hits newest first), each with its node, then each
-node's count and every node it couldn't search (offline, refused, too slow), never leaving one out silently.
+is always 0). With several `--on` nodes the CLI asks each at once and prints one list, best first (ranked hits by
+`score`, then a still-indexing node's scanned hits newest first), each with its node, and every node it couldn't
+search. `--all` is one search through the control plane (`link/transcript_search_all` `{text, limit?, perSession?,
+caller}`, counted once against the caller's limit): it asks every node the caller may read at once and answers as
+`POST /v1/search` does, below. A node's own counts (how many transcripts it looked through, whether it stopped early)
+are never passed on: `searched` and `partial` are said again of the hits kept. A caller named like a person, team or
+role (`person:…`, `team:…`, `role:…`, `group:…`, `service:…`, `owned-by:…`) is refused on every link method.
 
-`POST /v1/search` `{q, limit?, perSession?}` does the same over HTTP for a person: the control plane asks every node at
-once (35 seconds each) as that person, keeps the hits in sessions they may read, and answers `{hits: [{node, sessionId,
+`POST /v1/search` `{q, limit?, perSession?}` does the same over HTTP for a person: the control plane asks every node
+that person may read (`read` on `-@<node>`; the others are neither asked nor named) at once (35 seconds each), keeps the hits in sessions they may read, and answers `{hits: [{node, sessionId,
 agentId?, tab?, offset, kind?, timestamp?, excerpt, score?}], missing: [{node, why}], partial?, indexing?: [node]}`.
-It runs as a person only (a device, a read token with `--owner`, or a delegate token naming one in
-`Fleetlayer-Person`); any other token is refused. The text goes in the body, never the address, so no access log
+It runs as a person only (a device, a read token with `--owner` and no `--channel`, or a delegate token naming one
+in `Fleetlayer-Person`); any other token is refused. The text goes in the body, never the address, so no access log
 keeps it, and it's counted against the person's 10 searches a minute but never logged.
 
 `fleetlayer transcript <session> --agent <agentId>` (`agentId` in a read: hex digits, or a UUID for a Codex subagent's thread) reads a subagent's transcript,

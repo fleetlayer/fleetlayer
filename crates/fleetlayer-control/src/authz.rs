@@ -19,6 +19,15 @@ use crate::db::{Db, now_ms};
 use crate::directory::{Fleet, Tenant};
 use crate::policy::{Compiled, Scope};
 
+/// Whether a node's caller (a session's tab or ID, `-`, `plugin:<name>`) is named like a subject the policy reads as
+/// something else: a person, a team, a role, a group, a service or an owner. `<caller>@<node>` must never pass as
+/// one of those.
+pub fn reserved_caller(caller: &str) -> bool {
+    const RESERVED: [&str; 6] = ["person:", "team:", "role:", "group:", "service:", "owned-by:"];
+    let c = caller.trim().to_ascii_lowercase();
+    RESERVED.iter().any(|r| c.starts_with(r))
+}
+
 /// Every link method a node can call, and the verb it needs (None: needs none, it only concerns the node itself).
 /// A test checks every method is listed, so a new one can't skip authorization by being forgotten.
 pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
@@ -51,6 +60,7 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::TRANSCRIPT_READ, Some("read")),
     // Hits only in sessions the caller may read without asking (`route::search_transcripts`).
     (m::TRANSCRIPT_SEARCH, Some("read")),
+    (m::TRANSCRIPT_SEARCH_ALL, Some("read")),
     (m::SYNC_PUBLISH, Some("sync")),
     // Only drops what the node itself owes: nothing to authorise beyond its own link.
     (m::SYNC_DROPPED, None),
@@ -1471,6 +1481,19 @@ async fn read_allowed_in(app: &App, fleet: &Fleet, tenant: &Tenant, who: &str, t
 
 #[cfg(test)]
 mod tests {
+
+    /// A session can't pose as a person, team or role by its tab's name: `person:sam@laptop` would read as person sam
+    /// in the places the policy tells people from agents by the `person:` prefix (sc-8150 review).
+    #[test]
+    fn a_caller_named_like_a_person_team_or_role_is_reserved() {
+        for c in ["person:sam", "Person:sam", "team:eng", "role:admin", "group:x", "service:deck", "owned-by:person:a"]
+        {
+            assert!(reserved_caller(c), "{c}");
+        }
+        for c in ["review", "-", "plugin:runner", "fleetlayer features", "personal", "persona:x"] {
+            assert!(!reserved_caller(c), "{c}");
+        }
+    }
     use super::*;
 
     use crate::people::{self, NewInvite, Owner, Redeemer};
@@ -2347,6 +2370,7 @@ mod tests {
             m::TERMINAL_OPEN,
             m::TRANSCRIPT_READ,
             m::TRANSCRIPT_SEARCH,
+            m::TRANSCRIPT_SEARCH_ALL,
             m::SYNC_PUBLISH,
             m::SYNC_DROPPED,
             m::READINGS,

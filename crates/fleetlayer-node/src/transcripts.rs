@@ -933,8 +933,6 @@ fn human(n: u64) -> String {
     }
 }
 
-/// The shortest text a search looks for.
-const SEARCH_MIN: usize = 3;
 /// A search text sharing this many characters in a row with a delivered secret finds nothing (see
 /// `Scrubber::overlaps`).
 const SECRET_OVERLAP: usize = 6;
@@ -981,8 +979,8 @@ pub async fn listed_files(node: &Node) -> Vec<ext::TranscriptFile> {
 
 pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::TranscriptHits, RpcError> {
     let text = q.text.trim().to_string();
-    if text.len() < SEARCH_MIN {
-        return Err(RpcError::invalid_params(format!("search for at least {SEARCH_MIN} characters")));
+    if let Some(why) = l::transcript_query_problem(&text) {
+        return Err(RpcError::invalid_params(why));
     }
     let mut recent = tokio::time::timeout(Duration::from_secs(30), search_slot().lock())
         .await
@@ -1001,8 +999,13 @@ pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::Trans
     let files = listed_files(node).await;
     let scrubber = node.secrets.scrubber();
     // A text that shares a piece of a delivered secret finds nothing, answered just as a search that found nothing:
-    // hit or miss would say whether that piece is in the transcripts.
-    if scrubber.overlaps(&text, SECRET_OVERLAP) {
+    // hit or miss would say whether that piece is in the transcripts. Checked off the async workers: it compares
+    // every window of the text with every secret.
+    let overlaps = {
+        let (s, t) = (scrubber.clone(), text.clone());
+        tokio::task::spawn_blocking(move || s.overlaps(&t, SECRET_OVERLAP)).await.unwrap_or(true)
+    };
+    if overlaps {
         tracing::warn!("a transcript search for a piece of a delivered secret was answered with nothing");
         return Ok(l::TranscriptHits { node: node.name.clone(), searched: files.len() as u64, ..Default::default() });
     }
@@ -1090,6 +1093,24 @@ pub async fn search(
             })
         }
     }
+}
+
+/// Every node's transcripts searched at once for a caller on this node, through the control plane: one search, the
+/// hits it may read merged best first, the nodes that couldn't answer named.
+pub async fn search_all(node: &Node, query: l::TranscriptQuery, caller: String) -> Result<Value, RpcError> {
+    let peer = node
+        .link
+        .peer()
+        .await
+        .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
+    let req = l::TranscriptSearchAll { query, caller };
+    peer.request_within(l::method::TRANSCRIPT_SEARCH_ALL, &req, Duration::from_secs(50)).await.map_err(|e| {
+        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
+            RpcError::refused("the control plane is too old to search every node at once: update it, or use --on")
+        } else {
+            e
+        }
+    })
 }
 
 /// Look through `files`, newest first, for `text` whatever its case: at most one hit a line, `per` in one file and

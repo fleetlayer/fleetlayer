@@ -784,6 +784,15 @@ pub async fn post_search(State(app): State<Arc<App>>, headers: HeaderMap, Json(b
         None => {
             guard_reader(&app, &headers).await?;
             match reader(&app, &headers).await? {
+                // A token limited to channels was made for events: it doesn't read into transcripts.
+                Reader::As { channels: Some(_), .. } => {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "a read token limited to channels reads events only: transcript search needs one without \
+                         --channel"
+                            .into(),
+                    ));
+                }
                 Reader::As { who, .. } => who,
                 Reader::All => {
                     return Err((
@@ -797,8 +806,8 @@ pub async fn post_search(State(app): State<Arc<App>>, headers: HeaderMap, Json(b
         }
     };
     let q = fleetlayer_protocol::link::TranscriptQuery { text: b.q, limit: b.limit, per_session: b.per_session };
-    if q.text.trim().chars().count() < 3 {
-        return Err((StatusCode::BAD_REQUEST, "search for at least 3 characters".into()));
+    if let Some(why) = fleetlayer_protocol::link::transcript_query_problem(&q.text) {
+        return Err((StatusCode::BAD_REQUEST, why));
     }
     let v = crate::route::search_fleet(&app, DEFAULT_TENANT, q, &who).await.map_err(rpc_status)?;
     Ok(Json(v))

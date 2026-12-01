@@ -448,7 +448,8 @@ an event about a session only if he may read it; any other channel only if he's 
 `/v1/handoffs` (only those with an end he may read, the other end left blank, never a note) and `/v1/readings` (from
 the nodes he may read). A scoped read token may ask for a catch-up of a session it may read (`POST
 /v1/sessions/<id>/catchup`); writing one uses the summaries plugin's model. It can search every node's transcripts as
-Sam (`POST /v1/search`, only sessions he may read). Every other route refuses it. Note that
+Sam (`POST /v1/search`, only the nodes and sessions he may read), unless it has `--channel`: a token limited to
+channels reads events only. Every other route refuses it. Note that
 `default_people: allow` lets every member's scoped token read every channel other than sessions, `access` included.
 A child's notice and a turn name another session only when the token's person may read it. `GET /v1/token`
 tells a service which scope its token has. A delegate token can act as any of the tenant's admins for everything but

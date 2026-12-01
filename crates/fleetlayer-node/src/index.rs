@@ -109,6 +109,20 @@ impl TranscriptIndex {
         TranscriptIndex { config, path, conn, state: Mutex::new(state) }
     }
 
+    /// This index's own salt for the fingerprint of the secrets its rows were scrubbed with (kept in it, made once).
+    pub fn salt(&self) -> Vec<u8> {
+        let Some(conn) = &self.conn else { return vec![] };
+        let Ok(conn) = conn.lock() else { return vec![] };
+        if let Ok(Some(s)) = meta(&conn, "salt")
+            && let Ok(b) = hex::decode(&s)
+        {
+            return b;
+        }
+        let salt = fleetlayer_secrets::scrub::Scrubber::new_salt().to_vec();
+        let _ = set_meta(&conn, "salt", &hex::encode(&salt));
+        salt
+    }
+
     /// Whether a search can use it: it's open and its last round read everything there was.
     pub fn ready(&self) -> bool {
         self.conn.is_some() && self.state.lock().expect("index state").caught_up
@@ -127,20 +141,27 @@ impl TranscriptIndex {
         let mut conn = conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
         let mut budget = ROUND_BYTES;
         let mut all = true;
+        // Rows deleted or rewritten this round: their old text is wiped from the file at the end.
+        let mut wipe = false;
         let listed: std::collections::HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
         for f in files.iter().filter(|f| fleetlayer_timeline::reads(&f.format)) {
             if budget == 0 {
                 all = false;
                 break;
             }
-            match index_file(&mut conn, f, home, self.config.tool_output, scrub, &mut budget) {
+            match index_file(&mut conn, f, home, self.config.tool_output, scrub, &mut budget, &mut wipe) {
                 Ok(done) => all &= done,
                 Err(e) => return Err(format!("{}: {e}", f.path)),
             }
         }
-        forget_gone(&mut conn, &listed).map_err(|e| e.to_string())?;
+        wipe |= forget_gone(&mut conn, &listed).map_err(|e| e.to_string())?;
         // Rows stored before a secret was delivered: scrubbed with the secrets the node holds now.
-        all &= rescrub(&mut conn, generation, scrub).map_err(|e| format!("scrubbing stored rows again: {e}"))?;
+        let (done, changed) =
+            rescrub(&mut conn, generation, scrub).map_err(|e| format!("scrubbing stored rows again: {e}"))?;
+        all &= done;
+        if wipe || changed {
+            wipe_old(&conn).map_err(|e| format!("wiping rewritten rows from the file: {e}"))?;
+        }
         let rows = conn.query_row("SELECT COUNT(*) FROM msgs", [], |r| r.get::<_, i64>(0)).unwrap_or(0).max(0) as u64;
         drop(conn);
         let size = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
@@ -176,7 +197,7 @@ impl TranscriptIndex {
         let conn = conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT session_id, agent_id, offset, kind, at, snippet(msgs, 0, '', '', '…', 24), bm25(msgs)
+                "SELECT session_id, agent_id, offset, kind, at, text, bm25(msgs)
                  FROM msgs WHERE msgs MATCH ?1 ORDER BY bm25(msgs) LIMIT ?2",
             )
             .map_err(|e| e.to_string())?;
@@ -195,9 +216,11 @@ impl TranscriptIndex {
             })
             .map_err(|e| e.to_string())?;
         let mut found: Vec<Found> = rows.filter_map(Result::ok).collect();
+        // The whole text scrubbed first, then cut: a secret is never cut in two before it's looked for.
+        let words = query_words(text);
         for f in &mut found {
             f.score *= recency(f.at.as_deref(), now);
-            f.excerpt = scrub(&f.excerpt);
+            f.excerpt = excerpt_around(&scrub(&f.excerpt), &words);
         }
         found.sort_by(|a, b| b.score.total_cmp(&a.score));
         let mut per_file: std::collections::HashMap<(String, Option<String>), usize> = Default::default();
@@ -272,12 +295,14 @@ fn open_db(path: &Path) -> rusqlite::Result<Connection> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
+         PRAGMA secure_delete = ON;
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS files (
              path TEXT PRIMARY KEY, session_id TEXT NOT NULL, agent_id TEXT, epoch TEXT, indexed INTEGER NOT NULL);
          CREATE VIRTUAL TABLE IF NOT EXISTS msgs USING fts5(
              text, session_id UNINDEXED, agent_id UNINDEXED, path UNINDEXED, offset UNINDEXED, kind UNINDEXED,
-             at UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');",
+             at UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');
+         INSERT INTO msgs (msgs, rank) VALUES ('secure-delete', 1);",
     )?;
     Ok(conn)
 }
@@ -290,6 +315,7 @@ fn index_file(
     tool_output: bool,
     scrub: &dyn Fn(&str) -> String,
     budget: &mut u64,
+    wipe: &mut bool,
 ) -> rusqlite::Result<bool> {
     let Ok(meta) = std::fs::metadata(&f.path) else { return Ok(true) };
     let len = meta.len();
@@ -304,6 +330,7 @@ fn index_file(
         // Replaced, cut shorter, or new: from the start.
         Some(_) => {
             tx.execute("DELETE FROM msgs WHERE path = ?1", [&f.path])?;
+            *wipe = true;
             0
         }
         None => 0,
@@ -399,9 +426,9 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
 
 /// Scrub the stored rows again with the secrets of `generation`, [`RESCRUB_ROWS`] a round, from where the last round
 /// stopped (from the start again if the secrets changed meanwhile). True once every row has been.
-fn rescrub(conn: &mut Connection, generation: &str, scrub: &dyn Fn(&str) -> String) -> rusqlite::Result<bool> {
+fn rescrub(conn: &mut Connection, generation: &str, scrub: &dyn Fn(&str) -> String) -> rusqlite::Result<(bool, bool)> {
     if meta(conn, "scrubbed_with")?.as_deref() == Some(generation) {
-        return Ok(true);
+        return Ok((true, false));
     }
     let from: i64 = match (meta(conn, "rescrub_with")?, meta(conn, "rescrub_from")?) {
         (Some(g), Some(f)) if g == generation => f.parse().unwrap_or(0),
@@ -414,10 +441,12 @@ fn rescrub(conn: &mut Connection, generation: &str, scrub: &dyn Fn(&str) -> Stri
             .collect()
     };
     let tx = conn.transaction()?;
+    let mut changed = false;
     for (id, text) in &rows {
         let clean = scrub(text);
         if &clean != text {
             tx.execute("UPDATE msgs SET text = ?1 WHERE rowid = ?2", params![clean, id])?;
+            changed = true;
         }
     }
     let done = rows.len() < RESCRUB_ROWS;
@@ -429,25 +458,34 @@ fn rescrub(conn: &mut Connection, generation: &str, scrub: &dyn Fn(&str) -> Stri
         set_meta(&tx, "rescrub_from", &last.to_string())?;
     }
     tx.commit()?;
-    Ok(done)
+    Ok((done, changed))
+}
+
+/// Wipe from the file what rows deleted or rewritten left behind: with secure delete on, freed pages are zeroed; FTS5's
+/// `optimize` merges its segments into one, dropping the old tokens; a checkpoint empties the write-ahead log.
+fn wipe_old(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute("INSERT INTO msgs (msgs) VALUES ('optimize')", [])?;
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    Ok(())
 }
 
 /// Forget the files no harness lists any more (transcripts removed with their retention).
-fn forget_gone(conn: &mut Connection, listed: &std::collections::HashSet<&str>) -> rusqlite::Result<()> {
+fn forget_gone(conn: &mut Connection, listed: &std::collections::HashSet<&str>) -> rusqlite::Result<bool> {
     let known: Vec<String> = {
         let mut stmt = conn.prepare("SELECT path FROM files")?;
         stmt.query_map([], |r| r.get(0))?.filter_map(Result::ok).collect()
     };
     let gone: Vec<&String> = known.iter().filter(|p| !listed.contains(p.as_str())).collect();
     if gone.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let tx = conn.transaction()?;
     for p in gone {
         tx.execute("DELETE FROM msgs WHERE path = ?1", [p])?;
         tx.execute("DELETE FROM files WHERE path = ?1", [p])?;
     }
-    tx.commit()
+    tx.commit()?;
+    Ok(true)
 }
 
 /// A search's text as an FTS5 query of plain words and "quoted phrases", every one of them required: never FTS5's own
@@ -472,6 +510,34 @@ pub fn match_expression(text: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
+/// How much text an excerpt shows on each side of what was found.
+const EXCERPT_SIDE: usize = 160;
+
+/// The words of a search's text, lower case, as [`match_expression`] reads them.
+fn query_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// The text around the first of `words` in `text`, [`EXCERPT_SIDE`] characters each side, `…` where it's cut. The
+/// start when none is found (a word FTS5 matched by its folded form).
+fn excerpt_around(text: &str, words: &[String]) -> String {
+    let lower = text.to_lowercase();
+    let at = words.iter().filter_map(|w| lower.find(w.as_str())).min().unwrap_or(0);
+    // `lower` may differ in length from `text` for a few characters: count characters, not bytes.
+    let at_char = lower[..at.min(lower.len())].chars().count();
+    let chars: Vec<char> = text.chars().collect();
+    let from = at_char.saturating_sub(EXCERPT_SIDE);
+    let to = (at_char + EXCERPT_SIDE).min(chars.len());
+    let mut out: String = chars[from..to].iter().collect();
+    if from > 0 {
+        out.insert(0, '…');
+    }
+    if to < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
 /// A term FTS5 reads as plain text: its words, quoted, or None when it has none.
 fn quoted(t: &str) -> Option<String> {
     let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
@@ -493,8 +559,10 @@ pub async fn run(node: std::sync::Arc<crate::Node>) {
     loop {
         let files = crate::transcripts::listed_files(&node).await;
         node.secrets.refresh();
+        // The scrubber and the fingerprint of its secrets from one snapshot: rows are marked scrubbed with exactly
+        // the secrets they were scrubbed with.
         let scrubber = node.secrets.scrubber();
-        let generation = node.secrets.generation();
+        let generation = scrubber.fingerprint(&node.transcript_index.salt());
         let home = node.home.to_string_lossy().into_owned();
         let index = node.transcript_index.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -625,6 +693,17 @@ mod tests {
         assert!(found(&ix, "billing").is_empty());
         ix.round(&[b], "", &scrub, "g1").unwrap();
         assert!(found(&ix, "Something").is_empty());
+        // What a replaced or forgotten file held is gone from the database's bytes too.
+        for f in ["transcript-index.db", "transcript-index.db-wal"] {
+            let bytes = std::fs::read(dir.path().join(f)).unwrap_or_default();
+            for word in [&b"Rolled"[..], b"entirely"] {
+                assert!(
+                    !bytes.windows(word.len()).any(|w| w == word),
+                    "{f} still holds {:?}",
+                    String::from_utf8_lossy(word)
+                );
+            }
+        }
         assert_eq!(ix.detail()["caughtUp"], true);
         assert!(ix.problems().is_empty());
     }
@@ -648,6 +727,11 @@ mod tests {
         let knows = |t: &str| t.replace("k3yvalue99", "[redacted]");
         assert!(ix.round(std::slice::from_ref(&a), "", &knows, "after").unwrap());
         assert_eq!(stored(&ix), 0, "the database no longer holds it");
+        // Nor do the file's bytes: no old page, segment or log entry keeps it.
+        for f in ["transcript-index.db", "transcript-index.db-wal", "transcript-index.db-shm"] {
+            let bytes = std::fs::read(dir.path().join(f)).unwrap_or_default();
+            assert!(!bytes.windows(10).any(|w| w == b"k3yvalue99"), "{f} still holds it");
+        }
         assert_eq!(ix.search("deploy", 10, 10, &none).unwrap().len(), 1, "the row is still found by its other words");
         // The same secrets again: nothing more to do.
         let calls = std::cell::Cell::new(0);

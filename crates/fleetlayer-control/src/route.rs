@@ -1008,6 +1008,9 @@ pub async fn search_transcripts(
     s: l::TranscriptSearch,
 ) -> Result<l::TranscriptHits, RpcError> {
     let caller = format!("{}@{from_node}", s.caller);
+    if let Some(why) = l::transcript_query_problem(&s.query.text) {
+        return Err(RpcError::invalid_params(why));
+    }
     crate::authz::search_rate(app, &caller)?;
     search_node_as(app, tenant, &s.node, s.query, &caller).await
 }
@@ -1061,10 +1064,13 @@ pub async fn search_node_as(
             kept.push(h);
         }
     }
-    if kept.len() > limit {
-        kept.truncate(limit);
-        found.partial = true;
-    }
+    // What the node said of its whole search (how many transcripts, whether it stopped early) would hint at hits left
+    // out: both are said again of what's kept only.
+    found.partial = kept.len() > limit;
+    kept.truncate(limit);
+    let transcripts: std::collections::HashSet<(&str, Option<&str>)> =
+        kept.iter().map(|h| (h.session_id.as_str(), h.agent_id.as_deref())).collect();
+    found.searched = transcripts.len() as u64;
     found.hits = kept;
     found.hidden = 0;
     found.node = node.to_string();
@@ -1079,6 +1085,9 @@ const FLEET_SEARCH_WAIT: Duration = Duration::from_secs(35);
 /// slow, failed), never silently left out. `{hits: [{node, sessionId, …, excerpt, score?}], missing: [{node, why}],
 /// partial?, indexing?: [node]}`.
 pub async fn search_fleet(app: &App, tenant: &str, query: l::TranscriptQuery, who: &str) -> Result<Value, RpcError> {
+    if let Some(why) = l::transcript_query_problem(&query.text) {
+        return Err(RpcError::invalid_params(why));
+    }
     crate::authz::search_rate(app, who)?;
     let limit = query.limit.unwrap_or(50).clamp(1, l::TRANSCRIPT_SEARCH_MAX) as usize;
     let nodes = db::nodes(&app.db, tenant).await.map_err(RpcError::internal)?;
@@ -1086,6 +1095,11 @@ pub async fn search_fleet(app: &App, tenant: &str, query: l::TranscriptQuery, wh
     let mut missing = vec![];
     let mut asks = vec![];
     for n in nodes {
+        // Only the nodes this caller may read are asked, or named: another's isn't sent the text, and its state
+        // (offline, busy, failing) isn't said.
+        if !crate::authz::may_read(app, tenant, who, &format!("-@{}", n.name)).await {
+            continue;
+        }
         if !online.contains(&n.name) {
             missing.push(json!({"node": n.name, "why": "offline"}));
             continue;
@@ -2643,7 +2657,8 @@ mod tests {
             };
             let found = search_transcripts(&app, "default", "laptop", search(1)).await.unwrap();
             let tabs: Vec<_> = found.hits.iter().map(|h| h.tab.as_deref()).collect();
-            assert_eq!((tabs, found.hidden, found.searched), (vec![Some("review")], 0, 3));
+            // How many transcripts the node looked through isn't passed on: only what's kept is counted.
+            assert_eq!((tabs, found.hidden, found.searched, found.partial), (vec![Some("review")], 0, 1, false));
             assert_eq!(home.served.lock().await[0]["caller"], "planning@laptop");
             assert_eq!(home.served.lock().await[0]["text"], "sc-1");
             assert_eq!(home.served.lock().await[0]["limit"], 500, "the node is asked for its most, then filtered");
@@ -2658,7 +2673,7 @@ mod tests {
             let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
             let who = crate::people::Redeemer::New { display_name: "sam" };
             crate::people::invite_redeem(&app.db, &code, who).await.unwrap();
-            let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"person:sam\", can: read, to: [\"review@home\"] }\n";
+            let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"person:sam\", can: read, to: [\"review@home\", \"-@home\", \"-@laptop\"] }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             crate::db::replace_sessions(
                 &app.db,
@@ -2671,6 +2686,9 @@ mod tests {
             )
             .await
             .unwrap();
+            // A node Sam may not read: neither asked nor named.
+            crate::db::enrol(&app.db, "default", "studio").await.unwrap();
+            let studio = link(&app, "studio").await;
             let q = l::TranscriptQuery { text: "sc-1".into(), limit: Some(10), ..Default::default() };
             let v = search_fleet(&app, "default", q, "person:sam").await.unwrap();
             let tabs: Vec<_> =
@@ -2678,6 +2696,7 @@ mod tests {
             assert_eq!(tabs, [(json!("home"), json!("review"))], "{v}");
             assert_eq!(v["missing"], json!([{"node": "laptop", "why": "offline"}]), "laptop isn't linked: {v}");
             assert_eq!(home.served.lock().await[0]["caller"], "person:sam");
+            assert!(studio.served.lock().await.is_empty(), "a node Sam may not read isn't sent the text");
         }
 
         #[test]
