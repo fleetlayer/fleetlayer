@@ -1543,7 +1543,7 @@ async fn main() -> anyhow::Result<()> {
                     // Decided in the chosen tenant, with who belongs to it (membership first, people's teams and roles).
                     let fleet = directory::Fleet::load(&db).await?;
                     let tenant = fleet.tenant(&pt).ok_or_else(|| anyhow::anyhow!("no tenant {pt}"))?;
-                    let scope = Some(policy::Scope { fleet: &fleet, tenant });
+                    let scope = Some(policy::Scope::new(&fleet, tenant));
                     let d = p.decide_in(scope, &from, &can, &to, reply)?;
                     // A role with a window that isn't open refuses before any rule.
                     let mut off = vec![];

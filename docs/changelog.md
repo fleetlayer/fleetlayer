@@ -68,6 +68,10 @@ Most releases need only the installer or a node's own update. These need more, o
   drops (a rollout, the control plane or a node restarting), the laptop keeps its Playwright server and tabs for ten
   minutes (`reattach_secs`), and the session's next call picks up the same tabs. Tabs close only once it hasn't come
   back. The laptop's own node restarting leaves a working session's tabs open. ([Browser](guides/browser.md))
+- **Agents may close and read the sessions they started.** `children` in a rule's `to` names the sessions the asker
+  started (by each one's newest start), so `allow: {who: "*", can: [close, read], to: [children]}` lets an agent
+  clean up after itself under a policy that otherwise keeps `close` to a few. A deny still wins.
+  ([Access control](access-control.md#agents-cleaning-up-after-themselves))
 
 ## v0.4.25 (1 December 2026)
 

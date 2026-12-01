@@ -227,6 +227,35 @@ pub async fn of(app: &App, tenant: &str, node: &str, session_id: &str, tab: Opti
     Some(p)
 }
 
+/// Who started the session `target` (`<tab>@<node>`, or its ID at the node) by its newest start, for the policy's
+/// `children`: read only, and only for a session listed now. A start recorded for the session that had the tab before
+/// isn't this one's (the record holds that session's ID), and a session resumed by someone else has a newer start.
+pub async fn starter_of(app: &App, tenant: &str, target: &str) -> Option<String> {
+    let (name, node) = target.rsplit_once('@')?;
+    if name.is_empty() || name == "-" || name.contains(':') {
+        return None;
+    }
+    let sessions = db::node_sessions(&app.db, tenant, node).await.ok()?;
+    let s = sessions.iter().find(|s| {
+        s["ended"].is_null() && (s["sessionId"].as_str() == Some(name) || s["meta"]["tab"].as_str() == Some(name))
+    })?;
+    let id = s["sessionId"].as_str()?;
+    let tab = s["meta"]["tab"].as_str();
+    sqlx::query_scalar(
+        "SELECT parent FROM session_parents WHERE tenant = ? AND child_node = ? AND started_at >= ?
+           AND (child_session_id = ? OR (child_session_id IS NULL AND child_tab = ?))
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(node)
+    .bind(cutoff())
+    .bind(id)
+    .bind(tab)
+    .fetch_optional(&app.db)
+    .await
+    .ok()?
+}
+
 /// Every remembered start, for the fleet's list.
 pub async fn all(app: &App, tenant: &str) -> anyhow::Result<Vec<Parent>> {
     let rows = sqlx::query("SELECT * FROM session_parents WHERE tenant = ? AND started_at >= ? ORDER BY id DESC")
