@@ -224,7 +224,8 @@ through a broad rule: `allow: [{ who: "plugin:runner@<node>", can: answer }]` wi
 `starts_per_day` count sessions started or resumed through the control plane (from another node, or by a plugin with
 `session.start`, whatever node it starts on). Where several rules match, the tightest of each applies. A start past
 its limit is refused with the limit named, and published as an `access.denied` event; a start that fails doesn't count.
-Start counts are kept in the control plane's database, so a daily limit holds across a restart. A session started from
+Both counts are kept in the control plane's database (a sender's messages for an hour, starts for a day, and only
+for senders a limit covers), so a limit holds across a restart. A session started from
 a shell or a session on its own node, through the node's socket, isn't decided by the control plane and isn't counted:
 give a runner the plugin method so its starts are decided and counted as `plugin:<name>@<node>`. Like every rule
 about a node's plugin, the cap guards against mistakes, not against the node itself: any process of the node's Unix

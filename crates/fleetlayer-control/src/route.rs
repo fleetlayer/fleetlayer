@@ -1828,6 +1828,52 @@ mod tests {
             assert!(crate::authz::start_limit_check(&app, "default", "plugin:runner@laptop", "y@home").await.is_ok());
         }
 
+        /// Message limits are counted from the database: a control plane restarted (a new App on the same database,
+        /// its in-memory state fresh) still refuses a sender already at its limit (sc-8043).
+        #[tokio::test]
+        async fn message_limits_hold_across_a_restart() {
+            let (app, _home) = fleet().await;
+            let policy = "version: 2\ndefault: allow\nlimits:\n  - { who: \"planning@laptop\", messages_per_hour: 3 }\n  - { who: \"scout@laptop\", distinct_recipients_per_hour: 1 }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            let within = |app: Arc<App>, who: &'static str, to: &'static str| async move {
+                crate::authz::within_limits(&app, "default", who, to).await
+            };
+            for _ in 0..3 {
+                within(app.clone(), "planning@laptop", "review@home").await.unwrap();
+            }
+            within(app.clone(), "scout@laptop", "review@home").await.unwrap();
+            let restarted = Arc::new(App {
+                db: app.db.clone(),
+                links: Default::default(),
+                hook_limits: Default::default(),
+                admin_token_hash: None,
+                streams: Default::default(),
+                authz: Default::default(),
+                audit: crate::audit::Audit::new(None),
+            });
+            let e = within(restarted.clone(), "planning@laptop", "review@home").await.unwrap_err();
+            assert!(e.message.contains("has sent 3 messages in the last hour"), "{}", e.message);
+            let e = within(restarted.clone(), "scout@laptop", "other@home").await.unwrap_err();
+            assert!(e.message.contains("1 different sessions"), "{}", e.message);
+            within(restarted.clone(), "scout@laptop", "review@home").await.expect("the same recipient again is fine");
+            // Refusals aren't counted, and a sender no limit covers leaves no rows.
+            within(restarted.clone(), "watcher@laptop", "review@home").await.unwrap();
+            let rows: Vec<(String, i64)> =
+                sqlx::query_as("SELECT who, COUNT(*) FROM message_sends GROUP BY who ORDER BY who")
+                    .fetch_all(&app.db)
+                    .await
+                    .unwrap();
+            assert_eq!(rows, [("planning@laptop".to_string(), 3), ("scout@laptop".to_string(), 2)]);
+            // An hour on, the old rows go and the sender may write again.
+            sqlx::query("UPDATE message_sends SET at = at - 3600 * 1000").execute(&app.db).await.unwrap();
+            within(restarted.clone(), "planning@laptop", "review@home").await.unwrap();
+            let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_sends WHERE who = 'planning@laptop'")
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
+            assert_eq!(left, 1, "the hour-old rows were pruned");
+        }
+
         #[test]
         fn only_a_start_that_certainly_didnt_happen_is_taken_back() {
             use fleetlayer_protocol::rpc::code;

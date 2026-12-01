@@ -99,8 +99,9 @@ pub struct Authz {
     policy: RwLock<HashMap<String, (String, Arc<Compiled>)>>,
     /// Who belongs where, with the change marker it was loaded at.
     fleet: RwLock<Option<(i64, Arc<Fleet>)>>,
-    /// Recent messages per sender, for rate limits: (when, recipient).
-    sent: Mutex<HashMap<String, VecDeque<(Instant, String)>>>,
+    /// Held across a message limit's check and its record (`message_sends`), so two messages at once can't both
+    /// take the last place.
+    sent: Mutex<()>,
     /// Recent transcript searches per caller, for their rate limit.
     searches: std::sync::Mutex<HashMap<String, VecDeque<Instant>>>,
     /// Policy files (`serve --policy-file`) that couldn't be applied, by path: why. Shown in `/healthz`.
@@ -1107,32 +1108,55 @@ pub async fn within_limits(app: &App, home: &str, who: &str, to: &str) -> Result
     if per_hour.is_none() && distinct.is_none() {
         return Ok(());
     }
-    let mut sent = app.authz.sent.lock().await;
-    let log = sent.entry(who.to_string()).or_default();
-    let now = Instant::now();
-    while log.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(3600)) {
-        log.pop_front();
-    }
-    if let Some(n) = per_hour
-        && log.len() >= n as usize
-    {
-        drop(sent);
-        crate::route::denied(app, home, who, to, "message (rate limit)").await;
-        return Err(RpcError::refused(format!("{who} has sent {n} messages in the last hour, its limit")));
+    // Counted from the database, so a limit holds across a restart (sc-8043): the last hour's messages of `who`, in
+    // one transaction with the record of this one, under the lock.
+    let _held = app.authz.sent.lock().await;
+    let now = now_ms();
+    let internal = |e: sqlx::Error| RpcError::internal(e.to_string());
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    sqlx::query("DELETE FROM message_sends WHERE who = ? AND at <= ?")
+        .bind(who)
+        .bind(now - HOUR_MS)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    if let Some(n) = per_hour {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_sends WHERE who = ?")
+            .bind(who)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+        if count >= i64::from(n) {
+            drop(tx);
+            crate::route::denied(app, home, who, to, "message (rate limit)").await;
+            return Err(RpcError::refused(format!("{who} has sent {n} messages in the last hour, its limit")));
+        }
     }
     if let Some(n) = distinct {
-        let mut seen: Vec<&str> = log.iter().map(|(_, t)| t.as_str()).collect();
-        seen.sort();
-        seen.dedup();
-        if !seen.contains(&to) && seen.len() >= n as usize {
-            drop(sent);
+        let (recipients, known): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(DISTINCT recipient), COALESCE(SUM(recipient = ?), 0) FROM message_sends WHERE who = ?",
+        )
+        .bind(to)
+        .bind(who)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if known == 0 && recipients >= i64::from(n) {
+            drop(tx);
             crate::route::denied(app, home, who, to, "message (recipient limit)").await;
             return Err(RpcError::refused(format!(
                 "{who} has messaged {n} different sessions in the last hour, its limit"
             )));
         }
     }
-    log.push_back((now, to.to_string()));
+    sqlx::query("INSERT INTO message_sends (who, recipient, at) VALUES (?, ?, ?)")
+        .bind(who)
+        .bind(to)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
     Ok(())
 }
 

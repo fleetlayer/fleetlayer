@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Message limits hold across a control-plane restart.** `messages_per_hour` and `distinct_recipients_per_hour` were
+  counted in memory, so a restart let a sender at its limit start afresh. They're counted in the database now, like
+  start limits, and only for senders a limit covers.
 - **Scheduler entries agents add survive a managed settings file.** The scheduler now also reads `scheduler.d/*.yaml`
   beside `scheduler.yaml`, and `fleetlayer-scheduler add` and `remove` write an entry to a file of its own there, so
   config management that writes `scheduler.yaml` (Ansible, Nix) no longer wipes a reminder an agent added. Names are
