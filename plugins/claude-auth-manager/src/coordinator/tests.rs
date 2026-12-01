@@ -715,6 +715,23 @@ async fn a_new_sign_in_in_a_slot_is_asked_about_once_and_names_the_login() {
     assert!(w.w().profile_calls.is_empty(), "the same token is not asked about again");
 }
 
+/// A plan changed under the same token (an upgrade) is picked up within the hour: the profile is asked again, and
+/// the login's tier and weight follow.
+#[tokio::test]
+async fn a_plan_upgraded_under_the_same_token_shows_within_the_hour() {
+    let w = World::new();
+    let persisted = three_logins(&w);
+    w.w().tiers.insert("t3".into(), "default_claude_max_5x".into());
+    let c = started(&w, Some(&persisted)).await;
+    assert_eq!(account(&c, "3").weight, 5);
+    w.w().tiers.insert("t3".into(), "default_claude_max_20x".into());
+    w.advance(TICK_MS).await;
+    assert_eq!(account(&c, "3").weight, 5, "not asked again within the hour");
+    w.advance(60 * 60 * 1000).await;
+    assert_eq!(account(&c, "3").account.tier.as_deref(), Some("default_claude_max_20x"));
+    assert_eq!(account(&c, "3").weight, 10);
+}
+
 #[tokio::test]
 async fn a_slot_that_holds_another_logins_sign_in_needs_its_own_again() {
     let w = World::new();

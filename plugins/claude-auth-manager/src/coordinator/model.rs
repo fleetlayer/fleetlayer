@@ -152,6 +152,10 @@ impl Account {
 pub struct Holder {
     pub token: String,
     pub who: Identity,
+    /// When the profile answered (ms), so a plan change is picked up while the token stays the same. 0: before this
+    /// was kept.
+    #[serde(default)]
+    pub at: Ms,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

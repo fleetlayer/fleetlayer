@@ -85,6 +85,9 @@ Most releases need only the installer or a node's own update. These need more, o
   see others are waiting on your answer. Your own words, answers, a session's own watches and its children's notices
   still go in; subscribed events are kept as missed. `blocked_messages: queue` in node.yaml keeps the old way.
   ([When an agent is waiting on you](guides/blocked-sessions.md))
+- **A Claude account's plan change shows within the hour.** The Claude hub asks each signed-in account's profile every
+  15 minutes, so an upgrade's tier reaches the hub page, its readings and the phone, and the rotator asks again
+  hourly, so it weighs the account by its new plan. Before, both kept the tier from sign-in.
 
 ## v0.4.24 (1 December 2026)
 
