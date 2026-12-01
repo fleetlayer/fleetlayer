@@ -12,6 +12,7 @@
 //! handoff_days: 30                       # optional: how long handoffs and their notes are kept
 //! event_days: 30                         # optional: how long events are kept (session.status: 7 at most)
 //! signin: https://signin.example.com     # optional: the sign-in service's address, told to apps that ask
+//! dashboard: https://fleet.example.com   # optional: the dashboard's address, which shared browsers refuse
 //! ```
 
 use std::net::SocketAddr;
@@ -44,6 +45,7 @@ struct File {
     handoff_days: Option<u32>,
     event_days: Option<u32>,
     signin: Option<String>,
+    dashboard: Option<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -60,6 +62,8 @@ pub struct Settings {
     pub event_days: Option<u32>,
     /// The sign-in service's address (its OpenID Connect issuer), which `/.well-known/fleetlayer` tells apps.
     pub signin: Option<String>,
+    /// The dashboard's address, which `/.well-known/fleetlayer` tells nodes so their shared browsers refuse it.
+    pub dashboard: Option<String>,
 }
 
 fn home() -> PathBuf {
@@ -101,21 +105,8 @@ impl Settings {
             s.path = expand(&s.path.display().to_string());
             policy.push(s);
         }
-        let signin = match f.signin.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(u) => {
-                let parsed: axum::http::Uri = u.parse().map_err(|e| anyhow::anyhow!("signin: {u}: {e}"))?;
-                anyhow::ensure!(
-                    matches!(parsed.scheme_str(), Some("https" | "http"))
-                        && parsed.authority().is_some_and(|a| !a.as_str().contains('@') && !a.host().is_empty())
-                        && parsed.query().is_none()
-                        && !u.contains(['#', '?'])
-                        && !u.chars().any(|c| c.is_whitespace() || c.is_control()),
-                    "signin: {u}: the sign-in service's address is an https:// URL and nothing else"
-                );
-                Some(u.trim_end_matches('/').to_string())
-            }
-        };
+        let signin = address("signin", "the sign-in service's", f.signin.as_deref())?;
+        let dashboard = address("dashboard", "the dashboard's", f.dashboard.as_deref())?;
         Ok(Settings {
             db: f.db.as_deref().map(expand),
             listen: f.listen,
@@ -127,7 +118,27 @@ impl Settings {
             handoff_days: f.handoff_days,
             event_days: f.event_days,
             signin,
+            dashboard,
         })
+    }
+}
+
+/// A service's address in `control.yaml`: an http(s) URL with nothing after its path, kept without a trailing slash.
+fn address(key: &str, whose: &str, value: Option<&str>) -> anyhow::Result<Option<String>> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(u) => {
+            let parsed: axum::http::Uri = u.parse().map_err(|e| anyhow::anyhow!("{key}: {u}: {e}"))?;
+            anyhow::ensure!(
+                matches!(parsed.scheme_str(), Some("https" | "http"))
+                    && parsed.authority().is_some_and(|a| !a.as_str().contains('@') && !a.host().is_empty())
+                    && parsed.query().is_none()
+                    && !u.contains(['#', '?'])
+                    && !u.chars().any(|c| c.is_whitespace() || c.is_control()),
+                "{key}: {u}: {whose} address is an https:// URL and nothing else"
+            );
+            Ok(Some(u.trim_end_matches('/').to_string()))
+        }
     }
 }
 
@@ -177,7 +188,12 @@ mod tests {
             "https://signin.example.com/#x",
         ] {
             assert!(Settings::parse(&format!("signin: \"{bad}\"\n")).is_err(), "{bad}");
+            assert!(Settings::parse(&format!("dashboard: \"{bad}\"\n")).is_err(), "{bad}");
         }
+        assert_eq!(
+            Settings::parse("dashboard: https://fleet.example.com/\n").unwrap().dashboard.as_deref(),
+            Some("https://fleet.example.com")
+        );
     }
 
     #[test]

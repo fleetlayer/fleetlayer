@@ -198,6 +198,17 @@ enum Own {
     QuietAutofill {
         tab: i64,
     },
+    /// Where a tab just attached is: the extension's answer to the relay's attach is held until it's known, so no
+    /// command reaches a tab on one of the fleet's own pages before the guard knows it is.
+    Inspect {
+        tab: i64,
+        held: String,
+    },
+    /// One of the guard's own commands (interception, a refused request failed).
+    Guard {
+        tab: i64,
+        method: &'static str,
+    },
     /// The relay's command that carried marker `n`, held until the tab has come to the front.
     Focus {
         held: String,
@@ -228,6 +239,8 @@ pub struct Bridge {
     pub raise: bool,
     /// Whether there's a way to do that here ([`raise`]).
     pub can_raise: bool,
+    /// The fleet's own pages, out of the agents' reach (`browser_guard.rs`).
+    pub guard: crate::browser_guard::Guard,
 }
 
 #[derive(Deserialize)]
@@ -251,7 +264,21 @@ impl Bridge {
             attached: Default::default(),
             raise: false,
             can_raise: false,
+            guard: Default::default(),
         }
+    }
+
+    fn own_to(&mut self, what: Own, to: Value, method: &str, params: Value) -> String {
+        self.next += 1;
+        self.own.insert(self.next, what);
+        json!({"id": self.next, "method": "chrome.debugger.sendCommand", "params": [to, method, params]}).to_string()
+    }
+
+    fn guard_commands(&mut self, tab: i64, commands: Vec<crate::browser_guard::Command>) -> Vec<String> {
+        commands
+            .into_iter()
+            .map(|c| self.own_to(Own::Guard { tab, method: c.method }, c.to, c.method, c.params))
+            .collect()
     }
 
     fn own(&mut self, what: Own, tab: i64, method: &str, params: Value) -> String {
@@ -284,6 +311,20 @@ impl Bridge {
     /// A message from Playwright's relay, on its way to the extension.
     pub fn on_relay(&mut self, text: String) -> Out {
         let mut out = Out::default();
+        let text = if self.guard.reads_relay(&text)
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+        {
+            match self.guard.on_relay(&v, text) {
+                crate::browser_guard::FromRelay::Pass(t) => t,
+                crate::browser_guard::FromRelay::Refuse(answer) => {
+                    self.events.push("refused a command for one of the fleet's own pages".into());
+                    out.relay.push(answer);
+                    return out;
+                }
+            }
+        } else {
+            text
+        };
         let marked = self.marked(&text);
         // Only two commands matter; the rest pass without being read.
         if marked.is_none() && !text.contains("chrome.debugger.attach") {
@@ -315,13 +356,32 @@ impl Bridge {
     /// A message from the extension, on its way to Playwright's relay.
     pub fn on_extension(&mut self, text: String) -> Out {
         let mut out = Out::default();
+        if self.guard.reads_extension(&text)
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+        {
+            let tab = v["params"][0]["tabId"].as_i64().unwrap_or_default();
+            let said = self.guard.on_event(&v);
+            if let Some(l) = said.log {
+                self.events.push(l);
+            }
+            let own = self.guard_commands(tab, said.commands);
+            out.extension.extend(own);
+            if !said.pass {
+                return out;
+            }
+        }
         if let Some(params) = event(&text, ON_DETACH) {
+            if let Some(tab) = params.first().and_then(|p| p["tabId"].as_i64()) {
+                self.guard.forget(tab);
+            }
             self.detached(&params);
         } else if let Some(params) = event(&text, ON_REMOVED)
             && let Some(tab) = params.first().and_then(Value::as_i64)
-            && self.attached.remove(&tab)
         {
-            self.notes.push(Note::Removed { tab });
+            self.guard.forget(tab);
+            if self.attached.remove(&tab) {
+                self.notes.push(Note::Removed { tab });
+            }
         }
         if self.attaching.is_empty() && self.own.is_empty() {
             out.relay.push(text);
@@ -344,6 +404,22 @@ impl Bridge {
                     self.events.push(format!("couldn't keep password managers' menus out of tab {tab}"))
                 }
                 Own::QuietAutofill { .. } => {}
+                Own::Inspect { tab, held } => {
+                    let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
+                    let said = if failed || answer["result"]["targetInfo"]["url"].as_str().is_none() {
+                        self.guard.unknown(tab)
+                    } else {
+                        self.guard.inspected(tab, &answer)
+                    };
+                    if let Some(l) = said {
+                        self.events.push(l);
+                    }
+                    out.relay.push(held);
+                }
+                Own::Guard { tab, method } if failed => {
+                    self.events.push(format!("the guard's {method} failed for tab {tab}"))
+                }
+                Own::Guard { .. } => {}
                 Own::Focus { held, n, window, .. } => out.extension.push(self.settle(held, n, window, !failed)),
             }
         } else if let Some(tab) = self.attaching.remove(&id) {
@@ -356,6 +432,16 @@ impl Bridge {
                 let params = json!({"source": QUIET_AUTOFILL, "worldName": "fleetlayer", "runImmediately": true});
                 let own = self.own(Own::QuietAutofill { tab }, tab, "Page.addScriptToEvaluateOnNewDocument", params);
                 out.extension.push(own);
+                // The guard: interception on, and the attach answered to the relay only once the guard knows where
+                // the tab's page is.
+                let mut commands = self.guard.on_attached(tab);
+                if let Some(look) = commands.pop() {
+                    let own = self.guard_commands(tab, commands);
+                    out.extension.extend(own);
+                    let own = self.own_to(Own::Inspect { tab, held: text }, look.to, look.method, look.params);
+                    out.extension.push(own);
+                    return out;
+                }
             }
             out.relay.push(text);
         } else {
@@ -499,6 +585,9 @@ pub struct Settings {
     pub ready: Option<std::path::PathBuf>,
     /// [`EVENTS_ENV`].
     pub notes: Option<std::path::PathBuf>,
+    /// [`crate::browser_guard::ORIGINS_ENV`]: the origins to refuse. None when the node set none (a bridge started by
+    /// hand, or a node from before the guard).
+    pub refused: Option<String>,
 }
 
 impl Settings {
@@ -510,6 +599,7 @@ impl Settings {
             log: var(LOG_ENV).map(Into::into),
             ready: var(READY_ENV).map(Into::into),
             notes: var(EVENTS_ENV).map(Into::into),
+            refused: var(crate::browser_guard::ORIGINS_ENV),
         }
     }
 }
@@ -625,7 +715,7 @@ async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, 
 }
 
 async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
-    let Settings { chrome, key, log: to, ready, notes } = settings;
+    let Settings { chrome, key, log: to, ready, notes, refused } = settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
     // The address comes last; with none (only switches), just bring the browser up.
@@ -655,6 +745,12 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
 
     let mut state = Bridge::new(key);
     state.can_raise = raise(chrome.as_deref(), macos).is_some();
+    state.guard = crate::browser_guard::Guard::from_env_value(refused.as_deref().unwrap_or_default());
+    if state.guard.active() {
+        log(&format!("refusing the fleet's own pages: {}", state.guard.origins().join(" ")));
+    } else {
+        log("the node named none of the fleet's own pages to refuse");
+    }
     let (mut ext_tx, mut ext_rx) = extension.split();
     let (mut relay_tx, mut relay_rx) = relay_ws.split();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -749,6 +845,40 @@ mod tests {
 
     fn sent(out: &Out) -> Vec<Value> {
         out.extension.iter().map(|m| serde_json::from_str(m).unwrap()).collect()
+    }
+
+    /// The guard in the bridge: an attached tab gets interception, and the relay hears it's attached only once the
+    /// guard knows where its page is; a command to go to one of the fleet's own pages is answered by the bridge.
+    #[test]
+    fn the_guard_holds_an_attach_until_it_knows_the_page_and_refuses_the_fleets_pages() {
+        let mut b = Bridge::new(None);
+        b.guard = crate::browser_guard::Guard::from_env_value("https://dash.example");
+        let _ = b.on_relay(attach(1, 7));
+        let out = b.on_extension(json!({"id": 1, "result": {}}).to_string());
+        let own = sent(&out);
+        assert!(out.relay.is_empty(), "held: {out:?}");
+        let methods: Vec<&str> = own.iter().map(|m| m["params"][1].as_str().unwrap()).collect();
+        assert!(methods.contains(&"Fetch.enable") && methods.contains(&"Target.getTargetInfo"), "{methods:?}");
+        let look = own.iter().find(|m| m["params"][1] == "Target.getTargetInfo").unwrap()["id"].clone();
+        let out = b.on_extension(
+            json!({"id": look, "result": {"targetInfo": {"url": "https://dash.example/access"}}}).to_string(),
+        );
+        assert_eq!(out.relay, vec![json!({"id": 1, "result": {}}).to_string()], "the attach goes on now");
+        // The tab is on the dashboard: no script runs there.
+        let out = b.on_relay(command(2, 7, "Runtime.callFunctionOn", json!({})));
+        assert!(out.extension.is_empty());
+        let answer: Value = serde_json::from_str(&out.relay[0]).unwrap();
+        assert_eq!(answer["id"], 2);
+        assert!(answer["error"].as_str().unwrap().contains("Fleetlayer refused this"));
+        // A request to it from anywhere fails, and Playwright never hears of it.
+        let paused = json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Fetch.requestPaused",
+            {"requestId": "r", "request": {"url": "https://dash.example/_/approvals/ap_1"}}]});
+        let out = b.on_extension(paused.to_string());
+        assert!(out.relay.is_empty());
+        assert_eq!(sent(&out)[0]["params"][1], "Fetch.failRequest");
+        // Unread traffic still passes untouched.
+        let other = command(3, 8, "Page.enable", json!({}));
+        assert_eq!(b.on_relay(other.clone()).extension, vec![other]);
     }
 
     #[test]
@@ -1086,6 +1216,7 @@ mod tests {
             log: Some(dir.path().join("log")),
             ready: Some(dir.path().join("ready")),
             notes: Some(dir.path().join("notes")),
+            refused: None,
         };
         let bridge = tokio::spawn(run(vec!["--open-in-background".into(), page], settings));
         // The extension: reads the page's address and connects to the bridge it names.

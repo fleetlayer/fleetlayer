@@ -50,7 +50,7 @@ When you approve, the device signs that one request: its ID, who asked, what for
 how long it holds. The control plane checks the signature against the request as it stored it. A signature made for
 anything else doesn't count: another request, another hold, or text changed on the way.
 
-Three things make the prompt trustworthy even with agents running as you on the same Mac:
+Four things make the prompt trustworthy even with agents running as you on the same Mac:
 
 - **The app fetches the request itself**, by its ID, from the control plane. It shows only what it fetched, and the
   bytes it signs are built from the same fields. Nothing handed to the app (by the plugin that opens it, or anything
@@ -58,6 +58,9 @@ Three things make the prompt trustworthy even with agents running as you on the 
 - **Only the signed app can use the key.** The key lives in the app's own keychain group. A program an agent writes
   can't ask the Secure Enclave to sign with it behind a prompt of its own.
 - **A refusal needs no fingerprint**, since it only narrows what an agent may do. An approval always needs one.
+- **Agents can't use the approval pages through your browser.** The shared browser refuses the fleet's own pages
+  (the dashboard, the sign-in service, the control plane), so an agent driving your signed-in Chrome can't click
+  Approve or confirm a step-up as you ([Share your signed-in browser](guides/browser.md#the-fleets-own-pages-are-off-limits)).
 
 ### Setting it up on a Mac
 

@@ -4,6 +4,7 @@
 
 mod act;
 mod browser_bridge;
+mod browser_guard;
 mod capabilities;
 mod commands;
 mod config;

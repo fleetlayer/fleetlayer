@@ -1120,26 +1120,38 @@ const HEALTH_DB_STUCK: Duration = Duration::from_secs(60);
 const HEALTH_DB_WAIT: Duration = Duration::from_secs(2);
 
 static SIGNIN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static DASHBOARD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
 /// The sign-in service's address from `control.yaml` (`signin`), set once at start.
 pub fn signin_is(address: Option<String>) {
     let _ = SIGNIN.set(address);
 }
 
-/// What `/.well-known/fleetlayer` says: where this control plane's sign-in service is, when its settings name one.
-/// Never guessed from the request, so a proxy or a made-up `Host` can't point an app somewhere else.
-fn plane(signin: Option<&str>) -> Value {
-    match signin {
-        Some(s) => json!({"signin": s}),
-        None => json!({}),
-    }
+/// The dashboard's address from `control.yaml` (`dashboard`), set once at start.
+pub fn dashboard_is(address: Option<String>) {
+    let _ = DASHBOARD.set(address);
 }
 
-/// `GET /.well-known/fleetlayer`, without a token: `{signin?}`, so an app that knows only the control plane's
-/// address can find where to sign in. Nothing here is secret.
+/// What `/.well-known/fleetlayer` says: where this control plane's sign-in service and dashboard are, when its settings
+/// name them. Never guessed from the request, so a proxy or a made-up `Host` can't point an app somewhere else.
+fn plane(signin: Option<&str>, dashboard: Option<&str>) -> Value {
+    let mut v = json!({});
+    if let Some(s) = signin {
+        v["signin"] = json!(s);
+    }
+    if let Some(d) = dashboard {
+        v["dashboard"] = json!(d);
+    }
+    v
+}
+
+/// `GET /.well-known/fleetlayer`, without a token: `{signin?, dashboard?}`, so an app that knows only the control
+/// plane's address can find where to sign in, and a node's shared browser knows which of the fleet's own pages to
+/// refuse. Nothing here is secret.
 pub async fn well_known() -> impl axum::response::IntoResponse {
     let signin = SIGNIN.get().and_then(|s| s.as_deref());
-    ([(axum::http::header::CACHE_CONTROL, "public, max-age=300")], Json(plane(signin)))
+    let dashboard = DASHBOARD.get().and_then(|s| s.as_deref());
+    ([(axum::http::header::CACHE_CONTROL, "public, max-age=300")], Json(plane(signin, dashboard)))
 }
 
 /// `/healthz`: ok when the database answers, with the number of linked nodes.
@@ -1734,8 +1746,9 @@ mod tests {
 
     #[test]
     fn the_plane_says_where_to_sign_in_only_when_its_settings_do() {
-        assert_eq!(plane(Some("https://signin.example.com")), json!({"signin": "https://signin.example.com"}));
-        assert_eq!(plane(None), json!({}));
+        assert_eq!(plane(Some("https://signin.example.com"), None), json!({"signin": "https://signin.example.com"}));
+        assert_eq!(plane(None, None), json!({}));
+        assert_eq!(plane(None, Some("https://fleet.example")), json!({"dashboard": "https://fleet.example"}));
     }
 
     async fn app() -> Arc<App> {

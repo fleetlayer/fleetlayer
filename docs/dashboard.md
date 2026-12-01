@@ -113,6 +113,10 @@ that reaches the control plane).
 
    The node tells the gateway where it listens, so it's at `dashboard.<your domain>` with no route to add.
 
+   Also name it in the control plane's `control.yaml`, `dashboard: https://dashboard.example.com`. Agents using your
+   shared browser are then kept off it, so none can click Approve as you
+   ([browser guide](guides/browser.md#the-fleets-own-pages-are-off-limits)).
+
 4. **Who may use it**, in the policy. Admins may sign in to every service from the start. For anyone else:
 
    ```yaml

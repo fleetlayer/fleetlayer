@@ -251,6 +251,46 @@ gone ("Target page, context or browser has been closed", "No open pages availabl
 
 The same mechanism shares other things on the laptop: [your screenshots and downloads](shared-folders.md), for example.
 
+## The fleet's own pages are off limits
+
+An agent in your browser acts as you. On Fleetlayer's own pages, that would mean acting as you on Fleetlayer itself:
+approving its own request in the dashboard, confirming a passkey step-up, adding a device. So the shared browser
+refuses them, by default, for every agent:
+
+- **the control plane** (its address comes from the node's own settings);
+- **the sign-in service**, all of it (`/stepup`, device sign-in);
+- **the dashboard**, all of it.
+
+The sign-in service and dashboard addresses come from the control plane's `/.well-known/fleetlayer`, from `signin:`
+and `dashboard:` in `control.yaml`. Set both. If the node can't reach the control plane when a connection starts, it
+uses the addresses it learned last time, and always the control plane's own: the list never comes to nothing.
+
+Fleetlayer's browser bridge enforces it, in the path between Playwright and its extension:
+- Each tab, and each frame in its own process, gets request interception for those origins, and every request to them
+  fails: a navigation, a redirect, a clicked link, a form posted, a script's fetch. If Playwright turns on interception
+  for its own routes, the guard's patterns stay in, and a refused request never reaches Playwright.
+- A tab that's already on one of those pages (one you gave the agent, or one restored by Back) takes no clicks or
+  typing, runs no script, and gives no snapshot or screenshot until it's somewhere else.
+- A request to go there (`browser_navigate`, a new tab) is refused at once. The agent is told why: those pages are
+  yours, it should ask you, and it mustn't look for another way in.
+
+It works only through the bridge. A connection that reached Chrome without it (an older node, or an opener that
+couldn't start it) is already reported as a problem in `fleetlayer status`. The guard is in the agents' path only: you
+use those pages in the same Chrome as always.
+
+Two settings on the tool, in `node.yaml`:
+
+```yaml
+tools:
+  - name: browser
+    # ...
+    refuse_origins: ["https://signin.other-fleet.example"]   # more origins to refuse
+    # allow_fleet_pages: true      # let agents use the fleet's own pages here: only if you mean it
+```
+
+`allow_fleet_pages: true` turns the guard off for that tool. No default does, and an agent can't: it's in the sharing
+node's own settings.
+
 ## Leftover tabs
 
 Each session's tabs live in a tab group named after it, and close when the session calls `browser_close`, when its
