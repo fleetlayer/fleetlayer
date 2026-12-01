@@ -716,7 +716,8 @@ impl Registry {
             }
             // A hook's that knows its call, and the dialog asks for that call: bound to this showing (answers check
             // the dialog by its id), with the menu, who asks and the warning from the screen.
-            Some(old) if dialog.same_call(old) => {
+            // (Never one already bound to another showing: what it asks may not be what that dialog asks.)
+            Some(old) if !old.id.starts_with(crate::act::SCREEN_ID) && dialog.same_call(old) => {
                 let old = old.clone();
                 self.end_prompt(session_id, &old);
                 let mut p = old;

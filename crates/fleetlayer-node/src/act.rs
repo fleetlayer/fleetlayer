@@ -2269,17 +2269,40 @@ fn tool_of(title: &str, description: Option<&str>) -> String {
 }
 
 impl Dialog {
-    /// Whether it asks for the prompt's call, for binding a hook's prompt to it: the same tool (an MCP dialog names
-    /// only its server), and for Bash the same command, for a file the same file. A dialog whose title isn't one of
+    /// Whether it asks for the prompt's call, for binding a hook's prompt to it: the same tool (for an MCP dialog its
+    /// server and the tool's title), and for Bash the same command, for a file the same file, for WebFetch the same
+    /// URL. A dialog whose title isn't one of
     /// these never counts (it's logged once, so new titles get added): its prompt is answered as the screen's.
     pub fn same_call(&self, p: &BlockedPrompt) -> bool {
         let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let Some(tool) = &p.tool else { return true };
         let said = |k: &str| tool.input.get(k).and_then(Value::as_str);
+        // Letters and digits only, lower case, without a trailing "tool": "Me Tool" and `me` both read "me".
+        let bare = |t: &str| {
+            let t: String = t.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+            t.strip_suffix("tool").map(str::to_string).unwrap_or(t)
+        };
         let named = match self.tool.as_str() {
-            "Bash" | "Write" | "WebFetch" => tool.name == self.tool,
+            "Bash" | "Write" => tool.name == self.tool,
+            "WebFetch" => {
+                let shown = self.command.as_deref().and_then(|c| c.lines().find_map(|l| l.strip_prefix("url: ")));
+                let url = |u: &str| u.trim().trim_end_matches('/').to_string();
+                tool.name == "WebFetch" && matches!((said("url"), shown), (Some(a), Some(b)) if url(a) == url(b))
+            }
             "Edit" => matches!(tool.name.as_str(), "Edit" | "MultiEdit"),
-            mcp if mcp.starts_with("mcp__") => tool.name.starts_with(&format!("{mcp}__")),
+            // The dialog names the server and the tool's title: both must be the call's.
+            mcp if mcp.starts_with("mcp__") => {
+                let title = self
+                    .description
+                    .as_deref()
+                    .and_then(|d| d.split_once(" — "))
+                    .and_then(|(_, r)| r.split_once(": (MCP)"))
+                    .map(|(t, _)| t);
+                match (tool.name.strip_prefix(&format!("{mcp}__")), title) {
+                    (Some(name), Some(title)) => bare(name) == bare(title),
+                    _ => false,
+                }
+            }
             other => {
                 unknown_title(other);
                 return false;
@@ -2393,7 +2416,14 @@ pub async fn screen_tick(node: &Node, session: &Session, peer: &fleetlayer_plugi
         }
         // Only no menu at all, while the session isn't blocked, means the dialog went: a menu this can't parse (a
         // tall diff, a resize) isn't its going.
+        // No menu at all: whatever showed is gone, so a dialog drawn again later (the same command asked again) is a
+        // new showing, even if this read didn't end its prompt.
+        None if parse_menu(&text).is_empty() && !(from_screen && !blocked) => {
+            w.shown = None;
+            w.missed = 0;
+        }
         None if from_screen && !blocked && parse_menu(&text).is_empty() => {
+            w.shown = None;
             w.missed += 1;
             if w.missed >= 2 {
                 *w = ScreenWatch::default();
@@ -3407,6 +3437,50 @@ mod live_tests {
         let s = node.registry.get("s1").await.unwrap();
         answer(&node, &peer, &s, &bound.id, &pick).await.unwrap();
         assert_eq!(keys(&fake), ["key:1"]);
+    }
+
+    /// A prompt bound to one showing is never rebound to another: a call approved in the terminal lingers until its
+    /// PostToolUse, and another tool of the same server asking meanwhile mustn't take its answer.
+    #[tokio::test]
+    async fn a_bound_prompt_is_never_rebound() {
+        let mcp = read_dialog(MCP_DIALOG).unwrap();
+        let other = MCP_DIALOG.replace("Me Tool", "Session Start Tool");
+        let (node, fake, peer, _) = setup(Status::Blocked, None, &[MCP_DIALOG.to_string()]).await;
+        let hook = BlockedPrompt {
+            id: "toolu_m".into(),
+            source: "hook".into(),
+            tool_use_id: Some("toolu_m".into()),
+            tool: Some(ext::PromptTool { name: "mcp__fleetlayer__me".into(), input: json!({}) }),
+            ..screen_prompt(&mcp, 1)
+        };
+        set(&node, SessionMeta { prompt: Some(Some(hook)), ..Default::default() }).await;
+        let mut w = ScreenWatch::default();
+        tick(&node, &peer, &mut w).await;
+        let bound = prompt_now(&node).await.unwrap();
+        assert!(bound.id.starts_with(&format!("{}-", mcp.id)), "bound to me's dialog: {}", bound.id);
+        *fake.screens.lock().unwrap() = [other].into();
+        tick(&node, &peer, &mut w).await;
+        assert_eq!(prompt_now(&node).await.unwrap().id, bound.id, "not rebound to session_start's dialog");
+        let s = node.registry.get("s1").await.unwrap();
+        let e = answer(&node, &peer, &s, &bound.id, &[PromptAnswer { pick: Some(1), ..Default::default() }]).await;
+        assert_eq!(e.unwrap_err().code, code::PROMPT_GONE);
+        assert!(keys(&fake).is_empty());
+    }
+
+    /// A read with no menu ends the showing, even while the prompt stays (the session still says blocked): the same
+    /// dialog drawn again (a No in the terminal, then a retry) is a new showing.
+    #[tokio::test]
+    async fn a_read_without_a_menu_ends_the_showing() {
+        let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
+        let mut w = ScreenWatch::default();
+        tick(&node, &peer, &mut w).await;
+        let first = prompt_now(&node).await.unwrap();
+        *fake.screens.lock().unwrap() = [working("❯ ")].into();
+        tick(&node, &peer, &mut w).await;
+        assert_eq!(prompt_now(&node).await.unwrap().id, first.id, "still blocked: kept");
+        *fake.screens.lock().unwrap() = [SUBAGENT_DIALOG.to_string()].into();
+        tick(&node, &peer, &mut w).await;
+        assert_ne!(prompt_now(&node).await.unwrap().id, first.id);
     }
 
     /// An MCP dialog names only its server: a hook's prompt for any tool of that server merges with it.
