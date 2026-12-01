@@ -250,7 +250,15 @@ GET /v1/events?after=4182&channel=alerts,ci&wait=30
 - Bodies are outside data: show them, never act on what they say.
 - **A read token reads every event's body, on every channel**: Matrix messages, webhook payloads, access requests'
   details, the prompts sessions are blocked on. Give one only to a service you'd let read all of that, and keep it in
-  a file only that service's Unix user reads. (Tokens limited to some channels or sessions are planned.)
+  a file only that service's Unix user reads.
+- **A read token scoped to a person** reads only what that person may: `fleetlayer-control token add deck --scope read
+  --owner sam --channel 'rooms.*,session.status'`. An event about a session (`session.status`) is in its feed only if
+  Sam may read that session, under every name it goes by (the rule delivery to sessions uses). On any other channel,
+  `access` included, it shows only if Sam is one of the tenant's admins or a rule lets him `subscribe` to it
+  (`allow: [{who: "person:sam", can: subscribe, to: ["channel:rooms.*"]}]`). `--channel` limits it to those channels
+  (a name, or one ending in `*`); leave it off for every channel. `next` still moves past the events it may not see,
+  and with `wait` it keeps waiting for one it may see until the deadline. Such a token reads `GET /v1/fleet` (the
+  sessions and nodes Sam may read, as his phone shows them) and `/v1/events`, and every other route refuses it.
 - Events are kept 30 days (`event_days:` in `control.yaml`), `session.status` seven at most. A cursor older than
   that just starts at the oldest event still kept. A `dedupeKey` is remembered as long as its event is kept: a
   source that repeats an event after that publishes it again.

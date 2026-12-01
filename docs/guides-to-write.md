@@ -1679,6 +1679,12 @@ managers, machines that sleep.
   Fleetlayer's harness plugin writes before a start (refusing `/`, the home folder and shared folders). Codex itself
   writes more settings into the same file (`[tui]`, notices), so an edit must keep the file as it is. Written:
   `docs/plugins/harness.md`; to write: the starting-sessions guide.
+- **A service that shows one person their events needs a token scoped to them.** A plain read token reads every
+  event body on every channel (access requests, Matrix rooms, prompts), and a shared dashboard model shows every
+  viewer all of it. Give a deck or a bridge `token add --scope read --owner <person> --channel …`; note that people
+  match only policy rules that name them, so a member sees a channel's events only through a rule like
+  `{who: "person:sam", can: subscribe, to: ["channel:rooms.*"]}` (admins see them all). Written:
+  `docs/events.md`, `docs/access-control.md`; to write: a section in the guide on building on Fleetlayer's API.
 - **An agent that exits leaves its herdr pane, and herdr can start it again.** When a Claude Code session ends but
   its tab stays (it exited, or something ended the process instead of closing the tab), herdr keeps a shell there and
   can resume the same session in it by itself, while Fleetlayer resumes it in a new tab: two agents on one

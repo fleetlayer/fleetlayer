@@ -278,15 +278,25 @@ pub async fn remove_node(db: &Db, tenant: &str, name: &str) -> anyhow::Result<bo
 /// replaces its token.
 #[cfg(test)]
 pub async fn add_token(db: &Db, tenant: &str, name: &str, scope: &str) -> anyhow::Result<String> {
-    add_owned_token(db, tenant, name, scope, None).await
+    add_scoped_token(db, tenant, name, scope, None, None).await
 }
 
-pub async fn add_owned_token(
+/// A channel pattern a read token may be scoped to: a channel name, or one ending in `*` (`rooms.*`). Only `*` would
+/// scope nothing.
+pub fn valid_channel_pattern(p: &str) -> bool {
+    let stem = p.strip_suffix('*').unwrap_or(p);
+    !stem.is_empty() && !stem.contains('*') && stem.chars().all(|c| c.is_ascii_alphanumeric() || "._-:/".contains(c))
+}
+
+/// Add a token. An approve token needs an `owner`, who it decides as; a read token may have one, and then reads only
+/// what that person may read, on `channels` when given (sc-7961).
+pub async fn add_scoped_token(
     db: &Db,
     tenant: &str,
     name: &str,
     scope: &str,
     owner: Option<&str>,
+    channels: Option<&[String]>,
 ) -> anyhow::Result<String> {
     anyhow::ensure!(valid_name(name), "a token name is letters, digits, - and _");
     anyhow::ensure!(
@@ -294,14 +304,31 @@ pub async fn add_owned_token(
         "a scope is read, admin, send, approve, delegate or speak"
     );
     anyhow::ensure!(
-        (scope == "approve") == owner.is_some(),
-        "an approve token needs an owner (--owner <handle>: who it approves as), and only an approve token has one"
+        scope != "approve" || owner.is_some(),
+        "an approve token needs an owner (--owner <handle>: who it approves as)"
     );
+    anyhow::ensure!(
+        matches!(scope, "approve" | "read") || owner.is_none(),
+        "only an approve or read token has an owner"
+    );
+    if let Some(list) = channels {
+        anyhow::ensure!(scope == "read" && owner.is_some(), "only a read token with an --owner is scoped to channels");
+        anyhow::ensure!(!list.is_empty(), "name at least one channel, or leave --channel off for every channel");
+        for c in list {
+            anyhow::ensure!(
+                valid_channel_pattern(c),
+                "'{c}' isn't a channel pattern: a channel name, or one ending in * (rooms.*); leave --channel off \
+                 for every channel"
+            );
+        }
+    }
+    let channels = channels.map(serde_json::to_string).transpose()?;
     let token = format!("flt_{}", new_secret());
     sqlx::query(
-        "INSERT INTO api_tokens (tenant, name, token_hash, scope, created_at, owner) VALUES (?, ?, ?, ?, ?, ?)
+        "INSERT INTO api_tokens (tenant, name, token_hash, scope, created_at, owner, channels)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (tenant, name) DO UPDATE SET token_hash = excluded.token_hash, scope = excluded.scope,
-         owner = excluded.owner",
+         owner = excluded.owner, channels = excluded.channels",
     )
     .bind(tenant)
     .bind(name)
@@ -309,6 +336,7 @@ pub async fn add_owned_token(
     .bind(scope)
     .bind(now_ms())
     .bind(owner)
+    .bind(channels)
     .execute(db)
     .await?;
     Ok(token)
@@ -321,6 +349,19 @@ pub async fn token_owner(db: &Db, token: &str) -> anyhow::Result<Option<(String,
         .fetch_optional(db)
         .await?;
     Ok(row.map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))))
+}
+
+/// A read token's scope: its owner (a person ID) and channel patterns, when it has them. None for any other token.
+pub async fn read_token_scope(db: &Db, token: &str) -> anyhow::Result<Option<(Option<String>, Option<Vec<String>>)>> {
+    let row = sqlx::query("SELECT owner, channels FROM api_tokens WHERE token_hash = ? AND scope = 'read'")
+        .bind(hash(token))
+        .fetch_optional(db)
+        .await?;
+    Ok(row.map(|r| {
+        let channels: Option<String> = r.get(1);
+        // A list that can't be read scopes to nothing, never to every channel.
+        (r.get(0), channels.map(|c| serde_json::from_str(&c).unwrap_or_default()))
+    }))
 }
 
 /// The tenant and scope of an API token.
@@ -1553,8 +1594,17 @@ pub async fn events_after(
 }
 
 pub async fn recent_events(db: &Db, tenant: &str, limit: i64) -> anyhow::Result<Vec<serde_json::Value>> {
+    recent(db, tenant, limit, false).await
+}
+
+/// [`recent_events`] with each event's body, for deciding who may see it.
+pub async fn recent_events_with_bodies(db: &Db, tenant: &str, limit: i64) -> anyhow::Result<Vec<serde_json::Value>> {
+    recent(db, tenant, limit, true).await
+}
+
+async fn recent(db: &Db, tenant: &str, limit: i64, bodies: bool) -> anyhow::Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
-        "SELECT id, channel, kind, subject, summary, source, at, deliveries FROM events WHERE tenant = ?
+        "SELECT id, channel, kind, subject, summary, source, at, deliveries, body FROM events WHERE tenant = ?
          ORDER BY id DESC LIMIT ?",
     )
     .bind(tenant)
@@ -1565,12 +1615,17 @@ pub async fn recent_events(db: &Db, tenant: &str, limit: i64) -> anyhow::Result<
         .into_iter()
         .map(|r| {
             let deliveries: String = r.get(7);
-            serde_json::json!({
+            let mut e = serde_json::json!({
                 "id": r.get::<i64, _>(0), "channel": r.get::<String, _>(1), "kind": r.get::<String, _>(2),
                 "subject": r.get::<Option<String>, _>(3), "summary": r.get::<String, _>(4),
                 "source": r.get::<String, _>(5), "at": r.get::<i64, _>(6),
                 "deliveries": serde_json::from_str::<serde_json::Value>(&deliveries).unwrap_or_default(),
-            })
+            });
+            if bodies {
+                let body: String = r.get(8);
+                e["body"] = serde_json::from_str(&body).unwrap_or(serde_json::Value::String(body));
+            }
+            e
         })
         .collect())
 }
@@ -1654,7 +1709,7 @@ mod tests {
         let send = add_token(&db, DEFAULT_TENANT, "quietdeck", "send").await.unwrap();
         assert!(add_token(&db, DEFAULT_TENANT, "x", "write").await.is_err(), "only read, admin, send and approve");
         assert!(add_token(&db, DEFAULT_TENANT, "x", "approve").await.is_err(), "an approve token needs an owner");
-        let deck = add_owned_token(&db, DEFAULT_TENANT, "deck", "approve", Some("p_sam")).await.unwrap();
+        let deck = add_scoped_token(&db, DEFAULT_TENANT, "deck", "approve", Some("p_sam"), None).await.unwrap();
         assert_eq!(token_owner(&db, &deck).await.unwrap().unwrap().3.as_deref(), Some("p_sam"));
         assert_eq!(token_info(&db, &send).await.unwrap(), Some(("default".into(), "send".into(), "quietdeck".into())));
         assert_eq!(token_scope(&db, &read).await.unwrap(), Some(("default".into(), "read".into())));

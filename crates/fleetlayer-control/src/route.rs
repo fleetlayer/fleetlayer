@@ -1215,16 +1215,7 @@ pub async fn publish_matching(
         db::targets(&app.db, tenant, &e.channel, subjects.first().copied()).await
     }
     .map_err(RpcError::internal)?;
-    // An event about a session goes only to those who may read that session.
-    let about_session = (e.channel == crate::status::CHANNEL).then(|| e.subject.clone()).flatten().map(|about| {
-        (about, e.body["sessionId"].as_str().map(str::to_string), e.body["node"].as_str().map(str::to_string))
-    });
-    let readable = async |t: &str| match &about_session {
-        Some((about, sid, node)) => {
-            may_read_session(app, tenant, t, about, sid.as_deref(), node.as_deref().unwrap_or_default()).await
-        }
-        None => true,
-    };
+    let readable = async |t: &str| may_have_event(app, tenant, &e.channel, e.subject.as_deref(), &e.body, t).await;
     let mut kept = vec![];
     for t in targets {
         if readable(&t).await {
@@ -1301,6 +1292,27 @@ pub async fn may_read_session(
 /// (`plugin:<name>@<node>`) as the event itself.
 pub async fn deliver_event(app: &App, tenant: &str, id: i64, e: &Event, source: &str, target: String) -> TargetResult {
     deliver_event_with(app, tenant, id, e, source, target, None).await
+}
+
+/// Whether `target`, who may hear the event's channel, may have this event: an event about a session goes only to
+/// those who may read that session, under every name it goes by. Delivery to subscribers and watches decides with
+/// it, and so do the reads of a read token scoped to a person (`GET /v1/events`, sc-7961): one rule, so the two can't
+/// drift.
+pub async fn may_have_event(
+    app: &App,
+    tenant: &str,
+    channel: &str,
+    subject: Option<&str>,
+    body: &serde_json::Value,
+    target: &str,
+) -> bool {
+    match subject.filter(|_| channel == crate::status::CHANNEL) {
+        Some(about) => {
+            let node = body["node"].as_str().unwrap_or_default();
+            may_read_session(app, tenant, target, about, body["sessionId"].as_str(), node).await
+        }
+        None => true,
+    }
 }
 
 /// [`deliver_event`], with a line of Fleetlayer's own after the event for a session (a fired watch says so).

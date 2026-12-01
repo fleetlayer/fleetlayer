@@ -432,10 +432,18 @@ fleetlayer-control token add dashboard --scope delegate
 ```
 
 A delegate token reads the fleet like a read token, and like one it reads every event's body on every channel
-(`GET /v1/events`, [Events](events.md)). To decide a request or close a window, it names the signed-in
+(`GET /v1/events`, [Events](events.md)), unless the request names a person in `Fleetlayer-Person`: then `GET
+/v1/fleet` and `/v1/events` answer with only what that person may read, as for a read token scoped to them (below).
+Every other route answers a delegate token as before. To decide a request or close a window, it names the signed-in
 person in a `Fleetlayer-Person` header (their person ID, the sign-in's `sub`); that person must be one of the tenant's
 admins, the decision is recorded as `person:sam (via dashboard)`, and starting a window needs that person's own passkey
-step-up, as above. Without the header, or for someone who isn't an admin, it's refused and audited. `GET /v1/token`
+step-up, as above. Without the header, or for someone who isn't an admin, it's refused and audited.
+
+**A read token for one person.** A service that shows one person their fleet and events (a deck, a bridge) gets a read
+token scoped to them, not one that reads everything: `fleetlayer-control token add deck --scope read --owner sam
+[--channel 'rooms.*,session.status']`. It reads `GET /v1/fleet` and `/v1/events` as Sam may (the sessions he may read;
+an event about a session only if he may read it; any other channel only if he's an admin or a rule lets him
+`subscribe` to it), on its channels only, and every other route refuses it ([Events](events.md#reading-events-from-a-service)). `GET /v1/token`
 tells a service which scope its token has. A delegate token can act as any of the tenant's admins for everything but
 starting a window, so it lives under the service's own Unix user, like an approve token.
 

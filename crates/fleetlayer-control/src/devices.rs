@@ -270,9 +270,22 @@ fn name_of(session: &Value) -> &str {
 /// The fleet as one person may see it: the sessions and nodes the policy lets them read, each session with their
 /// `mark`. A session's parent, and the other end of a handoff, are named only when they may read those too.
 pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
-    let who = device.who();
-    let mut fleet = crate::api::fleet(app, DEFAULT_TENANT).await?;
     let marks = marks(&app.db, DEFAULT_TENANT, &device.person).await?;
+    let mut fleet = fleet_as(app, &device.who(), Some(&marks)).await?;
+    // Their own view rides along, so every device of theirs follows a change through the fleet's etag.
+    let (rev, view) = view(&app.db, DEFAULT_TENANT, &device.person).await?;
+    if rev > 0 {
+        fleet["view"] = view;
+        fleet["viewRev"] = json!(rev);
+    }
+    Ok(fleet)
+}
+
+/// The fleet as `who` (`person:<handle>`) may read it: what a device of theirs gets without their marks and view, and
+/// what a read token scoped to them, or a delegate token naming them, reads at `GET /v1/fleet` (sc-7961).
+pub async fn fleet_as(app: &App, who: &str, marks: Option<&HashMap<(String, String), Mark>>) -> anyhow::Result<Value> {
+    let who = who.to_string();
+    let mut fleet = crate::api::fleet(app, DEFAULT_TENANT).await?;
     let mut nodes_ok: HashMap<String, bool> = HashMap::new();
     if let Some(nodes) = fleet["nodes"].as_array_mut() {
         let all = std::mem::take(nodes);
@@ -304,17 +317,13 @@ pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
                     s.as_object_mut().map(|o| o.remove(link));
                 }
             }
-            let id = s["sessionId"].as_str().unwrap_or_default().to_string();
-            let mark = marks.get(&(node, id)).copied().unwrap_or_default();
-            s["mark"] = mark.of(s["meta"]["status"].as_str().unwrap_or_default(), changed_at(&s));
+            if let Some(marks) = marks {
+                let id = s["sessionId"].as_str().unwrap_or_default().to_string();
+                let mark = marks.get(&(node, id)).copied().unwrap_or_default();
+                s["mark"] = mark.of(s["meta"]["status"].as_str().unwrap_or_default(), changed_at(&s));
+            }
             list.push(s);
         }
-    }
-    // Their own view rides along, so every device of theirs follows a change through the fleet's etag.
-    let (rev, view) = view(&app.db, DEFAULT_TENANT, &device.person).await?;
-    if rev > 0 {
-        fleet["view"] = view;
-        fleet["viewRev"] = json!(rev);
     }
     Ok(fleet)
 }
@@ -1099,6 +1108,136 @@ mod tests {
         session(&app.db, "billing", "s2", "invoices", "working", "2026-11-29T10:06:00Z").await;
         app.links.fleet_touched();
         assert_eq!(waiting.await.unwrap(), json!({"unchanged": true, "etag": etag}));
+    }
+
+    async fn event(app: &App, channel: &str, subject: &str, body: Value) -> i64 {
+        let e = fleetlayer_protocol::ext::Event {
+            channel: channel.into(),
+            kind: "k".into(),
+            subject: Some(subject.into()),
+            at: jiff::Timestamp::now(),
+            dedupe_key: None,
+            summary: format!("about {subject}"),
+            body,
+        };
+        let id = db::add_event(&app.db, DEFAULT_TENANT, &e, "test").await.unwrap().unwrap();
+        app.links.new_events.send_modify(|n| *n = (*n).max(id));
+        id
+    }
+
+    fn events_q(q: Value) -> Query<crate::api::EventsQuery> {
+        Query(serde_json::from_value(q).unwrap())
+    }
+
+    fn subjects(v: &Value) -> Vec<String> {
+        v["events"].as_array().unwrap().iter().map(|e| e["subject"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// A read token scoped to a person reads the fleet and events as that person may (the rule a device's fleet and
+    /// event delivery use), on its channels, and nothing else; a delegate token naming a person reads the same; an
+    /// unscoped read token and a delegate token naming nobody read everything, as before (sc-7961).
+    #[tokio::test]
+    async fn a_read_token_scoped_to_a_person_reads_only_what_they_may() {
+        let (app, sam, _device) = sam().await;
+        let scoped = db::add_scoped_token(&app.db, DEFAULT_TENANT, "deck", "read", Some(&sam), None).await.unwrap();
+        let rooms_only =
+            db::add_scoped_token(&app.db, DEFAULT_TENANT, "rooms", "read", Some(&sam), Some(&["rooms.*".into()]))
+                .await
+                .unwrap();
+        let all = db::add_token(&app.db, DEFAULT_TENANT, "full", "read").await.unwrap();
+        let delegate = db::add_token(&app.db, DEFAULT_TENANT, "dash", "delegate").await.unwrap();
+        let as_sam = |token: &str| {
+            let mut h = bearer(token);
+            h.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+            h
+        };
+        let fleet_of = async |h: HeaderMap| {
+            let Json(f) = crate::api::get_fleet(State(app.clone()), h, Query(Default::default())).await.unwrap();
+            names(&f, "sessions", "sessionId")
+        };
+        assert_eq!(fleet_of(bearer(&scoped)).await, ["s1"], "only Sam's node's session");
+        assert_eq!(fleet_of(as_sam(&delegate)).await, ["s1"]);
+        assert_eq!(fleet_of(bearer(&all)).await.len(), 2);
+        assert_eq!(fleet_of(bearer(&delegate)).await.len(), 2, "a delegate token naming nobody: as before");
+
+        let mine = event(&app, "session.status", "api@laptop", json!({"sessionId": "s1", "node": "laptop"})).await;
+        event(&app, "session.status", "invoices@billing", json!({"sessionId": "s2", "node": "billing"})).await;
+        let room = event(&app, "rooms.ops", "!ops", json!({"text": "deploy done"})).await;
+        let feed = async |h: HeaderMap, q: Value| {
+            let Json(v) = crate::api::get_events(State(app.clone()), h, events_q(q)).await.unwrap();
+            v
+        };
+        let v = feed(bearer(&scoped), json!({"after": "0"})).await;
+        assert_eq!(subjects(&v), ["api@laptop"], "not the billing session's status, nor a room: Sam is a member");
+        assert_eq!(v["next"], room, "past the events it may not see");
+        // A rule that lets Sam hear the rooms shows them; so does being an admin.
+        let rooms_rule = "version: 2\ndefault: allow\nallow:\n  - { who: \"person:sam\", can: subscribe, to: [\"channel:rooms.*\"] }\n";
+        crate::authz::store(&app.db, DEFAULT_TENANT, rooms_rule).await.unwrap();
+        let v = feed(bearer(&scoped), json!({"after": "0"})).await;
+        assert_eq!(subjects(&v), ["api@laptop", "!ops"], "{v}");
+        assert_eq!(subjects(&feed(as_sam(&delegate), json!({"after": "0"})).await), ["api@laptop", "!ops"]);
+        assert_eq!(subjects(&feed(bearer(&rooms_only), json!({"after": "0"})).await), ["!ops"], "its channels only");
+        assert_eq!(subjects(&feed(bearer(&all), json!({"after": "0"})).await).len(), 3);
+        let recent = feed(bearer(&scoped), json!({})).await;
+        assert_eq!(subjects(&recent), ["!ops", "api@laptop"], "the recent list, newest first");
+        assert!(recent["events"][0].get("deliveries").is_none() && recent["events"][0].get("body").is_none());
+        let _ = mine;
+
+        // Waiting: an event it may not see doesn't answer it at once; it waits to the deadline, past that event.
+        let started = std::time::Instant::now();
+        let waiting = tokio::spawn({
+            let (app, h) = (app.clone(), bearer(&scoped));
+            async move {
+                let q = events_q(json!({"after": room.to_string(), "wait": 1}));
+                crate::api::get_events(State(app), h, q).await.unwrap().0
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let hidden =
+            event(&app, "session.status", "invoices@billing", json!({"sessionId": "s2", "node": "billing"})).await;
+        let v = waiting.await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(900), "it waited: {:?}", started.elapsed());
+        assert_eq!((v["events"].as_array().unwrap().len(), v["next"].as_i64()), (0, Some(hidden)), "{v}");
+
+        // Every other read route refuses a scoped read token, and only it.
+        let refused = crate::api::get_handoffs(
+            State(app.clone()),
+            bearer(&scoped),
+            axum::extract::Query(serde_json::from_value(json!({})).unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert!(refused.1.contains("reads /v1/fleet and /v1/events only"), "{}", refused.1);
+        assert!(
+            crate::api::get_handoffs(
+                State(app.clone()),
+                as_sam(&delegate),
+                axum::extract::Query(serde_json::from_value(json!({})).unwrap())
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            crate::api::get_handoffs(
+                State(app.clone()),
+                bearer(&all),
+                axum::extract::Query(serde_json::from_value(json!({})).unwrap())
+            )
+            .await
+            .is_ok()
+        );
+
+        // Channel lists that scope nothing are refused when the token is made.
+        for bad in [vec![], vec!["*".to_string()], vec!["a*b".to_string()]] {
+            assert!(
+                db::add_scoped_token(&app.db, DEFAULT_TENANT, "x", "read", Some(&sam), Some(&bad)).await.is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(
+            db::add_scoped_token(&app.db, DEFAULT_TENANT, "x", "read", None, Some(&["rooms.*".into()])).await.is_err()
+        );
     }
 
     #[tokio::test]

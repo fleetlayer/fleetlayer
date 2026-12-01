@@ -307,7 +307,8 @@ enum SigninCommand {
 
 #[derive(Subcommand)]
 enum TokenCommand {
-    /// Add a token and print it (shown once). `read`: every GET and catch-ups; `admin`: everything; `send`: only
+    /// Add a token and print it (shown once). `read`: every GET and catch-ups, or with --owner only what that person
+    /// may read of the fleet and events (and --channel: only those channels); `admin`: everything; `send`: only
     /// sends messages; `approve`: reads and decides approvals and closes role windows, as its --owner (one of the
     /// tenant's admins), with a passkey step-up to open a window; `delegate`: reads like `read`, and decides approvals
     /// and closes windows as the signed-in person a service names (the dashboard), who must be one of the tenant's
@@ -317,9 +318,13 @@ enum TokenCommand {
         name: String,
         #[arg(long, default_value = "read")]
         scope: String,
-        /// For an approve token: the person (handle) it decides as, one of the tenant's admins.
+        /// For an approve token: the person (handle) it decides as, one of the tenant's admins. For a read token: the
+        /// person it reads as (GET /v1/fleet and /v1/events only, what they may read).
         #[arg(long)]
         owner: Option<String>,
+        /// For a read token with --owner: the channels it reads events from, comma-separated (`rooms.*,session.status`).
+        #[arg(long, value_delimiter = ',')]
+        channel: Option<Vec<String>>,
     },
     List,
     Remove {
@@ -1427,9 +1432,23 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Token { command } => match command {
-            TokenCommand::Add { name, scope, owner } => {
+            TokenCommand::Add { name, scope, owner, channel } => {
                 let owner_handle = owner.as_deref().map(|o| o.trim_start_matches("person:").to_string());
                 let owner = match owner {
+                    Some(o) if scope == "read" => {
+                        // A read token reads as any member: what they may read is the policy's to say.
+                        let fleet = directory::Fleet::load(&db).await?;
+                        let handle = o.trim_start_matches("person:");
+                        let id = fleet
+                            .tenant(t)
+                            .and_then(|tn| {
+                                tn.handles.iter().find(|(_, h)| h.as_str() == handle).map(|(id, _)| id.clone())
+                            })
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("a read token's owner is one of the tenant's people: no {handle}")
+                            })?;
+                        Some(id)
+                    }
                     Some(o) => {
                         let fleet = directory::Fleet::load(&db).await?;
                         let id = stepup::admin_by_handle(&fleet, t, &o)
@@ -1438,11 +1457,16 @@ async fn main() -> anyhow::Result<()> {
                     }
                     None => None,
                 };
-                let token = db::add_owned_token(&db, t, &name, &scope, owner.as_deref()).await?;
-                let what = match &owner {
+                let channel: Option<Vec<String>> =
+                    channel.map(|c| c.into_iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect());
+                let token = db::add_scoped_token(&db, t, &name, &scope, owner.as_deref(), channel.as_deref()).await?;
+                let mut what = match &owner {
                     Some(o) => format!("scope {scope}, owner {o} (person:{})", owner_handle.as_deref().unwrap_or("?")),
                     None => format!("scope {scope}"),
                 };
+                if let Some(c) = &channel {
+                    what.push_str(&format!(", channels {}", c.join(",")));
+                }
                 people::log(&db, t, &cli.actor, "token.add", &format!("token:{name}"), &what).await?;
                 println!("{token}");
                 eprintln!("Token {name} ({what}) added. It isn't shown again.");

@@ -61,8 +61,71 @@ async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
 
 type ApiResult = Result<Json<Value>, (StatusCode, String)>;
 
+/// Who a read of the fleet or events is for (sc-7961).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reader {
+    /// Everything: the admin token, a read token without an owner, a delegate token naming no person.
+    All,
+    /// What one person (`person:<handle>`) may read: a read token scoped to them (on `channels` when it has them), or
+    /// a delegate token whose request names them (Fleetlayer-Person).
+    As { who: String, channels: Option<Vec<String>> },
+}
+
+fn bearer_of(headers: &HeaderMap) -> &str {
+    headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("")
+}
+
+/// The policy's name for a person of the default tenant, by their ID: `person:<handle>`.
+async fn person_name(app: &App, id: &str) -> Result<String, (StatusCode, String)> {
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    fleet
+        .tenant(DEFAULT_TENANT)
+        .and_then(|t| t.handles.get(id))
+        .map(|h| format!("person:{h}"))
+        .ok_or((StatusCode::FORBIDDEN, format!("{id} isn't one of this tenant's people")))
+}
+
+/// Who the request reads the fleet and events as.
+async fn reader(app: &App, headers: &HeaderMap) -> Result<Reader, (StatusCode, String)> {
+    match scope_of(app, headers).await {
+        Some(Scope::Read) => match db::read_token_scope(&app.db, bearer_of(headers)).await.map_err(internal)? {
+            Some((Some(owner), channels)) => Ok(Reader::As { who: person_name(app, &owner).await?, channels }),
+            _ => Ok(Reader::All),
+        },
+        Some(Scope::Delegate) => {
+            match headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) {
+                Some(id) => Ok(Reader::As { who: person_name(app, id).await?, channels: None }),
+                None => Ok(Reader::All),
+            }
+        }
+        _ => Ok(Reader::All),
+    }
+}
+
+/// A read token scoped to a person reads the fleet and events only (`GET /v1/fleet`, `/v1/events`), filtered to
+/// what that person may read; every other route refuses it until it filters per person too. Delegate tokens aren't
+/// held to this: a route that doesn't filter keeps answering them as before (the dashboard's pages).
+async fn refuse_scoped(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
+    if scope_of(app, headers).await == Some(Scope::Read)
+        && let Some((Some(owner), _)) = db::read_token_scope(&app.db, bearer_of(headers)).await.map_err(internal)?
+    {
+        let who = person_name(app, &owner).await.unwrap_or_else(|_| owner.clone());
+        return Err((
+            StatusCode::FORBIDDEN,
+            format!("a read token scoped to {who} reads /v1/fleet and /v1/events only"),
+        ));
+    }
+    Ok(())
+}
+
 /// Every route here needs at least the read scope.
 async fn guard(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
+    refuse_scoped(app, headers).await?;
+    guard_reader(app, headers).await
+}
+
+/// [`guard`] without refusing a scoped read token: for the routes that filter to its person.
+async fn guard_reader(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
     match scope_of(app, headers).await {
         Some(Scope::Read | Scope::Admin | Scope::Delegate) => Ok(()),
         Some(Scope::Send) => {
@@ -222,9 +285,12 @@ pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap, Query(q)
     }
     // A speak token reads the sessions too: a page's chat shows whether its agent is idle, working or gone.
     if scope_of(&app, &headers).await != Some(Scope::Speak) {
-        guard(&app, &headers).await?;
+        guard_reader(&app, &headers).await?;
     }
-    Ok(Json(fleet(&app, DEFAULT_TENANT).await.map_err(internal)?))
+    match reader(&app, &headers).await? {
+        Reader::All => Ok(Json(fleet(&app, DEFAULT_TENANT).await.map_err(internal)?)),
+        Reader::As { who, .. } => Ok(Json(crate::devices::fleet_as(&app, &who, None).await.map_err(internal)?)),
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -291,9 +357,29 @@ pub const MAX_EVENTS_WAIT_S: u64 = 60;
 /// `subject=` narrow it; `limit` (default 100, at most 1000); `wait=<seconds>` (at most 60) holds the request until an
 /// event arrives when there's none yet.
 pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<EventsQuery>) -> ApiResult {
-    guard(&app, &headers).await?;
+    guard_reader(&app, &headers).await?;
+    let reader = reader(&app, &headers).await?;
     let Some(after) = q.after.as_deref() else {
-        return Ok(Json(json!({"events": db::recent_events(&app.db, DEFAULT_TENANT, 100).await.map_err(internal)?})));
+        if reader == Reader::All {
+            return Ok(Json(
+                json!({"events": db::recent_events(&app.db, DEFAULT_TENANT, 100).await.map_err(internal)?}),
+            ));
+        }
+        // A person's newest 100 they may see, among the last thousand; without where each went (other sessions).
+        let mut seen = vec![];
+        for mut e in db::recent_events_with_bodies(&app.db, DEFAULT_TENANT, 1000).await.map_err(internal)? {
+            if may_see_event(&app, &reader, &e).await {
+                e.as_object_mut().map(|o| {
+                    o.remove("body");
+                    o.remove("deliveries")
+                });
+                seen.push(e);
+                if seen.len() == 100 {
+                    break;
+                }
+            }
+        }
+        return Ok(Json(json!({"events": seen})));
     };
     // Subscribed before the first read, so an event stored in between still wakes the wait.
     let mut newest = app.links.new_events.subscribe();
@@ -325,9 +411,24 @@ pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
         let events = db::events_after(&app.db, DEFAULT_TENANT, cursor, &channels, q.subject.as_deref(), limit)
             .await
             .map_err(internal)?;
-        if !events.is_empty() {
-            let next = events.last().and_then(|e| e["id"].as_i64()).unwrap_or(cursor);
-            return Ok(Json(json!({"events": events, "next": next})));
+        let read = events.len();
+        let last = events.last().and_then(|e| e["id"].as_i64());
+        let mut shown = vec![];
+        for e in events {
+            if may_see_event(&app, &reader, &e).await {
+                shown.push(e);
+            }
+        }
+        if !shown.is_empty() {
+            return Ok(Json(json!({"events": shown, "next": last.unwrap_or(cursor)})));
+        }
+        // Only events this reader may not see: past them, and keep waiting until the deadline rather than answer an
+        // empty page at once (a scoped client would spin on a busy fleet). A full page may have more behind it.
+        if let Some(last) = last {
+            cursor = last;
+            if read as i64 == limit {
+                continue;
+            }
         }
         // Nothing matched: what's stored after the cursor didn't, so the next read starts past it.
         cursor = cursor.max(seen);
@@ -335,6 +436,35 @@ pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
             return Ok(Json(json!({"events": [], "next": cursor})));
         }
     }
+}
+
+/// Whether `reader` may see stored event `e` (`{channel, subject, body}`): everything for [`Reader::All`]. For a
+/// person, an event on a channel of the token's (when it names them), and then:
+/// - about a session (`session.status`, a parent's notice): only if they may read that session, by
+///   [`crate::route::may_have_event`], the rule delivery uses;
+/// - on any other channel (`access`, `ci`, rooms…): a tenant admin sees it; anyone else only where a policy rule lets
+///   them `subscribe` to the channel (people match only rules that name them, so a member sees none by default).
+async fn may_see_event(app: &App, reader: &Reader, e: &Value) -> bool {
+    let Reader::As { who, channels } = reader else { return true };
+    let channel = e["channel"].as_str().unwrap_or_default();
+    if let Some(list) = channels
+        && !list.iter().any(|p| crate::acl::glob(p, channel))
+    {
+        return false;
+    }
+    if channel == crate::status::CHANNEL {
+        return crate::route::may_have_event(app, DEFAULT_TENANT, channel, e["subject"].as_str(), &e["body"], who)
+            .await;
+    }
+    let admin = app.authz.fleet(&app.db).await.ok().is_some_and(|f| {
+        let handle = who.strip_prefix("person:").unwrap_or_default();
+        f.tenant(DEFAULT_TENANT).and_then(|t| t.people.get(handle)).is_some_and(|p| p.role == "admin")
+    });
+    admin
+        || matches!(
+            crate::authz::dry(app, DEFAULT_TENANT, who, "subscribe", &format!("channel:{channel}")).await,
+            crate::authz::Dry::Allowed { .. }
+        )
 }
 
 pub async fn get_subscriptions(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
@@ -2566,7 +2696,7 @@ mod tests {
             .await
             .unwrap()
             .person;
-        let deck = db::add_owned_token(db, DEFAULT_TENANT, "deck", "approve", Some(&sam)).await.unwrap();
+        let deck = db::add_scoped_token(db, DEFAULT_TENANT, "deck", "approve", Some(&sam), None).await.unwrap();
         let h = bearer(&deck);
         // It reads approvals and windows, and nothing else.
         assert!(get_approvals(State(app.clone()), h.clone()).await.is_ok());
@@ -2675,7 +2805,7 @@ mod tests {
         };
         let sam = join("sam").await;
         join("kim").await;
-        let deck = db::add_owned_token(db, DEFAULT_TENANT, "deck", "approve", Some(&sam)).await.unwrap();
+        let deck = db::add_scoped_token(db, DEFAULT_TENANT, "deck", "approve", Some(&sam), None).await.unwrap();
         let h = bearer(&deck);
         // A `for: once` ask stays once, and a short one stays short, whatever `for` the deck sends.
         sqlx::query(
@@ -2699,8 +2829,9 @@ mod tests {
         // A token is its owner's by person ID: one whose owner has gone is refused even though an admin with the same
         // handle is there (handles stay reserved after someone leaves, and IDs make sure).
         crate::people::member_remove(db, DEFAULT_TENANT, "sam", "admin").await.unwrap();
-        let gone = db::add_owned_token(db, DEFAULT_TENANT, "old", "approve", Some(&sam)).await.unwrap();
-        let by_handle = db::add_owned_token(db, DEFAULT_TENANT, "handle", "approve", Some("person:kim")).await.unwrap();
+        let gone = db::add_scoped_token(db, DEFAULT_TENANT, "old", "approve", Some(&sam), None).await.unwrap();
+        let by_handle =
+            db::add_scoped_token(db, DEFAULT_TENANT, "handle", "approve", Some("person:kim"), None).await.unwrap();
         pending(&app, "ap_tool", "use_tool", "tool:browser@laptop").await;
         let e =
             post_approval(State(app.clone()), bearer(&by_handle), axum::extract::Path("ap_tool".into()), body(true))

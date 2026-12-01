@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Read tokens for one person.** `fleetlayer-control token add <name> --scope read --owner <person> [--channel
+  'rooms.*,session.status']` makes a token that reads `GET /v1/fleet` and `/v1/events` as that person may: their
+  sessions, events about sessions they may read, other channels only for an admin or where a rule lets them
+  `subscribe`, on its channels only. Every other route refuses it. A delegate token whose request names a person in
+  `Fleetlayer-Person` reads those two the same way; without the header nothing changes.
 - **Catching up shows a fired watch's line.** A watch whose event couldn't be delivered (the session offline or
   waiting on a person) is still over, and `fleetlayer events` now shows the line that says it was that session's
   watch, with its note, instead of the bare event.
