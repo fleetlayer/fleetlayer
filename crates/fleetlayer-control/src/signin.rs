@@ -379,6 +379,31 @@ pub async fn post_stepup(State(app): State<Arc<App>>, headers: HeaderMap, Json(r
     let hold = view["holdMs"].as_i64().unwrap_or(0);
     let expires =
         crate::stepup::record(&app.db, &tenant.id, &r.approval, &r.person, &by, hold).await.map_err(internal)?;
+    // Enrolling one of their own approver keys: the passkey on this very request is the whole approval (nothing more
+    // to click, from a phone's sign-in sheet), so it's decided here as theirs.
+    let verb = view["verb"].as_str().unwrap_or_default().to_string();
+    let to = view["to"].as_str().unwrap_or_default().to_string();
+    if let Some((key, key_handle)) = crate::approvers::enrols(&verb, &to)
+        && key_handle == handle
+        && view["status"] == "pending"
+    {
+        let entry = crate::audit::Entry {
+            decision: "approved".into(),
+            subject: format!("{person} (passkey at signin:{by})"),
+            verb: "approve".into(),
+            target: r.approval.clone(),
+            reason: format!("{} may enroll {to} (confirmed with a passkey)", view["from"].as_str().unwrap_or("?")),
+        };
+        app.audit.record(&app.db, &tenant.id, entry).await.map_err(internal)?;
+        let by_whom = format!("{person} (passkey)");
+        if let Some(d) =
+            crate::approvals::decide(&app.db, &tenant.id, &r.approval, true, None, &by_whom).await.map_err(internal)?
+        {
+            crate::approvers::activate(&app.db, &tenant.id, &key, Some(&r.person)).await.map_err(internal)?;
+            crate::approvals::announce_decided(&app, &tenant.id, &r.approval, &d, true, &by_whom).await;
+            return Ok(Json(json!({"approval": r.approval, "person": person, "expiresAt": expires, "enrolled": key})));
+        }
+    }
     Ok(Json(json!({"approval": r.approval, "person": person, "expiresAt": expires})))
 }
 
@@ -615,5 +640,40 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(logged, 1);
+        // A step-up on enrolling one's own approver key is the whole approval: the key is active at once. Another
+        // admin's step-up on it only records the step-up (and can't approve it either).
+        let key = |id: &str| {
+            sqlx::query(
+                "INSERT INTO approver_keys (tenant, id, handle, name, node, sign_key, read_key, status, request, created_at)
+                 VALUES ('default', ?, 'a', 'phone', 'device', 'x', 'y', 'pending', ?, 0)",
+            )
+            .bind(id)
+            .bind(format!("ap_{id}"))
+        };
+        let request = |id: &str| {
+            sqlx::query(
+                "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail)
+                 VALUES ('default', ?, 'person:a', 'enroll', ?, 'pending', 0, 0, 'enrol')",
+            )
+            .bind(format!("ap_{id}"))
+            .bind(format!("approver:a/{id}"))
+        };
+        for id in ["apk_1", "apk_2"] {
+            key(id).execute(&app.db).await.unwrap();
+            request(id).execute(&app.db).await.unwrap();
+        }
+        let c = join("c", "admin").await;
+        let step_on = |person: &str, id: &str| {
+            Json(StepupRequest { tenant: "default".into(), person: person.into(), approval: format!("ap_{id}") })
+        };
+        let Json(other) = post_stepup(State(app.clone()), h.clone(), step_on(&c, "apk_2")).await.unwrap();
+        assert!(other.get("enrolled").is_none());
+        let Json(own) = post_stepup(State(app.clone()), h.clone(), step_on(&a, "apk_1")).await.unwrap();
+        assert_eq!(own["enrolled"], "apk_1");
+        let status = |id: &'static str| {
+            sqlx::query_scalar::<_, String>("SELECT status FROM approver_keys WHERE id = ?").bind(id).fetch_one(&app.db)
+        };
+        assert_eq!(status("apk_1").await.unwrap(), "active");
+        assert_eq!(status("apk_2").await.unwrap(), "pending");
     }
 }
