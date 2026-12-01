@@ -434,12 +434,16 @@ enum AclCommand {
 #[derive(Subcommand)]
 enum NodeCommand {
     /// Enrol a node and print its token (shown once; enrolling again replaces it). Its agents are admitted to the
-    /// tenant (`--tenant`) unless `--no-admit`.
+    /// tenant (`--tenant`) unless `--no-admit`. Without `--owner`, it's the tenant's one person's when it has exactly
+    /// one; with several, say whose it is (or `--no-owner`).
     Add {
         name: String,
         /// Its owner: a person (ID or handle), `team:<name>` or `tenant`.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "no_owner")]
         owner: Option<String>,
+        /// Enrol it with no owner: nobody signed in reads it until one is set (`node owner`).
+        #[arg(long)]
+        no_owner: bool,
         #[arg(long)]
         no_admit: bool,
     },
@@ -805,11 +809,27 @@ async fn main() -> anyhow::Result<()> {
             }
             serve(app, listen, hooks_listen, moved_to).await
         }
-        Command::Node { command: NodeCommand::Add { name, owner, no_admit } } => {
+        Command::Node { command: NodeCommand::Add { name, owner, no_owner, no_admit } } => {
             let tenant = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
             let owner = match &owner {
                 Some(o) => Some(people::resolve_owner(&db, &tenant.id, o).await?),
-                None => None,
+                None if no_owner => None,
+                None => match people::owner_at_enrolment(&db, &tenant.id).await? {
+                    people::EnrolOwner::Nobody => {
+                        eprintln!(
+                            "Nobody has signed up yet: the node has no owner. The first admin to sign up owns it."
+                        );
+                        None
+                    }
+                    people::EnrolOwner::Only(owner, handle) => {
+                        eprintln!("Owned by person:{handle} (the only person here); --owner says otherwise.");
+                        Some(owner)
+                    }
+                    people::EnrolOwner::Ask => anyhow::bail!(
+                        "say whose node {name} is, since it decides who may read it: --owner <handle>, \
+                         --owner team:<name>, --owner tenant, or --no-owner"
+                    ),
+                },
             };
             let token = db::enrol(&db, t, &name).await?;
             people::node_enrolled(&db, &name, &cli.actor).await?;
@@ -835,6 +855,9 @@ async fn main() -> anyhow::Result<()> {
                     owner.unwrap_or_else(|| "no owner".into()),
                     seen.map(|s| format!("last seen {s}")).unwrap_or_else(|| "never linked".into())
                 );
+            }
+            if let Some(note) = people::ownerless_note(&people::ownerless_that_matter(&db, t).await?) {
+                eprintln!("{note}");
             }
             Ok(())
         }
@@ -1470,6 +1493,12 @@ async fn main() -> anyhow::Result<()> {
                 people::log(&db, t, &cli.actor, "token.add", &format!("token:{name}"), &what).await?;
                 println!("{token}");
                 eprintln!("Token {name} ({what}) added. It isn't shown again.");
+                // A token that reads as a person makes an owner matter: say which nodes have none.
+                if (scope == "delegate" || (scope == "read" && owner.is_some()))
+                    && let Some(note) = people::ownerless_note(&people::ownerless_that_matter(&db, t).await?)
+                {
+                    eprintln!("{note}");
+                }
                 Ok(())
             }
             TokenCommand::List => {
@@ -1792,6 +1821,7 @@ async fn serve(
         .route("/v1/people/{action}", axum::routing::post(api::post_people))
         .route("/v1/policy", get(api::get_policy))
         .route("/v1/links", get(api::get_links).post(api::post_link))
+        .route("/v1/nodes/ownerless", get(api::get_ownerless))
         .route("/v1/links/{name}", axum::routing::delete(api::delete_link))
         .route("/v1/readings", get(api::get_readings))
         .route("/v1/usage/trend", get(api::get_usage_trend))

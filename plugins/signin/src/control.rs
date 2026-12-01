@@ -41,6 +41,9 @@ pub struct Redeemed {
     pub person: String,
     pub handle: String,
     pub recovery: bool,
+    /// The tenant's first person: the nodes that had no owner, theirs now.
+    #[serde(default)]
+    pub machines: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

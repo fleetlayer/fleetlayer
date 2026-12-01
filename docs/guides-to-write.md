@@ -1690,6 +1690,11 @@ managers, machines that sleep.
   {tool_output: true}`. A first index of a long history takes a few rounds (256 MB a round), during which searches scan
   and say `indexing`. Moving a node moves its index with its state folder; deleting the file rebuilds it. Written:
   `docs/protocol.md` (transcript search); to write: a guide on finding past work across the fleet.
+- **Nodes without an owner are invisible to people.** The first live say from the dashboard was refused (403) because
+  every node had been enrolled with no owner, and people read only what they own (admins included). Enrolment now
+  sets the owner (the only person, or asks), the first admin to sign up gets the nodes `fleetlayer up` enrolled
+  before them, and `node list`, `token add` and the dashboard's Machines page name ownerless nodes once anything reads
+  as a person. Written: `docs/sso.md`; to write: the guide on adding people (owners first).
 - **An agent that exits leaves its herdr pane, and herdr can start it again.** When a Claude Code session ends but
   its tab stays (it exited, or something ended the process instead of closing the tab), herdr keeps a shell there and
   can resume the same session in it by itself, while Fleetlayer resumes it in a new tab: two agents on one

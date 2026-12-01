@@ -813,6 +813,14 @@ pub async fn post_search(State(app): State<Arc<App>>, headers: HeaderMap, Json(b
     Ok(Json(v))
 }
 
+/// `GET /v1/nodes/ownerless`: the tenant's nodes with no owner, once something reads as a person (then nobody signed in
+/// reads them). `{nodes: [name]}`. The dashboard shows them to its admins. A read, delegate or admin token.
+pub async fn get_ownerless(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
+    guard(&app, &headers).await?;
+    let nodes = crate::people::ownerless_that_matter(&app.db, DEFAULT_TENANT).await.map_err(internal)?;
+    Ok(Json(json!({"nodes": nodes})))
+}
+
 /// `GET /v1/token`: what the request's token is, so a service can show only what it may do, and which tenant it
 /// belongs to, so a service people sign in to can turn away someone signed in to another. `{scope, name, tenant,
 /// tenantSlug}` (`name` null for the admin token file's). Any token.

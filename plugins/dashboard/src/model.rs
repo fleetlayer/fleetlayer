@@ -336,6 +336,8 @@ pub struct Snapshot {
     pub links: Vec<Link>,
     /// The devices that approve requests with Touch ID or Face ID (`/v1/approver_keys`).
     pub approver_keys: Vec<ApproverKey>,
+    /// Nodes with no owner, which nobody signed in reads (`GET /v1/nodes/ownerless`): for the dashboard's admins.
+    pub ownerless: Vec<String>,
     /// What couldn't be read, per part (`fleet`, `events`...), in words.
     pub errors: BTreeMap<&'static str, String>,
     /// Burn rates and forecasts (`GET /v1/usage/trend`, `trend.rs`), fetched for the Usage page only.
@@ -491,7 +493,14 @@ impl Snapshot {
     /// approver keys. The control plane answers those for the whole tenant, not per person, and they name other
     /// people's sessions and requests.
     pub fn for_non_admin(&self) -> Snapshot {
-        Snapshot { approvals: vec![], windows: vec![], window_history: vec![], approver_keys: vec![], ..self.clone() }
+        Snapshot {
+            approvals: vec![],
+            windows: vec![],
+            window_history: vec![],
+            approver_keys: vec![],
+            ownerless: vec![],
+            ..self.clone()
+        }
     }
 
     pub fn with_links(mut self, links: Result<Value, Failed>) -> Snapshot {
@@ -595,6 +604,7 @@ struct Shared {
     tools: Result<Value, Failed>,
     links: Result<Value, Failed>,
     keys: Result<Value, Failed>,
+    ownerless: Result<Value, Failed>,
 }
 
 const FRESH: Duration = Duration::from_secs(3);
@@ -626,6 +636,10 @@ impl Cache {
                     Snapshot::from_parts(fleet, events, shared.approvals, shared.windows, readings, shared.tools)
                         .with_links(shared.links)
                         .with_approver_keys(shared.keys);
+                // An older control plane without the route: nothing to say.
+                if let Ok(v) = &shared.ownerless {
+                    s.ownerless = serde_json::from_value(v["nodes"].clone()).unwrap_or_default();
+                }
                 if person.is_some() {
                     // A tool is shared by a node: shown only where the control plane showed the node to them.
                     let nodes: std::collections::HashSet<String> = s.nodes.iter().map(|n| n.name.clone()).collect();
@@ -650,14 +664,15 @@ impl Cache {
         {
             return s.clone();
         }
-        let (approvals, windows, tools, links, keys) = tokio::join!(
+        let (approvals, windows, tools, links, keys, ownerless) = tokio::join!(
             c.get("/v1/approvals"),
             c.get("/v1/windows"),
             c.get("/v1/tools"),
             c.get("/v1/links"),
             c.get("/v1/approver_keys"),
+            c.get("/v1/nodes/ownerless"),
         );
-        let s = Shared { approvals, windows, tools, links, keys };
+        let s = Shared { approvals, windows, tools, links, keys, ownerless };
         *last = Some((Instant::now(), s.clone()));
         s
     }

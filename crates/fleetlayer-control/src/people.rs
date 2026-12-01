@@ -828,6 +828,38 @@ pub struct Redeemed {
     pub handle: String,
     /// The invite was for someone already a member (recovery): nothing in the tenant changed.
     pub recovery: bool,
+    /// They're the tenant's first person, and these nodes, which had no owner, are theirs now
+    /// ([`give_ownerless_to_first`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<String>,
+}
+
+/// When `person` has just become the tenant's first admin who signs in, every node of the tenant that has no owner
+/// becomes theirs: `fleetlayer up` enrols its nodes before anyone has signed up, and the person setting it up should
+/// just own their machines. Only an admin (the setup invite's, or anyone redeeming an admin invite): a member who
+/// arrives first by a domain join gets nothing, and an admin assigns the machines (the ownerless note says so). Only
+/// ever for the first admin: after that, a node's owner is never set without asking. Answers the nodes given.
+pub async fn give_ownerless_to_first(db: &Db, tenant: &str, person: &str) -> anyhow::Result<Vec<String>> {
+    let members: Vec<String> = sqlx::query_scalar(
+        "SELECT m.person FROM members m JOIN people p ON p.id = m.person
+         WHERE m.tenant = ? AND m.removed_at IS NULL AND p.sign_in != 0 AND m.role = 'admin'",
+    )
+    .bind(tenant)
+    .fetch_all(db)
+    .await?;
+    if members != [person.to_string()] {
+        return Ok(vec![]);
+    }
+    let nodes: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM nodes WHERE tenant = ? AND owner IS NULL ORDER BY name")
+            .bind(tenant)
+            .fetch_all(db)
+            .await?;
+    let owner = Owner::Person(person.to_string());
+    for n in &nodes {
+        node_owner(db, n, Some(&owner), "fleetlayer: the tenant's first person", tenant).await?;
+    }
+    Ok(nodes)
 }
 
 /// What an invite is for, if it can still be used: the sign-in page checks before anyone makes a passkey.
@@ -941,7 +973,8 @@ pub async fn invite_redeem(db: &Db, code: &str, who: Redeemer<'_>) -> anyhow::Re
     tx.commit().await?;
     let verb = if recovery { "invite.recover" } else { "member.join" };
     log(db, &tenant, &format!("person:{handle}"), verb, &format!("person:{handle}"), &role).await?;
-    Ok(Redeemed { tenant, person, handle, recovery })
+    let machines = if recovery { vec![] } else { give_ownerless_to_first(db, &tenant, &person).await? };
+    Ok(Redeemed { tenant, person, handle, recovery, machines })
 }
 
 /// A handle from a hint (an email's local part, a name): lower-case letters, digits, `.`, `_`, `-`, at most 64.
@@ -1003,7 +1036,8 @@ pub async fn join(db: &Db, tenant: &str, display_name: &str, hint: &str, by: &st
             .await?;
         tx.commit().await?;
         log(db, tenant, by, "member.join", &format!("person:{handle}"), "member").await?;
-        return Ok(Redeemed { tenant: tenant.into(), person, handle, recovery: false });
+        let machines = give_ownerless_to_first(db, tenant, &person).await?;
+        return Ok(Redeemed { tenant: tenant.into(), person, handle, recovery: false, machines });
     }
     anyhow::bail!("no free handle for {base}")
 }
@@ -1102,6 +1136,62 @@ pub async fn node_owner(db: &Db, node: &str, owner: Option<&Owner>, by: &str, te
         log(db, &t, by, "node.owner", &format!("-@{node}"), &what).await?;
     }
     Ok(())
+}
+
+/// Whose a node enrolled without `--owner` is.
+#[derive(Debug, PartialEq)]
+pub enum EnrolOwner {
+    /// Nobody has signed up yet: no owner, until the first person does ([`give_ownerless_to_first`]).
+    Nobody,
+    /// The tenant's only person (who signs in), and their handle.
+    Only(Owner, String),
+    /// Several people: whose it is has to be said.
+    Ask,
+}
+
+/// [`EnrolOwner`] for a node enrolled in `tenant` with no owner given. People who never sign in (automation) don't
+/// count.
+pub async fn owner_at_enrolment(db: &Db, tenant: &str) -> anyhow::Result<EnrolOwner> {
+    let people: Vec<Member> = members(db, tenant).await?.into_iter().filter(|m| m.role != "automation").collect();
+    Ok(match people.as_slice() {
+        [] => EnrolOwner::Nobody,
+        [one] => EnrolOwner::Only(Owner::Person(one.person.clone()), one.handle.clone()),
+        _ => EnrolOwner::Ask,
+    })
+}
+
+/// The tenant's nodes that have no owner, when something reads as a person (a delegate token, a read token with an
+/// owner, a device): then nobody signed in reads those nodes, since people read what they own. Empty otherwise, when an
+/// owner changes nothing yet.
+pub async fn ownerless_that_matter(db: &Db, tenant: &str) -> anyhow::Result<Vec<String>> {
+    let person_reads: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM api_tokens WHERE tenant = ?1 AND (scope = 'delegate' OR (scope = 'read' AND owner IS NOT NULL)))
+              + (SELECT COUNT(*) FROM devices WHERE tenant = ?1)",
+    )
+    .bind(tenant)
+    .fetch_one(db)
+    .await?;
+    if person_reads == 0 {
+        return Ok(vec![]);
+    }
+    Ok(sqlx::query_scalar("SELECT name FROM nodes WHERE tenant = ? AND owner IS NULL ORDER BY name")
+        .bind(tenant)
+        .fetch_all(db)
+        .await?)
+}
+
+/// What to say about [`ownerless_that_matter`]'s nodes, if any.
+pub fn ownerless_note(nodes: &[String]) -> Option<String> {
+    (!nodes.is_empty()).then(|| {
+        format!(
+            "{} {} no owner ({}): nobody signed in reads {} (people read what they own). Set one: \
+             fleetlayer-control node owner <name> <person>",
+            nodes.len(),
+            if nodes.len() == 1 { "node has" } else { "nodes have" },
+            nodes.join(", "),
+            if nodes.len() == 1 { "it" } else { "them" }
+        )
+    })
 }
 
 /// Record who enrolled a node.
@@ -1283,6 +1373,76 @@ mod tests {
 
     use super::*;
     use crate::db::open_memory;
+
+    /// `fleetlayer up` enrols nodes before anyone signs up: the first person to sign up owns every node without an
+    /// owner; a second person changes nothing, and a node enrolled with several people is asked about (sc-8002).
+    #[tokio::test]
+    async fn the_first_person_owns_the_machines_set_up_before_them() {
+        let db = open_memory().await.unwrap();
+        let t = crate::db::DEFAULT_TENANT;
+        assert_eq!(owner_at_enrolment(&db, t).await.unwrap(), EnrolOwner::Nobody);
+        for n in ["laptop", "server", "vps"] {
+            crate::db::enrol(&db, t, n).await.unwrap();
+        }
+        // A person who never signs in (automation) isn't the first person.
+        person_add(&db, t, "sayrig", None, "admin").await.unwrap();
+        assert_eq!(owner_at_enrolment(&db, t).await.unwrap(), EnrolOwner::Nobody);
+        let code = invite(&db, t, NewInvite { handle: "nathan", role: "admin", teams: &[], person: None }, "admin")
+            .await
+            .unwrap();
+        let first = invite_redeem(&db, &code, Redeemer::New { display_name: "Nathan" }).await.unwrap();
+        assert_eq!(first.machines, ["laptop", "server", "vps"]);
+        for n in ["laptop", "server", "vps"] {
+            assert_eq!(owner_of_node(&db, n).await.unwrap(), Some(Owner::Person(first.person.clone())), "{n}");
+        }
+        // A node enrolled now is theirs, said; one with no owner on purpose stays so.
+        assert_eq!(
+            owner_at_enrolment(&db, t).await.unwrap(),
+            EnrolOwner::Only(Owner::Person(first.person.clone()), "nathan".into())
+        );
+        crate::db::enrol(&db, t, "spare").await.unwrap();
+        // A second admin: nothing is given away, and a new node has to be said.
+        let code = invite(&db, t, NewInvite { handle: "dana", role: "admin", teams: &[], person: None }, "admin")
+            .await
+            .unwrap();
+        let second = invite_redeem(&db, &code, Redeemer::New { display_name: "Dana" }).await.unwrap();
+        assert!(second.machines.is_empty());
+        assert_eq!(owner_of_node(&db, "spare").await.unwrap(), None);
+        assert_eq!(owner_at_enrolment(&db, t).await.unwrap(), EnrolOwner::Ask);
+    }
+
+    /// Someone who arrives first by a domain join (a member) gets no machines: the setup's admin does, when they sign
+    /// in after (sc-8002 review).
+    #[tokio::test]
+    async fn a_member_joining_first_by_domain_gets_no_machines() {
+        let db = open_memory().await.unwrap();
+        let t = crate::db::DEFAULT_TENANT;
+        crate::db::enrol(&db, t, "laptop").await.unwrap();
+        let joined = super::join(&db, t, "David", "david", "signin:test via google").await.unwrap();
+        assert!(joined.machines.is_empty());
+        assert_eq!(owner_of_node(&db, "laptop").await.unwrap(), None);
+        let code = invite(&db, t, NewInvite { handle: "nathan", role: "admin", teams: &[], person: None }, "admin")
+            .await
+            .unwrap();
+        let admin = invite_redeem(&db, &code, Redeemer::New { display_name: "Nathan" }).await.unwrap();
+        assert_eq!(admin.machines, ["laptop"]);
+        assert_eq!(owner_of_node(&db, "laptop").await.unwrap(), Some(Owner::Person(admin.person)));
+    }
+
+    /// Nodes without an owner are flagged once something reads as a person, and not before (sc-8002).
+    #[tokio::test]
+    async fn ownerless_nodes_are_flagged_once_people_read() {
+        let db = open_memory().await.unwrap();
+        let t = crate::db::DEFAULT_TENANT;
+        crate::db::enrol(&db, t, "laptop").await.unwrap();
+        crate::db::add_token(&db, t, "full", "read").await.unwrap();
+        assert!(ownerless_that_matter(&db, t).await.unwrap().is_empty(), "nothing reads as a person yet");
+        crate::db::add_token(&db, t, "dashboard", "delegate").await.unwrap();
+        let nodes = ownerless_that_matter(&db, t).await.unwrap();
+        assert_eq!(nodes, ["laptop"]);
+        let note = ownerless_note(&nodes).unwrap();
+        assert!(note.starts_with("1 node has no owner (laptop): nobody signed in reads it"), "{note}");
+    }
 
     #[tokio::test]
     async fn the_default_tenant_exists_and_renaming_keeps_its_id() {

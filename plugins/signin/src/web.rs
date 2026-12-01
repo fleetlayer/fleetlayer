@@ -1229,7 +1229,12 @@ async fn register_finish(State(app): State<Arc<App>>, Json(f): Json<RegisterFini
     app.control.event(&redeemed.tenant, &redeemed.person, "passkey_added", None, detail).await;
     match app.start_session(&redeemed.person).await {
         Ok(cookie) => {
-            let mut resp = Json(json!({"redirect": "/"})).into_response();
+            // The first person: the machines enrolled before anyone signed up are theirs now; the next page says so.
+            let to = match redeemed.machines.len() {
+                0 => "/".to_string(),
+                n => format!("/?machines={n}"),
+            };
+            let mut resp = Json(json!({"redirect": to})).into_response();
             resp.headers_mut().append(header::SET_COOKIE, cookie);
             resp
         }
@@ -1297,7 +1302,12 @@ async fn healthz(State(app): State<Arc<App>>) -> Response {
     }
 }
 
-async fn home(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+#[derive(Deserialize, Default)]
+pub struct HomeQuery {
+    machines: Option<u32>,
+}
+
+async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<HomeQuery>) -> Response {
     match app.signed_in(&headers).await {
         Some(p) => {
             let (name, admin) = match app.control.person(&p).await {
@@ -1318,12 +1328,18 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
                 Some(Mark::Ok),
                 "Signed in",
                 &format!(
-                    "<p>You're signed in as <b>{}</b>. Services that use Fleetlayer let you straight in.</p>\
+                    "<p>You're signed in as <b>{}</b>. Services that use Fleetlayer let you straight in.</p>{mine}\
                      <div class=\"actions\">{manage}<form method=\"post\" action=\"/logout\"><button class=\"btn\">Sign out</button></form>\
                      <form method=\"post\" action=\"/logout/everywhere\"><button class=\"btn btn-quiet-danger\">Sign out everywhere</button>\
                      </form></div><p class=\"hint\">Everywhere: every browser and device signed in as you, and every service \
                      they signed in to.</p>",
-                    esc(&name)
+                    esc(&name),
+                    mine = match q.machines.filter(|n| *n > 0) {
+                        Some(1) => "<p>The machine already set up here is yours now: you're the first admin here.</p>"
+                            .to_string(),
+                        Some(n) => format!("<p>Your {n} machines are yours now: you're the first admin here.</p>"),
+                        None => String::new(),
+                    }
                 ),
             )
         }

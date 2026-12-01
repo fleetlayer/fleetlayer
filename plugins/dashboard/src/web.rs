@@ -1568,6 +1568,7 @@ mod tests {
         let person = |h: &HeaderMap| h.get("fleetlayer-person").and_then(|v| v.to_str().ok()).map(str::to_string);
         let router = Router::new()
             .route("/v1/token", get(move || async move { axum::Json(serde_json::json!({"scope": scope, "name": "dashboard", "tenant": "default", "tenantSlug": "home"})) }))
+            .route("/v1/nodes/ownerless", get(|| async { axum::Json(serde_json::json!({"nodes": ["build"]})) }))
             .route(
                 "/v1/search",
                 post(|h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
@@ -1765,6 +1766,32 @@ mod tests {
         assert!(page.contains("billing-ledger") && !page.contains("laptop-browser"), "{page}");
         // The dashboard's own health check reads with the token alone.
         assert_eq!(app.problem().await, None);
+    }
+
+    /// Nodes with no owner (nobody signed in reads them) are named on Machines to the dashboard's admins only
+    /// (sc-8002).
+    #[tokio::test]
+    async fn the_dashboards_admins_see_nodes_without_an_owner() {
+        let (app, sam, _, _) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/machines", &sam).await;
+        assert!(page.contains("1 node has no owner (build)"), "{page}");
+        let (url, _seen) = fake_control("delegate").await;
+        let f = fleetlayer_oidc::testing::FakeIssuer::start().await;
+        let oidc = fleetlayer_oidc::Oidc::new(&f.url, "dashboard", "s", "https://d.example").unwrap();
+        let checker = auth::Checker::Fixed(Box::new(|can: &str, _: &str| Ok(can != "admin")));
+        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into()).unwrap();
+        let control = crate::control::Control::new(&url, "t").unwrap();
+        let member_app = Arc::new(App::new(Source::Control(control), auth, Some("https://d.example".into()), vec![]));
+        let kim = fleetlayer_oidc::Person {
+            sub: "p_kim".into(),
+            tenant: "home".into(),
+            handle: Some("kim".into()),
+            name: None,
+            sid: None,
+        };
+        let kim = format!("{}={}", auth::COOKIE, member_app.auth.start(Some(kim)).await);
+        let page = get_page(&member_app, "/machines", &kim).await;
+        assert!(!page.contains("no owner"), "{page}");
     }
 
     /// Pending requests, role windows and approver keys are the tenant's, not filtered per person: only the

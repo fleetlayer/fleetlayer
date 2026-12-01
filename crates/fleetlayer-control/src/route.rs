@@ -2673,6 +2673,11 @@ mod tests {
             let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
             let who = crate::people::Redeemer::New { display_name: "sam" };
             crate::people::invite_redeem(&app.db, &code, who).await.unwrap();
+            // As the tenant's first person, Sam was given the nodes enrolled before him (sc-8002): here, Sam reads
+            // only what the rule below gives him.
+            for n in ["home", "laptop"] {
+                crate::people::node_owner(&app.db, n, None, "admin", "default").await.unwrap();
+            }
             let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"person:sam\", can: read, to: [\"review@home\", \"-@home\", \"-@laptop\"] }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             crate::db::replace_sessions(

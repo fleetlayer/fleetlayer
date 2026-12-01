@@ -517,8 +517,14 @@ Commands, with `--tenant <slug>` (default: the deployment's first tenant):
   own nodes go offline)
 - `agent admit <pattern>`, `agent remove <pattern>`, `agent list` (each says whether another tenant may also admit
   it, never which)
-- `node add <name> [--owner <person>|team:<name>|tenant] [--no-admit]` (a person's node's agents are admitted to the
-  tenant unless `--no-admit`), `node owner <name> <person>|team:<name>|tenant|none`; `node list` shows owners
+- `node add <name> [--owner <person>|team:<name>|tenant | --no-owner] [--no-admit]` (a person's node's agents are
+  admitted to the tenant unless `--no-admit`). Without `--owner`: the tenant's one person's when it has exactly one
+  (who signs in); with several, it asks; with nobody yet (`fleetlayer up`), no owner, and the first admin to sign up (the
+  setup invite's, or an admin invite's; never a member arriving by a domain join) gets every node that has none, as the
+  sign-in page says. `node owner <name> <person>|team:<name>|tenant|none`;
+  `node list` shows owners, and names the nodes with none once something reads as a person (a delegate token, a read
+  token with `--owner`, a device), since nobody signed in reads those; `token add` says so too, and the dashboard's
+  Machines page shows it to its admins (`GET /v1/nodes/ownerless`)
 - `--as <handle>` names who made a change, for the audit log (default `admin`)
 
 Every change to tenants, members, roles, teams, invites and owners is written to the tenant's audit log, with who

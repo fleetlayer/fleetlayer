@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Nodes get an owner when they're enrolled.** `fleetlayer-control node add` without `--owner` gives the node to
+  the tenant's one person, asks when there are several (`--no-owner` to leave it without one), and the first admin to
+  sign up owns every node enrolled before them (a fresh `fleetlayer up`), as the sign-in page says; a member arriving by
+  a domain join never does. Nodes with no
+  owner, which nobody signed in can read, are named by `node list`, by `token add` for a token that reads as a person,
+  and on the dashboard's Machines page for its admins.
 - **A session can't pass as a person by its tab's name.** A tab named `person:nathan` (or `team:…`, `role:…` and the
   like) used to reach the access policy as `person:nathan@<node>`, which some checks read as that person. The control
   plane now lists such a session as `tab-person:nathan`, says so with an `access.reserved_name` event, and refuses a

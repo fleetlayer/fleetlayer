@@ -195,7 +195,8 @@ pub async fn post_invite_redeem(
     };
     let done = crate::people::invite_redeem(&app.db, &r.code, who).await.map_err(bad)?;
     Ok(Json(json!({
-        "tenant": done.tenant, "person": done.person, "handle": done.handle, "recovery": done.recovery
+        "tenant": done.tenant, "person": done.person, "handle": done.handle, "recovery": done.recovery,
+        "machines": done.machines
     })))
 }
 
@@ -530,7 +531,8 @@ pub async fn post_join(State(app): State<Arc<App>>, headers: HeaderMap, Json(j):
     }
     let by = format!("signin:{token} via {}", j.via);
     let done = crate::people::join(&app.db, &tenant.id, name, &j.hint, &by).await.map_err(bad)?;
-    Ok(Json(json!({"tenant": done.tenant, "person": done.person, "handle": done.handle, "recovery": false})))
+    Ok(Json(json!({"tenant": done.tenant, "person": done.person, "handle": done.handle, "recovery": false,
+        "machines": done.machines})))
 }
 
 /// Teams from an upstream provider's groups, at a sign-in through it or the sign-in service's daily resync.
