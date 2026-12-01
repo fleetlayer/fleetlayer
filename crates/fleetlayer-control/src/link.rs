@@ -724,6 +724,14 @@ impl Handler for FromNode {
                 }
                 answer(&json!({"results": results}))
             }
+            l::method::SYNC_DROPPED => {
+                let bundle = p["bundle"].as_str().ok_or_else(|| RpcError::invalid_params("bundle"))?.to_string();
+                let targets: Vec<String> =
+                    serde_json::from_value(p["targets"].clone()).map_err(RpcError::invalid_params)?;
+                let dropped =
+                    drop_owed(&app.db, tenant, &self.node, &bundle, &targets).await.map_err(RpcError::internal)?;
+                answer(&json!({"dropped": dropped}))
+            }
             l::method::READING_SUBSCRIBE | l::method::READING_LATEST => {
                 let kinds: Vec<String> =
                     serde_json::from_value(p["kinds"].clone()).map_err(RpcError::invalid_params)?;
@@ -1156,6 +1164,29 @@ fn carries(method: &str, action: &l::SessionAction) -> bool {
     )
 }
 
+/// Forget what `source` owed `targets` of `bundle` (they're no longer its targets): only its own rows, never what another
+/// source owes them. Answers how many went.
+async fn drop_owed(
+    db: &sqlx::SqlitePool,
+    tenant: &str,
+    source: &str,
+    bundle: &str,
+    targets: &[String],
+) -> Result<u64, sqlx::Error> {
+    let mut dropped = 0;
+    for t in targets {
+        let r = sqlx::query("DELETE FROM sync_pending WHERE tenant = ? AND bundle = ? AND target = ? AND source = ?")
+            .bind(tenant)
+            .bind(bundle)
+            .bind(t)
+            .bind(source)
+            .execute(db)
+            .await?;
+        dropped += r.rows_affected();
+    }
+    Ok(dropped)
+}
+
 #[cfg(test)]
 mod sync_tests {
     use super::*;
@@ -1218,6 +1249,11 @@ mod sync_tests {
                 ("file-sync/b".to_string(), "server".to_string(), "laptop".to_string())
             ]
         );
+        // A target the source dropped: only the source's own row goes.
+        let dropped = drop_owed(&app.db, t, "laptop", "file-sync/a", &["server".to_string()]).await.unwrap();
+        assert_eq!(dropped, 1);
+        assert_eq!(drop_owed(&app.db, t, "laptop", "file-sync/c", &["vps".to_string()]).await.unwrap(), 0, "pi's");
+        assert_eq!(super::owed(&app, t, "laptop").await.len(), 1);
     }
 }
 

@@ -237,6 +237,8 @@ pub struct Hub {
     /// The latest `codex.account` and `codex.token_health` reading of each node, by node name.
     codex_seen: Mutex<BTreeMap<String, Value>>,
     codex_health: Mutex<BTreeMap<String, Value>>,
+    /// Targets that left whose empty Codex bundle access control refused for a day, and when the hub gave up.
+    codex_given_up: Mutex<BTreeMap<String, Timestamp>>,
 }
 
 fn new_id() -> String {
@@ -499,6 +501,7 @@ impl Hub {
             oidc,
             codex_seen: Mutex::default(),
             codex_health: Mutex::default(),
+            codex_given_up: Mutex::default(),
         }))
     }
 
@@ -518,6 +521,12 @@ impl Hub {
 
     pub fn targets(&self) -> &[String] {
         &self.cfg.targets
+    }
+
+    /// A target that left, which access control wouldn't let the hub send its empty Codex bundle for a day: it keeps
+    /// the hub's sign-in until it's signed out there by hand. Said in the heartbeat for a week.
+    pub async fn codex_gave_up(&self, target: &str) {
+        self.codex_given_up.lock().await.insert(target.to_string(), Timestamp::now());
     }
 
     /// Which targets the hub has sent a Codex bundle (so one that leaves the targets is sent an empty one).
@@ -1239,6 +1248,15 @@ impl Hub {
         let seen = self.codex_seen.lock().await.clone();
         let health = self.codex_health.lock().await.clone();
         problems.extend(crate::codex::problems(&store.codex, &seen, &health, Timestamp::now()));
+        let mut given_up = self.codex_given_up.lock().await;
+        given_up.retain(|_, at| Timestamp::now().duration_since(*at) < SignedDuration::from_hours(24 * 7));
+        for target in given_up.keys() {
+            problems.push(format!(
+                "{target} left the hub's targets, but access control refused its empty Codex bundle for a day: it \
+                 may still be signed in with the hub's credential (run codex logout there)"
+            ));
+        }
+        drop(given_up);
         (readings, problems)
     }
 

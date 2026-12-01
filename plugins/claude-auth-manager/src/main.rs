@@ -732,6 +732,8 @@ fn codex_round(current: &[String], known: &std::collections::BTreeSet<String>) -
 const LEAVING_EVERY: Duration = Duration::from_secs(1800);
 /// How long a target refused by access control waits before the next try.
 const REFUSED_WAIT: Duration = Duration::from_secs(3600);
+/// How long a leaving target is tried while access control refuses it, before the hub gives up on it.
+const LEAVING_GIVE_UP: Duration = Duration::from_secs(24 * 3600);
 
 /// The hub's Codex bundles: one per target, sealed to it and holding only its own account (none when it didn't opt
 /// in), sent when what that target should hold changes. A target that hasn't said whether it opted in gets nothing.
@@ -743,6 +745,8 @@ const REFUSED_WAIT: Duration = Duration::from_secs(3600);
 async fn codex_publish_loop(peer: Peer, hub: Arc<hub::Hub>, key: fleetlayer_secrets::sign::BundleKey) {
     // target -> (what it was last sent, when it may be tried again even if that's unchanged)
     let mut last: std::collections::HashMap<String, (String, Option<std::time::Instant>)> = Default::default();
+    // Leaving targets access control refuses, since when.
+    let mut refused_since: std::collections::HashMap<String, std::time::Instant> = Default::default();
     let known_file = hub.codex_targets_file();
     let mut known: std::collections::BTreeSet<String> =
         std::fs::read(&known_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -795,6 +799,17 @@ async fn codex_publish_loop(peer: Peer, hub: Arc<hub::Hub>, key: fleetlayer_secr
                         (Sent::Applied | Sent::Owed, false) => {
                             known.insert(target.clone());
                             last.insert(target.clone(), (digest, None));
+                        }
+                        // A leaving target refused for a day: given up, and said (it keeps the hub's sign-in until it's
+                        // signed out there by hand).
+                        (Sent::Refused, true)
+                            if refused_since.entry(target.clone()).or_insert(now).elapsed() >= LEAVING_GIVE_UP =>
+                        {
+                            tracing::warn!(target = %target, "gave up sending an empty Codex bundle to a target that left: access control refuses it");
+                            hub.codex_gave_up(target).await;
+                            known.remove(target);
+                            last.remove(target);
+                            refused_since.remove(target);
                         }
                         (Sent::Refused, _) => {
                             last.insert(target.clone(), (digest, Some(now + REFUSED_WAIT)));

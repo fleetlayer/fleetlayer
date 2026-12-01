@@ -363,11 +363,12 @@ async fn login_status(bin: &str) -> String {
 /// sign-in at all is not; anything else (a credential in the keyring, a form not recognised) is unknown. Never guessed
 /// from `codex login status`'s wording, which changes between versions.
 async fn whose(cfg: &NodeCfg, m: &Managed) -> Whose {
-    // Codex set to keep sign-ins in the keyring: an `auth.json` beside it is left over, and says nothing.
+    // Codex set to keep sign-ins in the keyring, or to choose for itself (`auto`): an `auth.json` beside it may be
+    // left over, and says nothing. (Its default is `file`.)
     let config = std::fs::read_to_string(cfg.codex_home.join("config.toml")).unwrap_or_default();
     let keyring = config.lines().any(|l| {
         let l = l.split('#').next().unwrap_or_default().replace(' ', "");
-        l == "cli_auth_credentials_store=\"keyring\""
+        l == "cli_auth_credentials_store=\"keyring\"" || l == "cli_auth_credentials_store=\"auto\""
     });
     let auth: Option<Value> = if keyring {
         None
@@ -753,6 +754,8 @@ mod tests {
         auth(d.path(), json!({"auth_mode": "apikey", "OPENAI_API_KEY": KEY}));
         std::fs::write(d.path().join("codex-home/config.toml"), "cli_auth_credentials_store = \"keyring\"\n").unwrap();
         assert_eq!(forget(&on).await.unwrap(), Left::Undecided);
+        std::fs::write(d.path().join("codex-home/config.toml"), "cli_auth_credentials_store = \"auto\"\n").unwrap();
+        assert_eq!(forget(&on).await.unwrap(), Left::Undecided, "auto: can't tell either");
         std::fs::remove_file(d.path().join("codex-home/config.toml")).unwrap();
         // Can't tell (no auth.json: the keyring), and Codex says it's signed in: kept, and said.
         apply(&on, &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap();

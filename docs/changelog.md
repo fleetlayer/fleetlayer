@@ -11,6 +11,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 - **From v0.4.25, with the Slack plugin telling people of mentions:** rename `mentions: true` to `tell_people: true`
   in its config. A config that still says `mentions` is refused at start, and the plugin says why.
+- **Dropping a machine from the Claude hub's targets** now also takes the hub's Codex sign-in off it. A machine you
+  dropped before this version, with Codex signed in by the hub, isn't sent that: run `codex logout` on it by hand.
 - **From v0.4.24 or earlier, with the pi or Codex plugin:** add `grants: [reading.publish]` to their entries in
   node.yaml, so their accounts' usage reaches the usage views. Without it nothing breaks; the node drops the readings
   and the plugin's status says why.

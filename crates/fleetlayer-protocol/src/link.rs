@@ -62,6 +62,9 @@ pub mod method {
     pub const TERMINAL_SERVE: &str = "link/terminal_serve";
     /// Node → control plane: sealed bundles for other nodes. `SyncPublishSealed` → `{results: [TargetResult]}`.
     pub const SYNC_PUBLISH: &str = "link/sync_publish";
+    /// Node → control plane: targets this node no longer publishes `bundle` to, so whatever it owed them is dropped
+    /// (only what it owed: rows another source owes stay). `{bundle, targets}` → `{dropped}`.
+    pub const SYNC_DROPPED: &str = "link/sync_dropped";
     /// Control plane → node: a sealed bundle for this node. `SyncDeliver` → `{applied}`.
     pub const SYNC_DELIVER: &str = "link/sync_deliver";
     /// Control plane → node (notification): a target that missed a bundle is back; publish it again for it.

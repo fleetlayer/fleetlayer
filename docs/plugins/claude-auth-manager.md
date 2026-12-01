@@ -237,7 +237,10 @@ for an account it isn't allowed gets none, and the page lists it as "opted in, b
 gets none until its `codex.account` reading has said whether it opted in and which account it wants. A target that
 leaves the hub's targets is sent an empty bundle, every half hour until it has applied it, so the hub's sign-in comes
 off it (the hub remembers which targets it sent one, in `codex-targets.json`); a target refused by access control is
-tried again an hour later, not every round. Only two kinds can go to many
+tried again an hour later, not every round, and a leaving target refused for a day is given up on, said in the hub's
+heartbeat for a week (sign it out there by hand). A target dropped before this hub kept `codex-targets.json` isn't
+sent the empty bundle: run `codex logout` on it. The Codex sign-in is judged from `auth.json` only when Codex keeps
+sign-ins there (its default, `file`); with `keyring` or `auto` it can't be told. Only two kinds can go to many
 machines at once, since neither refreshes:
 
 - **An OpenAI API key** (`sk-…`, from platform.openai.com), billed per token. It doesn't expire.

@@ -52,6 +52,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // Hits only in sessions the caller may read without asking (`route::search_transcripts`).
     (m::TRANSCRIPT_SEARCH, Some("read")),
     (m::SYNC_PUBLISH, Some("sync")),
+    // Only drops what the node itself owes: nothing to authorise beyond its own link.
+    (m::SYNC_DROPPED, None),
     (m::READINGS, None),
     (m::READING_SUBSCRIBE, Some("read")),
     (m::READING_LATEST, Some("read")),
@@ -2102,6 +2104,7 @@ mod tests {
             m::TRANSCRIPT_READ,
             m::TRANSCRIPT_SEARCH,
             m::SYNC_PUBLISH,
+            m::SYNC_DROPPED,
             m::READINGS,
             m::READING_SUBSCRIBE,
             m::READING_LATEST,

@@ -1005,7 +1005,8 @@ async fn browser_loop(plugin: Arc<Plugin>, s: Share, peer: Peer) {
                     mode: Some(0o600),
                     link: None,
                 }],
-                all_targets: None,
+                // Sent to each target on its own: the set's other targets keep theirs.
+                all_targets: Some(s.to.clone()),
             };
             match peer.request_within::<_, Value>(ext::method::SYNC_PUBLISH, &publish, Duration::from_secs(90)).await {
                 Ok(_) => {

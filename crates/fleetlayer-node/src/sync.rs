@@ -141,20 +141,35 @@ fn backoff(tries: u32) -> Duration {
 
 impl Sync {
     /// Keep a publication as the latest for each of its targets, and forget the bundle for every target outside its
-    /// set (`all_targets`, else `targets`): a target dropped from it never gets its old copy, not when it comes back
-    /// and not on a retry.
-    async fn remember(&self, p: &SyncPublish) {
-        let set: Vec<&str> = match &p.all_targets {
-            Some(all) => all.iter().map(String::as_str).collect(),
-            None => p.targets.iter().map(|t| t.node.as_str()).collect(),
+    /// set, so a target dropped from it never gets its old copy, not when it comes back and not on a retry. The set is
+    /// `all_targets` when given; else `targets` when that's several targets or none. A publication to one target that
+    /// doesn't name its set (a bundle sent to each target on its own by a plugin that doesn't say) forgets nothing.
+    /// Answers the targets forgotten.
+    async fn remember(&self, p: &SyncPublish) -> Vec<String> {
+        let set: Option<Vec<&str>> = match &p.all_targets {
+            Some(all) => Some(all.iter().map(String::as_str).collect()),
+            None if p.targets.len() != 1 => Some(p.targets.iter().map(|t| t.node.as_str()).collect()),
+            None => None,
         };
         let mut last = self.last.lock().await;
-        last.retain(|(b, t), _| b != &p.bundle || set.contains(&t.as_str()));
+        let mut dropped = vec![];
+        if let Some(set) = &set {
+            last.retain(|(b, t), _| {
+                let keep = b != &p.bundle || set.contains(&t.as_str());
+                if !keep {
+                    dropped.push(t.clone());
+                }
+                keep
+            });
+        }
         for t in &p.targets {
             last.insert((p.bundle.clone(), t.node.clone()), p.clone());
         }
         drop(last);
-        self.deliveries.lock().await.retain(|(b, t), _| b != &p.bundle || set.contains(&t.as_str()));
+        if let Some(set) = &set {
+            self.deliveries.lock().await.retain(|(b, t), _| b != &p.bundle || set.contains(&t.as_str()));
+        }
+        dropped
     }
 
     /// The latest publication of `bundle` to `target`, if it has one.
@@ -285,7 +300,21 @@ pub async fn publish(node: &Arc<Node>, plugin: &str, p: SyncPublish) -> Result<V
     if !p.secret {
         return Err(RpcError::refused("only secret (sealed) bundles are supported so far"));
     }
-    node.sync.remember(&p).await;
+    let dropped = node.sync.remember(&p).await;
+    // What the control plane still owed them for this bundle goes too, so a dropped target isn't sent for when it's
+    // back. Best effort: a target dropped while unlinked finds nothing here when it's wanted, either.
+    if !dropped.is_empty()
+        && let Some(peer) = node.link.peer().await
+        && let Err(e) = peer
+            .request_within::<_, Value>(
+                l::method::SYNC_DROPPED,
+                &json!({"bundle": p.bundle, "targets": dropped}),
+                Duration::from_secs(15),
+            )
+            .await
+    {
+        tracing::warn!(bundle = %p.bundle, "telling the control plane to drop what it owed removed targets: {e}");
+    }
     let targets: Vec<String> = p.targets.iter().map(|t| t.node.clone()).collect();
     send_and_record(node, &p, &targets).await
 }
@@ -619,6 +648,16 @@ mod tests {
         s.remember(&only_server).await;
         assert!(s.last_for("claude-auth-manager/codex", "laptop").await.is_none());
         assert!(s.due(Instant::now() + Duration::from_secs(7200)).await.is_empty(), "no retry for a dropped target");
+        // Two single-target publications that don't name their set keep both.
+        let lone = |target: &str, version: u64| {
+            let mut x = p(target, version, "[]");
+            x.bundle = "cookies/x".into();
+            x.all_targets = None;
+            x
+        };
+        s.remember(&lone("laptop", 1)).await;
+        s.remember(&lone("server", 2)).await;
+        assert!(s.last_for("cookies/x", "laptop").await.is_some() && s.last_for("cookies/x", "server").await.is_some());
         // A plugin that publishes to nobody drops everything for that bundle.
         let mut nobody = p("server", 5, "[]");
         nobody.targets.clear();
