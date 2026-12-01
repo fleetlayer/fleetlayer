@@ -9,7 +9,8 @@ This guide explains why that happens and sets up what the author runs instead: o
 that holds the sign-ins for your own accounts, a year-long setup token per account sent to each of your machines, and
 each account's usage visible everywhere, so an account rotator moves sessions before an account runs out.
 
-The hub is early: it works and the author's fleet runs on it, and it will be redesigned.
+The hub handles Claude accounts today, and the author's fleet runs on it. It will be extended to other AI providers'
+accounts, starting with Codex's.
 
 ## Why sign-ins break when they're shared
 
