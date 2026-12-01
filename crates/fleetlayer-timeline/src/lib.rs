@@ -69,6 +69,172 @@ pub struct Tool {
     /// One line saying what the call does: a command, a path, a query.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// What kind of tool it is, whatever its harness calls it ([`tool_kind`]), with what it acts on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ToolClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpTool>,
+}
+
+impl Tool {
+    /// A call of tool `name` with `input`, its kind filled in.
+    fn call(id: Option<String>, name: &str, input: &Value, summary: Option<String>) -> Tool {
+        let k = tool_kind(name, input);
+        Tool {
+            id,
+            name: Some(name.to_owned()),
+            summary,
+            kind: Some(k.kind),
+            command: k.command,
+            file: k.file,
+            url: k.url,
+            mcp: k.mcp,
+        }
+    }
+}
+
+/// What a tool does, whatever its harness calls it: one set of kinds for every harness, so an app never matches tool
+/// names (Claude Code's `Bash`, pi's `bash`, Codex's `exec_command`, Gemini CLI's `run_shell_command` are all `shell`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolClass {
+    /// Runs a shell command (`command`).
+    Shell,
+    /// Writes or changes a file (`file`).
+    Edit,
+    /// Reads a file or lists a folder (`file`).
+    Read,
+    /// Searches files by name or content.
+    Search,
+    /// Fetches a page or searches the web (`url`, or the query).
+    Web,
+    /// Starts a subagent.
+    Agent,
+    /// Anything else, an MCP server's tools among them (`mcp`).
+    Other,
+}
+
+impl ToolClass {
+    pub fn name(self) -> &'static str {
+        match self {
+            ToolClass::Shell => "shell",
+            ToolClass::Edit => "edit",
+            ToolClass::Read => "read",
+            ToolClass::Search => "search",
+            ToolClass::Web => "web",
+            ToolClass::Agent => "agent",
+            ToolClass::Other => "other",
+        }
+    }
+}
+
+/// An MCP server's tool, as `mcp__<server>__<tool>` names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpTool {
+    pub server: String,
+    pub tool: String,
+}
+
+/// A tool's kind and what it acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolKind {
+    pub kind: ToolClass,
+    pub command: Option<String>,
+    pub file: Option<String>,
+    pub url: Option<String>,
+    pub mcp: Option<McpTool>,
+}
+
+/// What a call of tool `name` with `input` does, from every harness's own names for its tools: Claude Code, pi, Codex,
+/// OpenCode, Gemini CLI, Cursor.
+pub fn tool_kind(name: &str, input: &Value) -> ToolKind {
+    // Arguments that came as JSON in a string.
+    let parsed;
+    let input = match input {
+        Value::String(s) if s.trim_start().starts_with('{') => {
+            parsed = serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
+            &parsed
+        }
+        other => other,
+    };
+    let text = |keys: &[&str]| -> Option<String> {
+        keys.iter().filter_map(|k| input.get(*k)).find(|v| truthy(v)).map(|v| match v {
+            // An argv: the script of `bash -lc <script>`, else the words.
+            Value::Array(words) => {
+                let w: Vec<String> = words.iter().map(plain).collect();
+                match w.as_slice() {
+                    [sh, flag, script] if sh.ends_with("sh") && flag.starts_with('-') && flag.contains('c') => {
+                        script.clone()
+                    }
+                    _ => w.join(" "),
+                }
+            }
+            other => plain(other),
+        })
+    };
+    let mut k = ToolKind { kind: ToolClass::Other, command: None, file: None, url: None, mcp: None };
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        let (server, tool) = rest.split_once("__").unwrap_or((rest, ""));
+        k.mcp = Some(McpTool { server: server.into(), tool: tool.into() });
+        return k;
+    }
+    let lower = name.to_ascii_lowercase();
+    k.kind = match lower.as_str() {
+        "bash" | "shell" | "exec_command" | "local_shell" | "local_shell_call" | "run_shell_command"
+        | "unified_exec" | "shell_command" | "execute_command" | "run_terminal_cmd" => ToolClass::Shell,
+        "edit"
+        | "write"
+        | "multiedit"
+        | "notebookedit"
+        | "apply_patch"
+        | "replace"
+        | "write_file"
+        | "edit_file"
+        | "create_file"
+        | "str_replace_based_edit_tool"
+        | "patch"
+        | "search_replace" => ToolClass::Edit,
+        "read" | "read_file" | "view" | "notebookread" | "read_many_files" | "ls" | "list_directory" | "list_dir" => {
+            ToolClass::Read
+        }
+        "grep" | "glob" | "find" | "search_file_content" | "file_search" | "codebase_search" | "grep_search" => {
+            ToolClass::Search
+        }
+        "webfetch" | "websearch" | "web_fetch" | "web_search" | "google_web_search" | "fetch" => ToolClass::Web,
+        "task" | "agent" | "spawn_agent" | "subagent" | "dispatch_agent" => ToolClass::Agent,
+        _ => ToolClass::Other,
+    };
+    match k.kind {
+        ToolClass::Shell => k.command = text(&["command", "cmd", "script"]),
+        ToolClass::Edit | ToolClass::Read => {
+            k.file = text(&["file_path", "path", "filePath", "notebook_path", "absolute_path", "target_file"]);
+            // Codex's apply_patch: the patch itself names the file.
+            if k.file.is_none() {
+                let patch = match input {
+                    Value::String(s) => Some(s.clone()),
+                    other => text(&["input", "patch"]).or_else(|| other.as_str().map(str::to_string)),
+                };
+                k.file = patch.and_then(|p| {
+                    p.lines().find_map(|l| {
+                        ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
+                            .iter()
+                            .find_map(|m| l.strip_prefix(m))
+                            .map(|f| f.trim().to_string())
+                    })
+                });
+            }
+        }
+        ToolClass::Search => k.file = text(&["path", "dir_path"]),
+        ToolClass::Web => k.url = text(&["url", "query"]),
+        _ => {}
+    }
+    k
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -384,11 +550,8 @@ fn claude(cx: Context<'_>, record: &Value, out: &mut Out) {
                         let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
                         let input = block.get("input").unwrap_or(&Value::Null);
                         let mut item = out.item(Kind::Tool, None);
-                        item.tool = Some(Tool {
-                            id: str_of(block, "id"),
-                            name: Some(name.to_owned()),
-                            summary: Some(tool_summary(name, input, cx.home)).filter(|s| !s.is_empty()),
-                        });
+                        let summary = Some(tool_summary(name, input, cx.home)).filter(|s| !s.is_empty());
+                        item.tool = Some(Tool::call(str_of(block, "id"), name, input, summary));
                         out.push(item);
                     }
                     _ => {}
@@ -643,11 +806,9 @@ fn codex(record: &Value, out: &mut Out) {
                 (None, None) => String::new(),
             };
             let mut item = out.item(Kind::Tool, None);
-            item.tool = Some(Tool {
-                id: str_of(p, "call_id").or_else(|| str_of(p, "id")),
-                name: Some(name.to_owned()),
-                summary: Some(short(&summary, SUMMARY_MAX)).filter(|s| !s.is_empty()),
-            });
+            let id = str_of(p, "call_id").or_else(|| str_of(p, "id"));
+            let summary = Some(short(&summary, SUMMARY_MAX)).filter(|s| !s.is_empty());
+            item.tool = Some(Tool::call(id, name, raw.unwrap_or(&Value::Null), summary));
             out.push(item);
         }
         Some("function_call_output" | "custom_tool_call_output" | "local_shell_call_output") => {
@@ -926,8 +1087,82 @@ mod tests {
         );
         let tools: Vec<&String> = got.iter().filter(|g| g.0 == Kind::Tool).map(|g| &g.1).collect();
         assert!(tools[0].contains("touch approved-from-the-phone"), "{tools:?}");
+        // Its exec_command calls are shell commands, with the command, from the real record.
+        let call =
+            lines.iter().flat_map(|l| items(CODEX, l, 0)).find_map(|i| i.tool.filter(|t| t.kind.is_some())).unwrap();
+        assert_eq!(
+            (call.kind, call.command.as_deref()),
+            (Some(ToolClass::Shell), Some("touch approved-from-the-phone"))
+        );
         let people = got.iter().filter(|g| g.0 == Kind::User);
         assert!(people.clone().all(|g| !g.1.contains("<image") && !g.1.contains("environment_context")), "{got:?}");
+    }
+
+    #[test]
+    fn every_harnesss_tools_have_one_set_of_kinds() {
+        let k = |name: &str, input: Value| {
+            let t = tool_kind(name, &input);
+            (t.kind, t.command.or(t.file).or(t.url).unwrap_or_default())
+        };
+        // A shell command, as each harness calls it and gives it.
+        assert_eq!(
+            k("Bash", json!({"command": "cargo test", "description": "run tests"})),
+            (ToolClass::Shell, "cargo test".into())
+        );
+        assert_eq!(k("bash", json!({"command": "ls"})), (ToolClass::Shell, "ls".into()), "pi, OpenCode");
+        assert_eq!(k("exec_command", json!({"cmd": "touch x"})), (ToolClass::Shell, "touch x".into()), "Codex");
+        assert_eq!(
+            k("shell", json!({"command": ["bash", "-lc", "cargo build"]})),
+            (ToolClass::Shell, "cargo build".into())
+        );
+        assert_eq!(
+            k("local_shell_call", json!({"command": ["git", "status"]})),
+            (ToolClass::Shell, "git status".into())
+        );
+        assert_eq!(k("run_shell_command", json!({"command": "make"})), (ToolClass::Shell, "make".into()), "Gemini CLI");
+        assert_eq!(
+            k("exec_command", json!("{\"cmd\": \"echo hi\"}")),
+            (ToolClass::Shell, "echo hi".into()),
+            "JSON in a string"
+        );
+        // Files.
+        assert_eq!(k("Edit", json!({"file_path": "/w/a.rs"})), (ToolClass::Edit, "/w/a.rs".into()));
+        assert_eq!(k("write", json!({"path": "b.md"})), (ToolClass::Edit, "b.md".into()), "pi");
+        assert_eq!(k("replace", json!({"file_path": "c.rs"})), (ToolClass::Edit, "c.rs".into()), "Gemini CLI");
+        let patch = "*** Begin Patch\n*** Update File: src/main.rs\n@@\n-a\n+b\n*** End Patch";
+        assert_eq!(
+            k("apply_patch", json!(patch)),
+            (ToolClass::Edit, "src/main.rs".into()),
+            "Codex's patch names its file"
+        );
+        assert_eq!(k("apply_patch", json!({"input": patch})), (ToolClass::Edit, "src/main.rs".into()));
+        assert_eq!(k("Read", json!({"file_path": "/w/a.rs"})), (ToolClass::Read, "/w/a.rs".into()));
+        assert_eq!(k("read_file", json!({"absolute_path": "/w/x"})), (ToolClass::Read, "/w/x".into()));
+        assert_eq!(k("Grep", json!({"pattern": "fn main", "path": "src"})), (ToolClass::Search, "src".into()));
+        // The web, subagents, MCP servers, the rest.
+        assert_eq!(k("WebFetch", json!({"url": "https://a.b"})), (ToolClass::Web, "https://a.b".into()));
+        assert_eq!(k("web_search", json!({"query": "rust"})), (ToolClass::Web, "rust".into()), "Codex");
+        assert_eq!(k("Task", json!({"description": "explore"})).0, ToolClass::Agent);
+        assert_eq!(k("Agent", json!({})).0, ToolClass::Agent);
+        let m = tool_kind("mcp__fleetlayer__me", &json!({}));
+        assert_eq!(
+            (m.kind, m.mcp),
+            (ToolClass::Other, Some(McpTool { server: "fleetlayer".into(), tool: "me".into() }))
+        );
+        assert_eq!(k("TodoWrite", json!({})).0, ToolClass::Other);
+    }
+
+    #[test]
+    fn timeline_tool_items_carry_their_kind() {
+        let claude = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls -la"}}]}});
+        let t = items(CLAUDE, &claude, 0)[0].tool.clone().unwrap();
+        assert_eq!((t.kind, t.command.as_deref()), (Some(ToolClass::Shell), Some("ls -la")));
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!((v["kind"].as_str(), v["command"].as_str()), (Some("shell"), Some("ls -la")), "as apps read it");
+        let codex = json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "c9",
+            "input": "*** Begin Patch\n*** Add File: notes.md\n+hi\n*** End Patch"}});
+        let t = items(CODEX, &codex, 0)[0].tool.clone().unwrap();
+        assert_eq!((t.kind, t.file.as_deref()), (Some(ToolClass::Edit), Some("notes.md")));
     }
 
     #[test]
@@ -967,7 +1202,10 @@ mod tests {
     fn items_keep_their_shape_as_json() {
         let r = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}});
         let v = serde_json::to_value(&items(CLAUDE, &r, 3)[0]).unwrap();
-        assert_eq!(v, json!({"id": "3.0", "kind": "tool", "tool": {"id": "t1", "name": "Bash", "summary": "ls"}}));
+        assert_eq!(
+            v,
+            json!({"id": "3.0", "kind": "tool", "tool": {"id": "t1", "name": "Bash", "summary": "ls", "kind": "shell", "command": "ls"}})
+        );
         assert_eq!(unreadable(9, 3 << 20).text.as_deref(), Some("A record that can't be shown (3.0 MB)"));
     }
 }

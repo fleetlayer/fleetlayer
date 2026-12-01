@@ -281,6 +281,23 @@ fn only_pane(
     pane.meta.address.clone()
 }
 
+/// A prompt's tool with its kind and what it acts on, from the same table as the timeline's
+/// ([`fleetlayer_timeline::tool_kind`]), so an app reads `kind` whatever the harness calls its tools. What the harness
+/// plugin set itself is kept.
+fn kind_of(t: &mut ext::PromptTool) {
+    let k = fleetlayer_timeline::tool_kind(&t.name, &t.input);
+    t.kind = t.kind.take().or_else(|| Some(k.kind.name().to_string()));
+    t.command = t.command.take().or(k.command);
+    t.file = t.file.take().or(k.file);
+    t.url = t.url.take().or(k.url);
+    t.mcp = t.mcp.take().or(k.mcp.map(|m| ext::PromptMcpTool { server: m.server, tool: m.tool }));
+    if t.description.is_none() {
+        t.description = ["description", "reason"]
+            .iter()
+            .find_map(|k| t.input.get(*k).and_then(|v| v.as_str()).filter(|d| !d.is_empty()).map(str::to_string));
+    }
+}
+
 /// Who an alias came from besides a harness plugin's own names: a session manager's rename, a start's join.
 fn manager_alias(owner: &str) -> bool {
     owner.starts_with("renamed:") || owner.starts_with("start:")
@@ -340,6 +357,12 @@ impl Registry {
         }
         let manager = role(&s.manager).and_then(|r| r.session_manager.as_ref());
         s.meta.capabilities = Some(crate::capabilities::compute(harness, plugin.as_ref(), manager, c.commands, c.mcp));
+        drop(c);
+        if let Some(Some(p)) = s.meta.prompt.as_mut()
+            && let Some(t) = p.tool.as_mut()
+        {
+            kind_of(t);
+        }
         s
     }
 
@@ -1286,6 +1309,36 @@ mod tests {
         let e = SessionEnded { session_id: "@w1:p5".into(), at: Timestamp::now(), how: How::TabClosed };
         r.ended(&e).await;
         assert!(!r.get("g1").await.unwrap().running());
+    }
+
+    #[tokio::test]
+    async fn a_prompts_tool_says_its_kind_whatever_the_harness_calls_it() {
+        let r = Registry::default();
+        let prompt = |name: &str, input: serde_json::Value| {
+            json!({"harness": "codex", "address": "w1:p1", "prompt": {"id": "p1", "kind": "permission", "at": "2026-12-01T00:00:00Z",
+                "source": "hook", "tool": {"name": name, "input": input}}})
+        };
+        r.replace(
+            "codex",
+            Role::Harness,
+            vec![info("t1", "", prompt("shell", json!({"command": "rm -rf build", "reason": "clean up"})))],
+        )
+        .await;
+        let t = r.get("t1").await.unwrap().meta.blocked_prompt().unwrap().tool.clone().unwrap();
+        assert_eq!(
+            (t.kind.as_deref(), t.command.as_deref(), t.description.as_deref()),
+            (Some("shell"), Some("rm -rf build"), Some("clean up"))
+        );
+        r.replace("codex", Role::Harness, vec![info("t1", "", prompt("mcp__fleetlayer__me", json!({})))]).await;
+        let t = r.get("t1").await.unwrap().meta.blocked_prompt().unwrap().tool.clone().unwrap();
+        assert_eq!(t.kind.as_deref(), Some("other"));
+        assert_eq!(t.mcp, Some(ext::PromptMcpTool { server: "fleetlayer".into(), tool: "me".into() }));
+        // What the plugin said itself is kept.
+        let mut own = prompt("custom_runner", json!({}));
+        own["prompt"]["tool"]["kind"] = json!("shell");
+        r.replace("codex", Role::Harness, vec![info("t1", "", own)]).await;
+        let t = r.get("t1").await.unwrap().meta.blocked_prompt().unwrap().tool.clone().unwrap();
+        assert_eq!(t.kind.as_deref(), Some("shell"));
     }
 
     #[tokio::test]

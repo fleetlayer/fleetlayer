@@ -322,6 +322,12 @@ overseer agent speaking for them) can answer from anywhere:
 "background": [{"kind": "bash", "id": "b1", "description": "cargo test", "status": "running"}]
 ```
 
+- A tool, in a permission prompt or a timeline item, says what kind it is whatever its harness calls it: `kind` is
+  `shell` (with `command`), `edit` or `read` (with `file`), `search`, `web` (with `url`, or the query), `agent` (it
+  starts a subagent) or `other`, and an MCP server's tool has `mcp: {server, tool}`. Claude Code's `Bash`, pi's `bash`,
+  Codex's `exec_command` and Gemini CLI's `run_shell_command` are all `shell`, so an app reads `kind`, never the name.
+  The node fills these in from one table for every harness (`fleetlayer_timeline::tool_kind`), and a prompt's tool also
+  gets `description` (the harness's own line on what it's for); what a harness plugin set itself is kept.
 - `kind` is `question` (with `questions`; `other` is the option number for free text), `permission` (with `tool`:
   `{name, input}`) or `plan` (with `plan`, the text). For `permission` and `plan` the node reads the menu's `options`
   off the session's screen once it draws (`optionsFrom: "screen"`), since the agent's own report doesn't list them.
@@ -626,7 +632,8 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   tool?, error?, images?}`:
   - `user` (what a person typed, with `images`: how many came with it), `peer` (a message from another session,
     `from` names it), `assistant` (the agent's text), `thought` (its reasoning, when the harness keeps it), `tool` (a
-    call: `tool: {id, name, summary}`, the summary one line: a command, a path, a query), `result` (what came back
+    call: `tool: {id, name, summary, kind, command?, file?, url?, mcp?}`, the summary one line: a command, a path, a
+    query; `kind` as below), `result` (what came back
     for the call with that `tool.id`: the start of its text, `error: true` when it failed) and `notice` (the session
     was compacted, interrupted, continued by itself, told a background task finished).
   - `id` is `<byte offset of the item's record in the transcript>.<its place in the record>`. A transcript only

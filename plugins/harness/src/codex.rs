@@ -517,7 +517,7 @@ fn prompt_of(id: &Value, method: &str, params: &Value) -> Option<BlockedPrompt> 
             let input = json!({"command": params["command"], "description": reason, "cwd": params["cwd"]});
             Some(base(
                 PromptKind::Permission,
-                Some(PromptTool { name: "shell".into(), input }),
+                Some(PromptTool { name: "shell".into(), input, ..Default::default() }),
                 vec![],
                 options(&APPROVE),
             ))
@@ -526,7 +526,7 @@ fn prompt_of(id: &Value, method: &str, params: &Value) -> Option<BlockedPrompt> 
             let input = json!({"description": reason, "path": params["grantRoot"]});
             Some(base(
                 PromptKind::Permission,
-                Some(PromptTool { name: "apply_patch".into(), input }),
+                Some(PromptTool { name: "apply_patch".into(), input, ..Default::default() }),
                 vec![],
                 options(&APPROVE),
             ))
@@ -534,7 +534,12 @@ fn prompt_of(id: &Value, method: &str, params: &Value) -> Option<BlockedPrompt> 
         // Wider permissions: shown, answered in Codex (what's granted is a profile, not a choice).
         "item/permissions/requestApproval" => {
             let input = json!({"description": reason, "permissions": params["permissions"]});
-            Some(base(PromptKind::Permission, Some(PromptTool { name: "permissions".into(), input }), vec![], vec![]))
+            Some(base(
+                PromptKind::Permission,
+                Some(PromptTool { name: "permissions".into(), input, ..Default::default() }),
+                vec![],
+                vec![],
+            ))
         }
         "item/tool/requestUserInput" => {
             let questions = params["questions"]

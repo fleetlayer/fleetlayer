@@ -2361,7 +2361,7 @@ impl Dialog {
             at,
             source: "screen".into(),
             questions: vec![],
-            tool: Some(ext::PromptTool { name: self.tool.clone(), input: Value::Object(input) }),
+            tool: Some(ext::PromptTool { name: self.tool.clone(), input: Value::Object(input), ..Default::default() }),
             plan: None,
             options: self.options.clone(),
             options_from: Some("screen".into()),
@@ -2896,7 +2896,7 @@ mod tests {
         assert!(!s.same_call(&hook));
         // Every tool's dialog names its tool, and its call is told by tool, command or file.
         let hook = |name: &str, input: Value| BlockedPrompt {
-            tool: Some(ext::PromptTool { name: name.into(), input }),
+            tool: Some(ext::PromptTool { name: name.into(), input, ..Default::default() }),
             ..p.clone()
         };
         for (screen, tool, yes, no) in [
@@ -3434,6 +3434,7 @@ mod live_tests {
             tool: Some(ext::PromptTool {
                 name: "Edit".into(),
                 input: json!({"file_path": "/home/sam/code/demo/notes-w.txt"}),
+                ..Default::default()
             }),
             plan: None,
             options: vec![],
@@ -3477,7 +3478,7 @@ mod live_tests {
             id: "toolu_m".into(),
             source: "hook".into(),
             tool_use_id: Some("toolu_m".into()),
-            tool: Some(ext::PromptTool { name: "mcp__fleetlayer__me".into(), input: json!({}) }),
+            tool: Some(ext::PromptTool { name: "mcp__fleetlayer__me".into(), input: json!({}), ..Default::default() }),
             ..screen_prompt(&mcp, 1)
         };
         set(&node, SessionMeta { prompt: Some(Some(hook)), ..Default::default() }).await;
@@ -3520,7 +3521,7 @@ mod live_tests {
             id: "toolu_m".into(),
             source: "hook".into(),
             tool_use_id: Some("toolu_m".into()),
-            tool: Some(ext::PromptTool { name: "mcp__fleetlayer__me".into(), input: json!({}) }),
+            tool: Some(ext::PromptTool { name: "mcp__fleetlayer__me".into(), input: json!({}), ..Default::default() }),
             ..screen_prompt(&mcp, 1)
         };
         set(&node, SessionMeta { prompt: Some(Some(hook)), ..Default::default() }).await;
@@ -3580,7 +3581,11 @@ mod live_tests {
             id: "toolu_retry".into(),
             source: "hook".into(),
             tool_use_id: Some("toolu_retry".into()),
-            tool: Some(ext::PromptTool { name: "Bash".into(), input: json!({"command": "touch sub-probe.txt"}) }),
+            tool: Some(ext::PromptTool {
+                name: "Bash".into(),
+                input: json!({"command": "touch sub-probe.txt"}),
+                ..Default::default()
+            }),
             options: vec![],
             ..first.clone()
         };

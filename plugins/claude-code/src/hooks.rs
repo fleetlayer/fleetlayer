@@ -350,7 +350,11 @@ impl Tracker {
                         at: now,
                         source: "hook".into(),
                         questions: vec![],
-                        tool: Some(PromptTool { name: tool.to_string(), input: capped(&v["tool_input"]) }),
+                        tool: Some(PromptTool {
+                            name: tool.to_string(),
+                            input: capped(&v["tool_input"]),
+                            ..Default::default()
+                        }),
                         plan: None,
                         options: vec![],
                         options_from: None,
@@ -390,7 +394,7 @@ impl Tracker {
                         at: now,
                         source: "hook".into(),
                         questions: vec![],
-                        tool: (!name.is_empty()).then(|| PromptTool { name, input }),
+                        tool: (!name.is_empty()).then(|| PromptTool { name, input, ..Default::default() }),
                         plan: None,
                         options: vec![],
                         options_from: None,

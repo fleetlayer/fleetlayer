@@ -820,12 +820,37 @@ pub struct PromptOption {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptTool {
     pub name: String,
     #[serde(default)]
     pub input: Value,
+    /// What kind of tool it is, whatever its harness calls it: `shell`, `edit`, `read`, `search`, `web`, `agent` or
+    /// `other` (the node fills these in from one table for every harness; a plugin may set them itself).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The shell command it runs (`shell`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The file it acts on (`edit`, `read`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The page or query (`web`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The harness's own line about what the call is for (`description`, Codex's `reason`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// An MCP server's tool: `{server, tool}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<PromptMcpTool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptMcpTool {
+    pub server: String,
+    pub tool: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

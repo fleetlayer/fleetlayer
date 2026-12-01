@@ -23,6 +23,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Every tool says what kind it is.** A permission prompt's tool and every tool call in a conversation now carry a
+  `kind` (`shell`, `edit`, `read`, `search`, `web`, `agent`, `other`) with the command, file or address it acts on, and
+  an MCP tool its server, whatever the harness calls the tool. Apps read the kind instead of matching names like
+  `Bash` or `exec_command`.
+
 - **Stop a Codex turn from anywhere.** Stop (and `fleetlayer session interrupt`) stops a Codex session's running turn
   through Codex's own daemon instead of pressing Esc in its pane, so it works for a Codex session no tab is known to
   show too.

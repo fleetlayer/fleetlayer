@@ -867,10 +867,11 @@ fn to_prompt(v: &Value, at: jiff::Timestamp) -> Option<BlockedPrompt> {
         .collect();
     // A permission's or a plan's choices, when the shim knows them (pi's confirm: Yes, No).
     let options = options_of(&v["options"]);
-    let tool = v
-        .get("tool")
-        .filter(|t| t.is_object())
-        .map(|t| PromptTool { name: t["name"].as_str().unwrap_or("tool").into(), input: capped(&t["input"]) });
+    let tool = v.get("tool").filter(|t| t.is_object()).map(|t| PromptTool {
+        name: t["name"].as_str().unwrap_or("tool").into(),
+        input: capped(&t["input"]),
+        ..Default::default()
+    });
     Some(BlockedPrompt {
         id,
         kind,

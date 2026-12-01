@@ -294,7 +294,7 @@ impl Tracker {
                     at: now,
                     source: "hook".into(),
                     questions: vec![],
-                    tool: Some(PromptTool { name, input: capped(&input) }),
+                    tool: Some(PromptTool { name, input: capped(&input), ..Default::default() }),
                     plan: None,
                     options: vec![],
                     options_from: None,
