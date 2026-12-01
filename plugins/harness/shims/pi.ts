@@ -32,6 +32,10 @@ export default function (pi: any) {
   const prompt = () => (dialogs.length ? dialogs[dialogs.length - 1].prompt : shown);
   // Whether pi's dialogs are wrapped: "wrapped", "unwrappable", or "headless" (no UI: print or JSON mode).
   let ui: string | null = null;
+  // What pi has queued while it works (typed ahead, steered in, or a follow-up), oldest first, until it takes each in.
+  let queued: { text: string; at: string }[] = [];
+  // The latest prompt the person typed in pi's own terminal: what started (or will start) a turn.
+  let turn: { cause: string; at: string; detail?: string } | null = null;
   // The messages said lately, by their ID, with what became of them: a retry is answered, never sent twice.
   const said = new Map<string, string>();
   const watchers = new Set<net.Socket>();
@@ -55,7 +59,8 @@ export default function (pi: any) {
     } catch {}
   };
   const state = () =>
-    JSON.stringify({ type: "state", sessions: session ? [{ id: session.id, prompt: prompt() }] : [] }) + "\n";
+    JSON.stringify({ type: "state", sessions: session ? [{ id: session.id, prompt: prompt(), queued, turn }] : [] }) +
+    "\n";
   const tell = () => {
     const line = state();
     for (const w of watchers) w.write(line);
@@ -292,11 +297,43 @@ export default function (pi: any) {
       server = null;
     }
   });
-  for (const e of ["agent_start", "turn_start", "agent_settled"])
+  for (const e of ["agent_start", "turn_start"])
     pi.on(e, async (_e: any, c: any) => {
       ctx = c;
       wrap(c);
     });
+  // Settled: nothing more runs by itself, so nothing waits in the queue (after Esc, pi has put it back in the editor).
+  pi.on("agent_settled", async (_e: any, c: any) => {
+    ctx = c;
+    wrap(c);
+    if (queued.length) {
+      queued = [];
+      tell();
+    }
+  });
+  // What reaches pi: typed in its terminal (a person's turn), and whatever it queues while it works. Never changed.
+  pi.on("input", async (event: any) => {
+    const now = new Date().toISOString();
+    let changed = false;
+    if (event?.source === "interactive") {
+      turn = { cause: "person", at: now, detail: "typed" };
+      changed = true;
+    }
+    if (event?.streamingBehavior === "steer" || event?.streamingBehavior === "followUp") {
+      queued.push({ text: String(event.text ?? ""), at: now });
+      changed = true;
+    }
+    if (changed) tell();
+  });
+  // A user message pi takes in leaves the queue: that one by its text, else the oldest (pi takes them in order).
+  pi.on("message_start", async (event: any) => {
+    const m = event?.message;
+    if (!queued.length || m?.role !== "user") return;
+    const t = typeof m.content === "string" ? m.content : (m.content || []).filter((p: any) => p?.type === "text").map((p: any) => p.text).join("\n");
+    const i = queued.findIndex((q) => q.text === t);
+    queued.splice(i >= 0 ? i : 0, 1);
+    tell();
+  });
   // A dialog the shim didn't wrap (an editor, a custom screen, or every dialog where wrapping isn't possible) shows
   // as a prompt to answer in the terminal. A wrapped one reports itself.
   pi.on("ui_prompt_start", async (event: any, c: any) => {

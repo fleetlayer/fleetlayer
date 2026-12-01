@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end check of pi's shim against a real pi (1.7): a person's say (with a picture, retried, steered while pi
-# works) and answers to an extension's confirm, select and input, including one answered in the terminal first.
+# works), answers to an extension's confirm, select and input (one answered in the terminal first), what pi queues
+# while it works and the turn a typed prompt starts, and Fleetlayer's MCP server given to the session by the
+# extension the node writes (`pi-mcp.ts`, the same as `pi_mcp_extension` in crates/fleetlayer-node/src/start.rs).
 # Part of Fleetlayer (Apache-2.0).
 #
 # Run it as a Unix user of its own (never with your real HOME: it installs the shim in ~/.pi/agent/extensions), with
@@ -20,9 +22,22 @@ cp "$here/../../shims/pi.ts" "$HOME/.pi/agent/extensions/fleetlayer.ts"
 python3 -c 'import base64,sys; open(sys.argv[1],"wb").write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"))' "$work/red.png"
 curl -sf http://127.0.0.1:18080/v1/models >/dev/null || { python3 "$here/../fake-model.py" >"$work/fake.log" 2>&1 & sleep 1; }
 export FL_E2E_OUT=$work/out.log
+# A stand-in for the fleetlayer CLI: pi starts it as the session's MCP server, and it writes down what it was given.
+cat >"$work/fleetlayer" <<SH
+#!/bin/sh
+{ echo "args: \$*"; env | grep -E '^(FLEETLAYER_|HERDR_PANE_ID)' | sort; } >"$work/mcp.log"
+SH
+chmod +x "$work/fleetlayer"
+cat >"$work/pi-mcp.ts" <<TS
+export default function (pi: any) {
+  const env: Record<string, string> = {};
+  for (const k of ["FLEETLAYER_SESSION_ADDRESS","HERDR_PANE_ID","FLEETLAYER_SOCKET","FLEETLAYER_INSTANCE","XDG_RUNTIME_DIR","FLEETLAYER_LEASES"]) if (process.env[k]) env[k] = process.env[k] as string;
+  pi.registerMcpServer?.("fleetlayer", { command: "$work/fleetlayer", args: ["mcp", "serve"], env });
+}
+TS
 "$tmux" -L fl-e2e-pi kill-server 2>/dev/null || true
 cd "$work"
-"$tmux" -L fl-e2e-pi new-session -d -s p -x 120 -y 40 "FL_E2E_OUT=$FL_E2E_OUT pi --provider fake --model fake -e $here/asker.ts"
+"$tmux" -L fl-e2e-pi new-session -d -s p -x 120 -y 40 "FL_E2E_OUT=$FL_E2E_OUT FLEETLAYER_SESSION_ADDRESS=w9-1 FLEETLAYER_SOCKET=$work/node.sock pi --provider fake --model fake -e $here/asker.ts -e $work/pi-mcp.ts"
 trap '"$tmux" -L fl-e2e-pi kill-server 2>/dev/null || true' EXIT
 for _ in $(seq 30); do
   reg=$(ls -t "$state"/*.json 2>/dev/null | head -1 || true)
@@ -43,7 +58,13 @@ check "another session" '"code":"gone"' "$(req '{"type":"say","sessionId":"nope"
 req '{"type":"say","sessionId":"'"$sid"'","text":"SLOW please","messageId":"m2"}' >/dev/null
 sleep 2
 check "say while pi works is steered" '"done":"steered"' "$(req '{"type":"say","sessionId":"'"$sid"'","text":"also check the footer","messageId":"m3"}')"
+"$tmux" -L fl-e2e-pi send-keys -t p "typed while it works" Enter; sleep 1
+busy=$(req watch)
+check "what pi queues while it works is shown" '"queued":[{"text":"also check the footer"' "$busy"
+check "the typed one too, in order" '{"text":"typed while it works"' "$busy"
+check "a prompt typed in pi's terminal is the person's turn" '"turn":{"cause":"person"' "$busy"
 sleep 24
+check "and leaves the queue once pi takes it in" '"queued":[]' "$(req watch)"
 
 "$tmux" -L fl-e2e-pi send-keys -t p /sure Enter; sleep 1.5
 state_line=$(req watch)
@@ -67,6 +88,11 @@ sleep 1
 id=$(prompt_id)
 "$tmux" -L fl-e2e-pi send-keys -t p Enter; sleep 1
 check "the terminal's answer wins" '"code":"gone"' "$(req '{"type":"answer","sessionId":"'"$sid"'","prompt":"'"$id"'","answers":[{"pick":2}]}')"
+
+mcp=$(cat "$work/mcp.log" 2>/dev/null || echo "never started")
+check "pi starts Fleetlayer's MCP server" 'args: mcp serve' "$mcp"
+check "with the session's address" 'FLEETLAYER_SESSION_ADDRESS=w9-1' "$mcp"
+check "and the node's socket" "FLEETLAYER_SOCKET=$work/node.sock" "$mcp"
 
 got=$(cat "$FL_E2E_OUT")
 check "the extension got No" 'confirm -> false' "$got"

@@ -23,6 +23,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **pi sessions read right, show what they've queued, and get Fleetlayer's tools.** A pi session's conversation
+  follows the branch it's on (going back to an earlier point no longer mixes in the branch it left), shows where it
+  went back and where it was compacted, and now includes pictures, thinking, `!` commands and what pi's extensions
+  show. What pi has queued while it works shows on the session until it takes each in, and a prompt typed in pi's
+  terminal counts as the person's. pi sessions the node starts or resumes get Fleetlayer's MCP tools.
+
 ## v0.4.22 (1 December 2026)
 
 - **Claude Code's even-more-dangerous switch works again with Fleetlayer.** Fleetlayer's Claude Code plugin

@@ -24,13 +24,14 @@ def text_of(content):
     return ""
 
 
-def reply_for(messages):
+def reply_for(messages, tools=True):
     last = messages[-1] if messages else {}
     if last.get("role") == "tool":
         return {"text": "ran it"}
     user = next((text_of(m.get("content")) for m in reversed(messages) if m.get("role") == "user"), "")
     m = re.search(r"RUN: (.+)", user)
-    if m:
+    # Only a request that offers tools gets a tool call (a compaction's summary request offers none).
+    if m and tools:
         return {"tool": {"name": "bash", "arguments": json.dumps({"command": m.group(1).strip(), "description": "run it"})}}
     if "SLOW" in user:
         time.sleep(20)
@@ -62,7 +63,7 @@ class H(BaseHTTPRequestHandler):
             return self.gemini(req)
         with open("/tmp/fake-model-last.json", "w") as f:
             json.dump(req, f)
-        r = reply_for(req.get("messages", []))
+        r = reply_for(req.get("messages", []), bool(req.get("tools")))
         cid, now = "chatcmpl-fake", int(time.time())
         if r.get("tool"):
             call = {"index": 0, "id": "call_%d" % now, "type": "function", "function": r["tool"]}

@@ -38,7 +38,8 @@ MCP tools by default, so a session sees their names and the server's short instr
 ## How a session gets them
 
 The node adds the server when it starts or resumes a session, for the agents that take an MCP server for one session
-on the command line: Claude Code (`--mcp-config`) and Codex (`-c mcp_servers.fleetlayer…`). It's added beside the
+on the command line: Claude Code (`--mcp-config`), Codex (`-c mcp_servers.fleetlayer…`) and pi (`-e` with a small
+extension the node writes, which calls `registerMcpServer`). It's added beside the
 person's own servers, and nothing is written into their config. [Harnesses](harnesses.md#fleetlayers-tools-as-mcp-tools)
 lists which agents can take it and how.
 

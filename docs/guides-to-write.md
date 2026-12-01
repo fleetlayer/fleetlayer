@@ -5,6 +5,13 @@ solved, and where the knowledge lives now. These become Fleetlayer's guides. The
 fleet of agents, not only Fleetlayer itself: Claude Code's permissions and hooks, accounts and sign-ins, session
 managers, machines that sleep.
 
+- **pi's session file is a tree, and its MCP servers get a minimal environment.** Every pi entry names its parent;
+  `/tree` and forks leave the abandoned branch in the same file, and pi reads the session as the path from the last
+  entry back to the root. Reading the file top to bottom mixes the branches. pi starts an MCP server registered by an
+  extension with only a minimal environment, so variables the server needs (Fleetlayer's session address and node
+  socket) are passed on in its `env`. A test fake model must not answer a tool call to a request that offers no tools
+  (pi's compaction summary), or the compaction fails. Where it lives: `plugins/harness/src/transcript.rs`
+  (`from_pi_entries`), `crates/fleetlayer-node/src/start.rs` (`pi_mcp_args`), `plugins/harness/e2e/fake-model.py`.
 - **pi moved package, and its dialogs can be answered from outside.** pi 1.x is `@earendil-works/pi-coding-agent`;
   `@mariozechner/pi-coding-agent` stopped at 0.73, so reading the old package's docs gives the wrong API. pi gives
   every extension one shared `ctx.ui` object, and its dialogs (`select`, `confirm`, `input`) take an `AbortSignal`, so

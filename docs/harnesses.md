@@ -16,7 +16,7 @@ two layers:
 |---|---|---|---|---|---|---|
 | **Claude Code** | its own messaging channel | yes | permission prompts, questions and plans, answered from anywhere | yes, with subagents | yes, `--model`, `--effort` | `fleetlayer-claude-code`, Claude Code's hooks |
 | **Codex** | typed in | yes | from the screen | summaries only | yes, `--model`, `--effort` | the session manager |
-| **pi** | its own API (`sendUserMessage`), steered into a running turn | yes | an extension's dialogs (select, confirm, input), answered from anywhere | yes | yes, `--model`, `--effort` (pi's thinking level) | `fleetlayer-harness pi`, a pi extension |
+| **pi** | its own API (`sendUserMessage`), steered into a running turn | yes | an extension's dialogs (select, confirm, input), answered from anywhere | yes: the branch it's on, with its compactions | yes, `--model`, `--effort` (pi's thinking level) | `fleetlayer-harness pi`, a pi extension |
 | **OpenCode** | its own API (`session.promptAsync`), shown in the TUI | yes | permissions and questions, with the command | yes | yes, `--model` | `fleetlayer-harness opencode`, an OpenCode plugin |
 | **Gemini CLI** | typed in, where herdr recognises it ([below](#how-each-is-reached)) | yes | permission prompts, with the command | yes | yes, `--model` | `fleetlayer-harness gemini`, Gemini CLI's hooks |
 | **Cursor's CLI** | typed in | yes | from the screen | yes | yes, `--model` | `fleetlayer-harness cursor`, Cursor's hooks |
@@ -48,7 +48,7 @@ idle. Send now presses Claude Code's send-now key.
 |---|---|---|---|---|---|
 | **Claude Code** | queued, taken in at the next tool result or the turn's end | Esc (`esc to interrupt`); what's queued is read at once | `ctrl+x ctrl+s` (also `ctrl+enter`): running work goes to the background | yes, from its transcript (`meta.queued`) | yes: Up takes the whole queue into the box, and the others are typed back in |
 | **Codex** | waits until idle (in its terminal, Enter steers it after the next tool call, Tab queues to the turn's end) | Esc (`esc to interrupt`); with a steer pending, Esc sends it at once | no key: Stop does it | not yet (its screen lists them) | no |
-| **pi** | its own API steers it, a person's message too: taken in after the tool calls running now | Esc (`esc to interrupt`); queued messages go back to its editor | none | not yet (its RPC mode has `queue_update`) | no |
+| **pi** | its own API steers it, a person's message too: taken in after the tool calls running now | Esc (`esc to interrupt`); queued messages go back to its editor | none | yes, from its extension (`meta.queued`) | no: pi's extension API can't change its queue |
 | **OpenCode** | its own API (messages from sessions); a person's waits until idle | Esc twice (`esc interrupt`); queued prompts stay parked | none (Enter on an empty prompt steers the first queued one) | not yet (its `session.inbox.*` events) | no |
 | **Gemini CLI** | waits until idle (in its terminal, Enter queues) | Esc (`esc to cancel`); the queue is kept and sent when idle | none | not yet | no |
 | **Cursor, oh-my-pi** | waits until idle | Esc, where its screen offers it | none | no | no |
@@ -68,7 +68,7 @@ person's own servers and never written into their config.
 | **Claude Code** | yes | `--mcp-config` with the server inline, on every start and resume (a resume doesn't keep it) |
 | **Codex** | yes | `-c mcp_servers.fleetlayer.command=…`, `.args`, `.env_vars` (Codex passes a server only a short list of environment variables, so the session's address and the node's socket are named) and `.tool_timeout_sec=900` (its default 60 seconds is shorter than a start), on every start and resume |
 | **OpenCode** | not yet | it takes servers from the `OPENCODE_CONFIG_CONTENT` environment variable, which a start can't set yet |
-| **pi** | not yet | pi (1.x) has MCP built in, added by an extension file (`pi -e <file>` that calls `registerMcpServer`) |
+| **pi** | yes | `-e` with a small extension the node writes (`~/.local/state/fleetlayer/harness/pi-mcp.ts`) that calls `registerMcpServer` and passes on the session's address and the node's socket (pi gives a server only a minimal environment), on every start and resume |
 | **oh-my-pi** | not yet | a plugin folder with a `.mcp.json` (`omp --plugin-dir <folder>`) |
 | **Gemini CLI** | no | no flag or variable adds a server for one session; add `fleetlayer mcp serve` to its settings yourself |
 | **Cursor's CLI** | no | no flag or variable adds a server for one session |
@@ -124,7 +124,11 @@ a permission, Yes or No; an input takes free text), and an answer from Fleetlaye
 extension the choice, as picking it in the terminal would. Whichever answers first wins. An editor or custom screen
 shows as waiting, to answer in the terminal. If a pi version doesn't let the extension take over its dialogs, they
 still show, without choices, and the plugin's status says so. A pi started before the extension was updated takes
-neither until it restarts. Transcripts come from pi's own session files. Tested with pi 1.7
+neither until it restarts. It also follows what pi queues while it works (typed ahead, steered in, a follow-up),
+shown on the session until pi takes each in, and reports a prompt typed in pi's own terminal as the person's turn.
+Transcripts come from pi's own session files. pi keeps a session as a tree (going back to an earlier point with
+`/tree` or a fork leaves the other branch in the same file), so Fleetlayer shows the branch the session is on now, as
+pi does, with a line where it went back, and a compaction where it happened. Tested with pi 1.7
 (`@earendil-works/pi-coding-agent`; earlier releases were `@mariozechner/pi-coding-agent`), with an end-to-end check
 in `plugins/harness/e2e/pi/run`.
 

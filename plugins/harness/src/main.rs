@@ -166,6 +166,9 @@ struct Plugin {
     settings: OnceLock<Settings>,
     /// What each shim session waits on (pi, OpenCode).
     prompts: Mutex<HashMap<String, BlockedPrompt>>,
+    /// What each shim session has queued (pi), and the latest prompt typed in its terminal.
+    queues: Mutex<HashMap<String, Vec<ext::QueuedMessage>>>,
+    turns: Mutex<HashMap<String, ext::Turn>>,
     /// The sessions the hooks reported (Gemini CLI, Cursor).
     tracker: Mutex<hooks::Tracker>,
     /// A problem that stops it doing its job (the shim or hooks couldn't be installed, the hook socket couldn't open).
@@ -183,6 +186,8 @@ impl Plugin {
         let mut out = vec![];
         if self.kind.uses_shim() {
             let prompts = self.prompts.lock().expect("prompts");
+            let queues = self.queues.lock().expect("queues");
+            let turns = self.turns.lock().expect("turns");
             for reg in shim::registrations(&s.state) {
                 let narrowed = self.kind.narrowed(&reg);
                 for sess in reg.sessions {
@@ -191,6 +196,8 @@ impl Plugin {
                         address: reg.address.clone(),
                         deliverable: Some(true),
                         prompt: prompts.get(&sess.id).cloned().map(Some),
+                        queued: queues.get(&sess.id).cloned(),
+                        turn: turns.get(&sess.id).cloned(),
                         capabilities: narrowed.clone(),
                         ..Default::default()
                     };
@@ -339,12 +346,13 @@ impl Plugin {
         }
         let source = self.source(id).ok_or_else(unknown)?;
         if transcript::stale(&source, &out) {
-            let each = match self.kind {
-                Kind::Pi => transcript::from_pi,
-                Kind::Gemini => transcript::from_gemini,
-                _ => transcript::from_cursor,
+            let r = match self.kind {
+                // A tree: only the path the session is on now.
+                Kind::Pi => transcript::convert_pi(&source, &out, id),
+                Kind::Gemini => transcript::convert_jsonl(&source, &out, id, transcript::from_gemini),
+                _ => transcript::convert_jsonl(&source, &out, id, transcript::from_cursor),
             };
-            transcript::convert_jsonl(&source, &out, id, each).map_err(RpcError::refused)?;
+            r.map_err(RpcError::refused)?;
         }
         Ok(out)
     }
@@ -768,7 +776,25 @@ fn capped(input: &Value) -> Value {
 }
 
 fn prompt_update(peer: &Peer, session: &str, prompt: Option<BlockedPrompt>) {
-    let meta = SessionMeta { prompt: Some(prompt), ..Default::default() };
+    meta_update(peer, session, SessionMeta { prompt: Some(prompt), ..Default::default() });
+}
+
+/// A shim's queue as the protocol has it: `[{text, at}]`, oldest first.
+fn to_queued(q: &[Value]) -> Vec<ext::QueuedMessage> {
+    q.iter()
+        .filter_map(|m| {
+            Some(ext::QueuedMessage {
+                text: m["text"].as_str()?.to_string(),
+                at: m["at"].as_str()?.parse().ok()?,
+                from: None,
+                message_id: None,
+            })
+        })
+        .collect()
+}
+
+/// What changed about a session, as a `session_info_update`.
+fn meta_update(peer: &Peer, session: &str, meta: SessionMeta) {
     let n = SessionNotification {
         session_id: session.to_string(),
         update: SessionUpdate::Info(SessionInfoUpdate {
@@ -846,29 +872,55 @@ async fn follow_shims(plugin: Arc<Plugin>, peer: Peer) {
                 let mut mine: HashSet<String> = HashSet::new();
                 let _ = shim::watch(&reg.socket, |states| {
                     let now = jiff::Timestamp::now();
-                    let mut prompts = plugin.prompts.lock().expect("prompts");
-                    for (session, p) in states {
-                        mine.insert(session.clone());
-                        let old = prompts.get(&session).cloned();
-                        let new = p.and_then(|p| {
-                            // The same prompt keeps the moment it appeared.
-                            let at =
-                                old.as_ref().filter(|o| Some(o.id.as_str()) == p["id"].as_str()).map_or(now, |o| o.at);
-                            to_prompt(&p, at)
-                        });
-                        if new != old {
-                            match &new {
-                                Some(n) => prompts.insert(session.clone(), n.clone()),
-                                None => prompts.remove(&session),
-                            };
-                            prompt_update(&peer, &session, new);
+                    for st in states {
+                        mine.insert(st.id.clone());
+                        let mut update = SessionMeta::default();
+                        {
+                            let mut prompts = plugin.prompts.lock().expect("prompts");
+                            let old = prompts.get(&st.id).cloned();
+                            let new = st.prompt.and_then(|p| {
+                                // The same prompt keeps the moment it appeared.
+                                let at = old
+                                    .as_ref()
+                                    .filter(|o| Some(o.id.as_str()) == p["id"].as_str())
+                                    .map_or(now, |o| o.at);
+                                to_prompt(&p, at)
+                            });
+                            if new != old {
+                                match &new {
+                                    Some(n) => prompts.insert(st.id.clone(), n.clone()),
+                                    None => prompts.remove(&st.id),
+                                };
+                                update.prompt = Some(new);
+                            }
+                        }
+                        if let Some(q) = st.queued.map(|q| to_queued(&q)) {
+                            let mut queues = plugin.queues.lock().expect("queues");
+                            if queues.get(&st.id) != Some(&q) {
+                                queues.insert(st.id.clone(), q.clone());
+                                update.queued = Some(q);
+                            }
+                        }
+                        if let Some(t) = st.turn.and_then(|t| serde_json::from_value::<ext::Turn>(t).ok()) {
+                            let mut turns = plugin.turns.lock().expect("turns");
+                            if turns.get(&st.id) != Some(&t) {
+                                turns.insert(st.id.clone(), t.clone());
+                                update.turn = Some(t);
+                            }
+                        }
+                        if update != SessionMeta::default() {
+                            meta_update(&peer, &st.id, update);
                         }
                     }
                 })
                 .await;
                 let mut prompts = plugin.prompts.lock().expect("prompts");
+                let (mut queues, mut turns) =
+                    (plugin.queues.lock().expect("queues"), plugin.turns.lock().expect("turns"));
                 for s in mine {
                     prompts.remove(&s);
+                    queues.remove(&s);
+                    turns.remove(&s);
                 }
                 watching.lock().expect("watching").remove(&reg.pid);
             });
@@ -1108,6 +1160,8 @@ async fn main() {
                 kind,
                 settings: OnceLock::new(),
                 prompts: Mutex::default(),
+                queues: Mutex::default(),
+                turns: Mutex::default(),
                 tracker: Mutex::default(),
                 problem: Mutex::default(),
             };
@@ -1202,6 +1256,8 @@ mod tests {
             kind,
             settings: OnceLock::new(),
             prompts: Mutex::default(),
+            queues: Mutex::default(),
+            turns: Mutex::default(),
             tracker: Mutex::default(),
             problem: Mutex::default(),
         };

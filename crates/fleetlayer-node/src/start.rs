@@ -302,7 +302,10 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
     let mut args = agent_args(&harness, &own, &tab, spec.resume.as_deref())?;
     let mut ours = model_args(&harness, spec.model.as_deref(), spec.effort.as_deref())?;
     if node.mcp_server {
-        ours.extend(mcp_args(&harness, &cli_path()));
+        match harness.as_str() {
+            "pi" => ours.extend(pi_mcp_args(&node.home, &cli_path())?),
+            h => ours.extend(mcp_args(h, &cli_path())),
+        }
     }
     args.splice(own.len()..own.len(), ours);
     Ok(Plan { tab, cwd, harness, args })
@@ -334,7 +337,45 @@ const CODEX_MCP_ENV: [&str; 6] = [
 /// (`docs/harnesses.md`).
 /// Whether a session of `harness` the node starts or resumes gets Fleetlayer's MCP tools.
 pub(crate) fn takes_mcp(harness: &str) -> bool {
-    !mcp_args(harness, "fleetlayer").is_empty()
+    harness == "pi" || !mcp_args(harness, "fleetlayer").is_empty()
+}
+
+/// pi takes an MCP server for one session from an extension (`pi.registerMcpServer`), loaded with `-e`: a small file
+/// the node writes in its own state folder, naming the CLI and passing on the variables the relay needs (pi starts a
+/// server with only a minimal environment, as Codex does). Nothing in the person's pi config changes.
+fn pi_mcp_args(home: &std::path::Path, cli: &str) -> Result<Vec<String>, RpcError> {
+    let dir = home.join(".local/state/fleetlayer/harness");
+    let path = dir.join("pi-mcp.ts");
+    let source = pi_mcp_extension(cli);
+    let write = || -> std::io::Result<()> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        if std::fs::read_to_string(&path).is_ok_and(|s| s == source) {
+            return Ok(());
+        }
+        // A fresh file renamed into place, so a symbolic link left there is replaced, never written through.
+        let tmp = dir.join(format!(".pi-mcp.ts.{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        std::io::Write::write_all(&mut f, source.as_bytes())?;
+        std::fs::rename(&tmp, &path)
+    };
+    write().map_err(|e| RpcError::internal(format!("writing pi's extension for Fleetlayer's tools: {e}")))?;
+    Ok(vec!["-e".into(), path.to_string_lossy().into_owned()])
+}
+
+fn pi_mcp_extension(cli: &str) -> String {
+    let cli = serde_json::Value::String(cli.to_string()).to_string();
+    let vars = serde_json::to_string(&CODEX_MCP_ENV).unwrap_or_default();
+    format!(
+        "// Written by the Fleetlayer node for the pi sessions it starts: Fleetlayer's MCP tools in this session.\n\
+         // Part of Fleetlayer (Apache-2.0).\n\
+         export default function (pi: any) {{\n\
+         \x20 const env: Record<string, string> = {{}};\n\
+         \x20 for (const k of {vars}) if (process.env[k]) env[k] = process.env[k] as string;\n\
+         \x20 pi.registerMcpServer?.(\"fleetlayer\", {{ command: {cli}, args: [\"mcp\", \"serve\"], env }});\n\
+         }}\n"
+    )
 }
 
 fn mcp_args(harness: &str, cli: &str) -> Vec<String> {
@@ -699,6 +740,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pi_session_gets_fleetlayers_tools_from_an_extension_the_node_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".local/state/fleetlayer/harness");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A link left where the file goes is replaced, never written through.
+        let elsewhere = home.path().join("elsewhere.ts");
+        std::fs::write(&elsewhere, "keep").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join("pi-mcp.ts")).unwrap();
+        let args = pi_mcp_args(home.path(), "/opt/fl/fleetlayer").unwrap();
+        let path = dir.join("pi-mcp.ts");
+        assert_eq!(args, ["-e".to_string(), path.to_string_lossy().into_owned()]);
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "keep");
+        assert!(!std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let source = std::fs::read_to_string(&path).unwrap();
+        assert!(source.contains(r#"command: "/opt/fl/fleetlayer", args: ["mcp", "serve"]"#), "{source}");
+        assert!(source.contains("FLEETLAYER_SESSION_ADDRESS") && source.contains("FLEETLAYER_SOCKET"), "{source}");
+        // Written again only when it changes.
+        assert_eq!(pi_mcp_args(home.path(), "/opt/fl/fleetlayer").unwrap(), args);
+    }
+
+    #[test]
     fn arguments_come_from_the_node_then_fleetlayer() {
         let own = vec!["--permission-mode".to_string(), "acceptEdits".to_string()];
         assert_eq!(agent_args("claude", &own, "t", None).unwrap().join(" "), "--permission-mode acceptEdits --name t");
@@ -712,6 +776,7 @@ mod tests {
         assert!(codex.contains(&"mcp_servers.fleetlayer.command=\"/opt/fl/fleetlayer\"".to_string()));
         assert!(codex.contains(&"mcp_servers.fleetlayer.tool_timeout_sec=900".to_string()));
         assert!(mcp_args("aider", "fleetlayer").is_empty());
+        assert!(takes_mcp("pi") && takes_mcp("claude") && takes_mcp("codex") && !takes_mcp("gemini"));
         assert_eq!(agent_args("claude", &[], "t", Some("s1")).unwrap().join(" "), "--name t --resume s1");
         assert_eq!(agent_args("codex", &["--x".into()], "t", Some("s1")).unwrap().join(" "), "--x resume s1");
         assert!(agent_args("codex", &[], "t", None).unwrap().is_empty());

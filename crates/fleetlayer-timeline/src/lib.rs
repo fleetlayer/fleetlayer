@@ -398,6 +398,12 @@ fn claude(cx: Context<'_>, record: &Value, out: &mut Out) {
         Some("system") if record.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
             out.notice("Conversation compacted");
         }
+        // A harness plugin's copy (`fleetlayer-jsonl`): something that happened to the session, in its own words.
+        Some("system") if record.get("subtype").and_then(Value::as_str) == Some("notice") => {
+            if let Some(text) = record.get("content").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
+                out.notice(text);
+            }
+        }
         _ => {}
     }
 }
@@ -759,6 +765,11 @@ mod tests {
         }
         let notices = [
             (json!({"type": "system", "subtype": "compact_boundary"}), "Conversation compacted"),
+            // A harness plugin's own notice, in its words (pi going back to an earlier point).
+            (
+                json!({"type": "system", "subtype": "notice", "content": "Went back to an earlier point"}),
+                "Went back to an earlier point",
+            ),
             (
                 json!({"type": "user", "message": {"content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}}),
                 "Interrupted",

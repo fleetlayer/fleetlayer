@@ -11,7 +11,7 @@ command, which talks to this machine's node.
 
 ## Fleetlayer's MCP tools, when you have them
 
-A session the node started (Claude Code, Codex) has Fleetlayer's own MCP tools from server `fleetlayer`
+A session the node started (Claude Code, Codex, pi) has Fleetlayer's own MCP tools from server `fleetlayer`
 (`mcp__fleetlayer__msg_send` in Claude Code): `msg_send`, `sessions`, `fleet`, `me`, `transcript`, `watch`,
 `session_start`, `session_resume`, `lease_acquire`, `lease_release`, `lease_list` and `pages_reply`. Each does what the
 CLI command of the same name does, as you, under the same access rules, with typed arguments (no shell quoting of a

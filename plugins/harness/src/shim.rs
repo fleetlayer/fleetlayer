@@ -7,7 +7,8 @@
 //!   "steered"}`: the person's own words (and pictures) as a user message, steered into a running turn (pi only);
 //! - `{"type":"answer","sessionId","prompt","answers":[{"pick"}|{"text"}]}` → `{"ok":true}`, or `"code":"gone"` when
 //!   that prompt isn't showing any more (pi only);
-//! - `{"type":"watch"}` → a `{"type":"state","sessions":[{"id","prompt"}]}` line now and on every change.
+//! - `{"type":"watch"}` → a `{"type":"state","sessions":[{"id","prompt","queued"?,"turn"?}]}` line now and on every
+//!   change (pi also says what it has queued and the latest prompt typed in its terminal).
 //!
 //! pi's registration also says whether the shim could take over its dialogs (`"ui": "wrapped"` or `"unwrappable"`),
 //! which decides whether their prompts can be answered.
@@ -162,7 +163,19 @@ async fn request(reg: &Registration, line: Value) -> Result<Value, DeliverError>
 }
 
 /// Follow one agent's sessions until its socket closes: each state line goes to `on_state` as (session, prompt).
-pub async fn watch(socket: &Path, mut on_state: impl FnMut(Vec<(String, Option<Value>)>)) -> std::io::Result<()> {
+/// One session in a shim's state line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct State {
+    pub id: String,
+    /// What it waits on, if anything.
+    pub prompt: Option<Value>,
+    /// What it has queued (pi: `[{text, at}]`), when the shim says; `None` from a shim that doesn't follow a queue.
+    pub queued: Option<Vec<Value>>,
+    /// The latest prompt typed in the agent's own terminal (`{cause, at, detail}`), when there was one.
+    pub turn: Option<Value>,
+}
+
+pub async fn watch(socket: &Path, mut on_state: impl FnMut(Vec<State>)) -> std::io::Result<()> {
     let mut s = UnixStream::connect(socket).await?;
     s.write_all(b"{\"type\":\"watch\"}\n").await?;
     let mut r = BufReader::new(s);
@@ -183,7 +196,14 @@ pub async fn watch(socket: &Path, mut on_state: impl FnMut(Vec<(String, Option<V
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|s| Some((s["id"].as_str()?.to_string(), Some(s["prompt"].clone()).filter(|p| p.is_object()))))
+            .filter_map(|s| {
+                Some(State {
+                    id: s["id"].as_str()?.to_string(),
+                    prompt: Some(s["prompt"].clone()).filter(|p| p.is_object()),
+                    queued: s["queued"].as_array().cloned(),
+                    turn: Some(s["turn"].clone()).filter(|t| t.is_object()),
+                })
+            })
             .collect();
         on_state(sessions);
     }
@@ -230,7 +250,7 @@ mod tests {
                     let v: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
                     let answer = match v["type"].as_str() {
                         Some("watch") => {
-                            r#"{"type":"state","sessions":[{"id":"s1","prompt":{"id":"p","kind":"question"}},{"id":"s2","prompt":null}]}"#
+                            r#"{"type":"state","sessions":[{"id":"s1","prompt":{"id":"p","kind":"question"},"queued":[{"text":"also the footer","at":"2026-12-01T00:00:00Z"}],"turn":{"cause":"person","at":"2026-12-01T00:00:00Z","detail":"typed"}},{"id":"s2","prompt":null}]}"#
                         }
                         // A say carries the words, each picture's file and the message's ID.
                         Some("say")
@@ -259,8 +279,13 @@ mod tests {
         let mut seen = vec![];
         let _ = tokio::time::timeout(Duration::from_secs(2), watch(&sock, |s| seen = s)).await;
         assert_eq!(seen.len(), 2);
-        assert_eq!(seen[0].1.as_ref().unwrap()["kind"], "question");
-        assert!(seen[1].1.is_none());
+        assert_eq!(seen[0].prompt.as_ref().unwrap()["kind"], "question");
+        assert_eq!(seen[0].queued.as_ref().unwrap()[0]["text"], "also the footer");
+        assert_eq!(seen[0].turn.as_ref().unwrap()["cause"], "person");
+        assert!(
+            seen[1].prompt.is_none() && seen[1].queued.is_none() && seen[1].turn.is_none(),
+            "an older shim says neither"
+        );
         let gone = Registration { socket: d.path().join("none.sock"), ..reg };
         assert!(matches!(deliver(&gone, "s1", "hi").await, Err(DeliverError::NoChannel(_))));
     }
