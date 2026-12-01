@@ -625,11 +625,11 @@ mod tests {
 
     /// A fake `codex` that records each run's arguments and stdin, and fails a login when told to.
     fn fake_codex(dir: &Path) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("codex");
+        let src = dir.join("codex.src");
         let log = dir.join("runs.log");
         std::fs::write(
-            &bin,
+            &src,
             format!(
                 "#!/bin/sh\necho \"$*\" >> {log}\nif [ \"$1\" = login ] && [ \"$2\" != status ]; then read s; echo \"stdin=$s\" >> {log}; \
                  [ -f {dir}/refuse ] && {{ echo 'Error: invalid key' >&2; exit 1; }}; fi\n\
@@ -639,7 +639,10 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Installed by a child process, never written by this one: a test thread forking while this process held the
+        // file open for writing would leave that descriptor in its child, and running it fails with ETXTBSY.
+        let ok = std::process::Command::new("install").arg("-m").arg("755").arg(&src).arg(&bin).status().unwrap();
+        assert!(ok.success());
         bin.display().to_string()
     }
 

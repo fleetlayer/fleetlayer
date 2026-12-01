@@ -47,11 +47,14 @@ impl Default for IndexConfig {
 
 /// How often the indexer looks for new lines.
 pub const EVERY: Duration = Duration::from_secs(30);
+/// The pause between rounds while it's behind (building, catching up or scrubbing again): short, so a first index of a
+/// big history takes minutes rather than hours, but a pause, so searches and the rest of the node get the lock.
+pub const BEHIND_PAUSE: Duration = Duration::from_secs(1);
 /// The most it reads in one round, so a first index of a big history doesn't hold the machine.
 const ROUND_BYTES: u64 = 256 << 20;
 /// A line longer than this (a huge tool result) is skipped.
 const LINE_MAX: usize = 8 << 20;
-/// Behind the transcripts for this long is a problem.
+/// No progress for this long while behind, or behind this long after it had caught up, is a problem.
 const BEHIND_TOO_LONG: Duration = Duration::from_secs(15 * 60);
 /// The most rows one query reads before ranking them.
 const QUERY_ROWS: usize = 4000;
@@ -63,11 +66,20 @@ struct State {
     /// The last round's end, and whether it read everything there was.
     last_round: Option<Instant>,
     caught_up: bool,
-    /// Since when there's been more to read than a round got through.
+    /// Whether it has caught up since the node started: until then it's building (or re-scrubbing), and only a stall
+    /// is a problem.
+    ever_caught_up: bool,
+    /// Since when, after having caught up, there have been transcript lines left that a round didn't get to.
     behind_since: Option<Instant>,
+    /// The latest round that read something or scrubbed rows again while behind (or when it fell behind).
+    last_progress: Option<Instant>,
     error: Option<String>,
     size: u64,
     rows: u64,
+    /// Transcripts with lines left to read after the last round, and rows added per minute in it.
+    files_left: u64,
+    rows_per_minute: u64,
+    rescrubbing: bool,
 }
 
 pub struct TranscriptIndex {
@@ -75,6 +87,8 @@ pub struct TranscriptIndex {
     path: PathBuf,
     conn: Option<Mutex<Connection>>,
     state: Mutex<State>,
+    /// The most one round reads ([`ROUND_BYTES`]; smaller in tests).
+    round_bytes: u64,
 }
 
 /// One hit, before its session's tab is known.
@@ -106,7 +120,7 @@ impl TranscriptIndex {
         } else {
             None
         };
-        TranscriptIndex { config, path, conn, state: Mutex::new(state) }
+        TranscriptIndex { config, path, conn, state: Mutex::new(state), round_bytes: ROUND_BYTES }
     }
 
     /// This index's own salt for the fingerprint of the secrets its rows were scrubbed with (kept in it, made once).
@@ -139,25 +153,38 @@ impl TranscriptIndex {
     ) -> Result<bool, String> {
         let Some(conn) = &self.conn else { return Ok(false) };
         let mut conn = conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
-        let mut budget = ROUND_BYTES;
+        let mut budget = self.round_bytes;
         let mut all = true;
+        let mut files_left = 0u64;
+        // Rows stored from here on are scrubbed with this round's secrets.
+        let stored_before: i64 =
+            conn.query_row("SELECT COALESCE(MAX(rowid), 0) FROM msgs", [], |r| r.get(0)).unwrap_or(i64::MAX);
         // Rows deleted or rewritten this round: their old text is wiped from the file at the end.
         let mut wipe = false;
         let listed: std::collections::HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
         for f in files.iter().filter(|f| fleetlayer_timeline::reads(&f.format)) {
             if budget == 0 {
-                all = false;
-                break;
+                // Not reached this round: counted as left only if it has unread lines.
+                if has_unread(&conn, f) {
+                    all = false;
+                    files_left += 1;
+                }
+                continue;
             }
             match index_file(&mut conn, f, home, self.config.tool_output, scrub, &mut budget, &mut wipe) {
-                Ok(done) => all &= done,
+                Ok(done) => {
+                    all &= done;
+                    files_left += u64::from(!done);
+                }
                 Err(e) => return Err(format!("{}: {e}", f.path)),
             }
         }
+        let read = self.round_bytes - budget;
         wipe |= forget_gone(&mut conn, &listed).map_err(|e| e.to_string())?;
         // Rows stored before a secret was delivered: scrubbed with the secrets the node holds now.
-        let (done, changed) =
-            rescrub(&mut conn, generation, scrub).map_err(|e| format!("scrubbing stored rows again: {e}"))?;
+        let files_read = all;
+        let (done, changed, rescrubbed) = rescrub(&mut conn, generation, scrub, stored_before)
+            .map_err(|e| format!("scrubbing stored rows again: {e}"))?;
         all &= done;
         if wipe || changed {
             wipe_old(&conn).map_err(|e| format!("wiping rewritten rows from the file: {e}"))?;
@@ -166,13 +193,26 @@ impl TranscriptIndex {
         drop(conn);
         let size = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
             + std::fs::metadata(self.path.with_extension("db-wal")).map(|m| m.len()).unwrap_or(0);
+        let now = Instant::now();
         let mut st = self.state.lock().expect("index state");
-        st.last_round = Some(Instant::now());
+        let minutes = st.last_round.map(|t| now.duration_since(t).as_secs_f64() / 60.0).unwrap_or(0.0);
+        st.rows_per_minute =
+            if minutes > 0.0 { (rows.saturating_sub(st.rows) as f64 / minutes).round() as u64 } else { 0 };
+        st.last_round = Some(now);
         st.caught_up = all;
-        st.behind_since = if all { None } else { st.behind_since.or(Some(Instant::now())) };
+        st.ever_caught_up |= all;
+        // Progress: lines read or rows scrubbed again. Falling behind starts the clock too.
+        if all || read > 0 || rescrubbed > 0 || st.last_progress.is_none() {
+            st.last_progress = Some(now);
+        }
+        // Behind on the transcripts after having caught up: a steady stream it can't keep up with. Scrubbing stored
+        // rows again isn't that.
+        st.behind_since = if files_read || !st.ever_caught_up { None } else { st.behind_since.or(Some(now)) };
         st.error = None;
         st.size = size;
         st.rows = rows;
+        st.files_left = files_left;
+        st.rescrubbing = !done;
         Ok(all)
     }
 
@@ -249,12 +289,26 @@ impl TranscriptIndex {
         if let Some(e) = &st.error {
             out.push(format!("the transcript index is failing ({e}): searches scan the transcripts instead"));
         }
-        if let Some(since) = st.behind_since
+        // Building a big history, or scrubbing it again, takes as long as it takes: only a stall is a problem.
+        if !st.caught_up
+            && let Some(at) = st.last_progress
+            && at.elapsed() > BEHIND_TOO_LONG
+        {
+            out.push(format!(
+                "the transcript index has made no progress for {} minutes ({} transcripts left to read): searches \
+                 scan the transcripts instead",
+                at.elapsed().as_secs() / 60,
+                st.files_left
+            ));
+        } else if let Some(since) = st.behind_since
             && since.elapsed() > BEHIND_TOO_LONG
         {
             out.push(format!(
-                "the transcript index has been behind the transcripts for {} minutes",
-                since.elapsed().as_secs() / 60
+                "the transcript index has been behind the transcripts for {} minutes since it caught up ({} \
+                 transcripts left to read, {} rows a minute)",
+                since.elapsed().as_secs() / 60,
+                st.files_left,
+                st.rows_per_minute
             ));
         }
         let max = self.config.max_size_mb << 20;
@@ -274,6 +328,11 @@ impl TranscriptIndex {
         serde_json::json!({
             "enabled": self.config.enabled && self.conn.is_some(),
             "caughtUp": st.caught_up,
+            // Not caught up since the node started: a first index or a rebuild, said here rather than as a problem.
+            "building": !st.caught_up && !st.ever_caught_up,
+            "rescrubbing": st.rescrubbing,
+            "filesLeft": st.files_left,
+            "rowsPerMinute": st.rows_per_minute,
             "sizeBytes": st.size,
             "rows": st.rows,
             "toolOutput": self.config.tool_output,
@@ -397,7 +456,23 @@ fn index_file(
         params![f.path, f.session_id, agent, epoch, from as i64],
     )?;
     tx.commit()?;
-    Ok(done && from >= len)
+    // Not done only when the round's budget ran out. A last line still being written (or never finished) is read
+    // next time it ends; it doesn't keep the index from being caught up.
+    Ok(done)
+}
+
+/// Whether a transcript has lines the index hasn't read (or was replaced): what a round that didn't reach it leaves.
+fn has_unread(conn: &Connection, f: &ext::TranscriptFile) -> bool {
+    let Ok(meta) = std::fs::metadata(&f.path) else { return false };
+    let known: Option<(Option<String>, i64)> = conn
+        .query_row("SELECT epoch, indexed FROM files WHERE path = ?1", [&f.path], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .ok()
+        .flatten();
+    match known {
+        Some((e, at)) => e != crate::transcripts::epoch(Path::new(&f.path)) || (at as u64) < meta.len(),
+        None => meta.len() > 0,
+    }
 }
 
 /// What of a timeline item goes in the index: the person's, a peer's and the agent's words, a tool call's name, and a
@@ -425,18 +500,29 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
 }
 
 /// Scrub the stored rows again with the secrets of `generation`, [`RESCRUB_ROWS`] a round, from where the last round
-/// stopped (from the start again if the secrets changed meanwhile). True once every row has been.
-fn rescrub(conn: &mut Connection, generation: &str, scrub: &dyn Fn(&str) -> String) -> rusqlite::Result<(bool, bool)> {
+/// stopped (from the start again if the secrets changed meanwhile). Only rows stored before `generation` was first
+/// seen (`stored_before`, the newest row before the round that started the pass): rows stored since were scrubbed with
+/// it already, so a first index of a big history isn't scrubbed twice.
+/// Answers whether every row has been, whether any changed, and how many rows this round looked at.
+fn rescrub(
+    conn: &mut Connection,
+    generation: &str,
+    scrub: &dyn Fn(&str) -> String,
+    stored_before: i64,
+) -> rusqlite::Result<(bool, bool, usize)> {
     if meta(conn, "scrubbed_with")?.as_deref() == Some(generation) {
-        return Ok((true, false));
+        return Ok((true, false, 0));
     }
-    let from: i64 = match (meta(conn, "rescrub_with")?, meta(conn, "rescrub_from")?) {
-        (Some(g), Some(f)) if g == generation => f.parse().unwrap_or(0),
-        _ => 0,
-    };
+    let (from, until): (i64, i64) =
+        match (meta(conn, "rescrub_with")?, meta(conn, "rescrub_from")?, meta(conn, "rescrub_until")?) {
+            (Some(g), Some(f), Some(u)) if g == generation => (f.parse().unwrap_or(0), u.parse().unwrap_or(i64::MAX)),
+            // A new pass: the rows stored before this round (those since were stored with this generation's secrets).
+            _ => (0, stored_before),
+        };
     let rows: Vec<(i64, String)> = {
-        let mut stmt = conn.prepare("SELECT rowid, text FROM msgs WHERE rowid > ?1 ORDER BY rowid LIMIT ?2")?;
-        stmt.query_map(params![from, RESCRUB_ROWS as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+        let mut stmt =
+            conn.prepare("SELECT rowid, text FROM msgs WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3")?;
+        stmt.query_map(params![from, until, RESCRUB_ROWS as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
             .filter_map(Result::ok)
             .collect()
     };
@@ -452,16 +538,16 @@ fn rescrub(conn: &mut Connection, generation: &str, scrub: &dyn Fn(&str) -> Stri
     let done = rows.len() < RESCRUB_ROWS;
     if done {
         set_meta(&tx, "scrubbed_with", generation)?;
-        tx.execute("DELETE FROM meta WHERE key IN ('rescrub_with', 'rescrub_from')", [])?;
+        tx.execute("DELETE FROM meta WHERE key IN ('rescrub_with', 'rescrub_from', 'rescrub_until')", [])?;
     } else if let Some((last, _)) = rows.last() {
         set_meta(&tx, "rescrub_with", generation)?;
         set_meta(&tx, "rescrub_from", &last.to_string())?;
+        set_meta(&tx, "rescrub_until", &until.to_string())?;
     }
     tx.commit()?;
-    Ok((done, changed))
+    Ok((done, changed, rows.len()))
 }
 
-/// Wipe from the file what rows deleted or rewritten left behind: with secure delete on, freed pages are zeroed; FTS5's
 /// `optimize` merges its segments into one, dropping the old tokens; a checkpoint empties the write-ahead log.
 fn wipe_old(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("INSERT INTO msgs (msgs) VALUES ('optimize')", [])?;
@@ -570,6 +656,10 @@ pub async fn run(node: std::sync::Arc<crate::Node>) {
             index.round(&files, &home, &scrub, &generation)
         })
         .await;
+        let pause = match &result {
+            Ok(Ok(false)) => BEHIND_PAUSE,
+            _ => EVERY,
+        };
         match result {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => {
@@ -578,7 +668,7 @@ pub async fn run(node: std::sync::Arc<crate::Node>) {
             }
             Err(e) => node.transcript_index.failed(format!("its round stopped: {e}")),
         }
-        tokio::time::sleep(EVERY).await;
+        tokio::time::sleep(pause).await;
     }
 }
 
@@ -769,11 +859,76 @@ mod tests {
         ix.failed("disk full".into());
         assert!(!ix.ready());
         assert!(ix.problems().iter().any(|p| p.contains("failing (disk full)")), "{:?}", ix.problems());
-        // Behind for long: the stuck indexer is noticed, not only a dead one.
+        // Behind for long after having caught up: noticed, not only a dead indexer.
         ix.state.lock().unwrap().behind_since = Some(Instant::now() - Duration::from_secs(16 * 60));
-        assert!(ix.problems().iter().any(|p| p.contains("behind the transcripts for 16 minutes")));
+        assert!(ix.problems().iter().any(|p| p.contains("behind the transcripts for 16 minutes since it caught up")));
         let off = TranscriptIndex::open(dir.path(), IndexConfig { enabled: false, ..Default::default() });
         assert!(!off.ready() && off.problems().is_empty());
+    }
+
+    /// A big history built a little each round is reported as building, with its progress, and never as a problem
+    /// while it moves; one that stops moving is.
+    #[test]
+    fn a_slow_steady_build_is_healthy_and_a_stalled_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ix = TranscriptIndex::open(dir.path(), IndexConfig::default());
+        ix.round_bytes = 200;
+        let lines: Vec<_> = (0..20).map(|i| user(&format!("message number {i}"), "2026-12-01T10:00:00Z")).collect();
+        let a = file(dir.path(), "eeee.jsonl", &lines);
+        let b = file(dir.path(), "ffff.jsonl", &lines);
+        assert!(!ix.round(&[a.clone(), b.clone()], "", &scrub, "g1").unwrap());
+        let d = ix.detail();
+        assert_eq!(d["building"], true);
+        assert_eq!(d["filesLeft"], 2, "{d}");
+        // Building for an hour, but each round got further: healthy.
+        {
+            let mut st = ix.state.lock().unwrap();
+            st.last_round = Some(Instant::now() - Duration::from_secs(60));
+            st.last_progress = Some(Instant::now() - Duration::from_secs(3600));
+        }
+        assert!(!ix.round(&[a.clone(), b.clone()], "", &scrub, "g1").unwrap());
+        assert!(ix.problems().is_empty(), "{:?}", ix.problems());
+        assert!(ix.detail()["rowsPerMinute"].as_u64().unwrap() > 0);
+        // Stalled: nothing read for 16 minutes while behind.
+        ix.state.lock().unwrap().last_progress = Some(Instant::now() - Duration::from_secs(16 * 60));
+        let p = ix.problems();
+        assert!(p.iter().any(|p| p.contains("no progress for 16 minutes")), "{p:?}");
+        // It finishes: caught up, no problem, no longer building.
+        ix.round_bytes = ROUND_BYTES;
+        assert!(ix.round(&[a, b], "", &scrub, "g1").unwrap());
+        assert!(ix.problems().is_empty() && ix.ready());
+        assert_eq!(ix.detail()["building"], false);
+    }
+
+    /// A last line that never ends (a crashed write) doesn't keep the index from catching up.
+    #[test]
+    fn an_unfinished_last_line_doesnt_hold_it_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = TranscriptIndex::open(dir.path(), IndexConfig::default());
+        let a = file(dir.path(), "abab.jsonl", &[user("hello there", "2026-12-01T10:00:00Z")]);
+        let mut f = std::fs::OpenOptions::new().append(true).open(&a.path).unwrap();
+        std::io::Write::write_all(&mut f, b"{\"type\":\"user\",\"mess").unwrap();
+        assert!(ix.round(&[a], "", &scrub, "g1").unwrap());
+        assert!(ix.ready());
+    }
+
+    /// Rows stored with this generation's secrets aren't scrubbed again: a first build doesn't pay twice.
+    #[test]
+    fn rows_stored_with_the_current_secrets_arent_scrubbed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = TranscriptIndex::open(dir.path(), IndexConfig::default());
+        let a = file(dir.path(), "cdcd.jsonl", &[user("hello there", "2026-12-01T10:00:00Z")]);
+        let calls = std::cell::Cell::new(0);
+        let counting = |t: &str| {
+            calls.set(calls.get() + 1);
+            t.to_string()
+        };
+        ix.round(std::slice::from_ref(&a), "", &counting, "g1").unwrap();
+        // The row was scrubbed once, when stored; the generation's pass looked at it no more.
+        assert_eq!(calls.get(), 1);
+        // New secrets: the stored row is scrubbed again, once.
+        ix.round(&[a], "", &counting, "g2").unwrap();
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

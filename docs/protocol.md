@@ -836,14 +836,17 @@ nudge to the recent), the text read as words and "quoted phrases", every one req
 Indexed: what the person, a peer and the agent said, and the names of the tools it called; what a tool answered only
 with `transcript_index: {tool_output: true}` in node.yaml. Every text is scrubbed of delivered secrets before it's
 stored, and each excerpt is cut from a row scrubbed whole again; when the node's secrets change (a salted fingerprint
-of their values, kept in the index), the stored rows are scrubbed again with them (50,000 a round). With SQLite's and
+of their values, kept in the index), the rows stored before then are scrubbed again with them (50,000 a round). With SQLite's and
 FTS5's secure delete on, and the segments merged and the write-ahead log emptied after rows are rewritten or deleted,
 neither such a secret nor a forgotten transcript's text stays in the file. A text is at most 512 characters and 32
 words, checked by the control plane and again by the node, and one sharing six letters or digits in a row with a
-delivered secret (whatever separates them) finds nothing. An indexer reads what's new every 30 seconds, from where it stopped
-in each file (a replaced or shortened file starts again), and forgets the files no harness lists. The node's health
-says when the index is failing, has been behind the transcripts for 15 minutes, or is over `max_size_mb` (2048), and
-its `node.status` reading carries `transcriptIndex: {enabled, caughtUp, sizeBytes, rows, toolOutput}`.
+delivered secret (whatever separates them) finds nothing. An indexer reads what's new every 30 seconds (256 MB at most
+a round, a second apart while it's behind), from where it stopped in each file (a replaced or shortened file starts
+again), and forgets the files no harness lists. Building a big history, or scrubbing it again, isn't a problem while it
+moves: the node's health says when the index is failing, has made no progress for 15 minutes while behind, has been
+behind the transcripts for 15 minutes after having caught up, or is over `max_size_mb` (2048). Its `node.status`
+reading carries `transcriptIndex: {enabled, caughtUp, building, rescrubbing, filesLeft, rowsPerMinute, sizeBytes,
+rows, toolOutput}`.
 `transcript_index: {enabled: false}` turns it off. Until it has caught up, or if it fails, the node scans as below and
 answers with `indexing: true`. Search texts are never logged or audited.
 
