@@ -155,7 +155,9 @@ session ID, and a request counts only if every session it reaches is the asker's
 
 A `deny` rule still wins over it, and `ask:` rules can use it too. `acl test` cases take `startedBy: <who>` to test
 such rules offline. Previews (`fleetlayer me`'s list of what you may do, `acl explain`) don't work out `children`, so
-they may show as refused what such a rule allows; the real request decides.
+they may show as refused what such a rule allows; the real request decides. The list of subscriptions is decided by tab name (a subscription
+doesn't record its session), so a new session's starter can see which channels an earlier session in that tab
+subscribed to: names only, never their events.
 
 ## The policy file
 
