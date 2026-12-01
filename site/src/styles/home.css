@@ -1236,3 +1236,21 @@ main > section {
 .approve {
   padding-block: var(--space-3xl) 0;
 }
+/* A phone shown whole (its buttons are at the bottom of the screen), with room below it. */
+.row--phone .row__pic--whole {
+  height: auto;
+  align-self: center;
+  padding-bottom: var(--space-2xl);
+}
+.row--phone .row__pic--whole .shot {
+  width: min(70%, 15rem);
+}
+@media (min-width: 64rem) {
+  .row--phone .row__pic--whole {
+    height: auto;
+    padding-bottom: var(--space-3xl);
+  }
+  .row--phone .row__pic--whole .shot {
+    width: 15rem;
+  }
+}

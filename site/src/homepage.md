@@ -53,14 +53,8 @@ to anyone: email hello@fleetlayer.ai. Android coming soon.
 
 ## Approve from wherever you are
 
-Your agents keep working on other machines while you're somewhere else. When one needs your yes, for a production
-password, a deploy or the admin window, the request comes to you.
-
-On your Mac, a window shows who's asking, what for and why, and Touch ID approves it. On your phone, the Fleetlayer
-app's Approvals tab does the same with Face ID. The dashboard has it too, and the first answer counts.
-
-Your device signs exactly the request it showed you, with a key that never leaves it and only works with your
-fingerprint or face. An agent can't approve its own request, even one running as you on the same Mac.
+When an agent needs your yes, the request comes to you. Approve it with Touch ID on your Mac, Face ID on your phone, or
+in the dashboard. Your device signs exactly the request it showed you, so an agent can't approve its own request.
 https://fleetlayer.ai/docs/approvals/
 
 ## Safe enough to leave running
