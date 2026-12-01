@@ -26,6 +26,10 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Stop a Codex turn from anywhere.** Stop (and `fleetlayer session interrupt`) stops a Codex session's running turn
   through Codex's own daemon instead of pressing Esc in its pane, so it works for a Codex session no tab is known to
   show too.
+- **Agents can attach files through the shared browser.** `browser_file_upload` used to fail with "Not allowed"
+  (Chrome refuses Playwright's way of setting a file input from an extension). `fleetlayer mcp` on the agent's machine
+  now reads the files there and sets them on the input the agent names, firing its change event; nothing on the
+  person's laptop is read. ([Browser](guides/browser.md))
 
 ## v0.4.24 (1 December 2026)
 
