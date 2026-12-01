@@ -103,8 +103,13 @@ What each line is for:
   turn it off. The node refuses it and leaves it out of the tool list even when you don't write this (since the
   release with approvals), so the line is a reminder rather than the only guard.
 - **`on_close`:** in extension mode, closing the browser only disconnects and leaves the tabs open in a grey group.
-  This closes the session's tabs one at a time when it disconnects, and when the node itself stops (an upgrade, a
-  restart), before it stops the server. It runs only for a session that made a tool call: Playwright MCP
+  This closes the session's tabs one at a time once it has gone for good (below), and when the node itself stops (an
+  upgrade, a restart) for a session idle for 10 minutes; a session that was working then keeps its tabs, so a form it
+  was filling in isn't lost.
+- **`reattach_secs`** (default 600): a session's connection that ends because a link dropped (either machine's node
+  or the control plane restarting, a rollout) gets its server back if it reconnects within that time: the same tabs,
+  in the same tab group, with whatever it was doing in them. Only after that does `on_close` run. `0` cleans up the
+  moment a connection ends, as before. It runs only for a session that made a tool call: Playwright MCP
   connects to Chrome, and opens a tab, at its first call of any kind, so a cleanup call for a session that never used
   the browser would open the very tab it meant to close.
 - **Nothing runs until it's used:** a session connects at launch whether or not it will use the browser. The
@@ -318,8 +323,12 @@ node's own settings.
 
 ## Leftover tabs
 
-Each session's tabs live in a tab group named after it, and close when the session calls `browser_close`, when its
-connection ends, or when the laptop's node stops. A grey group is one whose session left without closing it: the
+Each session's tabs live in a tab group named after it, and close when the session calls `browser_close`, ten minutes
+(`reattach_secs`) after its connection ended for good, or when the laptop's node stops while the session is idle. A
+rollout or a restart of the control plane or the agent's node doesn't close them: the session comes back to the same
+tabs when its link does. The laptop's own node restarting leaves a working session's tabs open in a grey group, since
+that session can't reach them again. A session that comes back within the time is matched by its name
+(`<tab>@<node>`), like its tab group, so a new session in the same tab takes the old one's tabs over. A grey group is one whose session left without closing it: the
 extension greys a group when its connection ends and never closes tabs itself. You can close grey groups by
 hand (right-click the group, **Close group**); no session can reach them any more. A tab that Chrome took away from
 a session (see above) stays in its group too, even after the session closes its other tabs: no session can reach it,

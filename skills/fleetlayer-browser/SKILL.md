@@ -51,10 +51,12 @@ renews while you use it.
   that holds it.** Don't click the input or its button first: no file chooser opens. The files go straight onto that
   input and its change event fires, so the page reacts as if they'd been dropped. Read the page again to check it took
   them. If the tool isn't in your list, the person has taken uploads away from this browser: ask them to attach it.
-- **When you're done, call `browser_close`.** It closes your tabs. If you don't, they close when your MCP connection
-  ends: when your session exits, or within about 90 seconds of its being killed. Having the browser configured costs
-  nothing until your first call: no tab opens until then. If the sharing machine's node restarts while
-  you're connected, it closes your tabs first, and your next call starts a fresh tab group.
+- **When you're done, call `browser_close`.** It closes your tabs. If you don't, they close about ten minutes after
+  your MCP connection ends (your session exits, or is killed). Having the browser configured costs nothing until your
+  first call: no tab opens until then. If your link drops meanwhile (a rollout, the control plane or a node
+  restarting), your next call within those ten minutes gets the same tabs back, as you left them: carry on. If the
+  sharing machine's own node restarts, your tabs stay open but you can't reach them again; your next call starts a
+  fresh tab group, so tell the person where the old tabs are if they hold unfinished work.
 - **"Target page, context or browser has been closed" or "No open pages available":** read what Fleetlayer added
   under the error.
   - It says the tab was **taken away from you**: Chrome detached from it because another extension put a frame in it,

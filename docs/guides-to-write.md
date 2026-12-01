@@ -1645,3 +1645,9 @@ managers, machines that sleep.
   Per-port matching in the guard is the change to make if this keeps coming up.
 - **Where the knowledge lives now:** the browser guard (`crates/fleetlayer-node/src/browser_guard.rs`) and its refusal
   message; the homepage QA for sc-8333 used the headless route.
+- **Rollouts and the shared browser.** Restarting the control plane or an agent's node used to end every agent's
+  browser connection, and the laptop then closed their tabs, losing a form an agent was filling in. Solved: the laptop
+  keeps a session's Playwright server for `reattach_secs` (10 minutes) after its connection ends and hands it back to
+  the session's next connection, tabs and all; the laptop's own node restarting leaves a working session's tabs open.
+  For people rolling out often (a fleet that follows main): roll out while agents aren't mid-form, or expect them to
+  pick up where they were. Written: `docs/guides/browser.md` ("Leftover tabs"); to write: a line in the upgrade guide.
