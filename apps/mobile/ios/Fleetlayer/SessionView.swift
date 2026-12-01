@@ -901,7 +901,7 @@ private struct PromptView: View {
         if single {
             ForEach(options) { option in
                 Button {
-                    guard session.promptsCanBeAnswered else { return }
+                    guard session.canAnswer(prompt) else { return }
                     sending = true
                     Task {
                         problem = await model.answer(session, prompt: prompt, [PromptAnswer(pick: option.n)])
@@ -923,9 +923,9 @@ private struct PromptView: View {
                 }
                 .buttonStyle(.plain)
                 .opacity(sending ? 0.5 : 1)
-                .disabled(sending || !session.promptsCanBeAnswered)
+                .disabled(sending || !session.canAnswer(prompt))
             }
-            if !session.promptsCanBeAnswered, !options.isEmpty {
+            if !session.canAnswer(prompt), !options.isEmpty {
                 Text("Answer this one in its terminal.").font(.caption).foregroundStyle(.secondary)
             }
         }

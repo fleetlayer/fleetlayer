@@ -98,6 +98,20 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         // One that can only be read and stopped: what's missing isn't offered.
         let read = try session(#""capabilities":{"interrupt":true,"prompts":{"kinds":["question"]},"transcript":true}"#)
         #expect(!read.takesMessages && read.takesPictures == false && !read.queueCanBeEdited && !read.promptsCanBeAnswered && !read.listsSubagents)
+
+        // OpenCode: its permission prompts are answered from here, its questions only in its terminal.
+        func answering(_ answer: String) throws -> Session {
+            try JSONDecoder().decode(Session.self, from: Data(#"{"node": "n", "sessionId": "s", "meta": {"capabilities": {"prompts": {"kinds": ["question", "permission"], \#(answer)}}}}"#.utf8))
+        }
+        func prompt(_ kind: String) throws -> BlockedPrompt {
+            try JSONDecoder().decode(BlockedPrompt.self, from: Data(#"{"id": "p", "kind": "\#(kind)", "options": []}"#.utf8))
+        }
+        let opencode = try answering(#""answer": {"only": ["permission"]}"#)
+        #expect(try opencode.canAnswer(prompt("permission")) && !(try opencode.canAnswer(prompt("question"))))
+        // Empty or missing: every kind, as before; no answer at all: none.
+        #expect(try answering(#""answer": {"only": []}"#).canAnswer(prompt("question")))
+        #expect(try answering(#""answer": {}"#).canAnswer(prompt("plan")))
+        #expect(!(try answering(#""shown": true"#).canAnswer(prompt("permission"))))
         #expect(read.canBeStopped && read.hasTranscript)
         // Nothing at all, and a word this version doesn't know.
         #expect(try !session(#""capabilities":{}"#).canBeStopped)

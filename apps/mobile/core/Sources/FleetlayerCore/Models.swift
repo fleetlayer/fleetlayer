@@ -131,6 +131,8 @@ public struct Capabilities: Decodable, Equatable, Sendable {
             public var multiSelect: Bool?
             public var multiQuestion: Bool?
             public var other: Bool?
+            /// The only kinds that can be answered from elsewhere; missing or empty, every kind it shows.
+            public var only: [String]?
         }
         public var kinds: [String]?
         /// Missing: its prompts are shown, and answered in its terminal.
@@ -157,6 +159,12 @@ extension Session {
     public var queueCanBeSentNow: Bool { capabilities.map { $0.queue?.sendNow == true } ?? true }
     /// Whether its prompts can be answered from here, or only read.
     public var promptsCanBeAnswered: Bool { capabilities.map { $0.prompts?.answer != nil } ?? true }
+    /// Whether this prompt can be answered from here: its session answers prompts, and of this kind.
+    public func canAnswer(_ prompt: BlockedPrompt) -> Bool {
+        guard promptsCanBeAnswered else { return false }
+        guard let only = capabilities?.prompts?.answer?.only, !only.isEmpty else { return true }
+        return only.contains(prompt.kind.rawValue)
+    }
     public var listsSubagents: Bool { capabilities.map { $0.subagents == true } ?? true }
     public var hasTranscript: Bool { capabilities.map { $0.transcript == true } ?? true }
     /// Whether a message said while it works waits in its queue (drawn as waiting). One that takes it into its

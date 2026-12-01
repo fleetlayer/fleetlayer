@@ -90,6 +90,9 @@ Most releases need only the installer or a node's own update. These need more, o
   sessions, and the node stays healthy instead of reporting that its sessions can't be read (and maybe paging).
   Elsewhere, where herdr runs as a service, it's still a problem. `server_stopped: note | problem` in the herdr
   plugin's config chooses. ([Laptop](guides/laptop.md))
+- **The phone app offers answers only where they'd be taken.** A session that answers some kinds of prompt from
+  elsewhere and not others (OpenCode: permissions yes, questions no) shows the others with "Answer this one in its
+  terminal" instead of buttons the node would refuse.
 - **Paused sessions in the phone app.** A session the fleet paused because usage ran low says so in the session list,
   with when it carries on.
 - **Every build says which commit it's from.** `--version` on every program prints it (`0.4.25 (abc1234def56)`), the
