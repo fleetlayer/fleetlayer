@@ -112,10 +112,105 @@ async fn refuse_scoped(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode
         let who = person_name(app, &owner).await.unwrap_or_else(|_| owner.clone());
         return Err((
             StatusCode::FORBIDDEN,
-            format!("a read token scoped to {who} reads /v1/fleet and /v1/events only"),
+            format!(
+                "a read token scoped to {who} reads only /v1/fleet, /v1/events, /v1/summaries, /v1/handoffs, \
+                 /v1/readings and a session's catch-up"
+            ),
         ));
     }
     Ok(())
+}
+
+/// The person a read token is scoped to (`person:<handle>`), if it is one: the routes that filter to a person
+/// (summaries, handoffs, catch-up) do so for it. A delegate token keeps its own rules there.
+async fn scoped_person(app: &App, headers: &HeaderMap) -> Result<Option<String>, (StatusCode, String)> {
+    if scope_of(app, headers).await != Some(Scope::Read) {
+        return Ok(None);
+    }
+    match db::read_token_scope(&app.db, bearer_of(headers)).await.map_err(internal)? {
+        Some((Some(owner), _)) => Ok(Some(person_name(app, &owner).await?)),
+        _ => Ok(None),
+    }
+}
+
+/// Of `hits` (summaries, each with its `node` and `sessionId`), the ones `who` may read: decided by the session's own
+/// ID on its node, never by a tab name another session may have had (sc-8109), once per session.
+async fn summaries_for(app: &App, who: &str, hits: Vec<Value>) -> Vec<Value> {
+    let mut may: HashMap<(String, String), bool> = HashMap::new();
+    let mut out = vec![];
+    for h in hits {
+        let (node, sid) = (h["node"].as_str().unwrap_or_default(), h["sessionId"].as_str().unwrap_or_default());
+        let key = (node.to_string(), sid.to_string());
+        let ok = match may.get(&key) {
+            Some(ok) => *ok,
+            None => {
+                let ok = !node.is_empty()
+                    && !sid.is_empty()
+                    && crate::route::may_read_session(
+                        app,
+                        DEFAULT_TENANT,
+                        who,
+                        &format!("{sid}@{node}"),
+                        Some(sid),
+                        node,
+                    )
+                    .await;
+                may.insert(key, ok);
+                ok
+            }
+        };
+        if ok {
+            out.push(h);
+        }
+    }
+    out
+}
+
+/// May `who` read the session `name` (`<tab or ID>@<node>`, with its ID when known)? Each answer kept in `may`.
+async fn may_read_end(
+    app: &App,
+    who: &str,
+    may: &mut HashMap<(String, Option<String>), bool>,
+    name: &str,
+    id: Option<&str>,
+) -> bool {
+    let key = (name.to_string(), id.map(str::to_string));
+    if let Some(ok) = may.get(&key) {
+        return *ok;
+    }
+    let node = crate::route::split_target(name).map(|(_, n)| n).unwrap_or_default();
+    let ok = !node.is_empty() && crate::route::may_read_session(app, DEFAULT_TENANT, who, name, id, node).await;
+    may.insert(key, ok);
+    ok
+}
+
+/// Of `handoffs`, the ones `who` may read at least one end of, with the end they can't read (and who handed off,
+/// when they can't read that) left blank, and never a note. One with both ends hidden isn't sent.
+async fn handoffs_for(app: &App, who: &str, handoffs: Vec<fleetlayer_protocol::link::Handoff>) -> Vec<Value> {
+    let mut may = HashMap::new();
+    let mut out = vec![];
+    for mut h in handoffs {
+        let from = may_read_end(app, who, &mut may, &h.from, h.from_session_id.as_deref()).await;
+        let to = may_read_end(app, who, &mut may, &h.to, h.to_session_id.as_deref()).await;
+        if !from && !to {
+            continue;
+        }
+        h.note = None;
+        let by_known = (from && h.by == h.from) || (to && h.by == h.to) || h.by.starts_with("person:");
+        if !by_known && !may_read_end(app, who, &mut may, &h.by.clone(), None).await {
+            h.by = String::new();
+        }
+        if !from {
+            h.from = String::new();
+            h.from_session_id = None;
+        }
+        if !to {
+            h.to = String::new();
+            h.to_session_id = None;
+        }
+        out.push(serde_json::to_value(h).unwrap_or_default());
+    }
+    out
 }
 
 /// Every route here needs at least the read scope.
@@ -306,18 +401,23 @@ pub async fn get_handoffs(
     headers: HeaderMap,
     axum::extract::Query(q): axum::extract::Query<HandoffQuery>,
 ) -> ApiResult {
-    guard(&app, &headers).await?;
+    guard_reader(&app, &headers).await?;
+    let person = scoped_person(&app, &headers).await?;
+    let shown = async |list: Vec<fleetlayer_protocol::link::Handoff>| match &person {
+        Some(who) => handoffs_for(&app, who, list).await,
+        None => list.into_iter().map(|h| serde_json::to_value(h).unwrap_or_default()).collect(),
+    };
     if let Some(since) = &q.since {
         let limit = q.limit.unwrap_or(500).clamp(1, 5000);
         let (handoffs, next) = crate::handoffs::feed(&app.db, DEFAULT_TENANT, since, limit)
             .await
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("since: {e}")))?;
-        return Ok(Json(json!({"handoffs": handoffs, "nextCursor": next})));
+        return Ok(Json(json!({"handoffs": shown(handoffs).await, "nextCursor": next})));
     }
     let handoffs = crate::handoffs::recent(&app.db, DEFAULT_TENANT, q.limit.unwrap_or(200).clamp(1, 1000))
         .await
         .map_err(internal)?;
-    Ok(Json(json!({"handoffs": handoffs})))
+    Ok(Json(json!({"handoffs": shown(handoffs).await})))
 }
 
 /// `GET /v1/handoffs/<id>`: one handoff. Its note (the old session's own words) comes only with the admin token: a
@@ -599,13 +699,19 @@ pub async fn get_summaries(
     headers: HeaderMap,
     axum::extract::Query(q): axum::extract::Query<SummaryQuery>,
 ) -> ApiResult {
-    guard(&app, &headers).await?;
+    guard_reader(&app, &headers).await?;
+    let person = scoped_person(&app, &headers).await?;
     let limit = q.limit.unwrap_or(20).clamp(1, 200);
     if let Some(after) = &q.since {
         let hits = crate::summaries::feed(&app.db, DEFAULT_TENANT, after, q.limit.unwrap_or(500).clamp(1, 5000))
             .await
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("since: {e}")))?;
+        // The cursor moves past what this reader may not see too.
         let next = hits.last().map(|h| h["cursor"].clone()).unwrap_or(json!(after));
+        let hits = match &person {
+            Some(who) => summaries_for(&app, who, hits).await,
+            None => hits,
+        };
         return Ok(Json(json!({"summaries": hits, "nextCursor": next})));
     }
     let hits = if let Some(s) = &q.session {
@@ -616,6 +722,10 @@ pub async fn get_summaries(
         crate::summaries::search(&app.db, DEFAULT_TENANT, q.q.as_deref().unwrap_or_default(), limit).await
     }
     .map_err(internal)?;
+    let hits = match &person {
+        Some(who) => summaries_for(&app, who, hits).await,
+        None => hits,
+    };
     Ok(Json(json!({"summaries": hits})))
 }
 
@@ -626,11 +736,18 @@ pub async fn post_catchup(
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> ApiResult {
-    guard(&app, &headers).await?;
+    guard_reader(&app, &headers).await?;
     let node = db::session_node(&app.db, DEFAULT_TENANT, &id)
         .await
         .map_err(internal)?
         .ok_or((StatusCode::NOT_FOUND, format!("no session {id}")))?;
+    // A read token scoped to a person asks only for sessions they may read (writing one uses the summaries plugin's
+    // model; nothing reaches the session). Refused like an unknown session, so it says nothing about the others.
+    if let Some(who) = scoped_person(&app, &headers).await?
+        && !crate::route::may_read_session(&app, DEFAULT_TENANT, &who, &format!("{id}@{node}"), Some(&id), &node).await
+    {
+        return Err((StatusCode::NOT_FOUND, format!("no session {id}")));
+    }
     let peer = app
         .links
         .peer(DEFAULT_TENANT, &node)
@@ -690,7 +807,7 @@ pub async fn get_readings(
     Query(q): Query<ReadingsQuery>,
 ) -> ApiResult {
     if crate::devices::of(&app, &headers).await?.is_none() {
-        guard(&app, &headers).await?;
+        guard_reader(&app, &headers).await?;
     }
     let kinds: Vec<String> = match q.kind.as_deref().filter(|k| !k.trim().is_empty()) {
         Some(k) => k.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect(),
@@ -820,6 +937,16 @@ async fn reading_viewer(app: &App, headers: &HeaderMap) -> anyhow::Result<Viewer
         Ok(Some(device)) => return Ok(Viewer::Person(device.who())),
         Ok(None) => {}
         Err(_) => return Ok(Viewer::Nobody),
+    }
+    // A read token scoped to a person reads as them, like a delegate request naming them.
+    if scope_of(app, headers).await == Some(Scope::Read)
+        && let Some((Some(owner), _)) = db::read_token_scope(&app.db, bearer_of(headers)).await?
+    {
+        let fleet = app.authz.fleet(&app.db).await?;
+        return Ok(match fleet.tenant(DEFAULT_TENANT).and_then(|t| t.handles.get(&owner).cloned()) {
+            Some(h) => Viewer::Person(format!("person:{h}")),
+            None => Viewer::Nobody,
+        });
     }
     if scope_of(app, headers).await != Some(Scope::Delegate) {
         return Ok(Viewer::Token);

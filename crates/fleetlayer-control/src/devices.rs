@@ -1200,15 +1200,9 @@ mod tests {
         assert_eq!((v["events"].as_array().unwrap().len(), v["next"].as_i64()), (0, Some(hidden)), "{v}");
 
         // Every other read route refuses a scoped read token, and only it.
-        let refused = crate::api::get_handoffs(
-            State(app.clone()),
-            bearer(&scoped),
-            axum::extract::Query(serde_json::from_value(json!({})).unwrap()),
-        )
-        .await
-        .unwrap_err();
+        let refused = crate::api::get_subscriptions(State(app.clone()), bearer(&scoped)).await.unwrap_err();
         assert_eq!(refused.0, StatusCode::FORBIDDEN);
-        assert!(refused.1.contains("reads /v1/fleet and /v1/events only"), "{}", refused.1);
+        assert!(refused.1.contains("reads only /v1/fleet, /v1/events, /v1/summaries"), "{}", refused.1);
         assert!(
             crate::api::get_handoffs(
                 State(app.clone()),
@@ -1306,6 +1300,106 @@ mod tests {
         .await;
         let v = feed(id).await;
         assert_eq!(v["events"][0]["body"]["turn"]["from"], "person:kim");
+    }
+
+    /// A read token scoped to a person also reads summaries, handoffs, readings and catch-ups, each only for what
+    /// that person may read: a summary by its own session ID (not a tab another session shares), a handoff with an
+    /// end they may read (the other blanked), never a note (sc-8668).
+    #[tokio::test]
+    async fn a_scoped_token_reads_summaries_handoffs_and_readings_as_its_person() {
+        use fleetlayer_protocol::summary::{AgentKind, RecordOrigin, SummaryEvent, SummaryPeriod, SummaryRecord};
+        let (app, sam, _device) = sam().await;
+        let scoped = db::add_scoped_token(&app.db, DEFAULT_TENANT, "deck", "read", Some(&sam), None).await.unwrap();
+        let full = db::add_token(&app.db, DEFAULT_TENANT, "full", "read").await.unwrap();
+        let rec = |id: &str, tab: &str, sentence: &str| {
+            let t: jiff::Timestamp = "2026-11-29T10:00:00Z".parse().unwrap();
+            SummaryEvent::Summary(SummaryRecord {
+                session_id: id.into(),
+                agent: AgentKind::Claude,
+                period: SummaryPeriod::Hour("2026-11-29T10".into()),
+                activity_from: t,
+                activity_to: t,
+                written_at: t,
+                sentence: sentence.into(),
+                paragraph: String::new(),
+                page: String::new(),
+                tab: Some(tab.into()),
+                dir: None,
+                origin: RecordOrigin::Node,
+            })
+        };
+        crate::summaries::store(&app.db, DEFAULT_TENANT, "laptop", &rec("s1", "api", "Deployed the api."))
+            .await
+            .unwrap();
+        // On billing, under a tab named like Sam's: still not his.
+        crate::summaries::store(&app.db, DEFAULT_TENANT, "billing", &rec("s2", "api", "Deployed the invoices."))
+            .await
+            .unwrap();
+        let summaries = async |token: &str, q: Value| {
+            let q = axum::extract::Query(serde_json::from_value(q).unwrap());
+            let Json(v) = crate::api::get_summaries(State(app.clone()), bearer(token), q).await.unwrap();
+            v["summaries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["sessionId"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(summaries(&scoped, json!({"q": "Deployed"})).await, ["s1"], "by session ID, not the shared tab");
+        assert_eq!(summaries(&scoped, json!({"since": "0"})).await, ["s1"]);
+        assert_eq!(summaries(&full, json!({"q": "Deployed"})).await.len(), 2);
+
+        for (id, from, to) in [
+            ("h0000000000000001", "api@laptop", "invoices@billing"),
+            ("h0000000000000002", "invoices@billing", "old@billing"),
+        ] {
+            sqlx::query(
+                "INSERT INTO handoffs (tenant, id, from_address, to_address, note, by_address, created_at)
+                 VALUES ('default', ?, ?, ?, 'secret note', ?, ?)",
+            )
+            .bind(id)
+            .bind(from)
+            .bind(to)
+            .bind(from)
+            .bind(db::now_ms())
+            .execute(&app.db)
+            .await
+            .unwrap();
+        }
+        let q = || axum::extract::Query(serde_json::from_value(json!({"since": ""})).unwrap());
+        let Json(v) = crate::api::get_handoffs(State(app.clone()), bearer(&scoped), q()).await.unwrap();
+        let list = v["handoffs"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "never one with both ends hidden: {v}");
+        assert_eq!((list[0]["from"].as_str(), list[0]["to"].as_str()), (Some("api@laptop"), Some("")), "{v}");
+        assert!(list[0].get("note").is_none(), "{v}");
+        let Json(v) = crate::api::get_handoffs(State(app.clone()), bearer(&full), q()).await.unwrap();
+        assert_eq!(v["handoffs"].as_array().unwrap().len(), 2);
+
+        // Readings: from the nodes Sam may read, as a delegate request naming him gets them.
+        for node in ["laptop", "billing"] {
+            sqlx::query("INSERT INTO readings (tenant, kind, key, node, at, data) VALUES ('default', 'capacity.host', ?, ?, ?, '{}')")
+                .bind(node)
+                .bind(node)
+                .bind(db::now_ms())
+                .execute(&app.db)
+                .await
+                .unwrap();
+        }
+        let q = axum::extract::Query(serde_json::from_value(json!({"kind": "capacity.host"})).unwrap());
+        let Json(v) = crate::api::get_readings(State(app.clone()), bearer(&scoped), q).await.unwrap();
+        let nodes: Vec<&str> = v["readings"].as_array().unwrap().iter().map(|r| r["node"].as_str().unwrap()).collect();
+        assert_eq!(nodes, ["laptop"], "{v}");
+
+        // A catch-up of a session Sam can't read is refused like an unknown one.
+        let e = crate::api::post_catchup(State(app.clone()), bearer(&scoped), axum::extract::Path("s2".to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(e.0, StatusCode::NOT_FOUND, "{}", e.1);
+        // One he may read gets past the check (here to a node that isn't linked).
+        let e = crate::api::post_catchup(State(app.clone()), bearer(&scoped), axum::extract::Path("s1".to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{}", e.1);
     }
 
     #[tokio::test]

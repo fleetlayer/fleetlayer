@@ -260,7 +260,9 @@ GET /v1/events?after=4182&channel=alerts,ci&wait=30
   and with `wait` it keeps waiting for one it may see until the deadline; one request reads at most five pages of
   events it may not see, then answers with `next` moved on. A child's notice or a turn that names another session
   names it only if the token's person may read that session. Such a token reads `GET /v1/fleet` (the
-  sessions and nodes Sam may read, as his phone shows them) and `/v1/events`, and every other route refuses it.
+  sessions and nodes Sam may read, as his phone shows them), `/v1/events`, and summaries, handoffs, readings and
+  catch-ups filtered the same way ([Access control](access-control.md#approving-from-a-deck-or-an-inbox)); every other
+  route refuses it.
 - Events are kept 30 days (`event_days:` in `control.yaml`), `session.status` seven at most. A cursor older than
   that just starts at the oldest event still kept. A `dedupeKey` is remembered as long as its event is kept: a
   source that repeats an event after that publishes it again.
