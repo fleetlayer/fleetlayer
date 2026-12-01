@@ -11,7 +11,8 @@ struct FleetlayerApp: App {
 
     init() {
         #if DEBUG
-            if Demo.on { Demo.reset() }
+            // `-fresh`: as just installed, for the UI test of the sign-in screen.
+            if Demo.on || ProcessInfo.processInfo.arguments.contains("-fresh") { Demo.reset() }
         #endif
         _model = State(initialValue: AppModel())
         Place.launch()
@@ -149,6 +150,17 @@ struct ConnectView: View {
                     .listRowBackground(Color.clear)
                 } footer: {
                     if let problem { Text(problem).foregroundStyle(.red).padding(.top, 6) }
+                }
+                if !model.accounts.contains(where: { $0.address == Demo.address }) {
+                    Section {
+                        Button("Look around a demo fleet") {
+                            act { await model.connect(address: Demo.address.absoluteString, token: "demo") }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .disabled(working)
+                    } footer: {
+                        Text("Made-up sessions that stay on this phone.")
+                    }
                 }
                 Section {
                     DisclosureGroup("Device token") {

@@ -1441,6 +1441,22 @@ managers, machines that sleep.
   Refuse button by automation (no UI scripting for an app with no Dock icon), the Mac's sign-in window returning to
   the app, a Developer ID build on another Mac.
 
+- **Publishing an iPhone app from the command line, and what stops the first upload.** Footguns found:
+  - a bundle ID first built with a free personal team stays registered there and "cannot be registered to your
+    development team" anywhere else, with no way to release it from the paid team's side: pick the publishing team
+    before the first build, or take a new bundle ID;
+  - automatic signing archives with the team's wildcard profile, so the explicit App ID may not exist yet: App Store
+    Connect's New App form lists only explicit IDs, register it first;
+  - `xcodebuild -exportArchive` fails with "Copy failed" when a newer rsync (Homebrew's) comes first on `PATH`: run
+    it with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`;
+  - the app needs a privacy manifest (`PrivacyInfo.xcprivacy`) naming each "required reason" API it touches
+    (UserDefaults, file timestamps), and `ITSAppUsesNonExemptEncryption` in its Info.plist or every build waits on
+    an export-compliance question;
+  - a reviewer can't sign in to a self-hosted fleet: the sign-in screen offers a demo fleet served inside the app
+    (an address that can't exist on a network), which is also how someone without a fleet looks around.
+
+  Lives in `apps/mobile/ios` (`project.yml`, `Fleetlayer/Demo.swift`, `Fleetlayer/PrivacyInfo.xcprivacy`).
+
 ## Retrying a queued request without queueing it twice
 
 - **What:** a client that waits in a queue over a connection (here `fleetlayer lease acquire --wait`) retries when the

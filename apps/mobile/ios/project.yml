@@ -24,7 +24,7 @@ targets:
         product: ApproverUI
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.mobile
+        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.app
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"
@@ -36,6 +36,9 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSFaceIDUsageDescription: Unlock Fleetlayer, and approve what your agents ask for.
         INFOPLIST_KEY_NSCameraUsageDescription: Take a picture to send to a session.
+        # Only the system's own encryption (HTTPS, and signatures made by the Secure Enclave).
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         TARGETED_DEVICE_FAMILY: "1"
   FleetlayerUITests:
     type: bundle.ui-testing
@@ -45,7 +48,7 @@ targets:
       - target: Fleetlayer
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.mobile.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.app.uitests
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
 schemes:

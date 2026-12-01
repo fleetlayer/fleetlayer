@@ -233,6 +233,49 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(app.buttons["Add a picture"].exists, "pictures are offered for a node that would refuse them")
     }
 
+    func testSomeoneWithNoFleetCanLookAroundTheDemoFleet() {
+        // As installed from the store: no launch argument, nothing signed in.
+        app.terminate()
+        app.launchArguments = ["-fresh"]
+        app.launch()
+        let demo = app.buttons["Look around a demo fleet"]
+        XCTAssertTrue(demo.waitForExistence(timeout: 10), "the sign-in screen doesn't offer the demo fleet")
+        demo.tap()
+        XCTAssertTrue(app.staticTexts["planning"].waitForExistence(timeout: 15), "the demo fleet's sessions never showed")
+        app.staticTexts["planning"].tap()
+        XCTAssertTrue(text("Answer 150.").waitForExistence(timeout: 10), "its conversation didn't open")
+    }
+
+    /// Pictures of the app for its listing and the website, from the made-up fleet. Runs only when told where to put
+    /// them (`TEST_RUNNER_SHOTS=<folder>`).
+    func testTakesPicturesOfTheApp() throws {
+        guard let folder = ProcessInfo.processInfo.environment["SHOTS"] else { throw XCTSkip("no folder for pictures") }
+        func shot(_ name: String) throws {
+            // A beat for scrolling and transitions to settle.
+            Thread.sleep(forTimeInterval: 1.2)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
+        }
+        try shot("conversation")
+        app.navigationBars.buttons.firstMatch.tap()
+        try shot("sessions")
+        app.tabBars.buttons["Machines"].tap()
+        try shot("machines")
+        app.tabBars.buttons["Usage"].tap()
+        try shot("usage")
+        app.tabBars.buttons["Settings"].tap()
+        app.staticTexts["Approve from this phone"].tap()
+        app.buttons["Set up"].tap()
+        XCTAssertTrue(app.buttons["Remove from this phone"].waitForExistence(timeout: 8))
+        let tab = app.tabBars.buttons["Approvals"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 5))
+        tab.tap()
+        let row = text("release@studio may call")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        XCTAssertTrue(text("For 10 minutes").waitForExistence(timeout: 5))
+        try shot("approval")
+    }
+
     func testThePhoneIsSetUpToApproveAndApprovesWhatAnAgentWaitsOn() {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertFalse(app.tabBars.buttons["Approvals"].exists, "an Approvals tab before the phone can approve anything")
