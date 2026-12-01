@@ -384,6 +384,7 @@ async fn watch(p: Publish, peer: Peer) {
                         secret: true,
                         targets: p.to.iter().map(|n| SyncTarget { node: n.clone() }).collect(),
                         items: read.items.into_values().collect(),
+                        all_targets: None,
                     };
                     match peer
                         .request_within::<_, Value>(ext::method::SYNC_PUBLISH, &publish, Duration::from_secs(90))

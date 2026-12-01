@@ -232,8 +232,9 @@ function renderCodex() {
   if (machines.length === 0) { m.innerHTML = ''; return; }
   const line = (x) => {
     const what = !x.optedIn ? 'not opted in (codex: true), so its own sign-in stays'
-      : x.managed ? `signed in with Codex account ${x.number}${x.ok === false ? ` — failing: ${x.error || ''}` : ''}`
-        : 'opted in, waiting for its account';
+      : x.notAllowed ? `opted in, but the hub doesn't allow it Codex account ${x.account} (codex_accounts in the hub's config)`
+        : x.managed ? `signed in with Codex account ${x.number}${x.ok === false ? ` — failing: ${x.error || ''}` : ''}`
+          : 'opted in, waiting for its account';
     return `<li><span class="node">${esc(x.node)}</span><span>${esc(what)}</span>${x.status ? `<span class="hint">Codex says: ${esc(x.status)}</span>` : ''}</li>`;
   };
   m.innerHTML = `<h3 class="label">Machines</h3><ul>${machines.map(line).join('')}</ul>`;

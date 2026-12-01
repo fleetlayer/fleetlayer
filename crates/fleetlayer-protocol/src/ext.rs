@@ -1277,8 +1277,14 @@ pub struct SyncPublish {
     pub bundle: String,
     pub version: u64,
     pub secret: bool,
+    /// Who this publication goes to.
     pub targets: Vec<SyncTarget>,
     pub items: Vec<SyncItem>,
+    /// Every target the bundle has now, when this publication goes to only some of them (a bundle published to each
+    /// target on its own). Absent: `targets` is the whole set. The node forgets the bundle for any other target: it
+    /// never sends a target dropped from the set its last copy, not even when it comes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_targets: Option<Vec<String>>,
 }
 
 /// `_fleetlayer.dev/sync/apply`

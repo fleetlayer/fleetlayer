@@ -181,25 +181,32 @@ fn subscribed(applies: bool, hub: bool) -> Vec<String> {
     kinds
 }
 
-/// Stop redacting the Codex credential once the hub no longer claims a sign-in here (signed out, or found to be
-/// someone else's). While it still does (a sign-out failed, or whose it is can't be told), it stays redacted.
+const CODEX_SOURCE: &str = "claude-auth-manager-codex";
+
+/// Keep redacting only the Codex credential the hub still claims a sign-in with here (by its digest): none once it's
+/// signed out or found to be someone else's; the live one while a sign-out failed or whose it is can't be told; and
+/// after a rotation, the new one once it's signed in (the old one until then).
 fn unregister_codex_if_released(home: &Path, cfg: &codex::NodeCfg) {
-    if codex::managed(cfg).is_none() {
-        register_codex(home, None);
+    let managed = codex::managed(cfg).map(|m| m.fingerprint);
+    let keep: Vec<fleetlayer_secrets::Secret> = fleetlayer_secrets::registry::read(home, CODEX_SOURCE)
+        .into_iter()
+        .filter(|s| managed.as_deref() == Some(codex::fingerprint(&s.value).as_str()))
+        .take(1)
+        .collect();
+    if let Err(e) = fleetlayer_secrets::registry::register(home, CODEX_SOURCE, &keep) {
+        tracing::warn!("listing the Codex credential in the secrets registry: {e}");
     }
 }
 
-/// List the delivered Codex credential this node signed in with as `codex://account/<n>`, under a source of its own,
-/// so the node redacts it.
-fn register_codex(home: &Path, signed_in: Option<&codex::Delivered>) {
-    let secrets: Vec<fleetlayer_secrets::Secret> = signed_in
-        .map(|d| fleetlayer_secrets::Secret {
-            reference: format!("codex://account/{}", d.number),
-            value: d.secret.clone(),
-        })
-        .into_iter()
-        .collect();
-    if let Err(e) = fleetlayer_secrets::registry::register(home, "claude-auth-manager-codex", &secrets) {
+/// Add a delivered Codex credential to the ones redacted, beside the one signed in now, before signing in with it.
+fn register_incoming_codex(home: &Path, incoming: &codex::Delivered) {
+    let mut secrets = fleetlayer_secrets::registry::read(home, CODEX_SOURCE);
+    secrets.retain(|s| s.value != incoming.secret);
+    secrets.push(fleetlayer_secrets::Secret {
+        reference: format!("codex://account/{}", incoming.number),
+        value: incoming.secret.clone(),
+    });
+    if let Err(e) = fleetlayer_secrets::registry::register(home, CODEX_SOURCE, &secrets) {
         tracing::warn!("listing the Codex credential in the secrets registry: {e}");
     }
 }
@@ -605,7 +612,7 @@ impl Shared {
         let delivered: Vec<codex::Delivered> = serde_json::from_str(&item.content).map_err(RpcError::invalid_params)?;
         // The new credential is redacted from before it's used; the old one only once the hub has let go of it.
         if let Some(mine) = delivered.iter().find(|d| d.number == cfg.account) {
-            register_codex(&home, Some(mine));
+            register_incoming_codex(&home, mine);
         }
         let mut answer = match codex::apply(&cfg, &delivered).await {
             Ok(done) => {
@@ -629,6 +636,8 @@ impl Shared {
             }
             Err(e) => {
                 tracing::error!("signing Codex in: {e}");
+                // Still redacted: whatever the hub's sign-in here is now (the old one, if the new one was refused).
+                unregister_codex_if_released(&home, &cfg);
                 json!({"applied": false, "error": e})
             }
         };
@@ -679,17 +688,85 @@ fn check_codex_source(
     check_source(pins, a, configured)
 }
 
+/// How a publish went for one target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sent {
+    /// It has it.
+    Applied,
+    /// The node sends it again by itself: the target is offline, or waits for the person's approval.
+    Owed,
+    /// Access control refused it: not tried again for an hour.
+    Refused,
+    /// Anything else: tried again next round.
+    Failed,
+}
+
+/// Read a publish's answer for `target`.
+fn sent(answer: &Value, target: &str) -> Sent {
+    let Some(x) = answer["results"].as_array().into_iter().flatten().find(|x| x["target"].as_str() == Some(target))
+    else {
+        return Sent::Failed;
+    };
+    if x["ok"] == true {
+        return Sent::Applied;
+    }
+    let e = x["error"].as_str().unwrap_or_default();
+    if e.contains("is offline") || e.contains("waiting for the person to approve request") {
+        Sent::Owed
+    } else if e.contains("may not") || e.contains("refused request") || e.contains("only with a reason") {
+        Sent::Refused
+    } else {
+        Sent::Failed
+    }
+}
+
+/// The targets a round of Codex bundles goes to: the hub's targets, then those it sent a bundle before that have left
+/// them (`true`: they get an empty one). Together they're the bundle's whole set.
+fn codex_round(current: &[String], known: &std::collections::BTreeSet<String>) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = current.iter().map(|t| (t.clone(), false)).collect();
+    out.extend(known.iter().filter(|t| !current.contains(t)).map(|t| (t.clone(), true)));
+    out
+}
+
+/// How often a target that left the hub's targets is sent its empty bundle again until it has it.
+const LEAVING_EVERY: Duration = Duration::from_secs(1800);
+/// How long a target refused by access control waits before the next try.
+const REFUSED_WAIT: Duration = Duration::from_secs(3600);
+
 /// The hub's Codex bundles: one per target, sealed to it and holding only its own account (none when it didn't opt
 /// in), sent when what that target should hold changes. A target that hasn't said whether it opted in gets nothing.
+///
+/// A target that leaves the hub's targets is sent an empty bundle, so the hub's sign-in comes off it, every half hour
+/// until it has applied it; the hub remembers which targets it sent a Codex bundle (`codex-targets.json` in its
+/// folder), so that holds across restarts. Every publication names the whole set (the targets and those still
+/// leaving), so the node forgets the bundle for anyone else.
 async fn codex_publish_loop(peer: Peer, hub: Arc<hub::Hub>, key: fleetlayer_secrets::sign::BundleKey) {
-    let mut last: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // target -> (what it was last sent, when it may be tried again even if that's unchanged)
+    let mut last: std::collections::HashMap<String, (String, Option<std::time::Instant>)> = Default::default();
+    let known_file = hub.codex_targets_file();
+    let mut known: std::collections::BTreeSet<String> =
+        std::fs::read(&known_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     tokio::time::sleep(Duration::from_secs(5)).await;
     while !peer.is_closed() {
-        for target in hub.targets().to_vec() {
-            let Some(items) = hub.codex_for(&target).await else { continue };
+        let round = codex_round(hub.targets(), &known);
+        let all: Vec<String> = round.iter().map(|(t, _)| t.clone()).collect();
+        let before = known.clone();
+        for (target, gone) in &round {
+            let gone = *gone;
+            let items = if gone {
+                vec![]
+            } else {
+                match hub.codex_for(target).await {
+                    Some(items) => items,
+                    None => continue,
+                }
+            };
             let json = serde_json::to_string(&items).unwrap_or_default();
             let digest = hex::encode(Sha256::digest(json.as_bytes()));
-            if last.get(&target) == Some(&digest) {
+            if let Some((d, again)) = last.get(target)
+                && *d == digest
+                && again.is_none_or(|t| std::time::Instant::now() < t)
+            {
                 continue;
             }
             let version = jiff::Timestamp::now().as_millisecond() as u64;
@@ -699,31 +776,42 @@ async fn codex_publish_loop(peer: Peer, hub: Arc<hub::Hub>, key: fleetlayer_secr
                 secret: true,
                 targets: vec![SyncTarget { node: target.clone() }],
                 items: signed_items(&key, Bundle::Codex, version, json),
+                all_targets: Some(all.clone()),
             };
             match peer.request_within::<_, Value>(ext::method::SYNC_PUBLISH, &p, Duration::from_secs(90)).await {
                 Ok(r) => {
-                    tracing::info!(target = %target, accounts = items.len(), version, results = %r["results"], "published the Codex bundle");
-                    if delivered_or_owed(&r, &target) {
-                        last.insert(target, digest);
+                    let how = sent(&r, target);
+                    tracing::info!(target = %target, accounts = items.len(), leaving = gone, version, outcome = ?how, "published the Codex bundle");
+                    let now = std::time::Instant::now();
+                    match (how, gone) {
+                        // A leaving target has its empty bundle: it's done with.
+                        (Sent::Applied, true) => {
+                            known.remove(target);
+                            last.remove(target);
+                        }
+                        (Sent::Owed, true) => {
+                            last.insert(target.clone(), (digest, Some(now + LEAVING_EVERY)));
+                        }
+                        (Sent::Applied | Sent::Owed, false) => {
+                            known.insert(target.clone());
+                            last.insert(target.clone(), (digest, None));
+                        }
+                        (Sent::Refused, _) => {
+                            last.insert(target.clone(), (digest, Some(now + REFUSED_WAIT)));
+                        }
+                        (Sent::Failed, _) => {}
                     }
                 }
                 Err(e) => tracing::warn!("publishing the Codex bundle to {target}: {e}"),
             }
         }
+        if known != before
+            && let Err(e) = std::fs::write(&known_file, serde_json::to_vec(&known).unwrap_or_default())
+        {
+            tracing::warn!("remembering the Codex bundle's targets: {e}");
+        }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
-}
-
-/// Whether a publish's answer says `target` got it, or that the node sends it again by itself (the target was offline,
-/// or waits for the person's approval): only then is the bundle not published again next round.
-fn delivered_or_owed(answer: &Value, target: &str) -> bool {
-    answer["results"].as_array().into_iter().flatten().any(|x| {
-        x["target"].as_str() == Some(target)
-            && (x["ok"] == true
-                || x["error"].as_str().is_some_and(|e| {
-                    e.contains("is offline") || e.contains("waiting for the person to approve request")
-                }))
-    })
 }
 
 /// The node's Codex rounds: a `codex.account` reading after each bundle and every half hour, and a
@@ -947,6 +1035,7 @@ async fn publish_loop(
                                 secret: true,
                                 targets: targets.iter().map(|n| SyncTarget { node: n.clone() }).collect(),
                                 items: signed_items(&key, bundle, version, json),
+                                all_targets: None,
                             };
                             match peer
                                 .request_within::<_, Value>(ext::method::SYNC_PUBLISH, &p, Duration::from_secs(90))
@@ -1079,6 +1168,78 @@ mod signing_tests {
         // The hub's, from wherever it runs now, is taken; an older version again is not.
         check_codex_source(&pins, &codex(&hub, "server-moved", 5), None).unwrap();
         assert!(check_codex_source(&pins, &codex(&hub, "server-moved", 4), None).is_err(), "a stale copy");
+    }
+
+    /// A target dropped from the hub's targets is still sent an (empty) Codex bundle, and stays in the bundle's set
+    /// until it has it; one the hub never sent a bundle isn't.
+    #[test]
+    fn a_target_that_left_gets_an_empty_codex_bundle() {
+        let known: std::collections::BTreeSet<String> = ["laptop".to_string(), "server".to_string()].into();
+        let round = codex_round(&["server".to_string(), "pi".to_string()], &known);
+        assert_eq!(round, [("server".to_string(), false), ("pi".to_string(), false), ("laptop".to_string(), true)]);
+        assert_eq!(sent(&json!({"results": [{"target": "laptop", "ok": true}]}), "laptop"), Sent::Applied);
+        let offline = json!({"results": [{"target": "laptop", "ok": false, "error": "node laptop is offline; …"}]});
+        assert_eq!(sent(&offline, "laptop"), Sent::Owed);
+        let refused = json!({"results": [{"target": "pi", "ok": false, "error": "-@hub may not sync sync:x@pi"}]});
+        assert_eq!(sent(&refused, "pi"), Sent::Refused);
+        assert_eq!(sent(&json!({"results": []}), "pi"), Sent::Failed);
+    }
+
+    /// A rotation keeps the live credential redacted until the new one is signed in; once the hub lets go, nothing
+    /// stays listed; a refused new one leaves only the live one.
+    #[test]
+    fn a_rotated_codex_credential_stays_redacted_until_the_new_one_is_signed_in() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let cfg = codex::NodeCfg {
+            enabled: true,
+            account: 1,
+            bin: "codex".into(),
+            state: home.join("state"),
+            signal: home.join("signal"),
+            codex_home: home.join(".codex"),
+        };
+        std::fs::create_dir_all(&cfg.state).unwrap();
+        let claim = |secret: &str| {
+            let m = codex::Managed {
+                number: 1,
+                kind: codex::Kind::ApiKey,
+                fingerprint: codex::fingerprint(secret),
+                last4: codex::last4(secret),
+                expires_at: None,
+                applied_at: jiff::Timestamp::now(),
+                undecided: None,
+            };
+            std::fs::write(cfg.state.join("codex-managed.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        };
+        let listed = || -> Vec<String> {
+            fleetlayer_secrets::registry::read(home, CODEX_SOURCE).into_iter().map(|s| s.value).collect()
+        };
+        let (old, new) = ("sk-proj-old-aaaaaaaaaaaaaaaaaaaaaaaa", "sk-proj-new-bbbbbbbbbbbbbbbbbbbbbbbb");
+        let delivered = |secret: &str| codex::Delivered {
+            number: 1,
+            kind: codex::Kind::ApiKey,
+            secret: secret.into(),
+            label: None,
+            expires_at: None,
+        };
+        claim(old);
+        register_incoming_codex(home, &delivered(old));
+        // The new one arrives: both are redacted while it signs in.
+        register_incoming_codex(home, &delivered(new));
+        assert_eq!(listed(), [old, new]);
+        // Refused: only the live one stays.
+        unregister_codex_if_released(home, &cfg);
+        assert_eq!(listed(), [old]);
+        // Signed in with the new one: only that.
+        register_incoming_codex(home, &delivered(new));
+        claim(new);
+        unregister_codex_if_released(home, &cfg);
+        assert_eq!(listed(), [new]);
+        // The hub let go: nothing.
+        std::fs::remove_file(cfg.state.join("codex-managed.json")).unwrap();
+        unregister_codex_if_released(home, &cfg);
+        assert!(listed().is_empty());
     }
 
     /// With `from:` naming the hub's node (as the guide recommends), the tokens are trusted by node, and so is the

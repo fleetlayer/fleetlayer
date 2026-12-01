@@ -778,6 +778,7 @@ async fn share_loop(plugin: Arc<Plugin>, s: Share, home: PathBuf, peer: Peer) {
                                 mode: Some(0o600),
                                 link: None,
                             }],
+                            all_targets: None,
                         };
                         match peer
                             .request_within::<_, Value>(ext::method::SYNC_PUBLISH, &publish, Duration::from_secs(90))
@@ -1004,6 +1005,7 @@ async fn browser_loop(plugin: Arc<Plugin>, s: Share, peer: Peer) {
                     mode: Some(0o600),
                     link: None,
                 }],
+                all_targets: None,
             };
             match peer.request_within::<_, Value>(ext::method::SYNC_PUBLISH, &publish, Duration::from_secs(90)).await {
                 Ok(_) => {

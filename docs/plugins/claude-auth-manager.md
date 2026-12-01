@@ -171,7 +171,7 @@ The settings refuse unknown keys. Besides the ones above:
 | `claude` | `claude` on the `PATH`, then the usual install places | Node: the Claude Code binary for the token checks |
 | `from` | the first node that sent a bundle, remembered | Node: the hub's node, the only one whose tokens it applies |
 | `codex` | `false` | Node: let the hub sign this machine's Codex in ([Codex sign-ins](#codex-sign-ins)) |
-| `codex_accounts` | each target may have account 1 | Hub: which Codex accounts each target may have, by node (`server: [1, 2]`) |
+| `codex_accounts` | none | Hub: which Codex accounts each target may have, by node (`server: [1, 2]`); a target not named gets none |
 | `codex_account` | `1` | Node: the hub's Codex account this machine uses |
 | `codex_bin` | `codex` on the `PATH`, then the usual install places | Node: the Codex binary |
 | `tokens_file` | `tokens.json` in `hub.dir` | Hub: the tokens bundle it publishes |
@@ -231,9 +231,13 @@ The settings refuse unknown keys. Besides the ones above:
 The hub keeps Codex sign-ins beside the Claude accounts, numbered on their own, and sends them sealed the same way, in a
 second signed bundle, `claude-auth-manager/codex`: one per target, holding only the account that machine uses, and
 nothing for a machine that didn't opt in, so no machine holds another's credential. The hub decides which accounts
-each target may have (`codex_accounts:` in its config, by node: `server: [1, 2]`; a target not named may have
-account 1 only); a machine asking for another gets none. A target gets none until its
-`codex.account` reading has said whether it opted in and which account it wants. Only two kinds can go to many
+each target may have (`codex_accounts:` in its config, by node: `server: [1, 2]`); a target not named there gets no
+Codex sign-in at all, so a machine that's a target only for Claude tokens can't take one by opting in. A machine asking
+for an account it isn't allowed gets none, and the page lists it as "opted in, but the hub doesn't allow it". A target
+gets none until its `codex.account` reading has said whether it opted in and which account it wants. A target that
+leaves the hub's targets is sent an empty bundle, every half hour until it has applied it, so the hub's sign-in comes
+off it (the hub remembers which targets it sent one, in `codex-targets.json`); a target refused by access control is
+tried again an hour later, not every round. Only two kinds can go to many
 machines at once, since neither refreshes:
 
 - **An OpenAI API key** (`sk-…`, from platform.openai.com), billed per token. It doesn't expire.
@@ -261,11 +265,13 @@ every machine is being tested.
   `auth.json` or the keyring), and remembers what it signed in with in `codex-managed.json` beside its other state
   (a digest of the secret, never the secret). The same credential again changes nothing. When the account leaves
   the bundle, the node's secrets window ends (`sync/forget`), or `codex: true` is turned off, it signs out with
-  `codex logout`, but only while Codex is still signed in with what the hub gave it: the hub's credential found in
-  `auth.json` (by its digest). Another API key there, a ChatGPT sign-in, or no sign-in at all is the person's: left
-  alone, and the hub's claim dropped. When it can't be told (a credential in the keyring), nothing is signed out and
-  the claim stays, with `undecided` in the `codex.account` reading saying so; sign out by hand. The credential stays
-  redacted for as long as the claim does. The secret is listed in the node's secrets registry as `codex://account/<n>`, so it's redacted.
+  `codex logout`, but only while Codex is still signed in with what the hub gave it: the hub's credential (by its
+  digest) in the field `auth.json`'s `auth_mode` says Codex uses (`OPENAI_API_KEY` for an API key). Another API key,
+  a ChatGPT sign-in, or no sign-in at all is the person's: left alone, and the hub's claim dropped. When it can't be
+  told (Codex set to keep sign-ins in the keyring, where a left-over `auth.json` says nothing), nothing is signed out
+  and the claim stays, with `undecided` in the `codex.account` reading saying so; sign out by hand. The credential is
+  listed in the node's secrets registry as `codex://account/<n>`, so it's redacted, for as long as the claim lasts;
+  while a new one signs in, both are, and a refused new one leaves only the live one.
 - **Codex's daemon reads its sign-in only when it starts**, so after a change the node touches
   `~/.local/state/fleetlayer/codex-signin-changed`, and Codex's harness plugin restarts the daemon: at once when no
   thread is working or waiting on the person, else once none is, with "its daemon restarts once no thread is working"
@@ -295,7 +301,8 @@ And on the hub, which accounts each machine may have:
       role: hub
       targets: [laptop, server]
       codex_accounts:
-        server: [1, 2]     # the laptop isn't named: account 1 only
+        server: [1, 2]     # the server may have account 1 or 2
+        laptop: [1]        # a target not named gets no Codex sign-in
 ```
 
 ## Signing in headless

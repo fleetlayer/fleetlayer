@@ -140,12 +140,21 @@ fn backoff(tries: u32) -> Duration {
 }
 
 impl Sync {
-    /// Keep a publication as the latest for each of its targets.
+    /// Keep a publication as the latest for each of its targets, and forget the bundle for every target outside its
+    /// set (`all_targets`, else `targets`): a target dropped from it never gets its old copy, not when it comes back
+    /// and not on a retry.
     async fn remember(&self, p: &SyncPublish) {
+        let set: Vec<&str> = match &p.all_targets {
+            Some(all) => all.iter().map(String::as_str).collect(),
+            None => p.targets.iter().map(|t| t.node.as_str()).collect(),
+        };
         let mut last = self.last.lock().await;
+        last.retain(|(b, t), _| b != &p.bundle || set.contains(&t.as_str()));
         for t in &p.targets {
             last.insert((p.bundle.clone(), t.node.clone()), p.clone());
         }
+        drop(last);
+        self.deliveries.lock().await.retain(|(b, t), _| b != &p.bundle || set.contains(&t.as_str()));
     }
 
     /// The latest publication of `bundle` to `target`, if it has one.
@@ -589,6 +598,8 @@ mod tests {
             secret: true,
             targets: vec![ext::SyncTarget { node: target.into() }],
             items: vec![SyncItem::text("codex.json", item)],
+            // Published to each target on its own: the set is both.
+            all_targets: Some(vec!["laptop".into(), "server".into()]),
         };
         s.remember(&p("laptop", 1, "[]")).await;
         s.remember(&p("server", 2, "[server's]")).await;
@@ -601,6 +612,19 @@ mod tests {
         both.targets.push(ext::SyncTarget { node: "server".into() });
         s.remember(&both).await;
         assert_eq!(s.last_for("claude-auth-manager/codex", "server").await.unwrap().version, 3);
+        // A target dropped from the set: nothing kept for it, nothing owed to it.
+        s.record("claude-auth-manager/codex", 3, &[("laptop".into(), Got::Approval("ap_1".into()))]).await;
+        let mut only_server = p("server", 4, "[server's]");
+        only_server.all_targets = Some(vec!["server".into()]);
+        s.remember(&only_server).await;
+        assert!(s.last_for("claude-auth-manager/codex", "laptop").await.is_none());
+        assert!(s.due(Instant::now() + Duration::from_secs(7200)).await.is_empty(), "no retry for a dropped target");
+        // A plugin that publishes to nobody drops everything for that bundle.
+        let mut nobody = p("server", 5, "[]");
+        nobody.targets.clear();
+        nobody.all_targets = None;
+        s.remember(&nobody).await;
+        assert!(s.last_for("claude-auth-manager/codex", "server").await.is_none());
     }
 
     #[test]

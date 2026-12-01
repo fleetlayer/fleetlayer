@@ -57,6 +57,18 @@ pub fn register(home: &Path, source: &str, secrets: &[Secret]) -> std::io::Resul
     crate::write::atomic(&path, &serde_json::to_string(&f).map_err(std::io::Error::other)?)
 }
 
+/// One source's secrets as registered now (none when it has no file, or it can't be read).
+pub fn read(home: &Path, source: &str) -> Vec<Secret> {
+    if !source_ok(source) {
+        return vec![];
+    }
+    std::fs::read(dir(home).join(format!("{source}.json")))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<File>(&b).ok())
+        .map(|f| f.secrets)
+        .unwrap_or_default()
+}
+
 /// Every source's secrets, and a line for each file that couldn't be read.
 pub fn load(home: &Path) -> (Vec<Secret>, Vec<String>) {
     let mut out = vec![];

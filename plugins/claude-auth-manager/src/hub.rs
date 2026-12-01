@@ -99,7 +99,7 @@ pub struct HubConfig {
     pub heartbeat: Option<Heartbeat>,
     /// The nodes the hub sends to: the only ones whose Codex readings it takes.
     pub targets: Vec<String>,
-    /// Which Codex accounts each target may have (`codex_accounts`); a target not named may have account 1.
+    /// Which Codex accounts each target may have (`codex_accounts`); a target not named may have none.
     pub codex_accounts: BTreeMap<String, Vec<u32>>,
 }
 
@@ -510,13 +510,19 @@ impl Hub {
     /// when it didn't, None while it hasn't said (then nothing is sent).
     pub async fn codex_for(&self, node: &str) -> Option<Vec<crate::codex::Delivered>> {
         let said = self.codex_seen.lock().await.get(node).cloned();
-        let allowed = self.cfg.codex_accounts.get(node).cloned().unwrap_or_else(|| vec![1]);
+        // Only what the hub's config allows it: a target not named in `codex_accounts` gets no Codex sign-in at all.
+        let allowed = self.cfg.codex_accounts.get(node).cloned().unwrap_or_default();
         let store = self.store.lock().await;
         crate::codex::for_node(&store.codex, &allowed, said.as_ref(), Timestamp::now())
     }
 
     pub fn targets(&self) -> &[String] {
         &self.cfg.targets
+    }
+
+    /// Which targets the hub has sent a Codex bundle (so one that leaves the targets is sent an empty one).
+    pub fn codex_targets_file(&self) -> PathBuf {
+        self.cfg.dir.join("codex-targets.json")
     }
 
     /// A Codex account from the page: its kind, the pasted secret (checked, never echoed), a name for it and, for an
@@ -989,8 +995,11 @@ impl Hub {
             .map(|(node, s)| {
                 let h = health.get(node);
                 let text = |v: &Value| v.as_str().map(crate::codex::clean);
+                let allowed = self.cfg.codex_accounts.get(node).cloned().unwrap_or_default();
+                let wants = s["account"].as_u64().and_then(|n| u32::try_from(n).ok());
                 json!({"node": node, "optedIn": s["optedIn"], "managed": s["managed"], "number": s["number"],
-                    "account": s["account"], "status": text(&s["status"]), "ok": h.map(|h| h["ok"].clone()),
+                    "account": s["account"], "allowed": allowed,
+                    "notAllowed": s["optedIn"] == true && wants.is_some_and(|w| !allowed.contains(&w)), "status": text(&s["status"]), "ok": h.map(|h| h["ok"].clone()),
                     "error": h.and_then(|h| text(&h["error"])), "at": s["at"]})
             })
             .collect();
@@ -1979,8 +1988,12 @@ mod tests {
         let laptop = |data: Value| reading(account, "laptop", data);
         hub.take_codex_reading(&laptop(json!({"optedIn": true, "account": 2, "managed": false}))).await;
         assert_eq!(hub.codex_for("laptop").await, Some(vec![]));
+        // Not named in codex_accounts: no Codex sign-in at all, whatever it asks for, and the page says why.
         hub.take_codex_reading(&laptop(json!({"optedIn": true, "account": 1, "managed": false}))).await;
-        assert_eq!(hub.codex_for("laptop").await.unwrap()[0].number, 1, "account 1 by default");
+        assert_eq!(hub.codex_for("laptop").await, Some(vec![]), "nothing by default");
+        let st = hub.state_json().await;
+        let row = st["codexMachines"].as_array().unwrap().iter().find(|m| m["node"] == "laptop").unwrap().clone();
+        assert_eq!(row["notAllowed"], true, "{row}");
         hub.take_codex_reading(&laptop(json!({"optedIn": false, "managed": false}))).await;
         hub.take_codex_reading(&reading(
             crate::codex::HEALTH_KIND,

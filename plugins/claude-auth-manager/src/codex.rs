@@ -363,18 +363,40 @@ async fn login_status(bin: &str) -> String {
 /// sign-in at all is not; anything else (a credential in the keyring, a form not recognised) is unknown. Never guessed
 /// from `codex login status`'s wording, which changes between versions.
 async fn whose(cfg: &NodeCfg, m: &Managed) -> Whose {
-    let auth: Option<Value> =
-        std::fs::read(cfg.codex_home.join("auth.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    // Codex set to keep sign-ins in the keyring: an `auth.json` beside it is left over, and says nothing.
+    let config = std::fs::read_to_string(cfg.codex_home.join("config.toml")).unwrap_or_default();
+    let keyring = config.lines().any(|l| {
+        let l = l.split('#').next().unwrap_or_default().replace(' ', "");
+        l == "cli_auth_credentials_store=\"keyring\""
+    });
+    let auth: Option<Value> = if keyring {
+        None
+    } else {
+        std::fs::read(cfg.codex_home.join("auth.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    };
     if let Some(a) = &auth {
-        let mut all = vec![];
-        strings(a, &mut all);
-        if all.iter().any(|s| fingerprint(s) == m.fingerprint) {
-            return Whose::Ours;
-        }
-        let key = a["OPENAI_API_KEY"].as_str().is_some_and(|k| !k.is_empty());
+        let key = a["OPENAI_API_KEY"].as_str().filter(|k| !k.is_empty());
         let chatgpt = a["tokens"]["access_token"].as_str().is_some_and(|t| !t.is_empty());
-        if key || chatgpt {
-            return Whose::NotOurs;
+        // The field Codex signs in with, by its mode: never a stale value elsewhere in the file.
+        match a["auth_mode"].as_str() {
+            Some("apikey") => {
+                return if key.is_some_and(|k| fingerprint(k) == m.fingerprint) { Whose::Ours } else { Whose::NotOurs };
+            }
+            // A ChatGPT sign-in, which the hub never makes.
+            Some(mode) if mode.starts_with("chatgpt") => return Whose::NotOurs,
+            _ if chatgpt => return Whose::NotOurs,
+            None if key.is_some() => {
+                return if key.is_some_and(|k| fingerprint(k) == m.fingerprint) { Whose::Ours } else { Whose::NotOurs };
+            }
+            // Another mode (an access token's agent identity, whose field isn't documented): the hub's credential
+            // in it is ours; anything else can't be told.
+            _ => {
+                let mut all = vec![];
+                strings(a, &mut all);
+                if all.iter().any(|s| fingerprint(s) == m.fingerprint) {
+                    return Whose::Ours;
+                }
+            }
         }
     }
     if login_status(&cfg.bin).await.starts_with("Not logged in") {
@@ -722,6 +744,16 @@ mod tests {
             assert!(!runs(d.path()).contains("logout"), "{}", runs(d.path()));
             assert!(managed(&on).is_none(), "the hub no longer claims it");
         }
+        // The hub's key left over in the file, beside a ChatGPT sign-in made by hand: Codex uses the ChatGPT one.
+        apply(&on, &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap();
+        auth(d.path(), json!({"auth_mode": "chatgpt", "OPENAI_API_KEY": KEY, "tokens": {"access_token": "chatgpt"}}));
+        assert_eq!(forget(&on).await.unwrap(), Left::Theirs);
+        // Codex keeps sign-ins in the keyring: auth.json, even holding the hub's key, says nothing.
+        apply(&on, &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap();
+        auth(d.path(), json!({"auth_mode": "apikey", "OPENAI_API_KEY": KEY}));
+        std::fs::write(d.path().join("codex-home/config.toml"), "cli_auth_credentials_store = \"keyring\"\n").unwrap();
+        assert_eq!(forget(&on).await.unwrap(), Left::Undecided);
+        std::fs::remove_file(d.path().join("codex-home/config.toml")).unwrap();
         // Can't tell (no auth.json: the keyring), and Codex says it's signed in: kept, and said.
         apply(&on, &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap();
         std::fs::remove_file(d.path().join("codex-home/auth.json")).unwrap();

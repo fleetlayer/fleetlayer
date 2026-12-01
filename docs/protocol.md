@@ -1162,6 +1162,10 @@ A `sync_source` plugin publishes through its node:
 ```
 
 - `bundle` is namespaced by the publishing plugin; only that plugin may publish to it.
+- A bundle can go to each target on its own, with items for that target alone (`targets` naming one), and then
+  `all_targets` names the bundle's whole set now. The node keeps the latest publication for each target, and forgets
+  the bundle for any target outside the set (`all_targets`, else `targets`): one dropped from it never gets its old
+  copy, not on a retry and not when it comes back.
 - `version` only goes up; a target ignores anything older than what it applied.
 - Every bundle is **secret** for now (`secret: true`; the node refuses anything else): the publishing node seals the
   items to each target node's public key (one age file per target) before anything leaves the machine. The control

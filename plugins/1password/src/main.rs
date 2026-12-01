@@ -823,6 +823,7 @@ async fn publish(peer: &Peer, node: &str, version: u64, body: &Body) -> Result<b
             mode: Some(0o600),
             link: None,
         }],
+        all_targets: None,
     };
     let r: Value = peer
         .request_within(ext::method::SYNC_PUBLISH, &publish, Duration::from_secs(90))

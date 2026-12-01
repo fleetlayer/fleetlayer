@@ -40,7 +40,8 @@ Most releases need only the installer or a node's own update. These need more, o
   ([Events](events.md#people-mentions-and-shares), [Slack](plugins/slack.md#telling-people-of-mentions-and-shares))
 - **Codex sign-ins in the Claude hub.** The hub's page now takes Codex accounts too: an OpenAI API key, or a Codex
   access token (ChatGPT Business and Enterprise). It sends them sealed, like the Claude tokens, to the machines whose
-  claude-auth-manager config says `codex: true` (`codex_account` picks which), which sign Codex in with it, and shows
+  claude-auth-manager config says `codex: true` (`codex_account` picks which, among those the hub's `codex_accounts`
+  allows it), which sign Codex in with it, and shows
   which machine uses which and whether it works (`codex.account`, `codex.token_health`). Codex's daemon restarts for
   the new sign-in once no thread is working. A ChatGPT Plus or Pro sign-in can't be shared between machines, so it
   stays a sign-in by hand on each. ([Codex sign-ins](plugins/claude-auth-manager.md#codex-sign-ins))
