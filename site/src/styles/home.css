@@ -1133,15 +1133,14 @@ main > section {
   border: var(--rule-hair) solid var(--color-rule);
   border-radius: var(--radius-lg);
   color: var(--color-ink-2);
+}
+.card h3 a {
+  color: var(--color-ink);
   text-decoration: none;
-  transition: border-color var(--dur-base) var(--ease-out);
 }
-.card:hover {
-  border-color: var(--color-accent);
-}
-.card:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 3px;
+.card h3 a:hover {
+  color: var(--color-accent);
+  text-decoration: underline;
 }
 .card .vignette {
   margin: 0 0 var(--space-md);
