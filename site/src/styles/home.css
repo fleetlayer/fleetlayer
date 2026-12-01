@@ -554,6 +554,9 @@ main > section {
 .phone-band__copy p.phone-band__note {
   font-size: var(--text-sm);
 }
+.phone-band__copy p.phone-band__note--next {
+  margin-top: var(--space-2xs);
+}
 .phone-band a:not(.btn) {
   color: var(--color-accent-on-graphite);
 }
