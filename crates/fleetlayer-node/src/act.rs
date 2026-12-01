@@ -2400,6 +2400,8 @@ pub async fn screen_tick(node: &Node, session: &Session, peer: &fleetlayer_plugi
     // Written only over the prompt this read started from: one cleared or replaced meanwhile isn't brought back.
     let expected = now.map(|p| p.id.clone());
     match read_dialog(&text) {
+        // The dialog just answered, still drawn while Claude Code takes the keys: not a new prompt.
+        Some(d) if now.is_none() && node.registry.just_answered(&session.session_id, &d.id) => {}
         Some(d) => {
             w.missed = 0;
             // The same showing while it stays on screen with its prompt; a new one when it shows again.
@@ -3520,6 +3522,20 @@ mod live_tests {
             .await;
     }
 
+    /// The dialog just answered stays drawn a moment while Claude Code takes the keys: the screen reading doesn't
+    /// raise it again as a new prompt (seen on 0.4.22: a "done" session showing the answered dialog's next showing).
+    #[tokio::test]
+    async fn the_dialog_just_answered_isnt_raised_again() {
+        let (node, _fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
+        let mut w = ScreenWatch::default();
+        tick(&node, &peer, &mut w).await;
+        let first = prompt_now(&node).await.unwrap();
+        let s = node.registry.get("s1").await.unwrap();
+        answer(&node, &peer, &s, &first.id, &[PromptAnswer { pick: Some(1), ..Default::default() }]).await.unwrap();
+        tick(&node, &peer, &mut w).await;
+        assert_eq!(prompt_now(&node).await, None, "still drawn right after the answer: not a new prompt");
+    }
+
     /// No, then the same command asked again at once: the answer ended the first prompt, so the retry is a new prompt
     /// with a new id, and a late answer meant for the first is refused, never pressed in the retry.
     #[tokio::test]
@@ -3531,10 +3547,22 @@ mod live_tests {
         let s = node.registry.get("s1").await.unwrap();
         answer(&node, &peer, &s, &first.id, &[PromptAnswer { pick: Some(3), ..Default::default() }]).await.unwrap();
         assert_eq!(prompt_now(&node).await, None, "answered: it ends");
-        // The retry draws the identical dialog before any read saw it gone.
+        // The retry draws the identical dialog before any read saw it gone. Within the grace the screen reading takes
+        // it for the one answered; the retry's own notification raises it, and it's bound to a new showing.
+        tick(&node, &peer, &mut w).await;
+        assert_eq!(prompt_now(&node).await, None);
+        let retry_hook = BlockedPrompt {
+            id: "toolu_retry".into(),
+            source: "hook".into(),
+            tool_use_id: Some("toolu_retry".into()),
+            tool: Some(ext::PromptTool { name: "Bash".into(), input: json!({"command": "touch sub-probe.txt"}) }),
+            options: vec![],
+            ..first.clone()
+        };
+        set(&node, SessionMeta { prompt: Some(Some(retry_hook)), ..Default::default() }).await;
         tick(&node, &peer, &mut w).await;
         let retry = prompt_now(&node).await.unwrap();
-        assert_ne!(retry.id, first.id);
+        assert!(retry.id.starts_with(SCREEN_ID) && retry.id != first.id, "{}", retry.id);
         let s = node.registry.get("s1").await.unwrap();
         let late = answer(&node, &peer, &s, &first.id, &[PromptAnswer { pick: Some(1), ..Default::default() }]).await;
         assert_eq!(late.unwrap_err().code, code::PROMPT_GONE);

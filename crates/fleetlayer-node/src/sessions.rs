@@ -115,7 +115,13 @@ pub struct Registry {
     /// Per session, the latest permission prompts that ended here (answered, or cleared or taken over by the screen
     /// reading), by id and tool call: a harness plugin that still lists one doesn't bring it back.
     done_prompts: std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<String>>>,
+    /// Per session, the dialog the node last answered (its `act::Dialog` id) and when: it stays drawn a moment after
+    /// the keys go in, and isn't a new prompt then.
+    answered: std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
 }
+
+/// How long after an answer the same dialog still on screen is taken for the one answered, not a new showing.
+const ANSWER_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How many ended prompts are remembered per session.
 const DONE_PROMPTS: usize = 32;
@@ -146,6 +152,7 @@ impl Default for Registry {
             starting: Default::default(),
             caps: Default::default(),
             done_prompts: Default::default(),
+            answered: Default::default(),
         }
     }
 }
@@ -771,10 +778,22 @@ impl Registry {
         let Some(s) = sessions.get_mut(session_id) else { return };
         let Some(now) = s.meta.blocked_prompt().filter(|p| p.id == prompt_id).cloned() else { return };
         self.end_prompt(session_id, &now);
+        if let Some((dialog, _)) = now.id.rsplit_once('-').filter(|_| now.id.starts_with(crate::act::SCREEN_ID)) {
+            let mut a = self.answered.lock().expect("answered");
+            a.retain(|_, (_, at)| at.elapsed() < ANSWER_GRACE);
+            a.insert(session_id.to_string(), (dialog.to_string(), std::time::Instant::now()));
+        }
         s.meta.prompt = Some(None);
         let session = Box::new(s.clone());
         drop(sessions);
         self.emit(Change::Updated { session });
+    }
+
+    /// Whether the node answered dialog `dialog` (an `act::Dialog` id) of session `session_id` a moment ago: still on
+    /// screen then, it's the one answered on its way out, not a new prompt.
+    pub fn just_answered(&self, session_id: &str, dialog: &str) -> bool {
+        let a = self.answered.lock().expect("answered");
+        a.get(session_id).is_some_and(|(d, at)| d == dialog && at.elapsed() < ANSWER_GRACE)
     }
 
     /// The screen no longer shows session `session_id`'s screen prompt: cleared, if it's still `expected` and still
