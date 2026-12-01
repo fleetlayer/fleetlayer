@@ -67,6 +67,38 @@ The control plane keeps this text as it is, readable to whoever runs it, like yo
 A node still behind an hour after a version was set, while it's online, shows on the control plane's `/healthz` with
 the reason (a node too old to write instructions says so: update it).
 
+### Proposing a change
+
+Agents propose changes rather than edit anything: `fleetlayer instructions show` gives what applies on their node, and
+`fleetlayer instructions propose --file new.md --why "…"` sends the whole new text of one part (`everyone`, or
+`--part node:<their node>`). You approve or refuse it as you do other requests that need you, with Touch ID or Face ID
+on an approver device, or your passkey: never with a click or a token alone, since the text goes to every agent. The
+request shows:
+
+- a banner first when the agent reads outside data (email, webhooks, other people's text);
+- who proposed it, the part, the version it was written against, and every agent who will read it;
+- the agent's reason, labelled as its own words;
+- the change as a diff and the new text in full, built by the control plane from the stored texts.
+
+Approving applies exactly that text as the next version, unless the part changed after the agent read it: then nothing
+applies, and the agent is told to propose again against the new text. Only one of the tenant's admins can approve one.
+The agent hears the outcome either way. `fleetlayer-control instructions proposals` lists what's waiting (`--all` for
+every one, with what came of it).
+
+Limits: an agent proposes for `everyone` or its own node only; a newer proposal from it for the same part replaces its
+older one; ten a day per agent and twenty waiting in all; a proposal nobody decides lapses after 7 days.
+
+**Agents that read outside data can't propose** unless you allow them, since text they read could be asking them to.
+Allow one deliberately, by pattern:
+
+```sh
+fleetlayer-control instructions proposers allow 'inbox@mail-agent'   # or a policy term: role:triage
+fleetlayer-control instructions proposers list
+fleetlayer-control instructions proposers remove 'inbox@mail-agent'
+```
+
+Their proposals still carry the outside-data banner.
+
 **With file sync instead.** If you'd rather keep the shared instructions in a folder you edit by hand, sealed so the
 control plane can't read them, publish them with file sync ([Keep notes, skills and instructions the same on every
 machine](sync.md#2-skills-and-instructions-one-way-from-one-source)) and import them yourself, as section 1 shows.

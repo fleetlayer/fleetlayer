@@ -155,6 +155,10 @@ Anything a node checks with the control plane can wait for you. Plugins and acti
   ([Run approved commands on another machine](guides/shared-commands.md)).
 - **Role windows, session starts, messages and sync** follow the policy's `ask:` rules
   ([Access control](access-control.md)).
+- **Fleet instructions an agent proposes** are always strong: approved only with Touch ID, Face ID or a passkey, by one
+  of the tenant's admins, never from a token or the command line. The request shows what the control plane built from
+  the stored texts (the diff, the new text in full, the agent's reason as its own words, and a banner when the agent
+  reads outside data), and a device signs exactly that ([Proposing a change](guides/agent-instructions.md#proposing-a-change)).
 
 Each request is an `access.ask` event on the `access` channel, with the request's ID, access control's line, who
 asked, the verb, the target and the agent's detail (marked as outside data). Each answer is an `access.decided`

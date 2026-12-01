@@ -61,6 +61,11 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // Hits only in sessions the caller may read without asking (`route::search_transcripts`).
     (m::TRANSCRIPT_SEARCH, Some("read")),
     (m::TRANSCRIPT_SEARCH_ALL, Some("read")),
+    // Only the parts that apply to the asking node, which its agents already read from their files.
+    (m::INSTRUCTIONS_SHOW, None),
+    // Decided in `proposals::propose`: a session of the asking node, for `everyone` or its own node's part, and one
+    // whose messages are outside data only when a person allowed it; then it's only a request the person approves.
+    (m::INSTRUCTIONS_PROPOSE, None),
     (m::SYNC_PUBLISH, Some("sync")),
     // Only drops what the node itself owes: nothing to authorise beyond its own link.
     (m::SYNC_DROPPED, None),
@@ -2371,6 +2376,8 @@ mod tests {
             m::TRANSCRIPT_READ,
             m::TRANSCRIPT_SEARCH,
             m::TRANSCRIPT_SEARCH_ALL,
+            m::INSTRUCTIONS_SHOW,
+            m::INSTRUCTIONS_PROPOSE,
             m::SYNC_PUBLISH,
             m::SYNC_DROPPED,
             m::READINGS,

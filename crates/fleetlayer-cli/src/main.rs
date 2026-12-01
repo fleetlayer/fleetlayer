@@ -297,6 +297,38 @@ enum Command {
         #[command(subcommand)]
         command: RoleCommand,
     },
+    /// The fleet's instructions, which every agent reads: what applies here, and proposing a change a person approves.
+    Instructions {
+        #[command(subcommand)]
+        command: InstructionsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum InstructionsCommand {
+    /// The parts that apply to this node (`everyone`, `node:<this node>`), each with its text and the version it last
+    /// changed in.
+    Show {
+        /// Only this part.
+        #[arg(long)]
+        part: Option<String>,
+    },
+    /// Propose the whole new text of one part. A person approves it with Touch ID, Face ID or their passkey, and this
+    /// session is told what came of it.
+    Propose {
+        /// The new text (`-`: stdin): the part as it should read, in full.
+        #[arg(long)]
+        file: PathBuf,
+        /// `everyone` or `node:<this node>`.
+        #[arg(long, default_value = "everyone")]
+        part: String,
+        /// Why, for the person deciding.
+        #[arg(long)]
+        why: String,
+        /// The part's version you wrote against (from `show`): the current one when left out.
+        #[arg(long)]
+        base: Option<i64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2330,6 +2362,44 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             for l in lines {
                 println!("{l}");
+            }
+        }
+        Command::Instructions { command: InstructionsCommand::Show { part } } => {
+            let v: Value = peer.request("node/instructions_show", &json!({})).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            for p in v["parts"].as_array().cloned().unwrap_or_default() {
+                if part.as_deref().is_some_and(|w| p["part"] != w) {
+                    continue;
+                }
+                let text = p["text"].as_str().unwrap_or("");
+                println!("== {} (version {}) ==", p["part"].as_str().unwrap_or("?"), p["version"]);
+                println!("{}\n", if text.is_empty() { "(nothing yet)" } else { text });
+            }
+        }
+        Command::Instructions { command: InstructionsCommand::Propose { file, part, why, base } } => {
+            let text = if file.as_os_str() == "-" {
+                std::io::read_to_string(std::io::stdin())?
+            } else {
+                std::fs::read_to_string(&file).map_err(|e| anyhow::anyhow!("reading {}: {e}", file.display()))?
+            };
+            let v: Value = peer
+                .request(
+                    "node/instructions_propose",
+                    &json!({"caller": caller(), "part": part, "text": text, "why": why, "base": base}),
+                )
+                .await?;
+            if cli.json {
+                println!("{v}");
+            } else {
+                println!(
+                    "Proposed ({}): a person approves it with Touch ID, Face ID or their passkey (request {}). You're \
+                     told what comes of it.",
+                    v["proposal"].as_str().unwrap_or("?"),
+                    v["approval"].as_str().unwrap_or("?")
+                );
             }
         }
         Command::Watches => {

@@ -130,6 +130,23 @@ async fn file(
     file_with_id(app, tenant, &id, who, verb, target, hold_ms, detail, strong).await
 }
 
+/// File a request that only the person's Touch ID, Face ID or passkey approves (`strong`), whatever the policy says, with
+/// `detail` as what they're shown. Answers its ID.
+pub async fn file_strong(
+    app: &App,
+    tenant: &str,
+    who: &str,
+    verb: &str,
+    target: &str,
+    hold_ms: i64,
+    detail: &str,
+) -> anyhow::Result<String> {
+    match file(app, tenant, who, verb, target, hold_ms, Some(detail), true).await? {
+        Status::Pending(id) => Ok(id),
+        _ => anyhow::bail!("a new request wasn't filed as pending"),
+    }
+}
+
 /// File a request with an ID chosen beforehand (an approver key's enrolment keeps it), and announce it. Always files:
 /// for requests that need the person whatever the policy says.
 #[allow(clippy::too_many_arguments)]

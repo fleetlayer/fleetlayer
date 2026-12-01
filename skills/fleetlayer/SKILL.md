@@ -592,8 +592,21 @@ here is overwritten by the next sync: to change one, ask a session on the source
 
 The fleet's instructions (`~/.claude/fleetlayer.md`, `~/.gemini/fleetlayer.md`, or the block marked "fleetlayer
 instructions" in `~/.codex/AGENTS.md`) come from the control plane and are replaced with each version: never edit them,
-and leave their import line where it is. To change them, tell your person what to change; an admin sets them with
-`fleetlayer-control instructions set`.
+and leave their import line where it is. To change them, propose the change; never ask a session on another machine to
+edit a file for you:
+
+```sh
+fleetlayer instructions show                      # what applies here: everyone, node:<this node>, with versions
+fleetlayer instructions propose --file new.md --why "Agents keep pushing to main"   # the part's whole new text
+fleetlayer instructions propose --part node:<this node> --file node.md --why "…"
+```
+
+Write the whole part as it should read (start from `show`'s text), and say why in a line the person can judge. A person
+approves it with Touch ID, Face ID or their passkey, and you're told what came of it: applied (with its version),
+refused, stale (the part changed meanwhile: read it again and propose against the new text), or lapsed after 7 days.
+A newer proposal of yours for the same part replaces your older one; ten a day at most. If your messages are outside
+data (you read email, webhooks or other people's text), you can't propose unless a person has allowed it: say so to
+your person instead.
 
 ## When `fleetlayer` doesn't answer
 

@@ -157,6 +157,12 @@ pub mod method {
     /// to remove what Fleetlayer wrote). Sent when the node connects and whenever they change. `Instructions` →
     /// `{applied: version, harnesses: [..]}`.
     pub const INSTRUCTIONS: &str = "link/instructions";
+    /// Node → control plane: the fleet instructions that apply to this node, by part, with the version each last
+    /// changed in. `{caller}` → `{version, parts: [{part, text, version}]}`.
+    pub const INSTRUCTIONS_SHOW: &str = "link/instructions_show";
+    /// Node → control plane: a session proposes the whole new text of one part; an admin approves it with Touch ID,
+    /// Face ID or their passkey. `InstructionsPropose` → `{proposal, approval, part, base}`.
+    pub const INSTRUCTIONS_PROPOSE: &str = "link/instructions_propose";
     /// Control plane → node: search its transcripts for a caller. `TranscriptSearchServe` → `TranscriptHits`.
     pub const TRANSCRIPT_SEARCH_SERVE: &str = "link/transcript_search_serve";
     /// Node → control plane: search every node's transcripts at once for a caller, counted as one search: the nodes
@@ -1027,6 +1033,23 @@ pub struct Instructions {
     pub version: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+}
+
+/// `link/instructions_propose`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstructionsPropose {
+    /// The proposing session (its tab or ID) on the asking node.
+    pub caller: String,
+    /// `everyone` or `node:<this node>`.
+    pub part: String,
+    /// The part's whole new text.
+    pub text: String,
+    /// Why, in the agent's words: shown to the person as such.
+    pub why: String,
+    /// The version of the part the text was written against (`instructions show`); the current one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<i64>,
 }
 
 /// `link/transcript_search_serve`

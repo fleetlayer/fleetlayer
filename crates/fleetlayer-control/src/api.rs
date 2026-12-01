@@ -1228,6 +1228,13 @@ pub async fn post_approval(
         crate::approvers::remove(&app.db, DEFAULT_TENANT, key).await.map_err(internal)?;
     }
     crate::approvals::announce_decided(&app, DEFAULT_TENANT, &id, &d, body.approve, &by).await;
+    // A proposal's text applies at once, rather than at the loop's next pass.
+    if d.verb == "set"
+        && d.target.starts_with("instructions:")
+        && let Err(e) = crate::proposals::tick(&app).await
+    {
+        tracing::warn!("acting on a fleet instructions proposal just decided: {e}");
+    }
     // A window opens at once, rather than at the loop's next pass.
     if d.verb == "activate"
         && let Err(e) = crate::windows::tick(&app).await

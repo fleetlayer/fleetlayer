@@ -265,6 +265,28 @@ impl Local {
                 };
                 peer.request::<_, Value>(l::method::ENDPOINT_CONFIG, &req).await
             }
+            "node/instructions_show" | "node/instructions_propose" => {
+                let peer =
+                    node.link.peer().await.ok_or_else(|| {
+                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
+                    })?;
+                if method == "node/instructions_show" {
+                    return peer.request::<_, Value>(l::method::INSTRUCTIONS_SHOW, &json!({})).await;
+                }
+                // Always as the calling session: it's told what came of its proposal.
+                let c = self
+                    .caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref())
+                    .await
+                    .ok_or_else(|| RpcError::refused("run this from a session: a proposal is a session's"))?;
+                let r = l::InstructionsPropose {
+                    caller: c.tab().unwrap_or(&c.session_id).to_string(),
+                    part: p["part"].as_str().unwrap_or("everyone").to_string(),
+                    text: p["text"].as_str().ok_or_else(|| RpcError::invalid_params("text"))?.to_string(),
+                    why: p["why"].as_str().unwrap_or("").to_string(),
+                    base: p["base"].as_i64(),
+                };
+                peer.request::<_, Value>(l::method::INSTRUCTIONS_PROPOSE, &r).await
+            }
             "node/watch" | "node/unwatch" | "node/watches" => {
                 let peer =
                     node.link.peer().await.ok_or_else(|| {

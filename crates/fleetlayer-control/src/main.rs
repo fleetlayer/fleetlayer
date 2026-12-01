@@ -28,6 +28,7 @@ mod pausing;
 mod people;
 mod policy;
 mod policy_files;
+mod proposals;
 mod readers;
 mod readings;
 mod route;
@@ -262,6 +263,28 @@ enum InstructionsCommand {
         #[arg(long, default_value_t = 20)]
         limit: i64,
     },
+    /// Changes agents proposed: waiting ones (--all: every one), each with the approval request to decide it by. A
+    /// proposal is approved only with Touch ID, Face ID or a passkey (the dashboard, an approver device), never here.
+    Proposals {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Sessions whose messages are outside data may propose only when allowed here.
+    Proposers {
+        #[command(subcommand)]
+        command: ProposersCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProposersCommand {
+    /// Allow sessions matching a pattern (`<tab>@<node>` with *, or a policy term such as `role:triage`) to propose,
+    /// although they read outside data.
+    Allow { pattern: String },
+    /// Take an allowance away.
+    Remove { pattern: String },
+    /// The allowances.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -1839,6 +1862,50 @@ async fn main() -> anyhow::Result<()> {
                         );
                     }
                 }
+                InstructionsCommand::Proposals { all } => {
+                    let list = proposals::list(&db, &t.id, all).await?;
+                    if list.is_empty() {
+                        println!("{}", if all { "No proposals." } else { "No proposals waiting." });
+                    }
+                    for p in list {
+                        println!(
+                            "{}  {}  {} for {} (based on version {}, {} bytes)  {}{}",
+                            p["id"].as_str().unwrap_or("?"),
+                            when(p["at"].as_i64().unwrap_or(0)),
+                            p["by"].as_str().unwrap_or("?"),
+                            p["part"].as_str().unwrap_or("?"),
+                            p["base"],
+                            p["bytes"],
+                            p["status"].as_str().unwrap_or("?"),
+                            match p["status"].as_str() {
+                                Some("pending") => format!(": approval {}", p["approval"].as_str().unwrap_or("?")),
+                                _ => p["outcome"].as_str().map(|o| format!(": {o}")).unwrap_or_default(),
+                            }
+                        );
+                    }
+                }
+                InstructionsCommand::Proposers { command } => match command {
+                    ProposersCommand::Allow { pattern } => {
+                        proposals::allow_proposer(&db, &t.id, &pattern, &cli.actor).await?;
+                        println!("Sessions matching {pattern} may propose fleet instructions, outside data or not.");
+                    }
+                    ProposersCommand::Remove { pattern } => {
+                        if proposals::remove_proposer(&db, &t.id, &pattern).await? {
+                            println!("Removed {pattern}.");
+                        } else {
+                            println!("{pattern} wasn't allowed.");
+                        }
+                    }
+                    ProposersCommand::List => {
+                        let list = proposals::proposers(&db, &t.id).await?;
+                        if list.is_empty() {
+                            println!("None: sessions that read outside data can't propose.");
+                        }
+                        for (p, by, at) in list {
+                            println!("{p}  allowed by {by} on {}", when(at));
+                        }
+                    }
+                },
                 InstructionsCommand::History { limit } => {
                     for c in instructions::history(&db, &t.id, limit).await? {
                         let what = match &c.text {
@@ -2091,7 +2158,12 @@ fn reads_only(c: &Command) -> bool {
             | Command::Approvals { command: ApprovalsCommand::List { .. } }
             | Command::Shares { command: SharesCommand::List { .. } }
             | Command::Tools { .. }
-            | Command::Instructions { command: InstructionsCommand::Show { .. } | InstructionsCommand::History { .. } }
+            | Command::Instructions {
+                command: InstructionsCommand::Show { .. }
+                    | InstructionsCommand::History { .. }
+                    | InstructionsCommand::Proposals { .. }
+                    | InstructionsCommand::Proposers { command: ProposersCommand::List },
+            }
             | Command::Tenant { command: TenantCommand::List }
             | Command::Person { command: PersonCommand::List }
             | Command::Member { command: MemberCommand::List }

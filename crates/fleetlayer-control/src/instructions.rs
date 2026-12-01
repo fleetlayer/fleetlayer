@@ -246,6 +246,10 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
 
 pub async fn run(app: Arc<App>) {
     loop {
+        // Decided proposals first: an applied one is a new version this same pass sends.
+        if let Err(e) = crate::proposals::tick(&app).await {
+            tracing::warn!("acting on fleet instructions proposals: {e}");
+        }
         if let Err(e) = tick(&app).await {
             tracing::warn!("sending fleet instructions: {e}");
         }

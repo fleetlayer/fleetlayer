@@ -890,6 +890,17 @@ answers the version. The control plane sends it when a node connects and wheneve
 every 10 seconds), retries a failure after five minutes, and names on `/healthz` a node online and still behind an
 hour after a version was set. Nothing is sent before an admin has set instructions.
 
+`link/instructions_show` (node → control plane) `{}` → `{version, parts: [{part, text, version}]}`: the parts that apply
+to the asking node (`everyone` and `node:<it>`, listed even when empty), each with the version it last changed in.
+`link/instructions_propose` `{caller, part, text, why, base?}` → `{proposal, approval, part, base}`: a session proposes
+the whole new text of `everyone` or its own node's part, written against `base` (the part's current version when left
+out; another is refused at once). One whose messages are outside data (the policy's `untrusted:`) is refused unless a
+person allowed it (`fleetlayer-control instructions proposers allow`). It files a strong approval request (verb `set`,
+target `instructions:<part>#<proposal>`, for once) whose detail the control plane builds from the stored texts; the
+server's loop applies an approval by one of the tenant's admins as the next version (none if the part changed since
+`base`: `stale`), and tells the proposer each outcome (applied, refused, stale, lapsed after 7 days, withdrawn when its
+newer proposal for the part replaced it). Ten a day per session, twenty pending per tenant.
+
 `fleetlayer transcript <session> --agent <agentId>` (`agentId` in a read: hex digits, or a UUID for a Codex subagent's thread) reads a subagent's transcript,
 and a session ID the node no longer lists (a UUID; never other text) is read from the harness plugins that know it,
 checked under the tabs it had.

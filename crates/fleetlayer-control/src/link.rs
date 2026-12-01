@@ -637,6 +637,13 @@ impl Handler for FromNode {
                 });
                 answer(&Welcome { node: self.node.clone() })
             }
+            l::method::INSTRUCTIONS_SHOW => {
+                crate::proposals::show(&app.db, tenant, &self.node).await.map_err(RpcError::internal)
+            }
+            l::method::INSTRUCTIONS_PROPOSE => {
+                let r: l::InstructionsPropose = params(p)?;
+                crate::proposals::propose(app, tenant, &self.node, r).await
+            }
             l::method::SEND => {
                 let s: SendRequest = params(p)?;
                 let delivered = crate::route::send(app, tenant, &self.node, s).await?;

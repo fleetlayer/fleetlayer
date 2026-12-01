@@ -659,6 +659,11 @@ managers, machines that sleep.
   opting out would take it from all of them, and an import of a missing file is harmless. The tool's own file must be
   left out of that sync (`.stignore`), since each machine's copy can differ. Where it lives:
   `crates/fleetlayer-node/src/instructions.rs`. Written: `docs/guides/agent-instructions.md` (Fleet instructions).
+- **Letting agents change instructions every agent reads.** They're the most valuable thing an injected agent could
+  write, so agents only propose (the whole new text, with a reason), and a person approves each with a biometric or
+  passkey on a request the control plane built from the stored texts, signed by hash; a stale base applies nothing,
+  and an agent that reads outside data can't propose until a person allows it. Where it lives:
+  `crates/fleetlayer-control/src/proposals.rs`. Written: `docs/guides/agent-instructions.md` (Proposing a change).
 - **Two scratchpads per agent.** A wiped one (`/tmp` or the session's scratchpad) for intermediate files, and a kept,
   synced one in the notes vault, named after the agent's role, for working notes worth keeping.
   Written: `docs/guides/agent-instructions.md`.
