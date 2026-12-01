@@ -1,5 +1,5 @@
 name: harness
-summary: pi, Codex, OpenCode, Gemini CLI and Cursor's CLI as Fleetlayer harnesses - messages, transcripts, what a session waits on, starting sessions.
+summary: pi, Codex, OpenCode, Gemini CLI and Cursor's CLI as Fleetlayer harnesses - messages, transcripts, prompts, starting sessions.
 kind: plugin
 roles: [harness]
 ships_with_fleetlayer: true
