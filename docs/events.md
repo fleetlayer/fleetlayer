@@ -257,7 +257,9 @@ GET /v1/events?after=4182&channel=alerts,ci&wait=30
   `access` included, it shows only if Sam is one of the tenant's admins or a rule lets him `subscribe` to it
   (`allow: [{who: "person:sam", can: subscribe, to: ["channel:rooms.*"]}]`). `--channel` limits it to those channels
   (a name, or one ending in `*`); leave it off for every channel. `next` still moves past the events it may not see,
-  and with `wait` it keeps waiting for one it may see until the deadline. Such a token reads `GET /v1/fleet` (the
+  and with `wait` it keeps waiting for one it may see until the deadline; one request reads at most five pages of
+  events it may not see, then answers with `next` moved on. A child's notice or a turn that names another session
+  names it only if the token's person may read that session. Such a token reads `GET /v1/fleet` (the
   sessions and nodes Sam may read, as his phone shows them) and `/v1/events`, and every other route refuses it.
 - Events are kept 30 days (`event_days:` in `control.yaml`), `session.status` seven at most. A cursor older than
   that just starts at the oldest event still kept. A `dedupeKey` is remembered as long as its event is kept: a

@@ -1240,6 +1240,74 @@ mod tests {
         );
     }
 
+    /// One request reads a bounded number of pages Sam may see nothing of, then answers with the cursor moved; a
+    /// child's notice and a turn name only sessions Sam may read (sc-7961 review).
+    #[tokio::test]
+    async fn a_scoped_feed_is_bounded_and_names_only_what_the_reader_may_read() {
+        let (app, sam, _device) = sam().await;
+        let scoped = db::add_scoped_token(&app.db, DEFAULT_TENANT, "deck", "read", Some(&sam), None).await.unwrap();
+        let billing = json!({"sessionId": "s2", "node": "billing"});
+        let mut ids = vec![];
+        for _ in 0..30 {
+            ids.push(event(&app, "session.status", "invoices@billing", billing.clone()).await);
+        }
+        let visible = event(
+            &app,
+            "session.status",
+            "api@laptop",
+            json!({"sessionId": "s1", "node": "laptop",
+            "turn": {"cause": "message", "from": "invoices@billing"}}),
+        )
+        .await;
+        let feed = async |after: i64| {
+            let q = events_q(json!({"after": after.to_string(), "limit": 2}));
+            crate::api::get_events(State(app.clone()), bearer(&scoped), q).await.unwrap().0
+        };
+        // Five pages of two hidden events, then the answer: nothing yet, the cursor ten events on.
+        let v = feed(0).await;
+        assert_eq!((v["events"].as_array().unwrap().len(), v["next"].as_i64()), (0, Some(ids[9])), "{v}");
+        let mut next = ids[9];
+        let mut rounds = 1;
+        let v = loop {
+            let v = feed(next).await;
+            rounds += 1;
+            if !v["events"].as_array().unwrap().is_empty() {
+                break v;
+            }
+            next = v["next"].as_i64().unwrap();
+        };
+        assert_eq!(rounds, 4, "30 hidden events at 10 a request, then the visible one");
+        assert_eq!(v["events"][0]["id"], visible);
+        assert!(v["events"][0]["body"]["turn"]["from"].is_null(), "a sender Sam can't read is left out: {v}");
+        assert_eq!(v["events"][0]["body"]["turn"]["cause"], "message");
+
+        // A child's notice whose parent Sam can't read: shown, without the parent.
+        let child = json!({"sessionId": "s1", "node": "laptop", "status": "done", "parent": "invoices@billing", "via": "start"});
+        let id = event(&app, "session.status", "api@laptop", child).await;
+        sqlx::query(
+            "UPDATE events SET summary = 'api@laptop, the session invoices@billing started, is done' WHERE id = ?",
+        )
+        .bind(id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+        let v = feed(visible).await;
+        let e = &v["events"][0];
+        assert!(e["body"].get("parent").is_none() && e["body"].get("via").is_none(), "{e}");
+        assert_eq!(e["summary"], "api@laptop, started by a session you can't read, is done");
+        // A person who sent a turn stays named.
+        event(
+            &app,
+            "session.status",
+            "api@laptop",
+            json!({"sessionId": "s1", "node": "laptop",
+            "turn": {"cause": "person", "from": "person:kim"}}),
+        )
+        .await;
+        let v = feed(id).await;
+        assert_eq!(v["events"][0]["body"]["turn"]["from"], "person:kim");
+    }
+
     #[tokio::test]
     async fn a_device_sees_the_fleet_as_its_person_does() {
         let (app, sam, token) = sam().await;

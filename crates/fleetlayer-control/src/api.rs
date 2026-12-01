@@ -367,8 +367,9 @@ pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
         }
         // A person's newest 100 they may see, among the last thousand; without where each went (other sessions).
         let mut seen = vec![];
+        let mut seer = Seer::new(&app, &reader);
         for mut e in db::recent_events_with_bodies(&app.db, DEFAULT_TENANT, 1000).await.map_err(internal)? {
-            if may_see_event(&app, &reader, &e).await {
+            if seer.show(&mut e).await {
                 e.as_object_mut().map(|o| {
                     o.remove("body");
                     o.remove("deliveries")
@@ -405,6 +406,10 @@ pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
     let limit = q.limit.unwrap_or(100).clamp(1, 1000);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(q.wait.unwrap_or(0).min(MAX_EVENTS_WAIT_S));
     let mut cursor = after;
+    // Decisions are kept for the request: one per channel and per session, however many events share them.
+    let mut seer = Seer::new(&app, &reader);
+    // Pages read in which this reader may see nothing: bounded, so one request never walks the whole log.
+    let mut hidden_pages = 0;
     loop {
         // Every event up to this ID is stored already (one writer: IDs are committed in order).
         let seen = *newest.borrow_and_update();
@@ -414,8 +419,8 @@ pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
         let read = events.len();
         let last = events.last().and_then(|e| e["id"].as_i64());
         let mut shown = vec![];
-        for e in events {
-            if may_see_event(&app, &reader, &e).await {
+        for mut e in events {
+            if seer.show(&mut e).await {
                 shown.push(e);
             }
         }
@@ -423,9 +428,16 @@ pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
             return Ok(Json(json!({"events": shown, "next": last.unwrap_or(cursor)})));
         }
         // Only events this reader may not see: past them, and keep waiting until the deadline rather than answer an
-        // empty page at once (a scoped client would spin on a busy fleet). A full page may have more behind it.
+        // empty page at once (a scoped client would spin on a busy fleet). A full page may have more behind it, read
+        // at once, up to [`HIDDEN_PAGES`] of them; after that the next request carries on from the cursor.
         if let Some(last) = last {
             cursor = last;
+            hidden_pages += 1;
+            // The deadline bounds waiting; without `wait` the pages alone bound it.
+            let waited_out = q.wait.unwrap_or(0) > 0 && tokio::time::Instant::now() >= deadline;
+            if hidden_pages >= HIDDEN_PAGES || waited_out {
+                return Ok(Json(json!({"events": [], "next": cursor})));
+            }
             if read as i64 == limit {
                 continue;
             }
@@ -438,33 +450,126 @@ pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
     }
 }
 
-/// Whether `reader` may see stored event `e` (`{channel, subject, body}`): everything for [`Reader::All`]. For a
-/// person, an event on a channel of the token's (when it names them), and then:
-/// - about a session (`session.status`, a parent's notice): only if they may read that session, by
-///   [`crate::route::may_have_event`], the rule delivery uses;
-/// - on any other channel (`access`, `ci`, rooms…): a tenant admin sees it; anyone else only where a policy rule lets
-///   them `subscribe` to the channel (people match only rules that name them, so a member sees none by default).
-async fn may_see_event(app: &App, reader: &Reader, e: &Value) -> bool {
-    let Reader::As { who, channels } = reader else { return true };
-    let channel = e["channel"].as_str().unwrap_or_default();
-    if let Some(list) = channels
-        && !list.iter().any(|p| crate::acl::glob(p, channel))
-    {
-        return false;
+/// Pages of events a person may see none of that one `GET /v1/events?after=` reads before it answers with only the
+/// cursor moved: every event costs a decision, so a request never walks the whole log (sc-7961 review).
+const HIDDEN_PAGES: usize = 5;
+
+/// What one request's reader may see of the events, deciding each channel and each session once.
+struct Seer<'a> {
+    app: &'a App,
+    reader: &'a Reader,
+    admin: Option<bool>,
+    channels: HashMap<String, bool>,
+    /// By (channel, subject, session ID, node), as [`crate::route::may_have_event`] decides them.
+    sessions: HashMap<(String, Option<String>, Option<String>, String), bool>,
+    /// Sessions named in a body (a parent, a turn's sender), by name.
+    named: HashMap<String, bool>,
+}
+
+impl<'a> Seer<'a> {
+    fn new(app: &'a App, reader: &'a Reader) -> Self {
+        Seer { app, reader, admin: None, channels: HashMap::new(), sessions: HashMap::new(), named: HashMap::new() }
     }
-    if channel == crate::status::CHANNEL {
-        return crate::route::may_have_event(app, DEFAULT_TENANT, channel, e["subject"].as_str(), &e["body"], who)
-            .await;
+
+    /// Whether the reader may see stored event `e` (`{channel, subject, summary, body}`), with what it names that they
+    /// may not read taken out. Everything for [`Reader::All`]. For a person, an event on a channel of the token's
+    /// (when it names them), and then:
+    /// - about a session (`session.status`, a parent's notice): only if they may read that session, by
+    ///   [`crate::route::may_have_event`], the rule delivery uses; a parent or a turn's sender it names that they may
+    ///   not read is left out;
+    /// - on any other channel (`access`, `ci`, rooms…): a tenant admin sees it; anyone else only where a policy rule
+    ///   lets them `subscribe` to the channel (people match only rules that name them, so a member sees none by
+    ///   default).
+    async fn show(&mut self, e: &mut Value) -> bool {
+        let Reader::As { who, channels } = self.reader else { return true };
+        let channel = e["channel"].as_str().unwrap_or_default().to_string();
+        if let Some(list) = channels
+            && !list.iter().any(|p| crate::acl::glob(p, &channel))
+        {
+            return false;
+        }
+        if channel != crate::status::CHANNEL {
+            if let Some(ok) = self.channels.get(&channel) {
+                return *ok;
+            }
+            let ok = self.is_admin(who).await
+                || matches!(
+                    crate::authz::dry(self.app, DEFAULT_TENANT, who, "subscribe", &format!("channel:{channel}")).await,
+                    crate::authz::Dry::Allowed { .. }
+                );
+            self.channels.insert(channel, ok);
+            return ok;
+        }
+        let subject = e["subject"].as_str().map(str::to_string);
+        let key = (
+            channel.clone(),
+            subject.clone(),
+            e["body"]["sessionId"].as_str().map(str::to_string),
+            e["body"]["node"].as_str().unwrap_or_default().to_string(),
+        );
+        let ok = match self.sessions.get(&key) {
+            Some(ok) => *ok,
+            None => {
+                let ok = crate::route::may_have_event(
+                    self.app,
+                    DEFAULT_TENANT,
+                    &channel,
+                    subject.as_deref(),
+                    &e["body"],
+                    who,
+                )
+                .await;
+                self.sessions.insert(key, ok);
+                ok
+            }
+        };
+        if !ok {
+            return false;
+        }
+        // A child's notice names its parent, in the body and the summary: only for a reader who may read it.
+        if let Some(parent) = e["body"]["parent"].as_str().map(str::to_string)
+            && !self.may_read_named(who, &parent).await
+        {
+            if let Some(b) = e["body"].as_object_mut() {
+                b.remove("parent");
+                b.remove("via");
+            }
+            let child = subject.as_deref().unwrap_or("a session");
+            let status = e["body"]["status"].as_str().unwrap_or("changed").to_string();
+            e["summary"] = json!(format!("{child}, started by a session you can't read, is {status}"));
+        }
+        // The turn's cause may name the session that sent it; a person's name stays.
+        if let Some(from) = e["body"]["turn"]["from"].as_str().map(str::to_string)
+            && !from.starts_with("person:")
+            && !self.may_read_named(who, &from).await
+        {
+            e["body"]["turn"]["from"] = Value::Null;
+        }
+        true
     }
-    let admin = app.authz.fleet(&app.db).await.ok().is_some_and(|f| {
+
+    async fn is_admin(&mut self, who: &str) -> bool {
+        if let Some(a) = self.admin {
+            return a;
+        }
         let handle = who.strip_prefix("person:").unwrap_or_default();
-        f.tenant(DEFAULT_TENANT).and_then(|t| t.people.get(handle)).is_some_and(|p| p.role == "admin")
-    });
-    admin
-        || matches!(
-            crate::authz::dry(app, DEFAULT_TENANT, who, "subscribe", &format!("channel:{channel}")).await,
-            crate::authz::Dry::Allowed { .. }
-        )
+        let a = self.app.authz.fleet(&self.app.db).await.ok().is_some_and(|f| {
+            f.tenant(DEFAULT_TENANT).and_then(|t| t.people.get(handle)).is_some_and(|p| p.role == "admin")
+        });
+        self.admin = Some(a);
+        a
+    }
+
+    /// May the reader read the session `name` (`<tab or ID>@<node>`) names, under every name it goes by?
+    async fn may_read_named(&mut self, who: &str, name: &str) -> bool {
+        if let Some(ok) = self.named.get(name) {
+            return *ok;
+        }
+        let node = crate::route::split_target(name).map(|(_, n)| n).unwrap_or_default();
+        let ok = crate::route::may_read_session(self.app, DEFAULT_TENANT, who, name, None, node).await;
+        self.named.insert(name.to_string(), ok);
+        ok
+    }
 }
 
 pub async fn get_subscriptions(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {

@@ -443,7 +443,9 @@ step-up, as above. Without the header, or for someone who isn't an admin, it's r
 token scoped to them, not one that reads everything: `fleetlayer-control token add deck --scope read --owner sam
 [--channel 'rooms.*,session.status']`. It reads `GET /v1/fleet` and `/v1/events` as Sam may (the sessions he may read;
 an event about a session only if he may read it; any other channel only if he's an admin or a rule lets him
-`subscribe` to it), on its channels only, and every other route refuses it ([Events](events.md#reading-events-from-a-service)). `GET /v1/token`
+`subscribe` to it), on its channels only, and every other route refuses it ([Events](events.md#reading-events-from-a-service)). Note that
+`default_people: allow` lets every member's scoped token read every channel other than sessions, `access` included.
+A child's notice and a turn name another session only when the token's person may read it. `GET /v1/token`
 tells a service which scope its token has. A delegate token can act as any of the tenant's admins for everything but
 starting a window, so it lives under the service's own Unix user, like an approve token.
 
