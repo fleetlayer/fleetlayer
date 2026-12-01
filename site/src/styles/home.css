@@ -107,7 +107,7 @@ code {
   border-bottom: var(--rule-hair) solid var(--color-rule);
 }
 .nav__inner {
-  max-width: var(--page-max);
+  max-width: var(--page-max-wide);
   margin: 0 auto;
   padding: var(--space-sm) var(--space-md);
   display: flex;
@@ -199,7 +199,7 @@ code {
 }
 
 main > section {
-  max-width: var(--page-max);
+  max-width: var(--page-max-wide);
   margin: 0 auto;
   padding-inline: var(--space-md);
 }
@@ -261,7 +261,7 @@ main > section {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2xl);
-  padding-block: var(--space-3xl);
+  padding-block: var(--space-2xl) var(--space-3xl);
   align-items: center;
 }
 .badge {
@@ -588,7 +588,7 @@ main > section {
   overflow: hidden;
 }
 .phone-band__inner {
-  max-width: var(--page-max);
+  max-width: var(--page-max-wide);
   margin: 0 auto;
   padding: var(--space-3xl) var(--space-md);
   display: grid;
@@ -721,7 +721,7 @@ main > section {
   border-top: var(--rule-hair) solid var(--color-rule);
 }
 .start__inner {
-  max-width: var(--page-max);
+  max-width: var(--page-max-wide);
   margin: 0 auto;
   padding: var(--space-3xl) var(--space-md);
   display: grid;
@@ -823,16 +823,14 @@ main > section {
 
 /* Product pages: a short hero, then alternating rows of words and a picture. */
 .p-hero {
-  padding-block: var(--space-3xl) var(--space-2xl);
-  max-width: 48rem !important;
-  margin: 0 auto;
-  text-align: left;
+  padding-block: var(--space-2xl);
 }
 .p-hero h1 {
   font-size: var(--text-display);
   font-weight: 600;
   letter-spacing: -0.035em;
   line-height: 1.04;
+  max-width: 20ch;
 }
 .p-hero .lede {
   max-width: 40rem;
@@ -919,7 +917,7 @@ main > section {
   border-top: var(--rule-hair) solid var(--color-rule);
 }
 .p-cta__inner {
-  max-width: var(--page-max);
+  max-width: var(--page-max-wide);
   margin: 0 auto;
   padding: var(--space-3xl) var(--space-md);
   display: flex;
@@ -941,7 +939,7 @@ main > section {
   border-top: var(--rule-hair) solid var(--color-rule);
 }
 .foot__inner {
-  max-width: var(--page-max);
+  max-width: var(--page-max-wide);
   margin: 0 auto;
   padding: var(--space-2xl) var(--space-md);
   display: grid;
@@ -1016,12 +1014,12 @@ main > section {
 @media (min-width: 64rem) {
   /* The hero is wider than the rest of the page, centred, so the dashboard can be big. */
   main > section.hero {
-    max-width: 84rem;
+    max-width: var(--page-max-wide);
   }
   .hero {
     grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
     gap: var(--space-3xl);
-    padding-block: var(--space-4xl) var(--space-3xl);
+    padding-block: var(--space-2xl) var(--space-3xl);
   }
   .bento {
     grid-template-columns: repeat(3, minmax(0, 1fr));
