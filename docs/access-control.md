@@ -134,12 +134,25 @@ allow:
   - { who: "*", can: [close, read], to: [children] }
 ```
 
-A session's starter is its newest start (`fleetlayer session start`, `resume` or `handoff`), so a session someone else
-resumed is theirs from then on. A start recorded for the session that had a tab before isn't the next one's: a reused
-tab name gives nothing. A shell (`-@<node>`) is the node's own user, so a shell's starts count for every shell on that
-node. Like every rule about a tab name, a new session in the starter's old tab inherits its children. A `deny` rule
-still wins over it, and `ask:` rules can use it too. `acl test` cases take `startedBy: <who>` to test such rules
-offline.
+Each session counts by its own newest start (`fleetlayer session start`, `resume` or `handoff`), recorded under its
+session ID, and a request counts only if every session it reaches is the asker's:
+
+- **By session, never by tab.** Starting a new session in a tab another session once had makes you the parent of the
+  new one only, not of the earlier ones (their transcripts stay theirs). A name that reaches two live sessions needs
+  both to be yours.
+- **A resume moves it.** Whoever resumed a session is its parent from then on, with close and read of its whole
+  history, so grant `start` (and with it `resume`) only as widely as that.
+- **Once its ID is known.** A start counts from when its session's ID is known (the start usually reports it at once,
+  or the node's next list does); until then it matches nothing.
+- **Ended children stay readable** by their parent, until another session starts in the same tab (a tab keeps one
+  start).
+- **Recorded in the session's own tenant**, the one its node belongs to.
+- **Matched by name for the parent:** the parent is the `<tab>@<node>` it started from, so a new session in the
+  parent's old tab inherits its children, like every rule written by tab name. A shell (`-@<node>`) is the node's own
+  user, so a shell's starts count for every shell on that node.
+
+A `deny` rule still wins over it, and `ask:` rules can use it too. `acl test` cases take `startedBy: <who>` to test
+such rules offline.
 
 ## The policy file
 

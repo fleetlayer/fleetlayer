@@ -367,6 +367,7 @@ pub struct Compiled {
     enforced: PolicySet,
     audit: PolicySet,
     notes: HashMap<String, String>,
+    uses_children: bool,
 }
 
 /// Whether a JSON value holds the string `term` anywhere (a policy file's rules, for a term like `children`).
@@ -391,14 +392,14 @@ fn quote(s: &str) -> String {
 pub struct Scope<'a> {
     pub fleet: &'a Fleet,
     pub tenant: &'a crate::directory::Tenant,
-    /// Who started the target session, by its newest start (`session_parents`): what `children` in `to` matches.
-    /// Looked up only when the policy uses `children` ([`Compiled::uses_children`]).
-    pub parent: Option<&'a str>,
+    /// Every session the request reaches was started by whoever asks, each by its own newest start: what
+    /// `children` in `to` matches (`authz::child_fact`). Worked out only when a policy uses `children`.
+    pub child: bool,
 }
 
 impl<'a> Scope<'a> {
     pub fn new(fleet: &'a Fleet, tenant: &'a crate::directory::Tenant) -> Scope<'a> {
-        Scope { fleet, tenant, parent: None }
+        Scope { fleet, tenant, child: false }
     }
 }
 
@@ -563,9 +564,10 @@ enum Side {
 }
 
 impl Compiled {
-    /// Whether any rule names `children` (so deciding needs to know who started the target).
+    /// Whether any rule names `children` (so deciding needs to know who started the target), found once when it's
+    /// compiled.
     pub fn uses_children(&self) -> bool {
-        serde_json::to_value(&self.file).is_ok_and(|v| mentions(&v, "children"))
+        self.uses_children
     }
 
     pub fn compile(file: PolicyFile) -> anyhow::Result<Compiled> {
@@ -699,7 +701,8 @@ impl Compiled {
         let mut audit = PolicySet::new();
         forbids(&mut audit, &mut notes, "audit.", &file.audit.deny, &file.audit.only, g)?;
         add(&mut audit, &mut notes, "audit.base".into(), None, "permit(principal, action, resource);".into())?;
-        Ok(Compiled { file, enforced, audit, notes })
+        let uses_children = serde_json::to_value(&file).is_ok_and(|v| mentions(&v, "children"));
+        Ok(Compiled { file, enforced, audit, notes, uses_children })
     }
 
     /// Rules that do what they say but probably not what was meant, for `acl apply` to print.
@@ -829,9 +832,7 @@ impl Compiled {
                 let mine = self.owner_of(scope, other);
                 side == Side::To && !mine.is_empty() && mine == self.owner_of(scope, name)
             }
-            "children" => {
-                side == Side::To && scope.and_then(|s| s.parent).is_some_and(|p| !other.is_empty() && p == other)
-            }
+            "children" => side == Side::To && !other.is_empty() && scope.is_some_and(|s| s.child),
             "*" if side == Side::To => true,
             _ => subject_glob(t, name),
         }
@@ -1055,8 +1056,8 @@ impl Compiled {
             .collect::<anyhow::Result<_>>()?;
         let entities = Entities::from_entities([p, r].into_iter().chain(others), None)?;
         let same_owner = !who_owner.is_empty() && who_owner == target_owner;
-        // The target is a session `who` started (by its newest start): `children` in `to`.
-        let child = scope.and_then(|s| s.parent).is_some_and(|p| p == who);
+        // Every session the request reaches is one `who` started: `children` in `to`.
+        let child = scope.is_some_and(|s| s.child);
         let team_owns =
             target_owner.strip_prefix("team:").is_some_and(|t| person && Compiled::teams(scope, who).contains(t));
         let context = Context::from_pairs([
@@ -1241,8 +1242,8 @@ pub fn run_cases(policy: &Compiled, cases: &[Case]) -> anyhow::Result<Vec<String
             t.agents.push("*".into());
             tenant = Some(t);
         }
-        let scope =
-            tenant.as_ref().map(|tenant| Scope { parent: c.started_by.as_deref(), ..Scope::new(&fleet, tenant) });
+        let child = c.started_by.as_deref() == Some(c.from.as_str());
+        let scope = tenant.as_ref().map(|tenant| Scope { child, ..Scope::new(&fleet, tenant) });
         let d = policy.decide_in(scope, &c.from, &c.can, &c.to, c.reply)?;
         if d.allowed != want {
             failures.push(format!(
