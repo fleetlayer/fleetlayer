@@ -1,0 +1,40 @@
+name: Approve (macOS)
+
+# Fleetlayer Approve for the Mac and the approver-keys package it shares with the iPhone app. A workflow of its own,
+# run only when that code changes: GitHub's hosted macOS runners are often short.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/approve/**"
+      - "apps/mobile/core/**"
+      - ".github/workflows/approve.yml"
+  pull_request:
+    paths:
+      - "apps/approve/**"
+      - "apps/mobile/core/**"
+      - ".github/workflows/approve.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: approve-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  approve:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # The signed bytes against the control plane's test vector, with the platform's SHA-256.
+      - run: swift test
+        working-directory: apps/approve/ApproverKeys
+      # The app compiles. Not signed here: its keychain entitlement needs a provisioning profile.
+      - run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project FleetlayerApprove.xcodeproj -scheme FleetlayerApprove -configuration Debug \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+        working-directory: apps/approve/mac

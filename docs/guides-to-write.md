@@ -1386,6 +1386,22 @@ managers, machines that sleep.
 
   Lives in `apps/mobile/android-core` (`README.md`, `versions.env`, `licenses/`) and `scripts/on-dev android-*`. Not
   tested: inside a real app (its sandbox, loading the library by name), a device with 16 KB pages, a physical phone.
+- **Approving with Touch ID or Face ID, so that what's read is what's signed.** A prompt that shows text handed to it
+  by whoever launched it can be made to show one thing and approve another. Solved by giving the app only a request's
+  ID: it fetches the request, draws the screen from that value, and signs bytes built from the same value (each field
+  with its length in bytes, so a line break inside a field can't pass for another field). Two Secure Enclave keys per
+  device: one behind the fingerprint or face for approvals, one with no prompt for reads and refusals. Footguns found:
+  - a Secure Enclave key on a Mac needs the data-protection keychain, so the `keychain-access-groups` entitlement, so
+    a provisioning profile inside the bundle, even for a Developer ID app; automatic development signing makes one;
+  - looking a biometric key up must not prompt (`interactionNotAllowed` on the lookup's context), only signing does;
+  - macOS writes "<App> is trying to" before the reason, so the reason starts with a verb;
+  - a command-line subcommand of the app's own program gets the bundle's entitlements, so `keys` and `configure` can
+    be plain arguments of the same executable;
+  - the hash of the request's detail is computed where the bytes are built, from the fetched value, so no caller can
+    sign a hash of something else.
+
+  Lives in `apps/approve` (`README.md`) and `apps/mobile/core/Sources/FleetlayerCore/Approvals.swift`. Not tested: the
+  Refuse button by automation (no UI scripting for an app with no Dock icon), a Developer ID build on another Mac.
 
 ## Retrying a queued request without queueing it twice
 

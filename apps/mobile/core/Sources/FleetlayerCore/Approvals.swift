@@ -21,6 +21,13 @@ public struct Approval: Decodable, Equatable, Sendable, Identifiable {
     /// `pending`, `approved` or `denied`.
     public var status: String
 
+    public init(
+        id: String, from: String, verb: String, to: String, detail: String?, holdMs: Int64, createdAt: Int64, status: String
+    ) {
+        (self.id, self.from, self.verb, self.to) = (id, from, verb, to)
+        (self.detail, self.holdMs, self.createdAt, self.status) = (detail, holdMs, createdAt, status)
+    }
+
     public var isPending: Bool { status == "pending" }
 
     /// Whether `id` can be an approval's ID: letters, digits, `_` and `-`. Anything else (a path, a query) is refused

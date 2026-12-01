@@ -1,0 +1,46 @@
+# Fleetlayer Approve for the Mac: `xcodegen generate` here, then build with xcodebuild. The project file itself isn't
+# kept in git.
+name: FleetlayerApprove
+options:
+  bundleIdPrefix: ai.fleetlayer
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+packages:
+  FleetlayerCore:
+    path: ../../mobile/core
+  ApproverKeys:
+    path: ../ApproverKeys
+targets:
+  FleetlayerApprove:
+    type: application
+    platform: macOS
+    sources: [Approve]
+    dependencies:
+      - package: FleetlayerCore
+      - package: ApproverKeys
+        product: ApproverKeys
+      - package: ApproverKeys
+        product: ApproverUI
+    settings:
+      base:
+        PRODUCT_NAME: Fleetlayer Approve
+        EXECUTABLE_NAME: fleetlayer-approve
+        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.approve
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        GENERATE_INFOPLIST_FILE: YES
+        # No Dock icon: it's a prompt that comes and goes.
+        INFOPLIST_KEY_LSUIElement: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer Approve
+        # The Secure Enclave keys live in the app's own keychain access group, which needs this entitlement and so a
+        # provisioning profile in the bundle.
+        CODE_SIGN_ENTITLEMENTS: Approve/Approve.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+schemes:
+  FleetlayerApprove:
+    build:
+      targets:
+        FleetlayerApprove: all
