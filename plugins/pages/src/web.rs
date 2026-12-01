@@ -1673,11 +1673,17 @@ pub async fn check_shares(app: &App) {
 
 /// Ends the shares with people of pages whose folder is gone (from a space that's there), as the service itself, so a
 /// folder made again under the same name never opens to whoever the old one was shared with. Every minute, with the
-/// link check; a control plane that can't be asked is tried again next time.
+/// link check; a control plane that can't be asked is tried again next time. It also tells the control plane this
+/// service's address (`base`), for the links in what people are told.
 async fn check_people_shares(app: &App) {
     let Some(chat) = &app.chat else { return };
     let spaces: Vec<&str> = app.spaces.keys().map(String::as_str).collect();
-    let path = format!("/v1/shares/hosted?spaces={}", spaces.join(","));
+    let mut path = format!("/v1/shares/hosted?spaces={}", spaces.join(","));
+    // Its address, so the control plane can link to a page in what it tells the person it was shared with.
+    if let Some(base) = &app.base_url {
+        path.push_str("&base=");
+        path.extend(form_urlencoded::byte_serialize(base.as_bytes()));
+    }
     if let Ok(v) = chat.control.get_as(&path, "").await {
         let list = v["shares"]
             .as_array()
@@ -1858,17 +1864,20 @@ async fn people_add(
     if m.days.is_some_and(|d| d == 0 || d > share::MAX_DAYS) {
         return json_error(StatusCode::BAD_REQUEST, &format!("an expiry is 1 to {} days", share::MAX_DAYS));
     }
+    let page = app.spaces.get(&space).map(|cfg| render::page(&cfg.dir, Path::new(&folder)));
     let mut body = serde_json::json!({
         "to": format!("page:{space}/{folder}"),
         "with": with,
         "why": format!("Share {space}/{folder} with {with}"),
         "chat": m.chat,
+        // For what the person is told: "Nathan shared “QA results” with you".
+        "title": page.as_ref().and_then(|p| p.title.clone()),
     });
     // A chat share is for this page's agent, the session it names now.
     if m.chat {
-        let session = app.spaces.get(&space).and_then(|cfg| {
-            let front = render::page(&cfg.dir, Path::new(&folder)).front;
-            if front.chat_off { None } else { app.chat.as_ref().and_then(|c| c.claimed(&space, &folder, &front)) }
+        let session = page.as_ref().and_then(|p| {
+            let front = &p.front;
+            if front.chat_off { None } else { app.chat.as_ref().and_then(|c| c.claimed(&space, &folder, front)) }
         });
         match session {
             Some(s) => body["session"] = serde_json::json!(s.address),

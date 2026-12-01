@@ -1645,3 +1645,17 @@ managers, machines that sleep.
   Per-port matching in the guard is the change to make if this keeps coming up.
 - **Where the knowledge lives now:** the browser guard (`crates/fleetlayer-node/src/browser_guard.rs`) and its refusal
   message; the homepage QA for sc-8333 used the headless route.
+
+## `acl test` says "allow" for a subscriber the people channel will refuse
+
+- **What:** a deployer tests their policy with `fleetlayer-control acl test` and adds a case expecting an agent to be
+  refused `subscribe` on `channel:people`. Under `default: allow` the case fails: `acl test` reports "allow because
+  default". At run time the agent is refused anyway: the control plane only lets a plugin subscribe to `people` when a
+  rule names it exactly and its node has the `event.subscribe.people` grant. `acl test` checks the policy's rules alone,
+  not that extra check, so it looks like a hole that isn't one.
+- **How it was solved:** on DocSpring's plane, a `deny` for everyone except the named notifier
+  (`who: "*", except: plugin:slack@<node>, can: subscribe, to: channel:people`), which makes the policy itself say what
+  the control plane enforces, so `acl test` agrees. Harmless either way, and clearer to read.
+- **Where the knowledge lives now:** `docs/events.md` (People: mentions and shares) on the exact-name rule. To do:
+  `acl test` could apply the people channel's rule itself, or say a case on `channel:people` is decided by more than the
+  policy.

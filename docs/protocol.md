@@ -1032,7 +1032,7 @@ It's the subscriber itself, `plugin:<name>@<node>`, and gets each event as the e
 - `_fleetlayer.dev/event/subscribe` and `/unsubscribe` take `{channel, subject?}`; they need the `event.subscribe`
   grant, and the policy decides `subscribe` on `channel:<channel>` for `plugin:<name>@<node>`.
 - The channel `people` (mentions) needs the grant `event.subscribe.people` as well, and the access policy must name the
-  plugin in an `allow` rule for `subscribe` on `channel:people`, exactly ([Events](events.md#mentions-people)).
+  plugin in an `allow` rule for `subscribe` on `channel:people`, exactly ([Events](events.md#people-mentions-and-shares)).
 - The node hands each event over as a `_fleetlayer.dev/event/deliver` request; answer `{}` once you've taken it. An
   error, no answer within 5 seconds, or a plugin that isn't running leaves it missed.
 - `_fleetlayer.dev/event/missed` `{channel?, all?, peek?, limit?}` answers the events it missed since it last asked,

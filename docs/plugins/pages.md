@@ -227,8 +227,11 @@ A page stays private unless something opens it. To show one page to someone who 
 it with them: they can open that page, its files and its live updates, and nothing else of the space.
 
 - **The Share button** in a page's bar opens the pane. Under **People**, type their handle (suggestions come from the
-  people you may share with), optionally pick when it ends (a day, a week, 30 days), and press **Share**. The pane then
-  shows the page's address to copy and send them: it's the page's own address, and it opens once they sign in. Each
+  people you may share with), optionally pick when it ends (a day, a week, 30 days), and press **Share**. They're told
+  by whatever notifier the fleet runs (the [Slack plugin](slack.md#telling-people-of-mentions-and-shares) sends a
+  direct message: "Nathan shared “QA results” with you", with the link; [Events](../events.md#people-mentions-and-shares)).
+  The pane also shows the page's address to copy and send them: it's the page's own address, and it opens once they
+  sign in. Each
   person it's shared with is listed with who shared it and until when, and **Remove** ends it.
 - **They find it** on the front page, under **Shared with you**. A share opens one page, never the space's list:
   following the space's name at the top of the page shows them "Not here".

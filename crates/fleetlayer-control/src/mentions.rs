@@ -8,7 +8,7 @@
 //! - **Never the agent's business.** What's addressed to people isn't said to the session; that's the pages service's
 //!   part. Here a mention only tells a person.
 //! - **Recorded:** each mention is an audit entry, so who told whom about what is on record, and the notifier publishes
-//!   how its delivery went (`mention.delivered`).
+//!   how its delivery went (`people.delivered`).
 
 use std::sync::Arc;
 
@@ -27,6 +27,8 @@ pub const TEXT_MAX: usize = 500;
 /// The channel mentions are published on: the control plane's own (nobody else publishes there), and only plugins
 /// (notifiers) subscribe, since its events carry people's addresses and what was said to them.
 pub const CHANNEL: &str = "people";
+/// The source the control plane publishes [`CHANNEL`]'s events under (mentions and shares alike), which notifiers check.
+pub const SOURCE: &str = "fleetlayer people";
 
 /// Only a notifier plugin the operator named may subscribe to [`CHANNEL`]: a rule that allows it by name (`allow: [{who:
 /// plugin:slack@<node>, can: subscribe, to: channel:people}]`), never a default or a pattern an agent fits. An agent
@@ -91,7 +93,7 @@ pub struct PostMention {
 }
 
 /// One line of plain text, at most `max` characters.
-fn plain(s: &str, max: usize) -> String {
+pub fn plain(s: &str, max: usize) -> String {
     let kept: String =
         s.chars().map(|c| if c.is_control() || fleetlayer_protocol::plain::is_hidden(c) { ' ' } else { c }).collect();
     kept.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
@@ -216,7 +218,7 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(m): Json
                 "link": link,
             }),
         };
-        let delivered = crate::route::publish(&app, tenant, e, "fleetlayer mentions").await;
+        let delivered = crate::route::publish(&app, tenant, e, SOURCE).await;
         let reached = delivered.as_ref().map(|d| !d.deliveries.is_empty()).unwrap_or(false);
         let mut r = json!({"handle": handle, "name": name, "told": true});
         if !reached {

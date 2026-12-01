@@ -143,18 +143,30 @@ GitHub (`X-Hub-Signature-256`), Sentry (`Sentry-Hook-Signature`, the integration
 Alertmanager, Gatus and most monitors don't sign, so their endpoints rely on the secret in the URL. The secret is read
 from a file, never a command line, and never shown again ([Credentials](credentials.md)).
 
-## Mentions: `people`
+## People: mentions and shares
 
-When someone tags a person (`@david` in a page's chat), the control plane publishes `person.mentioned` on the `people`
-channel, only for someone who may read what they're tagged in: `{to, toId, toName, email, from, fromName, where, text,
-link}`, the text at most 500 characters. It names no route, so any notifier can take it; the [Slack
-plugin](plugins/slack.md) sends a direct message and publishes `mention.delivered` on the `mentions` channel (`{to,
-where, route, result}`, `result` one of `sent`, `no_slack_user`, `failed`). `people` is the control plane's own: nothing
-else may publish there, and only a notifier plugin the operator names may subscribe, since its events carry people's
-email addresses and what was said to them: the plugin needs the grant `event.subscribe.people` on its node, and the
-policy a rule naming it exactly (`allow: [{who: plugin:<name>@<node>, can: subscribe, to: channel:people}]`; a
-default, a pattern or a group doesn't count). An agent asking is refused. Each mention is in the audit log (verb `mention`), and the
-link is the page's own address from the pages service, never one the caller chose.
+The control plane tells people of what concerns them on the `people` channel, for notifiers to deliver:
+
+- `person.mentioned`: someone tagged a person (`@david` in a page's chat), only one who may read what they're tagged in:
+  `{to, toId, toName, email, from, fromName, where, text, link}`, the text at most 500 characters. Each mention is in
+  the audit log (verb `mention`).
+- `person.shared`: a page was opened to a person ([Sharing a page with people](plugins/pages.md#sharing-a-page-with-people)),
+  once when the share is made, and again only if it now lets them ask the page's agent: `{to, toId, toName, email,
+  from, fromName, via, what, title, link, chat, until}`. An agent's share names its person in `from` and the agent in
+  `via`; an agent's share that waits for approval is told only once approved and made.
+
+Both name no route, so any notifier can take them; the [Slack plugin](plugins/slack.md) sends a direct message and
+publishes `people.delivered` on the `notices` channel (`{to, kind, where, route, result}`, `result` one of `sent`,
+`no_slack_user`, `failed`). `people` is the control plane's own: nothing else may publish there, and only a notifier
+plugin the operator names may subscribe, since its events carry people's email addresses and what was said to them:
+the plugin needs the grant `event.subscribe.people` on its node, and the policy a rule naming it exactly (`allow:
+[{who: plugin:<name>@<node>, can: subscribe, to: channel:people}]`; a default, a pattern or a group doesn't count). An
+agent asking is refused.
+
+The `link` is the page's address at the pages service, never one a caller chose: for a mention, the page the pages
+service relays; for a share, the address the pages service last told the control plane (`base` on
+`/v1/shares/hosted`, `https://`, or `http://` only on a loopback or LAN address, never fetched). With no pages service
+heard from, a share's `link` is empty.
 
 ## Session status: `session.status`
 

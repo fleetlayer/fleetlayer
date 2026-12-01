@@ -43,7 +43,8 @@ message. On your own machine your messages go in as you typed them.
 
 The pages your agents write are private: a space is read by the person or team that owns it. To show one page to a
 teammate, open it, choose **Share**, and add them under **People**. They sign in and see that page, and nothing else in
-the space. Send them the address the pane shows; [Tag a teammate](#tag-a-teammate) can do that for you.
+the space. With the Slack plugin set up ([below](#tell-people-by-slack)), the bot sends them a message with the
+page's link; otherwise send them the address the pane shows.
 
 - **Can ask this page's agent for changes.** Tick it, and they can chat with the agent that wrote the page, from the
   page's chat only, to ask for changes. It does the work with your agent's tools, so tick it for someone you'd let ask
@@ -73,7 +74,10 @@ between people, not what it said). Only someone who may read the page can be tag
 **Share it with …**. A mention further into a message (`ask @nathan before merging`) goes to the agent as usual, and
 tells Nathan too. An agent can tag its person in a reply when it needs them.
 
-To have people told by Slack, set up the [Slack plugin](../plugins/slack.md) and add, on its node:
+## Tell people by Slack
+
+To have people told by a Slack direct message when they're tagged or a page is shared with them, set up the [Slack
+plugin](../plugins/slack.md) and add, on its node:
 
 ```yaml
 plugins:
@@ -81,11 +85,11 @@ plugins:
     command: fleetlayer-slack
     grants: [event.subscribe, event.subscribe.people, event.publish]
     config:
-      mentions: true
+      tell_people: true
       # … the rest of its config
 ```
 
-and a rule naming it in the policy, since mentions carry people's addresses and nothing else may hear them:
+and a rule naming it in the policy, since these carry people's addresses and nothing else may hear them:
 
 ```yaml
 allow:
@@ -95,8 +99,8 @@ allow:
 ```
 
 The bot finds each person by their Slack user in `people:`, or by the email address they signed in with (an app made
-before this needs the scopes `im:write` and `users:read.email`). Each delivery shows in `fleetlayer events mentions`,
-so a mention nobody heard about doesn't go unnoticed. Email and phone notifications come later.
+before v0.4.25 needs the scopes `im:write` and `users:read.email`). Each delivery shows in `fleetlayer events notices`,
+so a notice nobody received doesn't go unnoticed. Email and phone notifications come later.
 
 ## What each person sees
 

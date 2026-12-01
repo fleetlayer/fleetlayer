@@ -60,10 +60,12 @@ pub struct Config {
     /// Slack's Web API (tests point it elsewhere). Default `https://slack.com/api/`.
     #[serde(default)]
     pub api_url: Option<String>,
-    /// Tell people of their mentions in Fleetlayer (`@david` in a page's chat) by a direct message from the bot.
-    /// Needs the `event.subscribe` and `event.publish` grants, and the scopes `im:write` and `users:read.email`.
+    /// Tell people what the control plane says concerns them, by a direct message from the bot: a mention in Fleetlayer
+    /// (`@david` in a page's chat) and a page shared with them. Needs the `event.subscribe.people` and `event.publish`
+    /// grants, a rule naming the plugin (`allow: [{who: plugin:slack@<node>, can: subscribe, to: channel:people}]`),
+    /// and the scopes `im:write` and `users:read.email`.
     #[serde(default)]
-    pub mentions: bool,
+    pub tell_people: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -278,6 +278,23 @@ pub async fn create(
     why: Option<&str>,
     chat: Option<&str>,
 ) -> Result<Shared, RpcError> {
+    create_titled(app, tenant, by, handle, target, until, why, chat, None).await
+}
+
+/// [`create`], with the page's title for what the person is told (the Share pane knows it; an agent's share doesn't).
+/// A new share tells the person: `person.shared` on the `people` channel, for notifiers such as the Slack plugin.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_titled(
+    app: &App,
+    tenant: &str,
+    by: &str,
+    handle: &str,
+    target: &str,
+    until: Option<i64>,
+    why: Option<&str>,
+    chat: Option<&str>,
+    title: Option<&str>,
+) -> Result<Shared, RpcError> {
     if !shareable(target) {
         return Err(RpcError::invalid_params(format!(
             "{target} can't be shared: only a page, page:<space>/<folder>, can be opened to a person"
@@ -323,9 +340,10 @@ pub async fn create(
         return Err(e);
     }
     // One share per sharer: sharing again extends your own, never someone else's.
-    let id = upsert(app, &t.id, &person.id, VERB, target, by, &why, until, None).await?;
+    let (id, new) = upsert(app, &t.id, &person.id, VERB, target, by, &why, until, None).await?;
+    let mut chat_new = false;
     if let Some(session) = chat {
-        upsert(app, &t.id, &person.id, CHAT, target, by, &why, until, Some(session)).await?;
+        chat_new = upsert(app, &t.id, &person.id, CHAT, target, by, &why, until, Some(session)).await?.1;
     } else {
         // Shared again without it: they can no longer ask its agent, through this sharer.
         sqlx::query(concat!(
@@ -366,10 +384,140 @@ pub async fn create(
         body: json!({"id": id, "to": target, "with": format!("person:{handle}"), "by": sharer, "until": until, "chat": chat}),
     };
     let _ = crate::route::publish(app, &t.id, e, "fleetlayer shares").await;
+    // Told once: when the page is first opened to them, or when they may now also ask its agent. Extending a share
+    // they already have tells nobody.
+    if new || chat_new {
+        let told = Told { sharer: &sharer, person: &person.id, handle, target, title, chat: chat.is_some(), until };
+        tell(app, &fleet, t, told).await;
+    }
     Ok(Shared::Done(s))
 }
 
-/// The live share of `verb` on `target` to `person` by `by`, extended to `until`, or a new one: its ID.
+/// What a person is told about a new share.
+struct Told<'a> {
+    sharer: &'a str,
+    person: &'a str,
+    handle: &'a str,
+    target: &'a str,
+    title: Option<&'a str>,
+    chat: bool,
+    until: Option<i64>,
+}
+
+/// Publish `person.shared` on the `people` channel (only the control plane publishes there, and only a notifier a
+/// rule names hears it): who shared what with whom, with the page's link when the pages service has said its address.
+/// An agent's share names its person, with the agent in `via`.
+async fn tell(app: &App, fleet: &crate::directory::Fleet, t: &Tenant, told: Told<'_>) {
+    let people = match crate::people::people(&app.db).await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("telling {} of a share: {e:#}", told.handle);
+            return;
+        }
+    };
+    let name_of = |id: &str, handle: &str| {
+        let n = people.iter().find(|p| p.id == id).map(|p| crate::mentions::plain(&p.display_name, 60));
+        n.filter(|n| !n.is_empty()).unwrap_or_else(|| handle.to_string())
+    };
+    let person_named = |who: &str| {
+        let h = who.strip_prefix("person:")?;
+        let p = t.people.get(h)?;
+        Some((who.to_string(), name_of(&p.id, h)))
+    };
+    let (from, from_name, via) = if crate::directory::is_agent_side(told.sharer) {
+        match person_named(&t.node_owner(fleet, told.sharer)) {
+            Some((who, name)) => (who, name, Some(told.sharer.to_string())),
+            None => (told.sharer.to_string(), told.sharer.to_string(), None),
+        }
+    } else {
+        person_named(told.sharer)
+            .map(|(w, n)| (w, n, None))
+            .unwrap_or_else(|| (told.sharer.to_string(), told.sharer.to_string(), None))
+    };
+    let page = told.target.trim_start_matches("page:");
+    let link = pages_base(app, &t.id).await.map(|b| format!("{b}/{page}/"));
+    let title = told.title.map(|s| crate::mentions::plain(s, 120)).filter(|s| !s.is_empty());
+    let to_name = name_of(told.person, told.handle);
+    let email = people.iter().find(|p| p.id == told.person).and_then(|p| p.email.clone());
+    let e = fleetlayer_protocol::ext::Event {
+        channel: crate::mentions::CHANNEL.into(),
+        kind: "person.shared".into(),
+        subject: Some(format!("person:{}", told.handle)),
+        at: jiff::Timestamp::now(),
+        dedupe_key: None,
+        summary: format!("{from_name} shared {} with {to_name}", title.as_deref().unwrap_or(page)),
+        body: json!({
+            "to": format!("person:{}", told.handle),
+            "toId": told.person,
+            "toName": to_name,
+            "email": email,
+            "from": from,
+            "fromName": from_name,
+            "via": via,
+            "what": told.target,
+            "title": title,
+            "link": link,
+            "chat": told.chat,
+            "until": told.until,
+        }),
+    };
+    let _ = crate::route::publish(app, &t.id, e, crate::mentions::SOURCE).await;
+}
+
+/// A pages service's public address as it says it (`base` on [`get_hosted`]), checked: `https://<host>[:port][/path]`,
+/// or `http://` only on a loopback or LAN host, with no credentials, query or fragment. It is only ever put into links
+/// people are told, never fetched. Without a trailing slash; `None` when it isn't one.
+pub fn checked_base(s: &str) -> Option<String> {
+    let s = s.trim().trim_end_matches('/');
+    if s.len() > 300 || s.chars().any(|c| c.is_whitespace() || c.is_control() || "<>|\"'`{}?#@\\".contains(c)) {
+        return None;
+    }
+    let (https, rest) = match (s.strip_prefix("https://"), s.strip_prefix("http://")) {
+        (Some(r), _) => (true, r),
+        (None, Some(r)) => (false, r),
+        _ => return None,
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map(|(h, _)| h)?,
+        None => authority
+            .rsplit_once(':')
+            .map_or(authority, |(h, port)| if port.chars().all(|c| c.is_ascii_digit()) { h } else { authority }),
+    };
+    if host.is_empty() || host.contains(':') && !authority.starts_with('[') {
+        return None;
+    }
+    if !https && !lan_host(host) {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+/// A host only this network reaches: loopback, a private or link-local address, or a local name.
+fn lan_host(host: &str) -> bool {
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(a)) => a.is_loopback() || a.is_private() || a.is_link_local(),
+        Ok(std::net::IpAddr::V6(a)) => a.is_loopback() || (a.segments()[0] & 0xfe00) == 0xfc00,
+        Err(_) => {
+            let h = host.to_ascii_lowercase();
+            h == "localhost"
+                || [".localhost", ".local", ".lan", ".internal", ".home.arpa"].iter().any(|s| h.ends_with(s))
+        }
+    }
+}
+
+/// The newest address the tenant's pages service has said.
+pub async fn pages_base(app: &App, tenant: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT url FROM pages_bases WHERE tenant = ?")
+        .bind(tenant)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The live share of `verb` on `target` to `person` by `by`, extended to `until`, or a new one: its ID, and whether
+/// it's new.
 #[allow(clippy::too_many_arguments)]
 async fn upsert(
     app: &App,
@@ -381,7 +529,7 @@ async fn upsert(
     why: &str,
     until: Option<i64>,
     session: Option<&str>,
-) -> Result<String, RpcError> {
+) -> Result<(String, bool), RpcError> {
     let now = now_ms();
     let existing = sqlx::query(concat!(
         "SELECT id FROM shares WHERE tenant = ? AND person = ? AND target = ? AND verb = ? AND by = ? AND ",
@@ -407,7 +555,7 @@ async fn upsert(
             .execute(&app.db)
             .await
             .map_err(RpcError::internal)?;
-        return Ok(id);
+        return Ok((id, false));
     }
     let id = format!("sh_{}", new_id());
     sqlx::query(
@@ -427,7 +575,7 @@ async fn upsert(
     .execute(&app.db)
     .await
     .map_err(RpcError::internal)?;
-    Ok(id)
+    Ok((id, true))
 }
 
 fn until_text(until: Option<i64>) -> String {
@@ -719,6 +867,9 @@ pub struct PostShare {
     /// With `chat`: the page's session (`<tab>@<node>`), the only one the share lets them ask.
     #[serde(default)]
     session: Option<String>,
+    /// The page's title, for what the person is told.
+    #[serde(default)]
+    title: Option<String>,
 }
 
 fn parse_until(u: Option<&str>) -> Result<Option<i64>, RpcError> {
@@ -740,7 +891,9 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json
         return Err((StatusCode::BAD_REQUEST, "a chat share names the page's session: session: <tab>@<node>".into()));
     }
     let chat = if b.chat { b.session.as_deref() } else { None };
-    match create(&app, &tenant, &person, &b.with, &b.to, until, b.why.as_deref(), chat).await.map_err(status)? {
+    let created =
+        create_titled(&app, &tenant, &person, &b.with, &b.to, until, b.why.as_deref(), chat, b.title.as_deref());
+    match created.await.map_err(status)? {
         Shared::Done(s) => {
             let fleet = tenant_of(&app, &tenant).await?;
             Ok(Json(json!({"share": json_of(&app, fleet.tenant(&tenant).expect("checked"), &s).await})))
@@ -767,13 +920,29 @@ pub async fn post_end(State(app): State<Arc<App>>, headers: HeaderMap, Path(id):
 pub struct HostedQuery {
     /// The spaces the service hosts, separated by commas.
     spaces: String,
+    /// The service's public address (`https://pages.example.com`), for the links people are told ([`checked_base`]).
+    #[serde(default)]
+    base: Option<String>,
 }
 
-/// `GET /v1/shares/hosted?spaces=a,b`, with the pages service's speak token: the live shares of pages in its spaces
-/// (`{id, to}` only), so it can end those whose folder is gone.
+/// `GET /v1/shares/hosted?spaces=a,b[&base=<its address>]`, with the pages service's speak token: the live shares of
+/// pages in its spaces (`{id, to}` only), so it can end those whose folder is gone. `base` records its public address
+/// for the links people are told ([`checked_base`]).
 pub async fn get_hosted(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<HostedQuery>) -> ApiResult {
     if speak_token(&app, &headers).await?.is_none() {
         return Err((StatusCode::FORBIDDEN, "only the pages service's speak token lists the shares it hosts".into()));
+    }
+    if let Some(base) = q.base.as_deref().and_then(checked_base) {
+        sqlx::query(concat!(
+            "INSERT INTO pages_bases (tenant, url, at) VALUES (?, ?, ?) ",
+            "ON CONFLICT(tenant) DO UPDATE SET url = excluded.url, at = excluded.at"
+        ))
+        .bind(crate::db::DEFAULT_TENANT)
+        .bind(&base)
+        .bind(now_ms())
+        .execute(&app.db)
+        .await
+        .map_err(internal)?;
     }
     let spaces: Vec<&str> = q.spaces.split(',').map(str::trim).filter(|s| crate::pages::valid_name(s)).collect();
     let mut out = vec![];
@@ -1077,8 +1246,15 @@ mod tests {
             }
             h
         };
-        let body =
-            || PostShare { to: PAGE.into(), with: "david".into(), until: None, why: None, chat: false, session: None };
+        let body = || PostShare {
+            to: PAGE.into(),
+            with: "david".into(),
+            until: None,
+            why: None,
+            chat: false,
+            session: None,
+            title: None,
+        };
         let e = post(State(app.clone()), headers(&delegate, Some(&nathan)), Json(body())).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN);
         let made = post(State(app.clone()), headers(&speak, Some(&nathan)), Json(body())).await.unwrap();
@@ -1094,17 +1270,137 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(none.0["people"], json!([]), "David may not share it");
-        let hosted =
-            get_hosted(State(app.clone()), headers(&speak, None), Query(HostedQuery { spaces: "nathan".into() }))
-                .await
-                .unwrap();
+        let hosted = get_hosted(
+            State(app.clone()),
+            headers(&speak, None),
+            Query(HostedQuery { spaces: "nathan".into(), base: None }),
+        )
+        .await
+        .unwrap();
         assert_eq!(hosted.0["shares"][0]["id"], id.as_str());
         assert!(
-            get_hosted(State(app.clone()), headers(&delegate, None), Query(HostedQuery { spaces: "nathan".into() }))
-                .await
-                .is_err()
+            get_hosted(
+                State(app.clone()),
+                headers(&delegate, None),
+                Query(HostedQuery { spaces: "nathan".into(), base: None })
+            )
+            .await
+            .is_err()
         );
         let _ = post_end(State(app.clone()), headers(&speak, None), Path(id)).await.unwrap();
         assert!(!reads(&app, "person:david", PAGE).await);
+    }
+
+    /// What the person was told of shares, oldest first: each `person.shared` event's body.
+    async fn told(app: &App) -> Vec<Value> {
+        let bodies: Vec<String> = sqlx::query_scalar(
+            "SELECT body FROM events WHERE kind = 'person.shared' AND channel = 'people' ORDER BY id",
+        )
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+        bodies.iter().map(|b| serde_json::from_str(b).unwrap()).collect()
+    }
+
+    /// The pages service's address is only ever a link people are told: https, or http on a loopback or LAN host,
+    /// with no credentials, query or fragment.
+    #[test]
+    fn a_pages_address_is_checked_before_its_kept() {
+        for (good, kept) in [
+            ("https://pages.example.com/", "https://pages.example.com"),
+            ("https://pages.example.com:8443/team", "https://pages.example.com:8443/team"),
+            ("http://localhost:7670", "http://localhost:7670"),
+            ("http://10.5.7.37:7671/", "http://10.5.7.37:7671"),
+            ("http://192.168.1.4", "http://192.168.1.4"),
+            ("http://[::1]:7670", "http://[::1]:7670"),
+            ("http://pages.home.arpa", "http://pages.home.arpa"),
+        ] {
+            assert_eq!(checked_base(good).as_deref(), Some(kept), "{good}");
+        }
+        for bad in [
+            "http://pages.example.com",
+            "http://8.8.8.8",
+            "https://user:pw@pages.example.com",
+            "https://pages.example.com/?next=x",
+            "https://pages.example.com/#x",
+            "https://",
+            "ftp://pages.example.com",
+            "javascript:alert(1)",
+            "https://pages example.com",
+            "https://pages.example.com/<x>",
+            "https://pages.example.com/a|b",
+        ] {
+            assert_eq!(checked_base(bad), None, "{bad}");
+        }
+    }
+
+    /// A new share tells the person once (`person.shared` on `people`, which only the control plane publishes), with
+    /// the page's link from the address the pages service said, and its title. Extending it tells nobody; adding the
+    /// chat tells them again.
+    #[tokio::test]
+    async fn a_new_share_tells_the_person_once_with_the_pages_link() {
+        let (app, nathan, _) = example().await;
+        let app = Arc::new(app);
+        let speak = crate::db::add_token(&app.db, "default", "pages", "speak").await.unwrap();
+        let mut h = HeaderMap::new();
+        h.insert("authorization", format!("Bearer {speak}").parse().unwrap());
+        let q = HostedQuery { spaces: "nathan".into(), base: Some("https://pages.example.com/".into()) };
+        let _ = get_hosted(State(app.clone()), h.clone(), Query(q)).await.unwrap();
+        // A later address that isn't one is ignored, never kept.
+        let q = HostedQuery { spaces: "nathan".into(), base: Some("http://evil.example.net".into()) };
+        let _ = get_hosted(State(app.clone()), h, Query(q)).await.unwrap();
+
+        done(
+            create_titled(&app, "default", &nathan, "david", PAGE, None, None, None, Some("QA results")).await.unwrap(),
+        );
+        let t = told(&app).await;
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0]["to"], "person:david");
+        assert_eq!(t[0]["from"], "person:nathan");
+        assert_eq!(t[0]["fromName"], "nathan");
+        assert_eq!(t[0]["what"], PAGE);
+        assert_eq!(t[0]["title"], "QA results");
+        assert_eq!(t[0]["link"], "https://pages.example.com/nathan/2026-12-01-qa/");
+        assert_eq!(t[0]["chat"], false);
+        assert!(t[0]["via"].is_null());
+        let source: String = sqlx::query_scalar("SELECT source FROM events WHERE kind = 'person.shared'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(source, crate::mentions::SOURCE);
+
+        done(create(&app, "default", &nathan, "david", PAGE, None, None, None).await.unwrap());
+        assert_eq!(told(&app).await.len(), 1, "extending it tells nobody");
+        done(create(&app, "default", &nathan, "david", PAGE, None, None, Some("review@laptop")).await.unwrap());
+        let t = told(&app).await;
+        assert_eq!(t.len(), 2, "now they may ask its agent: told again");
+        assert_eq!(t[1]["chat"], true);
+    }
+
+    /// An agent's share names its person, with the agent in `via`; it's told only once made (after its approval), and
+    /// with no pages service heard from there's no link.
+    #[tokio::test]
+    async fn an_agents_share_names_its_person() {
+        let (app, nathan, _) = example().await;
+        crate::db::enrol(&app.db, "default", "laptop").await.unwrap();
+        let owner = people::Owner::Person(nathan.clone());
+        people::node_owner(&app.db, "laptop", Some(&owner), "admin", "default").await.unwrap();
+        people::agent_admit(&app.db, "default", "qa@laptop", "admin").await.unwrap();
+        let rule = "allow:\n  - { who: qa@laptop, can: [write, share], to: \"page:nathan/*\" }\n";
+        let asking = format!("version: 2\ndefault: deny\nowners:\n  \"page:nathan/*\": person:nathan\n{rule}");
+        crate::authz::store(&app.db, "default", &asking).await.unwrap();
+        assert!(matches!(
+            create(&app, "default", "qa@laptop", "david", PAGE, None, None, None).await.unwrap(),
+            Shared::Pending(_, _)
+        ));
+        assert!(told(&app).await.is_empty(), "waiting for approval: nobody is told");
+        crate::authz::store(&app.db, "default", &format!("{POLICY}{rule}")).await.unwrap();
+        done(create(&app, "default", "qa@laptop", "david", PAGE, None, None, None).await.unwrap());
+        let t = told(&app).await;
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0]["from"], "person:nathan");
+        assert_eq!(t[0]["via"], "qa@laptop");
+        assert!(t[0]["link"].is_null(), "no pages service has said its address");
+        assert!(t[0]["title"].is_null());
     }
 }

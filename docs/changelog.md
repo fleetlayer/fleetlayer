@@ -9,6 +9,8 @@ latest release.
 
 Most releases need only the installer or a node's own update. These need more, once:
 
+- **From v0.4.25, with the Slack plugin telling people of mentions:** rename `mentions: true` to `tell_people: true`
+  in its config. A config that still says `mentions` is refused at start, and the plugin says why.
 - **From v0.4.24 or earlier, with the pi or Codex plugin:** add `grants: [reading.publish]` to their entries in
   node.yaml, so their accounts' usage reaches the usage views. Without it nothing breaks; the node drops the readings
   and the plugin's status says why.
@@ -26,6 +28,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A person hears when a page is shared with them.** Sharing a page with someone (the Share pane's People, or
+  `fleetlayer pages share`) now publishes `person.shared` on the `people` channel, once when it's made and again only
+  if it now lets them ask the page's agent. The Slack plugin sends them a direct message: "Nathan shared “QA results”
+  with you", whether they can ask its agent, and the link. The pages service tells the control plane its address for
+  those links. The Slack plugin's `mentions: true` is now `tell_people: true` and covers mentions and shares, and its
+  deliveries are `people.delivered` on the `notices` channel (they were `mention.delivered` on `mentions`).
+  ([Events](events.md#people-mentions-and-shares), [Slack](plugins/slack.md#telling-people-of-mentions-and-shares))
 - **Fleetlayer's tools in resumed Codex sessions.** `fleetlayer session resume` of a Codex session now gives it
   Fleetlayer's MCP tools too, as a start does (Codex forgets a session's tools when its background service restarts).
   Also fixed: after Codex's background service stopped, the next Codex start or resume waited 15 seconds and failed
@@ -66,7 +75,7 @@ Most releases need only the installer or a node's own update. These need more, o
   can tag people; asking the agent still needs `attach` or a page shared for asking. New: `POST /v1/mentions`,
   `person.mentioned` on the `people` channel (the control plane's own; only plugins subscribe), `mention.delivered` on
   `mentions`, and the Slack scopes `im:write` and
-  `users:read.email` (add them and reinstall an existing app). ([Pages](plugins/pages.md#chat), [Events](events.md#mentions-people))
+  `users:read.email` (add them and reinstall an existing app). ([Pages](plugins/pages.md#chat), [Events](events.md#people-mentions-and-shares))
 - **A teammate can ask a shared page's agent for changes.** Sharing a page with someone now has a tick, "Can ask this
   page's agent for changes: it acts with your agent's access" (`fleetlayer pages share … --chat`): they chat with the
   page's agent through that page, named in what it reads, and it does the work with the sharer's agent. Without the

@@ -89,8 +89,9 @@ fleetlayer pages share <space>/<folder> --with <handle> [--for 7d] [--chat] --wh
 `--chat` also lets them ask this page's agent for changes through the page's chat, carried out with your access: add it
 only when your person says they may.
 
-They can then sign in and read that page, and nothing else in the space. Give your person the page's address to send
-them (the command doesn't message anyone). Your access rules decide whether you may: by default your person is asked
+They can then sign in and read that page, and nothing else in the space. Where a notifier is set up (the Slack
+plugin), they get a direct message saying who shared it, with its link; otherwise give your person the page's address
+to send them. Your access rules decide whether you may: by default your person is asked
 first, and the command says so and gives the request; run it again once they've approved. `fleetlayer pages shares
 <space>/<folder>` lists whom it's shared with, and `fleetlayer pages unshare <space>/<folder> --with <handle>` stops it.
 
