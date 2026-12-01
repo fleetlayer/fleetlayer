@@ -254,9 +254,9 @@ impl Handler for Shared {
                 }
                 // Never a second tab of one name: the old one may revive its agent beside the new one (sc-8012).
                 if let Ok(tabs) = herdr::tabs(&s.program).await
-                    && let Some(why) = herdr::name_taken(&tabs, &open.label)
+                    && let Some((why, data)) = herdr::name_taken(&tabs, &open.label)
                 {
-                    return Err(RpcError::refused(why));
+                    return Err(RpcError { data: Some(data), ..RpcError::refused(why) });
                 }
                 let (pane, session_id) = herdr::create_tab(&s.program, &open).await.map_err(RpcError::refused)?;
                 // The session is up either way: a prompt that doesn't go in is reported, not a failed open.
