@@ -30,11 +30,17 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
-- **Your password manager fills in the shared browser's agent tabs again.** Since the release after v0.4.9 the bridge
-  marked every field in agents' tabs so 1Password, LastPass and Bitwarden ignored it, which also stopped you filling
-  the sign-in pages agents open for you. That's now off by default; `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS: "1"`
-  in the browser tool's `env:` turns it back on for agents that fill forms on their own. An agent that loses its tab
-  when your password manager's menu opens is told to wait until you've signed in and open the page again.
+- **Your password manager fills in the shared browser's agent tabs again, and the agent keeps its tab.** Since the
+  release after v0.4.9 the bridge marked every field in agents' tabs so 1Password, LastPass and Bitwarden ignored it,
+  which also stopped you filling the sign-in pages agents open for you. That's now off by default: 1Password works
+  in agents' tabs. Its menu still makes Chrome take the tab away from the agent for a moment (it's another
+  extension's frame), so the browser bridge attaches the tab again as soon as Chrome lets it, with Playwright's setup,
+  and the agent carries on in the same tab; its commands meanwhile wait up to 20 seconds, then ask it to try again.
+  Only a tab that can't be got back within ten minutes, or that you moved out of the session's group, is reported
+  gone. `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS: "1"` in the browser tool's `env:` turns the hiding back on for
+  agents that fill forms on their own; with it on, the menus now come off a tab when an agent shows it to you
+  (`browser_focus`) or you click or type in it, and go back on just before the agent's next click, typing or fill
+  there. ([guide](guides/browser.md))
 - **Agents propose fleet instructions.** `fleetlayer instructions show` gives an agent what applies on its node, and
   `fleetlayer instructions propose --file new.md --why "…"` sends the whole new text of `everyone` or its own node's
   part. An admin approves it only with Touch ID, Face ID or a passkey, seeing a diff and the full text the control plane

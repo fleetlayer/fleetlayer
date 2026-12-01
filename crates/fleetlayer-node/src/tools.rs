@@ -265,13 +265,12 @@ pub const FOCUS_TOOL: &str = "browser_focus";
 /// What Playwright answers when the caller's page has gone.
 const LOST_PAGE: [&str; 2] = ["Target page, context or browser has been closed", "No open pages available"];
 /// What the node adds to that answer when the bridge saw Chrome take the tab away (`target_closed`, tab still open).
-const LOST_HINT: &str = "Fleetlayer: this tab was taken away from you, not closed: Chrome detached its debugger from \
-    the tab, which it does when another extension puts a frame in it, and the tab is still open in the person's \
-    browser. The person's password manager filling a sign-in form does this (its menu is such a frame), as can \
-    another extension on this page (a translation or writing helper). If the person was signing in, wait until \
-    they're done, then open the page again with browser_navigate (their sign-in carries over) and go on. If it happens \
-    again at the same step, tell the person which page and field instead of retrying. Don't close the person's other \
-    tabs to find yours.";
+const LOST_HINT: &str = "Fleetlayer: this tab was taken away from you, not closed, and couldn't be got back: Chrome \
+    detached its debugger from the tab (another extension, such as the person's password manager, kept a frame in it \
+    for ten minutes, or the person moved the tab out of your tab group), and it's still open in the person's browser. \
+    If the person was signing in, wait until they're done, then open the page again with browser_navigate (their \
+    sign-in carries over) and go on. If it happens again at the same step, tell the person which page and field \
+    instead of retrying. Don't close the person's other tabs to find yours.";
 /// And when the person cancelled the tab's debugging (the bar Chrome shows on a debugged tab).
 const CANCELLED_HINT: &str = "Fleetlayer: the person stopped you here: they cancelled Chrome's debugging of this tab. \
     Don't open the page again or go on in the browser until you've asked them whether to.";

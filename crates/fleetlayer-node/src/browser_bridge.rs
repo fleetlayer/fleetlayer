@@ -27,6 +27,11 @@
 //!   evaluation runs in the page) can do nothing with it. The bridge rewrites the marker's last word to say what
 //!   happened, and the node reads that in the evaluation's answer.
 //!
+//! It also gets back a tab Chrome took away while it's still open (`target_closed`: another extension's frame, such as
+//! a password manager's menu the person is filling from): Playwright never hears of that detach; the bridge attaches
+//! the tab again once Chrome lets it, sends Playwright's setup commands again ([`Tab::setup`]), and passes on the
+//! commands that waited ([`Back`]).
+//!
 //! One bridge per connection: it ends when either side closes. Nothing here is Playwright's code; the messages are
 //! the ones its published extension accepts (protocol version 2: `packages/extension/design.md` in
 //! microsoft/playwright).
@@ -85,27 +90,87 @@ const MARK: &str = "fleetlayer-focus:";
 /// tested (`data-1p-ignore`); LastPass's and Bitwarden's are what their documentation names. Fields are marked as
 /// they're added, before anything can focus them, and marked again if the page changes or removes an attribute (a
 /// page's own `data-lpignore="false"` doesn't win). Fields in another site's frame or in a shadow root aren't reached.
+///
+/// The marks are for the agent's input only: the person must be able to fill from their password manager in the same
+/// tab. So a click or key press that isn't the agent's (none came through the bridge in the last [`AGENT_QUIET_MS`])
+/// takes the marks off, putting back what the page had, and tells the bridge ([`PERSON_BINDING`]). The bridge turns
+/// them off itself when `browser_focus` shows the tab, and on again just before the agent's next input to it
+/// (`__fleetlayerQuiet.agent`). A detach while the person fills is then undone by the bridge ([`Bridge`] re-attaches).
 pub const QUIET_AUTOFILL: &str = r#"(() => {
-  if (globalThis.__fleetlayerQuietAutofill) return;
-  globalThis.__fleetlayerQuietAutofill = true;
+  if (globalThis.__fleetlayerQuiet) return;
   const marks = [["data-1p-ignore", ""], ["data-lpignore", "true"], ["data-bwignore", ""]];
   const fields = "input, textarea, select";
+  const state = { on: true, agentUntil: 0 };
+  // What each field had before it was marked, put back when the marks come off.
+  const before = new WeakMap();
   const mark = el => {
+    if (!before.has(el)) before.set(el, marks.map(([k]) => el.getAttribute(k)));
     for (const [k, v] of marks) if (el.getAttribute(k) !== v) el.setAttribute(k, v);
   };
-  const within = node => {
+  const unmark = el => {
+    const was = before.get(el);
+    if (!was) return;
+    before.delete(el);
+    marks.forEach(([k], i) => { if (was[i] === null) el.removeAttribute(k); else el.setAttribute(k, was[i]); });
+  };
+  const within = (node, f) => {
     if (node.nodeType !== 1) return;
-    if (node.matches(fields)) mark(node);
-    node.querySelectorAll(fields).forEach(mark);
+    if (node.matches(fields)) f(node);
+    node.querySelectorAll(fields).forEach(f);
+  };
+  const set = on => {
+    if (state.on === on) return;
+    state.on = on;
+    if (document.documentElement) within(document.documentElement, on ? mark : unmark);
   };
   new MutationObserver(records => {
+    if (!state.on) return;
     for (const r of records) {
       if (r.type === "attributes") { if (r.target.matches(fields)) mark(r.target); }
-      else r.addedNodes.forEach(within);
+      else r.addedNodes.forEach(n => within(n, mark));
     }
   }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: marks.map(m => m[0]) });
-  if (document.documentElement) within(document.documentElement);
+  const person = e => {
+    if (!e.isTrusted || !state.on || Date.now() < state.agentUntil) return;
+    set(false);
+    try { globalThis.__fleetlayerPerson?.(""); } catch {}
+  };
+  addEventListener("pointerdown", person, true);
+  addEventListener("keydown", person, true);
+  globalThis.__fleetlayerQuiet = { set, agent: ms => { state.agentUntil = Date.now() + ms; set(true); } };
+  if (document.documentElement) within(document.documentElement, mark);
 })();"#;
+
+/// The isolated world [`QUIET_AUTOFILL`] runs in.
+const WORLD: &str = "fleetlayer";
+/// What the script calls when the person clicks or types in the tab: a binding in [`WORLD`] only, so the page's own
+/// scripts can't call it (and a page's synthetic events aren't trusted anyway).
+pub const PERSON_BINDING: &str = "__fleetlayerPerson";
+/// How long after the bridge's word that the agent is acting the script counts trusted input as the agent's.
+pub const AGENT_QUIET_MS: u64 = 3000;
+/// How often the bridge says so while the agent keeps acting on a tab.
+const AGENT_PING: Duration = Duration::from_secs(1);
+/// The commands that act on a page's fields as the agent: before one, the marks go back on. Input, and Playwright's
+/// calls that focus or fill a field from its injected script (`locator.fill()` focuses with no input event first).
+/// Not its other calls: a snapshot or a read after `browser_focus` mustn't take the person's menu away.
+fn agent_input(method: &str, params: &Value) -> bool {
+    const FIELD_CALLS: [&str; 5] = [".fill(", ".focusNode(", ".selectText(", ".selectOptions(", ".setInputFiles("];
+    method.starts_with("Input.")
+        || matches!(method, "DOM.focus" | "DOM.setFileInputFiles")
+        || (method == "Runtime.callFunctionOn"
+            && params["functionDeclaration"].as_str().is_some_and(|f| FIELD_CALLS.iter().any(|c| f.contains(c))))
+}
+/// How long the bridge keeps trying to get back a tab Chrome took away while it's still open.
+const REATTACH_FOR: Duration = Duration::from_secs(600);
+/// How long between tries (another extension's frame in the tab refuses the attach until it's gone).
+const REATTACH_EVERY: Duration = Duration::from_secs(1);
+/// How long a command for a tab being got back waits before it's answered with [`BUSY`].
+const HOLD: Duration = Duration::from_secs(20);
+/// The error a held command gets: Playwright passes it on to the agent.
+pub const BUSY: &str = "Fleetlayer: Chrome took this tab away from you for a moment: a password manager's menu or \
+    another extension's frame is open in it, most likely because the person is signing in there. Fleetlayer gets it \
+    back for you as soon as that closes. Wait a little and try the same step again in this tab; don't open the page \
+    again or close the tab.";
 
 /// What the bridge writes to [`EVENTS_ENV`]'s file, one a line after the time in Unix seconds.
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +206,7 @@ impl Note {
 /// one whose top-level `method` is it counts: a page's console text that mentions it is inside `params`.
 const ON_DETACH: &str = "chrome.debugger.onDetach";
 const ON_REMOVED: &str = "chrome.tabs.onRemoved";
+const ON_EVENT: &str = "chrome.debugger.onEvent";
 
 /// An event from the extension, as far as the bridge reads it.
 #[derive(Deserialize)]
@@ -205,10 +271,23 @@ enum Own {
         tab: i64,
     },
     /// Where a tab just attached is: the extension's answer to the relay's attach is held until it's known, so no
-    /// command reaches a tab on one of the fleet's own pages before the guard knows it is.
+    /// command reaches a tab on one of the fleet's own pages before the guard knows it is. None for a tab the bridge
+    /// got back itself: its held commands go on instead.
     Inspect {
         tab: i64,
-        held: String,
+        held: Option<String>,
+    },
+    /// The person binding ([`PERSON_BINDING`]), the marks turned on or off, or the agent's word: nothing to do with
+    /// the answer.
+    Quiet,
+    /// The bridge's own attach to a tab Chrome took away.
+    Reattach {
+        tab: i64,
+    },
+    /// One of Playwright's setup commands sent again after a re-attach; for an init script, Playwright's identifier.
+    Replay {
+        tab: i64,
+        script: Option<String>,
     },
     /// One of the guard's own commands (interception, a refused request failed).
     Guard {
@@ -217,6 +296,7 @@ enum Own {
     },
     /// The relay's command that carried marker `n`, held until the tab has come to the front.
     Focus {
+        tab: i64,
         held: String,
         n: u64,
         /// Bring the browser's app in front of the others as well.
@@ -249,6 +329,84 @@ pub struct Bridge {
     pub guard: crate::browser_guard::Guard,
     /// Whether attached tabs get [`QUIET_AUTOFILL`] ([`HIDE_PASSWORD_MANAGERS_ENV`]). Off by default.
     pub hide_password_managers: bool,
+    /// What the bridge keeps per attached tab.
+    tabs: HashMap<i64, Tab>,
+    /// Playwright's init scripts not answered yet: the relay's command id to the tab and the setup entry's key.
+    scripts: HashMap<u64, (i64, String)>,
+}
+
+/// One attached tab.
+#[derive(Default)]
+struct Tab {
+    /// The [`WORLD`] contexts of its documents (top-level session only), with when the agent's word last went there.
+    worlds: HashMap<i64, Option<Instant>>,
+    /// The person is at the tab: the marks are off.
+    person: bool,
+    /// Playwright's commands that set the tab's session up (domains on, bindings, init scripts, emulation), in order,
+    /// by key: sent again after a re-attach, since a new attach starts from nothing.
+    setup: Vec<(String, Setup)>,
+    /// Init scripts' identifiers since a re-attach: Playwright's to the new one.
+    renamed: HashMap<String, String>,
+    /// Chrome took the tab away and the bridge is getting it back.
+    back: Option<Back>,
+}
+
+struct Setup {
+    method: String,
+    params: Value,
+    /// For an init script: the identifier Chrome gave it.
+    script: Option<String>,
+}
+
+struct Back {
+    since: Instant,
+    /// When to try next; None while an attach is out.
+    next: Option<Instant>,
+    /// The relay's commands for the tab, with when each came.
+    held: Vec<(Instant, String)>,
+    /// Attached again: the held commands wait only for the guard to know where the page is.
+    attached: bool,
+}
+
+/// What a Playwright command does to the tab's session setup ([`Tab::setup`]).
+enum SetupStep {
+    Keep(String),
+    Drop(String),
+    DropScript(String),
+}
+
+fn setup_step(method: &str, params: &Value, id: Option<u64>) -> Option<SetupStep> {
+    const KEPT: [&str; 12] = [
+        "Page.setLifecycleEventsEnabled",
+        "Target.setAutoAttach",
+        "Page.setInterceptFileChooserDialog",
+        "Page.setBypassCSP",
+        "Page.setFontFamilies",
+        "Network.setCacheDisabled",
+        "Network.setExtraHTTPHeaders",
+        "Network.setBypassServiceWorker",
+        "Network.emulateNetworkConditions",
+        "Network.setUserAgentOverride",
+        "Security.setIgnoreCertificateErrors",
+        "Runtime.setAsyncCallStackDepth",
+    ];
+    let (domain, name) = method.split_once('.')?;
+    Some(match name {
+        "enable" => SetupStep::Keep(method.into()),
+        "disable" => SetupStep::Drop(format!("{domain}.enable")),
+        "addBinding" => SetupStep::Keep(format!("binding:{}", params["name"].as_str()?)),
+        "removeBinding" => SetupStep::Drop(format!("binding:{}", params["name"].as_str()?)),
+        "addScriptToEvaluateOnNewDocument" => SetupStep::Keep(format!("script:{}", id?)),
+        "removeScriptToEvaluateOnNewDocument" => SetupStep::DropScript(params["identifier"].as_str()?.into()),
+        "createIsolatedWorld" => SetupStep::Keep(format!(
+            "world:{}:{}",
+            params["frameId"].as_str()?,
+            params["worldName"].as_str().unwrap_or_default()
+        )),
+        _ if domain == "Emulation" && name.starts_with("set") => SetupStep::Keep(method.into()),
+        _ if KEPT.contains(&method) => SetupStep::Keep(method.into()),
+        _ => return None,
+    })
 }
 
 #[derive(Deserialize)]
@@ -274,6 +432,8 @@ impl Bridge {
             can_raise: false,
             guard: Default::default(),
             hide_password_managers: false,
+            tabs: HashMap::new(),
+            scripts: HashMap::new(),
         }
     }
 
@@ -320,6 +480,16 @@ impl Bridge {
     /// A message from Playwright's relay, on its way to the extension.
     pub fn on_relay(&mut self, text: String) -> Out {
         let mut out = Out::default();
+        // A tab being got back: its commands wait until it's attached again, and are read only then (by the guard too).
+        if self.tabs.values().any(|t| t.back.is_some())
+            && text.contains("chrome.debugger.")
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+            && let Some(tab) = v["params"][0]["tabId"].as_i64()
+            && let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut())
+        {
+            back.held.push((Instant::now(), text));
+            return out;
+        }
         let text = if self.guard.reads_relay(&text)
             && let Ok(v) = serde_json::from_str::<Value>(&text)
         {
@@ -335,8 +505,8 @@ impl Bridge {
             text
         };
         let marked = self.marked(&text);
-        // Only two commands matter; the rest pass without being read.
-        if marked.is_none() && !text.contains("chrome.debugger.attach") {
+        // Only the debugger's commands matter; the rest pass without being read.
+        if marked.is_none() && !text.contains("chrome.debugger.") {
             out.extension.push(text);
             return out;
         }
@@ -353,13 +523,226 @@ impl Bridge {
             (Some("chrome.debugger.sendCommand"), _, Some(tab), Some((n, window))) => {
                 self.last = n;
                 self.events.push(format!("asked to bring tab {tab} to the front"));
-                let what = Own::Focus { held: text, n, window, since: Instant::now() };
+                let what = Own::Focus { tab, held: text, n, window, since: Instant::now() };
                 let own = self.own(what, tab, "Page.bringToFront", json!({}));
                 out.extension.push(own);
+            }
+            (Some("chrome.debugger.sendCommand"), id, Some(tab), None) => {
+                let method = v["params"][1].as_str().unwrap_or_default();
+                if agent_input(method, &v["params"][2]) {
+                    let words = self.agent(tab);
+                    out.extension.extend(words);
+                }
+                // Only the tab's own session: a frame's or a worker's starts again by itself after a re-attach.
+                let top = v["params"][0].get("sessionId").is_none_or(Value::is_null);
+                let renamed = if top { self.record(tab, id, &v) } else { None };
+                out.extension.push(renamed.unwrap_or(text));
             }
             _ => out.extension.push(text),
         }
         out
+    }
+
+    /// Keeps Playwright's setup commands for the tab ([`Tab::setup`]). Some(the command rewritten) when it removes an
+    /// init script that has a new identifier since a re-attach.
+    fn record(&mut self, tab: i64, id: Option<u64>, v: &Value) -> Option<String> {
+        let method = v["params"][1].as_str()?;
+        let params = &v["params"][2];
+        let step = setup_step(method, params, id)?;
+        let t = self.tabs.get_mut(&tab)?;
+        match step {
+            SetupStep::Keep(key) => {
+                if let Some(id) = id
+                    && key.starts_with("script:")
+                {
+                    self.scripts.insert(id, (tab, key.clone()));
+                }
+                let entry = Setup { method: method.into(), params: params.clone(), script: None };
+                match t.setup.iter_mut().find(|(k, _)| *k == key) {
+                    Some(e) => e.1 = entry,
+                    None => t.setup.push((key, entry)),
+                }
+                None
+            }
+            SetupStep::Drop(key) => {
+                t.setup.retain(|(k, _)| *k != key);
+                None
+            }
+            SetupStep::DropScript(identifier) => {
+                t.setup.retain(|(_, s)| s.script.as_deref() != Some(identifier.as_str()));
+                let new = t.renamed.remove(&identifier)?;
+                let mut v = v.clone();
+                v["params"][2]["identifier"] = Value::String(new);
+                Some(v.to_string())
+            }
+        }
+    }
+
+    /// One `__fleetlayerQuiet` call in one of the tab's [`WORLD`] contexts.
+    fn quiet(&mut self, tab: i64, context: i64, call: &str) -> String {
+        let expression = format!("globalThis.__fleetlayerQuiet?.{call}");
+        self.own(Own::Quiet, tab, "Runtime.evaluate", json!({"expression": expression, "contextId": context}))
+    }
+
+    /// The agent is about to act on the tab's fields: the marks go back on, and for a moment the script counts
+    /// trusted input as the agent's. Said again at most once a second per document while the agent keeps going.
+    fn agent(&mut self, tab: i64) -> Vec<String> {
+        let now = Instant::now();
+        let Some(t) = self.tabs.get_mut(&tab) else { return vec![] };
+        let was_person = std::mem::take(&mut t.person);
+        let due: Vec<i64> = t
+            .worlds
+            .iter_mut()
+            .filter_map(|(context, at)| {
+                let recent = !was_person && at.is_some_and(|a| now.duration_since(a) < AGENT_PING);
+                if recent {
+                    return None;
+                }
+                *at = Some(now);
+                Some(*context)
+            })
+            .collect();
+        if was_person {
+            self.events.push(format!("the agent is acting on tab {tab}: password managers' menus are kept out again"));
+        }
+        due.into_iter().map(|c| self.quiet(tab, c, &format!("agent({AGENT_QUIET_MS})"))).collect()
+    }
+
+    /// The person is at the tab: the marks come off, so their password manager can fill it.
+    fn person(&mut self, tab: i64) -> Vec<String> {
+        let Some(t) = self.tabs.get_mut(&tab) else { return vec![] };
+        t.person = true;
+        let worlds: Vec<i64> = t.worlds.keys().copied().collect();
+        worlds.into_iter().map(|c| self.quiet(tab, c, "set(false)")).collect()
+    }
+
+    /// What every tab gets when it's attached (by the relay, or again by the bridge): focus emulation and, when the
+    /// tool hides password managers' menus, the script that does and the binding it tells the bridge about the person
+    /// with.
+    fn prepare(&mut self, tab: i64) -> Vec<String> {
+        let params = json!({"enabled": true});
+        let emulate = self.own(Own::Emulate { tab }, tab, "Emulation.setFocusEmulationEnabled", params);
+        if !self.hide_password_managers {
+            return vec![emulate];
+        }
+        let params = json!({"source": QUIET_AUTOFILL, "worldName": WORLD, "runImmediately": true});
+        let quiet = self.own(Own::QuietAutofill { tab }, tab, "Page.addScriptToEvaluateOnNewDocument", params);
+        let params = json!({"name": PERSON_BINDING, "executionContextName": WORLD});
+        let binding = self.own(Own::Quiet, tab, "Runtime.addBinding", params);
+        vec![emulate, quiet, binding]
+    }
+
+    fn attach_again(&mut self, tab: i64) -> String {
+        self.next += 1;
+        self.own.insert(self.next, Own::Reattach { tab });
+        json!({"id": self.next, "method": "chrome.debugger.attach", "params": [{"tabId": tab}, "1.3"]}).to_string()
+    }
+
+    /// Runtime events the bridge reads: where the script's world is in each document, and the person's word from it
+    /// (which only the bridge hears). True when the event stops here.
+    fn runtime_event(&mut self, params: &[Value], out: &mut Out) -> bool {
+        let Some(source) = params.first() else { return false };
+        let Some(tab) = source["tabId"].as_i64() else { return false };
+        if source.get("sessionId").is_some_and(|s| !s.is_null()) {
+            return false;
+        }
+        let Some(t) = self.tabs.get_mut(&tab) else { return false };
+        let p = params.get(2).cloned().unwrap_or_default();
+        match params.get(1).and_then(Value::as_str).unwrap_or_default() {
+            "Runtime.executionContextCreated" => {
+                let c = &p["context"];
+                if c["name"] == WORLD
+                    && let Some(id) = c["id"].as_i64()
+                {
+                    t.worlds.insert(id, None);
+                    // A new document in a tab the person is at: no marks there either.
+                    if t.person {
+                        let off = self.quiet(tab, id, "set(false)");
+                        out.extension.push(off);
+                    }
+                }
+                false
+            }
+            "Runtime.executionContextDestroyed" => {
+                if let Some(id) = p["executionContextId"].as_i64() {
+                    t.worlds.remove(&id);
+                }
+                false
+            }
+            "Runtime.executionContextsCleared" => {
+                t.worlds.clear();
+                false
+            }
+            "Runtime.bindingCalled" if p["name"] == PERSON_BINDING => {
+                if !t.person {
+                    t.person = true;
+                    self.events.push(format!("the person is using tab {tab}: their password manager may fill it"));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The tab is attached again: everything it had, then the commands that waited (once the guard knows the page).
+    fn reattached(&mut self, tab: i64, out: &mut Out) {
+        let prepared = self.prepare(tab);
+        out.extension.extend(prepared);
+        let mut commands = self.guard.on_attached(tab);
+        let look = commands.pop();
+        let own = self.guard_commands(tab, commands);
+        out.extension.extend(own);
+        let replay: Vec<(String, Value, Option<String>)> = self
+            .tabs
+            .get(&tab)
+            .map(|t| t.setup.iter().map(|(_, s)| (s.method.clone(), s.params.clone(), s.script.clone())).collect())
+            .unwrap_or_default();
+        for (method, params, script) in replay {
+            let own = self.own(Own::Replay { tab, script }, tab, &method, params);
+            out.extension.push(own);
+        }
+        match look {
+            Some(look) => {
+                let own = self.own_to(Own::Inspect { tab, held: None }, look.to, look.method, look.params);
+                out.extension.push(own);
+            }
+            None => self.flush(tab, out),
+        }
+    }
+
+    /// The tab is back: the commands that waited go on, in order.
+    fn flush(&mut self, tab: i64, out: &mut Out) {
+        let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.take()) else { return };
+        self.events.push(format!(
+            "got tab {tab} back after {} s ({} commands waited)",
+            back.since.elapsed().as_secs(),
+            back.held.len()
+        ));
+        for (_, text) in back.held {
+            let o = self.on_relay(text);
+            out.extension.extend(o.extension);
+            out.relay.extend(o.relay);
+        }
+    }
+
+    /// The tab can't be got back (closed, released from the session, or still taken after [`REATTACH_FOR`]):
+    /// Playwright hears it's gone, as it would have at first, and the commands that waited fail.
+    fn give_up(&mut self, tab: i64, why: &str, out: &mut Out) {
+        let Some(t) = self.tabs.remove(&tab) else { return };
+        self.guard.forget(tab);
+        self.events.push(format!("couldn't get tab {tab} back ({why})"));
+        let error = if why == "closed" {
+            "Fleetlayer: the tab was closed.".to_string()
+        } else {
+            format!("Fleetlayer: Chrome took this tab away and it couldn't be got back ({why}).")
+        };
+        for (_, held) in t.back.map(|b| b.held).unwrap_or_default() {
+            out.relay.extend(failed(&held, &error));
+        }
+        if why != "closed" {
+            self.notes.push(Note::Detached { tab, reason: "target_closed".into() });
+            out.relay.push(json!({"method": ON_DETACH, "params": [{"tabId": tab}, "target_closed"]}).to_string());
+        }
     }
 
     /// A message from the extension, on its way to Playwright's relay.
@@ -379,20 +762,49 @@ impl Bridge {
                 return out;
             }
         }
+        if (text.contains("Runtime.executionContext") || text.contains(PERSON_BINDING))
+            && let Some(params) = event(&text, ON_EVENT)
+            && self.runtime_event(&params, &mut out)
+        {
+            return out;
+        }
         if let Some(params) = event(&text, ON_DETACH) {
-            if let Some(tab) = params.first().and_then(|p| p["tabId"].as_i64()) {
+            let tab = params.first().and_then(|p| p["tabId"].as_i64());
+            let reason = params.get(1).and_then(Value::as_str).unwrap_or_default();
+            // Taken away while still open (another extension's frame: the person's password manager, most likely):
+            // the bridge gets it back, and Playwright never hears it went.
+            if let Some(tab) = tab
+                && reason == "target_closed"
+                && self.attached.contains(&tab)
+                && let Some(t) = self.tabs.get_mut(&tab)
+            {
+                let now = Instant::now();
+                let back = t.back.get_or_insert(Back { since: now, next: None, held: vec![], attached: false });
+                back.attached = false;
+                back.next = None;
+                t.worlds.clear();
+                self.events
+                    .push(format!("Chrome detached the debugger from tab {tab} (target_closed): getting it back"));
+                let again = self.attach_again(tab);
+                out.extension.push(again);
+                return out;
+            }
+            if let Some(tab) = tab {
                 self.guard.forget(tab);
+                self.tabs.remove(&tab);
             }
             self.detached(&params);
         } else if let Some(params) = event(&text, ON_REMOVED)
             && let Some(tab) = params.first().and_then(Value::as_i64)
         {
+            self.give_up(tab, "closed", &mut out);
             self.guard.forget(tab);
+            self.tabs.remove(&tab);
             if self.attached.remove(&tab) {
                 self.notes.push(Note::Removed { tab });
             }
         }
-        if self.attaching.is_empty() && self.own.is_empty() {
+        if self.attaching.is_empty() && self.own.is_empty() && self.scripts.is_empty() {
             out.relay.push(text);
             return out;
         }
@@ -423,40 +835,80 @@ impl Bridge {
                     if let Some(l) = said {
                         self.events.push(l);
                     }
-                    out.relay.push(held);
+                    match held {
+                        Some(held) => out.relay.push(held),
+                        None => self.flush(tab, &mut out),
+                    }
+                }
+                Own::Quiet => {}
+                Own::Reattach { tab } if failed => {
+                    let error = serde_json::from_str::<Value>(&text).unwrap_or_default()["error"].to_string();
+                    // Not this connection's any more (the person dragged it out of the group, another client has
+                    // it) or gone: nothing to wait for. Anything else (another extension's frame still in it): again.
+                    if error.contains("not owned") || error.contains("No tab") {
+                        self.give_up(tab, "it isn't this session's tab any more", &mut out);
+                    } else if let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut()) {
+                        back.next = Some(Instant::now() + REATTACH_EVERY);
+                    }
+                }
+                Own::Reattach { tab } => {
+                    if let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut()) {
+                        back.attached = true;
+                        self.reattached(tab, &mut out);
+                    }
+                }
+                Own::Replay { tab, script } => {
+                    let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
+                    if let Some(old) = script
+                        && let Some(new) = answer["result"]["identifier"].as_str()
+                        && let Some(t) = self.tabs.get_mut(&tab)
+                    {
+                        t.renamed.insert(old, new.to_string());
+                    }
                 }
                 Own::Guard { tab, method } if failed => {
                     self.events.push(format!("the guard's {method} failed for tab {tab}"))
                 }
                 Own::Guard { .. } => {}
-                Own::Focus { held, n, window, .. } => out.extension.push(self.settle(held, n, window, !failed)),
+                Own::Focus { tab, held, n, window, .. } => {
+                    let settled = self.settle(held, n, window, !failed);
+                    out.extension.push(settled);
+                    // The person is shown the tab: their password manager may fill it.
+                    if !failed {
+                        let off = self.person(tab);
+                        out.extension.extend(off);
+                    }
+                }
             }
         } else if let Some(tab) = self.attaching.remove(&id) {
             if !failed {
                 self.attached.insert(tab);
+                self.tabs.insert(tab, Tab::default());
                 // Before the relay hears the tab is attached, so it's on for the tab's first command.
-                let params = json!({"enabled": true});
-                let own = self.own(Own::Emulate { tab }, tab, "Emulation.setFocusEmulationEnabled", params);
-                out.extension.push(own);
-                if self.hide_password_managers {
-                    let params = json!({"source": QUIET_AUTOFILL, "worldName": "fleetlayer", "runImmediately": true});
-                    let own =
-                        self.own(Own::QuietAutofill { tab }, tab, "Page.addScriptToEvaluateOnNewDocument", params);
-                    out.extension.push(own);
-                }
+                let prepared = self.prepare(tab);
+                out.extension.extend(prepared);
                 // The guard: interception on, and the attach answered to the relay only once the guard knows where
                 // the tab's page is.
                 let mut commands = self.guard.on_attached(tab);
                 if let Some(look) = commands.pop() {
                     let own = self.guard_commands(tab, commands);
                     out.extension.extend(own);
-                    let own = self.own_to(Own::Inspect { tab, held: text }, look.to, look.method, look.params);
+                    let own = self.own_to(Own::Inspect { tab, held: Some(text) }, look.to, look.method, look.params);
                     out.extension.push(own);
                     return out;
                 }
             }
             out.relay.push(text);
         } else {
+            // Playwright's init script: Chrome's identifier for it, so its removal can be matched after a re-attach.
+            if let Some((tab, key)) = self.scripts.remove(&id)
+                && let Some(identifier) = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|a| a["result"]["identifier"].as_str().map(String::from))
+                && let Some(entry) = self.tabs.get_mut(&tab).and_then(|t| t.setup.iter_mut().find(|(k, _)| *k == key))
+            {
+                entry.1.script = Some(identifier);
+            }
             out.relay.push(text);
         }
         out
@@ -496,6 +948,25 @@ impl Bridge {
                 out.extension.push(self.settle(held, n, window, false));
             }
         }
+        let taken: Vec<i64> = self.tabs.iter().filter(|(_, t)| t.back.is_some()).map(|(tab, _)| *tab).collect();
+        for tab in taken {
+            let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut()) else { continue };
+            // Commands that have waited long enough fail with what the agent should do; the rest keep waiting.
+            let (late, kept): (Vec<_>, Vec<_>) =
+                back.held.drain(..).partition(|(at, _)| now.duration_since(*at) >= HOLD);
+            back.held = kept;
+            out.relay.extend(late.iter().filter_map(|(_, held)| failed(held, BUSY)));
+            if back.attached {
+                continue;
+            }
+            if now.duration_since(back.since) >= REATTACH_FOR {
+                self.give_up(tab, "still taken after ten minutes", &mut out);
+            } else if back.next.is_some_and(|next| now >= next) {
+                back.next = None;
+                let again = self.attach_again(tab);
+                out.extension.push(again);
+            }
+        }
         out
     }
 
@@ -526,6 +997,12 @@ impl Bridge {
             None => held,
         }
     }
+}
+
+/// The relay's command answered with an error, as the extension answers one.
+fn failed(command: &str, error: &str) -> Option<String> {
+    let id = serde_json::from_str::<Head>(command).ok()?.id?;
+    Some(json!({"id": id, "error": error}).to_string())
 }
 
 /// The connect page's address with the bridge's address in place of the relay's, the relay's address, and whether
@@ -917,7 +1394,7 @@ mod tests {
         let out = b.on_extension(ok.clone());
         assert_eq!(out.relay, vec![ok]);
         let own = sent(&out);
-        assert_eq!(own.len(), 2);
+        assert_eq!(own.len(), 3);
         assert_eq!(own[0]["method"], "chrome.debugger.sendCommand");
         assert_eq!(own[0]["params"], json!([{"tabId": 7}, "Emulation.setFocusEmulationEnabled", {"enabled": true}]));
         assert_eq!(own[1]["params"][1], "Page.addScriptToEvaluateOnNewDocument");
@@ -925,6 +1402,11 @@ mod tests {
         assert_eq!(script["source"], QUIET_AUTOFILL);
         assert_eq!(script["runImmediately"], true, "the page that's already there gets it too");
         assert_eq!(script["worldName"], "fleetlayer", "out of the page's own scripts' reach");
+        assert_eq!(
+            own[2]["params"],
+            json!([{"tabId": 7}, "Runtime.addBinding", {"name": PERSON_BINDING, "executionContextName": "fleetlayer"}]),
+            "only the script's world can tell the bridge the person is there"
+        );
         for own in &own {
             let id = own["id"].as_u64().unwrap();
             assert!(id > OWN_IDS, "an id the relay never uses");
@@ -973,10 +1455,11 @@ mod tests {
     fn a_detached_debugger_is_logged_noted_and_passes_on() {
         let mut b = attached_to_7();
         // As the extension writes it: `JSON.stringify({method, params})` in its channel.ts.
-        let event = r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":7},"target_closed"]}"#.to_string();
+        let event = r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":7},"canceled_by_user"]}"#.to_string();
         assert_eq!(b.on_extension(event.clone()), Out { extension: vec![], relay: vec![event] });
-        assert_eq!(b.events, ["Chrome detached the debugger from tab 7 (target_closed)"]);
-        assert_eq!(b.notes, [Note::Detached { tab: 7, reason: "target_closed".into() }]);
+        assert_eq!(b.events, ["Chrome detached the debugger from tab 7 (canceled_by_user)"]);
+        assert_eq!(b.notes, [Note::Detached { tab: 7, reason: "canceled_by_user".into() }]);
+        let mut b = attached_to_7();
         // Another key order, spaces, or a reason that isn't one of Chrome's short words (not written down).
         b.events.clear();
         b.notes.clear();
@@ -1009,10 +1492,201 @@ mod tests {
         b.on_extension(r#"{"id":2,"error":"Tab 10 is not owned by this client"}"#.into());
         b.on_extension(detach(10, "target_closed"));
         assert!(b.notes.is_empty());
-        // A tab taken away is noted and left alone: the bridge never sends a command of its own for it.
+        // A tab of its own taken away: the bridge attaches it again; nothing is noted, and Playwright hears nothing.
         let out = b.on_extension(detach(7, "target_closed"));
-        assert!(out.extension.is_empty());
+        assert!(out.relay.is_empty() && b.notes.is_empty());
+        assert_eq!(sent(&out)[0]["method"], "chrome.debugger.attach");
+    }
+
+    fn answer(id: &Value, result: Value) -> String {
+        json!({"id": id, "result": result}).to_string()
+    }
+
+    /// Chrome takes the tab away while it's still open (the person's password manager put its menu in it): the bridge
+    /// attaches it again as soon as Chrome lets it, sets the session up as Playwright had it, and the commands that
+    /// came meanwhile go on. Playwright never hears the tab went, so the agent carries on in the same tab.
+    #[test]
+    fn a_tab_taken_away_is_got_back_with_playwrights_setup_and_the_waiting_commands() {
+        let mut b = attached_to_7();
+        // Playwright's setup of the tab, and commands that aren't setup.
+        for (id, method, params) in [
+            (10, "Page.enable", json!({})),
+            (11, "Runtime.enable", json!({})),
+            (12, "Page.addScriptToEvaluateOnNewDocument", json!({"source": "pw", "worldName": "u"})),
+            (13, "Network.getResponseBody", json!({"requestId": "r"})),
+            (14, "Target.setAutoAttach", json!({"autoAttach": true})),
+            (15, "Emulation.setEmulatedMedia", json!({"media": ""})),
+            (16, "Emulation.setEmulatedMedia", json!({"media": "print"})),
+            (17, "Page.createIsolatedWorld", json!({"frameId": "F", "worldName": "u"})),
+        ] {
+            let c = command(id, 7, method, params);
+            assert_eq!(b.on_relay(c.clone()).extension, vec![c]);
+        }
+        // A frame's own session isn't the tab's setup.
+        let child = json!({"id": 18, "method": "chrome.debugger.sendCommand",
+            "params": [{"tabId": 7, "sessionId": "S"}, "Network.enable", {}]});
+        b.on_relay(child.to_string());
+        let script = json!({"id": 12, "result": {"identifier": "1"}}).to_string();
+        assert_eq!(b.on_extension(script.clone()).relay, vec![script], "Playwright's answer goes on");
+
+        // Taken away: the bridge tries at once; Chrome refuses while the menu's frame is there.
+        let out = b.on_extension(detach(7, "target_closed"));
+        assert!(out.relay.is_empty(), "Playwright doesn't hear it");
+        let try1 = sent(&out)[0].clone();
+        assert_eq!(try1["params"], json!([{"tabId": 7}, "1.3"]));
+        let waiting = command(20, 7, "Runtime.callFunctionOn", json!({"functionDeclaration": "() => 1"}));
+        assert_eq!(b.on_relay(waiting.clone()), Out::default(), "the command waits");
+        let refused =
+            json!({"id": try1["id"], "error": "Cannot access a chrome-extension:// URL of different extension"});
+        assert_eq!(b.on_extension(refused.to_string()), Out::default());
+        let now = Instant::now();
+        assert_eq!(b.expire(now), Out::default(), "not yet");
+        let out = b.expire(now + REATTACH_EVERY);
+        let try2 = sent(&out)[0].clone();
+        assert_eq!(try2["method"], "chrome.debugger.attach");
+
+        // Attached again: the tab's own command (focus emulation; with hiding on, the script and its binding too),
+        // Playwright's setup (once each, the last of a kind), then what waited.
+        let out = b.on_extension(answer(&try2["id"], json!({})));
+        assert!(out.relay.is_empty());
+        let methods: Vec<String> =
+            sent(&out).iter().map(|m| m["params"][1].as_str().unwrap_or("?").to_string()).collect();
+        assert_eq!(
+            methods,
+            [
+                "Emulation.setFocusEmulationEnabled",
+                "Page.enable",
+                "Runtime.enable",
+                "Page.addScriptToEvaluateOnNewDocument",
+                "Target.setAutoAttach",
+                "Emulation.setEmulatedMedia",
+                "Page.createIsolatedWorld",
+                "Runtime.callFunctionOn",
+            ]
+        );
+        assert_eq!(sent(&out)[5]["params"][2]["media"], "print");
+        assert_eq!(*out.extension.last().unwrap(), waiting, "the waiting command, as it came");
+        assert!(b.notes.is_empty());
+        assert!(b.events.iter().any(|e| e.starts_with("got tab 7 back")), "{:?}", b.events);
+        // The init script has a new identifier now: removing it by the old one reaches the new one.
+        let replayed = sent(&out)[3]["id"].clone();
+        b.on_extension(answer(&replayed, json!({"identifier": "4"})));
+        let remove = b.on_relay(command(21, 7, "Page.removeScriptToEvaluateOnNewDocument", json!({"identifier": "1"})));
+        assert_eq!(sent(&remove)[0]["params"][2]["identifier"], "4");
+        // Gone from the setup too: a second re-attach doesn't send it again.
+        let out = b.on_extension(detach(7, "target_closed"));
+        let again = sent(&out)[0]["id"].clone();
+        let out = b.on_extension(answer(&again, json!({})));
+        let methods: Vec<String> = sent(&out).iter().map(|m| m["params"][1].to_string()).collect();
+        assert_eq!(methods.iter().filter(|m| m.contains("addScriptToEvaluateOnNewDocument")).count(), 0, "{methods:?}");
+    }
+
+    #[test]
+    fn a_tab_that_cant_be_got_back_goes_as_before_and_waiting_commands_fail_with_what_to_do() {
+        // No longer the session's (the person dragged it out of the group): Playwright hears it went, as before.
+        let mut b = attached_to_7();
+        let out = b.on_extension(detach(7, "target_closed"));
+        let try1 = sent(&out)[0]["id"].clone();
+        b.on_relay(command(5, 7, "Input.dispatchMouseEvent", json!({})));
+        let out = b.on_extension(json!({"id": try1, "error": "Tab 7 is not owned by this client"}).to_string());
+        let relay: Vec<Value> = out.relay.iter().map(|m| serde_json::from_str(m).unwrap()).collect();
+        assert_eq!(relay[0]["id"], 5);
+        assert!(relay[0]["error"].as_str().unwrap().starts_with("Fleetlayer: Chrome took this tab away"));
+        assert_eq!(relay[1], json!({"method": ON_DETACH, "params": [{"tabId": 7}, "target_closed"]}));
+        assert_eq!(b.notes, [Note::Detached { tab: 7, reason: "target_closed".into() }], "the node explains it");
+
+        // Still taken (the person keeps the menu open): a command fails after a while with what to do, and the bridge
+        // keeps trying, for ten minutes.
+        let mut b = attached_to_7();
+        let start = Instant::now();
+        b.on_extension(detach(7, "target_closed"));
+        b.on_relay(command(6, 7, "Runtime.callFunctionOn", json!({})));
+        let out = b.expire(start + HOLD + Duration::from_millis(10));
+        let busy: Value = serde_json::from_str(&out.relay[0]).unwrap();
+        assert_eq!(busy, json!({"id": 6, "error": BUSY}));
+        let out = b.expire(start + REATTACH_FOR + Duration::from_millis(10));
+        assert_eq!(out.relay, vec![detach(7, "target_closed")]);
         assert_eq!(b.notes.len(), 1);
+
+        // Closed meanwhile: what waited fails, and the closing goes on as it came.
+        let mut b = attached_to_7();
+        b.on_extension(detach(7, "target_closed"));
+        b.on_relay(command(8, 7, "Page.enable", json!({})));
+        let removed = r#"{"method":"chrome.tabs.onRemoved","params":[7,{}]}"#.to_string();
+        let out = b.on_extension(removed.clone());
+        assert_eq!(out.relay[0], json!({"id": 8, "error": "Fleetlayer: the tab was closed."}).to_string());
+        assert_eq!(out.relay[1], removed);
+        assert_eq!(b.notes, [Note::Removed { tab: 7 }]);
+    }
+
+    fn world_created(tab: i64, id: i64, name: &str) -> String {
+        json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": tab}, "Runtime.executionContextCreated",
+            {"context": {"id": id, "name": name, "auxData": {"isDefault": false, "type": "isolated"}}}]})
+        .to_string()
+    }
+
+    fn calls(out: &Out) -> Vec<(i64, String)> {
+        sent(out)
+            .iter()
+            .filter(|m| m["params"][1] == "Runtime.evaluate" && m["params"][2]["contextId"].is_i64())
+            .map(|m| {
+                let p = &m["params"][2];
+                (p["contextId"].as_i64().unwrap(), p["expression"].as_str().unwrap().to_string())
+            })
+            .collect()
+    }
+
+    /// The person can fill the tab from their password manager: the marks come off when it's shown to them, or when
+    /// they click or type in it, and go back on just before the agent acts on its fields again.
+    #[test]
+    fn the_marks_come_off_for_the_person_and_go_back_on_for_the_agent() {
+        let mut b = Bridge::new(Some("secret".into()));
+        b.hide_password_managers = true;
+        b.on_relay(attach(1, 7));
+        b.on_extension(r#"{"id":1,"result":{}}"#.to_string());
+        // The script's world in the tab's document (the page's own world and a frame's session don't count).
+        b.on_extension(world_created(7, 30, "fleetlayer"));
+        b.on_extension(world_created(7, 31, ""));
+        // browser_focus shows the tab: the marks come off once it's in front.
+        let own = sent(&b.on_relay(eval(40, &marker("secret", 1, PENDING))));
+        let out = b.on_extension(answer(&own[0]["id"], json!({})));
+        assert_eq!(calls(&out), [(30, "globalThis.__fleetlayerQuiet?.set(false)".to_string())]);
+        // A snapshot or a read doesn't put them back.
+        let read = command(41, 7, "Runtime.callFunctionOn", json!({"functionDeclaration": "(i) => i.ariaSnapshot()"}));
+        assert_eq!(b.on_relay(read.clone()).extension, vec![read]);
+        // The page navigates: the new document is the person's too.
+        b.on_extension(
+            json!({"method": "chrome.debugger.onEvent",
+            "params": [{"tabId": 7}, "Runtime.executionContextDestroyed", {"executionContextId": 30}]})
+            .to_string(),
+        );
+        let out = b.on_extension(world_created(7, 32, "fleetlayer"));
+        assert_eq!(calls(&out), [(32, "globalThis.__fleetlayerQuiet?.set(false)".to_string())]);
+        // The agent fills a field: the marks go on first, then its command.
+        let fill = command(
+            42,
+            7,
+            "Runtime.callFunctionOn",
+            json!({"functionDeclaration": "([injected, node, value3]) => injected.fill(node, value3)"}),
+        );
+        let out = b.on_relay(fill.clone());
+        assert_eq!(calls(&out), [(32, format!("globalThis.__fleetlayerQuiet?.agent({AGENT_QUIET_MS})"))]);
+        assert_eq!(*out.extension.last().unwrap(), fill);
+        // Typing straight after: said at most once a second.
+        let key = command(43, 7, "Input.dispatchKeyEvent", json!({}));
+        assert_eq!(b.on_relay(key.clone()).extension, vec![key.clone()]);
+        // The script says the person clicked: only the bridge hears it, and the agent's next input says so again at
+        // once.
+        let person = json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Runtime.bindingCalled",
+            {"name": PERSON_BINDING, "payload": "", "executionContextId": 32}]});
+        assert_eq!(b.on_extension(person.to_string()), Out::default());
+        assert!(b.events.iter().any(|e| e.contains("the person is using tab 7")), "{:?}", b.events);
+        let out = b.on_relay(key.clone());
+        assert_eq!(calls(&out).len(), 1);
+        // Another binding passes, and so does a world of the same name in a frame's session.
+        let other = json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Runtime.bindingCalled",
+            {"name": "__playwright__binding__", "payload": "{}", "executionContextId": 31}]});
+        assert_eq!(b.on_extension(other.to_string()).relay.len(), 1);
     }
 
     #[test]
@@ -1039,7 +1713,8 @@ mod tests {
     }
 
     /// The script itself, in a real Chrome: fields there at the start, added later, nested, and a page that turns an
-    /// attribute off are all marked, and nothing throws. Chrome runs it here in the page's own world (in use, Playwright's
+    /// attribute off are all marked, and nothing throws. Turned off, what the page had is back and new fields stay
+    /// unmarked; the agent's word marks them all again. Chrome runs it here in the page's own world (in use, Playwright's
     /// tab runs it in an isolated one, which sees the same document). Skipped where there's no Chrome, except in CI.
     #[test]
     fn the_script_marks_every_field_in_a_real_browser() {
@@ -1074,7 +1749,19 @@ mod tests {
     document.getElementById("a").removeAttribute("data-1p-ignore");
     setTimeout(() => {{
       out.push("changed " + marked(document.getElementById("a")));
-      document.title = "RESULT[" + out.join("|") + "]";
+      // The person is at the tab: the marks come off, and what the page had is back.
+      __fleetlayerQuiet.set(false);
+      out.push("off " + marked(document.getElementById("a")) + " " + e.getAttribute("data-lpignore") + " "
+        + document.getElementById("c").hasAttribute("data-1p-ignore"));
+      const f = document.createElement("input");
+      document.body.append(f);
+      setTimeout(() => {{
+        out.push("added " + f.hasAttribute("data-1p-ignore"));
+        // The agent acts again: every field is marked.
+        __fleetlayerQuiet.agent(3000);
+        out.push("on " + marked(document.getElementById("a")) + " " + marked(e) + " " + marked(f));
+        document.title = "RESULT[" + out.join("|") + "]";
+      }}, 10);
     }}, 10);
   }}, 10);
 </script></body></html>"#
@@ -1091,7 +1778,11 @@ mod tests {
             .unwrap();
         let dom = String::from_utf8_lossy(&out.stdout);
         let result = dom.split("RESULT[").nth(1).and_then(|r| r.split(']').next()).unwrap_or_default();
-        assert_eq!(result, "start true true|added true true true|changed true", "{dom}");
+        assert_eq!(
+            result,
+            "start true true|added true true true|changed true|off false false false|added false|on true true true",
+            "{dom}"
+        );
     }
 
     #[test]
@@ -1216,6 +1907,13 @@ mod tests {
     /// The whole bridge between a stand-in relay and a stand-in extension, over real sockets.
     #[tokio::test]
     async fn messages_pass_both_ways_between_the_extension_and_the_relay() {
+        // A message the test waits for that never comes would otherwise hold the build server's slot for good.
+        tokio::time::timeout(Duration::from_secs(60), messages_pass_both_ways())
+            .await
+            .expect("the bridge between a stand-in relay and extension took over a minute");
+    }
+
+    async fn messages_pass_both_ways() {
         let dir = tempfile::tempdir().unwrap();
         // The "browser": a script that records the page it was asked to open.
         let opened = dir.path().join("opened");
@@ -1287,6 +1985,7 @@ mod tests {
         assert_eq!(emulate["params"][1], "Emulation.setFocusEmulationEnabled");
         let quiet = text(ext.next().await);
         assert_eq!(quiet["params"][1], "Page.addScriptToEvaluateOnNewDocument");
+        assert_eq!(text(ext.next().await)["params"][1], "Runtime.addBinding");
         assert_eq!(text(relay_ws.next().await), json!({"id": 1, "result": {}}));
         ext.send(Message::Text(json!({"id": emulate["id"], "result": {}}).to_string().into())).await.unwrap();
         ext.send(Message::Text(json!({"id": quiet["id"], "result": {}}).to_string().into())).await.unwrap();
@@ -1296,9 +1995,14 @@ mod tests {
         assert_eq!(front["params"][1], "Page.bringToFront");
         ext.send(Message::Text(json!({"id": front["id"], "result": {}}).to_string().into())).await.unwrap();
         assert_eq!(text(ext.next().await)["params"][2]["expression"], format!("'{}'", marker("secret", 1, FOCUSED)));
-        // Chrome takes tab 7 away: noted for the node before Playwright hears it.
+        // Chrome takes tab 7 away: the bridge tries to get it back; when it can't (no longer the session's), it's
+        // noted for the node before Playwright hears it.
         let detach = r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":7},"target_closed"]}"#;
         ext.send(Message::Text(detach.into())).await.unwrap();
+        let again = text(ext.next().await);
+        assert_eq!(again["method"], "chrome.debugger.attach");
+        let refused = json!({"id": again["id"], "error": "Tab 7 is not owned by this client"});
+        ext.send(Message::Text(refused.to_string().into())).await.unwrap();
         assert_eq!(text(relay_ws.next().await)["method"], "chrome.debugger.onDetach");
         let notes = std::fs::read_to_string(dir.path().join("notes")).unwrap();
         let (_, last) = Note::parse(notes.lines().last().unwrap()).unwrap();

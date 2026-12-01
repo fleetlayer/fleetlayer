@@ -1408,6 +1408,19 @@ managers, machines that sleep.
   detach with its reason and each closed tab, and the node explains only what those notes show. Not covered: fields
   in another site's frame or a shadow root, a password manager's save-login and passkey frames, and extensions other
   than password managers.
+  Then the trap the other way (2 Dec 2026): the marks hide the menu from the person too, so they couldn't fill a
+  sign-in in a tab an agent opened for them. Now the script takes them off on the person's own click or key press
+  and the bridge puts them back just before the agent's input. The page can't tell the two apart (input sent through
+  the debugger is trusted too), so the bridge tells the script "the agent, for the next 3 seconds" before each of the
+  agent's clicks, keys and Playwright fills, and the script reports the person through a binding that exists only in
+  its isolated world (`Runtime.addBinding` with `executionContextName`). Snapshots must not count as the agent: one
+  follows nearly every action, and would take the menu away the moment it appeared. And since the person's menu
+  still detaches the tab, the bridge hides that detach from Playwright and attaches the tab again itself once Chrome
+  allows it (it refuses while the frame is there), sending Playwright's setup commands again (domains, bindings,
+  init scripts with their identifiers mapped, auto-attach, emulation): Playwright's extension relay keeps the page as
+  long as it never hears `chrome.debugger.onDetach`. Two traps: the extension also reports `target_closed` when the
+  person drags a tab out of the session's group (re-attaching then fails with "not owned by this client", which
+  ends the attempt), and a Chrome setting to keep the debugger through another extension's frame doesn't exist.
 
 ## Stopping an agent and its queued messages from a phone: Claude Code's keys and its transcript
 

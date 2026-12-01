@@ -59,16 +59,21 @@ renews while you use it.
   fresh tab group, so tell the person where the old tabs are if they hold unfinished work.
 - **"Target page, context or browser has been closed" or "No open pages available":** read what Fleetlayer added
   under the error.
-  - It says the tab was **taken away from you**: Chrome detached from it because another extension put a frame in it,
-    and it's still open. Your person's password manager does this when they fill a sign-in form in your tab (its menu
-    is such a frame): that's expected, and it's how they sign in. Wait until they say they're done, then open the
-    page again with `browser_navigate` (it opens a fresh tab; their sign-in carries over), fill in what you'd done,
-    and go on. If it happens again at the same step, tell your person which page and field rather than looping.
+  - It says the tab was **taken away from you** and couldn't be got back: Chrome detached from it (another extension's
+    frame, such as your person's password manager's, stayed in it for ten minutes, or the person moved it out of your
+    tab group), and it's still open. If they were signing in, wait until they say they're done. Then open the page
+    again with `browser_navigate` (it opens a fresh tab; their sign-in carries over), fill in what you'd done, and go
+    on. If it happens again at the same step, tell your person which page and field rather than looping.
   - It says **the person stopped you**: they cancelled Chrome's debugging of your tab. Don't open the page again or
     carry on in the browser: ask them first.
   - Nothing added: the tab was closed (by the person, or by you). Don't reopen it unasked.
 
   Never close the person's tabs to find yours.
+- **"Fleetlayer: Chrome took this tab away from you for a moment"** in an error: a password manager's menu (or
+  another extension's frame) is open in your tab, usually because your person is signing in there, and Fleetlayer
+  gets the tab back by itself once it closes. Wait a little and try the same step again in the same tab; don't open
+  the page again. Your person can fill your tabs from their password manager: don't fill a sign-in yourself while
+  they do. Your own typing in a name or email field can open the menu too; the same applies.
 - **The fleet's own pages are refused.** You can't open or use Fleetlayer's own pages in the person's browser: the
   control plane, the sign-in service or the dashboard. There you'd be acting as the person on Fleetlayer itself
   (approving requests, adding devices). A call there fails with "Fleetlayer refused this: it's one of the fleet's own

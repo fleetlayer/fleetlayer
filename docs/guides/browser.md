@@ -214,21 +214,27 @@ and passes their messages through unchanged, adding a few of its own:
 - **Your password manager works in the session's tabs.** Signing in to a page an agent opened for you is what the
   shared browser is most often for, so 1Password, LastPass and Bitwarden fill there as in any tab. The catch: Chrome
   takes the debugger away from a tab the moment another extension puts a frame in it, and a password manager's menu
-  is one, so once you've filled a form the agent loses that tab (Playwright answers "Target page, context or browser
-  has been closed" while it's still open). The agent is told so, and opens the page again once you're done; your
-  sign-in carries over.
+  is one. So the bridge gets the tab back: it hides that detach from Playwright, attaches the tab again as soon as
+  Chrome lets it (once the menu's frame has gone), and sends the commands Playwright had set the tab up with again,
+  so the agent carries on in the same tab without noticing. A command the agent sends meanwhile waits, for up to 20
+  seconds, and is then answered with "Chrome took this tab away from you for a moment" and to try the same step again. Only a tab that
+  can't be got back within ten minutes, or that you moved out of the session's group, is reported gone (see below).
 
-  If your agents fill forms on their own and keep losing tabs to your password manager's menu, you can hide the menus
-  in their tabs instead: set `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS: "1"` in the browser tool's `env:`. Then you
-  can't fill from your password manager in those tabs. With it on, the bridge has Chrome run
+  If your agents fill forms on their own, your password manager's menu also opens under their typing, and they wait
+  for it to close. To keep it out of their way, hide the menus in their tabs: set
+  `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS: "1"` in the browser tool's `env:`. With it on, the bridge has Chrome run
   a small script in every page of a session's tabs, in a world of its own that the page's scripts can't see, which
   gives each form field the attributes 1Password, LastPass and Bitwarden read as "don't offer to fill here"
   (`data-1p-ignore`, `data-lpignore`, `data-bwignore`), on the fields there at the start and on each one added
   later. Windows and tabs a session's page opens (a popup, an OAuth window) get it too, since the session attaches
-  them the same way. Only the session's tabs get it; your own tabs keep their menus. A page keeps the attributes
-  until it reloads, though: a tab of yours that a session used (one you picked on the connect page, or dragged into its
-  group) has no menus until you reload it. If you need to sign in in a session's tab, your password manager may not
-  offer to fill there: sign in to the site in a tab of your own instead, and the session's tab shares the sign-in.
+  them the same way. Only the session's tabs get it; your own tabs keep their menus.
+
+  With the menus hidden you can still fill a session's tab yourself: when a session shows you its tab
+  (`browser_focus`), or you click or type in it, the attributes come off that tab and the page's own are back, on
+  that page and the pages it goes on to. The script tells your input from the agent's because the bridge tells it
+  just before each of the agent's clicks, keys and fills, and the attributes go back on then. A tab of yours that a
+  session used (one you picked on the connect page, or dragged into its group) keeps them until it reloads or you
+  click in it.
 
   Two limits: fields inside a frame from another site, or inside a page's shadow DOM, aren't marked; and the
   attributes stop only the menu in a field, not a password manager's other frames (a "save this login?" prompt after
@@ -259,8 +265,11 @@ The bridge also notes each tab Chrome takes the debugger away from, with Chrome'
 in a file the node reads (`browser.bridge-….events`, beside the log). When Playwright tells an agent its page has
 gone ("Target page, context or browser has been closed", "No open pages available"), the node looks there:
 
-- **Chrome took the tab away** (`target_closed`, and the tab is still open): the node adds to the answer that the tab
-  was taken away rather than closed, and that the agent should open the page again. Each one counts in the reading's
+- **Chrome took the tab away** (`target_closed`, and the tab is still open): the bridge first tries to get it back,
+  once a second for ten minutes, and Playwright hears nothing while it does. Only when it can't (another extension's
+  frame stayed in the tab, or you moved the tab out of the session's group, which ends the session's hold on it) does
+  Playwright report the page gone, and the node adds to the answer that the tab was taken away rather than closed,
+  and that the agent should open the page again. Each one counts in the reading's
   `lostTabs` (the last hour), and three in an hour turn the node's health red. The bridge's log has a line for each
   (`Chrome detached the debugger from tab …`); another extension on those pages (a translation or writing helper) is
   the usual cause. Those tabs stay in the session's group: nothing closes them, since you may have taken one over
@@ -371,8 +380,11 @@ If you only ever run one Claude account on one machine, Claude in Chrome is the 
   `~/.local/state/fleetlayer/open-chrome`; the bridge's log says whether the extension connected through it.
 - **`browser_focus` answers that the connection "didn't go through Fleetlayer's browser bridge":** the same cause.
 - **An agent's tab "has been closed" a few seconds after it typed into a form,** and the tab is still there in your
-  browser: another extension put a frame in the tab, and Chrome detached the debugger (see above). A password manager
-  filling a form does it too, unless you've hidden their menus (`FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS`); for
-  another extension, turn it off on that site, or set its site access to "On click".
+  browser: another extension put a frame in the tab, and Chrome detached the debugger (see above). From the release
+  after v0.4.25 the bridge gets such a tab back once the frame goes, and the agent carries on; only one whose frame
+  stays (an extension that keeps a panel in the page) is lost. For such an extension, turn it off on that site, or
+  set its site access to "On click".
+- **Your password manager offers nothing in an agent's tab,** with `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS` on:
+  click in the page once (or have the agent call `browser_focus`), then fill.
 - **Refused, with a reason:** the laptop is asleep, off the networks you listed, or the session isn't allowed. The
   refusal says which.
