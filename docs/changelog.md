@@ -125,6 +125,11 @@ Most releases need only the installer or a node's own update. These need more, o
   a `usage.forecast` event on the `usage` channel warns once when the last day's rate would run them all dry before
   they're topped up, and `usage.ok` follows when that's no longer so. The dashboard's Usage page opens with it: each
   pool's figures, forecast and week of charts, and each account's own line and when it runs out ([Usage](usage.md)).
+- **Switch a session to Codex in its own tab.** `fleetlayer session switch --harness codex --note-file note.md`
+  waits until the session is idle, closes it and starts Codex in the same tab and folder with the handoff note; it
+  keeps the session's usage tier and parent, and if Codex doesn't start, the old session is resumed with a line saying
+  why. With `usage.pause.switch: {to: codex, tiers: [1]}`, an optional session is asked to switch instead of pausing
+  when Codex has room ([Usage](usage.md#switching-a-session-to-another-agent)).
 - **An overflow account.** Choose one Claude account with extra usage on as the overflow account (the hub's page,
   its menu). Sessions move to it only once every other account is spent, by one decision for the whole fleet that
   the hub publishes (`claude.overflow`) and every machine's rotator coordinator applies; it's held back again after a

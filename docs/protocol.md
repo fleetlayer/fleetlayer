@@ -51,7 +51,9 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   replaces: the scheduler sets `scheduler:<entry>`, the control plane `event:<channel>:<subject>` and `watch:<id>`.
   The control plane sends each node the whole set of its sessions paused for usage as `link/usage_paused`
   `{sessions: [{sessionId, until?, why}]}` (on every change and when the node links); only a delivery over the link
-  whose subkind starts `usage.` gets past a node's hold. A node that drops held messages (the session ended while
+  whose subkind starts `usage.` gets past a node's hold. A `link/session_handoff` with `switch: true`
+  (`fleetlayer session switch`) replaces a closed session in its own tab: the control plane gives the new session its
+  usage tier and its parent. A node that drops held messages (the session ended while
   paused, or past the cap of 50) says so with `link/usage_dropped` `{sessionId, count, senders, reason}`, which the
   control plane publishes as `usage.dropped`. `link/session_tier` `{to, tier?, unpause?, caller, why?}` sets
   a session's tier.

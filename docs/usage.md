@@ -97,10 +97,35 @@ usage:
     resume_margin: 5                  # points above the threshold before carrying on
     interrupt_after: 10m              # or off: never cut a turn
     overflow_spends: []               # tiers that keep running on the overflow account (it spends money)
+    switch: {to: codex, tiers: [1]}   # ask these tiers to switch to Codex instead of pausing (off when absent)
 ```
 
 The check runs every minute. `/healthz` reports a problem when it hasn't run for 15 minutes while sessions are
 paused, since they wouldn't carry on.
+
+## Switching a session to another agent
+
+When Claude runs low and your OpenAI plan has room, a session can hand its work to Codex in its own tab and folder:
+
+```sh
+fleetlayer session switch --harness codex --note-file note.md   # the session you're in
+fleetlayer session switch worker --harness codex --note "…"      # another session on this machine
+```
+
+The session writes its handoff note first (where things stand, what's next, anything to watch out for). The switch
+waits until it's idle, so a turn is never cut mid-change; a session switching itself ends its turn and the switch
+follows. Then its node closes it and starts the new agent in the same tab and folder, with the note and how to read
+the old transcript. The fleet links the two as a handoff, and the new session keeps the old one's usage tier and the
+session that started it (which still hears when the work is done). Watches and subscriptions name the tab, so they
+carry on. If the new agent doesn't start, the old session is resumed by its ID with a line saying why ("codex didn't
+start: …; carrying on here"), so the work is never left with no session. `--harness claude` switches back.
+
+**Instead of pausing.** With `usage.pause.switch: {to: codex, tiers: [1]}` in `control.yaml`, a tier-1 session whose
+threshold is crossed is asked to switch rather than pause, when Codex's own accounts (`codex.usage`) have at least that
+tier's threshold left: it gets a notice to write its note and run `fleetlayer session switch`, and is paused as usual if
+it hasn't switched within ten minutes. It's off unless you set it, since it spends the other provider's allowance, and
+nothing switches back on its own after Claude's reset. `usage.switch_asked` and `usage.switched` events on the `usage`
+channel record each ask and switch.
 
 ## An overflow account
 

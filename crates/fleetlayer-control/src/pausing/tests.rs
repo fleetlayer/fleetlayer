@@ -210,3 +210,36 @@ fn only_the_tiers_the_person_names_keep_running_on_the_overflow_account() {
     assert_eq!(decide(&p, "claude", 2, &spent), (false, true));
     assert!(decide(&p, "claude", 1, &spent).0);
 }
+
+#[tokio::test]
+async fn a_tier_set_to_switch_is_asked_to_move_to_a_harness_with_room_then_paused_if_it_doesnt() {
+    let app = app().await;
+    let now = now_ms();
+    session(&app, "w", "worker", "working").await;
+    tier(&app, "w", 1).await;
+    usage_at(&app, 90.0, now).await;
+    // Codex has plenty.
+    let r = json!({"kind": "codex.usage", "key": "c", "at": jiff::Timestamp::from_millisecond(now).unwrap().to_string(),
+        "data": {"sevenDay": {"pct": 10.0}, "source": "session"}});
+    crate::readings::publish(&app, "default", "laptop", vec![r]).await.unwrap();
+    let p = Pausing { switch: Some(Switch { to: "codex".into(), tiers: vec![1] }), ..Pausing::default() };
+    check_with(&app, "default", now, &p).await.unwrap();
+    assert!(paused_ids(&app).await.is_empty(), "asked to switch, not paused");
+    let asked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_switch_asks").fetch_one(&app.db).await.unwrap();
+    assert_eq!(asked, 1);
+    check_with(&app, "default", now + 5 * MIN, &p).await.unwrap();
+    assert!(paused_ids(&app).await.is_empty(), "still within its ten minutes");
+    check_with(&app, "default", now + 11 * MIN, &p).await.unwrap();
+    assert_eq!(paused_ids(&app).await, vec!["w"], "didn't switch in time: paused as usual");
+}
+
+#[tokio::test]
+async fn a_switch_carries_the_tier_to_the_new_session() {
+    let app = app().await;
+    session(&app, "old", "worker", "idle").await;
+    tier(&app, "old", 2).await;
+    carry_tier(&app, "default", "server", "old", "server", "new").await;
+    let t: i64 =
+        sqlx::query_scalar("SELECT tier FROM session_tiers WHERE session_id = 'new'").fetch_one(&app.db).await.unwrap();
+    assert_eq!(t, 2);
+}

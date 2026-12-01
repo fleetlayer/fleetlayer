@@ -1073,6 +1073,10 @@ pub struct SessionHandoff {
     /// What the old session (or whoever hands off) says the new one needs to know.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// A switch (`fleetlayer session switch`): the old session has closed and the new one takes its tab, its usage
+    /// tier and its parent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub switch: bool,
     #[serde(flatten)]
     pub start: SessionStart,
 }

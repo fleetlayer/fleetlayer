@@ -2342,6 +2342,7 @@ mod tests {
                 id: id.into(),
                 from: from.into(),
                 note: Some("Tests pass; the deploy is next.".into()),
+                switch: false,
                 start: req(caller, "review"),
             }
         }

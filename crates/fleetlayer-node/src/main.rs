@@ -32,6 +32,7 @@ mod sessions;
 mod skills;
 mod socket;
 mod start;
+mod switch;
 mod sync;
 mod terminals;
 #[cfg(test)]

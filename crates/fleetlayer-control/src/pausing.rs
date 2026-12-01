@@ -46,7 +46,21 @@ pub struct Pausing {
     pub interrupt_after: Option<i64>,
     /// Tiers that keep running on the overflow account once it's in use (it spends money): none by default.
     pub overflow_spends: Vec<u8>,
+    /// Switch instead of pausing: these tiers are asked to move to another harness that has room (it spends that
+    /// provider's allowance, so off by default).
+    pub switch: Option<Switch>,
 }
+
+/// `usage.pause.switch`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Switch {
+    /// The harness to switch to (`codex`).
+    pub to: String,
+    pub tiers: Vec<u8>,
+}
+
+/// How long a session asked to switch has before it's paused instead.
+const SWITCH_WITHIN: i64 = 10 * MIN;
 
 impl Default for Pausing {
     fn default() -> Pausing {
@@ -57,6 +71,7 @@ impl Default for Pausing {
             resume_margin: 5.0,
             interrupt_after: Some(10 * MIN),
             overflow_spends: vec![],
+            switch: None,
         }
     }
 }
@@ -204,7 +219,11 @@ async fn paused_now(app: &App, tenant: &str) -> anyhow::Result<Vec<Paused>> {
 
 /// One check: pause, carry on and interrupt as the pools say now.
 pub async fn check(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> {
-    let p = settings();
+    check_with(app, tenant, now, settings()).await
+}
+
+/// [`check`] with these settings.
+pub async fn check_with(app: &App, tenant: &str, now: i64, p: &Pausing) -> anyhow::Result<()> {
     let pools = pools(&crate::usage::current(app, tenant, now).await?);
     let sessions: BTreeMap<(String, String), Value> = crate::db::sessions(&app.db, tenant)
         .await?
@@ -250,7 +269,29 @@ pub async fn check(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> {
             continue;
         }
         if pause && live(s) && !is_paused(&t.node, &t.session_id) {
-            self::pause(app, tenant, t, &harness, s, pool, now).await?;
+            // Asked to switch to a harness with room, and still within its time: not paused yet.
+            if let Some(sw) = p.switch.as_ref().filter(|sw| sw.tiers.contains(&t.tier) && sw.to != harness)
+                && let Some(target) = pools.get(&sw.to)
+                && p.threshold(&sw.to, t.tier).is_some_and(|th| target.left_pct >= th)
+            {
+                let asked: Option<i64> = sqlx::query_scalar(
+                    "SELECT asked_at FROM usage_switch_asks WHERE tenant = ? AND node = ? AND session_id = ?",
+                )
+                .bind(tenant)
+                .bind(&t.node)
+                .bind(&t.session_id)
+                .fetch_optional(&app.db)
+                .await?;
+                match asked {
+                    None => {
+                        ask_switch(app, tenant, t, &harness, &sw.to, s, pool, now).await?;
+                        continue;
+                    }
+                    Some(at) if now - at < SWITCH_WITHIN => continue,
+                    Some(_) => {}
+                }
+            }
+            self::pause(app, tenant, t, &harness, s, pool, now, p.interrupt_after).await?;
             touched.push(t.node.clone());
         }
     }
@@ -302,6 +343,7 @@ fn name_of(s: &Value, node: &str, id: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn pause(
     app: &App,
     tenant: &str,
@@ -310,9 +352,9 @@ async fn pause(
     s: &Value,
     pool: &Pool,
     now: i64,
+    interrupt_after: Option<i64>,
 ) -> anyhow::Result<()> {
-    let p = settings();
-    let interrupt_at = p.interrupt_after.map(|d| now + d);
+    let interrupt_at = interrupt_after.map(|d| now + d);
     sqlx::query(
         "INSERT OR REPLACE INTO usage_pauses (tenant, node, session_id, harness, tier, paused_at, interrupt_at, until, why)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -330,7 +372,7 @@ async fn pause(
     .await?;
     let who = name_of(s, &t.node, &t.session_id);
     let until = pool.next_reset.as_deref().map(|r| format!(" until about {r}")).unwrap_or_default();
-    let cut = match p.interrupt_after {
+    let cut = match interrupt_after {
         Some(ms) => format!(" If you're still working in {} minutes, your turn is interrupted.", ms / MIN),
         None => String::new(),
     };
@@ -367,6 +409,87 @@ async fn resume(app: &App, tenant: &str, x: &Paused, why: Option<&str>) {
         .await;
     publish(app, tenant, "usage.resumed", &who, format!("{who} carries on{why} (tier {}).", x.tier)).await;
     tracing::info!(session = %who, "carries on after a usage pause");
+}
+
+/// Ask a session to switch to `to` instead of pausing (`usage.pause.switch`): it writes its note and runs
+/// `fleetlayer session switch`; if it hasn't within [`SWITCH_WITHIN`], it's paused as usual.
+#[allow(clippy::too_many_arguments)]
+async fn ask_switch(
+    app: &App,
+    tenant: &str,
+    t: &Tiered,
+    harness: &str,
+    to: &str,
+    s: &Value,
+    pool: &Pool,
+    now: i64,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO usage_switch_asks (tenant, node, session_id, harness, asked_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(tenant)
+    .bind(&t.node)
+    .bind(&t.session_id)
+    .bind(to)
+    .bind(now)
+    .execute(&app.db)
+    .await?;
+    let who = name_of(s, &t.node, &t.session_id);
+    let text = format!(
+        "{}. You're tier {} (an optional session), and {to} has room, so switch to it instead of pausing: write a \
+         handoff note to a file (where things stand, what's next, anything to watch out for), then run `fleetlayer \
+         session switch --harness {to} --note-file <file>` and end your turn. {to} takes over in this tab once you're \
+         idle. If you haven't switched within {} minutes, you'll be paused instead.",
+        pool.line,
+        t.tier,
+        SWITCH_WITHIN / MIN
+    );
+    notify(app, tenant, &t.node, &t.session_id, "usage.switch", text).await;
+    publish(
+        app,
+        tenant,
+        "usage.switch_asked",
+        &who,
+        format!("{who} was asked to switch from {harness} to {to}: {}.", pool.line),
+    )
+    .await;
+    Ok(())
+}
+
+/// A switch carries the old session's tier to the new one.
+pub async fn carry_tier(app: &App, tenant: &str, old_node: &str, old_id: &str, new_node: &str, new_id: &str) {
+    let r = sqlx::query(
+        "INSERT OR REPLACE INTO session_tiers (tenant, node, session_id, tier, unpaused, set_by, at)
+         SELECT tenant, ?, ?, tier, 0, 'switch', ? FROM session_tiers WHERE tenant = ? AND node = ? AND session_id = ?",
+    )
+    .bind(new_node)
+    .bind(new_id)
+    .bind(now_ms())
+    .bind(tenant)
+    .bind(old_node)
+    .bind(old_id)
+    .execute(&app.db)
+    .await;
+    if let Err(e) = r {
+        tracing::warn!("carrying a switched session's tier: {e}");
+    }
+}
+
+/// A switch finished: if the usage check asked for it, say so (`usage.switched`).
+pub async fn switched(app: &App, tenant: &str, old_node: &str, old_id: &str, to: &str) {
+    let asked: Option<String> = sqlx::query_scalar(
+        "DELETE FROM usage_switch_asks WHERE tenant = ? AND node = ? AND session_id = ? RETURNING harness",
+    )
+    .bind(tenant)
+    .bind(old_node)
+    .bind(old_id)
+    .fetch_optional(&app.db)
+    .await
+    .ok()
+    .flatten();
+    if let Some(h) = asked {
+        publish(app, tenant, "usage.switched", to, format!("{to} took over in {h} after usage ran low.")).await;
+    }
 }
 
 /// The control plane's own notice to a session: over its node's link, as `usage.*`, so it passes the hold and a

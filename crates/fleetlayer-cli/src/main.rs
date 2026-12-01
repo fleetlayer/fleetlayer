@@ -433,6 +433,29 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+    /// Switch a session to another agent in its own tab and folder: `fleetlayer session switch --harness codex
+    /// --note-file note.md` switches the session you're in. Once it's idle (end your turn), its node closes it and
+    /// starts the new agent there with your note and how to read the old transcript; it keeps its usage tier and the
+    /// session that started it. If the new one doesn't start, the old one is resumed with a line saying why.
+    Switch {
+        /// A tab or session ID on this node; the session you're in when absent.
+        session: Option<String>,
+        /// The agent to switch to: codex, claude, or another harness this node runs.
+        #[arg(long)]
+        harness: String,
+        /// Your handoff note: where things stand, what's next, what to watch out for.
+        #[arg(long, conflicts_with = "note_file")]
+        note: Option<String>,
+        /// The note from a file (`-`: standard input).
+        #[arg(long)]
+        note_file: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
     /// Move a session's work to a new session, usually on another node: `fleetlayer session handoff --to server
     /// --note "…"` hands off the session you're in. The new session's first prompt carries the note (or where to read
     /// a long one) and how to read the old transcript; the fleet links old and new. The old session keeps running:
@@ -2471,6 +2494,27 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Session {
+            command: SessionCommand::Switch { session, harness, note, note_file, model, effort, why },
+        } => {
+            let note = match note_file.as_deref() {
+                Some("-") => Some(std::io::read_to_string(std::io::stdin())?),
+                Some(path) => Some(std::fs::read_to_string(path)?),
+                None => note,
+            };
+            let req = json!({"to": session, "harness": harness, "note": note, "model": model, "effort": effort,
+                "why": why, "caller": caller()});
+            let v: Value = peer.request_within("node/session_switch", &req, std::time::Duration::from_secs(60)).await?;
+            if cli.json {
+                println!("{v}");
+            } else {
+                println!(
+                    "Switching {} to {} once it's idle: if that's you, end your turn now.",
+                    v["switching"].as_str().unwrap_or("?"),
+                    v["to"].as_str().unwrap_or("?")
+                );
+            }
+        }
+        Command::Session {
             command:
                 SessionCommand::Handoff { from, to, note, note_file, tab, cwd, harness, prompt, model, effort, notify, why },
         } => {
@@ -2602,6 +2646,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 | SessionCommand::SendNow { .. }
                 | SessionCommand::Command { .. }
                 | SessionCommand::Handoff { .. }
+                | SessionCommand::Switch { .. }
                 | SessionCommand::HandoffNote { .. } => unreachable!("handled above"),
                 SessionCommand::Start { tab, cwd, on, harness, prompt, model, effort, notify, tier, why } => json!({
                     "tab": tab, "cwd": absolute(&cwd, on.is_some()), "on": on, "harness": harness, "prompt": prompt,

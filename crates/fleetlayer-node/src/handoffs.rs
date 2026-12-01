@@ -62,6 +62,21 @@ pub async fn start(node: &Node, ask: Ask, caller: Option<&Session>) -> Result<Ha
     let cwd = ask.cwd.clone().or_else(|| local.as_ref().and_then(|s| s.cwd.clone())).ok_or_else(|| {
         RpcError::invalid_params(format!("say where the new session works (--cwd): {from} isn't on this node"))
     })?;
+    send(node, from, tab, cwd, ask, caller, false).await
+}
+
+/// Hand `from`'s work to a new session in `tab` and `cwd` on `ask.to`: the control plane keeps the note, starts the
+/// session and links the two. With `switch`, the old session (already closed) is replaced in its own tab: the new one
+/// gets its tier and its parent (`session switch`).
+pub async fn send(
+    node: &Node,
+    from: String,
+    tab: String,
+    cwd: String,
+    ask: Ask,
+    caller: Option<&Session>,
+    switch: bool,
+) -> Result<HandoffStarted, RpcError> {
     let id = new_id();
     let text = prompt(&id, &from, ask.note.as_deref(), ask.prompt.as_deref());
     let sender = crate::start::sender(node, caller);
@@ -78,6 +93,7 @@ pub async fn start(node: &Node, ask: Ask, caller: Option<&Session>) -> Result<Ha
     let req = SessionHandoff {
         id,
         from,
+        switch,
         note: ask.note,
         start: SessionStart {
             node: ask.to,

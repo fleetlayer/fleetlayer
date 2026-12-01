@@ -1565,6 +1565,18 @@ managers, machines that sleep.
 - **Where it lives:** `plugins/leases/src/engine.rs` (`request_key`, `WAIT_GRACE`), `crates/fleetlayer-cli/src/lease.rs`,
   `docs/plugins/leases.md`.
 
+## Moving a session to another agent without losing its place
+
+- **What:** handing a Claude Code session's work to Codex (or back) when one provider's plan runs low. Starting the
+  new agent beside the old one leaves two agents on one folder (and a tab name taken), and closing the old one first
+  risks nothing taking over if the new one fails to start.
+- **How it was solved:** `fleetlayer session switch` waits until the old session is idle (never cuts a turn), closes
+  it, starts the new agent in the same tab and folder with the handoff note, and resumes the old session by its ID if
+  the start fails. Keeping the tab name keeps watches, subscriptions, rules written by tab name and the person's
+  sidebar working; the control plane carries the usage tier and the parent across.
+- **Where it lives:** `crates/fleetlayer-node/src/switch.rs`, `crates/fleetlayer-control/src/handoffs.rs` (`switch`),
+  `docs/usage.md` (Switching a session to another agent).
+
 ## Keeping optional agents from spending the last of a subscription
 
 - **What:** with several Claude subscriptions and agents that run all day (queue workers, scheduled tidy-ups), the

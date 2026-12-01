@@ -380,6 +380,12 @@ impl Local {
                 }
                 Ok(v)
             }
+            "node/session_switch" => {
+                let c =
+                    self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+                let ask: crate::switch::Ask = serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
+                crate::switch::start(node, ask, c.as_ref()).await
+            }
             "node/session_handoff" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;

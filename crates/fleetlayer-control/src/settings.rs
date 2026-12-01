@@ -70,6 +70,14 @@ struct PauseFile {
     /// `10m`, `90s`, `1h`, or `off`.
     interrupt_after: Option<String>,
     overflow_spends: Option<Vec<u8>>,
+    switch: Option<SwitchFile>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwitchFile {
+    to: String,
+    tiers: Vec<u8>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -191,6 +199,10 @@ fn pausing(f: Option<PauseFile>) -> anyhow::Result<crate::pausing::Pausing> {
     if let Some(o) = f.overflow_spends {
         p.overflow_spends = o;
     }
+    if let Some(sw) = f.switch {
+        anyhow::ensure!(!sw.to.trim().is_empty(), "usage.pause.switch.to: name the harness to switch to (codex)");
+        p.switch = Some(crate::pausing::Switch { to: sw.to.trim().to_string(), tiers: sw.tiers });
+    }
     if let Some(m) = f.resume_margin {
         anyhow::ensure!((0.0..=50.0).contains(&m), "usage.pause.resume_margin: {m} isn't 0 to 50 points");
         p.resume_margin = m;
@@ -300,6 +312,8 @@ mod tests {
         assert_eq!(s.pausing.harnesses["codex"].get(&1), Some(&50.0));
         assert!(s.pausing.forecast.is_empty());
         assert_eq!((s.pausing.resume_margin, s.pausing.interrupt_after), (10.0, None));
+        let s = Settings::parse("usage:\n  pause:\n    switch: {to: codex, tiers: [1]}\n").unwrap();
+        assert_eq!(s.pausing.switch, Some(crate::pausing::Switch { to: "codex".into(), tiers: vec![1] }));
         let s = Settings::parse("usage:\n  pause:\n    interrupt_after: 90s\n").unwrap();
         assert_eq!(s.pausing.interrupt_after, Some(90_000));
         let e = Settings::parse("usage:\n  pause:\n    tiers: {1: 140}\n").unwrap_err().to_string();

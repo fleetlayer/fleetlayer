@@ -161,6 +161,30 @@ pub async fn start(
                 .execute(&app.db)
                 .await
                 .map_err(RpcError::internal)?;
+            // A switch replaces the old session in its own tab: the new one keeps its usage tier and its parent, so
+            // pausing still applies and whoever started the work still hears when it's done.
+            if h.switch
+                && let Some(old) = &from_session_id
+            {
+                if let Some(new) = &started.session_id {
+                    crate::pausing::carry_tier(app, tenant, from_node_name, old, &started.node, new).await;
+                }
+                if let Some(p) = crate::parents::of(app, tenant, from_node_name, old, Some(&from_tab)).await {
+                    let _ = crate::parents::record(
+                        app,
+                        tenant,
+                        &started.node,
+                        &started.tab,
+                        started.session_id.as_deref(),
+                        &p.parent,
+                        "switch",
+                        Some(p.notify),
+                        false,
+                    )
+                    .await;
+                }
+                crate::pausing::switched(app, tenant, from_node_name, old, &to).await;
+            }
             Ok(l::HandoffStarted { handoff: h.id, started })
         }
         Err(e) => {

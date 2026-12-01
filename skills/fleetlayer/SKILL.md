@@ -328,6 +328,15 @@ fleetlayer session tier worker-1@server 2        # none: never paused (every ses
 fleetlayer session unpause worker-2@server       # only when the person asks: it spends their last usage
 ```
 
+To hand your work to another agent in your own tab (Codex when Claude runs low, or back), write a handoff note to a
+file and switch; then end your turn, and the switch happens once you're idle:
+
+```sh
+fleetlayer session switch --harness codex --note-file note.md
+```
+
+If the usage check asks you to switch instead of pausing, do exactly that within ten minutes, or you're paused.
+
 When you're paused, a notice from Fleetlayer's usage check says so: park your work at once (commit what's done, note
 where you are and what's next) and stop; your turn is interrupted after ten minutes otherwise. Messages to you are
 held until you carry on, and the carry-on notice is followed by them.
