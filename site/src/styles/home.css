@@ -1205,6 +1205,34 @@ main > section {
   }
 }
 
+/* Usage: what the week's forecast looks like, then what happens when it runs low. */
+.usage {
+  padding-block: 0 var(--space-3xl);
+}
+.usage__shot img {
+  border-radius: var(--radius-md);
+  border: var(--rule-hair) solid var(--color-rule);
+  box-shadow: var(--shadow-shot);
+}
+.usage__low {
+  margin-top: var(--space-2xl);
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+.usage__ways {
+  list-style: none;
+  margin: var(--space-lg) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-lg);
+}
+@media (min-width: 48rem) {
+  .usage__ways {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 /* Teams: three cards, then what's coming. */
 .teams {
   padding-block: 0 var(--space-3xl);

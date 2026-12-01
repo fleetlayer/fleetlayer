@@ -131,6 +131,37 @@ const title = "Fleetlayer: manage your AI agents across every machine";
     </p>
   </section>
 
+  <section class="usage" aria-labelledby="usage-title">
+    <header class="section-head">
+      <h2 id="usage-title">Know when your agents will run out of Claude</h2>
+      <p>
+        With several accounts and a dozen agents, the week can run out a day before it resets, and you find out when an
+        agent stops halfway through a task. Fleetlayer shows how fast your agents are using each account, when they'll
+        all run out and when the first one comes back, and what the same work would cost at API prices. When the week
+        won't last, it warns you once, ahead of time.
+      </p>
+    </header>
+    <Shot class="usage__shot" name="usage-burn" width={2384} height={1575}
+      narrow="usage-burn-phone" narrowWidth={764} narrowHeight={1826}
+      alt="The dashboard's Usage page: 13% of the week left across three Claude accounts, a warning that they all run out in 17 hours and the first is back in 20, and a week of charts of the burn rate and tokens an hour, with the day's average dashed." />
+    <h3 class="usage__low">When the week runs low</h3>
+    <ul class="ways usage__ways">
+      <li>
+        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6v12 M15 6v12" /></svg></span>
+        <div><h3>Optional agents pause</h3><p>Give an agent a tier and it pauses itself when the week runs low, then carries on after the reset.</p></div>
+      </li>
+      <li>
+        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h18v10H3z M12 10v4 M10 12h4" /></svg></span>
+        <div><h3>An overflow account takes over</h3><p>Pick one account with extra usage. Agents move to it only once every other account is spent, and you see what it spends.</p></div>
+      </li>
+      <li>
+        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 8h14 M15 5l3 3-3 3 M20 16H6 M9 13l-3 3 3 3" /></svg></span>
+        <div><h3>Hand the work to Codex</h3><p>An agent can pass its task to Codex in the same tab, with a note on where it got to.</p></div>
+      </li>
+    </ul>
+    <p class="section-more"><a href="/docs/usage/">How the forecast works <span aria-hidden="true">→</span></a></p>
+  </section>
+
   <section class="teams" aria-labelledby="teams-title">
     <header class="section-head">
       <h2 id="teams-title">Your team's agents, and your own</h2>

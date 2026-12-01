@@ -4,7 +4,8 @@
 // screen corners 12.5% of the width, a thin bezel, the Dynamic Island and the side buttons).
 // `light` and `dark` take the images from elsewhere instead (VisualCI's gallery: `visualci()` below gives a shot's
 // stable URL, which follows each approved change on main). `crop` shows only the top of a taller image, at the
-// width:height given.
+// width:height given. `narrow` names a screenshot taken at phone width (/img/<narrow>-light.webp and -dark.webp,
+// `narrowWidth` × `narrowHeight`) that phones get in place of a wide one they'd shrink past reading.
 interface Props {
   name: string;
   alt: string;
@@ -16,11 +17,15 @@ interface Props {
   light?: string;
   dark?: string;
   crop?: boolean;
+  narrow?: string;
+  narrowWidth?: number;
+  narrowHeight?: number;
 }
-const { name, alt, width, height, eager, device, class: className, crop } = Astro.props;
+const { name, alt, width, height, eager, device, class: className, crop, narrow, narrowWidth, narrowHeight } = Astro.props;
 const light = Astro.props.light ?? `/img/${name}-light.webp`;
 const dark = Astro.props.dark ?? `/img/${name}-dark.webp`;
 const ratio = crop ? `aspect-ratio: ${width} / ${height}` : undefined;
+const phone = "(max-width: 47.99rem)";
 ---
 
 <figure class:list={["shot", device && "device", crop && "shot--crop", className]}>
@@ -40,6 +45,12 @@ const ratio = crop ? `aspect-ratio: ${width} / ${height}` : undefined;
     </>
   ) : (
     <picture>
+      {narrow && (
+        <>
+          <source media={`${phone} and (prefers-color-scheme: dark)`} srcset={`/img/${narrow}-dark.webp`} width={narrowWidth} height={narrowHeight} />
+          <source media={phone} srcset={`/img/${narrow}-light.webp`} width={narrowWidth} height={narrowHeight} />
+        </>
+      )}
       <source media="(prefers-color-scheme: dark)" srcset={dark} width={width} height={height} />
       <img src={light} {alt} {width} {height} style={ratio} loading={eager ? "eager" : "lazy"} decoding="async" />
     </picture>

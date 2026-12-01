@@ -28,6 +28,22 @@ your browser or your files. Fleetlayer connects everything together and gives yo
 One account on one laptop? Claude Code or Codex's own features may be all you need for now:
 https://fleetlayer.ai/docs/claude-code/
 
+## Know when your agents will run out of Claude
+
+With several accounts and a dozen agents, the week can run out a day before it resets, and you find out when an agent
+stops halfway through a task. Fleetlayer shows how fast your agents are using each account, when they'll all run out
+and when the first one comes back, and what the same work would cost at API prices. When the week won't last, it warns
+you once, ahead of time. https://fleetlayer.ai/docs/usage/
+
+When the week runs low:
+
+- **Optional agents pause.** Give an agent a tier and it pauses itself when the week runs low, then carries on after
+  the reset. https://fleetlayer.ai/docs/usage/#pausing-optional-sessions
+- **An overflow account takes over.** Pick one account with extra usage. Agents move to it only once every other
+  account is spent, and you see what it spends. https://fleetlayer.ai/docs/usage/#an-overflow-account
+- **Hand the work to Codex.** An agent can pass its task to Codex in the same tab, with a note on where it got to.
+  https://fleetlayer.ai/docs/usage/#switching-a-session-to-another-agent
+
 ## Your team's agents, and your own
 
 Fleetlayer works for a company as well as for one person, and we run our own company on it. Your team signs in with
