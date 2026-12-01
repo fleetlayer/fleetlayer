@@ -47,6 +47,9 @@ Most releases need only the installer or a node's own update. These need more, o
   which machine uses which and whether it works (`codex.account`, `codex.token_health`). Codex's daemon restarts for
   the new sign-in once no thread is working. A ChatGPT Plus or Pro sign-in can't be shared between machines, so it
   stays a sign-in by hand on each. ([Codex sign-ins](plugins/claude-auth-manager.md#codex-sign-ins))
+- **OpenCode's queue.** What's typed into an OpenCode session while it works now shows as its queued messages, oldest
+  first, until its next answer takes them in. pi's queue, shown since v0.4.23, is now declared too, so apps that
+  check `capabilities.queue` find both. Neither can be edited or sent now from elsewhere.
 - **Fleetlayer's tools in resumed Codex sessions.** `fleetlayer session resume` of a Codex session now gives it
   Fleetlayer's MCP tools too, as a start does (Codex forgets a session's tools when its background service restarts).
   Also fixed: after Codex's background service stopped, the next Codex start or resume waited 15 seconds and failed

@@ -111,7 +111,12 @@ impl Kind {
             }),
             // Codex's daemon queue: reported, and sent now by steering it in. Never edited: a say steers, so none of
             // the person's messages from Fleetlayer waits there to take back.
-            queue: (self == Kind::Codex).then_some(ext::QueueCapabilities { edit: false, send_now: true }),
+            // pi's and OpenCode's queues: reported, from the shim, but never edited or sent now (neither's API can).
+            queue: match self {
+                Kind::Codex => Some(ext::QueueCapabilities { edit: false, send_now: true }),
+                Kind::Pi | Kind::Opencode => Some(ext::QueueCapabilities::default()),
+                _ => None,
+            },
             interrupt: true,
             prompts: (!kinds.is_empty()).then(|| ext::PromptCapabilities {
                 kinds,

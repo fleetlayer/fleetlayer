@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# End-to-end check of `fleetlayer-harness opencode` against a real OpenCode (1.19): the plugin installs its shim, the
+# fake model answers, an OpenCode TUI runs in tmux, and check.py drives both. Part of Fleetlayer (Apache-2.0).
+#
+# Run it as a Unix user of its own (never with your real HOME: it writes ~/.config/opencode), with opencode, python3
+# and tmux on PATH: plugins/harness/e2e/opencode/run <fleetlayer-harness binary> [path to tmux]
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+bin=$1
+tmux=${2:-tmux}
+work=$(mktemp -d)
+mkdir -p "$HOME/.config/opencode"
+cat >"$HOME/.config/opencode/opencode.json" <<'JSON'
+{"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled", "model": "fake/fake",
+ "provider": {"fake": {"npm": "@ai-sdk/openai-compatible", "name": "Fake",
+   "options": {"baseURL": "http://127.0.0.1:18080/v1", "apiKey": "x"}, "models": {"fake": {"name": "Fake"}}}}}
+JSON
+curl -sf http://127.0.0.1:18080/v1/models >/dev/null || { python3 "$here/../fake-model.py" >"$work/fake.log" 2>&1 & sleep 1; }
+"$tmux" -L fl-e2e-opencode kill-server 2>/dev/null || true
+trap '"$tmux" -L fl-e2e-opencode kill-server 2>/dev/null || true' EXIT
+python3 "$here/check.py" "$bin" "$tmux" "$work"

@@ -38,7 +38,11 @@ Everything stays on the machine, under `~/.local/state/fleetlayer/harness/<harne
 
 - **pi and OpenCode:** each agent process writes `<pid>.json` (its sessions, its folder, the pane it runs in) and
   listens on `<pid>.sock` (0600). The plugin delivers a message there (`{"type":"deliver","sessionId","text"}`) and
-  follows what each session waits on (`{"type":"watch"}`). A registration whose process has gone is removed. pi's
+  follows what each session waits on and what it has queued (`{"type":"watch"}`). A registration whose process has
+  gone is removed. OpenCode 1.19 has no queue events: a message typed or delivered while a session works is a user
+  message at once, and the next answer takes in every one waiting, so the shim counts as queued the user messages
+  first seen while the session was busy, until an answer starts on one of them (that one and every one before it
+  leave) or the session goes idle. pi's
   extension also takes a person's words and pictures as their own message (`{"type":"say","sessionId","text",
   "images","messageId"}`, answered `said` or `steered`) and answers the dialog showing (`{"type":"answer",
   "sessionId","prompt","answers"}`), and its registration says whether it took over pi's dialogs (`"ui":

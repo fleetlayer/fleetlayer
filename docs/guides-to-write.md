@@ -43,6 +43,12 @@ managers, machines that sleep.
   approval reaches clients with the child's `threadId`. Agent IDs are UUIDs, so anything that expects hex-only agent
   IDs (Claude Code's) drops them. Where it lives: `plugins/harness/src/codex.rs` (`spawned`, `child`),
   `plugins/harness/e2e/codex/check.py`, `plugins/harness/e2e/fake-model.py` (`SPAWN:`).
+- **OpenCode has no queue events.** In OpenCode 1.19 a message typed (or sent through its API) while a session works
+  becomes a user message at once (`message.updated`, role user), and when the turn ends the next answer's `parentID`
+  is the newest of them: every one waiting is taken in together. A plugin finds the queue by keeping the user messages
+  first seen while the session is busy (OpenCode sends a message again as it changes, so only a first sighting counts),
+  with their text from `message.part.updated`, and dropping them when an answer starts on one of them or the session
+  goes idle. Where it lives: `plugins/harness/shims/opencode.js`, `plugins/harness/e2e/opencode/`.
 - **Codex has two queues that don't see each other.** Its daemon keeps a queue per thread (`thread/queue/add|list|
   update|reorder|delete|start`, `thread/queue/changed` carrying only the thread ID; experimental API, not in the
   generated schema; `add` needs a `clientUserMessageId`, `update` gives the item a new ID, `start` is refused while a
