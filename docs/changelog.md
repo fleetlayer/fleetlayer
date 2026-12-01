@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
   (Chrome refuses Playwright's way of setting a file input from an extension). `fleetlayer mcp` on the agent's machine
   now reads the files there and sets them on the input the agent names, firing its change event; nothing on the
   person's laptop is read. ([Browser](guides/browser.md))
+- **A message to an agent waiting on you is refused, not queued unseen.** The sender hears what it waits on and since
+  when, and its ways on: `--queue` (MCP `queue: true`) to send it anyway, `fleetlayer watch --session` to hear when it
+  frees up, or handing the work to a new session. The session counts the refusals (`meta.refusedWhileBlocked`), so you
+  see others are waiting on your answer. Your own words, answers, a session's own watches and its children's notices
+  still go in; subscribed events are kept as missed. `blocked_messages: queue` in node.yaml keeps the old way.
+  ([When an agent is waiting on you](guides/blocked-sessions.md))
 
 ## v0.4.24 (1 December 2026)
 

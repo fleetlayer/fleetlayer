@@ -106,6 +106,8 @@ impl runner::Node for ToNode {
             text: text.to_string(),
             untrusted: false,
             subkind: Some("scheduled".into()),
+            // A session waiting on its person doesn't get a fire: it's logged as missed, and the next one tries again.
+            refuse_if_blocked: true,
         };
         self.0.request_within(ext::method::MESSAGE_SEND, &m, SEND_TIMEOUT).await
     }

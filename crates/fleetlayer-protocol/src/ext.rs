@@ -666,6 +666,19 @@ pub struct SessionMeta {
     /// replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<SessionCapabilities>,
+    /// Messages refused while it waits on its person (`code::BLOCKED`): how many, from whom last, and when. Set by the
+    /// node that holds it, cleared when it's no longer blocked: others are waiting on this prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_while_blocked: Option<RefusedWhileBlocked>,
+}
+
+/// Messages refused while a session waits on its person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedWhileBlocked {
+    pub count: u32,
+    pub last_from: String,
+    pub last_at: Timestamp,
 }
 
 /// A message waiting in an agent's own queue: `_meta["fleetlayer.dev/session"].queued[]`.
@@ -1253,6 +1266,11 @@ pub struct MessageSend {
     /// A finer kind for the recipient's harness (`forward`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subkind: Option<String>,
+    /// Refused (`code::BLOCKED`) when the session waits on its person, as an agent's message is. Off by default: a
+    /// plugin's messages usually carry a person's own words (a Slack mention), which are never refused, and wait in
+    /// its queue. A scheduler's sets it, so a fire that couldn't go in is logged as missed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuse_if_blocked: bool,
 }
 
 #[cfg(test)]

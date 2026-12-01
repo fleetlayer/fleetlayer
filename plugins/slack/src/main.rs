@@ -137,7 +137,13 @@ impl bot::Node for ViaNode {
     }
 
     async fn send(&self, to: &str, text: &str) -> Result<(), RpcError> {
-        let m = MessageSend { to: to.to_string(), text: text.to_string(), untrusted: true, subkind: None };
+        let m = MessageSend {
+            to: to.to_string(),
+            text: text.to_string(),
+            untrusted: true,
+            subkind: None,
+            refuse_if_blocked: false,
+        };
         self.0.request_within::<_, Value>(ext::method::MESSAGE_SEND, &m, NODE_TIMEOUT).await.map(|_| ())
     }
 }

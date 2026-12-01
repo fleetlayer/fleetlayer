@@ -284,7 +284,7 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
         "msg_send" => {
             let to = a.need("to")?;
             let text = a.get("text").as_str().filter(|t| !t.trim().is_empty()).ok_or("text is required")?;
-            let params = json!({"to": to, "text": text, "why": a.s("why"), "caller": caller});
+            let params = json!({"to": to, "text": text, "why": a.s("why"), "queue": a.b("queue"), "caller": caller});
             local("_fleetlayer.dev/message/send", params, Shape::Delivered(to))
         }
         "sessions" => local("node/sessions", json!({}), Shape::Sessions { all: a.b("all") }),

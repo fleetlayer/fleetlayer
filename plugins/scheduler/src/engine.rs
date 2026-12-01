@@ -159,7 +159,7 @@ pub fn classify(result: &Result<Value, RpcError>) -> (Outcome, Option<String>) {
         Ok(_) => (Outcome::Sent, None),
         Err(e) => {
             let outcome = match e.code {
-                code::BUSY => Outcome::Waiting,
+                code::BUSY | code::BLOCKED => Outcome::Waiting,
                 code::NOT_HERE | code::NO_SUCH | code::UNKNOWN_SESSION => Outcome::Offline,
                 code::REFUSED | code::METHOD_NOT_FOUND => Outcome::Refused,
                 _ => Outcome::Unknown,

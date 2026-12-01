@@ -9,6 +9,7 @@
 //! harnesses:             # what sessions started here run with (`fleetlayer session start`)
 //!   claude: { args: [--permission-mode, acceptEdits] }
 //! session_commands: [/compact, /clear]   # what `fleetlayer session command` may type (the default)
+//! blocked_messages: refuse               # a message to a session waiting on its person: refuse (default) or queue
 //! plugins:
 //!   - name: herdr
 //!     command: fleetlayer-herdr
@@ -20,6 +21,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// What happens to a message for a session waiting on its person.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedMessages {
+    #[default]
+    Refuse,
+    Queue,
+}
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +61,11 @@ pub struct NodeConfig {
     /// (no arguments). Default `[/compact, /clear]`; `[]` allows none.
     #[serde(default = "default_session_commands")]
     pub session_commands: Vec<String>,
+    /// A message to one of this node's sessions while it waits on its person (a question, a permission prompt):
+    /// `refuse` (the default: the sender hears what it waits on and its ways out) or `queue` (typed in, to wait in its
+    /// queue, as before). A sender can always queue one on purpose (`--queue`).
+    #[serde(default)]
+    pub blocked_messages: BlockedMessages,
     /// Report the node's health to a monitor (a Gatus external endpoint, say).
     pub heartbeat: Option<HeartbeatConfig>,
     /// Tools this node shares with sessions on other nodes (`crate::tools`).

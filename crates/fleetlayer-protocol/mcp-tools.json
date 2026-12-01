@@ -3,6 +3,10 @@
     "description": "Send a message to a session: `<tab>@<node>`, `<tab>` on this node, or a session ID. Fails at once if it isn't running",
     "inputSchema": {
       "properties": {
+        "queue": {
+          "description": "Send it even if the session is waiting on its person (a question, a permission prompt): it waits in the session's queue instead of being refused",
+          "type": "boolean"
+        },
         "text": {
           "description": "The message. Say who you are and what you need: the receiver has none of your context",
           "type": "string"

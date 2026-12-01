@@ -694,6 +694,10 @@ enum Msg {
         /// Why, in one line, when the access rules ask for a reason.
         #[arg(long)]
         why: Option<String>,
+        /// Send it even if the session is waiting on its person (a question, a permission prompt): it waits in the
+        /// session's queue instead of being refused.
+        #[arg(long)]
+        queue: bool,
     },
 }
 
@@ -2544,13 +2548,21 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
             }
         }
-        Command::Msg { command: Msg::Send { to, text, why } } => {
-            let v: Value = peer
+        Command::Msg { command: Msg::Send { to, text, why, queue } } => {
+            let r: Result<Value, _> = peer
                 .request(
                     "_fleetlayer.dev/message/send",
-                    &json!({"to": to, "text": text, "caller": caller(), "why": why}),
+                    &json!({"to": to, "text": text, "caller": caller(), "why": why, "queue": queue}),
                 )
-                .await?;
+                .await;
+            // A session waiting on its person: what it waits on and the ways on, and exit 75 (try later).
+            let v = match r {
+                Err(e) if e.code == fleetlayer_protocol::rpc::code::BLOCKED => {
+                    eprintln!("fleetlayer: {}", e.message);
+                    std::process::exit(75);
+                }
+                r => r?,
+            };
             if cli.json {
                 println!("{v}");
             } else {

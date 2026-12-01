@@ -97,6 +97,12 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
 ```
 
 - It fails at once if that session isn't running; nothing is queued. Do the work yourself, or try later.
+- It's refused (exit 75, "blocked") when the session is waiting on its person (a question, a permission prompt): the
+  refusal says what it waits on and since when. Send it anyway with `--queue` (MCP `queue: true`) to wait in its queue,
+  hear when it frees up with `fleetlayer watch --session <tab>@<node> --status idle,done,working`, or, if the work
+  can't wait, start a session with a similar role (`fleetlayer session start`, briefed, in its own worktree or on
+  other files) and leave the waiting one a note (`--queue`) of what you handed off. More: fleetlayer.ai's guide "When
+  an agent is waiting on you".
 - A message from another session names its sender once, as `<tab> (<node>)`: in Claude Code, the message's sender;
   elsewhere, a first line `Message from <tab> (<node>) via Fleetlayer:`. Reply with `fleetlayer msg send --to
   '<tab>@<node>' "…"`. You may always answer a session that wrote to you in the last 24 hours.

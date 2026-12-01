@@ -530,6 +530,7 @@ impl Registry {
             s.manager.is_some() || s.harness_plugin.is_some() || recently_ended
         });
         self.prune_aliases(&sessions);
+        sessions.values_mut().for_each(settle_refused);
         drop(sessions);
         self.emit(Change::Reset);
         repaired
@@ -617,6 +618,7 @@ impl Registry {
             }
         }
         s.meta.merge(&meta);
+        settle_refused(s);
         take_turn(&mut s.meta.turn, incoming);
         if u.title.is_some() {
             s.title = u.title.clone();
@@ -649,6 +651,19 @@ impl Registry {
     pub fn starting(&self, session_id: &str) -> Option<(Timestamp, std::time::Instant)> {
         let starting = self.starting.lock().expect("starting");
         starting.get(session_id).copied().filter(|(_, until)| *until > std::time::Instant::now())
+    }
+
+    /// A message to session `session_id` was refused while it waits on its person (`deliver::refusal`): counted on its
+    /// meta, so the deck, the phone and the dashboard show others are waiting on this prompt.
+    pub async fn note_refused(&self, session_id: &str, from: &str) {
+        let mut sessions = self.sessions.write().await;
+        let Some(s) = sessions.get_mut(session_id) else { return };
+        let count = s.meta.refused_while_blocked.as_ref().map_or(0, |r| r.count) + 1;
+        s.meta.refused_while_blocked =
+            Some(ext::RefusedWhileBlocked { count, last_from: from.to_string(), last_at: Timestamp::now() });
+        let session = Box::new(s.clone());
+        drop(sessions);
+        self.emit(Change::Updated { session });
     }
 
     /// The lock for pressing keys in session `session_id`.
@@ -1011,6 +1026,16 @@ impl Registry {
             .find(|s| s.running() && s.meta.address.as_deref() == Some(address))
             .cloned()
             .map(|s| self.finish(s))
+    }
+}
+
+/// A session no longer waiting on its person: the count of messages refused meanwhile goes.
+fn settle_refused(s: &mut Session) {
+    if s.meta.refused_while_blocked.is_some()
+        && s.meta.status != Some(Status::Blocked)
+        && s.meta.blocked_prompt().is_none()
+    {
+        s.meta.refused_while_blocked = None;
     }
 }
 

@@ -1035,6 +1035,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         text: s.text,
         outside_data: s.untrusted,
         untrusted_sender: by_policy,
+        queue: s.queue,
     };
     deliver(app, tenant, &s.to, d).await
 }
@@ -1074,6 +1075,7 @@ pub async fn send_as_service(
         text,
         outside_data: false,
         untrusted_sender: untrusted,
+        queue: false,
     };
     deliver(app, tenant, to, d).await
 }
@@ -1275,6 +1277,7 @@ pub async fn deliver_event_with(
         },
         outside_data: false,
         untrusted_sender: false,
+        queue: line.is_some(),
     };
     let r = deliver(app, tenant, &target, d).await;
     TargetResult { target, ok: r.is_ok(), error: r.err().map(|e| e.message) }
@@ -2497,6 +2500,7 @@ mod tests {
                 justification: None,
                 untrusted: false,
                 subkind: None,
+                queue: false,
             };
             send(&app, "default", "laptop", msg("ci")).await.unwrap();
             send(&app, "default", "laptop", msg("inbox")).await.unwrap();
