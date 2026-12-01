@@ -14,12 +14,16 @@ struct Enrolment: Codable, Equatable {
     var active: Bool
     var signFingerprint: String
     var readFingerprint: String
+    /// When the keys were handed over: unconfirmed, they lapse 15 minutes later.
+    var at: Date?
 }
 
 /// What agents are waiting on a person for, in the fleet being shown, and this phone's part in answering.
 @Observable final class Approvals {
     private(set) var enrolment: Enrolment?
     private(set) var pending: [ListedApproval] = []
+    /// Why the phone has to be set up again, when the control plane stopped taking its key.
+    private(set) var ended: String?
     /// True while the Approvals tab is on screen: the list is read every few seconds then, and rarely otherwise.
     var watching = false {
         didSet { if watching, !oldValue { Task { await refresh() } } }
@@ -88,19 +92,41 @@ struct Enrolment: Codable, Equatable {
                 enrolment = enrolled
                 Files.save(enrolled, "approver", scope: scope)
             }
+        } catch APIError.refused(let why) {
+            // Not taken yet (the sign-in page is still to do), or not any more: a key that lapsed (15 minutes
+            // unconfirmed) or was removed (the fingerprints didn't match, or it was taken away) is dropped.
+            let late = !enrolled.active && Date().timeIntervalSince(enrolled.at ?? .distantPast) > 15 * 60
+            guard !Task.isCancelled, enrolment == enrolled else { return }
+            if why.contains("is removed") {
+                drop("This phone's key was removed. Set up again.")
+            } else if why.contains("is lapsed") || late {
+                drop("That took too long. Set up again.")
+            }
         } catch {
-            // Not taken yet (the passkey step is still to do), or no connection: what's shown stays.
+            // No connection: what's shown stays.
         }
+    }
+
+    private func drop(_ why: String?) {
+        following?.cancel()
+        keys.remove()
+        Files.remove("approver", scope: scope)
+        enrolment = nil
+        pending = []
+        ended = why
     }
 
     /// Makes this phone's keys and hands their public halves to the control plane.
     func enrol() async throws {
+        // New keys every time: a lapsed or refused pair is never offered again.
+        keys.remove()
+        ended = nil
         let made = try keys.make()
         let answer = try await client.enrolApprover(name: UIDevice.current.name, signKey: made.sign, readKey: made.read)
         let enrolled = Enrolment(
             key: answer.id, request: answer.request, active: false,
             signFingerprint: ApproverBytes.fingerprint(of: made.sign, sha256: sha256),
-            readFingerprint: ApproverBytes.fingerprint(of: made.read, sha256: sha256))
+            readFingerprint: ApproverBytes.fingerprint(of: made.read, sha256: sha256), at: Date())
         enrolment = enrolled
         Files.save(enrolled, "approver", scope: scope)
         follow()
@@ -120,10 +146,7 @@ struct Enrolment: Codable, Equatable {
         guard let enrolment else { return }
         following?.cancel()
         try? await client.removeApproverKey(enrolment.key)
-        keys.remove()
-        Files.remove("approver", scope: scope)
-        self.enrolment = nil
-        pending = []
+        drop(nil)
     }
 }
 
@@ -145,7 +168,7 @@ struct ApprovalsView: View {
             .overlay {
                 if approvals?.pending.isEmpty != false {
                     if approvals?.enrolment?.active == false {
-                        ContentUnavailableView("Waiting for your passkey", systemImage: "person.badge.key")
+                        ContentUnavailableView("Waiting to be confirmed", systemImage: "person.badge.key")
                     } else {
                         ContentUnavailableView("Nothing waiting", systemImage: "checkmark.seal")
                     }
@@ -263,12 +286,12 @@ struct ApproverSettings: View {
                     LabeledContent("Approves", value: enrolment.signFingerprint)
                     LabeledContent("Reads", value: enrolment.readFingerprint)
                 } footer: {
-                    if !enrolment.active { Text("These should match what your passkey page shows.") }
+                    if !enrolment.active { Text("On the sign-in page, confirm with your passkey, then check it shows these two fingerprints and tap These match.") }
                 }
                 .monospaced()
                 if !enrolment.active {
                     Section {
-                        Button("Confirm with your passkey") { Task { await confirm() } }
+                        Button("Open the sign-in page") { Task { await confirm() } }
                     }
                 }
                 Section {
@@ -281,7 +304,7 @@ struct ApproverSettings: View {
                     Text("When an agent needs your say-so, approve it here with Face ID.")
                 }
             }
-            if let problem { Section { Text(problem).foregroundStyle(.red) } }
+            if let problem = problem ?? model.approvals?.ended { Section { Text(problem).foregroundStyle(.red) } }
         }
         .disabled(busy)
         .navigationTitle("Approve from this phone")

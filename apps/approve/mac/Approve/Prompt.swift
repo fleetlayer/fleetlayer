@@ -49,7 +49,7 @@ import SwiftUI
         } catch APIError.notFound {
             exit(shown == nil ? 5 : 3)
         } catch ApproverKeyError.missing {
-            problem = "This Mac's approver key is gone. Enrol it again."
+            problem = "This Mac's key is gone. Open Fleetlayer Approve to set it up again."
         } catch {
             // Shown only while there's nothing else to show: a dropped connection mustn't hide the request.
             if shown == nil { problem = "Can't reach \(host)." }
@@ -93,7 +93,7 @@ import SwiftUI
         } catch ApproverKeyError.cancelled {
             return
         } catch ApproverKeyError.missing {
-            problem = "This Mac's approver key is gone. Enrol it again."
+            problem = "This Mac's key is gone. Open Fleetlayer Approve to set it up again."
         } catch APIError.refused(let why) {
             problem = why
         } catch {
@@ -154,29 +154,72 @@ struct ApprovalWindow: View {
     }
 }
 
-/// Shown when the app is opened by hand.
-struct StatusWindow: View {
-    @State private var fingerprints: [String] = []
-    private let config = Config.load()
+/// Shown when the app is opened by hand: setting this Mac up, and how it's set up.
+struct SetupWindow: View {
+    @State private var model = SetupModel()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let config, let host = config.base?.host {
-                Label("Approves for \(host)", systemImage: "checkmark.seal").font(.headline)
-                ForEach(fingerprints, id: \.self) { Text($0).font(.callout.monospaced()).textSelection(.enabled) }
+        VStack(alignment: .leading, spacing: 12) {
+            if let mac = model.paired, mac.key != nil {
+                let host = mac.base?.host() ?? ""
+                if mac.active {
+                    Label("Approves for \(host)", systemImage: "checkmark.seal").font(.headline)
+                } else {
+                    Label("Confirm this Mac", systemImage: "person.badge.key").font(.headline)
+                    Text("On the sign-in page, confirm with your passkey, then check it shows these two fingerprints and click These match.")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                    GridRow {
+                        Text("Approves").foregroundStyle(.secondary)
+                        Text(mac.signFingerprint ?? "").monospaced().textSelection(.enabled)
+                    }
+                    GridRow {
+                        Text("Reads").foregroundStyle(.secondary)
+                        Text(mac.readFingerprint ?? "").monospaced().textSelection(.enabled)
+                    }
+                }
+                .font(.callout)
+                HStack {
+                    Button(mac.active ? "Remove from this Mac" : "Cancel", role: .destructive) { Task { await model.remove() } }
+                    Spacer()
+                    if !mac.active { Button("Open the sign-in page") { model.openPage() }.keyboardShortcut(.defaultAction) }
+                }
             } else {
-                Label("Not set up on this Mac", systemImage: "seal").font(.headline)
-                Text("fleetlayer approver enroll").font(.callout.monospaced()).textSelection(.enabled)
+                Label("Approve with Touch ID", systemImage: "touchid").font(.headline)
+                if let mac = model.paired {
+                    Text(mac.base?.host() ?? "").foregroundStyle(.secondary)
+                } else {
+                    TextField("Fleet address", text: $model.address).textFieldStyle(.roundedBorder).onSubmit { setUp() }
+                }
+                HStack {
+                    if model.paired != nil { Button("Remove from this Mac", role: .destructive) { Task { await model.remove() } } }
+                    Spacer()
+                    if model.busy { ProgressView().controlSize(.small) }
+                    Button("Set up") { setUp() }.keyboardShortcut(.defaultAction)
+                        .disabled(model.paired == nil && model.address.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            if let problem = model.problem {
+                Text(problem).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .disabled(model.busy)
         .padding(20)
-        .frame(width: 360, alignment: .leading)
+        .frame(width: 420, alignment: .leading)
         .task {
-            let keys = ApproverKeys()
-            fingerprints = ApproverKeys.Which.allCases.compactMap { which in
-                (try? keys.publicKey(which)).flatMap { $0 }.map { "\(which.rawValue)  \(ApproverBytes.fingerprint(of: $0, sha256: sha256))" }
-            }
+            #if DEBUG
+                if let trying = SetupModel.trying, model.paired?.key == nil {
+                    model.address = trying
+                    setUp()
+                }
+            #endif
+            await model.follow()
         }
+    }
+
+    private func setUp() {
+        Task { await model.setUp() }
     }
 }
 
@@ -199,18 +242,38 @@ struct StatusWindow: View {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let content = model.map { NSHostingView(rootView: AnyView(ApprovalWindow(model: $0))) } ?? NSHostingView(rootView: AnyView(StatusWindow()))
-        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let content = model.map { NSHostingController(rootView: AnyView(ApprovalWindow(model: $0))) } ?? NSHostingController(rootView: AnyView(SetupWindow()))
+        // The window follows its content's size as setting up moves on.
+        content.sizingOptions = [.preferredContentSize]
+        let window = NSWindow(contentViewController: content)
+        window.styleMask = [.titled, .closable]
+        NSApp.mainMenu = Prompt.menu()
         window.title = "Fleetlayer Approve"
-        window.contentView = content
         window.level = .floating
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.setContentSize(content.fittingSize)
+        window.setContentSize(content.view.fittingSize)
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.window = window
+    }
+
+    /// An app with no Dock icon still needs an Edit menu for the address field to take a paste.
+    private static func menu() -> NSMenu {
+        let main = NSMenu()
+        let app = NSMenuItem()
+        app.submenu = NSMenu()
+        app.submenu?.addItem(withTitle: "Quit Fleetlayer Approve", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(app)
+        let edit = NSMenuItem()
+        edit.submenu = NSMenu(title: "Edit")
+        edit.submenu?.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.submenu?.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.submenu?.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.submenu?.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        main.addItem(edit)
+        return main
     }
 
     /// Closed without an answer: the request keeps waiting for another device.

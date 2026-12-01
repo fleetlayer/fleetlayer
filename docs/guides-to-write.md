@@ -1417,13 +1417,22 @@ managers, machines that sleep.
     the request on screen: if what's fetched changes, it's withdrawn and started again;
   - a project that sets its default actor isolation in build settings compiles differently on an older Xcode, so the
     code marks its main-actor classes itself;
-  - a command-line subcommand of the app's own program gets the bundle's entitlements, so `keys` and `configure` can
-    be plain arguments of the same executable;
+  - enrolling a device's key through a node, or a command, lets any program running as the person enrol a key of its
+    own. Each device enrols itself with its own device token (the Mac app signs in like the phone does), and the key
+    counts only after the person's passkey and a "These match" on the sign-in page, which shows the fingerprints the
+    device shows;
+  - the Mac app's token and addresses are one keychain item in its own access group, not a file: a file could be
+    rewritten by another program to send the token to a server of its own;
+  - SwiftUI's `webAuthenticationSession` has no window to present from in an app that builds its window with AppKit
+    ("Cannot start ASWebAuthenticationSession without providing presentation context"): use
+    `ASWebAuthenticationSession` with a presentation context provider;
+  - an app with no Dock icon has no Edit menu, so a text field takes no paste until the app sets a main menu;
   - the hash of the request's detail is computed where the bytes are built, from the fetched value, so no caller can
     sign a hash of something else.
 
   Lives in `apps/approve` (`README.md`) and `apps/mobile/core/Sources/FleetlayerCore/Approvals.swift`. Not tested: the
-  Refuse button by automation (no UI scripting for an app with no Dock icon), a Developer ID build on another Mac.
+  Refuse button by automation (no UI scripting for an app with no Dock icon), the Mac's sign-in window returning to
+  the app, a Developer ID build on another Mac.
 
 ## Retrying a queued request without queueing it twice
 

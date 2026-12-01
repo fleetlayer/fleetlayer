@@ -23,15 +23,25 @@ never shown or signed: what the person reads is what they sign.
 
 ## The Mac app
 
+Opened by hand, the app sets the Mac up: you type the fleet's address, sign in on the fleet's sign-in page (the Mac
+becomes a device of yours, with a token of its own), and the app makes its keys and hands over their public halves.
+The sign-in page then opens in your browser: confirm with your passkey, check that it shows the two fingerprints the
+app shows, and click **These match**. A key that isn't confirmed within 15 minutes lapses, and setting up starts over
+with new keys. Nothing else can enrol the Mac: no node, no terminal command, no other program running as you.
+
+The sign-in service needs a client for it: name `approve-mac`, `device: true`, redirect address
+`ai.fleetlayer.approve:/signin`.
+
+The device token, the fleet's addresses and the key's ID are one keychain item in the app's own access group, so
+another program running as the same person can't read the token or point the app at a server of its own.
+
 ```sh
-fleetlayer-approve keys                                          # make this Mac's keys if missing; print their public halves
-fleetlayer-approve configure --server <https address> --key <key id>   # where to call, and as which key
-fleetlayer-approve --approval <id>                               # show that request
+fleetlayer-approve --approval <id>    # show that request
 ```
 
-The program is `Fleetlayer Approve.app/Contents/MacOS/fleetlayer-approve`; `fleetlayer approver enroll` runs the first
-two. It exits with 0 when the request was decided here, 1 when its window was closed without an answer, 2 for bad
-arguments, 3 when the request was answered elsewhere, 4 when it isn't configured, and 5 when there's no such request.
+The program is `Fleetlayer Approve.app/Contents/MacOS/fleetlayer-approve`. It exits with 0 when the request was decided
+here, 1 when its window was closed without an answer, 2 for bad arguments, 3 when the request was answered elsewhere,
+4 when the Mac isn't set up, and 5 when there's no such request.
 
 ## Building
 
@@ -49,5 +59,7 @@ for your own Mac. A build for other Macs needs a Developer ID profile for the bu
 ## Trying it without a control plane
 
 Not tested by CI: the keys need a real Secure Enclave and a finger. To try the app by hand, run a stand-in server on
-`http://127.0.0.1` that answers `GET /v1/approvals/<id>` and checks the signatures, `configure` the app to it, and
-open a request.
+`http://127.0.0.1` (the only address the app takes over plain http) that plays both the sign-in service and the
+control plane: `/.well-known/fleetlayer`, the OpenID discovery, authorize and token endpoints, `POST /v1/approver_keys`,
+and `GET /v1/approvals/<id>` with the signatures checked. A development build takes `--try <address>` to start setting
+up without a click.

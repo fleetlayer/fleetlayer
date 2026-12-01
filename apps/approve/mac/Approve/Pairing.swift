@@ -1,0 +1,347 @@
+import ApproverKeys
+import AuthenticationServices
+import CryptoKit
+import FleetlayerCore
+import Foundation
+import Security
+import SwiftUI
+
+/// This Mac as a device of its person's, and its approver key at the control plane.
+///
+/// All of it is one keychain item in the app's own access group, the addresses included: only this app, as signed,
+/// reads or changes it. Another program running as the same person can't take the token, and can't point the app (and
+/// with it the token) at a server of its own.
+struct Paired: Codable, Equatable {
+    /// The control plane's address.
+    var server: String
+    /// The fleet's sign-in service, where the key is confirmed.
+    var signin: String
+    /// This Mac's device token.
+    var token: String
+    /// The approver key's ID (`apk_…`), once the control plane has the public halves.
+    var key: String?
+    /// The request the person confirms on the sign-in page.
+    var request: String?
+    var enrolledAt: Date?
+    /// Whether the control plane takes this key's signatures yet.
+    var active = false
+    var signFingerprint: String?
+    var readFingerprint: String?
+
+    var base: URL? { Pairing.url(server) }
+
+    /// A key the control plane has that isn't confirmed yet.
+    var isPending: Bool { key != nil && !active }
+
+    private static let item: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword, kSecAttrService: "ai.fleetlayer.approve", kSecAttrAccount: "pairing",
+        kSecUseDataProtectionKeychain: true,
+    ]
+
+    static func load() -> Paired? {
+        var found: CFTypeRef?
+        let query = item.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
+        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data,
+            let paired = try? JSONDecoder().decode(Paired.self, from: data), paired.base != nil
+        else { return nil }
+        return paired
+    }
+
+    func save() throws {
+        let data = try JSONEncoder().encode(self)
+        SecItemDelete(Paired.item as CFDictionary)
+        let add = Paired.item.merging([kSecValueData: data, kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]) { $1 }
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess else { throw Pairing.Problem(text: "This Mac's keychain refused it (\(status)).") }
+    }
+
+    static func remove() {
+        SecItemDelete(item as CFDictionary)
+    }
+}
+
+/// Making this Mac a device of the person's: the fleet says where its sign-in service is, and the person signs in
+/// there (OpenID Connect's authorization code flow with PKCE, as the device client), which answers with a device token.
+enum Pairing {
+    static let client = "approve-mac"
+    static let scheme = "ai.fleetlayer.approve"
+    static let redirect = "ai.fleetlayer.approve:/signin"
+
+    struct Problem: Error {
+        let text: String
+    }
+
+    private struct Discovery: Decodable {
+        let authorization_endpoint: URL
+        let token_endpoint: URL
+    }
+
+    private struct Tokens: Decodable {
+        let fleetlayer_device_token: String?
+    }
+
+    /// An address as typed: https, or http for this machine only.
+    static func url(_ address: String) -> URL? {
+        var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.contains("://") { text = "https://" + text }
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), let host = url.host()?.lowercased(), !host.isEmpty
+        else { return nil }
+        let local = ["localhost", "127.0.0.1", "::1"].contains(host)
+        return scheme == "https" || (scheme == "http" && local) ? url : nil
+    }
+
+    /// Where the fleet's sign-in service is, as its control plane says.
+    static func service(of fleet: URL) async -> URL? {
+        struct Plane: Decodable {
+            let signin: String?
+        }
+        var request = URLRequest(url: fleet.appending(path: ".well-known/fleetlayer"))
+        request.timeoutInterval = 15
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+            (response as? HTTPURLResponse)?.statusCode == 200,
+            let signin = (try? JSONDecoder().decode(Plane.self, from: data))?.signin
+        else { return nil }
+        return url(signin)
+    }
+
+    /// The device token, or nil when the person closed the sign-in window.
+    static func signIn(at base: URL) async throws(Problem) -> String? {
+        let found: Discovery
+        do {
+            let (data, _) = try await URLSession.shared.data(from: base.appending(path: ".well-known/openid-configuration"))
+            found = try JSONDecoder().decode(Discovery.self, from: data)
+        } catch {
+            throw Problem(text: "The fleet's sign-in service didn't answer.")
+        }
+        // Both endpoints must be the service's own: the code and its verifier go nowhere else.
+        guard found.authorization_endpoint.host() == base.host(), found.token_endpoint.host() == base.host(),
+            found.token_endpoint.scheme == base.scheme, found.authorization_endpoint.scheme == base.scheme
+        else { throw Problem(text: "That sign-in service points somewhere else.") }
+
+        let verifier = random(48)
+        let state = random(24)
+        let challenge = encoded(Data(SHA256.hash(data: Data(verifier.utf8))))
+        guard var ask = URLComponents(url: found.authorization_endpoint, resolvingAgainstBaseURL: false) else {
+            throw Problem(text: "That sign-in service can't be used.")
+        }
+        ask.queryItems = [
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "client_id", value: client),
+            URLQueryItem(name: "redirect_uri", value: redirect),
+            URLQueryItem(name: "scope", value: "openid"),
+            URLQueryItem(name: "state", value: state),
+            URLQueryItem(name: "nonce", value: random(24)),
+            URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256"),
+        ]
+        guard let asking = ask.url else { throw Problem(text: "That sign-in service can't be used.") }
+
+        let back: URL
+        do {
+            back = try await WebSignIn.run(asking, scheme: scheme)
+        } catch {
+            if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { return nil }
+            #if DEBUG
+                FileHandle.standardError.write(Data("sign-in: \(error)\n".utf8))
+            #endif
+            throw Problem(text: "Sign-in didn't finish.")
+        }
+        let answer = URLComponents(url: back, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in answer.first { $0.name == name }?.value }
+        guard value("state") == state, let code = value("code") else { throw Problem(text: "Sign-in was refused.") }
+
+        var request = URLRequest(url: found.token_endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        var form = URLComponents()
+        form.queryItems = [
+            URLQueryItem(name: "grant_type", value: "authorization_code"),
+            URLQueryItem(name: "client_id", value: client),
+            URLQueryItem(name: "code", value: code),
+            URLQueryItem(name: "redirect_uri", value: redirect),
+            URLQueryItem(name: "code_verifier", value: verifier),
+            URLQueryItem(name: "device_label", value: Host.current().localizedName ?? "Mac"),
+        ]
+        // A form's `+` means a space, so a real one is escaped.
+        request.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                let token = try JSONDecoder().decode(Tokens.self, from: data).fleetlayer_device_token
+            else { throw Problem(text: "This fleet doesn't add devices by sign-in yet.") }
+            return token
+        } catch let problem as Problem {
+            throw problem
+        } catch {
+            throw Problem(text: "The sign-in service didn't answer.")
+        }
+    }
+
+    private static func random(_ bytes: Int) -> String {
+        var generator = SystemRandomNumberGenerator()
+        return encoded(Data((0..<bytes).map { _ in UInt8.random(in: .min ... .max, using: &generator) }))
+    }
+
+    private static func encoded(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+}
+
+/// The system's sign-in window, over the app's own window.
+@MainActor final class WebSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static func run(_ url: URL, scheme: String) async throws -> URL {
+        let anchor = WebSignIn()
+        return try await withCheckedThrowingContinuation { waiting in
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { back, error in
+                // Kept until the answer comes.
+                _ = anchor
+                if let back { waiting.resume(returning: back) } else { waiting.resume(throwing: error ?? CancellationError()) }
+            }
+            session.presentationContextProvider = anchor
+            if !session.start() { waiting.resume(throwing: CancellationError()) }
+        }
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
+    }
+}
+
+/// Setting this Mac up, and what it shows once it is.
+@MainActor @Observable final class SetupModel {
+    /// A key that isn't confirmed within this long has lapsed at the control plane: setting up starts over.
+    static let lapse: TimeInterval = 15 * 60
+
+    private(set) var paired = Paired.load()
+    var address = ""
+    #if DEBUG
+        nonisolated(unsafe) static var trying: String?
+    #endif
+    private(set) var busy = false
+    private(set) var problem: String?
+    private let keys = ApproverKeys()
+
+    private func client(_ paired: Paired) -> Client<URLSessionTransport>? {
+        paired.base.map { Client(URLSessionTransport(base: $0, token: paired.token)) }
+    }
+
+    /// Signs in (unless this Mac is a device already), makes the keys, hands over their public halves and opens the
+    /// sign-in page where the person confirms them.
+    func setUp() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        problem = nil
+        do {
+            var mac: Paired
+            if let paired {
+                mac = paired
+            } else {
+                guard let fleet = Pairing.url(address) else { throw Pairing.Problem(text: "That isn't an address.") }
+                guard let service = await Pairing.service(of: fleet) else { throw Pairing.Problem(text: "No fleet answered at that address.") }
+                guard let token = try await Pairing.signIn(at: service) else { return }
+                mac = Paired(server: fleet.absoluteString, signin: service.absoluteString, token: token)
+                try mac.save()
+                paired = mac
+            }
+            guard let client = client(mac) else { return }
+            // New keys every time: a lapsed or refused pair is never offered again.
+            keys.remove()
+            let made = try keys.make()
+            let answer = try await client.enrolApprover(name: Host.current().localizedName ?? "Mac", signKey: made.sign, readKey: made.read)
+            guard Approval.isID(answer.id), Approval.isID(answer.request) else { throw APIError.unreadable }
+            (mac.key, mac.request, mac.enrolledAt, mac.active) = (answer.id, answer.request, Date(), false)
+            mac.signFingerprint = ApproverBytes.fingerprint(of: made.sign, sha256: sha256)
+            mac.readFingerprint = ApproverBytes.fingerprint(of: made.read, sha256: sha256)
+            try mac.save()
+            paired = mac
+            openPage()
+        } catch let found as Pairing.Problem {
+            problem = found.text
+        } catch APIError.notFound {
+            problem = "This fleet doesn't take approvals from devices yet."
+        } catch APIError.signedOut {
+            // The device was removed from the person's account: sign in afresh.
+            forget()
+            problem = "This Mac was removed from your devices. Set it up again."
+        } catch {
+            problem = "That didn't go through. Try again."
+        }
+    }
+
+    /// The sign-in page for the waiting key, in the person's own browser, where their passkey is.
+    func openPage() {
+        guard let paired, let request = paired.request, let base = Pairing.url(paired.signin),
+            var page = URLComponents(url: base.appending(path: "stepup"), resolvingAgainstBaseURL: false)
+        else { return }
+        page.queryItems = [URLQueryItem(name: "approval", value: request)]
+        if let url = page.url { NSWorkspace.shared.open(url) }
+    }
+
+    /// While the key waits: the first signed read the control plane takes says it counts now. A key that lapsed
+    /// (15 minutes unconfirmed) or was removed (the fingerprints didn't match, or it was taken away) is dropped.
+    func follow() async {
+        while !Task.isCancelled {
+            if let mac = paired, let key = mac.key, let client = client(mac) {
+                do {
+                    _ = try await Approver(client, keys: keys, keyID: key).pending()
+                    if paired == mac, !mac.active {
+                        var active = mac
+                        active.active = true
+                        if (try? active.save()) != nil { paired = active }
+                    }
+                } catch APIError.refused(let why) where paired == mac {
+                    if let ended = Ended(why) ?? (mac.isPending && Date().timeIntervalSince(mac.enrolledAt ?? .distantPast) > SetupModel.lapse ? .lapsed : nil) {
+                        await dropKey()
+                        problem = ended.text
+                    }
+                } catch {}
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    /// Takes the key off the person's account and off this Mac. The Mac stays a device of theirs.
+    func dropKey() async {
+        guard var mac = paired else { return }
+        if let key = mac.key, let client = client(mac) { try? await client.removeApproverKey(key) }
+        keys.remove()
+        (mac.key, mac.request, mac.enrolledAt, mac.active, mac.signFingerprint, mac.readFingerprint) = (nil, nil, nil, false, nil, nil)
+        try? mac.save()
+        paired = mac
+    }
+
+    /// Everything: the key, and what made this Mac a device.
+    func remove() async {
+        busy = true
+        defer { busy = false }
+        await dropKey()
+        forget()
+        problem = nil
+    }
+
+    private func forget() {
+        keys.remove()
+        Paired.remove()
+        paired = nil
+    }
+}
+
+/// Why the control plane no longer takes a key, read from its refusal.
+enum Ended {
+    case lapsed, removed
+
+    init?(_ refusal: String) {
+        if refusal.contains("is lapsed") { self = .lapsed } else if refusal.contains("is removed") { self = .removed } else { return nil }
+    }
+
+    var text: String {
+        switch self {
+        case .lapsed: "That took too long. Set up again."
+        case .removed: "This Mac's key was removed. Set up again."
+        }
+    }
+}
