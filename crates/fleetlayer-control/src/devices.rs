@@ -1140,9 +1140,11 @@ mod tests {
             crate::api::get_people(State(app.clone()), h.clone()).await.unwrap_err().0,
             StatusCode::UNAUTHORIZED
         );
+        // Approvals are the phone's Approvals tab, read by a device only when its person is one of the tenant's
+        // admins (Sam is a member).
         assert_eq!(
             crate::api::get_approvals(State(app.clone()), h.clone()).await.unwrap_err().0,
-            StatusCode::UNAUTHORIZED
+            StatusCode::FORBIDDEN
         );
         // Naming someone else changes nothing: the device is Sam's.
         let alex = person(&app.db, "alex").await;
