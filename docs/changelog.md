@@ -30,6 +30,31 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Switch a session to Codex in its own tab.** `fleetlayer session switch --harness codex --note-file note.md`
+  waits until the session is idle, closes it and starts Codex in the same tab and folder with the handoff note; it
+  keeps the session's usage tier and parent, and if Codex doesn't start, the old session is resumed with a line saying
+  why. With `usage.pause.switch: {to: codex, tiers: [1]}`, an optional session is asked to switch instead of pausing
+  when Codex has room ([Usage](usage.md#switching-a-session-to-another-agent)).
+- **An overflow account.** Choose one Claude account with extra usage on as the overflow account (the hub's page,
+  its menu). Sessions move to it only once every other account is spent, by one decision for the whole fleet that
+  the hub publishes (`claude.overflow`) and every machine's rotator coordinator applies; it's held back again after a
+  reset. Optional sessions still pause first unless `usage.pause.overflow_spends` names their tier. The Usage page shows
+  what it has spent this month against its limit, dollars an hour and the cost to the next reset, and warns when it
+  can't take over (extra usage off or out of credits); `usage.overflow`, `usage.overflow_ended` and
+  `usage.overflow_limit` (80% of the monthly limit) say when it's in use
+  ([Usage](usage.md#an-overflow-account)).
+- **Token totals and each account's sessions count again.** In v0.4.25 the Claude accounts plugin looked up
+  transcripts and listed sessions by the account rotator's own session names (`<session>:<pid>`), so it published no
+  `claude.tokens` and the Usage page matched no sessions to accounts. It uses Claude Code's session IDs now, and a
+  transcript over 64 MB, read over several rounds, no longer counts its old history as new (totals kept by the first
+  version start afresh). The control plane's token history from before the fix is cleared once, as it upgrades.
+- **Optional sessions pause when usage runs low.** Give a session a tier (`fleetlayer session start --tier 1`,
+  `fleetlayer session tier <session> 2`) and it pauses by itself when the share of the week left across its
+  accounts drops below the tier's threshold (30, 15 and 5% by default; tier 1 also on the forecast), then carries on
+  after the reset. A paused session is told to park its work, interrupted only if it's still working ten minutes
+  later, and held from every automatic message (other sessions, the scheduler, watches, subscriptions), which it gets
+  when it carries on; the sender hears it was held. What a person types still goes in. `fleetlayer session unpause`
+  carries one on by hand. Sessions without a tier never pause ([Usage](usage.md#pausing-optional-sessions)).
 - **Adding a phone works again.** "Add this device with your passkey" signed you in afresh, which made a new browser
   session that the page's yes no longer matched, so it asked again for ever. Signing in again as the same person now
   keeps the session and marks it verified.
@@ -140,31 +165,6 @@ Most releases need only the installer or a node's own update. These need more, o
   a `usage.forecast` event on the `usage` channel warns once when the last day's rate would run them all dry before
   they're topped up, and `usage.ok` follows when that's no longer so. The dashboard's Usage page opens with it: each
   pool's figures, forecast and week of charts, and each account's own line and when it runs out ([Usage](usage.md)).
-- **Switch a session to Codex in its own tab.** `fleetlayer session switch --harness codex --note-file note.md`
-  waits until the session is idle, closes it and starts Codex in the same tab and folder with the handoff note; it
-  keeps the session's usage tier and parent, and if Codex doesn't start, the old session is resumed with a line saying
-  why. With `usage.pause.switch: {to: codex, tiers: [1]}`, an optional session is asked to switch instead of pausing
-  when Codex has room ([Usage](usage.md#switching-a-session-to-another-agent)).
-- **An overflow account.** Choose one Claude account with extra usage on as the overflow account (the hub's page,
-  its menu). Sessions move to it only once every other account is spent, by one decision for the whole fleet that
-  the hub publishes (`claude.overflow`) and every machine's rotator coordinator applies; it's held back again after a
-  reset. Optional sessions still pause first unless `usage.pause.overflow_spends` names their tier. The Usage page shows
-  what it has spent this month against its limit, dollars an hour and the cost to the next reset, and warns when it
-  can't take over (extra usage off or out of credits); `usage.overflow`, `usage.overflow_ended` and
-  `usage.overflow_limit` (80% of the monthly limit) say when it's in use
-  ([Usage](usage.md#an-overflow-account)).
-- **Token totals and each account's sessions count again.** In v0.4.25 the Claude accounts plugin looked up
-  transcripts and listed sessions by the account rotator's own session names (`<session>:<pid>`), so it published no
-  `claude.tokens` and the Usage page matched no sessions to accounts. It uses Claude Code's session IDs now, and a
-  transcript over 64 MB, read over several rounds, no longer counts its old history as new (totals kept by the first
-  version start afresh).
-- **Optional sessions pause when usage runs low.** Give a session a tier (`fleetlayer session start --tier 1`,
-  `fleetlayer session tier <session> 2`) and it pauses by itself when the share of the week left across its
-  accounts drops below the tier's threshold (30, 15 and 5% by default; tier 1 also on the forecast), then carries on
-  after the reset. A paused session is told to park its work, interrupted only if it's still working ten minutes
-  later, and held from every automatic message (other sessions, the scheduler, watches, subscriptions), which it gets
-  when it carries on; the sender hears it was held. What a person types still goes in. `fleetlayer session unpause`
-  carries one on by hand. Sessions without a tier never pause ([Usage](usage.md#pausing-optional-sessions)).
 - **Which sessions are on which Claude account.** Each machine's Claude accounts plugin publishes the sessions its
   rotator has on each account (`claude.sessions`), and the dashboard's Usage page lists them, by `tab@node`, in each
   account's row.
