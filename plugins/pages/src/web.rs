@@ -3457,13 +3457,15 @@ pub(crate) mod tests {
         }
         let control = chat::Control::new(&chat::ControlConfig { url, token_file: tok }, d.path()).unwrap();
         let chat = Arc::new(chat::Chat::new(control, &d.path().join(".state")).unwrap());
-        let checker = auth::Checker::Fixed(Box::new(|q: &str| {
-            Ok(match q {
-                "p_david read page:personal/2026-11-27-qa" => true,
-                q if q.starts_with("p_david ") => false,
-                q if q.contains(" write ") || q.contains(" attach ") => false,
-                q => q.starts_with("page:personal"),
-            })
+        // The whole question, so who is asking counts (a `Fixed` checker sees only the target of a read).
+        let checker = auth::Checker::Full(Box::new(|a: &fleetlayer_protocol::link::AccessCheck| {
+            let allowed = match (a.who.as_str(), a.can.as_str(), a.to.as_str()) {
+                ("p_david", "read", "page:personal/2026-11-27-qa") => true,
+                ("p_david", ..) => false,
+                (_, "write" | "attach", _) => false,
+                (_, _, t) => t.starts_with("page:personal"),
+            };
+            Ok(fleetlayer_protocol::link::AccessDecision { allowed, ..Default::default() })
         }));
         let app = App {
             spaces: base.spaces.clone(),

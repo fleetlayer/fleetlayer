@@ -207,12 +207,12 @@ impl Auth {
         }
     }
 
-    /// Whether the viewer may read `target` (`page:<space>/*`, `page:<space>/<folder>`, `app:<space>/<name>`).
     /// Forget the remembered decisions about `target`, so the next look asks again (a share of it ended).
     pub async fn forget(&self, target: &str) {
         self.decisions.lock().await.retain(|(_, t), _| t != target);
     }
 
+    /// Whether the viewer may read `target` (`page:<space>/*`, `page:<space>/<folder>`, `app:<space>/<name>`).
     pub async fn may(&self, viewer: &Viewer, target: &str) -> Access {
         let Some(person) = &viewer.person else { return Access::Yes };
         let Some(checker) = &self.checker else { return Access::No };
