@@ -243,7 +243,8 @@ fleetlayer session resume <session-id> --prompt "Carry on from where you stopped
 ```
 
 The folder must be absolute, or start with `~/` for the home folder of the machine it runs on (not the home folder
-itself); a tab name already running is refused, and so is one on another node with `@`, `:`, line breaks or invisible
+itself); a tab name already running is refused (in herdr, so is a tab of that name left open with only a shell in
+it: close it with `herdr tab close <id>`, as the refusal says, and try again), and so is one on another node with `@`, `:`, line breaks or invisible
 characters (emoji made with zero-width joiners or variation selectors, like ✔️, count; ✅ is fine). `--model` and `--effort` (low, medium, high, xhigh, max) choose the
 agent's model and thinking effort, on start and resume; left out, the agent's own defaults. `--harness` takes
 `claude` (the default), `codex`, `pi`, `omp`, `opencode`, `cursor` or `gemini` (docs/harnesses.md says what works with

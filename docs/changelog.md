@@ -115,6 +115,12 @@ Most releases need only the installer or a node's own update. These need more, o
   choices, on the deck, the dashboard and in a refused message's reason. It's answered in its terminal
   (`fleetlayer attach`). Closing such a tab gives `session.gone` like any other (checked with herdr; a test keeps it).
 
+- **A resume can't leave two copies of one session running.** In herdr, starting or resuming a session in a tab name
+  that's open already is refused, naming the tab, even when only a shell is left in it: herdr could start the agent
+  that ran there again by itself, beside the resumed one, both writing one transcript (it happened once, for 40
+  minutes). And one agent session running in two places at once is now a problem on the node's health, naming both,
+  until one is closed.
+
 ## v0.4.24 (1 December 2026)
 
 - **Approve from your phone or your Mac, with Face ID or Touch ID.** Any request your agents make that waits for you

@@ -118,7 +118,13 @@ pub struct Registry {
     /// Per session, the dialog the node last answered (its `act::Dialog` id) and when: it stays drawn a moment after
     /// the keys go in, and isn't a new prompt then.
     answered: std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    /// Per session manager, the sessions its last list showed more than once (one agent session resumed in two
+    /// panes): each one's ID and the addresses it showed at. Reported as a problem until they're down to one.
+    duplicates: std::sync::Mutex<BTreeMap<String, Vec<Duplicate>>>,
 }
+
+/// A session a manager listed more than once: its ID and each address it showed at.
+type Duplicate = (String, Vec<String>);
 
 /// How long after an answer the same dialog still on screen is taken for the one answered, not a new showing.
 const ANSWER_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -153,6 +159,7 @@ impl Default for Registry {
             caps: Default::default(),
             done_prompts: Default::default(),
             answered: Default::default(),
+            duplicates: Default::default(),
         }
     }
 }
@@ -419,6 +426,9 @@ impl Registry {
     /// plugin reports them), except ended ones, which stay listed for a while. Answers, for a harness's list, the
     /// sessions the node listed already without this harness's channel that the list gave it back.
     pub async fn replace(&self, plugin: &str, role: Role, mut list: Vec<SessionInfo>) -> Vec<String> {
+        if role == Role::Manager {
+            self.note_duplicates(plugin, &list);
+        }
         let mut repaired = vec![];
         let now = Timestamp::now();
         let mut sessions = self.sessions.write().await;
@@ -557,6 +567,46 @@ impl Registry {
         drop(sessions);
         self.emit(Change::Reset);
         repaired
+    }
+
+    /// The sessions a manager's list shows more than once: two live copies of one agent session, both writing to its
+    /// transcript (one resumed in a new tab while herdr revived it in the old one, sc-8012). Only one of them is
+    /// listed here, so they're kept to be reported until the manager lists the session once again.
+    fn note_duplicates(&self, plugin: &str, list: &[SessionInfo]) {
+        let mut at: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for i in list.iter().filter(|i| !i.session_id.starts_with('@')) {
+            let address = meta_of(i).address.unwrap_or_else(|| "?".into());
+            at.entry(i.session_id.as_str()).or_default().push(address);
+        }
+        let twice: Vec<Duplicate> =
+            at.into_iter().filter(|(_, a)| a.len() > 1).map(|(id, a)| (id.to_string(), a)).collect();
+        let mut d = self.duplicates.lock().expect("duplicates");
+        if twice.is_empty() {
+            d.remove(plugin);
+            return;
+        }
+        if d.get(plugin) != Some(&twice) {
+            for (id, a) in &twice {
+                tracing::warn!(session = %id, at = ?a, "{plugin} lists one session in {} places", a.len());
+            }
+        }
+        d.insert(plugin.to_string(), twice);
+    }
+
+    /// A problem line for each session running twice, for the node's health.
+    pub fn duplicate_problems(&self) -> Vec<String> {
+        let d = self.duplicates.lock().expect("duplicates");
+        d.iter()
+            .flat_map(|(plugin, list)| {
+                list.iter().map(move |(id, at)| {
+                    format!(
+                        "session {id} runs {} times at once ({plugin}: {}), all on one transcript: close all but one",
+                        at.len(),
+                        at.join(", ")
+                    )
+                })
+            })
+            .collect()
     }
 
     /// Forget the names of sessions that aren't running here (missing, or ended), so an agent started later in the
@@ -1204,6 +1254,29 @@ mod tests {
         let mut meta = json!({"harness":"claude","address":format!("p-{id}"),"tab":tab,"status":"idle","running":true});
         meta.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         serde_json::from_value(json!({"sessionId":id,"title":tab,"_meta":{"fleetlayer.dev/session":meta}})).unwrap()
+    }
+
+    /// One agent session in two panes at once (resumed in a new tab while herdr revived it in its old one): a
+    /// problem for the node's health, naming both places, until only one is left (sc-8012).
+    #[tokio::test]
+    async fn one_session_listed_twice_is_a_problem_until_one_is_left() {
+        let r = Registry::default();
+        let at = |pane: &str| info("7e3a6204", "talira worker 2", json!({"address": pane}));
+        r.replace("herdr", Role::Manager, vec![at("w1:p3"), at("w1:p4"), info("b", "b", json!({}))]).await;
+        let p = r.duplicate_problems();
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!(
+            p[0],
+            "session 7e3a6204 runs 2 times at once (herdr: w1:p3, w1:p4), all on one transcript: close all but one"
+        );
+        // Unnamed panes (`@<pane>`) are each their own.
+        r.replace(
+            "herdr",
+            Role::Manager,
+            vec![at("w1:p4"), info("@w1:p5", "x", json!({})), info("@w1:p6", "y", json!({}))],
+        )
+        .await;
+        assert!(r.duplicate_problems().is_empty());
     }
 
     #[tokio::test]
