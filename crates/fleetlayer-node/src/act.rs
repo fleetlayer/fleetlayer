@@ -141,7 +141,7 @@ pub(crate) async fn here(
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
             }
-            answer(&peer, &session, &prompt, &answers).await?;
+            answer(node, &peer, &session, &prompt, &answers).await?;
             tracing::info!(
                 session = %session.session_id, tab = ?session.tab(), %caller, %prompt,
                 answers = %serde_json::to_string(&answers).unwrap_or_default(), "answered a prompt"
@@ -1937,6 +1937,7 @@ pub(crate) async fn screen(peer: &fleetlayer_plugin::Peer, session_id: &str, ans
 }
 
 async fn answer(
+    node: &Node,
     peer: &fleetlayer_plugin::Peer,
     session: &Session,
     prompt_id: &str,
@@ -1961,6 +1962,11 @@ async fn answer(
     let steps = keys_for(&prompt, &menu, answers)?;
     let req = ext::SessionKeys { session_id: session.manager_session_id().to_string(), steps };
     peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &req, Duration::from_secs(20)).await?;
+    // Answered: that prompt ends here. The same command asked again right after (a No, then a retry) is a new prompt
+    // with a new id, so an answer meant for this one never lands in it.
+    if prompt.kind == PromptKind::Permission {
+        node.registry.answered_prompt(&session.session_id, &prompt.id).await;
+    }
     // A form with several questions, or a multiple choice, ends on a review: submit it once it shows.
     if needs_review(&prompt) {
         tokio::time::sleep(Duration::from_millis(900)).await;
@@ -2200,10 +2206,7 @@ pub fn read_dialog(screen: &str) -> Option<Dialog> {
     }
     let joined = |v: Vec<&str>, sep: &str| (!v.is_empty()).then(|| v.join(sep));
     let (description, command, warning) = (joined(about, " "), joined(command, "\n"), joined(warning, " "));
-    let tool = match title {
-        "Bash command" => "Bash".to_string(),
-        t => t.to_string(),
-    };
+    let tool = tool_of(title, description.as_deref());
     // What it says, with white space collapsed: a dialog wrapped to another width reads the same.
     let id = {
         use std::hash::{Hash, Hasher};
@@ -2240,17 +2243,50 @@ fn permission_shows(p: &BlockedPrompt, screen: &str) -> Result<(), RpcError> {
     }
 }
 
+/// The tool a dialog's title stands for: `Bash command` is Bash, `Create file` Write, `Edit file` Edit, `Fetch`
+/// WebFetch, and `Tool use` with "<server> — <title>: (MCP)" under it is a tool of that MCP server (`mcp__<server>`).
+/// Any other title stays as it is.
+fn tool_of(title: &str, description: Option<&str>) -> String {
+    match title {
+        "Bash command" => "Bash".into(),
+        "Create file" => "Write".into(),
+        "Edit file" => "Edit".into(),
+        "Fetch" => "WebFetch".into(),
+        "Tool use" => description
+            .and_then(|d| d.split_once(" — "))
+            .filter(|(_, rest)| rest.split_whitespace().any(|w| w.starts_with("(MCP)")))
+            .map(|(server, _)| format!("mcp__{}", server.trim()))
+            .unwrap_or_else(|| title.into()),
+        t => t.into(),
+    }
+}
+
 impl Dialog {
-    /// Whether it asks for the prompt's tool and command (when both say a command).
+    /// Whether it asks for the prompt's call: the same tool (an MCP dialog names only its server), and for Bash the
+    /// same command, for a file the same file. A dialog whose title isn't one of these can't be told apart by what it
+    /// says, so it counts as the same (the menu's check still holds).
     pub fn same_call(&self, p: &BlockedPrompt) -> bool {
         let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let Some(tool) = &p.tool else { return true };
-        let command = tool.input.get("command").and_then(Value::as_str);
-        tool.name == self.tool
-            && match (command, &self.command) {
-                (Some(a), Some(b)) => flat(a) == flat(b),
-                _ => true,
+        let said = |k: &str| tool.input.get(k).and_then(Value::as_str);
+        let named = match self.tool.as_str() {
+            "Bash" | "Write" | "WebFetch" => tool.name == self.tool,
+            "Edit" => matches!(tool.name.as_str(), "Edit" | "MultiEdit"),
+            mcp if mcp.starts_with("mcp__") => tool.name.starts_with(&format!("{mcp}__")),
+            _ => return true,
+        };
+        let same_command = match (said("command"), &self.command) {
+            (Some(a), Some(b)) if self.tool == "Bash" => flat(a) == flat(b),
+            _ => true,
+        };
+        // The dialog shows the file relative to the session's folder; the call names it whole.
+        let same_file = match (said("file_path"), &self.description) {
+            (Some(path), Some(shown)) if matches!(self.tool.as_str(), "Write" | "Edit") => {
+                path == shown || path.ends_with(&format!("/{shown}"))
             }
+            _ => true,
+        };
+        named && same_command && same_file
     }
 
     /// The prompt it is, as a session's `meta.prompt`, with the id of this showing of it.
@@ -2406,6 +2442,68 @@ pub(crate) const SUBAGENT_DIALOG: &str = "● Agent(Run touch sub-probe.txt)
 
  Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agents
 ────────────────────────────────────────────────────────────────────────────────
+";
+
+/// The other tools' dialogs (Claude Code 2.1.333, read off real sessions; paths shortened).
+#[cfg(test)]
+pub(crate) const WRITE_DIALOG: &str = "● Write(notes-w.txt)
+────────────────────────────────────────────────────────────────────────────────
+ Create file
+ notes-w.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  1 alpha
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to create notes-w.txt?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)
+   3. No
+ Esc to cancel · Tab to amend
+";
+
+#[cfg(test)]
+pub(crate) const EDIT_DIALOG: &str = "● Update(notes-w.txt)
+────────────────────────────────────────────────────────────────────────────────
+ Edit file
+ notes-w.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ 1 -alpha
+ 1 +beta
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to make this edit to notes-w.txt?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)
+   3. No
+ Esc to cancel · Tab to amend
+";
+
+#[cfg(test)]
+pub(crate) const FETCH_DIALOG: &str = "● Fetch(https://example.com)
+────────────────────────────────────────────────────────────────────────────────
+ Fetch
+ Claude wants to fetch content from example.com
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ url: https://example.com/
+ prompt: What is the page title?
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to allow Claude to fetch this content?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for example.com
+   3. No, and tell Claude what to do differently (esc)
+";
+
+#[cfg(test)]
+pub(crate) const MCP_DIALOG: &str = "  Calling fleetlayer… (ctrl+o to expand)
+────────────────────────────────────────────────────────────────────────────────
+ Tool use
+ fleetlayer — Me Tool: (MCP)
+ About the fleetlayer — Me Tool:
+ │ What this session may use from here: sessions to message, shared tools (with the line that adds each one), pages
+ │ spaces, subscriptions, and whether its messages arrive as outside data. Asking files no approval request
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for fleetlayer — Me commands in /home/sam/code/demo
+   3. No
+ Esc to cancel · Tab to amend
 ";
 
 /// Fill in the options of permission and plan prompts from the screen, since the hook doesn't say them.
@@ -2729,6 +2827,48 @@ mod tests {
         assert!(s.same_call(&hook));
         hook.tool.as_mut().unwrap().input = json!({"command": "rm -rf ./target"});
         assert!(!s.same_call(&hook));
+        // Every tool's dialog names its tool, and its call is told by tool, command or file.
+        let hook = |name: &str, input: Value| BlockedPrompt {
+            tool: Some(ext::PromptTool { name: name.into(), input }),
+            ..p.clone()
+        };
+        for (screen, tool, yes, no) in [
+            (
+                WRITE_DIALOG,
+                "Write",
+                hook("Write", json!({"file_path": "/home/sam/code/demo/notes-w.txt", "content": "alpha"})),
+                hook("Write", json!({"file_path": "/home/sam/code/demo/other.txt"})),
+            ),
+            (
+                EDIT_DIALOG,
+                "Edit",
+                hook("Edit", json!({"file_path": "/home/sam/code/demo/notes-w.txt"})),
+                hook("Write", json!({})),
+            ),
+            (
+                FETCH_DIALOG,
+                "WebFetch",
+                hook("WebFetch", json!({"url": "https://example.com"})),
+                hook("Bash", json!({"command": "curl"})),
+            ),
+            (
+                MCP_DIALOG,
+                "mcp__fleetlayer",
+                hook("mcp__fleetlayer__me", json!({})),
+                hook("mcp__github__search", json!({})),
+            ),
+        ] {
+            let d = read_dialog(screen).unwrap();
+            assert_eq!(d.tool, tool);
+            assert!(d.same_call(&yes), "{tool}");
+            assert!(!d.same_call(&no), "{tool}");
+            assert!(d.options.len() >= 3, "{tool}");
+        }
+        assert_eq!(read_dialog(EDIT_DIALOG).unwrap().command.as_deref(), Some("1 -alpha\n1 +beta"));
+        // A title it doesn't know can't be told apart: it counts as the same call.
+        let other = read_dialog(&WRITE_DIALOG.replace(" Create file\n", " Something new\n")).unwrap();
+        assert!(other.same_call(&hook("Write", json!({}))));
+
         // No dialog: a plain screen, a question form, the input box.
         assert_eq!(read_dialog("❯ \n────\n  ⏸ manual mode on"), None);
         let question = "────────────────\n ☐ Colour\n\nWhich colour?\n\n❯ 1. Red\n  2. Blue\n  3. Type something.\n";
@@ -3095,7 +3235,7 @@ mod live_tests {
             let (node, fake, peer, _) = setup(Status::Blocked, None, &[screen.to_string()]).await;
             set(&node, SessionMeta { prompt: Some(Some(prompt.clone())), ..Default::default() }).await;
             let s = node.registry.get("s1").await.unwrap();
-            let got = answer(&peer, &s, &prompt.id, &pick).await;
+            let got = answer(&node, &peer, &s, &prompt.id, &pick).await;
             assert_eq!(got.is_ok(), ok, "{} on {}: {got:?}", prompt.id, &screen[..20]);
             assert_eq!(keys(&fake).is_empty(), !ok);
         }
@@ -3179,6 +3319,66 @@ mod live_tests {
         tick(&node, &peer, &mut w).await;
         let p = prompt_now(&node).await.unwrap();
         assert_eq!((p.id.as_str(), p.asked_by.as_deref()), ("toolu_10", Some("the general-purpose agent")));
+    }
+
+    /// No, then the same command asked again at once: the answer ended the first prompt, so the retry is a new prompt
+    /// with a new id, and a late answer meant for the first is refused, never pressed in the retry.
+    #[tokio::test]
+    async fn a_fast_identical_retry_is_a_new_prompt() {
+        let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
+        let mut w = ScreenWatch::default();
+        tick(&node, &peer, &mut w).await;
+        let first = prompt_now(&node).await.unwrap();
+        let s = node.registry.get("s1").await.unwrap();
+        answer(&node, &peer, &s, &first.id, &[PromptAnswer { pick: Some(3), ..Default::default() }]).await.unwrap();
+        assert_eq!(prompt_now(&node).await, None, "answered: it ends");
+        // The retry draws the identical dialog before any read saw it gone.
+        tick(&node, &peer, &mut w).await;
+        let retry = prompt_now(&node).await.unwrap();
+        assert_ne!(retry.id, first.id);
+        let s = node.registry.get("s1").await.unwrap();
+        let late = answer(&node, &peer, &s, &first.id, &[PromptAnswer { pick: Some(1), ..Default::default() }]).await;
+        assert_eq!(late.unwrap_err().code, code::PROMPT_GONE);
+        assert_eq!(keys(&fake), ["key:3"]);
+    }
+
+    /// A prompt that ended here (taken over or cleared by the screen, or answered) isn't brought back by the harness
+    /// plugin still reporting it, in an update or in its list.
+    #[tokio::test]
+    async fn an_ended_prompt_doesnt_come_back() {
+        let sub = read_dialog(SUBAGENT_DIALOG).unwrap();
+        let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
+        let unknown = BlockedPrompt { id: "p-1".into(), source: "hook".into(), ..screen_prompt(&sub, 1) };
+        set(&node, SessionMeta { prompt: Some(Some(unknown.clone())), ..Default::default() }).await;
+        let mut w = ScreenWatch::default();
+        tick(&node, &peer, &mut w).await;
+        let taken = prompt_now(&node).await.unwrap();
+        assert!(taken.id.starts_with("screen-"));
+        // The dialog goes; the screen clears its prompt.
+        set(&node, SessionMeta { status: Some(Status::Working), ..Default::default() }).await;
+        *fake.screens.lock().unwrap() = [working("❯ ")].into();
+        tick(&node, &peer, &mut w).await;
+        tick(&node, &peer, &mut w).await;
+        assert_eq!(prompt_now(&node).await, None);
+        // The plugin still has p-1 and sends it with its next change, and in its list.
+        set(&node, SessionMeta { prompt: Some(Some(unknown.clone())), ..Default::default() }).await;
+        assert_eq!(prompt_now(&node).await, None, "an update");
+        let meta =
+            SessionMeta { harness: Some("claude".into()), prompt: Some(Some(unknown.clone())), ..Default::default() };
+        let info = SessionInfo {
+            session_id: "s1".into(),
+            cwd: None,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
+        };
+        node.registry.set_roles("claude-code", ext::Roles { harness: Some(Default::default()), ..Default::default() });
+        node.registry.replace("claude-code", Role::Harness, vec![info]).await;
+        assert_eq!(prompt_now(&node).await, None, "its list");
+        // A new prompt from it still shows.
+        let next = BlockedPrompt { id: "p-2".into(), ..unknown };
+        set(&node, SessionMeta { prompt: Some(Some(next)), ..Default::default() }).await;
+        assert_eq!(prompt_now(&node).await.unwrap().id, "p-2");
     }
 
     /// A write from a read that started before the prompt changed is dropped: a cleared prompt isn't brought back.
@@ -3790,7 +3990,7 @@ mod live_tests {
         };
         set(&node, SessionMeta { prompt: Some(Some(prompt)), ..Default::default() }).await;
         let s = node.registry.get("s1").await.unwrap();
-        let e = answer(&peer, &s, "p1", &[ext::PromptAnswer { pick: Some(1), picks: vec![], text: None }])
+        let e = answer(&node, &peer, &s, "p1", &[ext::PromptAnswer { pick: Some(1), picks: vec![], text: None }])
             .await
             .unwrap_err();
         assert!(e.message.contains("can't answer this pi session's prompts"), "{}", e.message);

@@ -112,7 +112,13 @@ pub struct Registry {
     starting: std::sync::Mutex<std::collections::HashMap<String, (Timestamp, std::time::Instant)>>,
     /// Each plugin's roles and the node's own settings, for each session's `meta.capabilities`.
     caps: std::sync::Mutex<CapsContext>,
+    /// Per session, the latest permission prompts that ended here (answered, or cleared or taken over by the screen
+    /// reading), by id and tool call: a harness plugin that still lists one doesn't bring it back.
+    done_prompts: std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<String>>>,
 }
+
+/// How many ended prompts are remembered per session.
+const DONE_PROMPTS: usize = 32;
 
 /// What a session's capabilities are worked out from, besides the session.
 struct CapsContext {
@@ -139,6 +145,7 @@ impl Default for Registry {
             keys: Default::default(),
             starting: Default::default(),
             caps: Default::default(),
+            done_prompts: Default::default(),
         }
     }
 }
@@ -426,8 +433,10 @@ impl Registry {
                     entry.harness_plugin = Some(plugin.to_string());
                     entry.declared = meta.capabilities.clone();
                     entry.meta.deliverable = meta.deliverable;
-                    // The harness's list is the whole truth about its prompt: absent there means none now.
-                    entry.meta.prompt = meta.prompt.clone().flatten().map(Some);
+                    // The harness's list is the whole truth about its prompt: absent there means none now (but a
+                    // prompt the screen backs stays, and one that ended here doesn't come back).
+                    let listed = meta.prompt.clone().flatten().filter(|p| !self.prompt_ended(&info.session_id, p));
+                    entry.meta.prompt = Some(over_screen_prompt(entry.meta.blocked_prompt(), listed));
                     if meta.background.is_some() {
                         entry.meta.background = meta.background.clone();
                     }
@@ -533,8 +542,11 @@ impl Registry {
             s.declared = Some(c);
         }
         let incoming = meta.turn.take();
-        if let Some(p) = meta.prompt.as_mut() {
-            *p = over_screen_prompt(s.meta.blocked_prompt(), p.take());
+        if let Some(p) = meta.prompt.take() {
+            // A prompt that ended here isn't brought back by a plugin that still reports it: no change.
+            if !p.as_ref().is_some_and(|p| self.prompt_ended(session_id, p)) {
+                meta.prompt = Some(over_screen_prompt(s.meta.blocked_prompt(), p));
+            }
         }
         s.meta.merge(&meta);
         take_turn(&mut s.meta.turn, incoming);
@@ -687,6 +699,8 @@ impl Registry {
                 if old.id == new.id {
                     return Some(new.id);
                 }
+                let old = old.clone();
+                self.end_prompt(session_id, &old);
                 new
             }
             Some(old) if old.kind == PromptKind::Permission && dialog.same_call(old) => {
@@ -708,6 +722,36 @@ impl Registry {
         Some(id)
     }
 
+    /// Remember that prompt `p` of session `session_id` ended here (by its id and its tool call).
+    fn end_prompt(&self, session_id: &str, p: &BlockedPrompt) {
+        let mut done = self.done_prompts.lock().expect("done prompts");
+        let list = done.entry(session_id.to_string()).or_default();
+        list.extend([Some(p.id.clone()), p.tool_use_id.clone()].into_iter().flatten());
+        while list.len() > DONE_PROMPTS {
+            list.pop_front();
+        }
+    }
+
+    /// Whether prompt `p` of session `session_id` ended here already.
+    fn prompt_ended(&self, session_id: &str, p: &BlockedPrompt) -> bool {
+        let done = self.done_prompts.lock().expect("done prompts");
+        done.get(session_id)
+            .is_some_and(|l| l.iter().any(|d| *d == p.id || p.tool_use_id.as_deref() == Some(d.as_str())))
+    }
+
+    /// The node answered session `session_id`'s permission prompt `prompt_id`: it ends here, so the next dialog on
+    /// screen (the same command asked again, even) is a new prompt with a new id.
+    pub async fn answered_prompt(&self, session_id: &str, prompt_id: &str) {
+        let mut sessions = self.sessions.write().await;
+        let Some(s) = sessions.get_mut(session_id) else { return };
+        let Some(now) = s.meta.blocked_prompt().filter(|p| p.id == prompt_id).cloned() else { return };
+        self.end_prompt(session_id, &now);
+        s.meta.prompt = Some(None);
+        let session = Box::new(s.clone());
+        drop(sessions);
+        self.emit(Change::Updated { session });
+    }
+
     /// The screen no longer shows session `session_id`'s screen prompt: cleared, if it's still `expected` and still
     /// the screen's.
     pub async fn clear_screen_prompt(&self, session_id: &str, expected: Option<&str>) {
@@ -717,6 +761,8 @@ impl Registry {
         if Some(now.id.as_str()) != expected || now.source != "screen" {
             return;
         }
+        let now = now.clone();
+        self.end_prompt(session_id, &now);
         s.meta.prompt = Some(None);
         let session = Box::new(s.clone());
         drop(sessions);
