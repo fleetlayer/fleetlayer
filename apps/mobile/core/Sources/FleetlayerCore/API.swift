@@ -269,6 +269,11 @@ public struct Client<T: Transport>: Sendable {
 
     public func view() async throws(APIError) -> ViewAnswer { try await get(ViewAnswer.self, .view) }
 
+    /// Burn rates and forecasts over the last week. A control plane from before them answers `notFound`.
+    public func usageTrend() async throws(APIError) -> UsageTrend {
+        try await get(UsageTrend.self, APIRequest(path: "v1/usage/trend", query: [URLQueryItem(name: "since", value: "7d")]))
+    }
+
     public func usage() async throws(APIError) -> [AccountUsage] {
         claudeUsage(from: try await get(ReadingsAnswer.self, .usage).readings)
     }

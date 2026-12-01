@@ -103,3 +103,146 @@ public func claudeUsage(from readings: [UsageReading], now: Date = Date()) -> [A
         ($0.number ?? .max, $0.email ?? "", $0.id) < ($1.number ?? .max, $1.email ?? "", $1.id)
     }
 }
+
+// Burn rate and forecasts (`GET /v1/usage/trend`). The control plane does the sums; this is its answer, and the few
+// words the apps make of it.
+
+/// `GET /v1/usage/trend`: each account's rates and each harness's pool of accounts.
+public struct UsageTrend: Decodable, Equatable, Sendable {
+    public var accounts: [Account]
+    /// A pool per harness (`claude`, `codex`, `pi`).
+    public var fleets: [String: Pool]
+
+    public struct Window: Decodable, Equatable, Sendable {
+        public var pct: Double?
+        public var resetsAt: String?
+        public var ratePerHour: Double?
+        public var avgPerHour: Double?
+        public var runsOutAt: String?
+        public var beforeReset: Bool?
+
+        /// When it runs out, if that's before it starts again.
+        public var runsOut: Date? { beforeReset == true ? parseTime(runsOutAt) : nil }
+    }
+
+    public struct Windows: Decodable, Equatable, Sendable {
+        public var sevenDay: Window?
+        public var fiveHour: Window?
+        public var models: [String: Window]?
+    }
+
+    public struct Tokens: Decodable, Equatable, Sendable {
+        public var perHour: Double?
+        public var avgPerHour: Double?
+        public var costPerHour: Double?
+        public var avgCostPerHour: Double?
+    }
+
+    public struct Account: Decodable, Equatable, Sendable {
+        public var kind: String
+        public var key: String
+        public var email: String?
+        public var number: Int?
+        public var windows: Windows?
+        public var tokens: Tokens?
+    }
+
+    /// When a pool runs dry and for how long.
+    public struct Forecast: Decodable, Equatable, Sendable {
+        public var dryAt: String?
+        public var backAt: String?
+        public var gapHours: Double?
+        public var apiCost: Double?
+    }
+
+    public struct Point: Decodable, Equatable, Sendable {
+        public var at: String
+        public var left: Double?
+    }
+
+    public struct Pool: Decodable, Equatable, Sendable {
+        public var accounts: Int?
+        /// 100 for each account.
+        public var capacity: Double?
+        public var left: Double?
+        public var ratePerHour: Double?
+        public var avgPerHour: Double?
+        public var nextResetAt: String?
+        /// At the rate now, and at the last day's average: nil when it lasts.
+        public var atRate: Forecast?
+        public var atAvg: Forecast?
+        public var costPerHour: Double?
+        public var avgCostPerHour: Double?
+        public var apiCostToNextReset: Double?
+        public var series: [Point]?
+
+        /// How much of the pool is left, 0 to 100.
+        public var percentLeft: Double? {
+            guard let left, let capacity, capacity > 0 else { return nil }
+            return min(100, max(0, left / capacity * 100))
+        }
+
+        /// The forecast to show: at the rate now when that runs dry, else at the day's average when that does.
+        public var outlook: Outlook? {
+            func read(_ f: Forecast?, average: Bool) -> Outlook? {
+                guard let f, let dry = parseTime(f.dryAt) else { return nil }
+                return Outlook(dry: dry, back: parseTime(f.backAt), gapHours: f.gapHours, apiCost: f.apiCost, atAverage: average)
+            }
+            return read(atRate, average: false) ?? read(atAvg, average: true)
+        }
+
+        /// What's left over time, oldest first, for a chart.
+        public var history: [(at: Date, left: Double)] {
+            (series ?? []).compactMap { p in
+                guard let at = parseTime(p.at), let left = p.left else { return nil }
+                return (at, left)
+            }
+        }
+    }
+
+    public struct Outlook: Equatable, Sendable {
+        public var dry: Date
+        public var back: Date?
+        public var gapHours: Double?
+        public var apiCost: Double?
+        /// True when it's the last day's average that runs dry, not the rate now.
+        public var atAverage: Bool
+    }
+
+    /// The pools worth showing, Claude's first: the ones with accounts that have limits.
+    public var pools: [(name: String, pool: Pool)] {
+        fleets.filter { ($0.value.capacity ?? 0) > 0 }
+            .sorted { ($0.key == "claude" ? "" : $0.key) < ($1.key == "claude" ? "" : $1.key) }
+            .map { ($0.key, $0.value) }
+    }
+
+    /// One account's window by the name the usage list shows it under (`5h`, `7d`, or a model's name).
+    public func window(of account: String, _ name: String) -> Window? {
+        guard let w = accounts.first(where: { $0.key == account })?.windows else { return nil }
+        switch name {
+        case "5h": return w.fiveHour
+        case "7d": return w.sevenDay
+        default: return w.models?[name]
+        }
+    }
+}
+
+/// A span of hours in a few words: "40 minutes", "19 hours", "2 days".
+public func hoursInWords(_ hours: Double) -> String {
+    func some(_ n: Int, _ unit: String) -> String { "\(n) \(unit)\(n == 1 ? "" : "s")" }
+    if hours < 1 { return some(max(1, Int((hours * 60).rounded())), "minute") }
+    if hours < 48 { return some(Int(hours.rounded()), "hour") }
+    return some(Int((hours / 24).rounded()), "day")
+}
+
+/// Dollars as a person reads them: cents under ten dollars, whole dollars above.
+public func dollars(_ amount: Double) -> String {
+    if amount < 10 { return "$" + String(format: "%.2f", amount) }
+    let whole = Int(amount.rounded())
+    var digits = String(whole), out = ""
+    while digits.count > 3 {
+        out = "," + digits.suffix(3) + out
+        digits = String(digits.dropLast(3))
+    }
+    return "$" + digits + out
+}

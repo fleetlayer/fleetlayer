@@ -369,6 +369,10 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(text("sam.work@example.com").exists)
         XCTAssertTrue(text("63%").exists, "the week's figure isn't shown")
         XCTAssertTrue(text("92%").exists, "a model's figure isn't shown")
+        // All the accounts together: what's left, when it runs dry, and the allowance that runs out first.
+        XCTAssertTrue(text("31% left").exists, "what's left across the accounts isn't shown")
+        XCTAssertTrue(text("Runs dry").exists && text("Back 3 days later").exists, "the forecast isn't shown")
+        XCTAssertTrue(text("runs out").exists, "the allowance that runs out before its reset isn't marked")
     }
 
     func testATapInTheConversationPutsTheKeyboardAway() {

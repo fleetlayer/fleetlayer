@@ -242,6 +242,31 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
             guard query["to"]?.hasPrefix("docs@") == true else { return (200, ["subagents": [Any]()]) }
             let now = Self.time(Date())
             return (200, ["subagents": [["agentId": "a1", "description": "Check the links", "kind": "general-purpose", "startedAt": now, "updatedAt": now]]])
+        case ("GET", "/v1/usage/trend"):
+            let week = Self.time(Date().addingTimeInterval(4 * 86400))
+            let series = (0..<48).map { i -> [String: Any] in
+                // Two days of steady use, with one account's reset a day ago.
+                let hoursAgo = Double(47 - i)
+                let left = 96 - Double(i) * 1.2 + (i > 24 ? 22 : 0)
+                return ["at": Self.time(Date().addingTimeInterval(-hoursAgo * 3600)), "left": left]
+            }
+            return (
+                200,
+                [
+                    "now": Self.time(Date()),
+                    "accounts": [
+                        ["kind": "claude", "key": "a", "windows": ["sevenDay": ["pct": 63, "resetsAt": week], "fiveHour": ["pct": 41], "models": ["Fable": ["pct": 92, "resetsAt": week, "runsOutAt": Self.time(Date().addingTimeInterval(9 * 3600)), "beforeReset": true]]]],
+                        ["kind": "claude", "key": "b", "windows": ["sevenDay": ["pct": 8, "resetsAt": week]]],
+                    ],
+                    "fleets": [
+                        "claude": [
+                            "accounts": 2, "capacity": 200, "left": 61.6, "ratePerHour": 3.1, "avgPerHour": 2.2,
+                            "atRate": ["dryAt": Self.time(Date().addingTimeInterval(20 * 3600)), "backAt": week, "gapHours": 76, "apiCost": 2371],
+                            "costPerHour": 31.2, "avgCostPerHour": 26.0, "series": series,
+                        ] as [String: Any]
+                    ],
+                ]
+            )
         case ("GET", "/v1/readings"):
             let week = Self.time(Date().addingTimeInterval(4 * 86400))
             return (

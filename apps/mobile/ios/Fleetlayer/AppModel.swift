@@ -411,6 +411,12 @@ final class AppModel {
         }
     }
 
+    /// Burn rates and forecasts, or nil when the fleet has none to give (an older control plane) or can't be asked.
+    func usageTrend() async -> UsageTrend? {
+        guard let client else { return nil }
+        return try? await client.usageTrend()
+    }
+
     /// Each Claude account's usage, or nil when the fleet couldn't be asked.
     func usage() async -> [AccountUsage]? {
         guard let client else { return nil }

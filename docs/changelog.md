@@ -32,6 +32,10 @@ Most releases need only the installer or a node's own update. These need more, o
   `grants: [reading.publish]` to the `pi` and `codex` plugin entries in node.yaml (`fleetlayer up` does it for new
   setups); without it the node drops the readings and the plugin's status says why.
 
+- **Burn rate and forecasts in the phone app.** The Usage tab opens with all your accounts together: how much is
+  left, a chart of the last week, when they'd run dry and for how long, the pace now and over the last day, and what
+  the same work costs an hour on the API. An allowance that runs out before it resets says when. Needs a control
+  plane with `/v1/usage/trend`; with an older one the tab is as before.
 - **Approving devices in the phone app and Fleetlayer Approve.** A request to add an approving device shows the
   device's name, where it enrolled from and its two fingerprints. The phone's Settings lists your other approving
   devices with Remove, says "Approves from <time>" while a first device waits its ten minutes, and tells you when

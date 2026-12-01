@@ -509,6 +509,45 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(patch.tool?.title == "Change retry.rs" && patch.tool?.description == "Fix the retry")
     }
 
+    @Test func aUsageTrendSaysWhatsLeftAndWhenItRunsDry() throws {
+        // The reference answer in docs/usage.md, with times filled in.
+        let json = #"""
+        {"now": "2026-12-01T06:00:00Z", "since": "2026-11-24T06:00:00Z",
+         "accounts": [{"kind": "claude", "key": "a", "email": "sam@example.com", "number": 3, "tier": "default_claude_max_20x",
+           "windows": {
+             "sevenDay": {"pct": 89, "resetsAt": "2026-12-03T12:00:00Z", "ratePerHour": 1.4, "avgPerHour": 0.9, "runsOutAt": "2026-12-01T14:00:00Z", "beforeReset": true},
+             "fiveHour": {"pct": 12, "resetsAt": "2026-12-01T09:00:00Z", "ratePerHour": null, "avgPerHour": null, "runsOutAt": "2026-12-02T14:00:00Z", "beforeReset": false},
+             "models": {"Fable": {"pct": 40}}},
+           "binding": "sevenDay", "plans": [], "series": [],
+           "tokens": {"perHour": 2100000, "avgPerHour": 1800000, "costPerHour": 11.4, "avgCostPerHour": 9.8, "unpriced": []}},
+          {"kind": "pi", "key": "openai", "windows": {}, "series": [], "tokens": {"perHour": 10, "costPerHour": 0.2}}],
+         "fleets": {"claude": {"accounts": 5, "capacity": 500, "left": 61, "ratePerHour": 3.1, "avgPerHour": 2.2,
+           "nextResetAt": "2026-12-03T12:00:00Z",
+           "atRate": {"dryAt": "2026-12-02T01:40:00Z", "backAt": "2026-12-02T20:40:00Z", "gapHours": 19, "apiCost": 216.6},
+           "atAvg": null, "tokensPerHour": 6300000, "costPerHour": 31.2, "avgCostPerHour": 26.0, "apiCostToNextReset": 1092.0,
+           "series": [{"at": "2026-11-30T06:00:00Z", "left": 70, "accounts": 5, "rate": 3.0}, {"at": "2026-12-01T06:00:00Z", "left": 61}, {"at": "bad", "left": 1}]},
+          "pi": {"accounts": 1, "capacity": 0, "left": 0, "atRate": null, "atAvg": null, "series": []},
+          "codex": {"accounts": 1, "capacity": 100, "left": 80, "atRate": null,
+            "atAvg": {"dryAt": "2026-12-04T00:00:00Z", "backAt": null, "gapHours": null}, "series": []}}}
+        """#
+        let trend = try JSONDecoder().decode(UsageTrend.self, from: Data(json.utf8))
+        // Claude's pool first; a pool with no limits (pi's API keys) isn't one.
+        #expect(trend.pools.map(\.name) == ["claude", "codex"])
+        let claude = try #require(trend.fleets["claude"])
+        #expect(claude.percentLeft == 12.2 && claude.history.count == 2 && claude.history.last?.left == 61)
+        let outlook = try #require(claude.outlook)
+        #expect(outlook.dry == parseTime("2026-12-02T01:40:00Z") && outlook.gapHours == 19 && !outlook.atAverage)
+        // Nothing at the rate now: the day's average is what's told, and said to be.
+        #expect(trend.fleets["codex"]?.outlook?.atAverage == true && trend.fleets["pi"]?.outlook == nil)
+        // An account's window runs out only when that's before it starts again.
+        #expect(trend.window(of: "a", "7d")?.runsOut == parseTime("2026-12-01T14:00:00Z"))
+        #expect(trend.window(of: "a", "5h")?.runsOut == nil && trend.window(of: "a", "Fable")?.runsOut == nil)
+        #expect(trend.window(of: "zz", "7d") == nil)
+
+        #expect(hoursInWords(0.5) == "30 minutes" && hoursInWords(1) == "1 hour" && hoursInWords(19.2) == "19 hours" && hoursInWords(72) == "3 days")
+        #expect(dollars(9.5) == "$9.50" && dollars(31.2) == "$31" && dollars(1092) == "$1,092" && dollars(1234567.4) == "$1,234,567")
+    }
+
     @Test func anEnrolmentRequestSaysWhichDeviceAndItsFingerprints() throws {
         // The control plane's own sentence (approvers.rs, `enroll`).
         let detail = #"Enrol an approver key named "Sam\u{2019}s \"work\" iPhone", from device Sam's iPhone, for person:sam. From then on it decides requests as you, after a fingerprint or Face ID on that device. Its fingerprints: sign 0a1b 2c3d 4e5f 6071, read 8192 a3b4 c5d6 e7f8. Approve only if you're setting up that device right now and it shows the same fingerprints."#
