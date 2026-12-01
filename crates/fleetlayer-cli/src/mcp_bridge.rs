@@ -47,6 +47,18 @@ impl Answers {
         Answers { path, map }
     }
 
+    /// The kept `tools/list` answer, if any.
+    pub fn tools_answer(&self) -> Option<&Value> {
+        self.map.values().find(|a| a.pointer("/result/tools").is_some())
+    }
+
+    /// Whether a kept `tools/list` answer offers the tool `name`.
+    pub fn offers(&self, name: &str) -> bool {
+        self.map.values().any(|a| {
+            a.pointer("/result/tools").and_then(Value::as_array).is_some_and(|t| t.iter().any(|t| t["name"] == name))
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
@@ -124,6 +136,12 @@ pub async fn bridge<I, O>(
     let mut init: Option<Value> = None;
     let mut initialized = false;
     let mut stdin_open = true;
+    // Whether the tool offered `browser_file_upload` in its list: only then is an upload answered here. A person who
+    // took it out of their shared browser's tools (a `tools:` deny) keeps it out: the call goes on as it is, and is
+    // refused there.
+    let mut upload_offered = answers.offers(crate::browser_upload::TOOL);
+    // What the browser's evaluate calls its element (`target` or `ref`), from its tool list.
+    let mut element_key = answers.tools_answer().map(crate::browser_upload::element_key).unwrap_or("target");
     loop {
         if !stdin_open && link.is_none() {
             break;
@@ -133,7 +151,26 @@ pub async fn bridge<I, O>(
             // All cancel-safe: a line half read stays buffered.
             line = up.next_line(), if stdin_open => match line {
                 Ok(Some(line)) => {
-                    let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    let mut v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    let mut line = line;
+                    // A file upload through a shared browser is done here, from this machine's files
+                    // (`browser_upload.rs`).
+                    if upload_offered && v["method"] == "tools/call" && v["params"]["name"] == crate::browser_upload::TOOL {
+                        match crate::browser_upload::rewrite(&v, element_key) {
+                            Ok(call) => {
+                                line = call.to_string();
+                                v = call;
+                            }
+                            Err(why) => {
+                                let answer = json!({"jsonrpc": "2.0", "id": v["id"], "result": {"isError": true,
+                                    "content": [{"type": "text", "text": why}]}});
+                                if !write(&mut stdout, &answer.to_string()).await {
+                                    return;
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     let is_request = v.get("method").is_some() && v.get("id").is_some_and(|i| !i.is_null());
                     match v["method"].as_str() {
                         Some("initialize") if is_request => init = Some(v.clone()),
@@ -190,7 +227,14 @@ pub async fn bridge<I, O>(
             },
             line = async { link.as_mut().expect("guarded").down.next_line().await }, if link.is_some() => match line {
                 Ok(Some(line)) => {
-                    let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    let mut v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    let mut line = line;
+                    // The upload tool as this bridge answers it (`browser_upload.rs`).
+                    if v.pointer("/result/tools").is_some_and(|t| t.as_array().is_some_and(|t| t.iter().any(|t| t["name"] == crate::browser_upload::TOOL))) {
+                        element_key = crate::browser_upload::describe(&mut v);
+                        line = v.to_string();
+                        upload_offered = true;
+                    }
                     if v.get("method").is_none() && (v.get("result").is_some() || v.get("error").is_some()) {
                         let key = v["id"].to_string();
                         if expired.remove(&key) {
@@ -476,6 +520,45 @@ mod tests {
         client.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call"})).await;
         assert!(client.read().await["error"]["message"].as_str().unwrap().contains("can't be reached now"));
         assert!(!task.is_finished());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_upload_is_answered_here_only_when_the_tool_offers_it() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a.txt");
+        std::fs::write(&f, "hi").unwrap();
+        let upload = |id: i64| {
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"browser_file_upload",
+            "arguments":{"paths":[f.display().to_string()],"ref":"e3"}}})
+        };
+        // Not offered (the person took it out of the shared browser's tools): it goes on as it is.
+        let (mut client, tool, _next, _tools, _task) = start(Duration::from_secs(120), Answers::load(None), true);
+        let mut tool = tool.unwrap();
+        client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
+        tool.read().await;
+        tool.answer(&json!(1), json!({"tools": [{"name": "browser_click"}]})).await;
+        client.read().await;
+        client.send(upload(2)).await;
+        assert_eq!(tool.read().await["params"]["name"], "browser_file_upload");
+        // Offered: described as answered here, and done as an evaluation on the input.
+        let (mut client, tool, _next, _tools, _task) = start(Duration::from_secs(120), Answers::load(None), true);
+        let mut tool = tool.unwrap();
+        client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
+        tool.read().await;
+        tool.answer(&json!(1), json!({"tools": [{"name": "browser_file_upload"}]})).await;
+        let list = client.read().await;
+        assert_eq!(list["result"]["tools"][0]["inputSchema"]["required"], json!(["paths", "target"]));
+        client.send(upload(2)).await;
+        let sent = tool.read().await;
+        assert_eq!(
+            (sent["params"]["name"].as_str(), sent["params"]["arguments"]["target"].as_str()),
+            (Some("browser_evaluate"), Some("e3"))
+        );
+        // Without a ref it's answered here, with what to give.
+        client.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_file_upload","arguments":{"paths":["/x"]}}})).await;
+        let r = client.read().await;
+        assert_eq!(r["result"]["isError"], true);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("Give `target`"));
     }
 
     #[tokio::test(start_paused = true)]

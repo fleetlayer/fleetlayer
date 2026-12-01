@@ -10,6 +10,7 @@ macro_rules! print {
     ($($arg:tt)*) => { $crate::to_stdout(format_args!($($arg)*)) };
 }
 
+mod browser_upload;
 mod lease;
 mod mcp_bridge;
 #[cfg(test)]

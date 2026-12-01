@@ -40,6 +40,10 @@ Most releases need only the installer or a node's own update. These need more, o
   name from data. ([Protocol](protocol.md))
 - **A shared page keeps its style behind a tunnel that passes only `/s/*`.** Its stylesheet and icon are served
   under `/s/_/` (the old `/_/assets/` paths still answer), so routing the share prefix and `/healthz` is enough.
+- **Agents can attach files through the shared browser.** `browser_file_upload` used to fail with "Not allowed"
+  (Chrome refuses Playwright's way of setting a file input from an extension). `fleetlayer mcp` on the agent's machine
+  now reads the files there and sets them on the input the agent names, firing its change event; nothing on the
+  person's laptop is read. ([Browser](guides/browser.md))
 
 ## v0.4.23 (1 December 2026)
 

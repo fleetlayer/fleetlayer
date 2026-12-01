@@ -93,6 +93,12 @@ What each line is for:
 - **`{session}`:** replaced by the calling session's name, so each session gets its own tab group in Chrome.
 - **`--ignore-roots` and `cwd`:** Playwright MCP lets file arguments (uploads) reach anything under its working
   directory and the caller's MCP roots. An empty folder, and no roots from the caller, keep your home out of reach.
+  Agents' uploads don't go through it anyway: Chrome refuses Playwright's way of setting a file input from an
+  extension ("DOM.setFileInputFiles: Not allowed"), so `fleetlayer mcp` on the agent's machine answers
+  `browser_file_upload` itself. It reads the files there (15 MB at most a call) and has the page build them from
+  their bytes on the input the agent names, firing its change event, as a drop would. Nothing on your laptop is read,
+  and only that input (or one inside it, or a label's) gets the files. Take `browser_file_upload` out of the shared
+  tools (`deny: [browser_file_upload]`) and agents can't attach files at all.
 - **`deny: [browser_run_code_unsafe]`:** that tool runs any code in the server's process, and Playwright MCP can't
   turn it off. The node refuses it and leaves it out of the tool list.
 - **`on_close`:** in extension mode, closing the browser only disconnects and leaves the tabs open in a grey group.
