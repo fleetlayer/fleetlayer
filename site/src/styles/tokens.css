@@ -69,9 +69,13 @@
   --page-max: 72rem;
   /* The lift under a product screenshot. */
   --shadow-shot: 0 24px 60px -30px oklch(20% 0.04 256 / 0.35);
+  /* The iPhone frame: a black frame with a thin metal rim, and the black glass round the screen. Same in light and dark. */
+  --color-titanium: oklch(16% 0.004 260);
+  --color-titanium-2: oklch(10% 0.003 260);
+  --color-titanium-edge: oklch(38% 0.006 260);
+  --color-bezel: oklch(12% 0 0);
   --shadow-phone: 0 30px 60px -24px oklch(15% 0.04 256 / 0.55);
   --radius-lg: 16px;
-  --radius-phone: 2.4rem;
 }
 
 @media (prefers-color-scheme: dark) {

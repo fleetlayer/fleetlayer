@@ -1,10 +1,9 @@
 # Fleetlayer
 
-Run your agents on every machine. Keep up from anywhere.
+Manage your agents across every machine.
 
 Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude account
-you use. They message each other, share your signed-in browser, and get the CI results and alerts that are theirs. You
-follow along and answer them from your phone.
+you use. They message each other and share your signed-in browser, and you answer them from your phone.
 
 Free and open source (Apache 2.0): https://github.com/fleetlayer/fleetlayer. Works with herdr, tmux and Rex, and with
 Claude Code, Codex, Gemini CLI, pi, OpenCode and Cursor's CLI.

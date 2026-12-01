@@ -14,7 +14,7 @@ export const site = {
   licence:
     "Apache-2.0 (open source)",
   summary:
-    "Run your agents on every machine and keep up from anywhere. Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude account you use: they message each other, share your signed-in browser, get the CI results and alerts that are theirs, and you follow along from your phone. Free and open source.",
+    "Manage your AI agents across every machine. Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude account you use: they message each other, share your signed-in browser, get the CI results and alerts that are theirs, and you follow along from your phone. Free and open source.",
   // The groups whose pages go into llms-full.txt, the core an agent reads first. Every group also has a file of its own,
   // /llms/<group>.txt, listed at the top of llms-full.txt and in llms.txt.
   llmsFull: ["Start here", "Works with", "Set up", "Day to day", "Comparisons"],

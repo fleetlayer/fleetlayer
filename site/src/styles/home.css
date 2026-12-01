@@ -277,11 +277,11 @@ main > section {
   margin-bottom: var(--space-lg);
 }
 .hero h1 {
-  font-size: clamp(2.375rem, 1.6rem + 2.6vw, 3.5rem);
+  font-size: clamp(2.25rem, 1.6rem + 2vw, 3rem);
   font-weight: 600;
-  letter-spacing: -0.035em;
-  line-height: 1.04;
-  max-width: 17ch;
+  letter-spacing: -0.03em;
+  line-height: 1.06;
+  max-width: 19ch;
 }
 .lede {
   margin-top: var(--space-lg);
@@ -317,7 +317,11 @@ main > section {
 .stage {
   position: relative;
   min-width: 0;
-  padding-bottom: var(--space-2xl);
+  /* The phone stands in front of the dashboard from near its top and reaches a little below it. */
+  padding-bottom: 14%;
+}
+.stage__desk {
+  margin-top: 3%;
 }
 .stage__desk img {
   border-radius: var(--radius-md);
@@ -326,16 +330,9 @@ main > section {
 }
 .stage__phone {
   position: absolute;
-  left: -1.5rem;
+  left: -2.5rem;
   bottom: 0;
-  width: 30%;
-  max-width: 13rem;
-}
-.stage__phone img,
-.fan__shot img {
-  border-radius: var(--radius-phone);
-  border: var(--rule-hair) solid var(--color-rule-2);
-  box-shadow: var(--shadow-phone);
+  width: 28%;
 }
 
 /* The gaps: what goes wrong, and what Fleetlayer does instead, each with a small picture of it working. */
@@ -614,6 +611,7 @@ main > section {
   color: var(--color-accent-on-graphite);
 }
 .fan {
+  width: 100%;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-md);
@@ -630,9 +628,6 @@ main > section {
 }
 .fan__shot:nth-child(3) {
   transform: translateY(1.5rem) rotate(4deg);
-}
-.fan__shot img {
-  border-color: var(--color-graphite-rule);
 }
 
 /* Safety: three promises. */
@@ -896,9 +891,6 @@ main > section {
 .row__pic--phone .shot {
   width: min(46%, 13rem);
 }
-.row__pic--phone .shot img {
-  border-radius: var(--radius-phone);
-}
 .term-pic {
   margin: 0;
   background: var(--color-graphite);
@@ -1022,8 +1014,12 @@ main > section {
 }
 
 @media (min-width: 64rem) {
+  /* The hero is wider than the rest of the page, centred, so the dashboard can be big. */
+  main > section.hero {
+    max-width: 84rem;
+  }
   .hero {
-    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
     gap: var(--space-3xl);
     padding-block: var(--space-4xl) var(--space-3xl);
   }
@@ -1090,8 +1086,9 @@ main > section {
   .stage__desk {
     display: none;
   }
-  .stage__phone {
-    position: static;
+  .stage .stage__phone {
+    position: relative;
+    left: 0;
     width: min(62%, 15rem);
     max-width: none;
   }
@@ -1109,4 +1106,81 @@ main > section {
 .v-ok {
   color: var(--color-ok);
   font-weight: 700;
+}
+
+/* The iPhone frame around the app's screenshots, to iPhone 17 Pro proportions. Percentages, so it scales with its
+ * width: the screen's corners are 12.5% of its width (5.75% of its height), the bezel 1.4%, the Dynamic Island
+ * 28.6% of the screen's width. */
+.device {
+  /* The phone is its own container, so the bezel below is measured against the phone's width (a percentage
+     padding would be measured against its parent's). */
+  container-type: inline-size;
+  padding: 0;
+  border-radius: 14% / 6.5%;
+  background: linear-gradient(145deg, var(--color-titanium), var(--color-titanium-2) 55%, var(--color-titanium));
+  box-shadow:
+    inset 0 0 0 1px var(--color-titanium-edge),
+    var(--shadow-phone);
+}
+.device .device__screen {
+  position: relative;
+  display: block;
+  margin: 1.4cqw;
+  overflow: hidden;
+  border-radius: 12.5% / 5.75%;
+  background: var(--color-bezel);
+  box-shadow: 0 0 0 2px var(--color-bezel);
+}
+.device .shot__img,
+.device img {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.device__island {
+  position: absolute;
+  top: 1.15%;
+  left: 50%;
+  width: 28.6%;
+  aspect-ratio: 126 / 37;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--color-bezel);
+}
+.device {
+  position: relative;
+}
+.stage .stage__phone {
+  position: absolute;
+}
+.device__btn {
+  position: absolute;
+  width: 1%;
+  min-width: 2px;
+  background: var(--color-titanium-2);
+  border: 1px solid var(--color-titanium-edge);
+}
+.device__btn--action,
+.device__btn--up,
+.device__btn--down {
+  left: -0.8%;
+  border-radius: 2px 0 0 2px;
+}
+.device__btn--action {
+  top: 17%;
+  height: 3.6%;
+}
+.device__btn--up {
+  top: 24%;
+  height: 6.4%;
+}
+.device__btn--down {
+  top: 32%;
+  height: 6.4%;
+}
+.device__btn--power {
+  right: -0.8%;
+  top: 27%;
+  height: 10%;
+  border-radius: 0 2px 2px 0;
 }

@@ -5,20 +5,20 @@ import Marketing from "../layouts/Marketing.astro";
 import Shot from "../components/Shot.astro";
 import { site, testflight } from "../../site.config.mjs";
 
-const title = "Fleetlayer: run your agents on every machine, keep up from anywhere";
+const title = "Fleetlayer: manage your AI agents across every machine";
 ---
 
 <Marketing title={title} description={site.summary} path="/" markdown="/index.md">
   <section class="hero" aria-labelledby="hero-title">
     <div class="hero__copy">
       <p class="badge"><span class="dot" aria-hidden="true"></span> Free and open source</p>
-      <h1 id="hero-title">Run your agents on every machine. Keep up from anywhere.</h1>
+      <h1 id="hero-title">Manage your agents across every machine.</h1>
       <!-- An uptime check looks for "Fleetlayer connects the Claude Code and Codex sessions" (the lede) on this page:
            tell the homeserver pve session before changing it. -->
       <p class="lede">
         Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude
-        account you use. They message each other, share your signed-in browser, and get the CI results and alerts that
-        are theirs. You follow along and answer them from your phone.
+        account you use. They message each other and share your signed-in browser, and you answer them from your
+        phone.
       </p>
       <div class="actions">
         <a class="btn btn--primary" href="#start">Set it up with your agent</a>
@@ -32,7 +32,7 @@ const title = "Fleetlayer: run your agents on every machine, keep up from anywhe
     <div class="stage">
       <Shot class="stage__desk" name="dashboard" width={2880} height={1800} eager
         alt="The Fleetlayer dashboard: machines online, sessions and what's waiting on you, a card per machine with its sessions, and a live feed of events." />
-      <Shot class="stage__phone" name="app-sessions" width={720} height={1564} eager
+      <Shot device class="stage__phone" name="app-sessions" width={720} height={1564} eager
         alt="Fleetlayer's iPhone app: every session on every machine, grouped, with what each agent is doing." />
     </div>
   </section>
@@ -148,11 +148,11 @@ const title = "Fleetlayer: run your agents on every machine, keep up from anywhe
         <p class="phone-band__note">Invites are open to anyone: email <a href={testflight}>hello@fleetlayer.ai</a>.</p>
       </div>
       <div class="fan">
-        <Shot class="fan__shot" name="app-conversation" width={720} height={1564}
+        <Shot device class="fan__shot" name="app-conversation" width={720} height={1564}
           alt="A session's conversation in the app, with its tool calls folded away." />
-        <Shot class="fan__shot" name="app-sessions" width={720} height={1564}
+        <Shot device class="fan__shot" name="app-sessions" width={720} height={1564}
           alt="Every session on every machine, grouped, with what each agent is doing." />
-        <Shot class="fan__shot" name="app-usage" width={720} height={1564}
+        <Shot device class="fan__shot" name="app-usage" width={720} height={1564}
           alt="How much of each Claude account is used, in the app." />
       </div>
     </div>
