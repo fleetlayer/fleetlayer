@@ -283,12 +283,15 @@ public struct BlockedPrompt: Decodable, Equatable, Sendable, Identifiable {
             preview = text(.preview)
         }
 
-        /// What the call is, in a few words: "Bash command", "Edit notes.md", else the tool's name.
+        /// What the call is, in a few words: "Bash command", "Shell command" (Codex and the others), "Edit notes.md",
+        /// "Change notes.md" (Codex's apply_patch), else the tool's name.
         public var title: String {
             if name == "Bash" || (name.isEmpty && command != nil) { return "Bash command" }
+            if runsShell(name) { return "Shell command" }
             if let file, !file.isEmpty {
-                return "\(name) \(file.split(separator: "/").last.map(String.init) ?? file)"
+                return "\(name == "apply_patch" ? "Change" : name) \(file.split(separator: "/").last.map(String.init) ?? file)"
             }
+            if name == "apply_patch" { return "File change" }
             return name.isEmpty ? "Tool call" : name
         }
 

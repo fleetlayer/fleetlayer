@@ -498,6 +498,17 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(spoken("From the phone: hi") == "hi" && spoken("From the moon: hi") == "From the moon: hi")
     }
 
+    @Test func aCodexApprovalReadsAsWhatItWouldDo() throws {
+        func prompt(_ tool: String) throws -> BlockedPrompt {
+            let json = #"{"id": "codex-3", "kind": "permission", "optionsFrom": "hook", "tool": \#(tool), "options": [{"n": 1, "label": "Yes"}, {"n": 2, "label": "No"}]}"#
+            return try JSONDecoder().decode(BlockedPrompt.self, from: Data(json.utf8))
+        }
+        let shell = try prompt(#"{"name": "shell", "input": {"command": "make release", "description": "Build it", "cwd": "/home/sam/app"}}"#)
+        #expect(shell.tool?.title == "Shell command" && shell.tool?.detail == "make release" && shell.options.count == 2)
+        let patch = try prompt(#"{"name": "apply_patch", "input": {"description": "Fix the retry", "path": "/home/sam/app/src/retry.rs"}}"#)
+        #expect(patch.tool?.title == "Change retry.rs" && patch.tool?.description == "Fix the retry")
+    }
+
     @Test func aNamedSpeakersLineIsLeftOutAndALookAlikeStays() throws {
         let line = "From Sam Lee (the Fleetlayer app):"
         let json = """
