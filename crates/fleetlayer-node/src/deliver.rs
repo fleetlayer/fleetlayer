@@ -116,6 +116,8 @@ pub struct Marks {
     /// The text is outside data (an email, a web page).
     pub untrusted: bool,
     pub subkind: Option<String>,
+    /// Send it even if the session waits on its person (`--queue`): it waits in its queue instead of being refused.
+    pub queue: bool,
 }
 
 /// Send `text` to the session `to` names, from `from` (which names the sending session, when there is one).
@@ -144,6 +146,7 @@ pub async fn send(
             justification: why,
             untrusted: marks.untrusted,
             subkind: marks.subkind,
+            queue: marks.queue,
         };
         return peer.request_within(fleetlayer_protocol::link::method::SEND, &req, Duration::from_secs(12)).await;
     }
@@ -160,6 +163,7 @@ pub async fn send(
                 justification: why,
                 untrusted: marks.untrusted,
                 subkind: marks.subkind.clone(),
+                queue: marks.queue,
             };
             return match peer
                 .request_within(fleetlayer_protocol::link::method::SEND, &req, Duration::from_secs(12))
@@ -179,8 +183,9 @@ pub async fn send(
     };
     let w = ext::Warnings { outside_data: marks.untrusted, untrusted_sender: false };
     let body = ext::message_body(text, w);
+    let queue = marks.queue;
     let d = build(&session, node.deliveries.new_id(&node.name), DeliveryKind::Message, marks, from, body);
-    deliver(node, &session, &d).await
+    deliver(node, &session, &d, queue).await
 }
 
 /// The delivery a session gets, its texts built for every route from the body after the sender line.
@@ -208,7 +213,11 @@ pub fn build(
 
 /// Put a rendered delivery in front of a session. Once it's in, it's the session's latest turn signal: whatever
 /// turn the session starts next was started by it.
-pub async fn deliver(node: &Node, session: &Session, d: &Deliver) -> Result<Delivered, RpcError> {
+pub async fn deliver(node: &Node, session: &Session, d: &Deliver, queue: bool) -> Result<Delivered, RpcError> {
+    if !queue && node.blocked_messages == crate::config::BlockedMessages::Refuse && blocked(session) {
+        node.registry.note_refused(&session.session_id, &d.from.label).await;
+        return Err(refusal(session, &node.name));
+    }
     if !node.deliveries.first_time(&d.delivery_id).await {
         return Err(RpcError::refused(format!("delivery {} was already delivered", d.delivery_id)));
     }
@@ -217,6 +226,51 @@ pub async fn deliver(node: &Node, session: &Session, d: &Deliver) -> Result<Deli
         node.registry.note_turn(&session.session_id, turn_of(d, jiff::Timestamp::now())).await;
     }
     r
+}
+
+/// Whether a session waits on its person: blocked, or showing a prompt.
+fn blocked(session: &Session) -> bool {
+    session.meta.status == Some(ext::Status::Blocked) || session.meta.blocked_prompt().is_some()
+}
+
+/// What a sender hears when a session waits on its person: what it waits on and since when, and the ways on.
+pub fn refusal(session: &Session, node: &str) -> RpcError {
+    let who = match (session.tab(), &session.meta.address) {
+        (Some(t), _) => format!("{t}@{node}"),
+        (None, Some(a)) => a.clone(),
+        _ => session.session_id.clone(),
+    };
+    let p = session.meta.blocked_prompt();
+    let since = p.map(|p| p.at).or(session.meta.status_changed_at);
+    let what = match p {
+        Some(p) if p.kind == ext::PromptKind::Question => {
+            let q = p.questions.first().map(|q| q.question.chars().take(120).collect::<String>()).unwrap_or_default();
+            format!("a question: \"{q}\"")
+        }
+        Some(p) if p.kind == ext::PromptKind::Plan => "a plan to approve".to_string(),
+        Some(p) => {
+            let tool = p.tool.as_ref().map(|t| t.name.as_str()).unwrap_or("a tool");
+            let cmd = p.tool.as_ref().and_then(|t| t.input.get("command")).and_then(|c| c.as_str());
+            let by = p.asked_by.as_deref().map(|a| format!(", asked by {a}")).unwrap_or_default();
+            match cmd {
+                Some(c) => format!("a {tool} permission prompt (`{}`){by}", c.chars().take(80).collect::<String>()),
+                None => format!("a {tool} permission prompt{by}"),
+            }
+        }
+        None => String::new(),
+    };
+    let at = since.map(|t| format!(" since {}", t.strftime("%H:%M UTC"))).unwrap_or_default();
+    let what = if what.is_empty() { what } else { format!(": {what}") };
+    let message = format!(
+        "{who} is waiting on its person{at}{what}. Your message wasn't sent. You can: send it anyway, to wait in its \
+         queue (--queue, or queue: true); hear when it frees up (fleetlayer watch --session {who} --status \
+         idle,done,working); or, if the work can't wait, start a session with a similar role (fleetlayer session start, \
+         briefed, in its own worktree or on other files so the two don't overlap) and leave this one a note of what \
+         you handed off (--queue), so it doesn't do it again."
+    );
+    let data = serde_json::json!({"session": who, "since": since, "prompt": p.map(|p| serde_json::json!({
+        "kind": p.kind, "tool": p.tool.as_ref().map(|t| &t.name), "askedBy": p.asked_by}))});
+    RpcError { code: code::BLOCKED, message, data: Some(data) }
 }
 
 /// The turn a delivery starts: a scheduler entry's message, or any other message or event.
@@ -276,6 +330,91 @@ async fn try_plugin(node: &Node, plugin: &str, d: &Deliver) -> Result<Delivered,
 mod tests {
     use super::*;
 
+    /// A message to a session waiting on its person is refused, saying what it waits on and the ways on, and counted
+    /// on its meta; `--queue`, or a node set to queue, lets it through; the count goes when it's no longer blocked.
+    #[tokio::test]
+    async fn a_message_to_a_blocked_session_is_refused_unless_queued() {
+        use crate::sessions::Role;
+        use fleetlayer_protocol::acp::{SessionInfo, SessionInfoTag, SessionInfoUpdate};
+        let d = tempfile::tempdir().unwrap();
+        let mut node = Node::for_test(d.path());
+        let prompt = ext::BlockedPrompt {
+            id: "p1".into(),
+            kind: ext::PromptKind::Permission,
+            at: "2026-12-01T09:30:00Z".parse().unwrap(),
+            source: "hook".into(),
+            questions: vec![],
+            tool: Some(ext::PromptTool { name: "Bash".into(), input: serde_json::json!({"command": "cargo test"}) }),
+            plan: None,
+            options: vec![],
+            options_from: None,
+            asked_by: None,
+            warning: None,
+            tool_use_id: None,
+        };
+        let meta = ext::SessionMeta {
+            harness: Some("claude".into()),
+            tab: Some("infra".into()),
+            status: Some(ext::Status::Blocked),
+            prompt: Some(Some(prompt)),
+            ..Default::default()
+        };
+        let info = |meta: &ext::SessionMeta| SessionInfo {
+            session_id: "s1".into(),
+            cwd: None,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(ext::meta_key::SESSION, meta)),
+        };
+        // Listed by its manager (blocked), its prompt reported by its harness.
+        node.registry.replace("herdr", Role::Manager, vec![info(&meta)]).await;
+        let u = SessionInfoUpdate {
+            session_update: SessionInfoTag::SessionInfoUpdate,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(ext::meta_key::SESSION, &meta)),
+        };
+        node.registry.update("herdr", "s1", &u).await;
+        let from = || From { label: "ci (laptop)".into(), ..Default::default() };
+        let marks = |queue| Marks { queue, ..Default::default() };
+        let e = send(&node, "s1", "green", from(), None, marks(false)).await.unwrap_err();
+        assert_eq!(e.code, code::BLOCKED);
+        assert!(
+            e.message
+                .contains("infra@n is waiting on its person since 09:30 UTC: a Bash permission prompt (`cargo test`)"),
+            "{}",
+            e.message
+        );
+        assert!(
+            e.message.contains("--queue")
+                && e.message.contains("fleetlayer watch --session infra@n --status")
+                && e.message.contains("fleetlayer session start"),
+            "{}",
+            e.message
+        );
+        assert_eq!(e.data.as_ref().unwrap()["prompt"]["tool"], "Bash");
+        send(&node, "s1", "green", from(), None, marks(false)).await.unwrap_err();
+        let r = node.registry.get("s1").await.unwrap().meta.refused_while_blocked.unwrap();
+        assert_eq!((r.count, r.last_from.as_str()), (2, "ci (laptop)"));
+        // Queued on purpose: past the check (it then finds no route here, which is another refusal).
+        let e = send(&node, "s1", "green", from(), None, marks(true)).await.unwrap_err();
+        assert_ne!(e.code, code::BLOCKED);
+        // A node set to queue lets it through too.
+        std::sync::Arc::get_mut(&mut node).expect("one handle").blocked_messages =
+            crate::config::BlockedMessages::Queue;
+        assert_ne!(send(&node, "s1", "green", from(), None, marks(false)).await.unwrap_err().code, code::BLOCKED);
+        // Working again: the count goes.
+        let working = ext::SessionMeta { status: Some(ext::Status::Working), prompt: Some(None), ..Default::default() };
+        let u = SessionInfoUpdate {
+            session_update: SessionInfoTag::SessionInfoUpdate,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(ext::meta_key::SESSION, &working)),
+        };
+        node.registry.update("herdr", "s1", &u).await;
+        assert_eq!(node.registry.get("s1").await.unwrap().meta.refused_while_blocked, None);
+    }
+
     #[test]
     fn addresses_split_into_name_and_node() {
         assert_eq!(parse_address("planning@laptop"), ("planning", Some("laptop")));
@@ -310,7 +449,7 @@ mod tests {
     fn a_message_is_built_for_each_route() {
         let from = From { label: "ci (laptop)".into(), ..Default::default() };
         let body = ext::message_body("green", ext::Warnings { outside_data: true, untrusted_sender: false });
-        let marks = Marks { untrusted: true, subkind: None };
+        let marks = Marks { untrusted: true, subkind: None, queue: false };
         let d = build(&session(), "d1".into(), DeliveryKind::Message, marks, from.clone(), body);
         let tail = format!("green\n\n{}", ext::OUTSIDE_DATA);
         // A channel that names the sender itself gets the body without the sender line: the sender appears once.

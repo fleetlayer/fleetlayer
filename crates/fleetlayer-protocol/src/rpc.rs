@@ -102,6 +102,9 @@ pub mod code {
     pub const PROMPT_GONE: i64 = -32015;
     /// Fleetlayer: too many requests of this kind in the last minute; try again later. Nothing was done.
     pub const RATE_LIMITED: i64 = -32016;
+    /// Fleetlayer: the session is waiting on its person (a question, a permission prompt), so a message to it wasn't
+    /// sent. `data` says what it waits on; the sender may send it anyway to wait in its queue (`queue`).
+    pub const BLOCKED: i64 = -32017;
     /// Fleetlayer: the other side went away before answering.
     pub const CLOSED: i64 = -32099;
 }

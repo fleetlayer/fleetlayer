@@ -360,6 +360,10 @@ pub struct SendRequest {
     pub untrusted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subkind: Option<String>,
+    /// Send it even if the session waits on its person: it waits in the session's queue. Otherwise such a message is
+    /// refused (`code::BLOCKED`), unless the receiving node is set to queue (`blocked_messages: queue`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue: bool,
 }
 
 /// Deliver to the session `name` names on the receiving node, in parts: that node builds the text for its route
@@ -383,6 +387,9 @@ pub struct DeliverRequest {
     /// The access policy says a message's sender reads untrusted input: the receiving node adds the line saying so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted_sender: bool,
+    /// Deliver it even if the session waits on its person (`SendRequest::queue`; a fired watch, a parent's notice).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue: bool,
 }
 
 /// A session asks for a tool on another node.

@@ -40,8 +40,11 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   Fleetlayer adds `-32010` "not here" (the session isn't on this machine or isn't running) and `-32011` "refused"
   (the plugin understood the request and won't do it; the message says why, in a sentence a person can read),
   `-32012` "busy", `-32013` "no channel", `-32014` "no such" (section 5), `-32015` "prompt gone" (the blocked
-  prompt an answer was for isn't showing any more) and `-32016` "rate limited" (too many of that request in the last
-  minute; nothing was done).
+  prompt an answer was for isn't showing any more), `-32016` "rate limited" (too many of that request in the last
+  minute; nothing was done) and `-32017` "blocked" (a message to a session waiting on its person wasn't sent: `data`
+  says what it waits on, `{session, since, prompt: {kind, tool, askedBy}}`; `queue: true` on the send, or
+  `blocked_messages: queue` on the receiving node, lets it wait in the session's queue instead, and the session's
+  `meta.refusedWhileBlocked` counts the refusals: [When an agent is waiting on you](guides/blocked-sessions.md)).
 
 ## 2. Naming rules for extensions
 

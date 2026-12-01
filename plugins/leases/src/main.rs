@@ -130,7 +130,13 @@ impl runner::Node for ToNode {
     }
 
     async fn send(&self, to: &str, text: &str) -> Result<(), RpcError> {
-        let m = MessageSend { to: to.into(), text: text.into(), untrusted: false, subkind: Some("lease".into()) };
+        let m = MessageSend {
+            to: to.into(),
+            text: text.into(),
+            untrusted: false,
+            subkind: Some("lease".into()),
+            refuse_if_blocked: false,
+        };
         self.0.request_within::<_, Value>(ext::method::MESSAGE_SEND, &m, NODE_TIMEOUT).await.map(|_| ())
     }
 

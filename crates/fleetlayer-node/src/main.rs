@@ -101,6 +101,8 @@ pub struct Node {
     pub harnesses: std::collections::BTreeMap<String, config::HarnessConfig>,
     /// The slash commands `fleetlayer session command` may type here (`session_commands:` in node.yaml).
     pub session_commands: Vec<String>,
+    /// `blocked_messages:` in node.yaml: refuse (default) or queue a message to a session waiting on its person.
+    pub blocked_messages: config::BlockedMessages,
     /// The node's own socket, for what it hands a session it starts (Codex's MCP server, which its daemon starts).
     pub socket: std::path::PathBuf,
     /// Sessions started here get Fleetlayer's own MCP tools (`mcp_server:` in node.yaml).
@@ -159,6 +161,7 @@ impl Node {
             typing_fallback: false,
             harnesses: Default::default(),
             session_commands: config::default_session_commands(),
+            blocked_messages: Default::default(),
             socket: home.join("node.sock"),
             mcp_server: false,
             has_control: false,
@@ -278,6 +281,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         typing_fallback: cfg.typing_fallback,
         harnesses: cfg.harnesses.clone(),
         session_commands: cfg.session_commands.clone(),
+        blocked_messages: cfg.blocked_messages,
         socket: cfg.socket(),
         mcp_server: cfg.mcp_server,
         has_control: cfg.control.is_some(),

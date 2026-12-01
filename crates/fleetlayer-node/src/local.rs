@@ -78,6 +78,9 @@ struct Send {
     untrusted: bool,
     #[serde(default)]
     subkind: Option<String>,
+    /// Send it even if the session waits on its person (`--queue`).
+    #[serde(default)]
+    queue: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -486,7 +489,8 @@ impl Local {
                         From { label, ..Default::default() }
                     }
                 };
-                let marks = crate::deliver::Marks { untrusted: s.untrusted, subkind: s.subkind.clone() };
+                let marks =
+                    crate::deliver::Marks { untrusted: s.untrusted, subkind: s.subkind.clone(), queue: s.queue };
                 answer(&crate::deliver::send(node, &s.to, &s.text, from, s.why.clone(), marks).await?)
             }
             _ => Err(RpcError::method_not_found(method)),

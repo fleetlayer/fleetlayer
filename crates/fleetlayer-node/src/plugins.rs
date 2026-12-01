@@ -748,7 +748,11 @@ impl Handler for FromPlugin {
                     node: Some(self.node.name.clone()),
                     session_id: None,
                 };
-                let marks = crate::deliver::Marks { untrusted: m.untrusted, subkind: m.subkind.clone() };
+                let marks = crate::deliver::Marks {
+                    untrusted: m.untrusted,
+                    subkind: m.subkind.clone(),
+                    queue: !m.refuse_if_blocked,
+                };
                 let d = crate::deliver::send(&self.node, &m.to, &m.text, from, None, marks).await?;
                 answer(&d)
             }
