@@ -257,7 +257,7 @@ pub async fn callback(
     app.teams_at_sign_in(u, &person, &tenant_id, &sub, &claims).await;
     app.control.event(&tenant_id, &person, "signed_in", None, &u.name).await;
     match app.start_session_via(&person, Some(&tenant_id)).await {
-        Ok(c) => {
+        Ok((_, c)) => {
             // A page, so the session cookie set here comes with the next request (fleetlayer_oidc::continue_page).
             let mut r = (
                 StatusCode::OK,

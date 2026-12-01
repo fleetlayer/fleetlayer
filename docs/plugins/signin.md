@@ -245,15 +245,16 @@ clients:
 
 - It is a public client: no `secret_file`. PKCE keeps a code from being used by anyone but the app that asked for
   it.
-- The person is always asked first ("Add this device?"): any app can open the sign-in address, so no code is
-  handed over without their yes.
+- The person always says yes first, with their passkey: any app can open the sign-in address, so no code is handed
+  over without it. The page takes one passkey and goes back to the app. Signed out, it's "Sign in with a passkey",
+  which signs them in and is their yes. Signed in, it's "Add this device?", naming who they're signed in as with a
+  link to sign out and use another account; its button takes their passkey for the yes.
 - Its return address may be the app's own scheme, in reverse-domain form with a path and nothing else
   (`ai.example.app:/signin`), or an https address the app has claimed (a universal link), which no other app can
   take. Every other address stays https.
-- It always takes the person's own passkey, used in the last five minutes, whatever `max_age` it asks for: someone
-  signed in days ago, or through another provider, uses their passkey before a device gets a token that lasts. The
-  "Add this device" button then takes their passkey once more, for that yes: one used a few minutes earlier doesn't
-  count, so an agent driving their browser can't add a device on the back of a recent sign-in.
+- It always takes the person's own passkey, used for that yes on that page, whatever `max_age` it asks for: someone
+  signed in a minute ago, or through another provider, still uses their passkey before a device gets a token that
+  lasts, so an agent driving their browser can't add a device on the back of a recent sign-in.
 - The app may send `device_label` with its token request (`Sam's iPhone`): what the person sees the device listed
   as. Without one it is `Phone`.
 - Who may sign in from it is the policy's `sign_in` on `service:phone`, as for any service. A device is added only

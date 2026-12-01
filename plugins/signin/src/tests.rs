@@ -309,6 +309,17 @@ async fn sign_in(app: &Arc<web::App>, key: &mut SoftPasskey) -> Resp {
 
 /// The same, from a browser that has `cookie` already.
 async fn sign_in_with(app: &Arc<web::App>, key: &mut SoftPasskey, cookie: Option<&str>) -> Resp {
+    passkey_for(app, key, cookie, "/", false).await
+}
+
+/// The passkey a page's button asks for, going back to `ret`; `device` when it's a device's sign-in page.
+async fn passkey_for(
+    app: &Arc<web::App>,
+    key: &mut SoftPasskey,
+    cookie: Option<&str>,
+    ret: &str,
+    device: bool,
+) -> Resp {
     let (user_id, cred_id) = {
         let people = app.store.people.lock().await;
         let k = &people.people["p_a"].passkeys[0];
@@ -323,7 +334,7 @@ async fn sign_in_with(app: &Arc<web::App>, key: &mut SoftPasskey, cookie: Option
     let mut cred =
         key.do_authentication(Url::parse(ORIGIN).unwrap(), serde_json::from_value(options).unwrap()).unwrap();
     cred.response.user_handle = Some(user_id.as_bytes().to_vec());
-    let body = json!({"id": start.body["id"], "credential": cred, "return": "/"}).to_string();
+    let body = json!({"id": start.body["id"], "credential": cred, "return": ret, "device": device}).to_string();
     call(app, "POST", "/passkey/login/finish", cookie, Some(Body::from(body)), "application/json").await
 }
 
@@ -474,30 +485,31 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
     let uri = authorize_uri("hub", &challenge)
         .replace("client_id=hub", "client_id=phone")
         .replace("https%3A%2F%2Fhub.example.com%2Fcb", "ai.fleetlayer.app%3A%2Fsignin");
-    // Just after the passkey: a page that asks, and no code yet. Any app can open this address, so nothing is
-    // handed over until the person says yes.
+    // Signed in already: a page that asks, saying who as, and no code yet. Any app can open this address, so nothing
+    // is handed over until the person says yes.
     let r = call(&a, "GET", &uri, Some(&cookie), None, "").await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.location);
     assert!(r.location.is_none() && r.text.contains("Add this device?"), "{}", r.text);
-    let asked = r.text.clone();
+    assert!(r.text.contains("Signed in as <b>"), "says who: {}", r.text);
+    assert!(r.text.contains("/logout?return=%2Fauthorize"), "and how to use another account: {}", r.text);
+    assert!(r.text.contains("{device: true}") && !r.text.contains("fleetlayer_confirm"), "{}", r.text);
     let made_up = format!("{uri}&fleetlayer_confirm={}", "0".repeat(64));
     let r = call(&a, "GET", &made_up, Some(&cookie), None, "").await;
-    assert!(r.location.is_none(), "a yes nobody gave gets no code: {:?}", r.location);
-    // Their yes is the page's own link: then a code, sent to the app's own scheme.
-    // The button signs them in with their passkey once more, then comes back with the yes.
-    let yes = |text: &str| {
-        assert!(text.contains("/login?return="), "the yes goes through a fresh passkey: {text}");
-        assert_eq!(text.matches("fleetlayer_confirm%3D").count(), 1, "the page's link carries one yes: {text}");
-        let at = text.find("fleetlayer_confirm%3D").expect("the page's link") + "fleetlayer_confirm%3D".len();
-        let confirm: String = text[at..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-        format!("{uri}&fleetlayer_confirm={confirm}")
-    };
-    let uri_yes = yes(&asked);
-    // The button's passkey, in the same browser: it keeps its session (verified now), so the yes it carries still
-    // counts. A new session here had the page ask again for ever.
-    let again = sign_in_with(&a, &mut key, Some(&cookie)).await;
-    assert_eq!(again.status, StatusCode::OK, "{}", again.text);
-    assert!(again.cookie.is_none(), "signing in again as the same person keeps the session: {:?}", again.cookie);
+    assert!(
+        r.location.is_none() && r.text.contains("Add this device?"),
+        "a yes nobody gave gets no code: {:?}",
+        r.location
+    );
+    // An ordinary sign-in going back to this address isn't a yes: only the device page's own passkey is.
+    let plain = passkey_for(&a, &mut key, Some(&cookie), &uri, false).await;
+    assert_eq!(plain.body["redirect"], uri.as_str(), "{}", plain.text);
+    // The page's one passkey: the same session (verified now), back to the address with the yes, then a code.
+    let tapped = passkey_for(&a, &mut key, Some(&cookie), &made_up, true).await;
+    assert_eq!(tapped.status, StatusCode::OK, "{}", tapped.text);
+    assert!(tapped.cookie.is_none(), "signing in again as the same person keeps the session: {:?}", tapped.cookie);
+    let uri_yes = tapped.body["redirect"].as_str().unwrap().to_string();
+    assert!(uri_yes.starts_with(&uri) && uri_yes.matches("fleetlayer_confirm=").count() == 1, "{uri_yes}");
+    assert!(!uri_yes.contains(&"0".repeat(64)), "the made-up yes is dropped: {uri_yes}");
     let r = call(&a, "GET", &uri_yes, Some(&cookie), None, "").await;
     let location = r.location.clone().expect("a redirect to the app");
     assert!(location.starts_with("ai.fleetlayer.app:/signin?code="), "{location}");
@@ -535,38 +547,47 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
     let r = call(&a, "GET", &authorize_uri("hub", &challenge), Some(&cookie), None, "").await;
     let t = exchange(&a, &code_of(r.location.as_deref().unwrap()), &verifier).await;
     assert!(t.body.get("fleetlayer_device_token").is_none(), "{}", t.text);
-    // A passkey used ten minutes ago isn't enough for a device, whatever max_age the app asks for.
+    // A yes with a passkey from two minutes ago isn't enough, whatever max_age the app asks for: the page asks again.
     {
         let mut sessions = a.store.sessions.lock().await;
         for s in sessions.sessions.values_mut() {
             s.verified_at -= 120_000;
         }
     }
-    // A yes with a passkey from two minutes ago isn't enough: adding a device takes one used for it, just now.
-    let r = call(&a, "GET", &uri_yes, Some(&cookie), None, "").await;
-    assert!(r.location.as_deref().is_some_and(|l| l.starts_with("/login?return=%2Fauthorize")), "{:?}", r.location);
-    {
-        let mut sessions = a.store.sessions.lock().await;
-        for s in sessions.sessions.values_mut() {
-            s.verified_at -= 480_000;
-        }
-    }
     for stale in [uri_yes.clone(), format!("{uri_yes}&max_age=86400")] {
         let r = call(&a, "GET", &stale, Some(&cookie), None, "").await;
-        assert!(r.location.as_deref().is_some_and(|l| l.starts_with("/login?return=%2Fauthorize")), "{:?}", r.location);
+        assert!(r.location.is_none() && r.text.contains("Add this device?"), "{:?}", r.location);
     }
     // A yes belongs to the session that gave it: a new session is asked again.
     let again = sign_in(&a, &mut key).await.cookie.expect("a new session");
     let r = call(&a, "GET", &uri_yes, Some(&again), None, "").await;
     assert!(r.location.is_none() && r.text.contains("Add this device?"), "{:?}", r.location);
+    // Not signed in: one page, one passkey, and back to the app. That passkey signs them in and is their yes.
+    let r = call(&a, "GET", &uri, None, None, "").await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.location);
+    assert!(r.text.contains("Signing in adds the Fleetlayer app on this device"), "{}", r.text);
+    assert!(!r.text.contains("Signed in as"), "{}", r.text);
+    let fresh = passkey_for(&a, &mut key, None, &uri, true).await;
+    let new_cookie = fresh.cookie.clone().expect("a session");
+    let r = call(&a, "GET", fresh.body["redirect"].as_str().unwrap(), Some(&new_cookie), None, "").await;
+    let code = code_of(r.location.as_deref().expect("a code at once"));
     // The wrong verifier gets no device.
-    let r = call(&a, "GET", &yes(&r.text), Some(&again), None, "").await;
-    let code = code_of(r.location.as_deref().unwrap());
     let wrong = form(&code, "").replace(&verifier, "the-wrong-verifier-but-long-enough-to-look-plausible-0000");
     assert_eq!(public(wrong).await.0, StatusCode::BAD_REQUEST);
     let devices = seen.lock().unwrap().events.iter().filter(|e| e.starts_with("device ")).count();
     assert_eq!(devices, 1);
-    // Signed in through another provider (no passkey of their own here): no device, however recent.
+    // Signing out from the page comes back to it, signed out.
+    let r = call(
+        &a,
+        "GET",
+        &format!("/logout?return={}", form_urlencoded::byte_serialize(uri.as_bytes()).collect::<String>()),
+        Some(&new_cookie),
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(r.location.as_deref(), Some(uri.as_str()));
+    // Signed in through another provider (no passkey of their own here): asked to sign in with a passkey.
     {
         let mut sessions = a.store.sessions.lock().await;
         for s in sessions.sessions.values_mut() {
@@ -574,8 +595,7 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
         }
     }
     let r = call(&a, "GET", &uri, Some(&again), None, "").await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
-    assert!(r.text.contains("Adding a device takes your passkey"), "{}", r.text);
+    assert!(r.text.contains("Signing in adds the Fleetlayer app"), "{}", r.text);
 }
 
 #[tokio::test]
