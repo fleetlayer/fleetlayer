@@ -18,6 +18,9 @@ nonisolated enum Demo {
     /// A second made-up fleet, signed in as well when the app is launched with `-two-fleets`.
     static let second = URL(string: "https://work.invalid")!
     static let two: Bool = on && ProcessInfo.processInfo.arguments.contains("-two-fleets")
+    /// The tests find their place in the long conversation by a number on each message. Someone looking around the
+    /// demo fleet, and the pictures of the app (`-plain`), get the conversation without them.
+    static let numbered: Bool = on && !ProcessInfo.processInfo.arguments.contains("-plain")
 }
 
 #if DEBUG
@@ -349,7 +352,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
 
     /// A long conversation with the kinds of rows a real one has: short asks, long answers, lists, code, tools.
     private static func history() -> [[String: Any]] {
-        let asks = ["Can you check why the build is slow?", "Ship it.", "What changed in the last release?", "Try again with the cache off", "ok"]
+        let asks = ["Can you check why the build is slow?", "Ship it.", "What changed in the last release?", "Try again with the cache off", "Why do some rows show twice?"]
         let answers = [
             "The build spends most of its time linking. I moved the link step to the fast linker and it now takes **41 seconds**, down from 3 minutes.",
             "Three things changed:\n\n- The list keeps its place when older messages load.\n- Images are shown in the conversation.\n- A queued message can be sent now.\n\nNothing else is different.",
@@ -363,10 +366,10 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
             let at = time(start.addingTimeInterval(Double(i) * 240))
             let id = "\(UInt64(i) * step).0"
             switch i % 4 {
-            case 0: out.append(["id": id, "kind": "user", "text": "\(asks[(i / 4) % asks.count]) (\(i / 4 + 1))", "at": at])
+            case 0: out.append(["id": id, "kind": "user", "text": asks[(i / 4) % asks.count] + (Demo.numbered ? " (\(i / 4 + 1))" : ""), "at": at])
             case 1: out.append(["id": id, "kind": "tool", "at": at, "tool": ["id": "t\(i)", "name": "Bash", "summary": "cargo build --release"]])
             case 2: out.append(["id": id, "kind": "result", "at": at, "tool": ["id": "t\(i - 1)"], "text": "Finished in 41.2s"])
-            default: out.append(["id": id, "kind": "assistant", "text": "\(answers[(i / 4) % answers.count])\n\nAnswer \(i / 4 + 1).", "at": at])
+            default: out.append(["id": id, "kind": "assistant", "text": answers[(i / 4) % answers.count] + (Demo.numbered ? "\n\nAnswer \(i / 4 + 1)." : ""), "at": at])
             }
         }
         return out

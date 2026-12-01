@@ -243,7 +243,7 @@ final class ChatTests: XCTestCase {
         demo.tap()
         XCTAssertTrue(app.staticTexts["planning"].waitForExistence(timeout: 15), "the demo fleet's sessions never showed")
         app.staticTexts["planning"].tap()
-        XCTAssertTrue(text("Answer 150.").waitForExistence(timeout: 10), "its conversation didn't open")
+        XCTAssertTrue(text("Why do some rows show twice?").waitForExistence(timeout: 10), "its conversation didn't open")
     }
 
     /// Pictures of the app for its listing and the website, from the made-up fleet. Runs only when told where to put
@@ -255,6 +255,12 @@ final class ChatTests: XCTestCase {
             Thread.sleep(forTimeInterval: 1.2)
             try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
         }
+        // The conversation as someone looking around sees it, without the numbers the tests find their place by.
+        app.terminate()
+        app.launchArguments = ["-demo", "-plain"]
+        app.launch()
+        open("planning")
+        XCTAssertTrue(text("Why do some rows show twice?").waitForExistence(timeout: 10))
         try shot("conversation")
         app.navigationBars.buttons.firstMatch.tap()
         try shot("sessions")

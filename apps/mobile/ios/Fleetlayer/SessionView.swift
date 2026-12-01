@@ -409,7 +409,45 @@ private struct ItemView: View {
         Perf.time("markdown") { parsed(text) }
     }
 
+    /// Inline Markdown, with fenced code kept as it was written: its own lines, no language tag, nothing in it parsed.
     private func parsed(_ text: String) -> AttributedString {
+        guard text.contains("```") else { return inline(text) }
+        var out = AttributedString()
+        var prose: [Substring] = []
+        var code: [Substring]?
+        func flush() {
+            guard !prose.isEmpty else { return }
+            out += inline(prose.joined(separator: "\n"))
+            prose = []
+        }
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let fence = line.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("```")
+            if let lines = code {
+                guard fence else { code = lines + [line]; continue }
+                var block = AttributedString(lines.joined(separator: "\n"))
+                block.inlinePresentationIntent = .code
+                out += block
+                code = nil
+                prose = [""]
+            } else if fence {
+                prose.append("")
+                flush()
+                code = []
+            } else {
+                prose.append(line)
+            }
+        }
+        // A fence still open (the answer is still being written) shows what there is of it.
+        if let lines = code {
+            var block = AttributedString(lines.joined(separator: "\n"))
+            block.inlinePresentationIntent = .code
+            out += block
+        }
+        flush()
+        return out
+    }
+
+    private func inline(_ text: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
     }

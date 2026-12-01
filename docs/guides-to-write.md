@@ -1489,3 +1489,10 @@ managers, machines that sleep.
   skip nodes whose token it already stored, or the running node is locked out.
 - **Where the knowledge lives now:** the deployment's own runbook in the company's infrastructure repo; Fleetlayer's
   guide to write: "A second control plane" (server-setup, sign-in, moving, phone), after the setup is finished.
+
+- **A demo mode that reviewers and the public see is not a test fixture.** The made-up conversation carried numbers
+  the UI tests find their place by ("Answer 150."), and App Review and anyone tapping the demo would have read them.
+  Solved by adding the numbers only under the tests' launch argument. The same pass found fenced code collapsing onto
+  one line with its language tag showing (inline-only Markdown): fences are now split out and kept as written. Lives
+  in `apps/mobile/ios/Fleetlayer/Demo.swift` and `SessionView.swift`. Also: App Store Connect now asks for iPhone
+  screenshots at 1206 × 2622 (6.3") rather than the 6.9" size; take them on that simulator.
