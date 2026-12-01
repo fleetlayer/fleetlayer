@@ -242,6 +242,8 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
             guard query["to"]?.hasPrefix("docs@") == true else { return (200, ["subagents": [Any]()]) }
             let now = Self.time(Date())
             return (200, ["subagents": [["agentId": "a1", "description": "Check the links", "kind": "general-purpose", "startedAt": now, "updatedAt": now]]])
+        case ("POST", "/v1/search"):
+            return (200, Self.locked { Self.search(body["q"] as? String ?? "") })
         case ("GET", "/v1/usage/trend"):
             let week = Self.time(Date().addingTimeInterval(4 * 86400))
             let series = (0..<48).map { i -> [String: Any] in
@@ -317,6 +319,33 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
         }
         let slice = items[Int(from / step)..<Int(to / step)]
         return ["sessionId": id, "epoch": "a", "size": size, "offset": from, "next": to, "items": Array(slice)]
+    }
+
+    /// A search of the demo's conversations, as a fleet answers one: the newest lines holding every word, three a
+    /// session, and the machine that's offline named.
+    private static func search(_ q: String) -> [String: Any] {
+        let words = q.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        var hits: [[String: Any]] = []
+        for (tab, lines) in [("planning", items), ("docs", docs)] {
+            var found = 0
+            for line in lines.reversed() where found < 3 {
+                guard let text = line["text"] as? String, ["user", "assistant", "peer"].contains(line["kind"] as? String ?? "") else { continue }
+                guard words.allSatisfy(text.localizedCaseInsensitiveContains), let first = words.first,
+                    let at = text.range(of: first, options: .caseInsensitive)
+                else { continue }
+                let from = text.index(at.lowerBound, offsetBy: -60, limitedBy: text.startIndex) ?? text.startIndex
+                let to = text.index(at.upperBound, offsetBy: 120, limitedBy: text.endIndex) ?? text.endIndex
+                let cut = String(text[from..<to])
+                let excerpt = (from > text.startIndex ? "…" : "") + cut + (to < text.endIndex ? "…" : "")
+                let offset = UInt64((line["id"] as? String ?? "0").split(separator: ".").first ?? "0") ?? 0
+                hits.append([
+                    "node": "server", "sessionId": "\(tab)-1", "tab": tab, "offset": offset, "kind": line["kind"] ?? "",
+                    "timestamp": line["at"] ?? "", "excerpt": excerpt, "score": 1000 - hits.count,
+                ])
+                found += 1
+            }
+        }
+        return ["hits": hits, "missing": [["node": "laptop", "why": "offline"]]]
     }
 
     /// The second fleet: one machine, two sessions, one of them waiting on the person.

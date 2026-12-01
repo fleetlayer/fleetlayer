@@ -12,6 +12,9 @@ struct ChatList<Cell: View>: UIViewRepresentable {
     var away: Binding<Bool>?
     /// Changes when the list should go back to the newest message.
     var jump = 0
+    /// A row to bring to the middle of the screen and light up for a moment (a search's hit), and a count that
+    /// changes each time it's asked for.
+    var reveal: (id: String, count: Int)?
     /// How tall the bar above the keyboard is (the message box): a drag down the list starts taking the keyboard
     /// away when the finger reaches the bar's top, not the keyboard's.
     var bar: CGFloat = 0
@@ -47,6 +50,7 @@ struct ChatList<Cell: View>: UIViewRepresentable {
         Perf.time("list update") { context.coordinator.show(entries, in: view) }
         if view.keyboardLayoutGuide.keyboardDismissPadding != bar { view.keyboardLayoutGuide.keyboardDismissPadding = bar }
         context.coordinator.jump(to: jump, in: view)
+        if let reveal { context.coordinator.reveal(reveal.id, count: reveal.count, in: view) }
         // What's held may not fill the screen (the newest stretch of a transcript can be one huge line, with no
         // message in it): older history is asked for without waiting for a scroll that nothing invites.
         DispatchQueue.main.async { [weak view, nearTop] in
@@ -162,6 +166,32 @@ struct ChatList<Cell: View>: UIViewRepresentable {
             let link = CADisplayLink(target: self, selector: #selector(glideStep))
             link.add(to: .main, forMode: .common)
             glide = link
+        }
+
+        private var revealed = 0
+
+        /// The row in the middle of the screen, lit up for a moment, and the list no longer following the newest.
+        func reveal(_ id: String, count: Int, in view: ChatCollectionView) {
+            guard count != revealed, let source, let index = source.indexPath(for: id) else { return }
+            revealed = count
+            glide?.invalidate()
+            glide = nil
+            view.pinned = false
+            view.layoutIfNeeded()
+            view.scrollToItem(at: index, at: .centeredVertically, animated: false)
+            view.layoutIfNeeded()
+            tell(away: true)
+            guard let cell = view.cellForItem(at: index) else { return }
+            var lit = UIBackgroundConfiguration.clear()
+            lit.backgroundColor = UIColor.tintColor.withAlphaComponent(0.16)
+            lit.cornerRadius = 10
+            cell.backgroundConfiguration = lit
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak cell] in
+                guard let cell else { return }
+                UIView.transition(with: cell, duration: 0.6, options: .transitionCrossDissolve) {
+                    cell.backgroundConfiguration = .clear()
+                }
+            }
         }
 
         private var glide: CADisplayLink?

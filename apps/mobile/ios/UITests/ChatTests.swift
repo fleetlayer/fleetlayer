@@ -129,11 +129,31 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["planning"].exists, "a session that doesn't match is still listed")
         app.buttons["Clear text"].tap()
         XCTAssertTrue(app.staticTexts["planning"].waitForExistence(timeout: 2), "clearing the box didn't bring the list back")
-        search.typeText("zzz")
+        // Too short to search the transcripts with: nothing to show.
+        search.typeText("zz")
         XCTAssertTrue(text("No Results").waitForExistence(timeout: 2))
         app.buttons["Cancel"].tap()
         XCTAssertTrue(text("Need you").waitForExistence(timeout: 2), "Cancel didn't bring the whole list back")
         XCTAssertFalse(app.keyboards.firstMatch.exists)
+    }
+
+    func testTheSearchBoxFindsWhatTheSessionsSaidAndOpensWhereItWasSaid() {
+        app.navigationBars.buttons.firstMatch.tap()
+        let search = app.textFields["Search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 3), "no search box on Sessions")
+        search.tap()
+        // Asked for, never as it's typed.
+        search.typeText("doubled rows")
+        XCTAssertTrue(app.buttons["Search transcripts"].waitForExistence(timeout: 2), "no way to search the transcripts")
+        search.typeText("\n")
+        XCTAssertTrue(text("Not searched: laptop (offline).").waitForExistence(timeout: 5), "a node that wasn't searched isn't named")
+        let hits = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "explains the doubled rows"))
+        XCTAssertTrue(hits.firstMatch.waitForExistence(timeout: 2), "no hit for words an answer has")
+        XCTAssertEqual(hits.count, 3, "more than three hits from one session")
+        // The second newest: some way up the conversation.
+        hits.element(boundBy: 1).tap()
+        XCTAssertTrue(text("That explains the doubled rows you saw.").waitForExistence(timeout: 10), "the hit didn't open its session")
+        XCTAssertTrue(app.buttons["Latest message"].waitForExistence(timeout: 3), "the conversation isn't left where the hit is")
     }
 
     func testCompactSizeFitsMoreSessionsOnTheScreen() {
@@ -265,6 +285,12 @@ final class ChatTests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(text("Paused for usage until").waitForExistence(timeout: 5), "a session paused for usage doesn't say so")
         try shot("sessions")
+        let search = app.textFields["Search"]
+        search.tap()
+        search.typeText("build\n")
+        XCTAssertTrue(text("Not searched").waitForExistence(timeout: 5))
+        try shot("search")
+        app.buttons["Cancel"].tap()
         app.tabBars.buttons["Machines"].tap()
         try shot("machines")
         app.tabBars.buttons["Usage"].tap()

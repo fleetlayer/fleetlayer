@@ -74,7 +74,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 
 ## Coming soon
 
-- Fleetlayer's own phone app: every agent, every machine and your usage, built for patchy connections
+- Fleetlayer's own phone app: every agent, every machine and your usage, and a search of everything they said, built for patchy connections
 - Slack approval buttons
 - Paseo's agents in your fleet
 - SAML sign-in providers

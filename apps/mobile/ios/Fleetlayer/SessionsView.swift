@@ -11,6 +11,8 @@ struct SessionsView: View {
     @State private var search = ""
     /// The search box has the keyboard.
     @FocusState private var searchOn: Bool
+    /// The transcripts searched for what's in the box: kept only while it's on screen.
+    @State private var found: Found?
 
     /// The search box and the view button, at the top of the screen. It's the screen's own, not the system's search
     /// bar: that one sits under a large title, and leaving it slides the whole page down and snaps it back.
@@ -24,6 +26,7 @@ struct SessionsView: View {
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .submitLabel(.search)
+                    .onSubmit { searchTranscripts() }
                 if !search.isEmpty {
                     Button {
                         search = ""
@@ -126,6 +129,69 @@ struct SessionsView: View {
         // heading is taken back.
         .padding(.top, 9)
         .padding(.bottom, -5)
+    }
+
+    /// What every session said, searched for the text in the box: on asking, never as it's typed (the fleet takes
+    /// ten searches a minute).
+    @ViewBuilder private var transcripts: some View {
+        let text = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if TranscriptSearch.problem(with: text) == nil || found?.text == text {
+            Section {
+                if let found, found.text == text {
+                    if let problem = found.problem {
+                        Text(problem).foregroundStyle(.secondary)
+                    } else if let answer = found.answer {
+                        if answer.hits.isEmpty { Text("Nothing found").foregroundStyle(.secondary) }
+                        let terms = TranscriptSearch.terms(text)
+                        ForEach(answer.hits) { hit in
+                            let session = model.session(hit.session)
+                            Button {
+                                model.reach = Reach(session: hit.session, agent: hit.agentId, offset: hit.offset)
+                                open = hit.session
+                            } label: {
+                                HitRow(hit: hit, name: hit.tab ?? session?.name ?? String(hit.sessionId.prefix(8)), terms: terms, gone: session == nil)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(session == nil)
+                        }
+                    } else {
+                        HStack {
+                            ProgressView()
+                            Spacer()
+                        }
+                    }
+                } else {
+                    Button {
+                        searchTranscripts()
+                    } label: {
+                        Label("Search transcripts", systemImage: "text.magnifyingglass")
+                    }
+                }
+            } header: {
+                Text("Transcripts")
+            } footer: {
+                if let answer = found?.answer, found?.text == text { SearchNotes(answer: answer) }
+            }
+        }
+    }
+
+    private func searchTranscripts() {
+        let text = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, found?.text != text || found?.problem != nil else { return }
+        if let problem = TranscriptSearch.problem(with: text) {
+            found = Found(text: text, problem: problem)
+            return
+        }
+        found = Found(text: text)
+        Task {
+            var answer = Found(text: text)
+            do throws(APIError) {
+                answer.answer = try await model.search(text)
+            } catch {
+                answer.problem = Found.words(error)
+            }
+            if found?.text == text { found = answer }
+        }
     }
 
     var body: some View {
@@ -258,6 +324,7 @@ struct SessionsView: View {
                         }
                     }
                 }
+                if typed { transcripts }
                 let offline = model.fleet.nodes.filter { $0.online == false }
                 if !offline.isEmpty && !searching {
                     Section("Offline") {
@@ -273,7 +340,7 @@ struct SessionsView: View {
                     ProgressView()
                 } else if model.loaded && model.sections.isEmpty {
                     ContentUnavailableView("No sessions", systemImage: "terminal")
-                } else if typed && sections.isEmpty {
+                } else if typed && sections.isEmpty && TranscriptSearch.problem(with: search) != nil {
                     ContentUnavailableView.search(text: search)
                 }
             }
@@ -309,6 +376,7 @@ struct SessionsView: View {
                 }
             }
             .sheet(isPresented: $choosingView) { ViewSheet().presentationDetents([.medium, .large]) }
+            .onChange(of: search) { if search.isEmpty { found = nil } }
             // "Just finished" ends by the clock, not by anything the control plane sends.
             .task {
                 while !Task.isCancelled {
@@ -317,6 +385,104 @@ struct SessionsView: View {
                 }
             }
         }
+    }
+}
+
+/// A search of the transcripts, for the text it was asked for.
+private struct Found {
+    var text: String
+    var answer: TranscriptSearch?
+    var problem: String?
+
+    static func words(_ error: APIError) -> String {
+        switch error {
+        case .tooManyRequests: "Ten searches a minute at most. Try again in a moment."
+        case .notFound: "This fleet's control plane doesn't search transcripts yet."
+        case .unreachable: "Couldn't reach the fleet."
+        case .refused(let why), .conflict(let why): why
+        case .signedOut: "This device was removed."
+        case .nodeOffline, .server: "The search failed. Try again in a moment."
+        case .unreadable: "The answer couldn't be read."
+        }
+    }
+}
+
+/// One place a search found: whose transcript, when, and the words around it, all as plain text.
+private struct HitRow: View {
+    let hit: TranscriptSearch.Hit
+    let name: String
+    let terms: [String]
+    /// Its session isn't in the fleet any more, so it can't be opened here.
+    let gone: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                if let icon { Image(systemName: icon).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true) }
+                Text(verbatim: name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                Text(verbatim: hit.agentId == nil ? "@\(hit.node)" : "@\(hit.node) · subagent")
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 6)
+                if let at = hit.timestamp {
+                    Text(at, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                if !gone { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
+            }
+            Text(excerpt).font(.subheadline).foregroundStyle(.secondary).lineLimit(4)
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .opacity(gone ? 0.6 : 1)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var icon: String? {
+        switch hit.kind {
+        case "user": "person.fill"
+        case "peer": "arrow.left.arrow.right"
+        case "assistant": "sparkle"
+        case "tool", "result": "wrench.and.screwdriver"
+        default: nil
+        }
+    }
+
+    /// The excerpt as written, never read as markup, with the words searched for in bold.
+    private var excerpt: AttributedString {
+        let text = hit.excerpt.replacingOccurrences(of: "\n", with: " ")
+        var out = AttributedString(text)
+        for range in TranscriptSearch.matches(of: terms, in: text) {
+            guard let at = Range(range, in: out) else { continue }
+            out[at].foregroundColor = .primary
+            out[at].font = .subheadline.weight(.semibold)
+        }
+        return out
+    }
+}
+
+/// What a search couldn't cover, never left out: nodes not searched, nodes still indexing, and more hits than shown.
+private struct SearchNotes: View {
+    let answer: TranscriptSearch
+
+    var body: some View {
+        let notes = lines
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(notes, id: \.self) { Text(verbatim: $0) }
+            }
+        }
+    }
+
+    private var lines: [String] {
+        var out: [String] = []
+        if !answer.missing.isEmpty {
+            out.append("Not searched: \(answer.missing.map { "\($0.node) (\($0.why))" }.joined(separator: ", ")).")
+        }
+        if !answer.indexing.isEmpty {
+            out.append("Still indexing, so searched newest first rather than ranked: \(answer.indexing.joined(separator: ", ")).")
+        }
+        if answer.partial { out.append("There's more: add words to narrow it down.") }
+        return out
     }
 }
 

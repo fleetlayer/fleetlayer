@@ -15,6 +15,8 @@ struct SessionView: View {
     /// Raised to bring the list back to the newest message.
     @State private var jump = 0
     @State private var barHeight: CGFloat = 0
+    /// A search's hit to bring into view.
+    @State private var reveal: (id: String, count: Int)?
 
     var body: some View {
         if let session = model.session(id) {
@@ -30,7 +32,7 @@ struct SessionView: View {
         let entries = Perf.time("entries") { model.entries(session, agent: agent) }
         let user = model.user(of: session)
         let agents = model.subagents[session.id] ?? []
-        return ChatList(entries: entries, animated: !model.settings.still, away: $away, jump: jump, bar: barHeight, nearTop: { Task { await model.older(session, agent: agent) } }) { entry in
+        return ChatList(entries: entries, animated: !model.settings.still, away: $away, jump: jump, reveal: reveal, bar: barHeight, nearTop: { Task { await model.older(session, agent: agent) } }) { entry in
             EntryView(entry: entry, session: session, agent: agent, user: user, conversation: conversation, look: { looking = $0 })
                 .environment(model)
         }
@@ -120,6 +122,37 @@ struct SessionView: View {
         }
         .sheet(item: $looking) { ToolDetail(session: session, agent: agent, tool: $0, user: user) }
         .task(id: "\(session.id)#\(agent ?? "")") { await follow(session, agent) }
+        .task(id: model.reach) { await reach(session) }
+    }
+
+    /// Brings a search's hit into view: its conversation (a subagent's, if it's there), older pages until the hit's
+    /// line is held, then the row it's in.
+    private func reach(_ session: Session) async {
+        guard let place = model.reach, place.session == session.id else { return }
+        if agent != place.agent { agent = place.agent }
+        let conversation = model.conversation(session, agent: place.agent)
+        let give = Date.now.addingTimeInterval(20)
+        while !conversation.loaded, conversation.problem == nil, Date.now < give {
+            try? await Task.sleep(for: .milliseconds(100))
+            if Task.isCancelled { return }
+        }
+        while conversation.timeline.hasOlder, (conversation.timeline.oldest ?? 0) > place.offset, Date.now < give {
+            let before = conversation.timeline.oldest
+            await model.older(session, agent: place.agent)
+            if Task.isCancelled { return }
+            // Another load was under way: wait for it rather than asking again at once.
+            if conversation.timeline.oldest == before { try? await Task.sleep(for: .milliseconds(150)) }
+        }
+        model.reach = nil
+        let entries = model.entries(session, agent: place.agent)
+        var target: String?
+        for entry in entries {
+            guard case .row(let row) = entry.kind else { continue }
+            if row.start <= place.offset { target = entry.id } else { break }
+        }
+        // Drawn first, then moved to.
+        try? await Task.sleep(for: .milliseconds(50))
+        if let target { reveal = (target, (reveal?.count ?? 0) + 1) }
     }
 
     /// Which conversation is shown and how many subagents there are; opens the list of them.

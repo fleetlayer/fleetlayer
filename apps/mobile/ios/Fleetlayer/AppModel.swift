@@ -64,6 +64,9 @@ final class AppModel {
     /// How the person likes their fleet shown: icons and their own groups, the same on all their devices.
     var view: FleetView { pendingView ?? fleet.view ?? FleetView() }
 
+    /// A place in a session to show on opening it, from a search's hit: the list scrolls there once it's loaded.
+    var reach: Reach?
+
     /// Each session's subagents, as last heard.
     private(set) var subagents: [String: [Subagent]] = [:]
     /// What's typed and not yet sent in each session, by `<tab or session ID>@<node>`: kept on the phone, so it's
@@ -417,6 +420,12 @@ final class AppModel {
         return try? await client.usageTrend()
     }
 
+    /// Searches every transcript the person may read. The text is asked for and shown, never kept.
+    func search(_ text: String) async throws(APIError) -> TranscriptSearch {
+        guard let client else { throw .signedOut }
+        return try await client.search(text)
+    }
+
     /// Each Claude account's usage, or nil when the fleet couldn't be asked.
     func usage() async -> [AccountUsage]? {
         guard let client else { return nil }
@@ -531,6 +540,13 @@ final class Conversation {
 }
 
 /// One thing in a conversation's list.
+/// Where a search's hit is: a session (by its ID in the fleet), the subagent it's in, and the line's offset.
+struct Reach: Equatable {
+    var session: String
+    var agent: String?
+    var offset: UInt64
+}
+
 struct ChatEntry: Identifiable, Equatable {
     enum Kind: Equatable {
         case row(TimelineRow)
