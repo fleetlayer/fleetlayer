@@ -5,6 +5,9 @@
 //! Config (its section of the node's config, all optional):
 //! - `program`: the herdr binary (default `herdr`).
 //! - `machine`: the machine name herdr's `herdr://open` links use (default: the node's machine).
+//! - `server_stopped`: what a herdr server that isn't running is. `note`: the person quit herdr, so there are no
+//!   sessions, and the node is healthy (the default on macOS, a laptop's herdr). `problem`: its sessions can't be read,
+//!   and the node's health says so (the default elsewhere, where herdr runs as a service).
 
 mod herdr;
 
@@ -35,11 +38,23 @@ use crate::herdr::{Event, Failure, SubscribeError};
 struct Config {
     program: Option<String>,
     machine: Option<String>,
+    server_stopped: Option<String>,
 }
 
 struct Settings {
     program: String,
     machine: String,
+    /// A herdr server that isn't running lists no sessions, rather than failing the list (`server_stopped: note`).
+    stopped_is_fine: bool,
+}
+
+/// `server_stopped`, or the platform's default: a Mac's herdr is one the person quits; elsewhere it runs as a service.
+fn stopped_is_fine(setting: Option<&str>) -> bool {
+    match setting {
+        Some("note") => true,
+        Some(_) => false,
+        None => cfg!(target_os = "macos"),
+    }
 }
 
 #[derive(Default)]
@@ -164,6 +179,7 @@ impl Handler for Shared {
                 let settings = Settings {
                     program: config.program.unwrap_or_else(|| "herdr".into()),
                     machine: config.machine.unwrap_or_else(|| node.machine.clone()),
+                    stopped_is_fine: stopped_is_fine(config.server_stopped.as_deref()),
                 };
                 *plugin.settings.lock().await = Some(Arc::new(settings));
                 let role = SessionManagerRole {
@@ -202,7 +218,14 @@ impl Handler for Shared {
                 answer(&terminal_command(&s.program, &pane, r.mode, r.cols, r.rows))
             }
             acp::method::SESSION_LIST => {
-                let sessions = plugin.snapshot().await?;
+                let sessions = match plugin.snapshot().await {
+                    // The person quit herdr: no sessions, and nothing wrong.
+                    Err(e) if herdr::server_not_running(&e.message) && plugin.settings().await?.stopped_is_fine => {
+                        plugin.panes.lock().await.clear();
+                        return answer(&ListSessionsResponse { sessions: vec![], next_cursor: None });
+                    }
+                    r => r?,
+                };
                 let machine = plugin.settings().await?.machine.clone();
                 plugin.ensure_events(peer).await;
                 answer(&ListSessionsResponse {
@@ -442,6 +465,13 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stopped_herdr_is_a_note_on_a_mac_and_a_problem_on_a_server_by_default() {
+        assert!(super::stopped_is_fine(Some("note")));
+        assert!(!super::stopped_is_fine(Some("problem")));
+        assert_eq!(super::stopped_is_fine(None), cfg!(target_os = "macos"));
+    }
+
     use super::*;
 
     #[test]
