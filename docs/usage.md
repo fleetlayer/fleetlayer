@@ -9,11 +9,16 @@ tell whether the week will last. Fleetlayer keeps a history of each account's us
   before the window resets;
 - **when all your accounts run dry together**, stepping forward with each account's reset topping it up again, and
   how long you'd be without until the first one comes back;
-- **a warning in advance**, as an event, when the last day's rate would run them all dry before they're topped up.
+- **a warning in advance**, as an event, when the last day's rate would run them all dry before they're topped up;
+- **how many tokens your agents use** an hour, and what the same work would cost on the API: now, over the last day,
+  until the next reset, and for the hours when every account is empty (what an account with API extra usage would
+  spend).
 
 It's built from the `claude.usage` readings the [Claude accounts hub](guides/claude-accounts.md) and every session
-already publish, so there's nothing to set up beyond that. Other harnesses' `<harness>.usage` readings get the same
-treatment, each as a pool of its own.
+already publish, and the `claude.tokens` totals each machine's Claude accounts plugin counts from its sessions'
+transcripts, so there's nothing to set up beyond that. Codex's and pi's readings (`codex.usage`, `codex.tokens`,
+`pi.tokens`, from [their harness plugins](harnesses.md)) get the same treatment, each harness as a pool of its own; an
+account with token totals and no limits (an API key) shows its spend alone.
 
 ## Where to see it
 
@@ -44,6 +49,14 @@ plane publishes on `usage`.
   bigger plan (where 100% now means more) starts its slope afresh.
 - **Rates** are least-squares slopes within the stretch: over the last two hours for the rate now (needing at least half
   an hour of it), over the last day for the average (needing an hour).
+- **Tokens.** Each machine's `claude.tokens` reading is a running total per account and model since it started
+  counting (`since`): input, output, cache writes and cache reads, from the assistant messages in the transcripts of
+  the sessions the account rotator has on that account (a subagent's too). The control plane adds up the rises across
+  machines; a new `since` starts afresh, so a restart neither loses nor double counts. A session the rotator doesn't
+  know isn't counted.
+- **Cost** is the API list price of those tokens (or the harness's own `costUsd`, as pi gives); a model without a price
+  is named in `unpriced` and left out of the cost. It's what the same work would cost on the API, not what a
+  subscription costs.
 - **The pool.** Points left across all accounts (each account's week is 100), drained at the sum of their rates, the
   account that resets first used first, since what's left of it is lost at its reset anyway.
 
@@ -62,17 +75,26 @@ only the readings of nodes that person may `read`.
      "fiveHour": {…}, "models": {"Fable": {…}}},
    "binding": "sevenDay",
    "plans": [{"at": "…", "tier": "default_claude_max_5x"}, {"at": "…", "tier": "default_claude_max_20x"}],
-   "series": [{"at": "…", "sevenDay": 87, "fiveHour": 12, "rate": 1.2, "avg": 0.9}]}],
+   "series": [{"at": "…", "sevenDay": 87, "fiveHour": 12, "rate": 1.2, "avg": 0.9,
+               "tokens": 2100000, "tokensAvg": 1800000, "cost": 11.4}],
+   "tokens": {"perHour": 2100000, "avgPerHour": 1800000, "costPerHour": 11.4, "avgCostPerHour": 9.8,
+              "unpriced": []}}],
  "fleets": {"claude": {"accounts": 5, "capacity": 500, "left": 61, "ratePerHour": 3.1, "avgPerHour": 2.2,
    "nextResetAt": "…",
-   "atRate": {"dryAt": "…", "backAt": "…", "gapHours": 19},
+   "atRate": {"dryAt": "…", "backAt": "…", "gapHours": 19, "apiCost": 216.6},
    "atAvg": null,
-   "series": [{"at": "…", "left": 70, "accounts": 5, "rate": 3.0, "avg": 2.1}]}}}
+   "tokensPerHour": 6300000, "avgTokensPerHour": 5100000, "costPerHour": 31.2, "avgCostPerHour": 26.0,
+   "apiCostToNextReset": 1092.0,
+   "series": [{"at": "…", "left": 70, "accounts": 5, "rate": 3.0, "avg": 2.1, "tokens": 6000000,
+               "tokensAvg": 5000000, "cost": 30.1}]}}}
 ```
 
 - Rates are points of the window an hour. A rate is `null` until there's enough of the stretch to tell.
 - `runsOutAt` uses the rate now, or the average without one; `beforeReset` says whether that's before `resetsAt`.
   `binding` names the window that runs out first before its reset (`sevenDay`, `fiveHour`, `model:<name>`), if any.
 - A window whose reset has passed shows `pct` 0 and its next reset until a new reading comes.
-- `atRate` and `atAvg` are the pool's forecast at the rate now and at the day's average: `null` when it lasts eight days.
+- `atRate` and `atAvg` are the pool's forecast at the rate now and at the day's average: `null` when it lasts eight
+  days. Their `apiCost` is the API cost of the gap at the matching dollars an hour.
+- Tokens are an hour's worth (two hours for the rate now, a day for the average); dollars likewise.
+  `apiCostToNextReset` is the day's average cost an hour until the pool's next reset.
 - Each series has at most about 300 points.

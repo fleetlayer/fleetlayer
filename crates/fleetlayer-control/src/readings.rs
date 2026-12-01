@@ -74,10 +74,10 @@ pub async fn publish(app: &App, tenant: &str, node: &str, readings: Vec<Value>) 
 /// How often a usage reading that hasn't changed goes into the history.
 const HISTORY_EVERY_MS: i64 = 5 * 60 * 1000;
 
-/// What of a reading goes into the history (`reading_history`), if anything: a usage reading (`*.usage`) whole, an
-/// account's plan (`*.signin_age`'s `tier`) alone.
+/// What of a reading goes into the history (`reading_history`), if anything: a usage reading (`*.usage`) or token
+/// totals (`*.tokens`) whole, an account's plan (`*.signin_age`'s `tier`) alone.
 fn for_history(kind: &str, data: &Value) -> Option<Value> {
-    if kind.ends_with(".usage") {
+    if kind.ends_with(".usage") || kind.ends_with(".tokens") {
         return Some(data.clone());
     }
     if kind.ends_with(".signin_age") {
@@ -88,7 +88,8 @@ fn for_history(kind: &str, data: &Value) -> Option<Value> {
 
 /// The figures that matter for a usage reading's history, without when or where it was read.
 fn figures(v: &Value) -> Value {
-    json!({"fiveHour": v["fiveHour"], "sevenDay": v["sevenDay"], "models": v["models"], "tier": v["tier"]})
+    json!({"fiveHour": v["fiveHour"], "sevenDay": v["sevenDay"], "models": v["models"], "tier": v["tier"],
+        "since": v["since"]})
 }
 
 /// Add a reading to the history: a usage reading at most every five minutes unless a figure changed, a plan only when
@@ -116,7 +117,7 @@ async fn remember(
         let (last_at, last_data): (i64, String) = (row.get(0), row.get(1));
         let last_data: Value = serde_json::from_str(&last_data).unwrap_or(Value::Null);
         let changed = figures(&last_data) != figures(&data);
-        let plan = !kind.ends_with(".usage");
+        let plan = kind.ends_with(".signin_age");
         if at <= last_at || (!changed && (plan || at - last_at < HISTORY_EVERY_MS)) {
             return Ok(());
         }

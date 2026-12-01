@@ -31,7 +31,7 @@ fn a_steady_burn_gives_its_rate_and_when_it_runs_out() {
     let now = T0 + 30 * HOUR;
     let resets = now + 3 * DAY;
     let rows = steady("a", T0, now, 10.0, 2.0, resets);
-    let t = trend(&rows, &[], &[], now, now - DAY);
+    let t = trend(&rows, &[], &[], &[], now, now - DAY);
     let w = &t["accounts"][0]["windows"]["sevenDay"];
     assert_eq!(w["pct"], 70.0);
     let rate = w["ratePerHour"].as_f64().unwrap();
@@ -76,7 +76,7 @@ fn a_reset_or_a_bigger_plan_starts_the_slope_again() {
     let mut rows = steady("a", T0, reset - 5 * MIN, 20.0, 5.0, reset);
     rows.extend(steady("a", reset, reset + 4 * HOUR, 0.0, 1.0, reset + WEEK));
     let now = reset + 4 * HOUR;
-    let t = trend(&rows, &[], &[], now, now - DAY);
+    let t = trend(&rows, &[], &[], &[], now, now - DAY);
     let avg = t["accounts"][0]["windows"]["sevenDay"]["avgPerHour"].as_f64().unwrap();
     assert!(avg < 1.5, "the old week's climb isn't in the new week's average: {avg}");
 
@@ -101,7 +101,7 @@ fn a_reset_or_a_bigger_plan_starts_the_slope_again() {
         },
     ];
     let now = T0 + 8 * HOUR;
-    let t = trend(&rows, &plans, &[], now, now - DAY);
+    let t = trend(&rows, &[], &plans, &[], now, now - DAY);
     let a = &t["accounts"][0];
     let avg = a["windows"]["sevenDay"]["avgPerHour"].as_f64().unwrap();
     assert!((avg - 1.0).abs() < 0.3, "{avg}");
@@ -114,7 +114,7 @@ fn a_passed_reset_counts_as_empty_until_the_next_reading() {
     let resets = T0 + HOUR;
     let rows = steady("a", T0, T0 + 50 * MIN, 95.0, 1.0, resets);
     let now = T0 + 2 * HOUR;
-    let t = trend(&rows, &[], &[], now, now - DAY);
+    let t = trend(&rows, &[], &[], &[], now, now - DAY);
     let w = &t["accounts"][0]["windows"]["sevenDay"];
     assert_eq!(w["pct"], 0.0);
     assert_eq!(ms(w["resetsAt"].as_str().unwrap()), Some(resets + WEEK));
@@ -147,7 +147,7 @@ fn the_pool_forecast_and_series_add_up_the_accounts() {
         json!({"kind": "claude.signin_age", "key": "a", "node": "hub", "at": iso(now), "data": {"email": "a@x", "number": 2}}),
         json!({"kind": "claude.signin_age", "key": "b", "node": "hub", "at": iso(now), "data": {"email": "b@x", "number": 1}}),
     ];
-    let t = trend(&rows, &[], &names, now, now - DAY);
+    let t = trend(&rows, &[], &[], &names, now, now - DAY);
     assert_eq!(t["accounts"][0]["key"], "b", "in the hub's order");
     assert_eq!(t["accounts"][0]["email"], "b@x");
     let f = &t["fleets"]["claude"];
@@ -257,7 +257,7 @@ fn another_harness_names_its_accounts_and_plans_in_its_usage_readings() {
             data: json!({"sevenDay": {"pct": pct, "resetsAt": iso(resets)}, "source": "session", "email": "c@x", "tier": tier}),
         });
     }
-    let t = trend(&rows, &[], &[], now, now - DAY);
+    let t = trend(&rows, &[], &[], &[], now, now - DAY);
     let a = &t["accounts"][0];
     assert_eq!(a["kind"], "codex");
     assert_eq!(a["email"], "c@x");
@@ -265,4 +265,95 @@ fn another_harness_names_its_accounts_and_plans_in_its_usage_readings() {
     assert_eq!(a["plans"].as_array().unwrap().len(), 2);
     assert!(t["fleets"]["codex"].is_object());
     assert!(t["fleets"].get("claude").is_none());
+}
+
+fn tokens_reading(key: &str, node: &str, at: i64, since: i64, input: u64, output: u64) -> Past {
+    Past {
+        kind: "claude.tokens".into(),
+        key: key.into(),
+        node: node.into(),
+        at,
+        data: json!({"since": since, "models": {"claude-opus-5-5": {"input": input, "output": output, "cacheRead": 0, "cacheWrite": 0}}}),
+    }
+}
+
+#[test]
+fn token_totals_from_several_nodes_give_tokens_and_dollars_an_hour() {
+    let now = T0 + 30 * HOUR;
+    let resets = now + 2 * DAY;
+    let rows = steady("a", T0, now, 0.0, 3.0, resets);
+    let mut tokens = vec![];
+    // Two machines each spend a million input and 100k output tokens an hour on Opus 5.5: $4 + $2 an hour each.
+    for node in ["laptop", "server"] {
+        let mut t = T0;
+        while t <= now {
+            let h = (t - T0) as f64 / HOUR as f64;
+            tokens.push(tokens_reading("a", node, t, T0, (h * 1e6) as u64, (h * 1e5) as u64));
+            t += 5 * MIN;
+        }
+    }
+    // The laptop restarts its count at 20 hours: nothing is lost or counted twice.
+    for r in tokens.iter_mut().filter(|r| r.node == "laptop" && r.at >= T0 + 20 * HOUR) {
+        let h = (r.at - (T0 + 20 * HOUR)) as f64 / HOUR as f64;
+        *r = tokens_reading("a", "laptop", r.at, T0 + 20 * HOUR, (h * 1e6) as u64, (h * 1e5) as u64);
+    }
+    let t = trend(&rows, &tokens, &[], &[], now, now - DAY);
+    let s = &t["accounts"][0]["tokens"];
+    let per_hour = s["avgPerHour"].as_f64().unwrap();
+    assert!((per_hour - 2.2e6).abs() < 0.05e6, "{per_hour}");
+    let cost = s["avgCostPerHour"].as_f64().unwrap();
+    assert!((cost - 12.0).abs() < 0.3, "{cost}");
+    let f = &t["fleets"]["claude"];
+    assert!((f["costPerHour"].as_f64().unwrap() - 12.0).abs() < 0.5);
+    // 90 used at 3 an hour: dry in about 3 hours 20, back at the reset in 2 days: about 44.7 hours at $12.
+    let gap = f["atAvg"]["gapHours"].as_f64().unwrap();
+    let api = f["atAvg"]["apiCost"].as_f64().unwrap();
+    assert!((api - gap * 12.0).abs() < gap * 0.3, "{api} for {gap} hours");
+    assert!((f["apiCostToNextReset"].as_f64().unwrap() - 48.0 * 12.0).abs() < 15.0);
+    let last = t["accounts"][0]["series"].as_array().unwrap().last().unwrap().clone();
+    assert!(last["tokens"].as_f64().unwrap() > 2e6);
+}
+
+#[test]
+fn prices_match_the_longest_prefix_and_unknown_models_are_named() {
+    assert_eq!(price("claude-opus-5-5[1m]").unwrap()[0], 4.0);
+    assert_eq!(price("claude-opus-5").unwrap()[0], 5.0);
+    assert_eq!(price("claude-fable-5-1").unwrap()[0], 10.0);
+    assert!(price("gpt-6").is_none());
+    let rows = [Past {
+        kind: "codex.tokens".into(),
+        key: "c".into(),
+        node: "n".into(),
+        at: T0,
+        data: json!({"since": T0, "models": {"gpt-6": {"input": 0, "output": 0}, "pi-model": {"input": 0, "costUsd": 0.0}}}),
+    }];
+    let refs: Vec<&Past> = rows.iter().collect();
+    let s = Spend::new(&refs);
+    assert_eq!(s.unpriced.iter().cloned().collect::<Vec<_>>(), vec!["gpt-6".to_string()]);
+}
+
+#[test]
+fn an_account_with_only_token_totals_shows_its_spend() {
+    let now = T0 + 10 * HOUR;
+    let mut tokens = vec![];
+    let mut t = T0;
+    while t <= now {
+        let h = (t - T0) as f64 / HOUR as f64;
+        tokens.push(Past {
+            kind: "pi.tokens".into(),
+            key: "anthropic".into(),
+            node: "laptop".into(),
+            at: t,
+            data: json!({"since": T0, "models": {"some-model": {"input": (h * 1000.0) as u64, "output": 0, "costUsd": h * 0.5}}}),
+        });
+        t += 5 * MIN;
+    }
+    let t = trend(&[], &tokens, &[], &[], now, now - DAY);
+    let a = &t["accounts"][0];
+    assert_eq!(a["kind"], "pi");
+    assert!((a["tokens"]["avgCostPerHour"].as_f64().unwrap() - 0.5).abs() < 0.02);
+    let f = &t["fleets"]["pi"];
+    assert_eq!(f["capacity"], 0.0);
+    assert!(f["atAvg"].is_null());
+    assert!((f["avgCostPerHour"].as_f64().unwrap() - 0.5).abs() < 0.02);
 }

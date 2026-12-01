@@ -82,6 +82,13 @@ node leaves that alone.
   and seven-day figures from response headers as they work, setup-token sessions included (seen in Claude Code's
   `rate_limit_event`; not yet confirmed through the rotator's `$.session.usage().rateLimits`); only the hub's polling has the per-model weeks, which go
   stale while the hub sleeps.
+- Kind `claude.tokens`, keyed by account UUID: `{since, models: {<model>: {input, output, cacheRead, cacheWrite}}}`,
+  the running totals of the tokens this machine's sessions used on that account since `since`. Every five minutes the
+  node half reads the new lines of the transcripts of the sessions registered with its coordinator (and their
+  subagents'), counts each assistant message once, and adds it to the account the session is on then; it publishes
+  the accounts that changed, and all of them every half hour. What it has read is kept in `tokens.json` in the
+  rotator's folder, so a restart doesn't count anything twice. The control plane turns them into tokens and dollars an
+  hour ([Usage](../usage.md)).
 - Kind `claude.token_health`, keyed by account UUID, `data` `{ok, email, claudeVersion, error?}`: the node half runs
   `claude -p` from each managed slot (a few seconds, one small request) when the slot is new or its token changed,
   after each Claude Code upgrade, a day after its last check and an hour after a failed one, and straight after a

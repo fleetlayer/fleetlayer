@@ -33,6 +33,9 @@ One line per account and node: its kind, account ID, node, time and data.
 - `claude.usage`: `fiveHour` and `sevenDay` percentages with their reset times; readings from the hub's polls add
   each model's own week (`models`). Figures from sessions come as they work; the hub's per-model figures go stale
   while it sleeps, so check `at`.
+- `claude.tokens`: running totals of the tokens this machine's sessions used per account and model since `since`.
+  Rates, costs and when the accounts run out are worked out by the control plane (the dashboard's Usage page); to
+  hear when they'll all run dry, subscribe to the `usage` channel (`usage.forecast`, then `usage.ok`).
 - `claude.token_health`: `{"ok": true, "email": …, "claudeVersion": …}` means that node's token check passed;
   `"ok": false` with an `error` means the token in that slot doesn't work. Tell your person which account and node:
   they fix it on the hub's page. When a node's checks stop and `fleetlayer status` there shows the auth manager's

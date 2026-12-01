@@ -25,6 +25,7 @@ pub mod model;
 pub mod server;
 #[cfg(test)]
 mod tests;
+pub mod tokens;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,9 @@ pub const API_VERSION: &str = "0.7.1";
 const QUIETDECK: &str = "quietdeck-node";
 /// The reading kind for an account's usage.
 pub const USAGE_KIND: &str = "claude.usage";
+/// Token totals per account from this machine's sessions (`tokens.rs`).
+pub const TOKENS_KIND: &str = "claude.tokens";
+const TOKENS_EVERY: Duration = Duration::from_secs(300);
 
 /// Where an account's newest reading came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,6 +348,67 @@ async fn serve(peer: &Peer, env: &NodeEnv, layout: &Layout, mut applied: watch::
                 }
                 // A burst of reports goes out as one.
                 tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }));
+
+    // Token totals per account from this machine's transcripts, every five minutes (`tokens.rs`).
+    tasks.push(tokio::spawn({
+        let (c, peer) = (c.clone(), peer.clone());
+        let projects = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env.home.join(".claude"))
+            .join("projects");
+        let file = dir.join("tokens.json");
+        async move {
+            let mut tally = tokens::Tally::open(&file, jiff::Timestamp::now().as_millisecond());
+            let mut rounds = 0u64;
+            loop {
+                tokio::time::sleep(TOKENS_EVERY).await;
+                let st = c.state();
+                let uuid: HashMap<String, String> = st
+                    .accounts
+                    .iter()
+                    .filter_map(|a| a.account.account_uuid.clone().map(|u| (a.account.id.clone(), u)))
+                    .collect();
+                let sessions: Vec<(String, String, Option<String>)> = st
+                    .sessions
+                    .iter()
+                    .filter_map(|s| uuid.get(&s.account_id).map(|u| (s.id.clone(), u.clone(), s.cwd.clone())))
+                    .collect();
+                let projects = projects.clone();
+                let now = jiff::Timestamp::now().as_millisecond();
+                let (back, changed) = match tokio::task::spawn_blocking(move || {
+                    let changed = tally.round(&projects, &sessions, now);
+                    (tally, changed)
+                })
+                .await
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::warn!("counting tokens: {e}");
+                        return;
+                    }
+                };
+                tally = back;
+                rounds += 1;
+                // The changed accounts, and every account every half hour so the figures never look stale.
+                let all = rounds.is_multiple_of(6);
+                let readings: Vec<ext::Reading> = tally
+                    .totals
+                    .iter()
+                    .filter(|(k, _)| all || changed.contains(k))
+                    .map(|(key, models)| ext::Reading {
+                        kind: TOKENS_KIND.into(),
+                        key: key.clone(),
+                        at: jiff::Timestamp::now(),
+                        node: None,
+                        data: json!({"since": tally.since, "models": models}),
+                    })
+                    .collect();
+                if !readings.is_empty() {
+                    peer.notify(ext::method::READING_PUBLISH, &ext::Readings { readings });
+                }
             }
         }
     }));

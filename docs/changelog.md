@@ -47,6 +47,10 @@ Most releases need only the installer or a node's own update. These need more, o
   against its reset, and when all your accounts run dry together and for how long. `GET /v1/usage/trend` serves it;
   a `usage.forecast` event on the `usage` channel warns once when the last day's rate would run them all dry before
   they're topped up, and `usage.ok` follows when that's no longer so ([Usage](usage.md)).
+- **Tokens an hour and what they'd cost on the API.** Each machine's Claude accounts plugin counts the tokens its
+  sessions use per account and model (`claude.tokens`), and the usage trend shows tokens and API-equivalent dollars an
+  hour per account and in total, the cost to the next reset, and the cost of the hours when every account is empty.
+  Codex's and pi's token totals count too, and an API key's spend shows on its own ([Usage](usage.md)).
 - **Stop a Codex turn from anywhere.** Stop (and `fleetlayer session interrupt`) stops a Codex session's running turn
   through Codex's own daemon instead of pressing Esc in its pane, so it works for a Codex session no tab is known to
   show too.

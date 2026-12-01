@@ -535,12 +535,17 @@ pub async fn get_usage_trend(
         .await
         .map_err(internal)?;
     let plans = crate::readings::history(&app.db, DEFAULT_TENANT, ".signin_age", 0).await.map_err(internal)?;
+    let tokens = crate::readings::history(&app.db, DEFAULT_TENANT, ".tokens", since - 25 * 3600 * 1000)
+        .await
+        .map_err(internal)?;
     let as_value =
         |p: crate::readings::Past| json!({"kind": p.kind, "key": p.key, "node": p.node, "at": p.at, "data": p.data});
     let usage: Vec<Value> =
         visible(&app, &headers, usage.into_iter().map(as_value).collect()).await.map_err(internal)?;
     let plans: Vec<Value> =
         visible(&app, &headers, plans.into_iter().map(as_value).collect()).await.map_err(internal)?;
+    let tokens: Vec<Value> =
+        visible(&app, &headers, tokens.into_iter().map(as_value).collect()).await.map_err(internal)?;
     let back = |v: Vec<Value>| -> Vec<crate::readings::Past> {
         v.into_iter()
             .map(|r| crate::readings::Past {
@@ -560,7 +565,7 @@ pub async fn get_usage_trend(
         .collect();
     let names = crate::readings::latest(&app.db, DEFAULT_TENANT, &kinds).await.map_err(internal)?;
     let names = visible(&app, &headers, names).await.map_err(internal)?;
-    Ok(Json(crate::usage::trend(&back(usage), &back(plans), &names, now, since)))
+    Ok(Json(crate::usage::trend(&back(usage), &back(tokens), &back(plans), &names, now, since)))
 }
 
 /// Whose eyes readings are for: a token's (the admin token, a read token: all of them), a delegate token on its own

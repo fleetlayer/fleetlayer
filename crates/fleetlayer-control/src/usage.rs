@@ -205,11 +205,116 @@ fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
 
+/// List prices in dollars per million tokens (input, output, cache write, cache read), by model ID prefix, longest
+/// first: what the same tokens would cost on the API. Claude Code writes model IDs like `claude-opus-5-5` or
+/// `claude-opus-5-5[1m]`.
+const PRICES: &[(&str, [f64; 4])] = &[
+    ("claude-fable-5-2", [8.0, 40.0, 10.0, 0.2]),
+    ("claude-mythos-5-2", [8.0, 40.0, 10.0, 0.2]),
+    ("claude-fable-5", [10.0, 50.0, 12.5, 1.0]),
+    ("claude-mythos-5", [10.0, 50.0, 12.5, 1.0]),
+    ("claude-opus-5-5", [4.0, 20.0, 5.0, 0.2]),
+    ("claude-opus-5", [5.0, 25.0, 6.25, 0.5]),
+    ("claude-opus-4", [5.0, 25.0, 6.25, 0.5]),
+    ("claude-sonnet-5-5", [2.0, 10.0, 2.5, 0.1]),
+    ("claude-sonnet-5", [2.0, 10.0, 2.5, 0.2]),
+    ("claude-sonnet-4", [3.0, 15.0, 3.75, 0.3]),
+    ("claude-haiku-5-5", [0.1, 0.5, 0.125, 0.01]),
+    ("claude-haiku-4", [1.0, 5.0, 1.25, 0.1]),
+];
+
+fn price(model: &str) -> Option<[f64; 4]> {
+    PRICES.iter().filter(|(p, _)| model.starts_with(p)).max_by_key(|(p, _)| p.len()).map(|(_, x)| *x)
+}
+
+/// A token reading's totals: all tokens, and their API-equivalent cost (`costUsd` when the harness gives one, else
+/// list prices; models with neither left out of the cost).
+fn tokens_and_cost(models: &Value) -> (f64, f64) {
+    let (mut tokens, mut cost) = (0.0, 0.0);
+    for (model, c) in models.as_object().into_iter().flatten() {
+        let n = |k: &str| c[k].as_f64().unwrap_or(0.0);
+        let parts = [n("input"), n("output"), n("cacheWrite"), n("cacheRead")];
+        tokens += parts.iter().sum::<f64>();
+        cost += match (c["costUsd"].as_f64(), price(model)) {
+            (Some(usd), _) => usd,
+            (None, Some(p)) => p.iter().zip(parts).map(|(p, n)| p * n / 1e6).sum(),
+            (None, None) => 0.0,
+        };
+    }
+    (tokens, cost)
+}
+
+/// An account's token use over time, from every node's running totals (`*.tokens`): each rise as (when, tokens,
+/// dollars).
+struct Spend {
+    steps: Vec<(i64, f64, f64)>,
+    first: i64,
+    unpriced: std::collections::BTreeSet<String>,
+}
+
+impl Spend {
+    fn new(rows: &[&Past]) -> Spend {
+        let mut by_node: BTreeMap<&str, Vec<&Past>> = BTreeMap::new();
+        let mut unpriced = std::collections::BTreeSet::new();
+        for r in rows {
+            by_node.entry(r.node.as_str()).or_default().push(r);
+            for (m, c) in r.data["models"].as_object().into_iter().flatten() {
+                if price(m).is_none() && c["costUsd"].is_null() {
+                    unpriced.insert(m.clone());
+                }
+            }
+        }
+        let mut steps = vec![];
+        for rows in by_node.values_mut() {
+            rows.sort_by_key(|r| r.at);
+            for w in rows.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let (ta, ca) = tokens_and_cost(&a.data["models"]);
+                let (tb, cb) = tokens_and_cost(&b.data["models"]);
+                let same = a.data["since"] == b.data["since"];
+                if same && tb >= ta {
+                    steps.push((b.at, tb - ta, (cb - ca).max(0.0)));
+                } else if !same && b.data["since"].as_i64().is_some_and(|s| s >= a.at) {
+                    // Counting started again after the last reading: all of it is new.
+                    steps.push((b.at, tb, cb));
+                }
+            }
+        }
+        steps.sort_by_key(|s| s.0);
+        Spend { steps, first: rows.iter().map(|r| r.at).min().unwrap_or(i64::MAX), unpriced }
+    }
+
+    /// Tokens and dollars an hour over `window` up to `t`, once the readings cover a quarter of it.
+    fn rate(&self, t: i64, window: i64) -> Option<(f64, f64)> {
+        let start = (t - window).max(self.first);
+        if t - start < window / 4 {
+            return None;
+        }
+        let (tokens, cost) =
+            self.steps.iter().filter(|s| s.0 > start && s.0 <= t).fold((0.0, 0.0), |acc, s| (acc.0 + s.1, acc.1 + s.2));
+        let hours = (t - start) as f64 / HOUR as f64;
+        Some((tokens / hours, cost / hours))
+    }
+
+    fn json(&self, now: i64) -> Value {
+        let r = self.rate(now, NOW_WINDOW);
+        let a = self.rate(now, AVG_WINDOW);
+        json!({
+            "perHour": r.map(|r| r.0.round()),
+            "avgPerHour": a.map(|a| a.0.round()),
+            "costPerHour": r.map(|r| round2(r.1)),
+            "avgCostPerHour": a.map(|a| round2(a.1)),
+            "unpriced": self.unpriced,
+        })
+    }
+}
+
 /// One account in the answer, and what the pool needs of it: its week's figure, reset and rates now.
 struct Account {
     harness: String,
     json: Value,
     week: Option<Track>,
+    spend: Option<Spend>,
 }
 
 /// The pool's forecast: stepping forward from `now`, its accounts' weeks drain at `rate` points an hour, soonest reset
@@ -249,7 +354,11 @@ fn dry(accounts: &[(f64, Option<i64>)], rate: f64, now: i64) -> Option<(i64, i64
 
 /// The answer of `GET /v1/usage/trend`, from the usage history (`*.usage`), the plans' history (`*.signin_age`) and
 /// the newest `*.signin_age` readings (names and numbers), all already limited to what the viewer may read.
-pub fn trend(usage: &[Past], plans: &[Past], names: &[Value], now: i64, since: i64) -> Value {
+pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], now: i64, since: i64) -> Value {
+    let mut spent: BTreeMap<(String, String), Vec<&Past>> = BTreeMap::new();
+    for r in tokens {
+        spent.entry((r.kind.trim_end_matches(".tokens").to_string(), r.key.clone())).or_default().push(r);
+    }
     // Each account's readings, oldest first, and its plan changes.
     let mut by_account: BTreeMap<(String, String), Vec<&Past>> = BTreeMap::new();
     for r in usage {
@@ -309,6 +418,7 @@ pub fn trend(usage: &[Past], plans: &[Past], names: &[Value], now: i64, since: i
             windows.insert("models".into(), Value::Object(models));
         }
         strip_private(&mut windows);
+        let spend = spent.get(&(harness.clone(), key.clone())).map(|rows| Spend::new(rows));
         let mut points = vec![];
         let mut t = since.max(series.first().map_or(now, |p| p.at)).div_euclid(step) * step + step;
         while t < now + step {
@@ -331,6 +441,13 @@ pub fn trend(usage: &[Past], plans: &[Past], names: &[Value], now: i64, since: i
                 p["avg"] = json!(tr.rate(at, AVG_WINDOW, AVG_SPAN).map(round2));
             }
             if any {
+                if let Some(s) = &spend
+                    && let Some((tokens, cost)) = s.rate(at, NOW_WINDOW)
+                {
+                    p["tokens"] = json!(tokens.round());
+                    p["cost"] = json!(round2(cost));
+                    p["tokensAvg"] = json!(s.rate(at, AVG_WINDOW).map(|a| a.0.round()));
+                }
                 points.push(p);
             }
             t += step;
@@ -344,8 +461,34 @@ pub fn trend(usage: &[Past], plans: &[Past], names: &[Value], now: i64, since: i
                 "binding": binding,
                 "plans": tiers.iter().map(|(at, tier)| json!({"at": iso(*at), "tier": tier})).collect::<Vec<_>>(),
                 "series": points,
+                "tokens": spend.as_ref().map(|s| s.json(now)),
             }),
             week: tracks.into_iter().find(|(n, _)| *n == "sevenDay").map(|(_, t)| t),
+            spend,
+        });
+    }
+    // Accounts with token totals and no limits to read (an API key: pi's providers, Codex without a plan).
+    for ((harness, key), rows) in &spent {
+        if accounts.iter().any(|a| &a.harness == harness && a.json["key"] == *key) {
+            continue;
+        }
+        let spend = Spend::new(rows);
+        let mut points = vec![];
+        let mut t = since.max(spend.first).div_euclid(step) * step + step;
+        while t < now + step {
+            let at = t.min(now);
+            if let Some((tokens, cost)) = spend.rate(at, NOW_WINDOW) {
+                points.push(json!({"at": iso(at), "tokens": tokens.round(), "cost": round2(cost),
+                    "tokensAvg": spend.rate(at, AVG_WINDOW).map(|a| a.0.round())}));
+            }
+            t += step;
+        }
+        accounts.push(Account {
+            harness: harness.clone(),
+            json: json!({"kind": harness, "key": key, "windows": {}, "binding": null, "plans": [], "series": points,
+                "tokens": spend.json(now)}),
+            week: None,
+            spend: Some(spend),
         });
     }
     // Names and numbers, from the newest account readings, else the newest usage reading that names its account.
@@ -381,7 +524,8 @@ pub fn trend(usage: &[Past], plans: &[Past], names: &[Value], now: i64, since: i
     let mut fleets = serde_json::Map::new();
     let harnesses: std::collections::BTreeSet<String> = accounts.iter().map(|a| a.harness.clone()).collect();
     for h in harnesses {
-        let mine: Vec<&Account> = accounts.iter().filter(|a| a.harness == h && a.week.is_some()).collect();
+        let mine: Vec<&Account> =
+            accounts.iter().filter(|a| a.harness == h && (a.week.is_some() || a.spend.is_some())).collect();
         if mine.is_empty() {
             continue;
         }
@@ -415,15 +559,27 @@ fn pool(accounts: &[&Account], now: i64, since: i64, step: i64) -> Value {
     };
     let rate = sum(now, NOW_WINDOW, NOW_SPAN);
     let avg = sum(now, AVG_WINDOW, AVG_SPAN);
-    let forecast = |r: Option<f64>| {
+    let spending = |t: i64, window: i64| -> Option<(f64, f64)> {
+        let rates: Vec<(f64, f64)> = accounts.iter().filter_map(|a| a.spend.as_ref()?.rate(t, window)).collect();
+        (!rates.is_empty()).then(|| rates.iter().fold((0.0, 0.0), |acc, r| (acc.0 + r.0, acc.1 + r.1)))
+    };
+    let (cost_now, cost_avg) = (spending(now, NOW_WINDOW), spending(now, AVG_WINDOW));
+    // With the gap, what the same work would cost on the API while every account is empty.
+    let forecast = |r: Option<f64>, cost: Option<(f64, f64)>| {
         dry(&nows, r.unwrap_or(0.0), now).map(|(d, b)| {
-            json!({"dryAt": iso(d), "backAt": iso(b),
-            "gapHours": round2((b - d) as f64 / HOUR as f64)})
+            let hours = (b - d) as f64 / HOUR as f64;
+            json!({"dryAt": iso(d), "backAt": iso(b), "gapHours": round2(hours),
+                "apiCost": cost.map(|c| round2(c.1 * hours))})
         })
     };
     let next_reset = nows.iter().filter_map(|n| n.1).filter(|r| *r > now).min();
     let mut points = vec![];
-    let first = weeks.iter().filter_map(|w| w.points.first().map(|p| p.0)).min().unwrap_or(now);
+    let first = weeks
+        .iter()
+        .filter_map(|w| w.points.first().map(|p| p.0))
+        .chain(accounts.iter().filter_map(|a| a.spend.as_ref().map(|s| s.first)))
+        .min()
+        .unwrap_or(now);
     let mut t = since.max(first).div_euclid(step) * step + step;
     while t < now + step {
         let at = t.min(now);
@@ -432,9 +588,12 @@ fn pool(accounts: &[&Account], now: i64, since: i64, step: i64) -> Value {
             .filter(|w| w.at(at).is_some_and(|p| at - p.0 <= 6 * HOUR))
             .filter_map(|w| w.now(at).map(|n| (100.0 - n.0).max(0.0)))
             .collect();
-        if !figures.is_empty() {
+        let spend = spending(at, NOW_WINDOW);
+        if !figures.is_empty() || spend.is_some() {
             points.push(json!({"at": iso(at), "left": figures.iter().sum::<f64>(), "accounts": figures.len(),
-                "rate": sum(at, NOW_WINDOW, NOW_SPAN).map(round2), "avg": sum(at, AVG_WINDOW, AVG_SPAN).map(round2)}));
+                "rate": sum(at, NOW_WINDOW, NOW_SPAN).map(round2), "avg": sum(at, AVG_WINDOW, AVG_SPAN).map(round2),
+                "tokens": spend.map(|s| s.0.round()), "cost": spend.map(|s| round2(s.1)),
+                "tokensAvg": spending(at, AVG_WINDOW).map(|s| s.0.round())}));
         }
         t += step;
     }
@@ -445,8 +604,13 @@ fn pool(accounts: &[&Account], now: i64, since: i64, step: i64) -> Value {
         "ratePerHour": rate.map(round2),
         "avgPerHour": avg.map(round2),
         "nextResetAt": next_reset.map(iso),
-        "atRate": forecast(rate),
-        "atAvg": forecast(avg),
+        "atRate": forecast(rate, cost_now),
+        "atAvg": forecast(avg, cost_avg),
+        "tokensPerHour": cost_now.map(|c| c.0.round()),
+        "avgTokensPerHour": cost_avg.map(|c| c.0.round()),
+        "costPerHour": cost_now.map(|c| round2(c.1)),
+        "avgCostPerHour": cost_avg.map(|c| round2(c.1)),
+        "apiCostToNextReset": cost_avg.zip(next_reset).map(|(c, r)| round2(c.1 * (r - now) as f64 / HOUR as f64)),
         "series": points,
     })
 }
@@ -472,7 +636,8 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
     let since = now - AVG_WINDOW - HOUR;
     let usage = crate::readings::history(&app.db, tenant, ".usage", since).await?;
     let plans = crate::readings::history(&app.db, tenant, ".signin_age", 0).await?;
-    let t = trend(&usage, &plans, &[], now, since);
+    let tokens = crate::readings::history(&app.db, tenant, ".tokens", since).await?;
+    let t = trend(&usage, &tokens, &plans, &[], now, since);
     for (harness, pool) in t["fleets"].as_object().into_iter().flatten() {
         let gap = pool["atAvg"]["gapHours"].as_f64().unwrap_or(0.0);
         let dry = !pool["atAvg"].is_null() && gap * HOUR as f64 >= WARN_GAP as f64;
