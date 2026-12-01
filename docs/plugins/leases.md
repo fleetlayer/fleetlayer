@@ -139,7 +139,9 @@ priority: ["-@agents", "deploy@agents"]   # <tab>@<node> patterns, * any charact
 ```
 
 `fleetlayer lease list` marks such a request "(priority)". Give the right to the deployer (and to people's own
-scripts, if you like), not to agents in general: a priority request pushes everyone else back.
+scripts, if you like), not to agents in general: a priority request pushes everyone else back. The names are as
+trustworthy as the node's boundary: any process of a node's Unix user can claim `-@<node>` or its sessions' names, so
+the list is for coordination between your own roles, not a lock against that node's agents.
 
 While it waits, `acquire --wait` says once which request is in line ("In line as lease #14"). With `--json`, that's a
 first line on standard output, as soon as the request is in line, before the final one:
