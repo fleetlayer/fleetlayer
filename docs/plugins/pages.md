@@ -79,6 +79,9 @@ What this shows, from when and from where, in one paragraph: this paragraph is t
   # Signing flow: QA on the new editor
   ```
 
+  `chat: off` instead says the page has no chat, on purpose (`<meta name="fleetlayer-chat" content="off">` in a
+  mock-up): nobody's asked to name a session, and nobody can post in its chat.
+
 ### `index.html`, for a mock-up
 
 When the page itself is the thing to look at (a design mock-up with its own layout and CSS), put `index.html` in the
@@ -99,7 +102,7 @@ the page:
 
 - no `# Title` on the first line, or no summary paragraph after it (`<title>` for HTML);
 - where chat is on, no session named (`session:` in the frontmatter, `<meta name="fleetlayer-session">` in HTML) and none
-  pushed it, so nobody can chat about the page;
+  pushed it, so nobody can chat about the page (unless it says `chat: off`);
 - an image or link to a file that isn't in the folder, or a path that points outside the space's folder;
 - raw HTML in Markdown (shown as text);
 - in `index.html`: a script, an `on…=` attribute, a `javascript:` link, or a file from another site;
@@ -168,9 +171,17 @@ From a page: [personal/2026-11-29-signing-qa, index.md line 13, under "Desktop",
   So in an `untrusted` space, only listed sessions and pushes get a chat, and a page can't point your words at a
   session of its choosing. List each space's sessions when the policy asks before agents write pages (the default
   for a fleet with approvals).
-- **Who may chat:** whoever may read the page and `attach` to its session (by default, the person whose machine the
-  session runs on). Nobody else sees the button. Saying something is checked again by the control plane as your
-  `attach` and recorded in its audit log with the exact line; Resume is checked as your `start` on the session.
+- **Who may chat:** everyone who may read the page sees its chat and can tag people in it; someone who may only read
+  sees just what they wrote and what was addressed to them, never the conversation with the agent. Asking the agent needs
+  `attach` on its session (by default, the person whose machine the session runs on) or a page shared with you for
+  asking; for anyone else the box says to tag someone instead. Saying something is checked again by the control plane
+  as your `attach` and recorded in its audit log with the exact line; Resume is checked as your `start` on the session.
+- **Tagging a person.** A message that starts with `@handle` ("@david can you look at this line?") is for those
+  people: it stays in the chat, they're told (a Slack direct message, with the [Slack plugin](slack.md)'s `mentions:
+  true`), and the agent never gets it; its history shows only that there was a message between people. A mention
+  further in ("ask @david first") goes to the agent as usual, and the person is told too, as are people an agent names
+  in its reply. Only someone who may read the page is told: for anyone else the chat says so, with **Share it with …**
+  when you may share the page. Under each such message, the chat says who was told.
 - **Agents answer** with `fleetlayer pages reply <space>/<folder> "…"` (Markdown, up to 8,000 bytes), allowed by the
   same right as `pages push` (`write` on the page), and read the history with `fleetlayer pages chat <space>/<folder>`
   (`read`). Replies are limited to 20 a minute per session. A reply from a session other than the page's own says so,
@@ -225,10 +236,16 @@ it with them: they can open that page, its files and its live updates, and nothi
   asked as you and recorded in the audit log with the reason ("Share personal/… with david"). By default the person who
   owns the space may share its pages. A share lets them `read` that page only where no rule decides it: an explicit
   `deny` or an `only` list in the policy still keeps them out. It ends at its time, when someone removes it, as soon
-  as whoever shared it may no longer share the page, and when the page's folder goes (the service checks every minute,
-  so a folder made again under the same name isn't shared). A page they have open stops at its next check, within a
+  as whoever shared it may no longer share the page, and when the page's folder goes (the service checks every few
+  seconds, so a folder made again under the same name isn't shared). A page they have open stops at its next check, within a
   minute; **Remove** in the pane takes effect at once. Admins list and remove shares with `fleetlayer-control shares`
   ([access control](../access-control.md)).
+- **Can ask this page's agent for changes: it acts with your agent's access.** Tick it under People and the person
+  may also chat with the page's agent, through this page's chat only, to ask for changes. Their messages reach it named
+  ("From David (a page's chat): …"), and it carries them out with your agent's tools, so tick it for someone you'd let
+  ask your agent for that. It's a second share beside the first (`chat`), for the session the page names when you share it
+  (a page later pointed at another session doesn't carry it): it holds while you may still share the page and talk to
+  that session yourself, it never overrides a rule about the person, and **Remove** ends both.
 - **Agents can share too**, when the policy lets them (`fleetlayer pages share <space>/<folder> --with <handle>`). With
   Fleetlayer's default approvals, each share an agent makes waits for the person's approval.
 

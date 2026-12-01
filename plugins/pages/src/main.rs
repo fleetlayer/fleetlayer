@@ -362,6 +362,15 @@ async fn run(built: Built, peer: Option<Peer>) -> anyhow::Result<()> {
             tokio::spawn(chat.run(app.clone()));
         }
     }
+    {
+        let a = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                web::sweep_gone_shares(&a).await;
+            }
+        });
+    }
     let a = app.clone();
     tokio::spawn(async move {
         loop {

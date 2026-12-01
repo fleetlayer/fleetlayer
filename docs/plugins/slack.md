@@ -252,6 +252,18 @@ when:
 `fleetlayer readings plugin.status` shows the numbers: whether it's connected and since when, each channel's
 membership, messages received, published and sent, and what waits.
 
+## Telling people they were mentioned
+
+With `mentions: true` (and the grants `event.subscribe` and `event.publish`), the bot sends a direct message to a person
+someone tags in Fleetlayer, such as `@david` in a page's chat: "Nathan mentioned you on nathan/2026-12-01-qa:", what
+they wrote, and the page's link. It hears `person.mentioned` on the `people` channel, which the control plane publishes
+only for someone who may read what they're tagged in; the plugin takes only those events (nothing else may publish on
+`people`), and what someone wrote is sent as plain text, never as Slack links or mentions. The person is found by
+`people:` (their Slack user mapped to their handle), else by the email address their sign-in vouched for. Each delivery
+is logged and published as `mention.delivered` on the `mentions` channel (`sent`, `no_slack_user`, `failed`), so a
+mention nobody was told about shows in `fleetlayer events mentions`. An app made before this needs the two new scopes, `im:write` and `users:read.email`: add them in the
+app's OAuth settings and reinstall it.
+
 ## The app: why a plain bot
 
 The manifest makes a plain bot, not one of Slack's "agent" apps (`agent_view`, which replaced `assistant_view`). An
@@ -265,8 +277,10 @@ plan, and can still be moved later. It asks for these scopes:
 | `channels:read`, `groups:read` | Channel names, and whether the bot is in each |
 | `im:history` | Direct messages to the bot |
 | `chat:write` | Answering |
+| `im:write` | Telling a person of a mention in a direct message (`mentions: true`) |
 | `reactions:write` | The 👀 on a message that reached its session |
 | `users:read` | People's names |
+| `users:read.email` | Finding the person a mention is for by their email, when `people:` doesn't name them |
 
 The bot reads only the channels it's invited to. If you only want mentions, remove the `*:history` scopes and the
 `message.*` events from the app's settings: mentions still work, but nothing else does.

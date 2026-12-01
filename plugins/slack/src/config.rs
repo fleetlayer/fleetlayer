@@ -60,6 +60,10 @@ pub struct Config {
     /// Slack's Web API (tests point it elsewhere). Default `https://slack.com/api/`.
     #[serde(default)]
     pub api_url: Option<String>,
+    /// Tell people of their mentions in Fleetlayer (`@david` in a page's chat) by a direct message from the bot.
+    /// Needs the `event.subscribe` and `event.publish` grants, and the scopes `im:write` and `users:read.email`.
+    #[serde(default)]
+    pub mentions: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -24,8 +24,10 @@ use crate::db::{new_id, now_ms};
 use crate::directory::Tenant;
 use crate::policy::Scope;
 
-/// The only verb a share gives.
+/// What a share gives: reading the page.
 pub const VERB: &str = "read";
+/// And, when the sharer ticks it, asking the page's agent through the page's chat (`chat_opens`).
+pub const CHAT: &str = "chat";
 
 /// The longest a share may be given for: a year.
 pub const MAX_MS: i64 = 366 * 24 * 3600 * 1000;
@@ -34,6 +36,8 @@ pub const MAX_MS: i64 = 366 * 24 * 3600 * 1000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Share {
     pub id: String,
+    /// `read`, or `chat` beside it.
+    pub verb: String,
     pub person: String,
     pub target: String,
     /// A person's ID, or an agent (`<tab>@<node>`).
@@ -72,6 +76,7 @@ fn sharer_name(tenant: &Tenant, by: &str) -> Option<String> {
 fn row(r: &sqlx::sqlite::SqliteRow) -> Share {
     Share {
         id: r.get("id"),
+        verb: r.get("verb"),
         person: r.get("person"),
         target: r.get("target"),
         by: r.get("by"),
@@ -191,6 +196,65 @@ fn still_shares<'a>(
     })
 }
 
+/// Whether a `chat` share lets `who` (`person:<handle>`) say something to `session` (`<tab>@<node>`) through the chat
+/// of `page` (`page:<space>/<folder>`, which the pages service says names that session): the reason to record when it
+/// does. The sharer must still be allowed to share the page and to attach to the session themselves, so nobody gives
+/// what they don't have.
+pub async fn chat_opens(
+    app: &App,
+    tenant: &str,
+    who: &str,
+    page: &str,
+    session: &str,
+) -> anyhow::Result<Option<String>> {
+    if !shareable(page) {
+        return Ok(None);
+    }
+    let fleet = app.authz.fleet(&app.db).await?;
+    let Some(t) = fleet.tenant(tenant) else { return Ok(None) };
+    let Some(handle) = who.strip_prefix("person:") else { return Ok(None) };
+    let Some(person) = t.people.get(handle) else { return Ok(None) };
+    let rows = sqlx::query(concat!(
+        "SELECT * FROM shares WHERE tenant = ? AND person = ? AND target = ? AND verb = 'chat' AND ",
+        live!(),
+        ""
+    ))
+    .bind(&t.id)
+    .bind(&person.id)
+    .bind(page)
+    .bind(now_ms())
+    .fetch_all(&app.db)
+    .await?;
+    for r in &rows {
+        // Only for the session it was made for.
+        if r.get::<Option<String>, _>("session").as_deref() != Some(session) {
+            continue;
+        }
+        let s = row(r);
+        let Some(sharer) = sharer_name(t, &s.by) else { continue };
+        if still_shares(app, &t.id, &sharer, page).await
+            && !matches!(crate::authz::dry(app, &t.id, &sharer, "attach", session).await, crate::authz::Dry::Denied)
+        {
+            return Ok(Some(format!("through the chat of {page}, shared by {sharer} (share {})", s.id)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `who` doing `verb` to `target` is refused only because no rule allows it, with no reason asked for: the one
+/// gap a share may fill. A `deny`, an `only`, a closed window, membership, or a `justify:` rule leaves it refused.
+pub async fn only_by_default(app: &App, tenant: &str, who: &str, verb: &str, target: &str) -> Result<bool, RpcError> {
+    let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
+    let Some(t) = fleet.tenant(tenant) else { return Ok(false) };
+    let Some(p) = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)? else { return Ok(false) };
+    if !crate::windows::closed_roles(&app.db, tenant, &p, who).await.map_err(RpcError::internal)?.is_empty() {
+        return Ok(false);
+    }
+    let scope = Scope { fleet: &fleet, tenant: t };
+    let d = p.decide_in(Some(scope), who, verb, target, false).map_err(RpcError::internal)?;
+    Ok(!d.allowed && d.unmatched && !p.needs_justification_in(Some(scope), who, verb, target))
+}
+
 /// What sharing came to.
 pub enum Shared {
     Done(Share),
@@ -200,6 +264,7 @@ pub enum Shared {
 
 /// `by` (a person's ID, or an agent) opens `target` to the person with `handle`, until `until` (ms) or for good.
 /// Decided and audited as `by`'s `share`; a live share of the same page to the same person is extended instead.
+#[allow(clippy::too_many_arguments)]
 pub async fn create(
     app: &App,
     tenant: &str,
@@ -208,10 +273,18 @@ pub async fn create(
     target: &str,
     until: Option<i64>,
     why: Option<&str>,
+    chat: Option<&str>,
 ) -> Result<Shared, RpcError> {
     if !shareable(target) {
         return Err(RpcError::invalid_params(format!(
             "{target} can't be shared: only a page, page:<space>/<folder>, can be opened to a person"
+        )));
+    }
+    if let Some(session) = chat
+        && !crate::directory::is_agent_side(session)
+    {
+        return Err(RpcError::invalid_params(format!(
+            "{session}: a chat share names the page's session, <tab>@<node>"
         )));
     }
     let now = now_ms();
@@ -247,60 +320,37 @@ pub async fn create(
         return Err(e);
     }
     // One share per sharer: sharing again extends your own, never someone else's.
-    let existing = sqlx::query(concat!(
-        "SELECT id FROM shares WHERE tenant = ? AND person = ? AND target = ? AND verb = ? AND by = ? AND ",
-        live!(),
-        ""
-    ))
-    .bind(&t.id)
-    .bind(&person.id)
-    .bind(target)
-    .bind(VERB)
-    .bind(by)
-    .bind(now)
-    .fetch_optional(&app.db)
-    .await
-    .map_err(RpcError::internal)?;
-    let id = match existing {
-        Some(r) => {
-            let id: String = r.get(0);
-            sqlx::query("UPDATE shares SET until = ?, why = ? WHERE id = ?")
-                .bind(until)
-                .bind(&why)
-                .bind(&id)
-                .execute(&app.db)
-                .await
-                .map_err(RpcError::internal)?;
-            id
-        }
-        None => {
-            let id = format!("sh_{}", new_id());
-            sqlx::query(
-                "INSERT INTO shares (id, tenant, person, verb, target, by, why, created_at, until)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(&t.id)
-            .bind(&person.id)
-            .bind(VERB)
-            .bind(target)
-            .bind(by)
-            .bind(&why)
-            .bind(now)
-            .bind(until)
-            .execute(&app.db)
-            .await
-            .map_err(RpcError::internal)?;
-            id
-        }
-    };
+    let id = upsert(app, &t.id, &person.id, VERB, target, by, &why, until, None).await?;
+    if let Some(session) = chat {
+        upsert(app, &t.id, &person.id, CHAT, target, by, &why, until, Some(session)).await?;
+    } else {
+        // Shared again without it: they can no longer ask its agent, through this sharer.
+        sqlx::query(concat!(
+            "UPDATE shares SET ended_at = ?, ended_by = ? WHERE tenant = ? AND person = ? AND target = ? AND verb = ? ",
+            "AND by = ? AND ended_at IS NULL"
+        ))
+        .bind(now)
+        .bind(&sharer)
+        .bind(&t.id)
+        .bind(&person.id)
+        .bind(target)
+        .bind(CHAT)
+        .bind(by)
+        .execute(&app.db)
+        .await
+        .map_err(RpcError::internal)?;
+    }
     let s = by_id(app, &t.id, &id).await.map_err(RpcError::internal)?.ok_or_else(|| RpcError::internal("lost"))?;
     let shared = crate::audit::Entry {
         decision: "allowed".into(),
         subject: sharer.clone(),
         verb: "share".into(),
         target: target.into(),
-        reason: format!("share {id}: opened to person:{handle}{}", until_text(until)),
+        reason: format!(
+            "share {id}: opened to person:{handle}{}{}",
+            if chat.is_some() { ", who may ask its agent through its chat" } else { "" },
+            until_text(until)
+        ),
     };
     app.audit.record(&app.db, &t.id, shared).await.map_err(RpcError::internal)?;
     let e = fleetlayer_protocol::ext::Event {
@@ -310,10 +360,71 @@ pub async fn create(
         at: jiff::Timestamp::now(),
         dedupe_key: None,
         summary: format!("{sharer} opened {target} to person:{handle}"),
-        body: json!({"id": id, "to": target, "with": format!("person:{handle}"), "by": sharer, "until": until}),
+        body: json!({"id": id, "to": target, "with": format!("person:{handle}"), "by": sharer, "until": until, "chat": chat}),
     };
     let _ = crate::route::publish(app, &t.id, e, "fleetlayer shares").await;
     Ok(Shared::Done(s))
+}
+
+/// The live share of `verb` on `target` to `person` by `by`, extended to `until`, or a new one: its ID.
+#[allow(clippy::too_many_arguments)]
+async fn upsert(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    verb: &str,
+    target: &str,
+    by: &str,
+    why: &str,
+    until: Option<i64>,
+    session: Option<&str>,
+) -> Result<String, RpcError> {
+    let now = now_ms();
+    let existing = sqlx::query(concat!(
+        "SELECT id FROM shares WHERE tenant = ? AND person = ? AND target = ? AND verb = ? AND by = ? AND ",
+        live!(),
+        ""
+    ))
+    .bind(tenant)
+    .bind(person)
+    .bind(target)
+    .bind(verb)
+    .bind(by)
+    .bind(now)
+    .fetch_optional(&app.db)
+    .await
+    .map_err(RpcError::internal)?;
+    if let Some(r) = existing {
+        let id: String = r.get(0);
+        sqlx::query("UPDATE shares SET until = ?, why = ?, session = ? WHERE id = ?")
+            .bind(until)
+            .bind(why)
+            .bind(session)
+            .bind(&id)
+            .execute(&app.db)
+            .await
+            .map_err(RpcError::internal)?;
+        return Ok(id);
+    }
+    let id = format!("sh_{}", new_id());
+    sqlx::query(
+        "INSERT INTO shares (id, tenant, person, verb, target, by, why, created_at, until, session)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(tenant)
+    .bind(person)
+    .bind(verb)
+    .bind(target)
+    .bind(by)
+    .bind(why)
+    .bind(now)
+    .bind(until)
+    .bind(session)
+    .execute(&app.db)
+    .await
+    .map_err(RpcError::internal)?;
+    Ok(id)
 }
 
 fn until_text(until: Option<i64>) -> String {
@@ -364,6 +475,22 @@ pub async fn end(app: &App, tenant: &str, actor: Ender<'_>, id: &str) -> Result<
         .execute(&app.db)
         .await
         .map_err(RpcError::internal)?;
+    // Without the page, no asking its agent either.
+    if s.verb == VERB {
+        sqlx::query(concat!(
+            "UPDATE shares SET ended_at = ?, ended_by = ? WHERE tenant = ? AND person = ? AND target = ? AND by = ? ",
+            "AND verb = 'chat' AND ended_at IS NULL"
+        ))
+        .bind(now_ms())
+        .bind(&who)
+        .bind(&t.id)
+        .bind(&s.person)
+        .bind(&s.target)
+        .bind(&s.by)
+        .execute(&app.db)
+        .await
+        .map_err(RpcError::internal)?;
+    }
     let handle = t.handles.get(&s.person).map_or_else(|| s.person.clone(), |h| format!("person:{h}"));
     let entry = crate::audit::Entry {
         decision: "allowed".into(),
@@ -420,10 +547,16 @@ pub async fn json_of(app: &App, tenant: &Tenant, s: &Share) -> Value {
     })
 }
 
+/// The shares to show, one per person and sharer: each `read` share, with `chat` when the same sharer also let them
+/// ask the page's agent.
 async fn list_json(app: &App, tenant: &Tenant, shares: &[Share]) -> Vec<Value> {
     let mut out = vec![];
-    for s in shares {
-        out.push(json_of(app, tenant, s).await);
+    for s in shares.iter().filter(|s| s.verb == VERB) {
+        let mut v = json_of(app, tenant, s).await;
+        let chat =
+            shares.iter().any(|c| c.verb == CHAT && c.person == s.person && c.target == s.target && c.by == s.by);
+        v["chat"] = json!(chat);
+        out.push(v);
     }
     out
 }
@@ -456,7 +589,9 @@ pub async fn from_session(
     match req.action.as_str() {
         "add" => {
             let until = parse_until(req.until.as_deref())?;
-            match create(app, tenant, &who, with()?, &req.to, until, req.justification.as_deref()).await? {
+            // An agent's chat share is for its own session, the page's agent.
+            let chat = req.chat.then_some(who.as_str());
+            match create(app, tenant, &who, with()?, &req.to, until, req.justification.as_deref(), chat).await? {
                 Shared::Done(s) => Ok(json!({"share": json_of(app, t, &s).await})),
                 Shared::Pending(id, reason) => Ok(json!({"pending": id, "reason": reason})),
             }
@@ -505,7 +640,7 @@ async fn acting(
 }
 
 /// The name of the request's speak token, if it has one.
-async fn speak_token(app: &App, headers: &HeaderMap) -> Result<Option<String>, (StatusCode, String)> {
+pub(crate) async fn speak_token(app: &App, headers: &HeaderMap) -> Result<Option<String>, (StatusCode, String)> {
     let Some(token) =
         headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
     else {
@@ -574,6 +709,12 @@ pub struct PostShare {
     until: Option<String>,
     #[serde(default)]
     why: Option<String>,
+    /// They may also ask the page's agent for changes, through its chat ([`chat_opens`]).
+    #[serde(default)]
+    chat: bool,
+    /// With `chat`: the page's session (`<tab>@<node>`), the only one the share lets them ask.
+    #[serde(default)]
+    session: Option<String>,
 }
 
 fn parse_until(u: Option<&str>) -> Result<Option<i64>, RpcError> {
@@ -591,7 +732,11 @@ fn parse_until(u: Option<&str>) -> Result<Option<i64>, RpcError> {
 pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<PostShare>) -> ApiResult {
     let (tenant, _who, person) = acting(&app, &headers, "shares a page", &b.to).await?;
     let until = parse_until(b.until.as_deref()).map_err(status)?;
-    match create(&app, &tenant, &person, &b.with, &b.to, until, b.why.as_deref()).await.map_err(status)? {
+    if b.chat && b.session.is_none() {
+        return Err((StatusCode::BAD_REQUEST, "a chat share names the page's session: session: <tab>@<node>".into()));
+    }
+    let chat = if b.chat { b.session.as_deref() } else { None };
+    match create(&app, &tenant, &person, &b.with, &b.to, until, b.why.as_deref(), chat).await.map_err(status)? {
         Shared::Done(s) => {
             let fleet = tenant_of(&app, &tenant).await?;
             Ok(Json(json!({"share": json_of(&app, fleet.tenant(&tenant).expect("checked"), &s).await})))
@@ -719,13 +864,14 @@ mod tests {
     async fn a_share_opens_one_page_to_one_person_for_reading() {
         let (app, nathan, _) = example().await;
         assert!(!reads(&app, "person:david", PAGE).await);
-        let s = done(create(&app, "default", &nathan, "david", PAGE, None, Some("the QA results")).await.unwrap());
+        let s =
+            done(create(&app, "default", &nathan, "david", PAGE, None, Some("the QA results"), None).await.unwrap());
         assert!(reads(&app, "person:david", PAGE).await);
         assert!(!reads(&app, "person:david", "page:nathan/*").await, "the space list stays closed");
         assert!(!reads(&app, "person:david", "page:nathan/2026-12-02-other").await);
         assert!(crate::authz::check(&app, "default", "person:david", "write", PAGE).await.is_err());
         // Sharing again extends the same share.
-        let again = done(create(&app, "default", &nathan, "@david", PAGE, None, None).await.unwrap());
+        let again = done(create(&app, "default", &nathan, "@david", PAGE, None, None, None).await.unwrap());
         assert_eq!(again.id, s.id);
         let log: Vec<String> = sqlx::query_scalar("SELECT reason FROM audit_log WHERE verb = 'share' ORDER BY seq")
             .fetch_all(&app.db)
@@ -741,7 +887,7 @@ mod tests {
     #[tokio::test]
     async fn a_deny_rule_beats_a_share() {
         let (app, nathan, _) = example().await;
-        done(create(&app, "default", &nathan, "david", PAGE, None, None).await.unwrap());
+        done(create(&app, "default", &nathan, "david", PAGE, None, None, None).await.unwrap());
         let denied = format!("{POLICY}deny:\n  - {{ who: person:david, can: read, to: \"page:nathan/*\" }}\n");
         crate::authz::store(&app.db, "default", &denied).await.unwrap();
         assert!(!reads(&app, "person:david", PAGE).await);
@@ -751,7 +897,7 @@ mod tests {
     #[tokio::test]
     async fn a_share_ends_with_its_sharers_right_and_its_expiry() {
         let (app, nathan, _) = example().await;
-        let s = done(create(&app, "default", &nathan, "david", PAGE, None, None).await.unwrap());
+        let s = done(create(&app, "default", &nathan, "david", PAGE, None, None, None).await.unwrap());
         crate::authz::store(&app.db, "default", "version: 2\ndefault: deny\nask: []\n").await.unwrap();
         assert!(!reads(&app, "person:david", PAGE).await, "Nathan no longer owns the space");
         crate::authz::store(&app.db, "default", POLICY).await.unwrap();
@@ -769,12 +915,15 @@ mod tests {
     #[tokio::test]
     async fn what_can_and_cant_be_shared() {
         let (app, nathan, david) = example().await;
-        assert!(create(&app, "default", &nathan, "david", "service:hub", None, None).await.is_err());
-        assert!(create(&app, "default", &nathan, "nobody", PAGE, None, None).await.is_err());
-        assert!(create(&app, "default", &nathan, "nathan", PAGE, None, None).await.is_err());
-        assert!(create(&app, "default", &david, "nathan", PAGE, None, None).await.is_err(), "David doesn't own it");
+        assert!(create(&app, "default", &nathan, "david", "service:hub", None, None, None).await.is_err());
+        assert!(create(&app, "default", &nathan, "nobody", PAGE, None, None, None).await.is_err());
+        assert!(create(&app, "default", &nathan, "nathan", PAGE, None, None, None).await.is_err());
+        assert!(
+            create(&app, "default", &david, "nathan", PAGE, None, None, None).await.is_err(),
+            "David doesn't own it"
+        );
         let past = now_ms() - 1000;
-        assert!(create(&app, "default", &nathan, "david", PAGE, Some(past), None).await.is_err());
+        assert!(create(&app, "default", &nathan, "david", PAGE, Some(past), None, None).await.is_err());
     }
 
     /// An agent shares under its policy: Fleetlayer's default `ask:` rules put it to its person first, and a policy
@@ -787,12 +936,13 @@ mod tests {
         let rule = "allow:\n  - { who: qa@laptop, can: [write, share], to: \"page:nathan/*\" }\n";
         let asking = format!("version: 2\ndefault: deny\nowners:\n  \"page:nathan/*\": person:nathan\n{rule}");
         crate::authz::store(&app.db, "default", &asking).await.unwrap();
-        match create(&app, "default", "qa@laptop", "david", PAGE, None, Some("for David's review")).await.unwrap() {
+        match create(&app, "default", "qa@laptop", "david", PAGE, None, Some("for David's review"), None).await.unwrap()
+        {
             Shared::Pending(_, _) => {}
             Shared::Done(_) => panic!("the default asks the person first"),
         }
         crate::authz::store(&app.db, "default", &format!("{POLICY}{rule}")).await.unwrap();
-        let s = done(create(&app, "default", "qa@laptop", "david", PAGE, None, None).await.unwrap());
+        let s = done(create(&app, "default", "qa@laptop", "david", PAGE, None, None, None).await.unwrap());
         assert_eq!(s.by, "qa@laptop");
         assert!(reads(&app, "person:david", PAGE).await);
         let v = from_session(
@@ -806,6 +956,7 @@ mod tests {
                 until: None,
                 caller: "qa".into(),
                 justification: None,
+                chat: false,
             },
         )
         .await
@@ -819,7 +970,7 @@ mod tests {
     #[tokio::test]
     async fn only_lists_and_removal_beat_a_share() {
         let (app, nathan, _) = example().await;
-        done(create(&app, "default", &nathan, "david", PAGE, None, None).await.unwrap());
+        done(create(&app, "default", &nathan, "david", PAGE, None, None, None).await.unwrap());
         let only = format!("{POLICY}only:\n  - {{ who: person:david, can: read, to: \"page:david/*\" }}\n");
         crate::authz::store(&app.db, "default", &only).await.unwrap();
         assert!(!reads(&app, "person:david", PAGE).await);
@@ -836,8 +987,8 @@ mod tests {
     async fn no_resharing_and_only_the_right_people_end_a_share() {
         let (app, nathan, david) = example().await;
         let carol = join(&app, "carol", "member").await;
-        let s = done(create(&app, "default", &nathan, "david", PAGE, None, None).await.unwrap());
-        assert!(create(&app, "default", &david, "carol", PAGE, None, None).await.is_err());
+        let s = done(create(&app, "default", &nathan, "david", PAGE, None, None, None).await.unwrap());
+        assert!(create(&app, "default", &david, "carol", PAGE, None, None, None).await.is_err());
         assert!(!reads(&app, "person:carol", PAGE).await);
         assert!(end(&app, "default", Ender::Member(&carol), &s.id).await.is_err());
         assert!(reads(&app, "person:david", PAGE).await);
@@ -853,9 +1004,9 @@ mod tests {
         people::agent_admit(&app.db, "default", "qa@laptop", "admin").await.unwrap();
         let rule = "allow:\n  - { who: qa@laptop, can: share, to: \"page:nathan/*\" }\n";
         crate::authz::store(&app.db, "default", &format!("{POLICY}{rule}")).await.unwrap();
-        let mine = done(create(&app, "default", &nathan, "david", PAGE, None, None).await.unwrap());
+        let mine = done(create(&app, "default", &nathan, "david", PAGE, None, None, None).await.unwrap());
         let soon = now_ms() + 60_000;
-        let its = done(create(&app, "default", "qa@laptop", "david", PAGE, Some(soon), None).await.unwrap());
+        let its = done(create(&app, "default", "qa@laptop", "david", PAGE, Some(soon), None, None).await.unwrap());
         assert_ne!(mine.id, its.id);
         assert_eq!(by_id(&app, "default", &mine.id).await.unwrap().unwrap().until, None);
         sqlx::query("UPDATE shares SET until = ? WHERE id = ?")
@@ -877,10 +1028,13 @@ mod tests {
             "{POLICY}roles:\n  ops: {{ who: qa@laptop, activation: window, longest: 1h }}\nallow:\n  - {{ who: qa@laptop, can: share, to: \"page:nathan/*\" }}\n"
         );
         crate::authz::store(&app.db, "default", &policy).await.unwrap();
-        assert!(create(&app, "default", "qa@laptop", "david", PAGE, None, None).await.is_err(), "its window is shut");
+        assert!(
+            create(&app, "default", "qa@laptop", "david", PAGE, None, None, None).await.is_err(),
+            "its window is shut"
+        );
         let p = app.authz.policy(&app.db, "default").await.unwrap().unwrap();
         crate::windows::open_now(&app.db, "default", &p, "ops", "1h", "person:nathan").await.unwrap();
-        done(create(&app, "default", "qa@laptop", "david", PAGE, None, None).await.unwrap());
+        done(create(&app, "default", "qa@laptop", "david", PAGE, None, None, None).await.unwrap());
         assert!(reads(&app, "person:david", PAGE).await);
         crate::windows::deactivate_db(&app.db, "default", "ops", "person:nathan").await.unwrap();
         assert!(!reads(&app, "person:david", PAGE).await, "the window closed");
@@ -919,7 +1073,8 @@ mod tests {
             }
             h
         };
-        let body = || PostShare { to: PAGE.into(), with: "david".into(), until: None, why: None };
+        let body =
+            || PostShare { to: PAGE.into(), with: "david".into(), until: None, why: None, chat: false, session: None };
         let e = post(State(app.clone()), headers(&delegate, Some(&nathan)), Json(body())).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN);
         let made = post(State(app.clone()), headers(&speak, Some(&nathan)), Json(body())).await.unwrap();

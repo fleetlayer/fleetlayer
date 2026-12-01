@@ -1079,6 +1079,10 @@ async fn chat_context(
     r: &mut Rendered,
 ) -> String {
     let (Some(chat), Some(person)) = (&app.chat, &v.person) else { return String::new() };
+    // No chat, on purpose: nothing to say about it.
+    if r.front.chat_off {
+        return String::new();
+    }
     let Some(s) = chat.claimed(space, folder, &r.front) else {
         let problem = match (r.front.session.is_some(), r.kind) {
             (true, _) => "The frontmatter's session isn't <tab>@<node>, so this page has no chat.",
@@ -1108,9 +1112,8 @@ async fn chat_context(
             return String::new();
         }
     }
-    if !chat.may_attach(&app.auth, person, &s.address).await.unwrap_or(false) {
-        return String::new();
-    }
+    // Anyone who reads the page sees its chat and can tag people in it; asking the agent is checked when they send
+    // (`canAsk` in the chat's state).
     let Some(sid) = auth::session_id(headers) else { return String::new() };
     let quotes = r.kind == Kind::Markdown;
     format!(
@@ -1169,6 +1172,14 @@ struct ChatGate<'a> {
     session: chat::PageSession,
     cfg: &'a SpaceConfig,
     rendered: Rendered,
+    /// They may ask the page's agent (`attach` on its session, or a `chat` share). Reading the chat and tagging
+    /// people need only reading the page.
+    can_ask: bool,
+}
+
+/// The refusal for asking the agent without being allowed to.
+fn cant_ask() -> Response {
+    json_error(StatusCode::FORBIDDEN, "you may not talk to this page's session: tag a person with @handle instead")
 }
 
 #[allow(clippy::result_large_err)]
@@ -1201,6 +1212,9 @@ async fn chat_gate<'a>(
         return Err(json_error(StatusCode::NOT_FOUND, "no such page"));
     }
     let rendered = render::page(&cfg.dir, Path::new(folder));
+    if rendered.front.chat_off {
+        return Err(json_error(StatusCode::NOT_FOUND, "this page has no chat"));
+    }
     let Some(session) = chat.claimed(space, folder, &rendered.front) else {
         return Err(json_error(StatusCode::NOT_FOUND, "this page has no chat"));
     };
@@ -1211,12 +1225,20 @@ async fn chat_gate<'a>(
     if !ok {
         return Err(json_error(StatusCode::NOT_FOUND, "this page has no chat"));
     }
-    match chat.may_attach(&app.auth, &person, &session.address).await {
-        Ok(true) => {}
-        Ok(false) => return Err(json_error(StatusCode::FORBIDDEN, "you may not talk to this page's session")),
+    let can_ask = match chat.may_attach(&app.auth, &person, &session.address).await {
+        Ok(true) => true,
+        // Someone the page was shared with may ask its agent when the sharer let them (a `chat` share): the control
+        // plane checks it again when it's said.
+        Ok(false) => chat.chat_shared(&person, space, folder).await,
         Err(_) => return Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "access can't be checked right now")),
-    }
-    Ok(ChatGate { chat, person, session, cfg, rendered })
+    };
+    Ok(ChatGate { chat, person, session, cfg, rendered, can_ask })
+}
+
+/// Whether a reader who may not ask the page's agent sees a message: one they wrote, or one addressed to them.
+fn seen_by_reader(m: &chat::Message, p: &auth::Person) -> bool {
+    let me = p.handle.as_ref().map_or_else(|| p.sub.clone(), |h| format!("person:{h}"));
+    m.from == me || p.handle.as_ref().is_some_and(|h| m.to_people.iter().any(|t| t == h))
 }
 
 fn chat_state(g: &ChatGate, space: &str, folder: &str) -> serde_json::Value {
@@ -1228,8 +1250,11 @@ fn chat_state(g: &ChatGate, space: &str, folder: &str) -> serde_json::Value {
         "session": g.session.address,
         "status": seen.as_ref().map(|s| s.status.clone()).unwrap_or_else(|| "gone".into()),
         "since": seen.as_ref().and_then(|s| s.since.clone()),
-        "canResume": offline && id.is_some(),
-        "messages": g.chat.history(space, folder).iter().map(|m| {
+        "canResume": offline && id.is_some() && g.can_ask,
+        "canAsk": g.can_ask,
+        // Someone who may only read the page sees what they wrote and what was addressed to them, never the page's
+        // conversation with its agent or what's between other people.
+        "messages": g.chat.history(space, folder).iter().filter(|m| g.can_ask || seen_by_reader(m, &g.person)).map(|m| {
             let mut v = m.shown();
             if m.state.is_none() {
                 v["html"] = serde_json::json!(render::chat_html(&m.text));
@@ -1284,6 +1309,12 @@ async fn chat_post(
         // The line said starts with the page's name, so a command can't run; still, it isn't a chat message.
         return json_error(StatusCode::BAD_REQUEST, "a message can't start with / or !");
     }
+    // A message that starts with @handles is for those people: kept here and told to them, never said to the agent,
+    // so reading the page is enough to send it.
+    let to_people = chat::leading_mentions(&text);
+    if to_people.is_empty() && !g.can_ask {
+        return cant_ask();
+    }
     let quote = match m.quote {
         None => None,
         Some(q) => {
@@ -1318,14 +1349,41 @@ async fn chat_post(
         Some(h) => format!("person:{h}"),
         None => g.person.sub.clone(),
     };
+    let page = format!("page:{space}/{folder}");
+    let link = app.base_url.as_ref().map(|b| format!("{b}/{space}/{folder}/"));
+    if !to_people.is_empty() {
+        let told = g.chat.tell(&g.person.sub, None, &to_people, &page, &text, link).await;
+        return match g.chat.note(&space, &folder, from, text, quote, to_people, Some(told)).await {
+            Ok(msg) => axum::Json(serde_json::json!({ "message": msg.shown() })).into_response(),
+            Err(e) => json_error(StatusCode::BAD_REQUEST, &e),
+        };
+    }
+    // Someone mentioned further in: the agent gets the message as always, and they're told too.
+    let others = chat::all_mentions(&text);
     // The page's words are outside data when its space's agent, or whoever pushed it, reads outside input.
     let untrusted = g.cfg.untrusted || g.session.pusher_untrusted;
     match g
         .chat
-        .send(&space, &folder, from, g.person.sub.clone(), g.person.tenant.clone(), &g.session, text, quote, untrusted)
+        .send(
+            &space,
+            &folder,
+            from,
+            g.person.sub.clone(),
+            g.person.tenant.clone(),
+            &g.session,
+            text.clone(),
+            quote,
+            untrusted,
+        )
         .await
     {
-        Ok(msg) => axum::Json(serde_json::json!({ "message": msg.shown() })).into_response(),
+        Ok(msg) => {
+            let mut out = serde_json::json!({ "message": msg.shown() });
+            if !others.is_empty() {
+                out["told"] = g.chat.tell(&g.person.sub, None, &others, &page, &text, link).await;
+            }
+            axum::Json(out).into_response()
+        }
         Err(e) => json_error(StatusCode::BAD_REQUEST, &e),
     }
 }
@@ -1339,6 +1397,9 @@ async fn chat_resume(
         Ok(g) => g,
         Err(r) => return r,
     };
+    if !g.can_ask {
+        return cant_ask();
+    }
     if g.chat.seen(&g.session.address).is_some_and(|s| s.status != "gone") {
         return json_error(StatusCode::CONFLICT, "it's running already");
     }
@@ -1368,6 +1429,9 @@ async fn chat_stop(
         Ok(g) => g,
         Err(r) => return r,
     };
+    if !g.can_ask {
+        return cant_ask();
+    }
     match g.chat.control.interrupt(&g.person.sub, &g.session.address).await {
         Ok(v) => {
             g.chat.stopped(&g.session.address);
@@ -1427,17 +1491,30 @@ pub async fn agent_chat(
         return Err(RpcError::not_here(format!("no page {}/{}", req.space, req.folder)));
     }
     let rendered = render::page(&cfg.dir, Path::new(&req.folder));
+    if rendered.front.chat_off {
+        return Err(RpcError::refused(format!("{}/{} has no chat (chat: off)", req.space, req.folder)));
+    }
     let session = chat.claimed(&req.space, &req.folder, &rendered.front);
     match req.text {
         Some(text) => {
             chat.reply(&req.space, &req.folder, &req.caller, &text, session.as_ref(), req.untrusted)
                 .await
                 .map_err(RpcError::invalid_params)?;
-            Ok(serde_json::json!({ "posted": true }))
+            // An agent that mentions a person (`@nathan, it's ready`) tells them, as this service relaying it.
+            let mentioned = chat::all_mentions(&text);
+            let told = if mentioned.is_empty() || req.untrusted {
+                serde_json::Value::Null
+            } else {
+                let page = format!("page:{}/{}", req.space, req.folder);
+                let link = app.base_url.as_ref().map(|b| format!("{b}/{}/{}/", req.space, req.folder));
+                chat.tell("", Some(&req.caller), &mentioned, &page, &text, link).await
+            };
+            Ok(serde_json::json!({ "posted": true, "told": told }))
         }
+        // Messages between people are counted, never shown to an agent.
         None => Ok(serde_json::json!({
             "session": session.map(|s| s.address),
-            "messages": chat.history(&req.space, &req.folder).iter().map(chat::Message::shown).collect::<Vec<_>>(),
+            "messages": chat.history(&req.space, &req.folder).iter().map(chat::Message::shown_to_agent).collect::<Vec<_>>(),
         })),
     }
 }
@@ -1601,9 +1678,24 @@ async fn check_people_shares(app: &App) {
     let Some(chat) = &app.chat else { return };
     let spaces: Vec<&str> = app.spaces.keys().map(String::as_str).collect();
     let path = format!("/v1/shares/hosted?spaces={}", spaces.join(","));
-    let Ok(v) = chat.control.get_as(&path, "").await else { return };
-    for s in v["shares"].as_array().into_iter().flatten() {
-        let (Some(id), Some(to)) = (s["id"].as_str(), s["to"].as_str()) else { continue };
+    if let Ok(v) = chat.control.get_as(&path, "").await {
+        let list = v["shares"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some((s["id"].as_str()?.to_string(), s["to"].as_str()?.to_string())))
+            .collect();
+        *chat.hosted.lock().unwrap_or_else(|e| e.into_inner()) = list;
+    }
+    sweep_gone_shares(app).await;
+}
+
+/// Ends the shares with people of pages whose folder is gone, from the list [`check_people_shares`] keeps: run every
+/// few seconds, so a folder made again under the same name is never opened to whoever the old one was shared with.
+pub async fn sweep_gone_shares(app: &App) {
+    let Some(chat) = &app.chat else { return };
+    let list = chat.hosted.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for (id, to) in list {
         let Some((space, folder)) = to.strip_prefix("page:").and_then(|t| t.split_once('/')) else { continue };
         let Some(cfg) = app.spaces.get(space) else { continue };
         let gone = space::check(space, cfg).is_ok()
@@ -1611,11 +1703,15 @@ async fn check_people_shares(app: &App) {
         if !gone {
             continue;
         }
+        app.auth.forget(&to).await;
         match chat.control.post_as(&format!("/v1/shares/{id}/end"), "", &serde_json::json!({})).await {
             Ok(_) => tracing::info!("ended share {id} of {to}: its folder is gone"),
-            Err((status, e)) => tracing::warn!("ending share {id} of {to} ({status}): {e}"),
+            Err((status, e)) => {
+                tracing::warn!("ending share {id} of {to} ({status}): {e}");
+                continue;
+            }
         }
-        app.auth.forget(to).await;
+        chat.hosted.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| *i != id);
     }
 }
 
@@ -1668,7 +1764,7 @@ async fn share_get(
 // ------------------------------------------------------------ sharing with people
 
 /// `page:<space>/<folder>`, as a query value.
-fn page_query(space: &str, folder: &str) -> String {
+pub(crate) fn page_query(space: &str, folder: &str) -> String {
     form_urlencoded::byte_serialize(format!("page:{space}/{folder}").as_bytes()).collect()
 }
 
@@ -1681,6 +1777,7 @@ fn person_share_json(s: &serde_json::Value) -> serde_json::Value {
         "by": s["by"].as_str().map(|b| b.strip_prefix("person:").unwrap_or(b)),
         "at": s["at"],
         "until": s["until"],
+        "chat": s["chat"].as_bool().unwrap_or(false),
     })
 }
 
@@ -1725,6 +1822,9 @@ struct PersonShareIn {
     /// Days until the share ends; never when absent.
     #[serde(default)]
     days: Option<u32>,
+    /// They may also ask the page's agent for changes through its chat.
+    #[serde(default)]
+    chat: bool,
 }
 
 /// The control plane, when sharing with people is set up (`control:`).
@@ -1762,7 +1862,19 @@ async fn people_add(
         "to": format!("page:{space}/{folder}"),
         "with": with,
         "why": format!("Share {space}/{folder} with {with}"),
+        "chat": m.chat,
     });
+    // A chat share is for this page's agent, the session it names now.
+    if m.chat {
+        let session = app.spaces.get(&space).and_then(|cfg| {
+            let front = render::page(&cfg.dir, Path::new(&folder)).front;
+            if front.chat_off { None } else { app.chat.as_ref().and_then(|c| c.claimed(&space, &folder, &front)) }
+        });
+        match session {
+            Some(s) => body["session"] = serde_json::json!(s.address),
+            None => return json_error(StatusCode::BAD_REQUEST, "this page has no agent to ask"),
+        }
+    }
     if let Some(d) = m.days {
         let until = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(i64::from(d) * 86_400);
         body["until"] = serde_json::json!(until.to_string());
@@ -1775,6 +1887,12 @@ async fn people_add(
                 out["message"] = serde_json::json!(v["reason"].as_str().unwrap_or("It waits for approval."));
             } else {
                 out["added"] = person_share_json(&v["share"]);
+                if let (Some(id), Some(chat)) = (v["share"]["id"].as_str(), app.chat.as_ref()) {
+                    chat.hosted
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((id.to_string(), format!("page:{space}/{folder}")));
+                }
             }
             axum::Json(out).into_response()
         }
@@ -2797,6 +2915,30 @@ pub(crate) mod tests {
             .route("/v1/sessions/resume", post(rec("resume")))
             .route("/v1/sessions/interrupt", post(rec("interrupt")))
             .route(
+                "/v1/mentions",
+                post({
+                    let s = seen.clone();
+                    move |h: HeaderMap, axum::Json(v): axum::Json<serde_json::Value>| {
+                        let s = s.clone();
+                        async move {
+                            let who = h
+                                .get("fleetlayer-person")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string();
+                            let results: Vec<_> = v["to"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|t| serde_json::json!({"handle": t, "told": true}))
+                                .collect();
+                            s.lock().unwrap().push(("mentions".into(), who, v));
+                            axum::Json(serde_json::json!({ "results": results }))
+                        }
+                    }
+                }),
+            )
+            .route(
                 "/v1/fleet",
                 axum::routing::get(|| async {
                     axum::Json(serde_json::json!({"sessions": [
@@ -2868,7 +3010,14 @@ pub(crate) mod tests {
                 person: Some(auth::Person {
                     sub: sub.into(),
                     tenant: "home".into(),
-                    handle: Some(if sub == "p_1" { "alice" } else { "bob" }.into()),
+                    handle: Some(
+                        match sub {
+                            "p_1" => "alice",
+                            "p_3" => "carol",
+                            _ => "bob",
+                        }
+                        .into(),
+                    ),
                     name: None,
                     sid: None,
                 }),
@@ -2912,7 +3061,7 @@ pub(crate) mod tests {
     const CHAT_PAGE: &str = "---\nsession: review@agents\n---\n# QA round\n\nWhat it shows.\n\n## The answers\n\nToday every **MFA** method is good.\n";
 
     #[tokio::test]
-    async fn a_page_offers_its_chat_only_to_people_who_may_attach_to_its_session() {
+    async fn a_page_offers_its_chat_to_its_readers_and_asking_its_agent_only_to_those_who_may() {
         let (app, _d, _) = chat_app(CHAT_PAGE).await;
         let alice = person(&app, "p_1").await;
         let b = body(get(&app, "/personal/2026-11-27-qa/", Some(&alice)).await).await;
@@ -2922,11 +3071,88 @@ pub(crate) mod tests {
         assert!(b.contains(r#"data-src=""#));
         let bob = person(&app, "p_2").await;
         let b = body(get(&app, "/personal/2026-11-27-qa/", Some(&bob)).await).await;
-        assert!(!b.contains("data-chat="), "bob may read the page but not attach to its session");
-        assert_eq!(get(&app, "/_/chat/personal/2026-11-27-qa", Some(&bob)).await.status(), StatusCode::FORBIDDEN);
+        assert!(b.contains("data-chat="), "bob reads the page, so he sees its chat");
+        let state = json(get(&app, "/_/chat/personal/2026-11-27-qa", Some(&bob)).await).await;
+        assert_eq!(state["canAsk"], false, "but he may not attach to its session");
+        let tok = chat_token(&bob);
+        let r = post_chat(
+            &app,
+            &bob,
+            Some(&tok),
+            Some("https://pages.example"),
+            serde_json::json!({"text": "change the title"}),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
         // The login key reads everything but isn't a person: no chat.
         let key = signed_in(&app).await;
         assert!(!body(get(&app, "/personal/2026-11-27-qa/", Some(&key)).await).await.contains("data-chat="));
+    }
+
+    /// A message that starts with @handles is for those people: kept in the chat and told to them, never said to the
+    /// agent, so a reader who may not ask the agent can still send it. An agent sees only that there was one.
+    #[tokio::test]
+    async fn a_message_to_people_is_told_to_them_and_never_said_to_the_agent() {
+        let (app, _d, seen) = chat_app(CHAT_PAGE).await;
+        let bob = person(&app, "p_2").await;
+        let tok = chat_token(&bob);
+        let r = post_chat(
+            &app,
+            &bob,
+            Some(&tok),
+            Some("https://pages.example"),
+            serde_json::json!({"text": "@alice can you look at this?"}),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let out = json(r).await;
+        assert_eq!(out["message"]["toPeople"][0], "alice");
+        assert_eq!(out["message"]["told"][0]["told"], true);
+        let seen = seen.lock().unwrap().clone();
+        assert!(!seen.iter().any(|(p, ..)| p == "say"), "never said to the session");
+        let m = seen.iter().find(|(p, ..)| p == "mentions").expect("told");
+        assert_eq!(
+            (m.1.as_str(), &m.2["to"][0], &m.2["where"]),
+            ("p_2", &serde_json::json!("alice"), &serde_json::json!("page:personal/2026-11-27-qa"))
+        );
+        let req = fleetlayer_protocol::link::PagesChatServe {
+            space: "personal".into(),
+            folder: "2026-11-27-qa".into(),
+            caller: "review@agents".into(),
+            text: None,
+            untrusted: false,
+        };
+        let h = agent_chat(&app, req).await.unwrap();
+        assert_eq!(h["messages"][0]["betweenPeople"], true);
+        // A reader who may not ask the agent sees what they wrote or what's addressed to them, nothing else.
+        let carol = person(&app, "p_3").await;
+        let seen = json(get(&app, "/_/chat/personal/2026-11-27-qa", Some(&carol)).await).await;
+        assert_eq!(seen["messages"].as_array().unwrap().len(), 0, "{seen}");
+        let seen = json(get(&app, "/_/chat/personal/2026-11-27-qa", Some(&bob)).await).await;
+        assert_eq!(seen["messages"].as_array().unwrap().len(), 1, "bob wrote it");
+        assert!(!h["messages"][0]["text"].as_str().unwrap().contains("alice"), "{h}");
+    }
+
+    #[test]
+    fn mentions_at_the_start_address_a_message() {
+        assert_eq!(chat::leading_mentions("@david, @sam: both of you"), ["david", "sam"]);
+        assert!(chat::leading_mentions("ask @david first").is_empty());
+        assert_eq!(chat::all_mentions("ask @david, not david@example.com"), ["david"]);
+    }
+
+    #[tokio::test]
+    async fn a_page_with_chat_off_has_no_chat_and_no_problem_about_it() {
+        let (app, _d, _) = chat_app("---\nchat: off\n---\n# Q\n\nS.\n").await;
+        let alice = person(&app, "p_1").await;
+        let b = body(get(&app, "/personal/2026-11-27-qa/", Some(&alice)).await).await;
+        assert!(!b.contains("data-chat=") && !b.contains("Nobody can chat"), "{b}");
+        let tok = chat_token(&alice);
+        let r =
+            post_chat(&app, &alice, Some(&tok), Some("https://pages.example"), serde_json::json!({"text": "hi"})).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "no chat means no posts either");
+        let (app, _d, _) = chat_app("# Q\n\nS.\n").await;
+        let alice = person(&app, "p_1").await;
+        assert!(body(get(&app, "/personal/2026-11-27-qa/", Some(&alice)).await).await.contains("Nobody can chat"));
     }
 
     #[tokio::test]
@@ -3069,8 +3295,10 @@ pub(crate) mod tests {
         let (app, _d, _) = chat_app_with(&triage, true, vec!["*@triage".into()]).await;
         let alice = person(&app, "p_1").await;
         let b = body(get(&app, "/personal/2026-11-27-qa/", Some(&alice)).await).await;
-        assert!(!b.contains("data-chat="), "alice may not attach to inbox@triage");
-        assert!(!b.contains("may not speak to"), "it's believed: the list names it");
+        // Alice may not attach to inbox@triage: she sees its chat (to tag people) but may not ask it.
+        assert!(b.contains("data-chat="), "it's believed: the list names it");
+        assert!(!b.contains("may not speak to"));
+        assert_eq!(json(get(&app, "/_/chat/personal/2026-11-27-qa", Some(&alice)).await).await["canAsk"], false);
         let (app, _d, _) = chat_app_with(CHAT_PAGE, false, vec!["*@triage".into()]).await;
         let alice = person(&app, "p_1").await;
         let b = body(get(&app, "/personal/2026-11-27-qa/", Some(&alice)).await).await;

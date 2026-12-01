@@ -281,7 +281,8 @@
       // Stop is the person's Esc: only while it works.
       stopBtn.hidden = s !== "working";
       stopBtn.disabled = stopping;
-      box.placeholder = s === "gone" ? (state.canResume ? "Sends once it's resumed" : "Sends once it's running again") : `Message ${session}`;
+      box.placeholder = state.canAsk === false ? "Tag someone with @handle to message them"
+        : s === "gone" ? (state.canResume ? "Sends once it's resumed" : "Sends once it's running again") : `Message ${session}`;
     }
 
     function quoteEl(q) {
@@ -310,6 +311,7 @@
         meta.append(el("b", "", person ? (m.from === me ? "You" : m.from.replace(/^person:/, "")) : m.from));
         meta.append(el("span", "", d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })));
         if (m.otherAgent) meta.append(el("span", "msg-other", "not this page's agent"));
+        if (m.toPeople && m.toPeople.length) meta.append(el("span", "msg-other", `to ${m.toPeople.join(", ")}`));
         if (m.outside) meta.append(el("span", "msg-other", "outside data"));
         box_.append(meta);
         if (m.quote) box_.append(quoteEl(m.quote));
@@ -319,6 +321,7 @@
         box_.append(bubble);
         if (m.state === "waiting") box_.append(el("span", "msg-state wait", "Waiting to send"));
         if (m.state === "failed") box_.append(el("span", "msg-state fail", `Not sent: ${m.error || "refused"}`));
+        if (m.told) box_.append(toldEl(m.told));
         msgs.append(box_);
       }
       if (state.status === "gone") {
@@ -339,6 +342,39 @@
       if (atBottom || isOpen()) msgs.scrollTop = msgs.scrollHeight;
       if (!isOpen() && seenAgent >= 0 && agentCount() > seenAgent) unread.hidden = false;
       if (isOpen()) seenAgent = agentCount();
+    }
+
+    // What became of telling the people a message mentions, with "Share it with …" for someone who can't see the page.
+    function toldEl(told) {
+      const line = el("div", "msg-told");
+      if (!Array.isArray(told)) {
+        line.append(el("span", "msg-state fail", `Not told: ${told.error || "the control plane didn't answer"}`));
+        return line;
+      }
+      for (const r of told) {
+        const who = r.name || r.handle;
+        if (r.told) { line.append(el("span", "msg-state", `Told ${who}`)); continue; }
+        line.append(el("span", "msg-state fail", r.reason || `Not told ${who}`));
+        if (r.shareOffer && document.body.dataset.share) {
+          const b = el("button", "btn btn-sm", `Share it with ${who}`);
+          b.type = "button";
+          b.addEventListener("click", async () => {
+            b.disabled = true;
+            try {
+              const res = await fetch(`/_/share/${document.body.dataset.share}/people`, {
+                method: "POST",
+                credentials: "same-origin",
+                headers: { "Content-Type": "application/json", "X-Pages-Share": document.body.dataset.shareToken },
+                body: JSON.stringify({ with: r.handle }),
+              });
+              const v = await res.json().catch(() => ({}));
+              b.textContent = res.ok ? (v.pending ? "Waiting for approval" : `Shared with ${who}`) : (v.error || "Couldn't share it");
+            } catch (_) { b.textContent = "Couldn't share it"; b.disabled = false; }
+          });
+          line.append(b);
+        }
+      }
+      return line;
     }
 
     async function load() {
@@ -366,6 +402,7 @@
     async function send(text, quote) {
       errorLine.hidden = true;
       const v = await post(api, { text, quote: quote || undefined });
+      if (v.told && !v.message.told) v.message.told = v.told;
       state.messages.push(v.message);
       render();
     }
@@ -612,6 +649,7 @@
             <option value="">No end</option><option value="1">A day</option><option value="7">A week</option><option value="30">30 days</option>
           </select>
           <button class="btn btn-primary person-share" type="submit">Share</button>
+          <label class="check person-chat-row"><input type="checkbox" class="person-chat"> Can ask this page's agent for changes: it acts with your agent's access</label>
         </form>
         <datalist id="share-people-list"></datalist>
         <ul class="person-list"></ul>
@@ -697,7 +735,7 @@
     }
     function renderPeople() {
       if (!withPeople) return;
-      handle.disabled = personDays.disabled = personShare.disabled = peopleBusy || !people.mayShare;
+      handle.disabled = personDays.disabled = personShare.disabled = q(".person-chat").disabled = peopleBusy || !people.mayShare;
       personDenied.hidden = people.mayShare || !!people.error || people.shares.length > 0;
       personList.replaceChildren(...people.shares.map((s) => {
         const li = el("li", "person-item");
@@ -709,6 +747,7 @@
         if (s.name && s.handle) bits.push(s.handle);
         if (s.by) bits.push(`by ${s.by}`);
         if (s.until) bits.push(`until ${day(s.until)}`);
+        if (s.chat) bits.push("can ask its agent");
         meta.textContent = bits.join(" · ");
         who.append(name, meta);
         li.append(who);
@@ -826,7 +865,9 @@
       const who = handle.value.trim();
       if (!who) { handle.focus(); return; }
       sent.hidden = true;
-      const data = await peopleCall("/people", personDays.value ? { with: who, days: Number(personDays.value) } : { with: who });
+      const body = { with: who, chat: q(".person-chat").checked };
+      if (personDays.value) body.days = Number(personDays.value);
+      const data = await peopleCall("/people", body);
       if (!data) return;
       handle.value = "";
       if (data.pending) { failPeople(data.message || "It waits for approval."); return; }

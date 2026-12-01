@@ -609,6 +609,7 @@ impl Handler for FromNode {
                 if let Some(w) = &mut s.start {
                     *w = crate::db::StartWith { cwd: w.cwd.take(), harness: w.harness.take(), ..Default::default() };
                 }
+                crate::mentions::may_subscribe(&s.target, &s.channel)?;
                 crate::authz::check(app, tenant, &s.target, "subscribe", &format!("channel:{}", s.channel)).await?;
                 crate::hooks::subscribe(app, tenant, &s).await
             }
@@ -624,6 +625,7 @@ impl Handler for FromNode {
                 if w.target.starts_with("plugin:") {
                     return Err(RpcError::refused("a plugin subscribes to channels; watches are for sessions"));
                 }
+                crate::mentions::may_subscribe(&w.target, &w.channel)?;
                 crate::authz::check(app, tenant, &w.target, "subscribe", &format!("channel:{}", w.channel)).await?;
                 crate::watches::add(app, tenant, &w).await
             }

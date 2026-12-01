@@ -632,7 +632,7 @@ mark.q { background: color-mix(in oklch, var(--color-accent) 22%, transparent); 
 .link-row .input { min-width: 0; flex: 1; font-size: var(--text-sm); }
 .share-actions { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
 .share-people:not([hidden]) + .share-link { border-top: 1px solid var(--color-rule); padding-top: var(--space-md); }
-.person-add { display: flex; gap: var(--space-2xs); }
+.person-add { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
 .person-add .person-handle { min-width: 0; flex: 1; }
 .person-list { display: grid; gap: var(--space-2xs); margin: 0; padding: 0; list-style: none; }
 .person-list:empty { display: none; }
@@ -650,3 +650,11 @@ mark.q { background: color-mix(in oklch, var(--color-accent) 22%, transparent); 
 
 /* a shared page, on the public site: no app bar */
 body.shared main.wrap { padding-top: var(--space-lg); padding-bottom: var(--space-xl); }
+
+/* The Share pane's "can ask this page's agent" tick, on a line of its own under the form. */
+.person-add .person-chat-row { flex-basis: 100%; display: flex; gap: 8px; align-items: flex-start; font-size: 13px;
+  color: var(--color-ink-2); line-height: 1.4; }
+.person-add .person-chat-row input { margin-top: 2px; }
+
+/* Under a chat message that mentions people: who was told, and "Share it with …". */
+.msg-told { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
