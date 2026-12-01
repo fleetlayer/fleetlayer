@@ -3,16 +3,17 @@
 #   docker build -f deploy/Dockerfile --build-arg FLEETLAYER_COMMIT=$(git rev-parse HEAD) -t fleetlayer-control .
 
 FROM rust:1.99.1-bookworm AS build
-# The commit it's built from (`--build-arg FLEETLAYER_COMMIT=$(git rev-parse HEAD)`), reported by `--version` and
-# `/version`; without it the build says `unknown`.
+# The commit it's built from, reported by `--version`, `/healthz` and `/version`: the build arg when given, else the
+# context's own (a `git archive` of a commit carries it in crates/fleetlayer-protocol/COMMIT; a clone, in .git).
 ARG FLEETLAYER_COMMIT=
-ENV FLEETLAYER_COMMIT=$FLEETLAYER_COMMIT
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=fleetlayer-control-target,target=/src/target \
-    cargo build --release --locked -p fleetlayer-control \
-    && cp target/release/fleetlayer-control /fleetlayer-control
+    export FLEETLAYER_COMMIT="${FLEETLAYER_COMMIT:-$(git -C /src rev-parse HEAD 2>/dev/null || true)}" \
+    && cargo build --release --locked -p fleetlayer-control \
+    && cp target/release/fleetlayer-control /fleetlayer-control \
+    && /fleetlayer-control --version
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /fleetlayer-control /usr/local/bin/fleetlayer-control

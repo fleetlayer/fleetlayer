@@ -52,6 +52,11 @@ Most releases need only the installer or a node's own update. These need more, o
   control plane's `/healthz` and `/version` and the dashboard's `/version` answer it, and `fleetlayer fleet --json`
   gives each node's `commit`. Every push to main also leaves the macOS tarball a release would have as a workflow
   artifact, for a fleet that follows main. ([Releases and updates](releasing.md#which-build-is-running))
+- **Images built from an archive know their commit.** The control plane's image built by `scripts/build-images`
+  reported `"commit": null`: the commit now travels in the source itself (`git archive` writes it), whatever passes or
+  doesn't pass it to the build. And a control plane rolled back past a migration refuses to start with a message that
+  names the database's newest migration and what to do, where it used to crash-loop on sqlx's "migration 55 was
+  previously applied but is missing". ([Releases and updates](releasing.md#which-build-is-running))
 
 ## v0.4.25 (1 December 2026)
 
