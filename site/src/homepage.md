@@ -51,6 +51,18 @@ question or a permission prompt, send a photo, or stop an agent that's gone the 
 agent works wait their turn, and you can still edit or withdraw them. The app is in TestFlight, and invites are open
 to anyone: email hello@fleetlayer.ai. Android coming soon.
 
+## Approve from wherever you are
+
+Your agents keep working on other machines while you're somewhere else. When one needs your yes, for a production
+password, a deploy or the admin window, the request comes to you.
+
+On your Mac, a window shows who's asking, what for and why, and Touch ID approves it. On your phone, the Fleetlayer
+app's Approvals tab does the same with Face ID. The dashboard has it too, and the first answer counts.
+
+Your device signs exactly the request it showed you, with a key that never leaves it and only works with your
+fingerprint or face. An agent can't approve its own request, even one running as you on the same Mac.
+https://fleetlayer.ai/docs/approvals/
+
 ## Safe enough to leave running
 
 Give each agent only what its job needs. Your agent can set the rules up for you, and every rule is optional.
@@ -60,7 +72,7 @@ Give each agent only what its job needs. Your agent can set the rules up for you
 - **Make risky steps wait for your yes.** Access rules decide which agent may message, start or type into which session,
   and an audit log records who did what. https://fleetlayer.ai/docs/access-control/
 - **Secrets stay on your machines.** 1Password items reach only the roles you grant them to, and the control plane
-  never stores them. https://fleetlayer.ai/docs/credentials/
+  never stores them. Mark one "ask each time" and every run that needs it waits for your Touch ID or Face ID. https://fleetlayer.ai/docs/credentials/
 
 ## Keep everything you already use
 

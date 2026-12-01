@@ -203,8 +203,31 @@ const title = "Fleetlayer: manage your AI agents across every machine";
       </div>
     </div>
   </section>
-  <!-- Reserved for when sc-8317 ships: "Approve from wherever you are" (Touch ID on the Mac, Face ID in the app). The
-       copy Nathan approved is in the fleetlayer-1password notes. Don't add it before the release. -->
+  <section class="approve" aria-labelledby="approve-title">
+    <div class="row row--phone">
+      <div class="row__copy">
+        <h2 id="approve-title">Approve from wherever you are</h2>
+        <p>
+          Your agents keep working on other machines while you're somewhere else. When one needs your yes, for a
+          production password, a deploy or the admin window, the request comes to you.
+        </p>
+        <p>
+          On your Mac, a window shows who's asking, what for and why, and Touch ID approves it. On your phone, the
+          Fleetlayer app's Approvals tab does the same with Face ID. The dashboard has it too, and the first answer
+          counts.
+        </p>
+        <p>
+          Your device signs exactly the request it showed you, with a key that never leaves it and only works with your
+          fingerprint or face. An agent can't approve its own request, even one running as you on the same Mac.
+        </p>
+        <p class="section-more"><a href="/docs/approvals/">How approvals work <span aria-hidden="true">→</span></a></p>
+      </div>
+      <div class="row__pic row__pic--phone">
+        <Shot device name="app-approval" width={720} height={1564}
+          alt="An approval request in the Fleetlayer app: who's asking, what for and why, to approve with Face ID." />
+      </div>
+    </div>
+  </section>
 
   <section class="safety" aria-labelledby="safety-title">
     <header class="section-head">
@@ -236,7 +259,7 @@ const title = "Fleetlayer: manage your AI agents across every machine";
             <svg viewBox="0 0 24 24"><path d="M7 11V8a5 5 0 0 1 10 0v3 M5 11h14v9H5z" /></svg>
           </span>
           <h3>Secrets stay on your machines</h3>
-          <p>1Password items reach only the roles you grant them to, and the control plane never stores them.</p>
+          <p>1Password items reach only the roles you grant them to, and the control plane never stores them. Mark one "ask each time" and every run that needs it waits for your Touch ID or Face ID.</p>
         </div>
       </li>
     </ul>

@@ -44,7 +44,8 @@ import Marketing from "../layouts/Marketing.astro";
         <h2>Rules for who may do what, and your yes for the rest</h2>
         <p>
           One policy decides which agent may message, start or type into which session, and which tools it may use.
-          Anything you mark sensitive waits for your approval, with the agent's reason. Every decision goes into an audit
+          Anything you mark sensitive waits for your approval, with the agent's reason, and you can approve it with Touch ID
+          on your Mac or Face ID on your phone. Every decision goes into an audit
           log that shows if anyone altered it.
         </p>
         <p>
@@ -70,7 +71,8 @@ import Marketing from "../layouts/Marketing.astro";
         <h2>Secrets stay on your machines</h2>
         <p>
           Passwords and tokens go only to the machine that needs them, and the control plane never stores them. Each one
-          reaches only the agents you allow, and is hidden from anything that leaves the machine.
+          reaches only the agents you allow, and is hidden from anything that leaves the machine. Mark a 1Password item
+          "ask each time", and every run that needs it waits for your Touch ID or Face ID.
         </p>
         <p><a href="/docs/credentials/">How Fleetlayer keeps secrets</a></p>
       </div>
@@ -100,7 +102,6 @@ import Marketing from "../layouts/Marketing.astro";
       </div>
     </div>
   </section>
-  <!-- Reserved for when sc-8317 ships: approvals with Touch ID on the Mac and Face ID in the app. -->
 
   <section class="p-cta">
     <div class="p-cta__inner">

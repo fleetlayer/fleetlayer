@@ -7,7 +7,7 @@ import { testflight } from "../../site.config.mjs";
 
 <Marketing
   title="The Fleetlayer iPhone app"
-  description="Check in on your agents from your iPhone: see which ones need you, read what they did, and answer them from anywhere."
+  description="Check in on your agents from your iPhone: see which ones need you, read what they did, answer them, and approve their requests with Face ID."
   path="/phone/">
   <section class="p-hero">
     <h1>Check in on your agents from your phone</h1>
@@ -55,6 +55,19 @@ import { testflight } from "../../site.config.mjs";
 
     <div class="row row--phone">
       <div class="row__copy">
+        <h2>Approve requests with Face ID</h2>
+        <p>
+          When an agent needs your yes, for a deploy, a production password or the admin window, the request appears in
+          the Approvals tab with who's asking and why. Face ID approves exactly the request you see.
+        </p>
+      </div>
+      <div class="row__pic row__pic--phone">
+        <Shot device name="app-approval" width={720} height={1564} alt="An approval request in the app, to approve with Face ID." />
+      </div>
+    </div>
+
+    <div class="row row--phone">
+      <div class="row__copy">
         <h2>Built for a patchy connection</h2>
         <p>
           A message you send while an agent is busy waits its turn, and you can still change your mind. The app opens
@@ -89,8 +102,7 @@ import { testflight } from "../../site.config.mjs";
     <div class="p-cta__inner">
       <div>
         <h2>Try the app</h2>
-        <p>Email hello@fleetlayer.ai for a TestFlight invite. Approvals with Face ID, notifications and an Android app are
-          coming next.</p>
+        <p>Email hello@fleetlayer.ai for a TestFlight invite. Notifications and an Android app are coming next.</p>
       </div>
       <a class="btn btn--primary" href={testflight}>Ask for an invite</a>
     </div>

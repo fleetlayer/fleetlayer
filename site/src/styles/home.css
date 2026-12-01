@@ -1231,3 +1231,8 @@ main > section {
   padding-left: var(--space-sm);
   border-left: 2px solid var(--color-rule-2);
 }
+
+/* Approvals: one panel, the approval screen in a phone cropped at the bottom. */
+.approve {
+  padding-block: var(--space-3xl) 0;
+}
