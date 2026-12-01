@@ -8,7 +8,8 @@
 //! GitHub workflow runs also match subscriptions to their commit (`<owner/repo>@<sha>`), besides their branch, so the
 //! session that pushed a commit to a shared branch hears its own results. The runs of each commit are tracked for a
 //! day: a commit subscription ends once none of its runs is pending, and one made after a run completed is sent that
-//! result straight away.
+//! result straight away. Each has a deadline: with no result by then (a delivery GitHub couldn't make and won't
+//! retry), its session is told so and it ends.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -354,6 +355,10 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
         if let Err(e) = db::record_run(&app.db, &tenant, channel, &run, None).await {
             tracing::warn!("recording a workflow run: {e}");
         }
+        // A run starting (a re-run too) gives the commit's subscriptions their whole time again.
+        if let Err(e) = db::extend_commit_deadlines(&app.db, &tenant, channel, &commit).await {
+            tracing::warn!("moving on the deadlines of {commit}: {e}");
+        }
         if endpoint.all_actions
             && let Err(e) = crate::route::publish_matching(&app, &tenant, event, &source, &[commit]).await
         {
@@ -407,10 +412,19 @@ pub fn commit_subject(subject: &str) -> Option<(&str, &str)> {
     (!repo.is_empty() && hex).then_some((repo, sha))
 }
 
-/// Subscribe. A subscription to a commit is sent the results its runs already have, and ends at once when none is
-/// pending; the answer says what it found: `{commit: {subject, pending: [workflow], delivered: [{summary, ok}],
-/// ended}}`.
-pub async fn subscribe(app: &App, tenant: &str, s: &Subscription) -> Result<Value, RpcError> {
+/// How long a commit subscription waits for its results when it doesn't say (`--within`).
+pub const COMMIT_WITHIN_SECS: u64 = 45 * 60;
+/// The longest it may wait: runs are kept a day.
+pub const COMMIT_WITHIN_MAX_SECS: u64 = 24 * 3600;
+/// A subscription made after every run completed still hears a re-run that starts this soon after (`gh run rerun`
+/// then subscribe: GitHub's event for the new attempt may come a moment after).
+pub const RERUN_GRACE_SECS: u64 = 5 * 60;
+
+/// Subscribe. A subscription to a commit is sent the results its runs already have, and lasts `within` seconds
+/// (default [`COMMIT_WITHIN_SECS`]) from the last time one of its runs started; when none is pending it still hears a
+/// re-run for [`RERUN_GRACE_SECS`]. The answer says what it found: `{commit: {subject, pending: [workflow],
+/// delivered: [{summary, ok}], ended: false, waitSecs, rerunGrace}}`.
+pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option<u64>) -> Result<Value, RpcError> {
     let Some((repo, sha)) = s.subject.as_deref().and_then(commit_subject) else {
         db::subscribe(&app.db, tenant, s).await.map_err(RpcError::internal)?;
         return Ok(json!({}));
@@ -425,12 +439,72 @@ pub async fn subscribe(app: &App, tenant: &str, s: &Subscription) -> Result<Valu
             delivered.push(json!({"summary": e.summary, "ok": r.ok, "error": r.error}));
         }
     }
-    let ended = pending.is_empty() && !done.is_empty();
-    if ended {
-        db::unsubscribe(&app.db, tenant, s).await.map_err(RpcError::internal)?;
+    let within = within.unwrap_or(COMMIT_WITHIN_SECS).clamp(60, COMMIT_WITHIN_MAX_SECS);
+    // Every run had completed: it ends quietly after the grace, unless a re-run starts.
+    let rerun_grace = pending.is_empty() && !done.is_empty();
+    let wait = if rerun_grace { RERUN_GRACE_SECS.min(within) } else { within };
+    db::set_commit_deadline(&app.db, tenant, s, db::now_ms() + wait as i64 * 1000, within)
+        .await
+        .map_err(RpcError::internal)?;
+    Ok(json!({"commit": {"subject": format!("{repo}@{sha}"), "pending": pending, "delivered": delivered,
+        "ended": false, "waitSecs": wait, "rerunGrace": rerun_grace}}))
+}
+
+/// Every 30 seconds, end the commit subscriptions past their deadline (see [`expire_commit_subscriptions`]).
+pub async fn run_deadlines(app: Arc<App>) {
+    loop {
+        if let Err(e) = expire_commit_subscriptions(&app, db::now_ms()).await {
+            tracing::warn!("ending commit subscriptions past their deadline: {e}");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
     }
-    Ok(
-        json!({"commit": {"subject": format!("{repo}@{sha}"), "pending": pending, "delivered": delivered, "ended": ended}}),
+}
+
+/// End the commit subscriptions past their deadline at `now` (ms). One whose runs had all completed (it waited only
+/// for a re-run) ends quietly; any other tells its session that no result came, so it checks for itself instead of
+/// waiting on a result that was lost (GitHub doesn't retry a delivery that failed, as during a control-plane
+/// restart). Answers how many were told.
+pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<usize> {
+    let mut told = 0;
+    for (tenant, channel, subject, target, within) in db::take_expired_subscriptions(&app.db, now).await? {
+        let Some((repo, sha)) = commit_subject(&subject) else { continue };
+        let (pending, done) = db::commit_state(&app.db, &tenant, &channel, repo, sha).await?;
+        if (pending.is_empty() && !done.is_empty()) || target.starts_with("plugin:") {
+            continue;
+        }
+        let d = fleetlayer_protocol::link::DeliverRequest {
+            name: String::new(),
+            delivery_id: format!("commit-deadline-{channel}-{subject}-{target}-{now}"),
+            kind: fleetlayer_protocol::ext::DeliveryKind::Message,
+            subkind: Some("subscription.expired".into()),
+            untrusted: false,
+            from: fleetlayer_protocol::ext::From { label: "subscriptions".into(), ..Default::default() },
+            text: deadline_text(&channel, repo, sha, &pending, within),
+            outside_data: false,
+            untrusted_sender: false,
+            queue: true,
+        };
+        match crate::route::deliver(app, &tenant, &target, d).await {
+            Ok(_) => told += 1,
+            Err(e) => tracing::info!(%target, %subject, "a commit subscription's end couldn't be told: {}", e.message),
+        }
+    }
+    Ok(told)
+}
+
+/// What a session hears when its commit subscription ends with results missing.
+fn deadline_text(channel: &str, repo: &str, sha: &str, pending: &[String], within: i64) -> String {
+    let short = &sha[..7];
+    let mins = (within / 60).max(1);
+    let what = if pending.is_empty() {
+        "no runs seen for it at all".to_string()
+    } else {
+        format!("{} still pending as far as Fleetlayer heard", pending.join(", "))
+    };
+    format!(
+        "No {channel} result for {repo}@{short} within {mins} minutes ({what}). A result can be lost (GitHub doesn't \
+         retry a delivery that failed), so check it yourself: gh run list --repo {repo} --commit {sha}. This \
+         subscription has ended; subscribe again (fleetlayer subscribe {channel} --commit {short}) to keep waiting."
     )
 }
 
@@ -1417,7 +1491,7 @@ mod tests {
         #[tokio::test]
         async fn a_commit_subscription_hears_every_run_then_ends() {
             let (app, inbox, ep) = fleet().await;
-            let r = subscribe(&app, "default", &sub("pusher@laptop")).await.unwrap();
+            let r = subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
             assert_eq!(r["commit"]["pending"], json!([]));
             assert_eq!(r["commit"]["ended"], false, "no runs seen yet: it waits");
 
@@ -1459,7 +1533,7 @@ mod tests {
             hook(&app, &ep, "d3", run("Site", 2, "completed", Some("success"))).await;
             assert_eq!(taken(&inbox).await[0].0, "fallback", "nobody had subscribed yet");
 
-            let r = subscribe(&app, "default", &sub("pusher@laptop")).await.unwrap();
+            let r = subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
             assert_eq!(r["commit"]["pending"], json!(["CI"]));
             assert_eq!(r["commit"]["ended"], false);
             assert_eq!(r["commit"]["delivered"][0]["ok"], true);
@@ -1471,13 +1545,92 @@ mod tests {
             hook(&app, &ep, "d4", run("CI", 1, "completed", Some("success"))).await;
             assert_eq!(taken(&inbox).await[0].0, "pusher");
 
-            // Everything finished before this one subscribed: both results now, and it ends at once.
-            let r = subscribe(&app, "default", &sub("late@laptop")).await.unwrap();
-            assert_eq!(r["commit"]["ended"], true);
+            // Everything finished before this one subscribed: both results now, then it waits only for a re-run,
+            // and ends quietly when none starts.
+            let r = subscribe(&app, "default", &sub("late@laptop"), None).await.unwrap();
+            assert_eq!(r["commit"]["rerunGrace"], true);
+            assert_eq!(r["commit"]["waitSecs"], RERUN_GRACE_SECS);
             assert_eq!(r["commit"]["delivered"].as_array().unwrap().len(), 2);
             let got = taken(&inbox).await;
             assert_eq!(got.iter().filter(|(t, _)| t == "late").count(), 2);
+            let later = db::now_ms() + RERUN_GRACE_SECS as i64 * 1000 + 1000;
+            assert_eq!(expire_commit_subscriptions(&app, later).await.unwrap(), 0, "nothing to tell");
+            assert!(taken(&inbox).await.is_empty());
             assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
+        }
+
+        /// A re-run's attempt.
+        fn rerun(workflow: &str, id: i64, attempt: i64, action: &str, conclusion: Option<&str>) -> Value {
+            let mut r = run(workflow, id, action, conclusion);
+            r["workflow_run"]["run_attempt"] = json!(attempt);
+            r
+        }
+
+        /// `gh run rerun`, then subscribe: the re-run's start may reach the control plane after the subscription,
+        /// which then finds only the first attempt's result. It still hears the re-run (sc-8180).
+        #[tokio::test]
+        async fn a_subscription_just_before_a_rerun_starts_hears_it() {
+            let (app, inbox, ep) = fleet().await;
+            hook(&app, &ep, "d1", run("CI", 1, "completed", Some("cancelled"))).await;
+            taken(&inbox).await;
+            let r = subscribe(&app, "default", &sub("pusher@laptop"), Some(20 * 60)).await.unwrap();
+            assert_eq!(r["commit"]["pending"], json!([]));
+            assert_eq!(r["commit"]["rerunGrace"], true);
+            assert!(taken(&inbox).await[0].1.contains("CI cancelled"));
+
+            hook(&app, &ep, "d2", rerun("CI", 1, 2, "requested", None)).await;
+            // The re-run waits its whole time, not only the grace.
+            let past_grace = db::now_ms() + RERUN_GRACE_SECS as i64 * 1000 + 1000;
+            assert_eq!(expire_commit_subscriptions(&app, past_grace).await.unwrap(), 0);
+            assert_eq!(db::subscriptions(&app.db, "default").await.unwrap().len(), 1, "still waiting for attempt 2");
+
+            hook(&app, &ep, "d3", rerun("CI", 1, 2, "completed", Some("success"))).await;
+            let got = taken(&inbox).await;
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].0, "pusher");
+            assert!(got[0].1.contains("CI success"), "{}", got[0].1);
+            assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty(), "attempt 2 completed: ended");
+        }
+
+        /// A result that never comes (its delivery failed while the control plane restarted, and GitHub doesn't
+        /// retry): past its deadline the session is told, with how to check, and the subscription ends (sc-8180).
+        #[tokio::test]
+        async fn a_commit_subscription_with_no_result_by_its_deadline_is_told_and_ends() {
+            let (app, inbox, ep) = fleet().await;
+            let r = subscribe(&app, "default", &sub("pusher@laptop"), Some(17 * 60)).await.unwrap();
+            assert_eq!(r["commit"]["waitSecs"], 17 * 60);
+            hook(&app, &ep, "d1", run("CI", 1, "requested", None)).await;
+            hook(&app, &ep, "d2", run("Site", 2, "requested", None)).await;
+            hook(&app, &ep, "d3", run("Site", 2, "completed", Some("success"))).await;
+            taken(&inbox).await;
+
+            let before = db::now_ms() + 16 * 60 * 1000;
+            assert_eq!(expire_commit_subscriptions(&app, before).await.unwrap(), 0, "not yet");
+            let after = db::now_ms() + 18 * 60 * 1000;
+            assert_eq!(expire_commit_subscriptions(&app, after).await.unwrap(), 1);
+            let got = taken(&inbox).await;
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].0, "pusher");
+            let t = &got[0].1;
+            assert!(
+                t.contains("No ci result for fleetlayer/fleetlayer@1a2b3c4 within 17 minutes (CI still pending"),
+                "{t}"
+            );
+            assert!(t.contains(&format!("gh run list --repo fleetlayer/fleetlayer --commit {SHA}")), "{t}");
+            assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
+            // The lost result, if it comes after all, goes to the fallback as before.
+            hook(&app, &ep, "d4", run("CI", 1, "completed", Some("success"))).await;
+            assert_eq!(taken(&inbox).await[0].0, "fallback");
+
+            // No runs at all: said so, with the default wait.
+            let other = format!("fleetlayer/fleetlayer@{}", "f".repeat(40));
+            let s = Subscription { subject: Some(other), ..sub("pusher@laptop") };
+            let r = subscribe(&app, "default", &s, None).await.unwrap();
+            assert_eq!(r["commit"]["waitSecs"], COMMIT_WITHIN_SECS);
+            let after = db::now_ms() + COMMIT_WITHIN_SECS as i64 * 1000 + 1000;
+            assert_eq!(expire_commit_subscriptions(&app, after).await.unwrap(), 1);
+            let t = &taken(&inbox).await[0].1;
+            assert!(t.contains("within 45 minutes (no runs seen for it at all)"), "{t}");
         }
 
         #[tokio::test]
@@ -1489,8 +1642,8 @@ mod tests {
                 target: "watcher@laptop".into(),
                 start: None,
             };
-            subscribe(&app, "default", &branch).await.unwrap();
-            subscribe(&app, "default", &sub("pusher@laptop")).await.unwrap();
+            subscribe(&app, "default", &branch, None).await.unwrap();
+            subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
             hook(&app, &ep, "d1", run("CI", 1, "completed", Some("success"))).await;
             let mut names: Vec<String> = taken(&inbox).await.into_iter().map(|(t, _)| t).collect();
             names.sort();

@@ -98,6 +98,12 @@ Most releases need only the installer or a node's own update. These need more, o
   error 32)" right after its health check, and undo the move: a step that takes no input (confirming the move) had
   already finished when its empty input was sent. That no longer counts as a failure.
 
+- **A lost CI result no longer leaves an agent waiting.** `fleetlayer subscribe ci --commit` now has a deadline
+  (`--within 20m`; 45 minutes by default, from the last time one of the commit's runs started): when no result has
+  come by then (GitHub doesn't retry a delivery that failed, as during a control-plane restart), the agent is told
+  what's still pending and how to check, and the subscription ends. Subscribing right after `gh run rerun` hears the
+  re-run, where it used to end at once on the first attempt's result. ([CI results](guides/ci-results.md))
+
 ## v0.4.24 (1 December 2026)
 
 - **Approve from your phone or your Mac, with Face ID or Touch ID.** Any request your agents make that waits for you

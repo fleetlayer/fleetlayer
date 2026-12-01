@@ -115,6 +115,9 @@ struct SubscribeArgs {
     /// `{cwd?, harness?}`: the subscription starts its session (`fleetlayer subscribe --start`).
     #[serde(default)]
     start: Option<Value>,
+    /// A commit subscription's wait in seconds (`--within`).
+    #[serde(default)]
+    within: Option<u64>,
 }
 
 impl Local {
@@ -221,7 +224,11 @@ impl Local {
                         };
                         let m = if method == "node/subscribe" { l::method::SUBSCRIBE } else { l::method::UNSUBSCRIBE };
                         let start = if method == "node/subscribe" { s.start.filter(|v| !v.is_null()) } else { None };
-                        (m, json!({"channel": s.channel, "subject": s.subject, "target": target, "start": start}))
+                        (
+                            m,
+                            json!({"channel": s.channel, "subject": s.subject, "target": target, "start": start,
+                            "within": s.within}),
+                        )
                     }
                 };
                 peer.request::<_, Value>(m, &p).await

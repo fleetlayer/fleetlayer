@@ -510,9 +510,14 @@ struct SubscribeArgs {
     #[arg(long)]
     subject: Option<String>,
     /// A commit of the git repository here (default HEAD): its CI results, matched by commit, so a push to a branch
-    /// others push to too (main) reaches only you. Ends by itself once every run of the commit has completed.
+    /// others push to too (main) reaches only you. Ends by itself once every run of the commit has completed, or
+    /// with a message when no result has come within --within.
     #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "REV", conflicts_with = "subject")]
     commit: Option<String>,
+    /// With --commit: how long to wait for its results, from the last time one of its runs started: 20m, 1h (default
+    /// 45m, at most 1d). Past it, you're told no result came (it may have been lost) and the subscription ends.
+    #[arg(long, requires = "commit", value_name = "DURATION")]
+    within: Option<String>,
     /// `<tab>@<node>`. Default: the session this runs in.
     #[arg(long)]
     target: Option<String>,
@@ -1993,8 +1998,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 Value::Null
             };
+            let within = a
+                .within
+                .as_deref()
+                .map(|d| fleetlayer_protocol::mcp::duration_secs(d, "--within"))
+                .transpose()
+                .map_err(|e| anyhow::anyhow!(e))?;
             let args = json!({"channel": a.channel, "subject": subject, "target": a.target, "caller": caller(),
-                "start": start});
+                "start": start, "within": within});
             let v: Value = peer.request(method, &args).await?;
             if cli.json {
                 println!("{v}");
@@ -2622,15 +2633,24 @@ fn commit_report(channel: &str, c: &Value) -> String {
         out.push_str(&format!("Already in ({how}): {}\n", d["summary"].as_str().unwrap_or_default()));
     }
     let pending: Vec<&str> = c["pending"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let wait = c["waitSecs"].as_u64().map(|s| format!("{} minutes", (s / 60).max(1)));
+    let within = wait.as_deref().map(|w| format!(" If none has come within {w}, you're told so.")).unwrap_or_default();
     if !pending.is_empty() {
         out.push_str(&format!(
-            "Pending: {}. Each result arrives as a message when it completes.\n",
+            "Pending: {}. Each result arrives as a message when it completes.{within}\n",
             pending.join(", ")
+        ));
+    } else if c["rerunGrace"].as_bool() == Some(true) {
+        out.push_str(&format!(
+            "Nothing pending now. A re-run that starts in the next {} is heard too; then the subscription ends.\n",
+            wait.as_deref().unwrap_or("few minutes")
         ));
     } else if c["ended"].as_bool() == Some(true) {
         out.push_str("Nothing pending, so the subscription has ended.\n");
     } else if delivered.is_empty() {
-        out.push_str("No runs seen yet for this commit; each result arrives as a message when it completes.\n");
+        out.push_str(&format!(
+            "No runs seen yet for this commit; each result arrives as a message when it completes.{within}\n"
+        ));
     }
     out
 }
@@ -2732,8 +2752,22 @@ mod commit_tests {
             "Subscribed to ci for o/r@1a2b3c4.\nAlready in (sent to you now): Site success on o/r@main 1a2b3c4\n\
              Pending: CI. Each result arrives as a message when it completes.\n"
         );
-        let c = json!({"subject": "o/r@1a2b3c4d5e", "pending": [], "delivered": [], "ended": false});
-        assert!(commit_report("ci", &c).contains("No runs seen yet"));
+        let c = json!({"subject": "o/r@1a2b3c4d5e", "pending": [], "delivered": [], "ended": false, "waitSecs": 1200});
+        assert!(
+            commit_report("ci", &c)
+                .contains("No runs seen yet for this commit; each result arrives as a message when it completes. If none has come within 20 minutes, you're told so.\n"),
+            "{}",
+            commit_report("ci", &c)
+        );
+        let c = json!({"subject": "o/r@1a2b3c4d5e", "pending": [], "ended": false, "waitSecs": 300, "rerunGrace": true,
+            "delivered": [{"summary": "CI cancelled on o/r@main 1a2b3c4", "ok": true}]});
+        assert!(
+            commit_report("ci", &c).ends_with(
+                "Nothing pending now. A re-run that starts in the next 5 minutes is heard too; then the subscription ends.\n"
+            ),
+            "{}",
+            commit_report("ci", &c)
+        );
     }
 }
 

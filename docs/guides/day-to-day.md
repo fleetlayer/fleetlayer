@@ -296,7 +296,8 @@ git push && fleetlayer subscribe ci --commit
 
 With `--commit`, results are matched by the commit (`HEAD` by default), so a push to a branch others push to as well,
 such as `main`, reaches only the session that pushed it. The subscription ends by itself once every run of that commit
-has completed. [CI results](ci-results.md) walks through the whole path.
+has completed, or tells the session when no result has come within 45 minutes (`--within` changes it), so a lost result
+never leaves it waiting. [CI results](ci-results.md) walks through the whole path.
 
 A session that has a branch to itself can subscribe to the branch instead, once:
 
