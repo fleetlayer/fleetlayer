@@ -2335,6 +2335,16 @@ const OTHER_STARTUPS: &[OtherStartup] = &[
                {user})",
     },
     OtherStartup {
+        key: "gemini-trust",
+        header: "Folder trust",
+        shows: &["Do you trust the files in this folder?", "Trusting a folder allows Gemini CLI"],
+        question: "Gemini CLI is starting and asks whether you trust this folder: it would load the folder's own \
+                   commands, hooks, MCP servers and settings.",
+        todo: "Gemini CLI asks whether to trust this folder, and waits for a person: answer it in the tab (fleetlayer \
+               attach), or start in a folder the harness plugin may trust (one {user} alone owns, below the home \
+               folder)",
+    },
+    OtherStartup {
         key: "gemini-auth",
         header: "Sign-in",
         shows: &["How would you like to authenticate for this project?"],
@@ -2345,8 +2355,13 @@ const OTHER_STARTUPS: &[OtherStartup] = &[
 ];
 
 fn other_startup(screen: &str) -> Option<&'static OtherStartup> {
-    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let lines = unframed(screen);
     OTHER_STARTUPS.iter().find(|s| s.shows.iter().all(|m| lines.iter().any(|l| l.contains(m))))
+}
+
+/// A screen's lines without the box a menu is drawn in (`│ … │`, Gemini CLI's) and the space around them.
+fn unframed(screen: &str) -> Vec<&str> {
+    screen.lines().map(|l| l.trim().trim_start_matches('│').trim_end_matches('│').trim()).collect()
 }
 
 /// What a start that finds its agent at a start-up screen says: which screen, and what to do. None for any other
@@ -2356,29 +2371,40 @@ pub fn startup_reason(screen: &str) -> Option<String> {
     other_startup(screen).map(|s| s.todo.replace("{user}", &user))
 }
 
-/// The numbered options of a start-up menu: `› 1. Review hooks`, `2. Trust all…`, `● 2. Use Gemini API Key`, from
-/// the first numbered line to the last one in a row.
+/// The numbered options of a start-up menu: `› 1. Review hooks`, `2. Trust all…`, `● 2. Use Gemini API Key`, 1, 2, 3
+/// in order, each with the line under it as its description when there is one (Codex's sign-in: `Usage included
+/// with Plus, …`). Blank lines between them are skipped; a number out of order ends it.
 fn numbered_options(lines: &[&str]) -> Vec<PromptOption> {
     let numbered = |l: &str| {
         let l = l.trim_start_matches(['›', '>', '●', '❯', '○']).trim();
         let (n, label) = l.split_once(". ")?;
         Some((n.parse::<u32>().ok()?, label.trim().to_string()))
     };
-    let Some(first) = lines.iter().position(|l| numbered(l).is_some()) else { return vec![] };
-    lines[first..]
-        .iter()
-        .map_while(|l| numbered(l))
-        .enumerate()
-        .take_while(|(i, (n, _))| *n == *i as u32 + 1)
-        .map(|(_, (n, label))| PromptOption { n, label, description: None })
-        .collect()
+    let mut options: Vec<PromptOption> = vec![];
+    let mut under = false; // the line just before was an option's
+    for l in lines {
+        match numbered(l) {
+            Some((n, label)) if n == options.len() as u32 + 1 => {
+                options.push(PromptOption { n, label, description: None });
+                under = true;
+                continue;
+            }
+            Some(_) if !options.is_empty() => break,
+            _ => {}
+        }
+        if under && !l.is_empty() {
+            options.last_mut().expect("an option").description = Some(l.to_string());
+        }
+        under = false;
+    }
+    options
 }
 
 /// Codex's and Gemini CLI's start-up screens (`OTHER_STARTUPS`) as a `startup` prompt, its options read off the menu.
 /// Its id is the same for as long as the screen shows.
 fn read_other_startup(screen: &str) -> Option<BlockedPrompt> {
     let s = other_startup(screen)?;
-    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let lines = unframed(screen);
     let at = lines.iter().position(|l| l.contains(s.shows[0]))?;
     let options = numbered_options(&lines[at..]);
     if options.len() < 2 {
@@ -5268,12 +5294,12 @@ pub(crate) mod live_tests {
  Enter to confirm · Esc to cancel
 ";
 
-    /// Codex 0.172 starting where a hook is new or changed (its frame and status lines left out).
+    /// Codex 0.172 starting where a hook is new or changed (a captured pane).
     pub(crate) const CODEX_HOOKS: &str = "
   Hooks need review
-
   1 hook is new or changed.
   Hooks can run outside the sandbox after you trust them.
+
 
 › 1. Review hooks
   2. Trust all and continue
@@ -5282,30 +5308,64 @@ pub(crate) mod live_tests {
   enter confirm · esc skip
 ";
 
+    /// Codex 0.172 not signed in (a captured pane).
     const CODEX_SIGN_IN: &str = "
-  >_ Welcome to Codex, OpenAI's command-line coding agent
+  Welcome to Codex, OpenAI's command-line coding agent
 
   Choose how you want to use Codex.
 
-  > 1. Sign in with ChatGPT
-    2. Sign in with Device Code
-    3. Sign in another way
+> 1. Sign in with ChatGPT
+     Usage included with Plus, Pro, Business, and Enterprise plans
+
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+
+  3. Sign in another way
+     Use an API key or another provider
 
   Press enter to continue
 ";
 
+    /// Gemini CLI 0.71 not set up to sign in (a captured pane, in its box).
     const GEMINI_AUTH: &str = "
- ? Get started
+╭──────────────────────────────────────────────────────────╮
+│                                                          │
+│ ? Get started                                            │
+│                                                          │
+│   How would you like to authenticate for this project?   │
+│                                                          │
+│     1. Sign in with Google                               │
+│   ● 2. Use Gemini API Key                                │
+│     3. Vertex AI                                         │
+│                                                          │
+│   (Use Enter to select)                                  │
+│                                                          │
+│   Terms of Services and Privacy Notice for Gemini CLI    │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+";
 
- How would you like to authenticate for this project?
+    /// Gemini CLI 0.71 in a folder it doesn't trust (a captured pane, its tips above).
+    const GEMINI_TRUST: &str = "
+ Gemini CLI v0.71.1
 
-   1. Sign in with Google
- ● 2. Use Gemini API Key
-   3. Vertex AI
+Tips for getting started:
+1. Create GEMINI.md files to customize your interactions
+2. /help for more information
 
- (Use Enter to select)
-
- Terms of Services and Privacy Notice for Gemini CLI
+ ╭──────────────────────────────────────────────────────────────────────────╮
+ │                                                                          │
+ │ Do you trust the files in this folder?                                   │
+ │                                                                          │
+ │ Trusting a folder allows Gemini CLI to load its local configurations,    │
+ │ including custom commands, hooks, MCP servers, agent skills, and         │
+ │ settings.                                                                │
+ │                                                                          │
+ │ ● 1. Trust folder (fl-gem-work)                                          │
+ │   2. Trust parent folder (tmp)                                           │
+ │   3. Don't trust                                                         │
+ │                                                                          │
+ ╰──────────────────────────────────────────────────────────────────────────╯
 ";
 
     #[test]
@@ -5327,7 +5387,19 @@ pub(crate) mod live_tests {
         assert!(hooks.questions[0].question.starts_with("Codex is starting and found hooks"));
         let sign_in = read_startup(CODEX_SIGN_IN).unwrap();
         assert_eq!(sign_in.id, "screen-codex-signin");
-        assert_eq!(labels(&sign_in)[0], (1, "Sign in with ChatGPT".into()));
+        assert_eq!(
+            labels(&sign_in),
+            [
+                (1, "Sign in with ChatGPT".into()),
+                (2, "Sign in with Device Code".into()),
+                (3, "Sign in another way".into())
+            ]
+        );
+        assert_eq!(sign_in.options[2].description.as_deref(), Some("Use an API key or another provider"));
+        let trust = read_startup(GEMINI_TRUST).unwrap();
+        assert_eq!((trust.id.as_str(), trust.questions[0].header.as_str()), ("screen-gemini-trust", "Folder trust"));
+        assert_eq!(labels(&trust)[1], (2, "Trust parent folder (tmp)".into()), "not the tips above it");
+        assert!(startup_reason(GEMINI_TRUST).unwrap().contains("trust this folder"));
         let gemini = read_startup(GEMINI_AUTH).unwrap();
         assert_eq!(gemini.id, "screen-gemini-auth");
         assert_eq!(

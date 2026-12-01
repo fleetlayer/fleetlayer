@@ -362,8 +362,9 @@ overseer agent speaking for them) can answer from anywhere:
   trust ("Is this a project you created or one you trust?"), read off the screen by the node, with one question
   (`header` "Folder trust", the folder in its text) and the screen's `options`. Its `id` is
   `screen-trust-<hash of the folder>`. Codex's "Hooks need review" screen and its sign-in, and Gemini CLI's "How
-  would you like to authenticate for this project?", are `startup` prompts too, while such an agent hasn't worked yet
-  (`header` "Hooks to review" or "Sign-in"; `id` `screen-codex-hooks`, `screen-codex-signin` or `screen-gemini-auth`),
+  would you like to authenticate for this project?" and its folder trust question, are `startup` prompts too, while
+  such an agent hasn't worked yet (`header` "Hooks to review", "Sign-in" or "Folder trust"; `id`
+  `screen-codex-hooks`, `screen-codex-signin`, `screen-gemini-auth` or `screen-gemini-trust`),
   and the session shows as `blocked` while it shows. It's answered in the session's terminal (`fleetlayer attach`): an answer from
   elsewhere is refused. An app that doesn't know a kind shows the session as waiting on a prompt in its terminal.
 - `id` stays the same while the prompt shows and is new for every prompt. `source` is `hook` when the agent's own
