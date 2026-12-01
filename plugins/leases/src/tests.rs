@@ -117,6 +117,30 @@ fn payloads_are_checked_and_keyed_whatever_their_order() {
     );
 }
 
+/// A waiter nobody waits on any more (its process died, or it's still reconnecting after the authority restarted)
+/// keeps its place but isn't given a slot: the next one who's there gets it. A dead one leaves the line after the
+/// grace (sc-8644).
+#[test]
+fn a_waiter_nobody_waits_on_isnt_given_a_slot() {
+    let s = s();
+    let mut e = Engine::new(State::default(), t0());
+    let (a, _) = e.acquire(&s, build("a@laptop", false), t0()).unwrap();
+    let (_b, _) = e.acquire(&s, build("b@laptop", false), t0()).unwrap();
+    let tied = |holder: &str| Request { tie: Some(Tie::Process { pid: 4242 }), ..build(holder, true) };
+    let (c, _) = e.acquire(&s, tied("-@agents"), t0()).unwrap();
+    let (d, _) = e.acquire(&s, build("d@laptop", true), t0() + mins(1)).unwrap();
+    assert!(e.attach(c) && e.attach(d));
+    // c's process goes (its connection closes); a minute later a slot frees: d, who's there, gets it.
+    e.detach(&s, c, t0() + mins(2));
+    let ch = e.release(&s, a, Some("a@laptop"), t0() + mins(3)).unwrap();
+    assert_eq!(started(&ch), vec![d]);
+    assert_eq!(e.position(c), Some(1), "it keeps its place");
+    // Nobody came back for it: it leaves the line after the grace.
+    let ch = e.tick(&s, None, t0() + mins(2) + PROCESS_GRACE + mins(1));
+    assert!(ended(&ch).iter().any(|(id, _)| *id == c), "{:?}", ended(&ch));
+    assert!(e.get(c).is_none_or(|l| l.phase != Phase::Waiting));
+}
+
 /// A priority request (a deploy someone is waiting on) goes ahead of everyone waiting, never ahead of a holder, and
 /// only for a caller the settings' `priority:` list names (sc-8636).
 #[test]
@@ -135,6 +159,7 @@ fn a_priority_request_goes_to_the_front_of_the_line_and_only_for_whom_the_settin
     }
     // The deployer's script can: it's first in line, behind the holders.
     let (p, _) = e.acquire(&s, jump("-@agents"), t0() + mins(3)).unwrap();
+    assert!(e.attach(p), "its caller waits on it, as `lease run` does");
     assert_eq!(e.get(p).unwrap().phase, Phase::Waiting, "never ahead of a holder");
     assert_eq!((e.position(p), e.position(c), e.position(d)), (Some(1), Some(2), Some(3)));
     // A slot frees: the priority request takes it.

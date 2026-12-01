@@ -185,11 +185,13 @@ of its sessions). On the authority's machine, `fleetlayer-leases release <id>` e
 | A script, or `--pid` | A process on the caller's machine | The process exits: a keeper (`fleetlayer lease keep`, started in the background by `acquire`) watches it, holds a connection to the authority while it lives, and releases the lease when it exits. If the keeper itself goes away, the lease ends 2 minutes later |
 
 If the connection drops while a caller waits with `--wait` (the authority, its node or the control plane
-restarting), `fleetlayer lease acquire --wait` asks again by itself for up to ten minutes. Each `acquire` carries a
+restarting), `fleetlayer lease acquire --wait` and `lease run` ask again by itself for up to ten minutes, the
+authority's own node restarting included (its plugin not up yet, the connection cut mid-read). Each `acquire` carries a
 request key it keeps across those tries, and the authority answers a try with the same key (from the same holder, for
 the same kind) with the same request: still in its place in line, or held if it started meanwhile. A request in line
 with nobody waiting on it leaves the line after a minute (a caller that was killed doesn't hold the line up), and it
-survives a restart of the authority for that minute too. A request without a key (another client) from a session
+survives a restart of the authority for that minute too. Meanwhile, once its caller has been away 15 seconds, a slot
+that frees goes to the next caller who's there: the one away keeps its place and is next again when it's back. A request without a key (another client) from a session
 leaves the line as soon as its caller stops waiting, and one from a script after the minute. A keeper cut off from the
 authority longer than its grace takes a new lease for the same process when it can reach it again.
 

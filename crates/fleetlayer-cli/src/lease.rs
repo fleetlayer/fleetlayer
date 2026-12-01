@@ -668,6 +668,10 @@ fn transient(e: &anyhow::Error) -> bool {
         "isn't linked",
         "closed the tools socket",
         "stopped waiting",
+        // The authority's own node restarting (a deploy): its plugin not up yet, or the connection cut mid-read.
+        "isn't running",
+        "Connection reset",
+        "Broken pipe",
         // The control plane, or the proxy in front of it, restarting (a node before 0.4.2 doesn't retry these).
         "502 Bad Gateway",
         "503 Service Unavailable",
@@ -858,6 +862,10 @@ mod tests {
         let t = |m: &str| transient(&anyhow::anyhow!("{m}"));
         assert!(t("leases@agents: HTTP error: 503 Service Unavailable"));
         assert!(t("leases@agents: HTTP error: 502 Bad Gateway"));
+        // The authority's own node restarting under a waiting `lease run` (a deploy, sc-8644).
+        assert!(t("plugin leases isn't running"));
+        assert!(t("Connection reset by peer (os error 104)"));
+        assert!(t("Broken pipe (os error 32)"));
         assert!(!t("leases@agents: refused by the access policy"));
         assert!(!t("leases@agents: HTTP error: 404 Not Found"));
     }

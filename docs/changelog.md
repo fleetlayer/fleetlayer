@@ -87,6 +87,10 @@ Most releases need only the installer or a node's own update. These need more, o
   --priority`) waits ahead of everyone already in line, never ahead of a holder, for callers the leases settings'
   new `priority:` list names: the deployer someone's fix is waiting on doesn't queue behind test runs.
   ([Leases](plugins/leases.md))
+- **Waiting for a lease survives the authority's restart.** `lease run` waiting in line gave up at once when the leases
+  authority's own node restarted (a deploy); it now asks again for up to ten minutes, as documented. And a waiter whose
+  caller is gone no longer takes a slot that frees: the next caller who's there gets it, and the dead one leaves the
+  line after its grace. ([Leases](plugins/leases.md))
 
 ## v0.4.25 (1 December 2026)
 

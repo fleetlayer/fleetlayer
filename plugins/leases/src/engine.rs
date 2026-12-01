@@ -28,6 +28,8 @@ pub const PROCESS_GRACE: SignedDuration = SignedDuration::from_mins(2);
 /// after its connection dropped (asking again with the same request key), short enough that a caller that was
 /// killed doesn't hold up the line for long.
 pub const WAIT_GRACE: SignedDuration = SignedDuration::from_secs(60);
+/// How long a waiting caller may be away (reconnecting) before a free slot passes it over for one who's there.
+pub const AWAY_PASSED_OVER: SignedDuration = SignedDuration::from_secs(15);
 /// The longest request key an acquire may carry.
 const MAX_REQUEST_KEY: usize = 100;
 /// How long a session-tied lease outlives its session not being listed (a restart, a session manager hiccup).
@@ -909,6 +911,13 @@ impl Engine {
             let mut full: Vec<Option<String>> = vec![];
             for (id, group) in waiting {
                 if full.contains(&group) {
+                    continue;
+                }
+                // Its caller stopped waiting on it a while ago (it died, or is still reconnecting after a restart): it
+                // keeps its place, and the slot goes to someone who's there. Back within the grace, it's next again.
+                if self.state.leases.get(&id).is_some_and(|l| {
+                    l.bound && l.attached == 0 && l.detached_since.is_some_and(|d| d + AWAY_PASSED_OVER <= now)
+                }) {
                     continue;
                 }
                 let held = self
