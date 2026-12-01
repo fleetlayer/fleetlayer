@@ -25,6 +25,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## v0.4.22 (1 December 2026)
 
+- **Claude Code's even-more-dangerous switch works again with Fleetlayer.** Fleetlayer's Claude Code plugin
+  installed a `PermissionRequest` hook to see permission prompts, and Claude Code switches
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` off wherever one is configured, so bypass sessions stopped on
+  dangerous-rm prompts. The plugin now sees permission prompts through the `Notification` hook and the call it's
+  about, and the node reads the dialog off the screen at once (who asks, the command, its warning), in every permission
+  mode. A subagent's or fork agent's prompt stays after the main agent stops, and a prompt read off the screen is
+  answered only in that same dialog. Upgrading takes the old hook out; restart sessions for it to take effect.
+  ([Protocol](protocol.md))
 - **Talk to pi from the phone or a page, and answer its dialogs from anywhere.** A person's message goes into a pi
   session through pi's own API, as their own message, with pictures attached as images, steered into the turn when
   pi is working, without touching what's being typed in its terminal. The dialogs pi's extensions show (a choice, a
@@ -67,14 +75,6 @@ Most releases need only the installer or a node's own update. These need more, o
   session's) as `queued_command` attachments, not user records. Hourly summaries, the catch-up and everything built on
   them now read them, at the time they were sent; `fleetlayer transcript --types user` keeps them; and a queued
   message taken in mid-turn leaves the session's queue.
-- **Claude Code's even-more-dangerous switch works again with Fleetlayer.** Fleetlayer's Claude Code plugin
-  installed a `PermissionRequest` hook to see permission prompts, and Claude Code switches
-  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` off wherever one is configured, so bypass sessions stopped on
-  dangerous-rm prompts. The plugin now sees permission prompts through the `Notification` hook and the call it's
-  about, and the node reads the dialog off the screen at once (who asks, the command, its warning), in every permission
-  mode. A subagent's or fork agent's prompt stays after the main agent stops, and a prompt read off the screen is
-  answered only in that same dialog. Upgrading takes the old hook out; restart sessions for it to take effect.
-  ([Protocol](protocol.md))
 
 ## v0.4.20 (1 December 2026)
 
