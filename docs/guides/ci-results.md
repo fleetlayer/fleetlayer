@@ -86,7 +86,7 @@ git push && fleetlayer subscribe ci --commit
 
 No polling is needed, not even as a fallback: the subscription has a deadline. If no result has come within 45
 minutes of the last time one of the commit's runs started (`--within 20m` to change it; set it a little over your CI's
-usual time), the agent is told so and the subscription ends:
+usual time, and longer for a pipeline that runs past 45 minutes), the agent is told so and the subscription ends:
 
 ```
 No ci result for your-org/your-repo@1a2b3c4 within 20 minutes (CI still pending as far as Fleetlayer heard). A result

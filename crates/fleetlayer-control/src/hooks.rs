@@ -465,6 +465,8 @@ pub async fn run_deadlines(app: Arc<App>) {
 /// waiting on a result that was lost (GitHub doesn't retry a delivery that failed, as during a control-plane
 /// restart). Answers how many were told.
 pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<usize> {
+    // Not in the same moment as a result for the same commit: never both the result and "no result".
+    let _one_at_a_time = app.hook_limits.commits.lock().await;
     let mut told = 0;
     for (tenant, channel, subject, target, within) in db::take_expired_subscriptions(&app.db, now).await? {
         let Some((repo, sha)) = commit_subject(&subject) else { continue };
