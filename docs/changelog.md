@@ -33,6 +33,10 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A control-plane move that's undone no longer leaves this machine unlinked for a minute.** After a rollback, a
   failed move or a finished one, `fleetlayer move` asks the node on its machine to link again at once (`node/relink`
   on its socket) instead of waiting out its reconnect backoff.
+- **Quitting herdr on your laptop isn't a problem any more.** On a Mac, a herdr that isn't running means no herdr
+  sessions, and the node stays healthy instead of reporting that its sessions can't be read (and maybe paging).
+  Elsewhere, where herdr runs as a service, it's still a problem. `server_stopped: note | problem` in the herdr
+  plugin's config chooses. ([Laptop](guides/laptop.md))
 
 ## v0.4.25 (1 December 2026)
 
@@ -138,11 +142,6 @@ Most releases need only the installer or a node's own update. These need more, o
   each fail the start with a plain reason and what to do (run `claude` once as that user, set
   `hasCompletedOnboarding`, sign it in), instead of herdr's timeout. A herdr with no workspace gets one, where the start
   used to fail with "no active workspace".
-
-- **Quitting herdr on your laptop isn't a problem any more.** On a Mac, a herdr that isn't running means no herdr
-  sessions, and the node stays healthy instead of reporting that its sessions can't be read (and maybe paging).
-  Elsewhere, where herdr runs as a service, it's still a problem. `server_stopped: note | problem` in the herdr
-  plugin's config chooses. ([Laptop](guides/laptop.md))
 
 ## v0.4.24 (1 December 2026)
 
