@@ -1702,3 +1702,8 @@ managers, machines that sleep.
   the session's next connection, tabs and all; the laptop's own node restarting leaves a working session's tabs open.
   For people rolling out often (a fleet that follows main): roll out while agents aren't mid-form, or expect them to
   pick up where they were. Written: `docs/guides/browser.md` ("Leftover tabs"); to write: a line in the upgrade guide.
+- **A Mac's hostname follows the network.** DHCP can rename a Mac (`Mac.home` one day, `MacBook-Pro-3` the next), and
+  anything keyed by hostname then splits in two, leaving a stale entry behind. Solved for capacity readings: the
+  plugin keys a Mac by its LocalHostName (Sharing settings), and leases' node-name match ignores stale readings.
+  Advice: set the Mac's name in Sharing settings, and name nodes explicitly in node.yaml (`name:`) rather than by
+  hostname. Written: `docs/plugins/capacity.md`, `docs/plugins/leases.md`; to write: a line in the laptop guide.

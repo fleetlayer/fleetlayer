@@ -50,7 +50,9 @@ of history that a straight line fits well: one big build on a fresh install neve
 Something inside the machine is `critical` at 95% of its memory limit and `strained` at 88%, or when its own tasks
 wait on memory.
 
-It publishes all of it as one `capacity.host` reading keyed by the machine's name: at once when the state changes,
+It publishes all of it as one `capacity.host` reading keyed by the machine's name (the node's machine name; on a Mac,
+its LocalHostName from Sharing settings, since the hostname DHCP hands it can change from one network to the next;
+`machine:` in the plugin's config sets it outright): at once when the state changes,
 otherwise once a minute. The dashboard's **Capacity** tab shows them beside the Claude accounts' use and the lease
 queues. Nothing in it stops or kills anything: it only measures.
 

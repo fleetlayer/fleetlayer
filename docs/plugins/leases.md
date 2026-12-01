@@ -335,8 +335,9 @@ kinds:
       fresh: 2m              # a reading older than this means room is unknown (default 2m)
 ```
 
-- `machine` is the key of the machine's `capacity.host` reading, which the capacity plugin takes from the hostname
-  (a Mac's is often something like `macbook-pro-3`), or the name of its node when that node reports one machine.
+- `machine` is the key of the machine's `capacity.host` reading (the machine's name; a Mac's LocalHostName, something
+  like `nathans-macbook`), or the name of its node when that node reports one machine. Only fresh readings count for
+  that: one left under a name the machine had before isn't a second machine.
   With a name that matches neither, `fleetlayer lease list` says so under the kind and names the machines that do
   have readings.
 - A waiting lease of the kind starts only when a slot is free **and** every rule holds on the newest readings. No

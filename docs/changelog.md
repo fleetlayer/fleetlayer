@@ -123,6 +123,10 @@ Most releases need only the installer or a node's own update. These need more, o
   authority's own node restarted (a deploy); it now asks again for up to ten minutes, as documented. And a waiter whose
   caller is gone no longer takes a slot that frees: the next caller who's there gets it, and the dead one leaves the
   line after its grace. ([Leases](plugins/leases.md))
+- **A laptop's room is found by its node's name after its hostname changes.** `admit.machine: <node name>` refused,
+  "reports capacity for more than one machine", when a reading lingered under the hostname the Mac had before DHCP
+  renamed it: only fresh readings count now. And on a Mac the capacity plugin keys its readings by the LocalHostName
+  (which you set, and DHCP doesn't change), or by its config's `machine:`. ([Capacity](plugins/capacity.md))
 
 ## v0.4.25 (1 December 2026)
 

@@ -193,18 +193,34 @@ fn too_old(r: &Value, fresh: SignedDuration, now: Timestamp) -> Option<String> {
 
 /// The capacity reading that decides for `a.machine`: the one keyed by that name, or else, when the machine is a
 /// node's name, the one machine that node reports (the capacity plugin keys its reading by hostname, which is often
-/// not the node's name). When there's none, the words say which machines do have readings.
-fn capacity_reading<'a>(a: &Admit, readings: &'a [Value]) -> Result<&'a Value, NoRoom> {
+/// not the node's name). Only machines with a fresh reading count there: a hostname the machine had before (a laptop's
+/// follows DHCP) leaves an old reading behind that isn't a second machine. When there's none, the words say which
+/// machines do have readings.
+fn capacity_reading<'a>(a: &Admit, readings: &'a [Value], now: Timestamp) -> Result<&'a Value, NoRoom> {
     let m = &a.machine;
     if let Some(r) = newest(readings, CAPACITY_KIND, m, a.node.as_deref()) {
         return Ok(r);
     }
     let caps = || readings.iter().filter(|r| r["kind"].as_str() == Some(CAPACITY_KIND));
     if a.node.as_ref().is_none_or(|n| n == m) {
-        let mut keys: Vec<&str> =
+        let mut all: Vec<&str> =
             caps().filter(|r| r["node"].as_str() == Some(m)).filter_map(|r| r["key"].as_str()).collect();
-        keys.sort_unstable();
-        keys.dedup();
+        all.sort_unstable();
+        all.dedup();
+        let fresh: Vec<&str> = all
+            .iter()
+            .copied()
+            .filter(|k| newest(readings, CAPACITY_KIND, k, Some(m)).is_some_and(|r| too_old(r, a.fresh, now).is_none()))
+            .collect();
+        // None fresh: the newest of them, which then says it's too old.
+        let keys = if fresh.is_empty() {
+            let newest_key = all.iter().copied().max_by_key(|k| {
+                newest(readings, CAPACITY_KIND, k, Some(m)).and_then(|r| r["at"].as_str().map(str::to_string))
+            });
+            newest_key.into_iter().collect()
+        } else {
+            fresh
+        };
         match keys[..] {
             [key] => return Ok(newest(readings, CAPACITY_KIND, key, Some(m)).expect("a reading of that key")),
             [] => {}
@@ -239,7 +255,7 @@ fn capacity_reading<'a>(a: &Admit, readings: &'a [Value]) -> Result<&'a Value, N
 /// Whether the kind may start a lease now: Ok, or why not, in words for the person and the agents waiting.
 pub fn room(a: &Admit, readings: &[Value], now: Timestamp) -> Result<(), NoRoom> {
     let m = &a.machine;
-    let r = capacity_reading(a, readings)?;
+    let r = capacity_reading(a, readings, now)?;
     if let Some(why) = too_old(r, a.fresh, now) {
         return Err(NoRoom::Unknown(format!("{m}'s capacity is unknown: {why}")));
     }
@@ -352,6 +368,13 @@ mod tests {
         let two = on(cap(now, "ok", 12, false), "vm-2", "nathans-mac");
         let e = room(&k, &[mac.clone(), two], now).unwrap_err();
         assert!(e.words().contains("more than one machine (macbook-pro-3, vm-2)"), "{e:?}");
+        // Not a reading left under a hostname the machine had before (DHCP renamed it): only fresh ones count.
+        let renamed = on(cap(now, "ok", 12, false), "mac", "nathans-mac");
+        let stale = on(cap(now - SignedDuration::from_hours(3), "ok", 12, false), "macbook-pro-3", "nathans-mac");
+        assert_eq!(room(&k, &[stale.clone(), renamed], now), Ok(()), "sc-8605");
+        // Only stale ones: room is unknown, saying how old.
+        let e = room(&k, std::slice::from_ref(&stale), now).unwrap_err();
+        assert!(e.words().contains("newest reading is from"), "{e:?}");
         // A name that's neither a reading's machine nor a node says which machines there are.
         k.machine = "laptop".into();
         k.node = None;
