@@ -1633,3 +1633,15 @@ managers, machines that sleep.
   screen and what to do; it creates a workspace when herdr has none. Setup: run `claude` once per agent user and
   finish it, or set `hasCompletedOnboarding` in `~/.claude.json` with a Claude token (homeserver's IaC does this).
   Written: `docs/requirements.md` ("What you need"); to write: the new-machine section of the unattended agents guide.
+
+## Previewing a site on a machine that also runs Fleetlayer's own pages
+
+- **What:** an agent serves a preview (a site build, a dev server) on a machine that also hosts the dashboard, the
+  control plane or the sign-in service, and opens it through the person's shared browser. The browser guard refuses
+  it: it matches the fleet's own hosts by address on any port, so `http://<that machine>:4399/` counts as one of
+  Fleetlayer's control pages, where an agent may never act as the person.
+- **How it was solved:** a headless browser on the same machine (Playwright's Chromium against `localhost`) for
+  screenshots at each width, in light and dark, or serving the preview under another name than the fleet's hosts.
+  Per-port matching in the guard is the change to make if this keeps coming up.
+- **Where the knowledge lives now:** the browser guard (`crates/fleetlayer-node/src/browser_guard.rs`) and its refusal
+  message; the homepage QA for sc-8333 used the headless route.

@@ -40,8 +40,22 @@ your company's account, and each person, team and machine gets its own permissio
 - **Work and home, kept apart.** You can belong to your company and to your own household at the same time. Each has its own agents and rules, and you choose which agents may work in both.
   https://fleetlayer.ai/docs/sso/
 
-Coming next: agents that know which teammate is talking to them, mentions that reach a teammate directly, and a
-company control plane that connects to the one you run at home.
+Coming next: a company control plane that connects to the one you run at home.
+
+## Multiplayer AI agents
+
+Share an agent with your team and everyone you allow can chat with it. Share a page with a teammate and they can ask its
+agent for changes, or tag you with a question.
+
+- **Chat with your team's agents.** Put an agent on your team's machine and anyone you allow can chat with it, from the
+  dashboard or their phone. Each message tells the agent who sent it, so it knows whether David or Sam is asking.
+  https://fleetlayer.ai/docs/guides/working-with-your-team/
+- **Share a page with a teammate.** Pages your agents write are private to you until you share one. Share it with David
+  and he can read it, and if you let him, ask the agent that wrote it for changes in the page's chat.
+  https://fleetlayer.ai/docs/guides/working-with-your-team/#share-a-page-with-a-teammate
+- **Tag a teammate.** Start a message in a page's chat with @nathan and it goes to Nathan, not the agent. With Slack
+  connected, he gets a direct message with a link to the page.
+  https://fleetlayer.ai/docs/guides/working-with-your-team/#tag-a-teammate
 
 ## Check in from your phone
 

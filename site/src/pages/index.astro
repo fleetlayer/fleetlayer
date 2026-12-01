@@ -169,12 +169,61 @@ const title = "Fleetlayer: manage your AI agents across every machine";
         </div>
       </li>
     </ul>
-    <p class="teams__next">
-      Coming next: agents that know which teammate is talking to them, mentions that reach a teammate directly, and a
-      company control plane that connects to the one you run at home.
-    </p>
+    <p class="teams__next">Coming next: a company control plane that connects to the one you run at home.</p>
   </section>
-  <!-- When sc-8273 is released: add sharing a page with a named teammate here. sc-8333 covers the rest of multiplayer. -->
+
+  <section class="teams multiplayer" aria-labelledby="multiplayer-title">
+    <header class="section-head">
+      <h2 id="multiplayer-title">Multiplayer AI agents</h2>
+      <p>
+        Share an agent with your team and everyone you allow can chat with it. Share a page with a teammate and they can
+        ask its agent for changes, or tag you with a question.
+      </p>
+    </header>
+    <ul class="cards">
+      <li>
+        <div class="card">
+          <div class="vignette vignette--team-chat" aria-hidden="true">
+            <p class="v-chip"><span class="v-dot v-dot--busy"></span>ci@team-server</p>
+            <div class="v-chat">
+              <p class="v-chat__me">From David: can you rerun the flaky spec?</p>
+              <p class="v-chat__agent">Rerunning it now, David.</p>
+            </div>
+          </div>
+          <h3><a href="/docs/guides/working-with-your-team/">Chat with your team's agents</a></h3>
+          <p>Put an agent on your team's machine and anyone you allow can chat with it, from the dashboard or their phone. Each message tells the agent who sent it, so it knows whether David or Sam is asking.</p>
+        </div>
+      </li>
+      <li>
+        <div class="card">
+          <div class="vignette vignette--page" aria-hidden="true">
+            <div class="v-doc">
+              <p class="v-doc__title">Signing flow: QA</p>
+              <span class="v-doc__line"></span>
+              <span class="v-doc__line v-doc__line--short"></span>
+              <span class="v-doc__img"></span>
+            </div>
+            <div class="v-chat">
+              <p class="v-chat__me">Make the button bigger.</p>
+              <p class="v-chat__agent">Done.</p>
+            </div>
+          </div>
+          <h3><a href="/docs/guides/working-with-your-team/#share-a-page-with-a-teammate">Share a page with a teammate</a></h3>
+          <p>Pages your agents write are private to you until you share one. Share it with David and he can read it, and if you let him, ask the agent that wrote it for changes in the page's chat.</p>
+        </div>
+      </li>
+      <li>
+        <div class="card">
+          <div class="vignette vignette--mention" aria-hidden="true">
+            <p class="v-bubble">@nathan can you check this line?</p>
+            <p class="v-file"><span>Slack: David mentioned you</span><span class="v-dim">10:42</span></p>
+          </div>
+          <h3><a href="/docs/guides/working-with-your-team/#tag-a-teammate">Tag a teammate</a></h3>
+          <p>Start a message in a page's chat with @nathan and it goes to Nathan, not the agent. With Slack connected, he gets a direct message with a link to the page.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
 
   <section class="phone-band" aria-labelledby="phone-title">
     <div class="phone-band__inner">

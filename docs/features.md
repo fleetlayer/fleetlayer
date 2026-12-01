@@ -11,7 +11,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Fleetlayer's messages, sessions, transcripts, watches and leases as MCP tools in every session](mcp.md)
 - [Stop an agent, see what's queued for it, and have it read your message now, from anywhere](harnesses.md#typing-ahead-stop-and-send-now)
 - [Sessions know who started them, and tell them when they're done](guides/day-to-day.md)
-- [In a session your team shares, the agent knows which of you is speaking](protocol.md)
+- [In a session your team shares, the agent knows which of you is speaking](guides/working-with-your-team.md)
 - [A summary of each hour of every session](plugins/summaries.md)
 - [Prompts sent to a session on a schedule](plugins/scheduler.md)
 - [Presence: agents know whether you're at your desk, away or asleep](plugins/presence.md)

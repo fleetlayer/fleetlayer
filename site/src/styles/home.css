@@ -1281,3 +1281,20 @@ main > section {
   font-size: var(--text-sm);
   color: var(--color-muted);
 }
+
+/* Multiplayer: a team's agent in a chat, and a mention reaching a person. */
+.vignette--team-chat,
+.vignette--mention {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+.vignette--team-chat .v-chip {
+  justify-self: start;
+}
+.vignette--mention .v-bubble {
+  justify-self: start;
+}
+/* A card's picture has a fixed height: the page and its chat stay side by side on a phone, as they fit that way. */
+.multiplayer .vignette--page {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
