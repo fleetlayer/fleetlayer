@@ -171,6 +171,7 @@ The settings refuse unknown keys. Besides the ones above:
 | `claude` | `claude` on the `PATH`, then the usual install places | Node: the Claude Code binary for the token checks |
 | `from` | the first node that sent a bundle, remembered | Node: the hub's node, the only one whose tokens it applies |
 | `codex` | `false` | Node: let the hub sign this machine's Codex in ([Codex sign-ins](#codex-sign-ins)) |
+| `codex_accounts` | each target may have account 1 | Hub: which Codex accounts each target may have, by node (`server: [1, 2]`) |
 | `codex_account` | `1` | Node: the hub's Codex account this machine uses |
 | `codex_bin` | `codex` on the `PATH`, then the usual install places | Node: the Codex binary |
 | `tokens_file` | `tokens.json` in `hub.dir` | Hub: the tokens bundle it publishes |
@@ -229,7 +230,9 @@ The settings refuse unknown keys. Besides the ones above:
 
 The hub keeps Codex sign-ins beside the Claude accounts, numbered on their own, and sends them sealed the same way, in a
 second signed bundle, `claude-auth-manager/codex`: one per target, holding only the account that machine uses, and
-nothing for a machine that didn't opt in, so no machine holds another's credential. A target gets none until its
+nothing for a machine that didn't opt in, so no machine holds another's credential. The hub decides which accounts
+each target may have (`codex_accounts:` in its config, by node: `server: [1, 2]`; a target not named may have
+account 1 only); a machine asking for another gets none. A target gets none until its
 `codex.account` reading has said whether it opted in and which account it wants. Only two kinds can go to many
 machines at once, since neither refreshes:
 
@@ -247,25 +250,30 @@ every machine is being tested.
   their `codex.account` readings; the machines that haven't opted in are listed too. Delete takes it out of the
   bundle, and every machine signed in with it signs out (revoke the key or token itself where you made it).
 - **On each node, only with `codex: true`** in its claude-auth-manager config, so a hub never takes over a machine's
-  own Codex sign-in unless the machine says so. Without it, a delivered bundle isn't looked at and no source is pinned
-  for it. With it, the bundle is taken only when signed by the key the node already trusts for the tokens bundle;
-  it's never pinned on first sight on its own, so a node that hasn't had the hub's tokens yet takes none. `codex_account: <n>` picks the hub's account (default 1), and
+  own Codex sign-in unless the machine says so. Without it, a delivered bundle isn't looked at, no source is pinned
+  for it, and it's answered as applied (nothing to do), so the hub's node doesn't keep sending it. With it, the bundle
+  is taken only when signed by the key the node already trusts for the tokens bundle; it's never pinned on first sight
+  on its own, so a node that hasn't had the hub's tokens yet takes none. With `from:` (the tokens trusted by node),
+  it's taken from that node only, and its key is pinned on first sight from it. `codex_account: <n>` picks the hub's account (default 1), and
   `codex_bin` the Codex binary (default: `codex` on PATH, then `~/.local/bin`, `/opt/homebrew/bin`,
   `/usr/local/bin`). The node signs in through Codex's own command (`codex login --with-api-key` or
   `--with-access-token`, the secret on stdin, never in a process list), so it lands wherever Codex keeps it (its
   `auth.json` or the keyring), and remembers what it signed in with in `codex-managed.json` beside its other state
   (a digest of the secret, never the secret). The same credential again changes nothing. When the account leaves
   the bundle, the node's secrets window ends (`sync/forget`), or `codex: true` is turned off, it signs out with
-  `codex logout`, but only while Codex is still signed in with what the hub gave it (the key's digest in `auth.json`,
-  else `codex login status`'s words): a sign-in the person made by hand since is left alone. The secret is listed in the node's secrets registry as `codex://account/<n>`, so it's redacted.
+  `codex logout`, but only while Codex is still signed in with what the hub gave it: the hub's credential found in
+  `auth.json` (by its digest). Another API key there, a ChatGPT sign-in, or no sign-in at all is the person's: left
+  alone, and the hub's claim dropped. When it can't be told (a credential in the keyring), nothing is signed out and
+  the claim stays, with `undecided` in the `codex.account` reading saying so; sign out by hand. The credential stays
+  redacted for as long as the claim does. The secret is listed in the node's secrets registry as `codex://account/<n>`, so it's redacted.
 - **Codex's daemon reads its sign-in only when it starts**, so after a change the node touches
   `~/.local/state/fleetlayer/codex-signin-changed`, and Codex's harness plugin restarts the daemon: at once when no
   thread is working or waiting on the person, else once none is, with "its daemon restarts once no thread is working"
   in its status meanwhile. An open Codex TUI shows "Reconnecting to server…" and carries on. A sign-in through the
   daemon itself (`account/login/start`) would take effect without a restart, but would hand the secret to a second
   process.
-- **Readings** (never a secret): `codex.account`, keyed by node, `{optedIn, managed, number, credential, last4,
-  expiresAt, status}` (`status` is `codex login status`'s first line), after each bundle and every half hour; and
+- **Readings** (never a secret): `codex.account`, keyed by node, `{optedIn, account, managed, number, credential,
+  last4, expiresAt, undecided, status}` (`account` is the number it asks for) (`status` is `codex login status`'s first line), after each bundle and every half hour; and
   `codex.token_health`, keyed by node, `{ok, error?, number, credential, codexVersion}`, from one tiny `codex exec`
   in a fresh private folder when the sign-in is new, then daily, and hourly after a failure. The hub subscribes to both
   and takes them only from its targets; an expired account, or a machine it signed in whose check from the last
@@ -278,6 +286,16 @@ plugins:
     config:
       codex: true          # let the hub sign this machine's Codex in
       codex_account: 2     # the hub's Codex account 2 (default 1)
+```
+
+And on the hub, which accounts each machine may have:
+
+```yaml
+    config:
+      role: hub
+      targets: [laptop, server]
+      codex_accounts:
+        server: [1, 2]     # the laptop isn't named: account 1 only
 ```
 
 ## Signing in headless

@@ -99,6 +99,8 @@ pub struct HubConfig {
     pub heartbeat: Option<Heartbeat>,
     /// The nodes the hub sends to: the only ones whose Codex readings it takes.
     pub targets: Vec<String>,
+    /// Which Codex accounts each target may have (`codex_accounts`); a target not named may have account 1.
+    pub codex_accounts: BTreeMap<String, Vec<u32>>,
 }
 
 /// The hub as a client of Fleetlayer's sign-in service (`docs/plugins/signin.md`). Who may open the hub is the
@@ -508,8 +510,9 @@ impl Hub {
     /// when it didn't, None while it hasn't said (then nothing is sent).
     pub async fn codex_for(&self, node: &str) -> Option<Vec<crate::codex::Delivered>> {
         let said = self.codex_seen.lock().await.get(node).cloned();
+        let allowed = self.cfg.codex_accounts.get(node).cloned().unwrap_or_else(|| vec![1]);
         let store = self.store.lock().await;
-        crate::codex::for_node(&store.codex, said.as_ref(), Timestamp::now())
+        crate::codex::for_node(&store.codex, &allowed, said.as_ref(), Timestamp::now())
     }
 
     pub fn targets(&self) -> &[String] {
@@ -1828,6 +1831,7 @@ mod tests {
             heartbeat: None,
             login_hint: None,
             targets: vec!["server".into(), "laptop".into()],
+            codex_accounts: BTreeMap::from([("server".into(), vec![1, 2])]),
         })
         .unwrap();
         assert!(hub.check_login(&"x".repeat(40)));
@@ -1858,6 +1862,7 @@ mod tests {
             heartbeat: None,
             login_hint: None,
             targets: vec!["server".into(), "laptop".into()],
+            codex_accounts: BTreeMap::from([("server".into(), vec![1, 2])]),
         })
         .unwrap();
         let mut s = Store::default();
@@ -1935,6 +1940,7 @@ mod tests {
             heartbeat: None,
             login_hint: None,
             targets: vec!["server".into(), "laptop".into()],
+            codex_accounts: BTreeMap::from([("server".into(), vec![1, 2])]),
         })
         .unwrap();
         let key = "sk-proj-abcdefghijklmnopqrstuvwxyz1234";
@@ -1969,6 +1975,13 @@ mod tests {
         assert_eq!((server.len(), server[0].number, server[0].secret.as_str()), (1, 2, token));
         assert_eq!(hub.codex_for("laptop").await, Some(vec![]));
         assert_eq!(hub.codex_for("agents").await, None);
+        // The laptop opts in and asks for account 2, which the hub allows only the server: it gets nothing.
+        let laptop = |data: Value| reading(account, "laptop", data);
+        hub.take_codex_reading(&laptop(json!({"optedIn": true, "account": 2, "managed": false}))).await;
+        assert_eq!(hub.codex_for("laptop").await, Some(vec![]));
+        hub.take_codex_reading(&laptop(json!({"optedIn": true, "account": 1, "managed": false}))).await;
+        assert_eq!(hub.codex_for("laptop").await.unwrap()[0].number, 1, "account 1 by default");
+        hub.take_codex_reading(&laptop(json!({"optedIn": false, "managed": false}))).await;
         hub.take_codex_reading(&reading(
             crate::codex::HEALTH_KIND,
             "server",
@@ -2038,6 +2051,7 @@ mod tests {
             heartbeat: None,
             login_hint: None,
             targets: vec!["server".into(), "laptop".into()],
+            codex_accounts: BTreeMap::from([("server".into(), vec![1, 2])]),
         })
         .unwrap();
         let (_, _, _, page) = get(&hub, "/login", None).await;
@@ -2152,6 +2166,7 @@ mod tests {
             heartbeat: None,
             login_hint: None,
             targets: vec!["server".into(), "laptop".into()],
+            codex_accounts: BTreeMap::from([("server".into(), vec![1, 2])]),
         })
         .unwrap()
     }

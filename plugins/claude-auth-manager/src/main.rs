@@ -72,6 +72,10 @@ struct Config {
     /// Hub: the nodes to send them to.
     #[serde(default)]
     targets: Vec<String>,
+    /// Hub: which Codex accounts each target may be signed in with, by node name (`server: [1, 2]`). A target not
+    /// named may have account 1 only. The node's own `codex_account` picks among these; one it may not have gets none.
+    #[serde(default)]
+    codex_accounts: std::collections::BTreeMap<String, Vec<u32>>,
     /// Hub: run the sign-in hub (its web page, usage polling and the tokens file) here.
     hub: Option<HubSection>,
     /// Node: let the hub sign this machine's Codex in (`codex.rs`), replacing a sign-in made by hand. Default false: a
@@ -175,6 +179,14 @@ fn subscribed(applies: bool, hub: bool) -> Vec<String> {
         kinds.extend([codex::ACCOUNT_KIND.to_string(), codex::HEALTH_KIND.to_string()]);
     }
     kinds
+}
+
+/// Stop redacting the Codex credential once the hub no longer claims a sign-in here (signed out, or found to be
+/// someone else's). While it still does (a sign-out failed, or whose it is can't be told), it stays redacted.
+fn unregister_codex_if_released(home: &Path, cfg: &codex::NodeCfg) {
+    if codex::managed(cfg).is_none() {
+        register_codex(home, None);
+    }
 }
 
 /// List the delivered Codex credential this node signed in with as `codex://account/<n>`, under a source of its own,
@@ -347,6 +359,7 @@ impl Handler for Shared {
                         peer.clone(),
                         codex_cfg,
                         node.node.clone(),
+                        home.clone(),
                         self.0.codex_applied.subscribe(),
                     ));
                 }
@@ -381,6 +394,7 @@ impl Handler for Shared {
                         heartbeat: h.heartbeat.clone(),
                         login_hint: h.login_hint.clone(),
                         targets: config.targets.clone(),
+                        codex_accounts: config.codex_accounts.clone(),
                     })
                     .map_err(|e| RpcError::refused(format!("the hub: {e}")))?;
                     tokens_file.get_or_insert_with(|| hub.tokens_file());
@@ -518,12 +532,11 @@ impl Handler for Shared {
                 // The Codex sign-in the hub made, and only that one.
                 if let Some(cfg) = self.0.codex.lock().await.clone() {
                     match codex::forget(&cfg).await {
-                        Ok(true) => tracing::warn!("signed out the Codex sign-in the hub made"),
-                        Ok(false) => {}
+                        Ok(left) => tracing::warn!(?left, "let go of the Codex sign-in the hub made"),
                         Err(e) => tracing::error!("signing Codex out: {e}"),
                     }
                     if let Some(home) = self.0.home.lock().await.clone() {
-                        register_codex(&home, None);
+                        unregister_codex_if_released(&home, &cfg);
                     }
                     self.0.codex_applied.send_modify(|v| *v += 1);
                 }
@@ -567,12 +580,13 @@ impl Shared {
         let home = self.0.home.lock().await.clone().ok_or_else(|| RpcError::refused("not a node"))?;
         // Not opted in: nothing from the bundle is looked at or kept, and no source is pinned for it. A sign-in the
         // hub made before the machine opted out goes.
+        // Answered as applied (there's nothing to apply), so the hub's node doesn't send it again and again.
         if !cfg.enabled {
             if let Err(e) = codex::opted_out(&cfg).await {
                 tracing::error!("signing Codex out after codex: true was turned off: {e}");
             }
-            register_codex(&home, None);
-            return Ok(json!({"applied": false, "codex": "not opted in (codex: true)"}));
+            unregister_codex_if_released(&home, &cfg);
+            return Ok(json!({"applied": true, "codex": "not opted in (codex: true): nothing applied"}));
         }
         let pins = home.join(".local/state/fleetlayer/claude-auth-manager/sources.json");
         let from = self.0.from.lock().await.clone();
@@ -589,17 +603,26 @@ impl Shared {
             .find(|i| i.name == codex::ITEM)
             .ok_or_else(|| RpcError::invalid_params(format!("no {}", codex::ITEM)))?;
         let delivered: Vec<codex::Delivered> = serde_json::from_str(&item.content).map_err(RpcError::invalid_params)?;
-        let mine = delivered.iter().find(|d| cfg.enabled && d.number == cfg.account);
-        register_codex(&home, mine);
+        // The new credential is redacted from before it's used; the old one only once the hub has let go of it.
+        if let Some(mine) = delivered.iter().find(|d| d.number == cfg.account) {
+            register_codex(&home, Some(mine));
+        }
         let mut answer = match codex::apply(&cfg, &delivered).await {
             Ok(done) => {
                 tracing::info!(version = a.version, outcome = ?done, "applied the Codex bundle");
+                unregister_codex_if_released(&home, &cfg);
                 self.0.codex_applied.send_modify(|v| *v += 1);
-                let outcome = match done {
-                    codex::Applied::NotOptedIn => "not opted in (codex: true)".to_string(),
+                let left = |l: &codex::Left| match l {
+                    codex::Left::Nothing => "nothing to let go",
+                    codex::Left::SignedOut => "signed out",
+                    codex::Left::Theirs => "Codex had another sign-in by then: left as it is",
+                    codex::Left::Undecided => "can't tell whose sign-in Codex has: kept",
+                };
+                let outcome = match &done {
+                    codex::Applied::NotOptedIn(l) => format!("not opted in (codex: true): {}", left(l)),
                     codex::Applied::SignedIn(n) => format!("signed in with account {n}"),
                     codex::Applied::Unchanged(n) => format!("already signed in with account {n}"),
-                    codex::Applied::SignedOut => "signed out".to_string(),
+                    codex::Applied::Released(l) => left(l).to_string(),
                     codex::Applied::Missing => format!("no account {} in the bundle", cfg.account),
                 };
                 json!({"applied": true, "codex": outcome})
@@ -626,11 +649,24 @@ fn check_codex_source(
     configured: Option<&str>,
 ) -> Result<Option<fleetlayer_secrets::pin::PinChange>, String> {
     let signer = signer_of(a)?.ok_or_else(|| format!("{} arrived unsigned: refused", codex::BUNDLE))?;
+    // `from:` names the hub's node, and the tokens are then trusted by that node rather than a key: the Codex bundle
+    // is too, from that node only, and its key is pinned on first sight from it (any other key is refused after).
+    if let Some(c) = configured {
+        if a.from.as_deref() != Some(c) {
+            return Err(format!(
+                "{} came from node {}, and this plugin takes it only from {c} (its `from:`): refused",
+                codex::BUNDLE,
+                a.from.as_deref().unwrap_or("unknown")
+            ));
+        }
+        return check_source(pins, a, None);
+    }
     let trusted = fleetlayer_secrets::pin::pinned(pins, BUNDLE)?
         .filter(|p| p.starts_with(fleetlayer_secrets::sign::KEY_PREFIX))
         .ok_or_else(|| {
             format!(
-                "{} is taken only from the hub that signs this machine's Claude tokens, and none is trusted yet:                  refused until its tokens bundle has arrived",
+                "{} is taken only from the hub that signs this machine's Claude tokens, and none is trusted yet: refused \
+                 until its tokens bundle has arrived",
                 codex::BUNDLE
             )
         })?;
@@ -667,7 +703,9 @@ async fn codex_publish_loop(peer: Peer, hub: Arc<hub::Hub>, key: fleetlayer_secr
             match peer.request_within::<_, Value>(ext::method::SYNC_PUBLISH, &p, Duration::from_secs(90)).await {
                 Ok(r) => {
                     tracing::info!(target = %target, accounts = items.len(), version, results = %r["results"], "published the Codex bundle");
-                    last.insert(target, digest);
+                    if delivered_or_owed(&r, &target) {
+                        last.insert(target, digest);
+                    }
                 }
                 Err(e) => tracing::warn!("publishing the Codex bundle to {target}: {e}"),
             }
@@ -676,15 +714,34 @@ async fn codex_publish_loop(peer: Peer, hub: Arc<hub::Hub>, key: fleetlayer_secr
     }
 }
 
+/// Whether a publish's answer says `target` got it, or that the node sends it again by itself (the target was offline,
+/// or waits for the person's approval): only then is the bundle not published again next round.
+fn delivered_or_owed(answer: &Value, target: &str) -> bool {
+    answer["results"].as_array().into_iter().flatten().any(|x| {
+        x["target"].as_str() == Some(target)
+            && (x["ok"] == true
+                || x["error"].as_str().is_some_and(|e| {
+                    e.contains("is offline") || e.contains("waiting for the person to approve request")
+                }))
+    })
+}
+
 /// The node's Codex rounds: a `codex.account` reading after each bundle and every half hour, and a
 /// `codex.token_health` check when the hub's sign-in is new, a day after the last, and an hour after a failed one.
-async fn codex_loop(peer: Peer, cfg: codex::NodeCfg, node: String, mut applied: tokio::sync::watch::Receiver<u64>) {
+async fn codex_loop(
+    peer: Peer,
+    cfg: codex::NodeCfg,
+    node: String,
+    home: PathBuf,
+    mut applied: tokio::sync::watch::Receiver<u64>,
+) {
     // `codex: true` turned off since the hub signed this machine in: that sign-in goes now, not at the next bundle.
     match codex::opted_out(&cfg).await {
-        Ok(true) => tracing::warn!("codex: true is off: signed out the Codex sign-in the hub made"),
-        Ok(false) => {}
+        Ok(codex::Left::Nothing) => {}
+        Ok(left) => tracing::warn!(?left, "codex: true is off: let go of the Codex sign-in the hub made"),
         Err(e) => tracing::error!("signing Codex out after codex: true was turned off: {e}"),
     }
+    unregister_codex_if_released(&home, &cfg);
     tokio::time::sleep(Duration::from_secs(25)).await;
     let mut last_check: Option<(jiff::Timestamp, bool, String)> = None;
     let mut last_account: Option<std::time::Instant> = None;
@@ -1022,5 +1079,31 @@ mod signing_tests {
         // The hub's, from wherever it runs now, is taken; an older version again is not.
         check_codex_source(&pins, &codex(&hub, "server-moved", 5), None).unwrap();
         assert!(check_codex_source(&pins, &codex(&hub, "server-moved", 4), None).is_err(), "a stale copy");
+    }
+
+    /// With `from:` naming the hub's node (as the guide recommends), the tokens are trusted by node, and so is the
+    /// Codex bundle: from that node only, its key pinned on first sight from it.
+    #[test]
+    fn with_from_the_codex_bundle_is_taken_from_that_node_only() {
+        let d = tempfile::tempdir().unwrap();
+        let hub = fleetlayer_secrets::sign::BundleKey::load_or_create(&d.path().join("hub-key")).unwrap();
+        let other = fleetlayer_secrets::sign::BundleKey::load_or_create(&d.path().join("other-key")).unwrap();
+        let pins = d.path().join("sources.json");
+        let codex = |key: &fleetlayer_secrets::sign::BundleKey, from: &str, version: u64| SyncApply {
+            bundle: codex::BUNDLE.into(),
+            version,
+            items: signed_items(key, Bundle::Codex, version, "[]".into()),
+            from: Some(from.into()),
+        };
+        let from = Some("server-claudehub");
+        assert!(check_codex_source(&pins, &codex(&other, "agents", 1), from).unwrap_err().contains("only from"));
+        check_codex_source(&pins, &codex(&hub, "server-claudehub", 2), from).unwrap();
+        assert!(
+            check_codex_source(&pins, &codex(&other, "server-claudehub", 3), from).unwrap_err().contains("another key")
+        );
+        let mut unsigned = codex(&hub, "server-claudehub", 4);
+        unsigned.items.truncate(1);
+        assert!(check_codex_source(&pins, &unsigned, from).is_err());
+        check_codex_source(&pins, &codex(&hub, "server-claudehub", 5), from).unwrap();
     }
 }

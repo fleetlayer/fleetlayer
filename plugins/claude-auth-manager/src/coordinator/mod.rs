@@ -342,7 +342,7 @@ async fn serve(peer: &Peer, env: &NodeEnv, layout: &Layout, mut applied: watch::
                 let asked = peer
                     .request_within::<_, ext::Readings>(
                         ext::method::READING_SUBSCRIBE,
-                        &json!({ "kinds": [USAGE_KIND.to_string(), crate::overflow::KIND.to_string()].into_iter().chain(also.iter().cloned()).collect::<Vec<_>>() }),
+                        &json!({ "kinds": ([USAGE_KIND.to_string(), crate::overflow::KIND.to_string()].into_iter().chain(also.iter().cloned()).collect::<Vec<_>>()) }),
                         Duration::from_secs(30),
                     )
                     .await;

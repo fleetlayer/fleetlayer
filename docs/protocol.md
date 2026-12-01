@@ -1170,7 +1170,9 @@ A `sync_source` plugin publishes through its node:
   the control plane asks the source's node to seal a fresh copy (`link/sync_wanted`). While the source is offline, the
   target waits. (Bundles the control plane may keep, so a target catches up while the source sleeps, are an open
   question, section 13.)
-- **The source's node delivers.** It keeps the latest version of each bundle and how it went for each target. A target
+- **The source's node delivers.** It keeps the latest version of each bundle for each target (a plugin may publish a
+  bundle to each target on its own, with items for that target alone: one target's publication never replaces
+  another's) and how it went for each target. A target
   waiting for the person's approval, whose key changed or that failed gets it again with backoff (a minute, doubling to an hour), at once when the person approves the request and when the node's
   link comes back. Each change is a `sync.status` reading (key `<bundle>@<target>`: `{version, ok, state, error,
   action, since}`, where `action` says what a person should do, such as the command that approves the request), and a

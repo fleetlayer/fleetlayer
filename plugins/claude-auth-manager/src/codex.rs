@@ -134,14 +134,23 @@ pub fn days_left(expires_at: Option<Timestamp>, now: Timestamp) -> Option<i64> {
 }
 
 /// What one node's bundle holds, from what it last said of itself (its `codex.account` reading): only the account it
-/// uses, and only when it opted in and that account hasn't expired; nothing at all for a node that didn't opt in, so
-/// no machine ever holds another's credential. None when the node hasn't said yet: nothing is sent to it.
-pub fn for_node(accounts: &BTreeMap<u32, Account>, said: Option<&Value>, now: Timestamp) -> Option<Vec<Delivered>> {
+/// uses, and only when it opted in, the hub allows that node that account (`allowed`, from the hub's config) and it
+/// hasn't expired; nothing at all for a node that didn't opt in, so no machine ever holds another's credential. None
+/// when the node hasn't said yet: nothing is sent to it.
+pub fn for_node(
+    accounts: &BTreeMap<u32, Account>,
+    allowed: &[u32],
+    said: Option<&Value>,
+    now: Timestamp,
+) -> Option<Vec<Delivered>> {
     let said = said?;
     if said["optedIn"] != true {
         return Some(vec![]);
     }
     let wants = said["account"].as_u64().and_then(|n| u32::try_from(n).ok())?;
+    if !allowed.contains(&wants) {
+        return Some(vec![]);
+    }
     Some(
         accounts
             .get(&wants)
@@ -233,25 +242,56 @@ pub struct Managed {
     #[serde(default)]
     pub expires_at: Option<Timestamp>,
     pub applied_at: Timestamp,
-    /// What `codex login status` said right after: how to tell this sign-in from one made later by hand, when Codex
-    /// keeps it in the keyring rather than `auth.json`.
+    /// Set when the node couldn't tell whose sign-in Codex has now (it should have signed out): kept, with this
+    /// reason, rather than guess either way.
     #[serde(default)]
-    pub status: String,
+    pub undecided: Option<String>,
 }
 
 /// What applying a bundle did.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Applied {
-    /// The machine didn't opt in (`codex: true`): nothing was touched.
-    NotOptedIn,
+    /// The machine didn't opt in (`codex: true`): nothing was signed in (a sign-in the hub made before is let go).
+    NotOptedIn(Left),
     /// Signed in with account `n`.
     SignedIn(u32),
     /// Already signed in with that very credential.
     Unchanged(u32),
-    /// Its account left the bundle: the sign-in the hub made was signed out.
-    SignedOut,
+    /// Its account left the bundle: the hub's sign-in was let go.
+    Released(Left),
     /// Its account isn't in the bundle, and the hub never signed it in: left as it is.
     Missing,
+}
+
+/// What letting go of the hub's sign-in did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Left {
+    /// The hub had signed nothing in here.
+    Nothing,
+    /// It was still the hub's: signed out.
+    SignedOut,
+    /// Codex is signed in with something else now (or nothing): left as it is, and no longer the hub's.
+    Theirs,
+    /// Whose sign-in it is couldn't be told: kept as the hub's (still redacted), and said in `codex.account`.
+    Undecided,
+}
+
+/// Whose sign-in Codex has now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Whose {
+    Ours,
+    NotOurs,
+    Unknown,
+}
+
+/// Every string in a JSON value.
+fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        Value::String(s) => out.push(s),
+        Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+        Value::Object(o) => o.values().for_each(|x| strings(x, out)),
+        _ => {}
+    }
 }
 
 /// Where a node's Codex sign-in changes are announced: `~/.local/state/fleetlayer/codex-signin-changed`, whose time
@@ -318,28 +358,58 @@ async fn login_status(bin: &str) -> String {
     }
 }
 
-/// Whether Codex is still signed in with what the hub signed it in with, and not something the person did by hand
-/// since: the API key in `auth.json` when it's there (its digest), else `codex login status`'s words.
-async fn still_ours(cfg: &NodeCfg, m: &Managed) -> bool {
+/// Whose sign-in Codex has now, by what's known for sure: the hub's credential found in `auth.json` (any value whose
+/// digest matches) is ours; another API key there, or a ChatGPT sign-in's tokens (which the hub never makes), or no
+/// sign-in at all is not; anything else (a credential in the keyring, a form not recognised) is unknown. Never guessed
+/// from `codex login status`'s wording, which changes between versions.
+async fn whose(cfg: &NodeCfg, m: &Managed) -> Whose {
     let auth: Option<Value> =
         std::fs::read(cfg.codex_home.join("auth.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    if let Some(key) = auth.as_ref().and_then(|a| a["OPENAI_API_KEY"].as_str()).filter(|k| !k.is_empty()) {
-        return fingerprint(key) == m.fingerprint;
+    if let Some(a) = &auth {
+        let mut all = vec![];
+        strings(a, &mut all);
+        if all.iter().any(|s| fingerprint(s) == m.fingerprint) {
+            return Whose::Ours;
+        }
+        let key = a["OPENAI_API_KEY"].as_str().is_some_and(|k| !k.is_empty());
+        let chatgpt = a["tokens"]["access_token"].as_str().is_some_and(|t| !t.is_empty());
+        if key || chatgpt {
+            return Whose::NotOurs;
+        }
     }
-    !m.status.is_empty() && login_status(&cfg.bin).await == m.status
+    if login_status(&cfg.bin).await.starts_with("Not logged in") {
+        return Whose::NotOurs;
+    }
+    Whose::Unknown
 }
 
-/// Sign out what the hub signed in, if it's still that; either way the hub no longer manages this sign-in.
-async fn sign_out(cfg: &NodeCfg, m: &Managed) -> Result<bool, String> {
-    let ours = still_ours(cfg, m).await;
-    if ours {
-        run(&cfg.bin, &["logout"], None, None).await?;
-    } else {
-        tracing::warn!("Codex is signed in with something other than the hub's credential now: left as it is");
-    }
+/// Let go of what the hub signed in: sign it out while it's still the hub's; drop the claim (and so its redaction)
+/// once it's signed out or found to be someone else's; keep it, saying why, when that can't be told.
+async fn release(cfg: &NodeCfg) -> Result<Left, String> {
+    let Some(mut m) = managed(cfg) else { return Ok(Left::Nothing) };
+    let left = match whose(cfg, &m).await {
+        Whose::Ours => {
+            run(&cfg.bin, &["logout"], None, None).await?;
+            Left::SignedOut
+        }
+        Whose::NotOurs => {
+            tracing::warn!("Codex is signed in with something other than the hub's credential now: left as it is");
+            Left::Theirs
+        }
+        Whose::Unknown => {
+            let why = "can't tell whose sign-in Codex has now, so it was neither signed out nor let go: sign out \
+                       by hand (codex logout) if it's the hub's";
+            if m.undecided.as_deref() != Some(why) {
+                m.undecided = Some(why.into());
+                std::fs::write(managed_path(cfg), serde_json::to_vec_pretty(&m).unwrap_or_default())
+                    .map_err(|e| e.to_string())?;
+            }
+            return Ok(Left::Undecided);
+        }
+    };
     let _ = std::fs::remove_file(managed_path(cfg));
     touch_signal(cfg);
-    Ok(ours)
+    Ok(left)
 }
 
 /// Apply a delivered bundle on this node: sign Codex in with this machine's account, or sign out the sign-in the hub
@@ -347,21 +417,20 @@ async fn sign_out(cfg: &NodeCfg, m: &Managed) -> Result<bool, String> {
 pub async fn apply(cfg: &NodeCfg, delivered: &[Delivered]) -> Result<Applied, String> {
     if !cfg.enabled {
         // Turned off after the hub signed it in: that sign-in goes too (unless the person replaced it).
-        opted_out(cfg).await?;
-        return Ok(Applied::NotOptedIn);
+        return Ok(Applied::NotOptedIn(release(cfg).await?));
     }
     let had = managed(cfg);
     let Some(item) = delivered.iter().find(|d| d.number == cfg.account) else {
-        let Some(m) = had else { return Ok(Applied::Missing) };
-        sign_out(cfg, &m).await?;
-        return Ok(Applied::SignedOut);
+        if had.is_none() {
+            return Ok(Applied::Missing);
+        }
+        return Ok(Applied::Released(release(cfg).await?));
     };
     let fp = fingerprint(&item.secret);
     if had.as_ref().is_some_and(|m| m.fingerprint == fp && m.number == item.number) {
         return Ok(Applied::Unchanged(item.number));
     }
     run(&cfg.bin, &["login", item.kind.login_flag()], Some(&format!("{}\n", item.secret)), None).await?;
-    let status = login_status(&cfg.bin).await;
     let m = Managed {
         number: item.number,
         kind: item.kind,
@@ -369,7 +438,7 @@ pub async fn apply(cfg: &NodeCfg, delivered: &[Delivered]) -> Result<Applied, St
         last4: last4(&item.secret),
         expires_at: item.expires_at,
         applied_at: Timestamp::now(),
-        status,
+        undecided: None,
     };
     std::fs::create_dir_all(&cfg.state).map_err(|e| e.to_string())?;
     std::fs::write(managed_path(cfg), serde_json::to_vec_pretty(&m).unwrap_or_default()).map_err(|e| e.to_string())?;
@@ -378,17 +447,14 @@ pub async fn apply(cfg: &NodeCfg, delivered: &[Delivered]) -> Result<Applied, St
 }
 
 /// The node's window for these secrets ended (`sync/forget`): sign out the sign-in the hub made, and only that one.
-pub async fn forget(cfg: &NodeCfg) -> Result<bool, String> {
-    match managed(cfg) {
-        Some(m) => sign_out(cfg, &m).await,
-        None => Ok(false),
-    }
+pub async fn forget(cfg: &NodeCfg) -> Result<Left, String> {
+    release(cfg).await
 }
 
-/// With `codex: true` turned off: sign out what the hub signed in, as [`forget`] does. Run on start and with each
-/// bundle, so the credential never stays signed in (unredacted) after the machine opted out.
-pub async fn opted_out(cfg: &NodeCfg) -> Result<bool, String> {
-    if cfg.enabled { Ok(false) } else { forget(cfg).await }
+/// With `codex: true` turned off: let go of what the hub signed in, as [`forget`] does. Run on start and with each
+/// bundle, so the credential never stays signed in after the machine opted out.
+pub async fn opted_out(cfg: &NodeCfg) -> Result<Left, String> {
+    if cfg.enabled { Ok(Left::Nothing) } else { release(cfg).await }
 }
 
 /// The `codex.account` reading for this node: whether it opted in, the account the hub signed it in with (its number,
@@ -399,7 +465,8 @@ pub async fn account_reading(cfg: &NodeCfg, node: &str) -> Value {
     json!({"kind": ACCOUNT_KIND, "key": node, "at": Timestamp::now().to_string(), "data": {
         "optedIn": cfg.enabled, "account": cfg.enabled.then_some(cfg.account), "managed": m.is_some(), "number": m.as_ref().map(|m| m.number),
         "credential": m.as_ref().map(|m| m.kind), "last4": m.as_ref().map(|m| m.last4.clone()),
-        "expiresAt": m.as_ref().and_then(|m| m.expires_at), "status": status}})
+        "expiresAt": m.as_ref().and_then(|m| m.expires_at), "undecided": m.as_ref().and_then(|m| m.undecided.clone()),
+        "status": status}})
 }
 
 /// Whether Codex works with the sign-in the hub made: one tiny `codex exec` in an empty folder, nothing kept. The
@@ -499,12 +566,16 @@ mod tests {
         accounts.insert(2, a(Kind::AccessToken, TOKEN, Some(10)));
         accounts.insert(3, a(Kind::AccessToken, "eyJh.eyJz.expiredaaaaaaaaaaaaaaaaaaaaa", Some(-1)));
         // Each node only its own account, when it opted in and it hasn't expired; nothing before it has said.
-        let mine =
-            |said: Value| for_node(&accounts, Some(&said), now).map(|b| b.iter().map(|d| d.number).collect::<Vec<_>>());
+        let allowed = [1, 2, 3];
+        let mine = |said: Value| {
+            for_node(&accounts, &allowed, Some(&said), now).map(|b| b.iter().map(|d| d.number).collect::<Vec<_>>())
+        };
         assert_eq!(mine(json!({"optedIn": true, "account": 2})), Some(vec![2]));
         assert_eq!(mine(json!({"optedIn": true, "account": 3})), Some(vec![]), "expired");
         assert_eq!(mine(json!({"optedIn": false, "account": 1})), Some(vec![]), "not opted in: nothing");
-        assert_eq!(for_node(&accounts, None, now), None);
+        assert_eq!(for_node(&accounts, &allowed, None, now), None);
+        // Asking for an account the hub doesn't allow this node gets nothing.
+        assert_eq!(for_node(&accounts, &[1], Some(&json!({"optedIn": true, "account": 2})), now), Some(vec![]));
         let page = shown(2, &accounts[&2], now, &[]);
         assert!(!page.to_string().contains(TOKEN));
         assert_eq!((page["last4"].as_str(), page["warn"].as_bool()), (Some("mnop"), Some(true)));
@@ -557,99 +628,109 @@ mod tests {
         Delivered { number, kind, secret: secret.into(), label: None, expires_at: None }
     }
 
+    fn node(d: &Path, enabled: bool, account: u32) -> NodeCfg {
+        let home = d.join("codex-home");
+        std::fs::create_dir_all(&home).unwrap();
+        NodeCfg {
+            enabled,
+            account,
+            bin: fake_codex(d),
+            state: d.join("state"),
+            signal: d.join("signal"),
+            codex_home: home,
+        }
+    }
+
+    /// Codex's `auth.json` as `codex login` leaves it.
+    fn auth(d: &Path, v: Value) {
+        std::fs::write(d.join("codex-home/auth.json"), v.to_string()).unwrap();
+    }
+
     #[tokio::test]
     async fn a_node_signs_codex_in_only_when_it_opted_in_and_signs_out_only_what_the_hub_signed_in() {
         let d = tempfile::tempdir().unwrap();
-        let cfg = |enabled| NodeCfg {
-            enabled,
-            account: 2,
-            bin: fake_codex(d.path()),
-            state: d.path().join("state"),
-            signal: d.path().join("signal"),
-            codex_home: d.path().join("codex-home"),
-        };
-        let bundle = vec![delivered(1, Kind::ApiKey, KEY), delivered(2, Kind::AccessToken, TOKEN)];
+        let bundle = vec![delivered(2, Kind::AccessToken, TOKEN)];
         // Not opted in: nothing runs, nothing is kept.
-        assert_eq!(apply(&cfg(false), &bundle).await.unwrap(), Applied::NotOptedIn);
+        assert_eq!(apply(&node(d.path(), false, 2), &bundle).await.unwrap(), Applied::NotOptedIn(Left::Nothing));
         assert_eq!(runs(d.path()), "");
         // Opted in: its own account, the secret on stdin and never in the arguments.
-        assert_eq!(apply(&cfg(true), &bundle).await.unwrap(), Applied::SignedIn(2));
+        let cfg = node(d.path(), true, 2);
+        assert_eq!(apply(&cfg, &bundle).await.unwrap(), Applied::SignedIn(2));
         let r = runs(d.path());
         assert!(r.contains("login --with-access-token\n") && r.contains(&format!("stdin={TOKEN}")), "{r}");
-        let m = managed(&cfg(true)).unwrap();
+        let m = managed(&cfg).unwrap();
         assert_eq!((m.number, m.kind, m.last4.as_str()), (2, Kind::AccessToken, "mnop"));
         assert!(!std::fs::read_to_string(d.path().join("state/codex-managed.json")).unwrap().contains(TOKEN));
         assert!(d.path().join("signal").exists(), "the harness plugin is told");
         // The same again: nothing runs.
         std::fs::remove_file(d.path().join("runs.log")).unwrap();
-        assert_eq!(apply(&cfg(true), &bundle).await.unwrap(), Applied::Unchanged(2));
+        assert_eq!(apply(&cfg, &bundle).await.unwrap(), Applied::Unchanged(2));
         assert_eq!(runs(d.path()), "");
-        // Its account leaves the bundle: the hub's sign-in is signed out, once.
-        assert_eq!(apply(&cfg(true), &bundle[..1]).await.unwrap(), Applied::SignedOut);
-        // (Codex's own word first: is it still the hub's sign-in?)
-        assert_eq!(runs(d.path()), "login status\nlogout\n");
-        assert_eq!(apply(&cfg(true), &bundle[..1]).await.unwrap(), Applied::Missing);
-        assert!(!forget(&cfg(true)).await.unwrap(), "nothing of the hub's to forget");
-        assert_eq!(runs(d.path()), "login status\nlogout\n", "a sign-in the hub didn't make is never signed out");
+        // Its account leaves the bundle while auth.json holds the hub's token (in whatever field): signed out, once.
+        auth(d.path(), json!({"auth_mode": "agent_identity", "agent": {"token": TOKEN}}));
+        assert_eq!(apply(&cfg, &[]).await.unwrap(), Applied::Released(Left::SignedOut));
+        assert_eq!(runs(d.path()), "logout\n");
+        assert_eq!(apply(&cfg, &[]).await.unwrap(), Applied::Missing);
+        assert_eq!(forget(&cfg).await.unwrap(), Left::Nothing);
+        assert_eq!(runs(d.path()), "logout\n", "a sign-in the hub didn't make is never signed out");
     }
 
     #[tokio::test]
     async fn a_refused_login_is_reported_and_nothing_is_remembered() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("refuse"), "").unwrap();
-        let cfg = NodeCfg {
-            enabled: true,
-            account: 1,
-            bin: fake_codex(d.path()),
-            state: d.path().join("state"),
-            signal: d.path().join("signal"),
-            codex_home: d.path().join("codex-home"),
-        };
+        let cfg = node(d.path(), true, 1);
         let e = apply(&cfg, &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap_err();
         assert!(e.contains("invalid key") && !e.contains(KEY), "{e}");
         assert!(managed(&cfg).is_none() && !d.path().join("signal").exists());
         // Forget after a sign-in signs out.
         std::fs::remove_file(d.path().join("refuse")).unwrap();
         apply(&cfg, &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap();
-        assert!(forget(&cfg).await.unwrap());
+        auth(d.path(), json!({"auth_mode": "apikey", "OPENAI_API_KEY": KEY}));
+        assert_eq!(forget(&cfg).await.unwrap(), Left::SignedOut);
         assert!(runs(d.path()).ends_with("logout\n") && managed(&cfg).is_none());
         let reading = account_reading(&cfg, "laptop").await;
         assert_eq!(
             (reading["data"]["managed"].as_bool(), reading["data"]["status"].as_str()),
-            (Some(false), Some("Logged in using an API key"))
+            (Some(false), Some("Logged in using an API key")),
+            "{reading}"
         );
     }
 
     /// The person signs Codex in by hand after the hub did: an account leaving the bundle, a forget, or opting out
-    /// drops the hub's claim and leaves their sign-in alone.
+    /// drops the hub's claim and leaves their sign-in alone. When whose it is can't be told, nothing is signed out and
+    /// the claim (and its redaction) stays, saying so.
     #[tokio::test]
     async fn a_sign_in_made_by_hand_afterwards_is_never_signed_out() {
         let d = tempfile::tempdir().unwrap();
-        let home = d.path().join("codex-home");
-        std::fs::create_dir_all(&home).unwrap();
-        let cfg = |enabled| NodeCfg {
-            enabled,
-            account: 1,
-            bin: fake_codex(d.path()),
-            state: d.path().join("state"),
-            signal: d.path().join("signal"),
-            codex_home: home.clone(),
-        };
-        let auth =
-            |key: &str| std::fs::write(home.join("auth.json"), json!({"OPENAI_API_KEY": key}).to_string()).unwrap();
-        apply(&cfg(true), &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap();
-        auth(KEY);
+        let on = node(d.path(), true, 1);
+        let off = node(d.path(), false, 1);
+        apply(&on, &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap();
+        auth(d.path(), json!({"OPENAI_API_KEY": KEY}));
         // Still the hub's: opting out signs it out.
-        assert_eq!(apply(&cfg(false), &[]).await.unwrap(), Applied::NotOptedIn);
-        assert!(runs(d.path()).ends_with("logout\n") && managed(&cfg(true)).is_none());
-        // Signed in by the hub again, then by hand with another key: nothing signs that out.
-        apply(&cfg(true), &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap();
-        auth("sk-proj-the-persons-own-key-000000000");
+        assert_eq!(apply(&off, &[]).await.unwrap(), Applied::NotOptedIn(Left::SignedOut));
+        assert!(runs(d.path()).ends_with("logout\n") && managed(&on).is_none());
+        // Signed in by the hub again, then by hand with another key, or with ChatGPT: nothing signs those out.
+        for theirs in [
+            json!({"OPENAI_API_KEY": "sk-proj-the-persons-own-key-000000000"}),
+            json!({"tokens": {"access_token": "chatgpt"}}),
+        ] {
+            apply(&on, &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap();
+            auth(d.path(), theirs);
+            std::fs::remove_file(d.path().join("runs.log")).unwrap();
+            assert_eq!(apply(&on, &[]).await.unwrap(), Applied::Released(Left::Theirs));
+            assert!(!runs(d.path()).contains("logout"), "{}", runs(d.path()));
+            assert!(managed(&on).is_none(), "the hub no longer claims it");
+        }
+        // Can't tell (no auth.json: the keyring), and Codex says it's signed in: kept, and said.
+        apply(&on, &[delivered(1, Kind::ApiKey, KEY)]).await.unwrap();
+        std::fs::remove_file(d.path().join("codex-home/auth.json")).unwrap();
         std::fs::remove_file(d.path().join("runs.log")).unwrap();
-        assert_eq!(apply(&cfg(true), &[]).await.unwrap(), Applied::SignedOut);
-        assert!(!runs(d.path()).contains("logout"), "{}", runs(d.path()));
-        assert!(managed(&cfg(true)).is_none(), "the hub no longer claims it");
-        assert!(!forget(&cfg(true)).await.unwrap() && !runs(d.path()).contains("logout"));
+        assert_eq!(forget(&on).await.unwrap(), Left::Undecided);
+        assert!(!runs(d.path()).contains("logout"));
+        let m = managed(&on).expect("still claimed, so still redacted");
+        assert!(m.undecided.unwrap().contains("can't tell"));
+        assert!(account_reading(&on, "laptop").await["data"]["undecided"].as_str().is_some());
     }
 
     #[test]

@@ -33,8 +33,9 @@ use crate::Node;
 
 #[derive(Default)]
 pub struct Sync {
-    /// The last publication of each bundle, for targets that come back.
-    last: Mutex<HashMap<String, SyncPublish>>,
+    /// The last publication of each bundle to each target, by (bundle, target), for targets that come back: a plugin
+    /// may publish a bundle to each target on its own, with items for that target alone.
+    last: Mutex<HashMap<(String, String), SyncPublish>>,
     lock: Mutex<()>,
     /// How the latest version of each bundle went for each target, by (bundle, target).
     deliveries: Mutex<HashMap<(String, String), Delivery>>,
@@ -139,6 +140,19 @@ fn backoff(tries: u32) -> Duration {
 }
 
 impl Sync {
+    /// Keep a publication as the latest for each of its targets.
+    async fn remember(&self, p: &SyncPublish) {
+        let mut last = self.last.lock().await;
+        for t in &p.targets {
+            last.insert((p.bundle.clone(), t.node.clone()), p.clone());
+        }
+    }
+
+    /// The latest publication of `bundle` to `target`, if it has one.
+    async fn last_for(&self, bundle: &str, target: &str) -> Option<SyncPublish> {
+        self.last.lock().await.get(&(bundle.to_string(), target.to_string())).cloned()
+    }
+
     /// Record how `version` of `bundle` went for each target; the readings to publish for those that changed.
     async fn record(&self, bundle: &str, version: u64, results: &[(String, Got)]) -> Vec<Value> {
         let mut out = vec![];
@@ -262,7 +276,7 @@ pub async fn publish(node: &Arc<Node>, plugin: &str, p: SyncPublish) -> Result<V
     if !p.secret {
         return Err(RpcError::refused("only secret (sealed) bundles are supported so far"));
     }
-    node.sync.last.lock().await.insert(p.bundle.clone(), p.clone());
+    node.sync.remember(&p).await;
     let targets: Vec<String> = p.targets.iter().map(|t| t.node.clone()).collect();
     send_and_record(node, &p, &targets).await
 }
@@ -293,9 +307,8 @@ pub async fn retry(node: Arc<Node>) {
     loop {
         tokio::time::sleep(Duration::from_secs(20)).await;
         for (bundle, target) in node.sync.due(Instant::now()).await {
-            let last = node.sync.last.lock().await.get(&bundle).cloned();
-            match last {
-                Some(p) if p.targets.iter().any(|t| t.node == target) => {
+            match node.sync.last_for(&bundle, &target).await {
+                Some(p) => {
                     let _ = send_and_record(&node, &p, std::slice::from_ref(&target)).await;
                 }
                 // No longer published to it (the plugin restarted with other targets): forget it.
@@ -405,10 +418,7 @@ pub async fn seal_for(node: &Arc<Node>, plugin: &str, s: ext::SyncSeal) -> Resul
 
 /// A target that missed a bundle is back.
 pub async fn wanted(node: &Arc<Node>, bundle: &str, target: &str) {
-    let last = node.sync.last.lock().await.get(bundle).cloned();
-    if let Some(p) = last
-        && p.targets.iter().any(|t| t.node == target)
-    {
+    if let Some(p) = node.sync.last_for(bundle, target).await {
         match send_and_record(node, &p, &[target.to_string()]).await {
             Ok(r) => tracing::info!(bundle, target, result = %r, "sent a bundle again to a node that came back"),
             Err(e) => tracing::warn!(bundle, target, "sending a bundle again: {e}"),
@@ -566,6 +576,31 @@ mod tests {
         s.record("file-sync/skills", 2, &[("pi".into(), Got::Offline)]).await;
         assert!(s.due(Instant::now() + Duration::from_secs(7200)).await.is_empty());
         assert!(s.problems(Duration::ZERO).await.is_empty());
+    }
+
+    /// A bundle published to each target on its own, with items for that target alone (the Codex sign-ins): one
+    /// target's publication never replaces another's, so a target that was offline gets its own when it's back.
+    #[tokio::test]
+    async fn each_targets_latest_publication_is_kept_on_its_own() {
+        let s = Sync::default();
+        let p = |target: &str, version: u64, item: &str| SyncPublish {
+            bundle: "claude-auth-manager/codex".into(),
+            version,
+            secret: true,
+            targets: vec![ext::SyncTarget { node: target.into() }],
+            items: vec![SyncItem::text("codex.json", item)],
+        };
+        s.remember(&p("laptop", 1, "[]")).await;
+        s.remember(&p("server", 2, "[server's]")).await;
+        let laptop = s.last_for("claude-auth-manager/codex", "laptop").await.unwrap();
+        assert_eq!((laptop.version, laptop.items[0].content.as_str()), (1, "[]"));
+        assert_eq!(s.last_for("claude-auth-manager/codex", "server").await.unwrap().items[0].content, "[server's]");
+        assert!(s.last_for("claude-auth-manager/codex", "pi").await.is_none());
+        // A publication to several targets is each one's latest.
+        let mut both = p("laptop", 3, "[both]");
+        both.targets.push(ext::SyncTarget { node: "server".into() });
+        s.remember(&both).await;
+        assert_eq!(s.last_for("claude-auth-manager/codex", "server").await.unwrap().version, 3);
     }
 
     #[test]
