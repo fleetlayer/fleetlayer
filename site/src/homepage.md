@@ -50,8 +50,8 @@ them.
 
 ## Keep everything you already use
 
-Fleetlayer works with the session manager you run now (herdr, tmux or Rex), so your
-own terminal keeps working beside it. Your Claude sign-ins stay on your machines. Each piece is a separate program
+Fleetlayer works with the session manager you already run (herdr, tmux or Rex), and you keep using your terminal
+the way you do now. Your Claude sign-ins stay on your machines. Each piece is a separate program
 you can move to another machine or swap for something else. https://fleetlayer.ai/docs/concepts/
 
 ## Set it up in one message
