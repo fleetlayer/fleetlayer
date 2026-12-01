@@ -94,6 +94,10 @@ Most releases need only the installer or a node's own update. These need more, o
   15 minutes, so an upgrade's tier reaches the hub page, its readings and the phone, and the rotator asks again
   hourly, so it weighs the account by its new plan. Before, both kept the tier from sign-in.
 
+- **A resumed move no longer fails on a busy machine.** `fleetlayer move … --resume` could stop with "Broken pipe (os
+  error 32)" right after its health check, and undo the move: a step that takes no input (confirming the move) had
+  already finished when its empty input was sent. That no longer counts as a failure.
+
 ## v0.4.24 (1 December 2026)
 
 - **Approve from your phone or your Mac, with Face ID or Touch ID.** Any request your agents make that waits for you
