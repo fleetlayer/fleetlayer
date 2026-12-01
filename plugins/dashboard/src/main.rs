@@ -289,7 +289,10 @@ impl Handler for Shared {
     }
 }
 
-const USAGE: &str = "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>]]";
+/// Where `demo --frozen` pins the clock: 1 December 2026, 12:00 UTC.
+const FROZEN_AT: i64 = 1_796_126_400_000;
+
+const USAGE: &str = "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen]]";
 
 #[tokio::main]
 async fn main() {
@@ -329,6 +332,10 @@ async fn main() {
                 },
                 None => SocketAddr::from(([127, 0, 0, 1], 7690)),
             };
+            // A fixed clock: the made-up fleet stops moving and its times never change, so two runs match pixel for pixel.
+            if args.iter().any(|a| a == "--frozen") {
+                views::freeze(FROZEN_AT);
+            }
             if !listen.ip().is_loopback() {
                 eprintln!("fleetlayer-dashboard demo serves without sign-in, so only on loopback (127.0.0.1)");
                 std::process::exit(2);

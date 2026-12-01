@@ -66,6 +66,15 @@ binaries, which `cargo test` doesn't rebuild: `scripts/on-dev test` (which alway
 all first. Run with cargo directly, build them yourself (`cargo build --workspace --bins`), or the tests stop with
 "isn't built next to fleetlayer" or "is older than its sources"; `--exclude fleetlayer-cli` skips them for a quick run.
 
+## Screenshots in CI (VisualCI)
+
+**VisualCI** checks the dashboard's screens on every push that touches it (the `Screenshots` workflow,
+`visualci.yml`, `scripts/screenshots/take.mjs` against `fleetlayer-dashboard demo --frozen`). A change never fails CI:
+the commit's VisualCI check waits. After a push that touches the dashboard's HTML, CSS or demo data, read the build over
+the VisualCI MCP server (`get_build`, then `get_snapshot` with `crop: changed` for each change). Approve intended
+changes with `review`; fix the code and push again when a change wasn't meant. Never commit screenshots. Demo data
+stays made up and timed from the frozen clock, never real hostnames or names.
+
 ## Guides
 
 Fleetlayer is "a small set of components you can run, and a large set of guides about how to plug them all together

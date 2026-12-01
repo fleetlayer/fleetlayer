@@ -28,8 +28,17 @@ fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
+/// A clock pinned by `demo --frozen`, so every page of the demo renders the same on every run (for screenshots
+/// compared between commits).
+static FROZEN: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+/// Pins the clock at `ms` for the rest of the process.
+pub fn freeze(ms: i64) {
+    let _ = FROZEN.set(ms);
+}
+
 pub fn now_ms() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
+    FROZEN.get().copied().unwrap_or_else(|| jiff::Timestamp::now().as_millisecond())
 }
 
 /// "just now", "4 min ago", "3 h ago", "2 days ago".

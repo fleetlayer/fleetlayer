@@ -1,0 +1,72 @@
+name: Screenshots
+
+# The dashboard's main pages, light and dark, wide and phone-sized, sent to VisualCI (visualci.yml). A changed screen
+# never fails this: the pull request's VisualCI check waits until an agent or a person reviews the change. Runs only
+# when something the dashboard shows can have changed.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plugins/dashboard/**"
+      - "web/**"
+      - "scripts/screenshots/**"
+      - "visualci.yml"
+      - ".github/workflows/screenshots.yml"
+  pull_request:
+    paths:
+      - "plugins/dashboard/**"
+      - "web/**"
+      - "scripts/screenshots/**"
+      - "visualci.yml"
+      - ".github/workflows/screenshots.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0 # VisualCI finds the baseline through the commit's ancestors
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: screenshots
+      - run: cargo build --locked -p fleetlayer-dashboard
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Playwright's Chromium
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.61.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Install VisualCI
+        if: env.VISUALCI_TOKEN != ''
+        run: |
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.1 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Start a VisualCI build
+        if: env.VISUALCI_TOKEN != ''
+        run: echo "VISUALCI_BUILD_ID=$(visualci build create)" >> "$GITHUB_ENV"
+      - name: Take the screenshots
+        run: |
+          target/debug/fleetlayer-dashboard demo --frozen --listen 127.0.0.1:7690 &
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:7690/healthz >/dev/null && break; sleep 0.2; done
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/take.mjs http://127.0.0.1:7690 screenshots
+      - name: Send them to VisualCI
+        if: always() && env.VISUALCI_TOKEN != ''
+        run: |
+          visualci upload --platform chromium-linux
+          visualci build finalize

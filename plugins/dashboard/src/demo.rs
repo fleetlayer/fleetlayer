@@ -11,7 +11,7 @@ pub struct Demo {
 }
 
 fn now_ms() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
+    crate::views::now_ms()
 }
 
 fn iso(ms: i64) -> String {
@@ -24,7 +24,11 @@ impl Demo {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let now = now_ms();
+        self.snapshot_at(now_ms())
+    }
+
+    /// The fleet as it is at `now`: the same `now` gives the same fleet, byte for byte.
+    pub fn snapshot_at(&self, now: i64) -> Snapshot {
         let min = 60_000;
         let hour = 60 * min;
         let day = 24 * hour;
@@ -460,5 +464,32 @@ mod tests {
         assert!(s.nodes.iter().filter(|n| n.online).all(|n| n.status.is_some()));
         assert_eq!(s.pending_approvals().len(), 1);
         assert!(s.live_sessions().any(|x| x.status() == "blocked"));
+    }
+
+    /// `demo --frozen` pins the clock: at one moment every page renders the same, run after run, so screenshots of
+    /// two commits differ only where the code changed.
+    #[test]
+    fn at_a_fixed_moment_every_page_renders_the_same() {
+        let at = crate::FROZEN_AT;
+        let render = || {
+            let d = super::Demo { start: at };
+            let s = d.snapshot_at(at);
+            let c = crate::views::Ctx { can_act: true, csrf: "tok", now: at, stepup: &|_: &str| None, here: "/" };
+            [
+                crate::views::overview(&s, &c),
+                crate::views::sessions(&s, &c, None),
+                crate::views::machines(&s, &c),
+                crate::views::events(&s, &c),
+                crate::views::access(&s, &c),
+                crate::capacity::page(&s, &c),
+                crate::usage::page(&s, &c, None),
+            ]
+            .concat()
+        };
+        let first = render();
+        assert!(first.contains("38 min"), "times are relative to the pinned moment");
+        for _ in 0..3 {
+            assert_eq!(render(), first);
+        }
     }
 }

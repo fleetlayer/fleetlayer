@@ -71,7 +71,9 @@ most 20 invites an hour.
 ## Try it
 
 `fleetlayer-dashboard demo` serves a made-up fleet at `http://127.0.0.1:7690/`, with no sign-in (so only on this
-machine). Nothing you click changes anything.
+machine). Nothing you click changes anything. `--listen 127.0.0.1:<port>` serves it on another port, and `--frozen`
+stops its clock (1 December 2026, 12:00 UTC), so every page looks the same on every run: for screenshots compared
+between versions.
 
 ## Set it up
 
