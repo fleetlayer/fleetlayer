@@ -72,7 +72,7 @@ fleetlayer up        # everything on this machine; status page at http://fleetla
 Start with everything on your laptop. When you add a server, move any piece there with one command.
 https://fleetlayer.ai/docs/getting-started/
 
-Fleetlayer is free to run on your own machines. It's early, so expect breaking changes (the changelog:
-https://fleetlayer.ai/docs/changelog/). We're also building a hosted version with one-click setup.
+Fleetlayer is free to run on your own machines, with the enterprise features included (single sign-on, teams,
+audit). We're also building a hosted version with one-click setup.
 
 Everything Fleetlayer does, with a link to each guide: https://fleetlayer.ai/docs/features/
