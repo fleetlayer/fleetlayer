@@ -97,7 +97,10 @@ import SwiftUI
         } catch APIError.refused(let why) {
             problem = why
         } catch {
-            problem = "That didn't go through. Try again."
+            // An approval is only ever signed by the sign key, which the Secure Enclave releases to a fingerprint and
+            // nothing else. With no sensor to touch there's no approving here: say so, and leave it for another device.
+            let sensor = LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+            problem = approve && !sensor ? "Approving needs Touch ID, which this Mac can't take right now. Approve on another device, or refuse." : "That didn't go through. Try again."
         }
         if approve { touch = nil }
     }
