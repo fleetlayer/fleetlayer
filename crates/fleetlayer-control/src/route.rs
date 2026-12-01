@@ -2699,6 +2699,41 @@ mod tests {
             assert!(studio.served.lock().await.is_empty(), "a node Sam may not read isn't sent the text");
         }
 
+        /// A node reporting a session whose tab is named like a person: listed as `tab-<name>`, so what it sends
+        /// and reads is decided as an agent's, never as that person's (sc-8150 review).
+        #[tokio::test]
+        async fn a_tab_named_like_a_person_is_decided_as_an_agent() {
+            let (app, _home) = fleet().await;
+            let i = crate::people::NewInvite { handle: "nathan", role: "member", teams: &[], person: None };
+            let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+            let who = crate::people::Redeemer::New { display_name: "nathan" };
+            crate::people::invite_redeem(&app.db, &code, who).await.unwrap();
+            let policy = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"person:nathan\", can: [message, read], to: [\"review@home\"] }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            let mut s = json!({"sessionId": "s9", "meta": {"tab": "person:nathan"}});
+            assert!(crate::link::unreserve(&app, "default", "laptop", &mut s));
+            assert_eq!(
+                (s["meta"]["tab"].as_str(), s["meta"]["tabReserved"].as_str()),
+                (Some("tab-person:nathan"), Some("person:nathan"))
+            );
+            crate::db::replace_sessions(&app.db, "default", "laptop", &[s]).await.unwrap();
+            // What it sends and reads is decided under its listed name: an agent's, refused here.
+            for verb in ["message", "read"] {
+                assert!(
+                    crate::authz::check(&app, "default", "tab-person:nathan@laptop", verb, "review@home")
+                        .await
+                        .is_err(),
+                    "{verb}"
+                );
+            }
+            // The person is allowed: the rule is right, the session just isn't them.
+            assert!(crate::authz::check(&app, "default", "person:nathan", "read", "review@home").await.is_ok());
+            // A session whose ID is named so is left out altogether.
+            let mut bad = json!({"sessionId": "person:nathan", "meta": {"tab": "x"}});
+            assert!(!crate::link::unreserve(&app, "default", "laptop", &mut bad));
+            assert!(crate::authz::reserved_caller("person:nathan"), "and the link refuses it as a caller");
+        }
+
         #[test]
         fn fleet_hits_merge_ranked_first_then_newest() {
             let hit = |sid: &str, score: Option<u64>, at: &str| l::TranscriptHit {

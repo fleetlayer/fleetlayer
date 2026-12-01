@@ -545,6 +545,42 @@ fn approved_sync<'a>(subject: &'a str, target: &'a str) -> Option<(&'a str, &'a 
     Some((source, bundle, node))
 }
 
+/// A session a node reports whose tab (or ID) is named like something the access policy reads as a person, a team or a
+/// role (`person:nathan`): `<tab>@<node>` would read as that person wherever the policy tells people from agents by
+/// the prefix. Its tab is renamed `tab-<name>` here, before it's stored, decided on or shown (the name it came with
+/// kept in `meta.tabReserved`), and an `access.reserved_name` event names it once; a session whose ID is named so is
+/// left out. False: leave it out.
+pub(crate) fn unreserve(app: &std::sync::Arc<App>, tenant: &str, node: &str, s: &mut Value) -> bool {
+    if s["sessionId"].as_str().is_some_and(crate::authz::reserved_caller) {
+        tracing::warn!(node, "left out a session whose ID is named like a person, team or role");
+        return false;
+    }
+    let Some(tab) = s["meta"]["tab"].as_str().filter(|t| crate::authz::reserved_caller(t)).map(str::to_string) else {
+        return true;
+    };
+    let renamed = format!("tab-{tab}");
+    s["meta"]["tab"] = json!(renamed);
+    s["meta"]["tabReserved"] = json!(tab);
+    tracing::warn!(node, renamed = %renamed, "a session's tab is named like a person, team or role: renamed");
+    let e = Event {
+        channel: "access".into(),
+        kind: "access.reserved_name".into(),
+        subject: Some(format!("{renamed}@{node}")),
+        at: jiff::Timestamp::now(),
+        dedupe_key: Some(format!("reserved-tab:{node}:{tab}")),
+        summary: format!(
+            "A session on {node} has a tab named {tab:?}, which the access policy reads as a person, team or role: it's \
+             listed as {renamed}. Rename the tab."
+        ),
+        body: json!({"node": node, "tab": tab, "listedAs": renamed, "sessionId": s["sessionId"]}),
+    };
+    let (app, tenant) = (app.clone(), tenant.to_string());
+    tokio::spawn(async move {
+        let _ = crate::route::publish(&app, &tenant, e, "fleetlayer control plane").await;
+    });
+    true
+}
+
 #[async_trait]
 impl Handler for FromNode {
     async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
@@ -1076,7 +1112,8 @@ impl Handler for FromNode {
                 Err(e) => Err(e.into()),
             },
             l::method::SESSIONS => match serde_json::from_value::<SessionsPush>(p) {
-                Ok(s) => {
+                Ok(mut s) => {
+                    s.sessions.retain_mut(|x| unreserve(&self.app, tenant, node, x));
                     let old = db::node_sessions(db, tenant, node).await.unwrap_or_default();
                     let r = db::replace_sessions(db, tenant, node, &s.sessions).await;
                     if r.is_ok() {
@@ -1088,7 +1125,10 @@ impl Handler for FromNode {
                 Err(e) => Err(e.into()),
             },
             l::method::SESSION => match serde_json::from_value::<SessionPush>(p) {
-                Ok(s) => {
+                Ok(mut s) => {
+                    if !unreserve(&self.app, tenant, node, &mut s.session) {
+                        return;
+                    }
                     let id = s.session["sessionId"].as_str().unwrap_or_default();
                     let old = db::session_data(db, tenant, node, id).await.ok().flatten();
                     let r = db::upsert_session(db, tenant, node, &s.session).await;

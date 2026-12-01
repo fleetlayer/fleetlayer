@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A session can't pass as a person by its tab's name.** A tab named `person:nathan` (or `team:…`, `role:…` and the
+  like) used to reach the access policy as `person:nathan@<node>`, which some checks read as that person. The control
+  plane now lists such a session as `tab-person:nathan`, says so with an `access.reserved_name` event, and refuses a
+  node's request that names such a caller.
 - **Transcript search is indexed and ranked.** Each node keeps a full-text index of its own transcripts (SQLite FTS5
   in its state folder): `fleetlayer transcript-search` answers from it at once, best matches first, for words and
   "quoted phrases". It indexes what people and agents said and the tools they called; tool output only with

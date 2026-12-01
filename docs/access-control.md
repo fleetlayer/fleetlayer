@@ -122,7 +122,10 @@ their teams own, nothing else until a rule shares it; the tenant's admins also s
 services. Each request is decided in the tenant that owns what it
 touches, membership first; between agents, in every tenant either one is a member of. The verbs `sign_in`, `admin`
 and `write` are for services and pages, and `admin` and `write` ask first by default. All of it, with
-`owners:` and `agents_elsewhere`: [`docs/sso.md`](sso.md).
+`owners:` and `agents_elsewhere`: [`docs/sso.md`](sso.md). An agent can't take a
+person's name: a session whose tab is named like a person, a team or a role (`person:…`, `team:…`, `role:…`,
+`group:…`, `service:…`, `owned-by:…`) is listed as `tab-<name>` (an `access.reserved_name` event says so, once), so
+it's decided as the agent it is, and a node's request naming such a caller is refused.
 
 ## Agents cleaning up after themselves
 
