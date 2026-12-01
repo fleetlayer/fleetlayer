@@ -316,6 +316,10 @@
           "description": "What exactly is claimed, as a JSON object, for kinds that take one: `{\"account\":\"work\",\"query\":\"from:x\"}`",
           "type": "object"
         },
+        "priority": {
+          "description": "Go ahead of everyone waiting (never ahead of a holder), for work someone is waiting on (a deploy). Only for callers the leases settings' `priority:` list names; anyone else is refused",
+          "type": "boolean"
+        },
         "reason": {
           "description": "What it's for, in one line: shown to whoever waits behind you, and to the person when it needs approval",
           "type": "string"

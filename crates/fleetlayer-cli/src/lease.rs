@@ -52,6 +52,10 @@ pub enum LeaseCommand {
         /// $FLEETLAYER_LEASE_PID; outside a session, the process that ran this command.
         #[arg(long, env = "FLEETLAYER_LEASE_PID")]
         pid: Option<u32>,
+        /// Go ahead of everyone waiting (never ahead of a holder), for work someone is waiting on (a deploy). Only
+        /// for callers the leases settings' `priority:` list names; anyone else is refused.
+        #[arg(long)]
+        priority: bool,
         #[command(flatten)]
         at: At,
     },
@@ -100,6 +104,10 @@ pub enum LeaseCommand {
         /// Its limit: 30m, 2h (at most the kind's max_ttl; default the kind's ttl).
         #[arg(long)]
         ttl: Option<String>,
+        /// Go ahead of everyone waiting (never ahead of a holder), for work someone is waiting on (a deploy). Only
+        /// for callers the leases settings' `priority:` list names; anyone else is refused.
+        #[arg(long)]
+        priority: bool,
         #[command(flatten)]
         at: At,
         /// The command and its arguments, after `--`.
@@ -127,7 +135,7 @@ pub struct At {
 
 pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow::Result<()> {
     match command {
-        LeaseCommand::Acquire { kind, reason, payload, wait, or, ttl, idle, pid, at } => {
+        LeaseCommand::Acquire { kind, reason, payload, wait, or, ttl, idle, pid, priority, at } => {
             let target = target(socket, &at).await?;
             let payload: Value = match payload {
                 Some(p) => serde_json::from_str(&p).map_err(|e| anyhow::anyhow!("--payload isn't JSON: {e}"))?,
@@ -141,7 +149,7 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             let tie = if in_session && pid.is_none() { "session" } else { "process" };
             let pid = pid.unwrap_or_else(std::os::unix::process::parent_id);
             let args = json!({"kind": kind, "reason": reason, "payload": payload, "wait": wait, "ttl": ttl,
-                "idle": idle, "tie": tie, "pid": pid, "or": or, "requestKey": request_key()});
+                "idle": idle, "tie": tie, "pid": pid, "or": or, "requestKey": request_key(), "priority": priority});
             let v = take(socket, &target, args, wait, as_json).await?;
             let lease = &v["lease"];
             let id = lease["id"].as_u64().ok_or_else(|| anyhow::anyhow!("the authority's answer has no lease: {v}"))?;
@@ -158,7 +166,7 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             report(lease, as_json);
             Ok(())
         }
-        LeaseCommand::Run { kind, reason, or, ttl, at, command } => {
+        LeaseCommand::Run { kind, reason, or, ttl, priority, at, command } => {
             let target = target(socket, &at).await?;
             let reason = reason.unwrap_or_else(|| {
                 let c = command.join(" ");
@@ -167,7 +175,8 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             // Tied to this process: if it's killed outright, the keeper releases the lease when it's gone.
             let me = std::process::id();
             let args = json!({"kind": kind, "reason": reason, "payload": Value::Null, "wait": true, "ttl": ttl,
-                "idle": Value::Null, "tie": "process", "pid": me, "or": or, "requestKey": request_key()});
+                "idle": Value::Null, "tie": "process", "pid": me, "or": or, "requestKey": request_key(),
+                "priority": priority});
             let v = take(socket, &target, args, true, as_json).await?;
             let lease = &v["lease"];
             let id = lease["id"].as_u64().ok_or_else(|| anyhow::anyhow!("the authority's answer has no lease: {v}"))?;
@@ -756,8 +765,9 @@ fn list_text(v: &Value) -> String {
     let line = |l: &Value| -> String {
         let since = l["startedAt"].as_str().or(l["requestedAt"].as_str()).unwrap_or("?");
         let payload = l.get("payload").filter(|p| !p.is_null()).map(|p| format!(" {p}")).unwrap_or_default();
+        let priority = if l["priority"] == true { " (priority)" } else { "" };
         format!(
-            "#{} {} since {since}: {}{payload}",
+            "#{} {}{priority} since {since}: {}{payload}",
             l["id"],
             l["holder"].as_str().unwrap_or("?"),
             l["reason"].as_str().unwrap_or("")

@@ -117,6 +117,37 @@ fn payloads_are_checked_and_keyed_whatever_their_order() {
     );
 }
 
+/// A priority request (a deploy someone is waiting on) goes ahead of everyone waiting, never ahead of a holder, and
+/// only for a caller the settings' `priority:` list names (sc-8636).
+#[test]
+fn a_priority_request_goes_to_the_front_of_the_line_and_only_for_whom_the_settings_allow() {
+    let s = settings::parse(&format!("{SETTINGS}priority: [\"-@agents\", \"deploy@*\"]\n")).unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    let (a, _) = e.acquire(&s, build("a@laptop", false), t0()).unwrap();
+    let (b, _) = e.acquire(&s, build("b@laptop", false), t0()).unwrap();
+    let (c, _) = e.acquire(&s, build("c@laptop", true), t0()).unwrap();
+    let (d, _) = e.acquire(&s, build("d@laptop", true), t0() + mins(1)).unwrap();
+    // Someone the list doesn't name can't jump.
+    let jump = |holder: &str| Request { priority: true, fallback_pid: Some(4242), ..build(holder, true) };
+    match e.acquire(&s, jump("c2@laptop"), t0() + mins(2)) {
+        Err(Refusal::Invalid(why)) => assert!(why.contains("may not ask for priority"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    // The deployer's script can: it's first in line, behind the holders.
+    let (p, _) = e.acquire(&s, jump("-@agents"), t0() + mins(3)).unwrap();
+    assert_eq!(e.get(p).unwrap().phase, Phase::Waiting, "never ahead of a holder");
+    assert_eq!((e.position(p), e.position(c), e.position(d)), (Some(1), Some(2), Some(3)));
+    // A slot frees: the priority request takes it.
+    let ch = e.release(&s, a, Some("a@laptop"), t0() + mins(4)).unwrap();
+    assert_eq!(started(&ch), vec![p]);
+    assert_eq!((e.position(c), e.position(d)), (Some(1), Some(2)));
+    // Two priority requests go in the order they came.
+    let (q, _) = e.acquire(&s, jump("deploy@server"), t0() + mins(5)).unwrap();
+    let (r, _) = e.acquire(&s, jump("-@agents"), t0() + mins(6)).unwrap();
+    assert_eq!((e.position(q), e.position(r), e.position(c)), (Some(1), Some(2), Some(3)));
+    let _ = b;
+}
+
 #[test]
 fn slots_are_handed_out_first_come_first_served() {
     let s = s();

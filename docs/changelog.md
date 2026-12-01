@@ -83,6 +83,10 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The presence plugin's health recovers after an outage.** A change it couldn't announce while its node was unlinked
   kept "presence events have failed" on its health (and its monitor red) until a restart, when the person had gone
   back to the state already announced. It clears once nothing is left to announce.
+- **A deploy can go to the front of a lease's line.** `fleetlayer lease acquire --priority` (and `lease run
+  --priority`) waits ahead of everyone already in line, never ahead of a holder, for callers the leases settings'
+  new `priority:` list names: the deployer someone's fix is waiting on doesn't queue behind test runs.
+  ([Leases](plugins/leases.md))
 
 ## v0.4.25 (1 December 2026)
 

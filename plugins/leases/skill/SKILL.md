@@ -32,7 +32,8 @@ fleetlayer lease release "$id"
 Never read a lease's ID from `acquire`'s words: take it from its standard output (or `--json`). You can release only
 your own leases.
 
-- `--wait` waits your turn, first come first served, and says where you are in line. Without it, `acquire` fails at
+- `--wait` waits your turn, first come first served (a deploy with `--priority` goes ahead of everyone waiting; you
+  can only ask for that if the leases settings' `priority:` list names you, so don't), and says where you are in line. Without it, `acquire` fails at
   once when every slot is taken and names who holds them. If the authority can't be reached for a moment, `--wait`
   asks again by itself and gets its own request back, still in its place: don't start a second `acquire` beside it.
   Ctrl-C while it waits withdraws the request.
