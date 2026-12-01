@@ -96,6 +96,15 @@ Most releases need only the installer or a node's own update. These need more, o
   - New endpoints: `GET /v1/approvals/<id>`, signed `POST /v1/approvals/<id>`, `/v1/approver_keys`, and the sign-in
     service's `/stepup/match`.
   ([Approvals](approvals.md))
+- **Agents can't use Fleetlayer's own pages in your browser.** The shared browser refuses the control plane, the
+  sign-in service and the dashboard to agents, so one driving your signed-in Chrome can't approve its own request,
+  confirm a passkey step-up or add a device as you. Fleetlayer's browser bridge enforces it:
+  - requests to those origins fail (navigations, redirects, links, forms, fetches);
+  - a tab already on one of them takes no input or scripts;
+  - the agent is told why.
+  Set `dashboard:` in `control.yaml` so the dashboard is known (it's now in `/.well-known/fleetlayer`, beside
+  `signin`). `refuse_origins:` on the tool adds more origins. Only `allow_fleet_pages: true`, which you write yourself,
+  turns the guard off. ([browser guide](guides/browser.md#the-fleets-own-pages-are-off-limits))
 - **1Password items granted "ask each time".** A role's `ask:` items are never delivered ahead.
   `fleetlayer secrets run --why "…"` asks for every one a run needs in one request. You see the session, the
   references, the command and the reason, and approve it once. The source then reads them and seals them to that
