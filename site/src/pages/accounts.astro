@@ -1,0 +1,115 @@
+---
+// Product page: every machine and account (Claude accounts, the shared browser, shared folders, cookies, commands).
+import Marketing from "../layouts/Marketing.astro";
+---
+
+<Marketing
+  title="Every machine and every account | Fleetlayer"
+  description="Your Claude accounts on every machine with each one's usage, your signed-in browser and your Mac's files for agents anywhere, and approved commands that run where they must."
+  path="/accounts/">
+  <section class="p-hero">
+    <p class="p-kicker"><a href="/">Fleetlayer</a> · Every machine and account</p>
+    <h1>What's on your laptop, for agents anywhere</h1>
+    <p class="lede">
+      The agent on your server can't see your browser, your screenshots or your other Claude account. Fleetlayer shares
+      each of them with the agents you choose, without copying your sign-ins around.
+    </p>
+    <div class="actions">
+      <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
+      <a class="btn btn--quiet" href="/docs/credentials/">How it keeps secrets</a>
+    </div>
+  </section>
+
+  <section class="rows">
+    <div class="row" id="claude-accounts">
+      <div class="row__copy">
+        <h2>All your Claude accounts, on every machine</h2>
+        <p>
+          Sign each account in once. A year-long sign-in for it reaches every machine that runs agents, sealed to that
+          machine's own key, and every session sees how much each account has left.
+        </p>
+        <ul>
+          <li>No more signing in and out when a session moves to another account.</li>
+          <li>Sessions can move to the account with the most left as they fill.</li>
+          <li>Your sign-ins stay on machines you control.</li>
+        </ul>
+        <p><a href="/docs/guides/claude-accounts/">Many Claude accounts on many machines</a></p>
+      </div>
+      <div class="row__pic">
+        <div class="vignette vignette--usage" aria-hidden="true">
+          <p class="v-meter"><span>work</span><span class="v-bar"><span style="--fill: 82%"></span></span><span>82%</span></p>
+          <p class="v-meter"><span>personal</span><span class="v-bar"><span style="--fill: 35%"></span></span><span>35%</span></p>
+          <p class="v-meter"><span>spare</span><span class="v-bar"><span style="--fill: 6%"></span></span><span>6%</span></p>
+          <p class="v-dim">Five-hour and seven-day use, per account, seen from every session.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="row" id="browser">
+      <div class="row__copy">
+        <h2>Your signed-in browser, for agents on any machine</h2>
+        <p>
+          An agent on your server opens the admin panel, fills in the form or checks the dashboard in the Chrome on your
+          Mac, signed in as you. It works in its own tab group in the background, so the tab you're reading stays in
+          front.
+        </p>
+        <p><a href="/docs/guides/browser/">Share your browser</a></p>
+      </div>
+      <div class="row__pic">
+<pre class="term-pic"><span class="t-dim">infra@server $</span> claude mcp add browser -- fleetlayer mcp browser@laptop
+<span class="t-dim"># the agent now has Playwright's browser tools,</span>
+<span class="t-dim"># driving Chrome on the laptop, signed in as you</span></pre>
+      </div>
+    </div>
+
+    <div class="row" id="folders">
+      <div class="row__copy">
+        <h2>Your Mac's screenshots and downloads</h2>
+        <p>
+          "Look at my latest screenshot" works from an agent on any machine, for the folders you choose to share. "Put
+          this file in my downloads" works too, where you allow it.
+        </p>
+        <p><a href="/docs/guides/shared-folders/">Share folders</a></p>
+      </div>
+      <div class="row__pic">
+        <div class="vignette vignette--files" aria-hidden="true">
+          <p class="v-cmd">laptop <span class="v-dim">· ~/Screenshots</span></p>
+          <p class="v-file"><span>Screenshot 14.02.11.png</span><span class="v-dim">just now</span></p>
+          <p class="v-file"><span>Screenshot 13.47.50.png</span><span class="v-dim">14 min</span></p>
+          <p class="v-file"><span>invoice-november.pdf</span><span class="v-dim">1 h</span></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row__copy">
+        <h2>Cookies and commands that only work on your laptop</h2>
+        <p>
+          Some tools need your browser's sign-in, and some commands need the security key plugged into your laptop. Fleetlayer copies a
+          site's cookies to the machines you name, and runs the commands you've approved on the machine that can run
+          them.
+        </p>
+        <ul>
+          <li><a href="/docs/plugins/cookies/">Your browser's cookies for command-line tools</a></li>
+          <li><a href="/docs/guides/shared-commands/">Approved commands that run on another machine</a></li>
+        </ul>
+      </div>
+      <div class="row__pic">
+<pre class="term-pic"><span class="t-dim">infra@server $</span> fleetlayer run deploy@laptop --app web
+<span class="t-dim"># checked against its declared parameters and your rules,</span>
+<span class="t-dim"># then run as you on the laptop, which has the security key;</span>
+<span class="t-dim"># the output streams back to the agent</span></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="p-cta">
+    <div class="p-cta__inner">
+      <div>
+        <h2>Start with your laptop, add machines later</h2>
+        <p>Everything runs on one laptop first. Add a server when you're ready.</p>
+      </div>
+      <a class="btn btn--primary" href="/#start">Set it up</a>
+    </div>
+  </section>
+</Marketing>

@@ -1,567 +1,254 @@
 ---
 // The homepage. Its Markdown twin for agents is src/homepage.md (served as /index.md and at the top of
-// /llms-full.txt): change both together.
-import "../styles/home.css";
-import mark from "../assets/mark.svg?raw";
-import { site, repo } from "../../site.config.mjs";
+// /llms-full.txt): change both together. It sells; the full list of features is docs/features.md.
+import Marketing from "../layouts/Marketing.astro";
+import Shot from "../components/Shot.astro";
+import { site, testflight } from "../../site.config.mjs";
 
-const title = "Fleetlayer: your AI agents, across every machine and account";
-const description = site.summary;
+const title = "Fleetlayer: run your agents on every machine, keep up from anywhere";
 ---
 
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title}</title>
-    <meta name="description" content={description} />
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
-    <link rel="icon" href="/favicon-16.png" type="image/png" sizes="16x16" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="canonical" href={site.url + "/"} />
-    <link rel="alternate" type="text/markdown" href="/index.md" title="This page as Markdown" />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    <meta property="og:url" content={site.url + "/"} />
-    <meta property="og:type" content="website" />
-    <!-- Privacy-friendly analytics by Plausible (no cookies); the docs pages get the same from astro.config.mjs. -->
-    <script async src="https://pa.docspring.com/js/pa-uqEecMZ-VpxrX9c2zdVKv.js"></script>
-    <script is:inline>
-      window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
-      plausible.init()
-    </script>
-  </head>
-  <body>
-    <a class="skip" href="#main">Skip to content</a>
-    <header class="nav">
-      <div class="nav__inner">
-        <a class="wordmark" href="/" aria-label="Fleetlayer home">
-          <span class="wordmark__mark" set:html={mark} />
-          <span>Fleetlayer</span>
-        </a>
-        <nav class="nav__links" aria-label="Main">
-          <a href="/docs/getting-started/">Docs</a>
-          <a href="/docs/guides/backups/">Guides</a>
-          <a href={repo}>GitHub</a>
-        </nav>
-        <a class="btn btn--primary nav__cta" href="/docs/getting-started/">Get started</a>
+<Marketing title={title} description={site.summary} path="/" markdown="/index.md">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero__copy">
+      <p class="badge"><span class="dot" aria-hidden="true"></span> Free and open source</p>
+      <h1 id="hero-title">Run your agents on every machine. Keep up from anywhere.</h1>
+      <!-- An uptime check looks for "Fleetlayer connects the Claude Code and Codex sessions" (the lede) on this page:
+           tell the homeserver pve session before changing it. -->
+      <p class="lede">
+        Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude
+        account you use. They message each other, share your signed-in browser, and get the CI results and alerts that
+        are theirs. You follow along and answer them from your phone.
+      </p>
+      <div class="actions">
+        <a class="btn btn--primary" href="#start">Set it up with your agent</a>
+        <a class="btn btn--quiet" href="/phone/">Get the iPhone app</a>
       </div>
+      <p class="works">
+        Works with <strong>herdr</strong>, <strong>tmux</strong> and <strong>Rex</strong>, and with Claude Code, Codex,
+        Gemini CLI, pi, OpenCode and Cursor's CLI.
+      </p>
+    </div>
+    <div class="stage">
+      <Shot class="stage__desk" name="dashboard" width={2880} height={1800} eager
+        alt="The Fleetlayer dashboard: machines online, sessions and what's waiting on you, a card per machine with its sessions, and a live feed of events." />
+      <Shot class="stage__phone" name="app-sessions" width={720} height={1564} eager
+        alt="Fleetlayer's iPhone app: every session on every machine, grouped, with what each agent is doing." />
+    </div>
+  </section>
+
+  <section class="gaps" aria-labelledby="gaps-title">
+    <header class="section-head">
+      <h2 id="gaps-title">Claude Code is great until you add a second machine</h2>
+      <p>
+        One agent on one laptop is easy. Add a server, a second account or Codex, and you end up doing the glue work
+        yourself. Fleetlayer does it for you.
+      </p>
     </header>
 
-    <main id="main">
-      <section class="hero" aria-labelledby="hero-title">
-        <div class="hero__copy">
-          <p class="status-line"><span class="dot" aria-hidden="true"></span> Open source · early · built in public</p>
-          <h1 id="hero-title">The control layer for your fleet of AI agents.</h1>
-          <!-- An uptime check looks for "Fleetlayer connects the Claude Code and Codex sessions" (the lede) on this page:
-               tell the homeserver pve session before changing it. -->
-          <p class="lede">
-            Every machine, every account, one set of rules. Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every
-            account you use. They message each other, share your signed-in browser and files, and work under rules
-            you set, on machines you control.
-          </p>
-          <div class="actions">
-            <a class="btn btn--primary" href="/docs/getting-started/">Install Fleetlayer</a>
-            <a class="btn btn--quiet" href={repo}>Read the source on GitHub</a>
+    <ul class="bento">
+      <li class="tile tile--wide">
+        <p class="tile__was">Sessions on different machines can't talk to each other.</p>
+        <h3>Any agent messages any other, by name</h3>
+        <p>Claude Code or Codex, on the same machine or across the world. Each message arrives in the agent's own session, labelled with who sent it.</p>
+        <div class="vignette vignette--msg" aria-hidden="true">
+          <div class="v-chip"><span class="v-dot v-dot--busy"></span>infra@home</div>
+          <div class="v-line"><span>fleetlayer msg send</span></div>
+          <div class="v-chip"><span class="v-dot"></span>api@laptop</div>
+          <p class="v-bubble"><span class="v-from">infra (home) via Fleetlayer:</span> Staging is deployed. Your migration ran cleanly, so go ahead and merge.</p>
+        </div>
+        <a class="tile__link" href="/together/">How agents work together <span aria-hidden="true">→</span></a>
+      </li>
+
+      <li class="tile">
+        <p class="tile__was">A CI failure lands in your inbox, and you pass it on.</p>
+        <h3>CI results go to the agent that pushed</h3>
+        <p>It already knows the code, so it starts fixing while you're doing something else.</p>
+        <div class="vignette vignette--ci" aria-hidden="true">
+          <p class="v-run"><span class="v-x">✕</span> CI failed on <code>9f3e2a1</code></p>
+          <p class="v-arrow">to the session that pushed it</p>
+          <p class="v-chip"><span class="v-dot v-dot--busy"></span>api@laptop <span class="v-state">fixing</span></p>
+        </div>
+        <a class="tile__link" href="/together/#events">Events and webhooks <span aria-hidden="true">→</span></a>
+      </li>
+
+      <li class="tile">
+        <p class="tile__was">An account runs out halfway through a task.</p>
+        <h3>Every account's usage, in every session</h3>
+        <p>Year-long sign-ins for each of your Claude accounts reach every machine, sealed to that machine's key.</p>
+        <div class="vignette vignette--usage" aria-hidden="true">
+          <p class="v-meter"><span>work</span><span class="v-bar"><span style="--fill: 82%"></span></span><span>82%</span></p>
+          <p class="v-meter"><span>personal</span><span class="v-bar"><span style="--fill: 35%"></span></span><span>35%</span></p>
+          <p class="v-meter"><span>spare</span><span class="v-bar"><span style="--fill: 6%"></span></span><span>6%</span></p>
+        </div>
+        <a class="tile__link" href="/accounts/">Every machine and account <span aria-hidden="true">→</span></a>
+      </li>
+
+      <li class="tile">
+        <p class="tile__was">Your server's agent can't use the browser you're signed in to.</p>
+        <h3>Your signed-in browser, for agents anywhere</h3>
+        <p>Agents on any machine use the Chrome on your Mac, signed in as you, in background tabs that leave yours alone.</p>
+        <div class="vignette vignette--browser" aria-hidden="true">
+          <p class="v-cmd"><span class="v-dim">infra@home uses</span> browser@laptop</p>
+          <p class="v-group">Tab group “infra” <span class="v-dim">· in the background</span></p>
+        </div>
+        <a class="tile__link" href="/accounts/#browser">Share your browser <span aria-hidden="true">→</span></a>
+      </li>
+
+      <li class="tile">
+        <p class="tile__was">Your server's agent can't see the screenshot you just took.</p>
+        <h3>Your Mac's screenshots and downloads, for agents anywhere</h3>
+        <p>"Look at my latest screenshot" works from any machine, for the folders you choose to share.</p>
+        <div class="vignette vignette--files" aria-hidden="true">
+          <p class="v-cmd">laptop <span class="v-dim">· ~/Screenshots</span></p>
+          <p class="v-file"><span>Screenshot 14.02.11.png</span><span class="v-dim">just now</span></p>
+          <p class="v-file"><span>Screenshot 13.47.50.png</span><span class="v-dim">14 min</span></p>
+        </div>
+        <a class="tile__link" href="/accounts/#folders">Share folders <span aria-hidden="true">→</span></a>
+      </li>
+
+      <li class="tile tile--full">
+        <p class="tile__was">Artifacts only work for Claude, on one account.</p>
+        <h3>Pages and apps from any agent, with the agent on the page</h3>
+        <p>Agents write reports, mock-ups and small apps as plain folders. Fleetlayer hosts them behind your own sign-in, and you ask for changes in a chat on the page itself.</p>
+        <div class="vignette vignette--page" aria-hidden="true">
+          <div class="v-doc">
+            <p class="v-doc__title">Release QA, v0.4.22</p>
+            <span class="v-doc__line"></span><span class="v-doc__line v-doc__line--short"></span>
+            <span class="v-doc__img"></span>
+          </div>
+          <div class="v-chat">
+            <p class="v-chat__me">Add the dark-mode screenshots too.</p>
+            <p class="v-chat__agent">Done. They're under each light one now.</p>
           </div>
         </div>
+        <a class="tile__link" href="/pages/">Pages and apps <span aria-hidden="true">→</span></a>
+      </li>
+    </ul>
+    <p class="gaps__note">
+      One account on one laptop? Claude Code's own features may be all you need for now.{" "}
+      <a href="/docs/claude-code/">What Fleetlayer adds beyond Claude Code</a>
+    </p>
+  </section>
 
-        <figure class="term" aria-label="Example output of fleetlayer fleet">
-          <figcaption class="term__bar">
-            <span>fleetlayer fleet</span>
-            <span class="term__tag">example</span>
-          </figcaption>
-<pre class="term__body"><code><span class="t-prompt">$</span> fleetlayer fleet
-<span class="t-node">laptop</span> <span class="t-dim">(macbook, online)</span>
-  api@laptop        claude  working  <span class="t-dim">Fixed the flaky upload test.</span>
-  docs@laptop       codex   idle     <span class="t-dim">Install guide rewritten.</span>
-<span class="t-node">mail</span> <span class="t-dim">(home-server, online)</span>
-  triage@mail       claude  idle     <span class="t-dim">3 emails need your reply.</span>
-<span class="t-node">home</span> <span class="t-dim">(home-server, online)</span>
-  infra@home        claude  working  <span class="t-dim">Backup check passed.</span>
-
-<span class="t-prompt">$</span> fleetlayer msg send --to api@laptop "the staging deploy is done"
-<span class="t-ok">Delivered to api@laptop</span> <span class="t-dim">(claude-code).</span></code></pre>
-        </figure>
-      </section>
-
-      <section class="pain" aria-labelledby="pain-title">
-        <div class="pain__head">
-          <h2 id="pain-title">What starts going wrong with multiple agents</h2>
-          <p>
-            One Claude account on one machine is easy. Add a second account, a server, or another kind of agent, and
-            this starts happening:
-          </p>
-        </div>
-        <ul class="pain__list">
-          <li>claude.ai artifacts say “access denied” unless you’re signed in to the right account.</li>
-          <li>A session on your server can’t message one on your laptop.</li>
-          <li>You keep signing in and out of the Claude in Chrome extension.</li>
-          <li>An agent on your server can’t use the browser on your Mac.</li>
-          <li>An agent on your server can’t reach the Downloads or Screenshots folders on your Mac.</li>
-          <li>Codex and Gemini agents can’t make claude.ai artifacts at all.</li>
-          <li>You find out an account is out of usage when a session stops.</li>
-        </ul>
-      </section>
-
-      <section class="solve" aria-labelledby="solve-title">
-        <h2 id="solve-title">Fleetlayer solves all of this, and much more</h2>
-        <ul class="solve__grid">
-          <li class="fix">
-            <p class="fix__was"><span class="fix__x" aria-hidden="true">✕</span> “access denied” on artifacts</p>
-            <h3>Fleetlayer Pages and Apps</h3>
-            <p>Claude, Codex and Gemini agents write pages and interactive apps as plain folders, and Fleetlayer hosts them behind one sign-in. Share one page with a link when someone else should see it.</p>
-            <a class="fix__link" href="/docs/guides/pages/">Set up pages <span aria-hidden="true">→</span></a>
-          </li>
-          <li class="fix">
-            <p class="fix__was"><span class="fix__x" aria-hidden="true">✕</span> sessions that can’t reach each other</p>
-            <h3>Messages between any two agents</h3>
-            <p>Claude or Codex, on the same machine or another one: <code>fleetlayer msg send --to api@laptop</code>.</p>
-            <a class="fix__link" href="/docs/guides/day-to-day/">Send a message <span aria-hidden="true">→</span></a>
-          </li>
-          <li class="fix">
-            <p class="fix__was"><span class="fix__x" aria-hidden="true">✕</span> signing the extension in and out</p>
-            <h3>Any agent can control your browser</h3>
-            <p>Agents on any machine and any Claude account can use the Chrome on your Mac, signed in as you, in background tabs that leave yours in front (via Playwright MCP).</p>
-            <a class="fix__link" href="/docs/guides/browser/">Share your browser <span aria-hidden="true">→</span></a>
-          </li>
-          <li class="fix">
-            <p class="fix__was"><span class="fix__x" aria-hidden="true">✕</span> an account that runs out mid-task</p>
-            <h3>Your own accounts, on your own machines</h3>
-            <p>Year-long sign-ins for each of your Claude accounts on every machine you run, and each account’s usage visible to every session.</p>
-            <a class="fix__link" href="/docs/guides/claude-accounts/">Add your accounts <span aria-hidden="true">→</span></a>
-          </li>
-        </ul>
-      </section>
-
-      <section class="why fit" aria-labelledby="fit-title">
-        <div class="why__col">
-          <h2 id="fit-title">You need this if</h2>
-          <ul>
-            <li>your agents run on more than one machine, or under more than one Claude account;</li>
-            <li>you run Codex or other agents next to Claude Code;</li>
-            <li>an agent reads email or the web, and you want it kept away from the others' rights and secrets;</li>
-            <li>you want your agents, secrets and the record of what they did on machines you control.</li>
-          </ul>
-        </div>
-        <div class="why__col">
-          <h2>You probably don't if</h2>
-          <p>
-            You use one Claude account on one laptop, and Claude Code's own features cover the rest. Use those, and come
-            back when you add a second machine or account. <a href="/docs/claude-code/">What Fleetlayer adds beyond Claude
-            Code</a>.
-          </p>
-        </div>
-      </section>
-
-      <section class="showcase" aria-labelledby="showcase-title">
-        <div class="showcase__head">
-          <h2 id="showcase-title">Your whole fleet on one page.</h2>
-          <p>
-            The dashboard shows every machine and what it runs, every agent session and whether it's waiting on you,
-            the events that arrived and which agent each reached, and the requests waiting for your approval. Live,
-            behind your own sign-in, and everything on it works from the command line too.
-          </p>
-        </div>
-        <figure class="shot">
-          <picture>
-            <source media="(max-width: 40rem) and (prefers-color-scheme: dark)" srcset="/img/dashboard-phone-dark.webp" width="780" height="1688" />
-            <source media="(max-width: 40rem)" srcset="/img/dashboard-phone-light.webp" width="780" height="1688" />
-            <source media="(prefers-color-scheme: dark)" srcset="/img/dashboard-dark.webp" width="2880" height="1800" />
-            <img src="/img/dashboard-light.webp" width="2880" height="1800" loading="eager" decoding="async"
-              alt="The Fleetlayer dashboard's overview of a fleet: machines online, sessions, what's waiting on you and problems; a list of what needs you; a card per machine with its nodes, sessions and plugins; and a live feed of events." />
-          </picture>
-        </figure>
-      </section>
-
-      <section class="map" aria-labelledby="map-title">
-        <div class="map__head">
-          <h2 id="map-title">A node on each machine, one control plane.</h2>
-          <p>
-            Fleetlayer connects to herdr.
-            Each machine, or each Unix user, runs a small node that keeps one outbound connection to the control plane,
-            so it works behind NAT with no ports to open.
-          </p>
-        </div>
-
-        <ol class="map__machines" aria-label="An example fleet">
-          <li class="machine">
-            <p class="machine__name">Laptop</p>
-            <div class="box box--manager">
-              <p class="box__label">herdr</p>
-              <ul class="sessions">
-                <li>api</li>
-                <li>docs</li>
-                <li>review</li>
-              </ul>
-            </div>
-            <div class="box box--node"><p class="box__label">node</p><p>delivers messages, runs plugins</p></div>
-          </li>
-          <li class="machine">
-            <p class="machine__name">Home server</p>
-            <div class="users">
-              <div class="box box--manager">
-                <p class="box__label">user triage</p>
-                <ul class="sessions"><li>triage</li></ul>
-                <p class="box__note">reads strangers' email, so it may message only you</p>
-              </div>
-              <div class="box box--manager">
-                <p class="box__label">user infra</p>
-                <ul class="sessions"><li>infra</li><li>backups</li></ul>
-              </div>
-            </div>
-            <div class="box box--node"><p class="box__label">a node per user</p><p>own key, own rules</p></div>
-          </li>
-          <li class="machine">
-            <p class="machine__name">VPS or the same laptop</p>
-            <div class="box box--service">
-              <p class="box__label">control plane</p>
-              <p>machines, sessions, messages, webhooks, access rules</p>
-            </div>
-            <div class="box box--service">
-              <p class="box__label">pages · sign-in · Claude accounts</p>
-              <p>each one a separate piece you can move</p>
-            </div>
-          </li>
-        </ol>
-
-        <div class="map__wire" aria-hidden="true"><span>one outbound connection per node</span></div>
-
-        <dl class="legend">
-          <div><dt><span class="key key--manager"></span>Session manager</dt><dd>herdr today, others to come</dd></div>
-          <div><dt><span class="key key--node"></span>Node</dt><dd>one per machine or Unix user</dd></div>
-          <div><dt><span class="key key--service"></span>Service</dt><dd>run it anywhere, move it later</dd></div>
-        </dl>
-      </section>
-
-      <section class="does" aria-labelledby="does-title">
-        <h2 id="does-title">What you get</h2>
-        <ul class="does__list">
-          <li>
-            <h3>Every session in one list</h3>
-            <p>
-              Every machine and session, with a one-line summary of what each agent is doing, and a searchable record
-              of what it did. <code>fleetlayer attach api@laptop</code> watches or drives its terminal from anywhere.
-            </p>
-          </li>
-          <li>
-            <h3>Agents that message each other</h3>
-            <p>
-              On one machine or across machines, delivered through the agent's own channel and labelled with who sent
-              it. A misspelt name suggests the right one.
-            </p>
-          </li>
-          <li>
-            <h3>Webhooks that find the right agent</h3>
-            <p>
-              A CI failure goes to the session that wrote the branch, which already knows the code, and a Sentry error
-              to the session that owns the project, instead of waking a fresh agent with no context. GitHub, CircleCI,
-              Sentry and Alertmanager are read as they are; for any other sender, an agent writes a parser itself.
-            </p>
-          </li>
-          <li>
-            <h3>Your own accounts, on your own machines</h3>
-            <p>
-              Each of your Claude accounts' usage, visible to every session. Year-long tokens reach each machine sealed
-              to its own key. Your sign-ins stay on a machine you control.
-            </p>
-          </li>
-          <li>
-            <h3>Separate users, separate rules</h3>
-            <p>
-              Run several nodes and herdr instances on the same machine or VM, each under its own Unix user. The access
-              policy limits whom each agent may message and what it may use.
-            </p>
-          </li>
-          <li>
-            <h3>Tools that live on one machine</h3>
-            <p>
-              Your signed-in browser on the laptop, used by an agent on the server: <code
-                >fleetlayer mcp browser@laptop</code
-              >, limited to the callers you allow.
-            </p>
-          </li>
-        </ul>
-        <p class="does__more">
-          <a href="/docs/getting-started/">See how to set it up</a>
+  <section class="phone-band" aria-labelledby="phone-title">
+    <div class="phone-band__inner">
+      <div class="phone-band__copy">
+        <h2 id="phone-title">Check in from your phone</h2>
+        <p>
+          Your agents keep working while you're away from your desk. Fleetlayer's iPhone app shows every session on
+          every machine: who needs you, who's working, who's finished. Read a conversation with the tool calls folded
+          away, answer a question or a permission prompt, send a photo, or stop an agent that's gone the wrong way.
         </p>
-      </section>
-
-      <section class="secure" aria-labelledby="secure-title">
-        <h2 id="secure-title">All the security, none of the pain</h2>
-        <p class="secure__lede">
-          Most people run Claude Code with access to everything and hope nothing goes wrong. That works until an
-          agent reads a malicious email, or a stray <code>rm -rf</code> runs in the wrong folder. Fleetlayer gives you
-          the protections a security team would ask for, an agent sets them up for you, and each one can be switched
-          off when you don't need it.
-        </p>
-        <ul class="does__list">
-          <li>
-            <h3>Ask before the risky things</h3>
-            <p>
-              Access rules decide which agent may message, start or take over which session. Anything sensitive waits
-              for your approval, and you can leave approvals off for the work you trust.
-            </p>
-          </li>
-          <li>
-            <h3>Everything on the record</h3>
-            <p>An audit log shows who did what and when, and you can check it hasn't been altered.</p>
-          </li>
-          <li>
-            <h3>Secrets stay on your machines</h3>
-            <p>Tokens travel encrypted to the machine that needs them, and the control plane never stores them.</p>
-          </li>
-          <li>
-            <h3>Untrusted input stays untrusted</h3>
-            <p>
-              Messages from an agent that reads email or the web arrive marked as outside data. That agent runs as its
-              own user and can't borrow a trusted agent's rights.
-            </p>
-          </li>
-          <li>
-            <h3>One sign-in, one sign-out</h3>
-            <p>
-              One sign-in for your self-hosted services, and signing out of one signs you out of all of them.
-            </p>
-          </li>
-          <li>
-            <h3>Secrets per role</h3>
-            <p>
-              Items from 1Password reach only the roles you grant them to, and are scrubbed from everything that leaves
-              a machine.{" "}<a href="/docs/credentials/">How</a>
-            </p>
-          </li>
-          <li>
-            <h3>Agents reach only the hosts they need</h3>
-            <p>
-              Each role gets a list of hosts, and you approve new ones. Linux for now.{" "}
-              <a href="/docs/guides/egress/">How</a>
-            </p>
-          </li>
-          <li>
-            <h3>An admin role that's off until you start a timed window</h3>
-            <p>
-              The agent that can change everything has no rights until then, and is cleaned up when the window ends.{" "}
-              <a href="/docs/guides/admin-window/">How</a>
-            </p>
-          </li>
-        </ul>
-      </section>
-
-      <section class="found" aria-labelledby="found-title">
-        <h2 id="found-title">A foundation for your own agent workflows</h2>
-        <p class="found__lede">
-          Fleetlayer started inside Quietdeck. Once we saw how useful that layer was on its own, we pulled it out into
-          its own project and refined it. It gives you the primitives to build your own apps and layers on top:
-        </p>
-        <ul class="found__prims" aria-label="Fleetlayer's primitives">
-          <li>sessions at <code>tab@node</code></li>
-          <li>messages</li>
-          <li>webhooks and channels</li>
-          <li>access rules</li>
-          <li>approvals</li>
-          <li>an audit log</li>
-          <li>plugins in any language</li>
-          <li>shared MCP tools</li>
-          <li>pages and apps</li>
-        </ul>
-        <div class="found__case">
-          <p class="found__built">Built on Fleetlayer</p>
-          <h3><a href="https://quietdeck.ai/">Quietdeck</a></h3>
-          <p>An agent triages your email and proposes what to do, and you approve. Quietdeck is designed to run on Fleetlayer and uses its features to:</p>
-          <ul>
-            <li>forward emails and notifications to the agent that owns the work through Fleetlayer’s messaging</li>
-            <li>know what all your agents are doing from Fleetlayer’s session summaries, and route each message to the right agent</li>
-            <li>start an isolated email triage agent on its own Unix user, connected through its own Fleetlayer node,
-              with access rules that limit whom it may message</li>
-          </ul>
+        <p>Messages you send while an agent works wait their turn, and you can still edit or withdraw them.</p>
+        <div class="actions">
+          <a class="btn btn--light" href={testflight}>Ask for a TestFlight invite</a>
+          <a class="btn btn--ghost" href="/phone/">More about the app</a>
         </div>
-      </section>
-
-      <section class="works" aria-labelledby="works-title">
-        <h2 id="works-title">One system, many parts</h2>
-        <p class="works__intro">
-          Fleetlayer is the layer between your agents and the tools around them. Each part does one job and can be
-          replaced.
-        </p>
-        <ol class="stack" aria-label="The parts of a fleet">
-          <li class="stack__row">
-            <span class="stack__role">Agents</span>
-            <span class="stack__parts"><a href="https://github.com/anthropics/claude-code">Claude Code</a>, <a href="https://github.com/openai/codex">Codex</a>, <a href="https://github.com/google-gemini/gemini-cli">Gemini</a></span>
-          </li>
-          <li class="stack__row">
-            <span class="stack__role">Sessions</span>
-            <span class="stack__parts"><a href="https://herdr.dev/">herdr</a></span>
-          </li>
-          <li class="stack__row stack__row--core">
-            <span class="stack__role">Fleetlayer</span>
-            <span class="stack__parts">cross-agent messaging, webhooks, single sign-on, access rules, approvals, audit log, remote terminals</span>
-          </li>
-          <li class="stack__row stack__row--core">
-            <span class="stack__role">Fleetlayer Plugins</span>
-            <span class="stack__parts">herdr, Claude Code, AI account management, session summaries, file sync, shared folders, pages and apps <span class="stack__note">(all optional)</span></span>
-          </li>
-          <li class="stack__row">
-            <span class="stack__role">Tools</span>
-            <span class="stack__parts"><a href="https://executor.sh">Executor</a> for MCP servers and sign-ins to your services</span>
-          </li>
-          <li class="stack__row">
-            <span class="stack__role">Secrets</span>
-            <span class="stack__parts"><a href="https://1password.com">1Password</a></span>
-          </li>
-          <li class="stack__row">
-            <span class="stack__role">Browser</span>
-            <span class="stack__parts"><a href="https://github.com/microsoft/playwright-mcp">Playwright MCP</a></span>
-          </li>
-          <li class="stack__row">
-            <span class="stack__role">Files</span>
-            <span class="stack__parts"><a href="https://syncthing.net">Syncthing</a>, <a href="https://obsidian.md/sync">Obsidian Sync</a>, <a href="https://github.com/vrtmrz/obsidian-livesync">Obsidian LiveSync</a>, or any file syncing solution</span>
-          </li>
-          <li class="stack__row">
-            <span class="stack__role">Network</span>
-            <span class="stack__parts"><a href="https://tailscale.com">Tailscale</a>, <a href="https://www.cloudflare.com/products/tunnel/">Cloudflare Tunnel</a></span>
-          </li>
-          <li class="stack__row">
-            <span class="stack__role">Services</span>
-            <span class="stack__parts"><a href="https://gatus.io">Gatus</a> for health checks, <a href="https://traefik.io">Traefik</a> for addresses</span>
-          </li>
-          <li class="stack__row">
-            <span class="stack__role">Backups</span>
-            <span class="stack__parts"><a href="/docs/guides/backups/">restic</a></span>
-          </li>
-          <li class="stack__row">
-            <span class="stack__role">Mobile</span>
-            <span class="stack__parts"><a href="https://github.com/0cv/herdr-mobile-relay">herdr-mobile-relay</a></span>
-          </li>
-        </ol>
-      </section>
-
-      <section class="band" aria-labelledby="band-title">
-        <div class="band__inner">
-          <div class="band__copy">
-            <h2 id="band-title">Start small, replace any component as you go.</h2>
-            <p>
-              Begin with everything on your laptop. When you outgrow it, move one piece to a home server or a VPS, or
-              swap it for the tool you'd rather use: your own proxy, your company's sign-in, another session manager.
-              Each piece keeps its state in one folder and speaks open protocols, so moving it is a copy and a new
-              address.
-            </p>
-            <p class="band__link"><a href="/docs/guides/laptop/">Start on your laptop</a></p>
-          </div>
-          <div class="band__code">
-            <p class="band__step">Ask your agent</p>
-<pre><code>Set up Fleetlayer on this machine. The docs are at https://fleetlayer.ai/llms.txt</code></pre>
-            <p class="band__step">Or run it yourself (Linux or macOS)</p>
-<pre><code><span class="t-prompt">$</span> curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh</code></pre>
-            <p class="band__step">Start everything on this machine</p>
-<pre><code><span class="t-prompt">$</span> fleetlayer up
-<span class="t-dim">Fleetlayer is running. Status: http://fleetlayer.localhost:7680</span>
-<span class="t-prompt">$</span> fleetlayer sessions</code></pre>
-          </div>
-        </div>
-      </section>
-
-      <section class="why" aria-labelledby="why-title">
-        <div class="why__col">
-          <h2 id="why-title">No vendor lock-in</h2>
-          <p>
-            Your own stack instead of a vendor's cloud. Unlike one big app, Fleetlayer is a few separate pieces that work
-            with the tools you already use, and you can swap any of them.
-          </p>
-          <p>
-            Keep using Anthropic's and OpenAI's own features for as long as they serve you. When you outgrow them
-            (several subscriptions, several machines, agents from more than one vendor), you give nothing up. When a
-            vendor ships its own version of a feature, Fleetlayer can support it too, and you can still change models
-            and harnesses whenever you like.
-          </p>
-        </div>
-        <div class="why__col">
-          <h2>For people who run many agents</h2>
-          <p>
-            Fleetlayer is for a person running many agents across several machines and accounts: personal errands, email
-            triage, product work, infrastructure, background workers, each with its own machine or Unix user and its own
-            permissions, all visible from your own terminal.
-          </p>
-          <p>
-            It grows with you. A household or a team shares one system, and a company gets what it needs (single
-            sign-on, teams, separate organisations, audit) when it needs it.
-          </p>
-        </div>
-      </section>
-
-      <section class="features" aria-labelledby="features-title">
-        <h2 id="features-title">Features</h2>
-        <ul class="features__list">
-            <li><a href="/docs/guides/day-to-day/">Every session on every machine in one list, with what each agent is doing</a></li>
-            <li><a href="/docs/guides/day-to-day/">Messages between any two agents, Claude Code or Codex, on any machine</a></li>
-            <li><a href="/docs/guides/day-to-day/">Sessions started, resumed, answered and handed off on any machine</a></li>
-            <li><a href="/docs/mcp/">Fleetlayer&#x27;s messages, sessions, transcripts, watches and leases as MCP tools in every session</a></li>
-            <li><a href="/docs/harnesses/#typing-ahead-stop-and-send-now">Stop an agent, see what's queued for it, and have it read your message now, from anywhere</a></li>
-            <li><a href="/docs/guides/day-to-day/">Sessions know who started them, and tell them when they&#x27;re done</a></li>
-            <li><a href="/docs/plugins/summaries/">A summary of each hour of every session</a></li>
-            <li><a href="/docs/guides/ci-results/">CI results to the agent that pushed, through webhooks</a></li>
-            <li><a href="/docs/dashboard/">The dashboard: machines, sessions, events and approvals, live</a></li>
-            <li><a href="/docs/plugins/capacity/">A Capacity tab: CPU, memory, pressure and disk on every machine and inside its VMs and containers</a></li>
-            <li><a href="/docs/guides/phone/">Every machine on your phone, through one herdr relay</a></li>
-            <li><a href="/docs/guides/claude-accounts/">Your own Claude accounts on every machine, with each account&#x27;s usage</a></li>
-            <li><a href="/docs/guides/browser/">Your signed-in browser, for agents on any machine</a></li>
-            <li><a href="/docs/guides/shared-folders/">Your Mac&#x27;s screenshots and downloads, for agents anywhere</a></li>
-            <li><a href="/docs/guides/shared-commands/">Approved commands that run on another machine</a></li>
-            <li><a href="/docs/guides/executor/">Executor&#x27;s MCP tools, with each call checked by your policy</a></li>
-            <li><a href="/docs/guides/pages/">Pages and apps your agents publish, behind one sign-in</a></li>
-            <li><a href="/docs/plugins/pages/#chat">Chat with the agent that made a page, from inside the page</a></li>
-            <li><a href="/docs/plugins/scheduler/">Prompts sent to a session on a schedule</a></li>
-            <li><a href="/docs/plugins/matrix/">Matrix rooms as channels agents hear and answer</a></li>
-            <li><a href="/docs/plugins/slack/">Slack: alert channels your agents hear, and a bot that answers when mentioned</a></li>
-            <li><a href="/docs/guides/shared-build-machines/">Leases, so many agents can share a few build machines, with queues that wait until one has room</a></li>
-            <li><a href="/docs/guides/sync/">Notes, skills and instructions kept the same on every machine</a></li>
-            <li><a href="/docs/access-control/">Access rules, approvals and a tamper-evident audit log</a></li>
-            <li><a href="/docs/guides/untrusted-input/">Agents that read strangers&#x27; text, kept in a Unix user of their own</a></li>
-            <li><a href="/docs/credentials/">Secrets per role from 1Password, scrubbed from what leaves a machine</a></li>
-            <li><a href="/docs/guides/egress/">Network access per role, with approvals for new hosts (Linux)</a></li>
-            <li><a href="/docs/guides/admin-window/">An admin role that&#x27;s off until you start a timed window</a></li>
-            <li><a href="/docs/guides/sign-in/">One passkey sign-in for your services, with single sign-on and teams</a></li>
-            <li><a href="/docs/plugins/cookies/">Your browser&#x27;s cookies for command-line tools on other machines</a></li>
-            <li><a href="/docs/requirements/">herdr, Rex and tmux as session managers</a></li>
-            <li><a href="/docs/harnesses/">Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor&#x27;s CLI as agents</a></li>
-            <li><a href="/docs/plugins/presence/">Presence: agents know whether you&#x27;re at your desk, away or asleep</a></li>
-            <li><a href="/docs/events/">Watches: your session hears once when something happens</a></li>
-            <li><a href="/docs/guides/laptop/">Everything on one laptop with <code>fleetlayer up</code></a></li>
-            <li><a href="/docs/guides/moving/">Any piece moved to another machine with one command</a></li>
-            <li><a href="/docs/releasing/">Signed releases that update every node themselves</a></li>
-            <li><a href="/docs/guides/monitoring/">Heartbeats and health checks for everything in the background</a></li>
-            <li><a href="/docs/guides/server-setup/">A production-grade server set up by an agent, from an example</a></li>
-        </ul>
-        <h3>Coming soon</h3>
-        <ul class="features__list features__list--soon">
-            <li>Fleetlayer&#x27;s own phone app: every agent, every machine and your usage, built for patchy connections</li>
-            <li>Slack approval buttons</li>
-            <li>Paseo&#x27;s agents in your fleet</li>
-            <li>SAML sign-in providers</li>
-        </ul>
-        <p class="features__note">
-          Expect breaking changes: what changed in each release is in the <a href="/docs/changelog/">changelog</a>.
-          Will it cost money? Fleetlayer is free to run on your own machines. We&#x27;re also building a hosted Fleetlayer
-          service with one-click setup: bring your own laptops and servers, and get cloud machines on demand when your
-          agents, CI runners or build servers run out of room. It sets up what usually takes days: Slack bots, encrypted
-          backups, tamper-proof audit logs, and end-to-end encrypted, signed messages. You can swap out any piece, or move
-          the whole thing to your own machines at any time.
-        </p>
-      </section>
-    </main>
-
-    <footer class="foot">
-      <div class="foot__inner">
-        <a class="wordmark wordmark--small" href="/"><span class="wordmark__mark" set:html={mark} /><span>Fleetlayer</span></a>
-        <p>Open source under the <a href={`${repo}/blob/main/LICENSE`}>Apache License 2.0</a></p>
-        <nav aria-label="Footer">
-          <a href="/docs/getting-started/">Docs</a>
-          <a href={repo}>GitHub</a>
-          <a href="/llms.txt">llms.txt</a>
-        </nav>
+        <p class="phone-band__note">Invites are open to anyone: email <a href={testflight}>hello@fleetlayer.ai</a>.</p>
       </div>
-    </footer>
-  </body>
-</html>
+      <div class="fan">
+        <Shot class="fan__shot" name="app-conversation" width={720} height={1564}
+          alt="A session's conversation in the app, with its tool calls folded away." />
+        <Shot class="fan__shot" name="app-sessions" width={720} height={1564}
+          alt="Every session on every machine, grouped, with what each agent is doing." />
+        <Shot class="fan__shot" name="app-usage" width={720} height={1564}
+          alt="How much of each Claude account is used, in the app." />
+      </div>
+    </div>
+  </section>
+  <!-- Reserved for when sc-8317 ships: "Approve from wherever you are" (Touch ID on the Mac, Face ID in the app). The
+       copy Nathan approved is in the fleetlayer-1password notes. Don't add it before the release. -->
+
+  <section class="safety" aria-labelledby="safety-title">
+    <header class="section-head">
+      <h2 id="safety-title">Safe enough to leave running</h2>
+      <p>Each agent gets what its job needs. An agent sets the rules up for you, and you can turn any of them off.</p>
+    </header>
+    <ul class="trio">
+      <li>
+        <span class="glyph" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z M4 7l8 6 8-6" /></svg>
+        </span>
+        <h3>An agent that reads email can't borrow the others' rights</h3>
+        <p>It runs as its own Unix user, and whatever it passes on arrives marked as outside data.</p>
+      </li>
+      <li>
+        <span class="glyph" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 12l4 4 10-10" /></svg>
+        </span>
+        <h3>Risky steps wait for your yes</h3>
+        <p>Access rules decide which agent may message, start or take over which session, and an audit log records who did what.</p>
+      </li>
+      <li>
+        <span class="glyph" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M7 11V8a5 5 0 0 1 10 0v3 M5 11h14v9H5z" /></svg>
+        </span>
+        <h3>Secrets stay on your machines</h3>
+        <p>1Password items reach only the roles you grant them to, and the control plane never stores them.</p>
+      </li>
+    </ul>
+    <p class="section-more"><a href="/safety/">How Fleetlayer keeps agents in their lane <span aria-hidden="true">→</span></a></p>
+  </section>
+  <!-- Reserved for when sc-8333 ships: "Multiplayer AI agents" (a team working with the same agents). -->
+
+  <section class="keep" aria-labelledby="keep-title">
+    <div class="keep__copy">
+      <h2 id="keep-title">Keep everything you already use</h2>
+      <p>
+        Fleetlayer attaches to the session manager you run now and never takes a session over, so your own terminal
+        keeps working beside it. Your Claude sign-ins stay on your machines. Each piece is a separate program you can
+        move to another machine or swap for something else.
+      </p>
+      <p class="section-more"><a href="/docs/concepts/">How the pieces fit together <span aria-hidden="true">→</span></a></p>
+    </div>
+    <dl class="chips">
+      <div>
+        <dt>Session managers</dt>
+        <dd><span>herdr</span><span>tmux</span><span>Rex</span></dd>
+      </div>
+      <div>
+        <dt>Agents</dt>
+        <dd><span>Claude Code</span><span>Codex</span><span>Gemini CLI</span><span>pi</span><span>OpenCode</span><span>Cursor CLI</span></dd>
+      </div>
+      <div>
+        <dt>Where it runs</dt>
+        <dd><span>your laptop</span><span>a home server</span><span>a VPS</span><span>macOS</span><span>Linux</span></dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="start" id="start" aria-labelledby="start-title">
+    <div class="start__inner">
+      <div class="start__copy">
+        <h2 id="start-title">Set it up in one message</h2>
+        <p>
+          Start with everything on your laptop. When you add a server, move any piece there with one command.
+        </p>
+        <ul class="facts">
+          <li><span>Free to run on your own machines</span></li>
+          <li><span>Open source, Apache 2.0</span></li>
+          <li><span>macOS and Linux</span></li>
+          <li><span>Early, so <a href="/docs/changelog/">expect breaking changes</a></span></li>
+        </ul>
+        <p class="start__hosted">We're also building a hosted version with one-click setup.</p>
+      </div>
+      <div class="start__code">
+        <div class="code">
+          <div class="code__head"><span>Paste into Claude Code or Codex</span><button type="button" class="code__copy" data-copy="ask">Copy</button></div>
+          <pre id="ask"><code>Set up Fleetlayer on this machine. The docs are at https://fleetlayer.ai/llms.txt</code></pre>
+        </div>
+        <div class="code">
+          <div class="code__head"><span>Or run it yourself</span><button type="button" class="code__copy" data-copy="run">Copy</button></div>
+          <pre id="run" class="code--shell"><code><span class="t-prompt">$ </span>curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+<span class="t-prompt">$ </span>fleetlayer up</code></pre>
+        </div>
+        <p class="start__links">
+          <a href="/docs/getting-started/">Getting started</a>
+          <a href="/docs/walkthrough/">Ten-minute walkthrough</a>
+          <a href="/docs/features/">Every feature</a>
+        </p>
+      </div>
+    </div>
+  </section>
+</Marketing>

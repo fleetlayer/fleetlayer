@@ -1,0 +1,20 @@
+---
+// A real product screenshot, light or dark to match the reader's setting: /img/<name>-light.webp and
+// /img/<name>-dark.webp. No drawn frame around it.
+interface Props {
+  name: string;
+  alt: string;
+  width: number;
+  height: number;
+  eager?: boolean;
+  class?: string;
+}
+const { name, alt, width, height, eager, class: className } = Astro.props;
+---
+
+<figure class:list={["shot", className]}>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset={`/img/${name}-dark.webp`} width={width} height={height} />
+    <img src={`/img/${name}-light.webp`} {alt} {width} {height} loading={eager ? "eager" : "lazy"} decoding="async" />
+  </picture>
+</figure>

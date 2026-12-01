@@ -1,0 +1,116 @@
+---
+// Product page: the iPhone app. Claims only what's in the TestFlight build (from the fleetlayer mobile session).
+import Marketing from "../layouts/Marketing.astro";
+import Shot from "../components/Shot.astro";
+import { testflight } from "../../site.config.mjs";
+---
+
+<Marketing
+  title="The Fleetlayer iPhone app"
+  description="Every agent on every machine in your pocket: see who needs you, read what they did, answer them and send them work, even on a patchy connection."
+  path="/phone/">
+  <section class="p-hero">
+    <p class="p-kicker"><a href="/">Fleetlayer</a> · The phone app</p>
+    <h1>Every agent, every machine, in your pocket</h1>
+    <p class="lede">
+      Leave your desk and your agents keep working. The Fleetlayer app for iPhone shows you which ones need you, what
+      they did while you were away, and lets you answer them from wherever you are.
+    </p>
+    <div class="actions" id="testflight">
+      <a class="btn btn--primary" href={testflight}>Ask for a TestFlight invite</a>
+      <a class="btn btn--quiet" href="/#start">Set up Fleetlayer first</a>
+    </div>
+    <p class="works">The app is in TestFlight, and invites are open to anyone: email <a href={testflight}>hello@fleetlayer.ai</a>. It connects to your own Fleetlayer.</p>
+  </section>
+
+  <section class="rows">
+    <div class="row">
+      <div class="row__copy">
+        <h2>Who needs you, at a glance</h2>
+        <p>
+          Every session on every machine, grouped by machine, with what's waiting on you first. Search and filter when
+          you run dozens.
+        </p>
+      </div>
+      <div class="row__pic row__pic--phone">
+        <Shot name="app-sessions" width={720} height={1564} alt="The session list: one needs you, four working, two finished, grouped by machine." />
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row__copy">
+        <h2>Read what happened, without the noise</h2>
+        <p>
+          A session's conversation reads like a chat, with the tool calls folded into one line each. Open one when you
+          want the detail.
+        </p>
+        <ul>
+          <li>Answer a question or a permission prompt from the app.</li>
+          <li>Send a message or a photo from your camera or library.</li>
+          <li>Stop an agent that's gone the wrong way.</li>
+        </ul>
+      </div>
+      <div class="row__pic row__pic--phone">
+        <Shot name="app-conversation" width={720} height={1564} alt="A session's conversation with its tool calls folded." />
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row__copy">
+        <h2>Built for a patchy connection</h2>
+        <p>
+          A message you send while the agent is busy waits its turn. Until it goes in, you can send it now, edit it or
+          withdraw it. The app opens where you left it, in the session you were reading.
+        </p>
+      </div>
+      <div class="row__pic">
+        <div class="vignette vignette--queue" aria-hidden="true">
+          <p class="v-chip"><span class="v-dot v-dot--busy"></span>billing <span class="v-state">working</span></p>
+          <p class="v-bubble">Once the tests pass, open the pull request.</p>
+          <p class="v-queue"><span>Waiting for its turn</span><span class="v-dim">Send now · Edit · Withdraw</span></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row__copy">
+        <h2>Your machines and your usage</h2>
+        <p>
+          Which machines are online and which version each runs. How much of each Claude account you've used, so you know
+          which one to put the next agent on.
+        </p>
+        <ul>
+          <li>Several fleets in one app: home and work, say.</li>
+          <li>Sign in with a passkey, and lock the app with Face ID.</li>
+        </ul>
+      </div>
+      <div class="row__pic row__pic--phone">
+        <Shot name="app-machines" width={720} height={1564} alt="The Machines tab: each machine, online or offline, with its version and how many sessions it runs." />
+        <Shot name="app-usage" width={720} height={1564} alt="The Usage tab: how much of each Claude account is used." />
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row__copy">
+        <h2>Coming next</h2>
+        <p>
+          Approving an agent's request with Face ID, and notifications when an agent needs you. An Android app is on the
+          way too.
+        </p>
+      </div>
+      <div class="row__pic row__pic--phone">
+        <Shot name="app-approval" width={720} height={1564} alt="Coming soon: an approval request in the app, to answer with Face ID." />
+      </div>
+    </div>
+  </section>
+
+  <section class="p-cta">
+    <div class="p-cta__inner">
+      <div>
+        <h2>Try the app</h2>
+        <p>Email hello@fleetlayer.ai for a TestFlight invite. It works with Fleetlayer on your own machines.</p>
+      </div>
+      <a class="btn btn--primary" href={testflight}>Ask for an invite</a>
+    </div>
+  </section>
+</Marketing>

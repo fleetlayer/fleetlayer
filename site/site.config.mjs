@@ -1,6 +1,8 @@
 // What the site publishes from docs/, in sidebar order. A doc not listed here (or in `unpublished`) gets a warning
 // at build time, so a new doc isn't forgotten.
 export const repo = "https://github.com/fleetlayer/fleetlayer";
+// The iPhone app's public TestFlight link (the homepage and /phone/ link to it).
+export const testflight = "mailto:hello@fleetlayer.ai?subject=TestFlight%20invite%20for%20the%20Fleetlayer%20app";
 
 // Every docs page is published under /docs/ (fleetlayer.ai's root is for the product). The repo's docs/ folder and its
 // relative links don't change: docs/guides/laptop.md is /docs/guides/laptop/ and /docs/guides/laptop.md.
@@ -12,7 +14,7 @@ export const site = {
   licence:
     "Apache-2.0 (open source)",
   summary:
-    "The control layer for your fleet of AI agents. Every machine, every account, one set of rules. Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under your own accounts, so they message each other, share your signed-in browser and files, and work under access rules you set. Self-hosted and open source.",
+    "Run your agents on every machine and keep up from anywhere. Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude account you use: they message each other, share your signed-in browser, get the CI results and alerts that are theirs, and you follow along from your phone. Free and open source.",
   // The groups whose pages go into llms-full.txt, the core an agent reads first. Every group also has a file of its own,
   // /llms/<group>.txt, listed at the top of llms-full.txt and in llms.txt.
   llmsFull: ["Start here", "Works with", "Set up", "Day to day", "Comparisons"],
@@ -26,6 +28,7 @@ export const site = {
 export const pages = [
   { file: "getting-started", group: "Start here", description: "Install Fleetlayer on your laptop in a few minutes, link a second machine, and send your first message between agents." },
   { file: "walkthrough", group: "Start here", label: "Ten-minute walkthrough", description: "Link two machines, have an agent on each message the other, and let one read a folder on the other machine, in about ten minutes, with a diagram of how the pieces connect." },
+  { file: "features", group: "Start here", label: "Features", description: "Everything Fleetlayer does today, grouped, with a link to the guide or reference page for each feature." },
   { file: "concepts", group: "Start here", label: "How it fits together", description: "How the pieces fit: the control plane, a node on each machine, plugins for session managers and tools, and the access policy over all of it." },
   { file: "requirements", group: "Start here", label: "Requirements and uninstalling", description: "Check what you need (macOS or Linux, a session manager, Claude Code or Codex), which agents work today, and how to remove Fleetlayer cleanly." },
   { file: "trust", group: "Start here", label: "Installing and trusting it", description: "What installing Fleetlayer trusts, how to verify a release before you run it, how to control self-updates, and what each plugin can read." },

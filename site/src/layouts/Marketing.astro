@@ -1,0 +1,107 @@
+---
+// The frame for the homepage and the product pages: head, nav and footer. Each page passes its title and description.
+import "../styles/home.css";
+import mark from "../assets/mark.svg?raw";
+import { site, repo } from "../../site.config.mjs";
+
+interface Props {
+  title: string;
+  description: string;
+  path: string;
+  markdown?: string;
+}
+const { title, description, path, markdown } = Astro.props;
+const products = [
+  { href: "/together/", label: "Agents that work together" },
+  { href: "/phone/", label: "The phone app" },
+  { href: "/accounts/", label: "Every machine and account" },
+  { href: "/pages/", label: "Pages and apps" },
+  { href: "/safety/", label: "Safe to leave running" },
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="icon" href="/favicon-16.png" type="image/png" sizes="16x16" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="canonical" href={site.url + path} />
+    {markdown && <link rel="alternate" type="text/markdown" href={markdown} title="This page as Markdown" />}
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={site.url + path} />
+    <meta property="og:type" content="website" />
+    <!-- Privacy-friendly analytics by Plausible (no cookies); the docs pages get the same from astro.config.mjs. -->
+    <script async src="https://pa.docspring.com/js/pa-uqEecMZ-VpxrX9c2zdVKv.js"></script>
+    <script is:inline>
+      window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+      plausible.init()
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="nav">
+      <div class="nav__inner">
+        <a class="wordmark" href="/" aria-label="Fleetlayer home">
+          <span class="wordmark__mark" set:html={mark} />
+          <span>Fleetlayer</span>
+        </a>
+        <nav class="nav__links" aria-label="Main">
+          <a href="/docs/features/">Features</a>
+          <a href="/docs/getting-started/">Docs</a>
+          <a href={repo}>GitHub</a>
+        </nav>
+        <a class="btn btn--primary nav__cta" href="/#start">Set it up</a>
+      </div>
+    </header>
+
+    <main id="main">
+      <slot />
+    </main>
+
+    <footer class="foot">
+      <div class="foot__inner">
+        <div class="foot__brand">
+          <a class="wordmark wordmark--small" href="/"><span class="wordmark__mark" set:html={mark} /><span>Fleetlayer</span></a>
+          <p>Free and open source under the <a href={`${repo}/blob/main/LICENSE`}>Apache License 2.0</a>.</p>
+        </div>
+        <nav class="foot__col" aria-label="Product">
+          <p class="foot__head">Product</p>
+          {products.map((p) => <a href={p.href}>{p.label}</a>)}
+        </nav>
+        <nav class="foot__col" aria-label="Docs">
+          <p class="foot__head">Docs</p>
+          <a href="/docs/getting-started/">Getting started</a>
+          <a href="/docs/features/">All features</a>
+          <a href="/docs/claude-code/">Beyond Claude Code</a>
+          <a href="/docs/changelog/">Changelog</a>
+          <a href="/llms.txt">llms.txt</a>
+          <a href={repo}>GitHub</a>
+        </nav>
+      </div>
+    </footer>
+    <script>
+      // Copy buttons: copy the text of the element named by data-copy, and say so for a moment.
+      for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+        button.addEventListener("click", async () => {
+          const source = document.getElementById(button.dataset.copy!);
+          if (!source) return;
+          try {
+            await navigator.clipboard.writeText(source.innerText.replace(/^\$ /gm, "").trim());
+            const label = button.textContent;
+            button.textContent = "Copied";
+            setTimeout(() => (button.textContent = label), 1600);
+          } catch {
+            button.textContent = "Select and copy";
+          }
+        });
+      }
+    </script>
+  </body>
+</html>

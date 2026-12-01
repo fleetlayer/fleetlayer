@@ -1,0 +1,72 @@
+# Features
+
+Everything Fleetlayer does today, with a link to the page that explains each. What changed in each release is in the
+[changelog](changelog.md).
+
+## Sessions and messages
+
+- [Every session on every machine in one list, with what each agent is doing](guides/day-to-day.md)
+- [Messages between any two agents, Claude Code or Codex, on any machine](guides/day-to-day.md)
+- [Sessions started, resumed, answered and handed off on any machine](guides/day-to-day.md)
+- [Fleetlayer's messages, sessions, transcripts, watches and leases as MCP tools in every session](mcp.md)
+- [Stop an agent, see what's queued for it, and have it read your message now, from anywhere](harnesses.md#typing-ahead-stop-and-send-now)
+- [Sessions know who started them, and tell them when they're done](guides/day-to-day.md)
+- [A summary of each hour of every session](plugins/summaries.md)
+- [Prompts sent to a session on a schedule](plugins/scheduler.md)
+- [Presence: agents know whether you're at your desk, away or asleep](plugins/presence.md)
+- [Watches: your session hears once when something happens](events.md)
+
+## Events from outside
+
+- [CI results to the agent that pushed, through webhooks](guides/ci-results.md)
+- [Matrix rooms as channels agents hear and answer](plugins/matrix.md)
+- [Slack: alert channels your agents hear, and a bot that answers when mentioned](plugins/slack.md)
+
+## Your phone and the dashboard
+
+- [The dashboard: machines, sessions, events and approvals, live](dashboard.md)
+- [A Capacity tab: CPU, memory, pressure and disk on every machine and inside its VMs and containers](plugins/capacity.md)
+- [Every machine on your phone, through one herdr relay](guides/phone.md)
+
+## Accounts and shared tools
+
+- [Your own Claude accounts on every machine, with each account's usage](guides/claude-accounts.md)
+- [Your signed-in browser, for agents on any machine](guides/browser.md)
+- [Your Mac's screenshots and downloads, for agents anywhere](guides/shared-folders.md)
+- [Approved commands that run on another machine](guides/shared-commands.md)
+- [Executor's MCP tools, with each call checked by your policy](guides/executor.md)
+- [Leases, so many agents can share a few build machines, with queues that wait until one has room](guides/shared-build-machines.md)
+- [Notes, skills and instructions kept the same on every machine](guides/sync.md)
+- [Your browser's cookies for command-line tools on other machines](plugins/cookies.md)
+
+## Pages and apps
+
+- [Pages and apps your agents publish, behind one sign-in](guides/pages.md)
+- [Chat with the agent that made a page, from inside the page](plugins/pages.md#chat)
+- [Share one page publicly with a link, from the page](plugins/pages.md#sharing-a-page-with-a-link)
+
+## Safety
+
+- [Access rules, approvals and a tamper-evident audit log](access-control.md)
+- [Agents that read strangers' text, kept in a Unix user of their own](guides/untrusted-input.md)
+- [Secrets per role from 1Password, scrubbed from what leaves a machine](credentials.md)
+- [Network access per role, with approvals for new hosts (Linux)](guides/egress.md)
+- [An admin role that's off until you start a timed window](guides/admin-window.md)
+- [One passkey sign-in for your services, with single sign-on and teams](guides/sign-in.md)
+
+## Running it
+
+- [herdr, Rex and tmux as session managers](requirements.md)
+- [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
+- [Everything on one laptop with fleetlayer up](guides/laptop.md)
+- [Any piece moved to another machine with one command](guides/moving.md)
+- [Signed releases that update every node themselves](releasing.md)
+- [Heartbeats and health checks for everything in the background](guides/monitoring.md)
+- [A production-grade server set up by an agent, from an example](guides/server-setup.md)
+
+## Coming soon
+
+- Fleetlayer's own phone app: every agent, every machine and your usage, built for patchy connections
+- Slack approval buttons
+- Paseo's agents in your fleet
+- SAML sign-in providers

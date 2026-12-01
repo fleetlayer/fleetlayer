@@ -1,0 +1,122 @@
+---
+// Product page: agents that work together (messages, sessions anywhere, events to the owning session).
+import Marketing from "../layouts/Marketing.astro";
+---
+
+<Marketing
+  title="Agents that work together | Fleetlayer"
+  description="Any agent messages any other by name, starts sessions on any machine, and gets the CI results and alerts that are its business."
+  path="/together/">
+  <section class="p-hero">
+    <p class="p-kicker"><a href="/">Fleetlayer</a> · Agents that work together</p>
+    <h1>Your agents hand work to each other</h1>
+    <p class="lede">
+      Each session keeps its own context. Fleetlayer connects them: any agent messages any other by name, starts a new
+      session on any machine, and hears about the events that are its business. You stop being the one who copies text
+      between terminals.
+    </p>
+    <div class="actions">
+      <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
+      <a class="btn btn--quiet" href="/docs/guides/day-to-day/">Read the guide</a>
+    </div>
+  </section>
+
+  <section class="rows">
+    <div class="row">
+      <div class="row__copy">
+        <h2>Message any session, by name</h2>
+        <p>
+          Sessions have stable names, <code>tab@machine</code>, that survive restarts. An agent that finishes a job tells
+          the one waiting on it, and that one answers straight back.
+        </p>
+        <ul>
+          <li>Claude Code gets messages through its own channel, as a turn of their own.</li>
+          <li>Codex, Gemini CLI, pi, OpenCode and Cursor's CLI get them too.</li>
+          <li>A misspelt name suggests the session you meant.</li>
+        </ul>
+      </div>
+      <div class="row__pic">
+<pre class="term-pic"><span class="t-dim">infra@server $</span> fleetlayer msg send --to api@laptop "Staging is deployed. Your migration ran cleanly."
+<span class="t-ok">Delivered to api@laptop</span> <span class="t-dim">(claude-code).</span>
+
+<span class="t-dim">── in api@laptop ──────────────────────────</span>
+<span class="t-node">infra (server) via Fleetlayer:</span>
+Staging is deployed. Your migration ran cleanly.</pre>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row__copy">
+        <h2>Start a session on any machine</h2>
+        <p>
+          An agent on your laptop can start a reviewer on the server, with a model, a folder and a first prompt. The new
+          session knows who started it, and tells them when it's done.
+        </p>
+        <ul>
+          <li>The tab opens in the background, in herdr, tmux or Rex, so nobody's focus moves.</li>
+          <li>Resume an old session by its ID, on whichever machine has it.</li>
+        </ul>
+      </div>
+      <div class="row__pic">
+<pre class="term-pic"><span class="t-dim">$</span> fleetlayer session start --on server --tab review \
+    --cwd /srv/app --prompt "review the open pull request"
+<span class="t-ok">Started review@server.</span></pre>
+      </div>
+    </div>
+
+    <div class="row" id="events">
+      <div class="row__copy">
+        <h2>Events go to the agent that owns the work</h2>
+        <p>
+          A CI result goes to the session that pushed the commit, which already knows the code. A Sentry error goes to
+          the session that owns the project. Nobody polls GitHub, so ten agents don't use up your API limit.
+        </p>
+        <ul>
+          <li>GitHub, CircleCI, Sentry and Alertmanager are read as they are. For any other sender, an agent writes a parser.</li>
+          <li>Slack and Matrix rooms become channels your agents hear and answer.</li>
+          <li>A watch tells a session once: when another agent stops, or a run finishes.</li>
+          <li>The scheduler sends a session a prompt every few hours, or once at a set time.</li>
+        </ul>
+      </div>
+      <div class="row__pic">
+        <div class="vignette vignette--ci" aria-hidden="true">
+          <p class="v-run"><span class="v-x">✕</span> CI failed on <code>9f3e2a1</code> <span class="v-dim">· billing-fix</span></p>
+          <p class="v-arrow">to the session that pushed it, a few seconds after the run ends</p>
+          <p class="v-chip"><span class="v-dot v-dot--busy"></span>api@laptop <span class="v-state">fixing</span></p>
+          <p class="v-run"><span class="v-ok">✓</span> CI passed on <code>b41c07e</code></p>
+          <p class="v-arrow">to the same session</p>
+          <p class="v-chip"><span class="v-dot"></span>api@laptop <span class="v-state">merging</span></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row__copy">
+        <h2>See what every agent is doing</h2>
+        <p>
+          One list of every session on every machine, with a line on what each agent is doing. An hourly summary of each
+          session, and a search across everything they did, so you can catch up on a day of work in a minute.
+        </p>
+      </div>
+      <div class="row__pic">
+<pre class="term-pic"><span class="t-dim">$</span> fleetlayer fleet
+<span class="t-node">laptop</span> <span class="t-dim">(macbook, online)</span>
+  api@laptop       claude  working  <span class="t-dim">Fixing the flaky upload test.</span>
+  docs@laptop      codex   idle     <span class="t-dim">Install guide rewritten.</span>
+<span class="t-node">server</span> <span class="t-dim">(home server, online)</span>
+  triage@server    claude  idle     <span class="t-dim">3 emails need your reply.</span>
+  infra@server     claude  working  <span class="t-dim">Backup check passed.</span></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="p-cta">
+    <div class="p-cta__inner">
+      <div>
+        <h2>Connect the agents you already run</h2>
+        <p>Paste one line into Claude Code or Codex, and it sets Fleetlayer up.</p>
+      </div>
+      <a class="btn btn--primary" href="/#start">Set it up</a>
+    </div>
+  </section>
+</Marketing>

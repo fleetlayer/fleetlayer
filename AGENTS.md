@@ -87,8 +87,8 @@ When a feature ships, everything people and agents read about it is updated in t
 - **Its docs page** in `docs/`, and every other page it changes, so no page describes how things worked before.
 - **The guides** it affects (`docs/guides/`), and `docs/guides-to-write.md` for the setup steps and footguns found
   while building it.
-- **The homepage:** the Features list in `site/src/pages/index.astro` and `site/src/homepage.md`, and any section
-  whose claims it changes.
+- **The Features page** (`docs/features.md`), and the homepage (`site/src/pages/index.astro` and its twin
+  `site/src/homepage.md`) only when the change alters a claim it makes. The homepage sells: it isn't a feature list.
 - **`docs/changelog.md`** (Unreleased), the plugin directory entry (`plugins-directory/`) and `site/site.config.mjs`
   for a new page.
 - **The skills** (below), for anything an agent does differently.
