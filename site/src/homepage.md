@@ -10,8 +10,8 @@ Claude Code, Codex, Gemini CLI, pi, OpenCode and Cursor's CLI. Many more coming 
 
 ## Claude Code is great until you add a second machine
 
-One agent on one laptop is easy. Add a server, a second account or Codex, and you start doing the glue work yourself.
-Fleetlayer does it instead:
+One agent on one laptop works fine. Add a server, a second account or Codex, and your agents can't reach each other,
+your browser or your files. Fleetlayer connects everything together and gives you a unified interface:
 
 - **Your server's agent can't use the browser you're signed in to.** With Fleetlayer, any agent on any machine uses
   the Chrome on your Mac, signed in as you, in background tabs that leave yours alone.
@@ -25,7 +25,7 @@ Fleetlayer does it instead:
 - **Artifacts only work for Claude, on one account.** Any agent publishes pages and small apps behind your own
   sign-in, and you chat with the agent that made a page from inside the page. https://fleetlayer.ai/docs/guides/pages/
 
-One account on one laptop? Claude Code's own features may be all you need for now:
+One account on one laptop? Claude Code or Codex's own features may be all you need for now:
 https://fleetlayer.ai/docs/claude-code/
 
 ## Check in from your phone

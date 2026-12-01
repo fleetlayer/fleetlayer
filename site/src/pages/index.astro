@@ -41,8 +41,8 @@ const title = "Fleetlayer: manage your AI agents across every machine";
     <header class="section-head">
       <h2 id="gaps-title">Claude Code is great until you add a second machine</h2>
       <p>
-        One agent on one laptop is easy. Add a server, a second account or Codex, and you end up doing the glue work
-        yourself. Fleetlayer does it for you.
+        One agent on one laptop works fine. Add a server, a second account or Codex, and your agents can't reach each
+        other, your browser or your files. Fleetlayer connects everything together and gives you a unified interface.
       </p>
     </header>
 
@@ -55,8 +55,8 @@ const title = "Fleetlayer: manage your AI agents across every machine";
             <div class="v-chip"><span class="v-dot"></span>api@laptop</div>
             <p class="v-bubble">Staging is deployed. Go ahead and merge.</p>
           </div>
-          <h3>Agents message each other</h3>
-          <p>Any session, on any machine, by name.</p>
+          <h3>Agents can message each other</h3>
+          <p>The agent on your server can tell the one on your laptop that staging is ready, and get an answer back.</p>
         </a>
       </li>
       <li>
@@ -67,7 +67,7 @@ const title = "Fleetlayer: manage your AI agents across every machine";
             <p class="v-chip"><span class="v-dot v-dot--busy"></span>api@laptop <span class="v-state">fixing</span></p>
           </div>
           <h3>CI results find their agent</h3>
-          <p>The session that pushed fixes it, without you passing it on.</p>
+          <p>When CI fails, the agent that pushed the code hears about it and starts on a fix. You don't forward anything.</p>
         </a>
       </li>
       <li>
@@ -82,8 +82,8 @@ const title = "Fleetlayer: manage your AI agents across every machine";
               <p class="v-chat__agent">Done.</p>
             </div>
           </div>
-          <h3>Pages you can talk back to</h3>
-          <p>Any agent publishes a page. You ask for changes on it.</p>
+          <h3>Pages you can chat with</h3>
+          <p>Agents show you reports and screenshots as web pages. Select a line and ask for a change right there.</p>
         </a>
       </li>
     </ul>
@@ -91,19 +91,19 @@ const title = "Fleetlayer: manage your AI agents across every machine";
     <ul class="minis">
       <li>
         <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19V9 M12 19V5 M19 19v-7" /></svg></span>
-        <div><h3><a href="/accounts/#claude-accounts">Every Claude account, everywhere</a></h3><p>Each account's usage, seen from every session.</p></div>
+        <div><h3><a href="/accounts/#claude-accounts">Use all your Claude accounts</a></h3><p>Sign each one in once and every machine can use it. Any session can see how much each account has left.</p></div>
       </li>
       <li>
         <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M3 12h18 M12 3c3 3.5 3 14.5 0 18 M12 3c-3 3.5 -3 14.5 0 18" /></svg></span>
-        <div><h3><a href="/accounts/#browser">Your signed-in browser</a></h3><p>For agents on any machine, in background tabs.</p></div>
+        <div><h3><a href="/accounts/#browser">Let agents use your browser</a></h3><p>An agent on your server can check a dashboard or fill in a form in the Chrome on your Mac, already signed in as you.</p></div>
       </li>
       <li>
         <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z" /></svg></span>
-        <div><h3><a href="/accounts/#folders">Your Mac's files</a></h3><p>Screenshots and downloads, for agents anywhere.</p></div>
+        <div><h3><a href="/accounts/#folders">Show an agent your screenshot</a></h3><p>Take a screenshot on your Mac, then ask an agent on any machine to look at it.</p></div>
       </li>
     </ul>
     <p class="gaps__note">
-      One account on one laptop? Claude Code's own features may be all you need for now.{" "}
+      One account on one laptop? Claude Code or Codex's own features may be all you need for now.{" "}
       <a href="/docs/claude-code/">What Fleetlayer adds beyond Claude Code</a>
     </p>
   </section>
