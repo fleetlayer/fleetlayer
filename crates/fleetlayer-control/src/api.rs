@@ -1121,6 +1121,7 @@ const HEALTH_DB_WAIT: Duration = Duration::from_secs(2);
 
 static SIGNIN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 static DASHBOARD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static OTHER_NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// The sign-in service's address from `control.yaml` (`signin`), set once at start.
 pub fn signin_is(address: Option<String>) {
@@ -1132,26 +1133,39 @@ pub fn dashboard_is(address: Option<String>) {
     let _ = DASHBOARD.set(address);
 }
 
+/// Every other name the fleet's own services answer to, from `control.yaml` (`other_names`), set once at start.
+pub fn other_names_are(names: Vec<String>) {
+    let _ = OTHER_NAMES.set(names);
+}
+
 /// What `/.well-known/fleetlayer` says: where this control plane's sign-in service and dashboard are, when its settings
-/// name them. Never guessed from the request, so a proxy or a made-up `Host` can't point an app somewhere else.
-fn plane(signin: Option<&str>, dashboard: Option<&str>) -> Value {
+/// name them, and `hosts`: every name the fleet's own services answer to (theirs, and `other_names`), which shared
+/// browsers refuse. Never guessed from the request, so a proxy or a made-up `Host` can't point an app somewhere else.
+fn plane(signin: Option<&str>, dashboard: Option<&str>, others: &[String]) -> Value {
     let mut v = json!({});
-    if let Some(s) = signin {
-        v["signin"] = json!(s);
+    let mut hosts: Vec<String> = others.to_vec();
+    for (key, address) in [("signin", signin), ("dashboard", dashboard)] {
+        if let Some(a) = address {
+            v[key] = json!(a);
+            if let Some(h) = a.split("://").nth(1).and_then(|r| r.split(['/', ':']).next()) {
+                hosts.push(h.to_ascii_lowercase());
+            }
+        }
     }
-    if let Some(d) = dashboard {
-        v["dashboard"] = json!(d);
-    }
+    hosts.sort();
+    hosts.dedup();
+    v["hosts"] = json!(hosts);
     v
 }
 
-/// `GET /.well-known/fleetlayer`, without a token: `{signin?, dashboard?}`, so an app that knows only the control
-/// plane's address can find where to sign in, and a node's shared browser knows which of the fleet's own pages to
-/// refuse. Nothing here is secret.
+/// `GET /.well-known/fleetlayer`, without a token: `{signin?, dashboard?, hosts}`, so an app that knows only the
+/// control plane's address can find where to sign in, and a node's shared browser knows which of the fleet's own pages
+/// to refuse. Nothing here is secret.
 pub async fn well_known() -> impl axum::response::IntoResponse {
     let signin = SIGNIN.get().and_then(|s| s.as_deref());
     let dashboard = DASHBOARD.get().and_then(|s| s.as_deref());
-    ([(axum::http::header::CACHE_CONTROL, "public, max-age=300")], Json(plane(signin, dashboard)))
+    let others = OTHER_NAMES.get().map(Vec::as_slice).unwrap_or_default();
+    ([(axum::http::header::CACHE_CONTROL, "public, max-age=300")], Json(plane(signin, dashboard, others)))
 }
 
 /// `/healthz`: ok when the database answers, with the number of linked nodes.
@@ -1746,9 +1760,15 @@ mod tests {
 
     #[test]
     fn the_plane_says_where_to_sign_in_only_when_its_settings_do() {
-        assert_eq!(plane(Some("https://signin.example.com"), None), json!({"signin": "https://signin.example.com"}));
-        assert_eq!(plane(None, None), json!({}));
-        assert_eq!(plane(None, Some("https://fleet.example")), json!({"dashboard": "https://fleet.example"}));
+        assert_eq!(
+            plane(Some("https://signin.example.com"), None, &[]),
+            json!({"signin": "https://signin.example.com", "hosts": ["signin.example.com"]})
+        );
+        assert_eq!(plane(None, None, &[]), json!({"hosts": []}));
+        assert_eq!(
+            plane(None, Some("https://fleet.example:8443/"), &["10.0.0.5".into()]),
+            json!({"dashboard": "https://fleet.example:8443/", "hosts": ["10.0.0.5", "fleet.example"]})
+        );
     }
 
     async fn app() -> Arc<App> {
@@ -2118,6 +2138,13 @@ mod tests {
         crate::approvals::mark_strong(db, DEFAULT_TENANT, "ap_reveal").await.unwrap();
         let listed = crate::approvals::list(db, DEFAULT_TENANT, false).await.unwrap();
         assert_eq!(listed[0]["strong"], true, "the dashboard knows to ask for a passkey");
+        // Nor from the operator's command line.
+        let why = crate::approvals::operator_refusal(db, DEFAULT_TENANT, "ap_reveal").await.unwrap();
+        assert!(why.is_some_and(|w| w.contains("not from here")));
+        pending(&app, "ap_enrol", "enroll", "approver:sam/apk_x").await;
+        assert!(crate::approvals::operator_refusal(db, DEFAULT_TENANT, "ap_enrol").await.unwrap().is_some());
+        pending(&app, "ap_plain", "use_tool", "tool:browser@laptop").await;
+        assert!(crate::approvals::operator_refusal(db, DEFAULT_TENANT, "ap_plain").await.unwrap().is_none());
         let e =
             post_approval(State(app.clone()), bearer("admin-token"), path("ap_reveal"), body(true)).await.unwrap_err();
         assert!(e.1.contains("never by a token"), "{}", e.1);

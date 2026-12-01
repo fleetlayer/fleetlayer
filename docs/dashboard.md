@@ -115,7 +115,9 @@ that reaches the control plane).
 
    Also name it in the control plane's `control.yaml`, `dashboard: https://dashboard.example.com`. Agents using your
    shared browser are then kept off it, so none can click Approve as you
-   ([browser guide](guides/browser.md#the-fleets-own-pages-are-off-limits)).
+   ([browser guide](guides/browser.md#the-fleets-own-pages-are-off-limits)). If it answers to other names too (a LAN
+   address, a tailnet name), list them as `other_names: [10.0.0.5, fleet.tail1234.ts.net]`. Until the node has learned
+   these names, its shared browser stays off.
 
 4. **Who may use it**, in the policy. Admins may sign in to every service from the start. For anyone else:
 

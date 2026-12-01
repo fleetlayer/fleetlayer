@@ -16,16 +16,25 @@
 //!   gives no snapshot or screenshot until it's somewhere else.
 //! - **Asking to go there is refused at once**, with words saying why: `Page.navigate` and `chrome.tabs.create` to a
 //!   refused origin.
+//! - **Nothing is rewritten or answered into them.** Playwright can intercept requests itself (`page.route`) and let
+//!   one go on to another address, or answer it with a redirect. A `Fetch.continueRequest` to a refused host, or a
+//!   `Fetch.fulfillRequest` (or the older `Network.continueInterceptedRequest`) whose answer points at one, is refused
+//!   before Chrome sees it: a rewritten request isn't intercepted again.
 //!
-//! The node passes the list in [`ORIGINS_ENV`]; no caller reaches the bridge's environment. The guard is no defence
-//! against the person: it's only in the agents' path.
+//! Hosts are matched whatever the scheme or port, so the same service under a LAN address, a tailnet name or another
+//! port is refused as well, as long as the control plane's `/.well-known/fleetlayer` lists that name (`hosts`).
+//!
+//! The node passes the list in [`ORIGINS_ENV`]; no caller reaches the bridge's environment. When it can't learn the
+//! list at all (no answer from the control plane and nothing kept from before), the node doesn't start the browser:
+//! it fails closed. The guard is no defence against the person, or against agents running as the person's own Unix
+//! user on the machine with the browser, which can drive Chrome without the bridge (`docs/approvals.md`).
 
 use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
-/// Set by the node for a shared browser's bridge: the origins to refuse, separated by spaces
-/// (`https://cp.example https://signin.example`).
+/// Set by the node for a shared browser's bridge: the hosts (or addresses) to refuse, separated by spaces
+/// (`cp.example https://signin.example 10.0.0.5`): each is refused on every scheme and port.
 pub const ORIGINS_ENV: &str = "FLEETLAYER_BROWSER_REFUSED_ORIGINS";
 
 /// What an agent is told when the guard refuses something.
@@ -61,19 +70,20 @@ pub fn http_base(link: &str) -> Option<String> {
     Some(format!("{scheme}://{host}"))
 }
 
-/// The origins a shared browser refuses: the control plane's, the sign-in service's and the dashboard's (from its
-/// `/.well-known/fleetlayer`), and `extra` from the tool's settings. When the control plane can't be asked, the
-/// addresses it gave last time (kept in `cache`), and always the control plane's own: never nothing. The second part
-/// says what couldn't be learned, for the node's log.
+/// The hosts a shared browser refuses: the control plane's, the sign-in service's and the dashboard's, every other name
+/// the control plane's `/.well-known/fleetlayer` lists for them (`hosts`: a LAN address, a tailnet name), and `extra`
+/// from the tool's settings. When the control plane can't be asked, what it said last time (kept in `cache`). The
+/// second part is None when the list is known; otherwise why it isn't, and then the node must not start the browser
+/// (only the control plane's own host and the tool's extras are known: not enough).
 pub async fn fleet_origins(
     link: Option<&str>,
     extra: &[String],
     cache: &std::path::Path,
 ) -> (Vec<String>, Option<String>) {
-    let mut out: Vec<String> = extra.iter().filter_map(|e| origin(e)).collect();
+    let mut out: Vec<String> = extra.iter().filter_map(|e| host(e)).collect();
     let mut problem = None;
     if let Some(base) = link.and_then(http_base) {
-        out.extend(origin(&base));
+        out.extend(host(&base));
         let asked = async {
             let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)).build().ok()?;
             let r = client.get(format!("{base}/.well-known/fleetlayer")).send().await.ok()?;
@@ -86,19 +96,49 @@ pub async fn fleet_origins(
                 Some(v)
             }
             None => {
-                problem = Some(format!("couldn't ask {base} where its sign-in service and dashboard are"));
-                std::fs::read_to_string(cache).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                let kept = std::fs::read_to_string(cache).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+                problem = Some(match kept {
+                    Some(_) => format!("couldn't ask {base} for the fleet's own addresses: using what it said before"),
+                    None => format!(
+                        "couldn't ask {base} for the fleet's own addresses, and none are kept from before: the shared \
+                         browser stays off until it can (it would otherwise let agents reach the dashboard and \
+                         sign-in service)"
+                    ),
+                });
+                kept
             }
         };
-        for key in ["signin", "dashboard"] {
-            if let Some(o) = named.as_ref().and_then(|v| v[key].as_str()).and_then(origin) {
-                out.push(o);
+        if let Some(v) = &named {
+            for key in ["signin", "dashboard"] {
+                out.extend(v[key].as_str().and_then(host));
+            }
+            for h in v["hosts"].as_array().into_iter().flatten() {
+                out.extend(h.as_str().and_then(host));
             }
         }
+    } else {
+        problem = Some("this node has no control plane, so it can't know the fleet's own addresses".into());
     }
     out.sort();
     out.dedup();
     (out, problem)
+}
+
+/// Whether [`fleet_origins`]'s note means the list isn't known at all (fail closed), rather than taken from before.
+pub fn unknown_list(problem: Option<&str>) -> bool {
+    problem.is_some_and(|p| !p.contains("what it said before"))
+}
+
+/// A host as the guard compares them: lower case, from a URL or a bare host or address, without scheme, port or
+/// path. None for anything else.
+pub fn host(s: &str) -> Option<String> {
+    let s = s.trim();
+    let url = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
+    let u = reqwest::Url::parse(&url).ok()?;
+    if !matches!(u.scheme(), "http" | "https" | "ws" | "wss") {
+        return None;
+    }
+    u.host_str().filter(|h| !h.is_empty()).map(|h| h.to_ascii_lowercase())
 }
 
 /// An origin as the guard compares them: `scheme://host[:port]`, lower case, the default port left out. None for
@@ -174,9 +214,9 @@ pub struct Guard {
 }
 
 impl Guard {
-    /// A guard for `origins` (any form [`origin`] reads; others are dropped).
+    /// A guard for these hosts (any form [`host`] reads; others are dropped).
     pub fn new(origins: &[String]) -> Self {
-        let mut o: Vec<String> = origins.iter().filter_map(|x| origin(x)).collect();
+        let mut o: Vec<String> = origins.iter().filter_map(|x| host(x)).collect();
         o.sort();
         o.dedup();
         Self { origins: o, ..Default::default() }
@@ -195,14 +235,46 @@ impl Guard {
         &self.origins
     }
 
-    /// Whether `url` is on a refused origin.
+    /// Whether `url` is on a refused host, whatever its scheme or port.
     pub fn refuses(&self, url: &str) -> bool {
-        origin(url).is_some_and(|o| self.origins.contains(&o))
+        origin(url).and_then(|o| host(&o)).is_some_and(|h| self.origins.contains(&h))
     }
 
-    /// The guard's `Fetch` patterns: every URL on each refused origin.
+    /// The guard's `Fetch` patterns: every URL on each refused host, on http and https, on any port.
     fn patterns(&self) -> Vec<Value> {
-        self.origins.iter().map(|o| json!({"urlPattern": format!("{o}/*"), "requestStage": "Request"})).collect()
+        let mut out = vec![];
+        for h in &self.origins {
+            let h = if h.contains(':') && !h.starts_with('[') { format!("[{h}]") } else { h.clone() };
+            for scheme in ["http", "https"] {
+                for rest in ["/*", ":*"] {
+                    out.push(json!({"urlPattern": format!("{scheme}://{h}{rest}"), "requestStage": "Request"}));
+                }
+            }
+        }
+        out
+    }
+
+    /// Where an intercepted request's answer would send the browser: a `Location` header in a `Fetch.fulfillRequest`
+    /// (plain or base64 `binaryResponseHeaders`), or the raw response of `Network.continueInterceptedRequest`.
+    fn redirects_into(&self, params: &Value) -> bool {
+        use base64::Engine;
+        let mut texts: Vec<String> = vec![];
+        for h in params["responseHeaders"].as_array().into_iter().flatten() {
+            texts.push(h["value"].as_str().unwrap_or_default().to_string());
+        }
+        for key in ["binaryResponseHeaders", "rawResponse"] {
+            if let Some(b) = params[key].as_str()
+                && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b)
+            {
+                texts.push(String::from_utf8_lossy(&bytes).to_string());
+            }
+        }
+        // Any address in them on a refused host: a header value is a URL, or text with URLs in it.
+        texts.iter().any(|t| {
+            t.split(|c: char| c.is_whitespace() || c == '\0' || c == '"' || c == '\'' || c == ',')
+                .filter(|w| w.contains("://"))
+                .any(|w| self.refuses(w))
+        })
     }
 
     /// `Fetch.enable` for a debuggee: the guard's patterns, with Playwright's when it enabled `Fetch` there.
@@ -267,6 +339,7 @@ impl Guard {
             && (text.contains("chrome.tabs.create")
                 || text.contains("Page.navigate")
                 || text.contains("Fetch.")
+                || text.contains("Network.continueInterceptedRequest")
                 || (!self.blocked_tabs.is_empty() && text.contains("chrome.debugger.sendCommand")))
     }
 
@@ -294,6 +367,18 @@ impl Guard {
                     && self.refuses(url)
                 {
                     return Self::refusal(id, &format!("going to {}", origin(url).unwrap_or_default()));
+                }
+                // A request let go on to another address, or answered with a redirect: never into the fleet's own
+                // pages, since Chrome doesn't intercept a rewritten request again.
+                let rewritten = match method {
+                    "Fetch.continueRequest" | "Network.continueInterceptedRequest" => {
+                        params["url"].as_str().is_some_and(|u| self.refuses(u)) || self.redirects_into(params)
+                    }
+                    "Fetch.fulfillRequest" => self.redirects_into(params),
+                    _ => false,
+                };
+                if rewritten {
+                    return Self::refusal(id, &format!("{method} into one of the fleet's own pages"));
                 }
                 if self.blocked_tabs.contains(&d.0) && REFUSED_ON_TAB.iter().any(|m| method.starts_with(m)) {
                     return Self::refusal(id, &format!("{method} in a tab on one of the fleet's own pages"));
@@ -355,7 +440,7 @@ impl Guard {
                             method: "Fetch.failRequest",
                             params: json!({"requestId": request, "errorReason": "BlockedByClient"}),
                         }],
-                        log: Some(format!("refused a request to {} in tab {}", origin(url).unwrap_or_default(), d.0)),
+                        log: Some(format!("refused a request to {} in tab {}", host(url).unwrap_or_default(), d.0)),
                     };
                 }
                 if self.playwright_fetch.contains_key(&d) {
@@ -434,38 +519,97 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_fleets_origins_never_come_to_nothing() {
+    async fn the_fleets_hosts_come_from_the_control_plane_or_the_browser_stays_off() {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("fleet-origins.json");
-        // The control plane can't be reached: its own origin still, and what it said last time.
-        std::fs::write(&cache, r#"{"signin": "https://signin.example", "dashboard": "https://dash.example/"}"#)
-            .unwrap();
+        // The control plane can't be reached and nothing is kept: the list isn't known, so the browser stays off.
+        let (_, problem) = fleet_origins(Some("ws://127.0.0.1:9/v1/link"), &[], &cache).await;
+        assert!(unknown_list(problem.as_deref()), "{problem:?}");
+        // What it said before, every name it listed included.
+        std::fs::write(
+            &cache,
+            r#"{"signin": "https://signin.example", "dashboard": "https://dash.example/", "hosts": ["10.0.0.5", "fleet.tail.ts.net"]}"#,
+        )
+        .unwrap();
         let (o, problem) =
             fleet_origins(Some("ws://127.0.0.1:9/v1/link"), &["https://extra.example/x".into()], &cache).await;
-        assert!(problem.is_some());
+        assert!(problem.is_some() && !unknown_list(problem.as_deref()));
         assert_eq!(
             o,
-            ["http://127.0.0.1:9", "https://dash.example", "https://extra.example", "https://signin.example"]
+            ["10.0.0.5", "127.0.0.1", "dash.example", "extra.example", "fleet.tail.ts.net", "signin.example"]
         );
-        let (o, _) = fleet_origins(None, &[], &dir.path().join("none.json")).await;
-        assert!(o.is_empty(), "no control plane, nothing configured");
+        let (_, problem) = fleet_origins(None, &[], &dir.path().join("none.json")).await;
+        assert!(unknown_list(problem.as_deref()), "no control plane: nothing known");
     }
 
     #[test]
-    fn origins_compare_by_scheme_host_and_port() {
+    fn hosts_are_refused_on_every_scheme_and_port() {
         let g = guard();
-        assert_eq!(g.origins(), ["https://cp.example", "https://dash.example", "https://signin.example:8443"]);
+        assert_eq!(g.origins(), ["cp.example", "dash.example", "signin.example"]);
         assert!(g.refuses("https://cp.example/v1/approvals?x=1"));
         assert!(g.refuses("https://DASH.example/_/approvals/ap_1/confirm"));
         assert!(g.refuses("https://cp.example:443/"));
-        assert!(!g.refuses("https://signin.example/stepup"), "another port");
-        assert!(g.refuses("https://signin.example:8443/stepup?approval=ap_1"));
-        assert!(!g.refuses("http://cp.example/"), "another scheme");
+        assert!(g.refuses("https://signin.example/stepup"), "another port");
+        assert!(g.refuses("http://cp.example:8080/"), "another scheme and port");
         assert!(!g.refuses("https://cp.example.evil.com/"));
         assert!(!g.refuses("https://evil.com/?u=https://cp.example/"));
         assert!(!g.refuses("about:blank") && !g.refuses("chrome://settings"));
         assert!(!Guard::new(&[]).active());
-        assert!(!Guard::from_env_value("not-a-url").active());
+        assert!(!Guard::from_env_value("::not a host::").active());
+        let ip = Guard::from_env_value("10.0.0.5");
+        assert!(ip.refuses("http://10.0.0.5:7680/access"));
+        assert_eq!(ip.patterns().len(), 4, "http and https, any port");
+    }
+
+    #[test]
+    fn a_request_is_never_rewritten_or_answered_into_the_fleets_pages() {
+        let mut g = guard();
+        let to_dash = command(
+            20,
+            7,
+            "Fetch.continueRequest",
+            json!({"requestId": "r9", "url": "https://dash.example/_/approvals/ap_1"}),
+        );
+        assert!(g.reads_relay(&to_dash.to_string()));
+        assert!(
+            matches!(g.on_relay(&to_dash, to_dash.to_string()), FromRelay::Refuse(_)),
+            "page.route to the dashboard"
+        );
+        let redirect = command(
+            21,
+            7,
+            "Fetch.fulfillRequest",
+            json!({"requestId": "r9", "responseCode": 302,
+                "responseHeaders": [{"name": "Location", "value": "https://signin.example/stepup?approval=ap_1"}]}),
+        );
+        assert!(matches!(g.on_relay(&redirect, redirect.to_string()), FromRelay::Refuse(_)), "a redirect answer");
+        use base64::Engine;
+        let binary = base64::engine::general_purpose::STANDARD.encode("Location: http://cp.example:8080/x\0");
+        let raw = command(
+            22,
+            7,
+            "Fetch.fulfillRequest",
+            json!({"requestId": "r9", "responseCode": 302, "binaryResponseHeaders": binary}),
+        );
+        assert!(matches!(g.on_relay(&raw, raw.to_string()), FromRelay::Refuse(_)), "headers in base64");
+        let old = command(
+            23,
+            7,
+            "Network.continueInterceptedRequest",
+            json!({"interceptionId": "i", "url": "https://cp.example/"}),
+        );
+        assert!(g.reads_relay(&old.to_string()));
+        assert!(matches!(g.on_relay(&old, old.to_string()), FromRelay::Refuse(_)));
+        // Elsewhere is fine.
+        let fine = command(24, 7, "Fetch.continueRequest", json!({"requestId": "r9", "url": "https://example.com/"}));
+        assert!(matches!(g.on_relay(&fine, fine.to_string()), FromRelay::Pass(_)));
+        let ok = command(
+            25,
+            7,
+            "Fetch.fulfillRequest",
+            json!({"requestId": "r9", "responseCode": 200, "responseHeaders": [{"name": "Content-Type", "value": "text/html"}]}),
+        );
+        assert!(matches!(g.on_relay(&ok, ok.to_string()), FromRelay::Pass(_)));
     }
 
     #[test]
@@ -490,7 +634,7 @@ mod tests {
         let mut g = guard();
         let attached = g.on_attached(7);
         assert_eq!(attached[0].method, "Fetch.enable");
-        assert_eq!(attached[0].params["patterns"][0]["urlPattern"], "https://cp.example/*");
+        assert_eq!(attached[0].params["patterns"][0]["urlPattern"], "http://cp.example/*");
         let paused = event(
             7,
             None,
@@ -518,7 +662,7 @@ mod tests {
         let FromRelay::Pass(merged) = g.on_relay(&enable, enable.to_string()) else { panic!() };
         let merged: Value = serde_json::from_str(&merged).unwrap();
         let patterns = merged["params"][2]["patterns"].as_array().unwrap();
-        assert_eq!(patterns.len(), 4, "the guard's three and Playwright's");
+        assert_eq!(patterns.len(), 13, "the guard's twelve (three hosts) and Playwright's");
         assert_eq!(merged["params"][2]["handleAuthRequests"], true);
         assert_eq!(merged["id"], 10);
         assert!(g.on_event(&other).pass);
@@ -528,7 +672,7 @@ mod tests {
         let FromRelay::Pass(kept) = g.on_relay(&disable, disable.to_string()) else { panic!() };
         let kept: Value = serde_json::from_str(&kept).unwrap();
         assert_eq!(kept["params"][1], "Fetch.enable");
-        assert_eq!(kept["params"][2]["patterns"].as_array().unwrap().len(), 3);
+        assert_eq!(kept["params"][2]["patterns"].as_array().unwrap().len(), 12);
         // A frame in its own process gets interception too.
         let child =
             event(7, None, "Target.attachedToTarget", json!({"sessionId": "S1", "targetInfo": {"type": "iframe"}}));

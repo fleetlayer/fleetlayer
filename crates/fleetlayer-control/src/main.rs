@@ -709,6 +709,7 @@ async fn main() -> anyhow::Result<()> {
     status::keep_events_for(settings.event_days.unwrap_or(status::DEFAULT_EVENT_DAYS));
     api::signin_is(settings.signin.clone());
     api::dashboard_is(settings.dashboard.clone());
+    api::other_names_are(settings.other_names.clone());
     if cli.db.is_none() {
         cli.db = settings.db.clone();
     }
@@ -1246,6 +1247,9 @@ async fn main() -> anyhow::Result<()> {
                     Ok(())
                 }
                 ApprovalsCommand::Approve { id, hold } => {
+                    if let Some(why) = approvals::operator_refusal(&db, &pt, &id).await? {
+                        anyhow::bail!("{why}");
+                    }
                     let hold = hold.map(|h| policy::parse_duration_ms(&h)).transpose()?;
                     let d = approvals::decide(&db, &pt, &id, true, hold, &cli.actor)
                         .await?

@@ -261,9 +261,15 @@ refuses them, by default, for every agent:
 - **the sign-in service**, all of it (`/stepup`, device sign-in);
 - **the dashboard**, all of it.
 
-The sign-in service and dashboard addresses come from the control plane's `/.well-known/fleetlayer`, from `signin:`
-and `dashboard:` in `control.yaml`. Set both. If the node can't reach the control plane when a connection starts, it
-uses the addresses it learned last time, and always the control plane's own: the list never comes to nothing.
+The addresses come from the control plane's `/.well-known/fleetlayer`, which lists every name of each service
+(`hosts`). That list is built from `signin:`, `dashboard:` and `other_names:` in `control.yaml`. Set the first two, and
+list in `other_names` every other name those services answer to: a LAN address, a tailnet name, the control plane's
+public name if nodes link to it by another. A name is refused whatever the scheme or port, so `http://10.0.0.5:7680`
+counts the same as `https://dash.example`.
+
+If the node can't reach the control plane when a connection starts, it uses the list it learned last time. If it has
+never learned one, the shared browser doesn't start at all: the agent is told it isn't available, and the node logs
+why. It never runs with only part of the list.
 
 Fleetlayer's browser bridge enforces it, in the path between Playwright and its extension:
 - Each tab, and each frame in its own process, gets request interception for those origins, and every request to them
@@ -273,6 +279,15 @@ Fleetlayer's browser bridge enforces it, in the path between Playwright and its 
   typing, runs no script, and gives no snapshot or screenshot until it's somewhere else.
 - A request to go there (`browser_navigate`, a new tab) is refused at once. The agent is told why: those pages are
   yours, it should ask you, and it mustn't look for another way in.
+- Playwright's own request interception (`page.route` and the like) can't be used to get there either. Letting a
+  request go on to one of those addresses is refused, and so is answering one with a redirect that points there. A
+  rewritten request isn't intercepted again, so these are checked on the way in.
+
+**It isn't a defence against agents running as you on the Mac with the browser.** Those can drive Chrome without the
+bridge: AppleScript, or Chrome's own cookie store, where the Keychain asks you once. On your own Unix user, what
+protects Fleetlayer is your passkey, Touch ID and Face ID: the requests that matter need them ([Approvals](../approvals.md)).
+The guard protects against agents on other machines and other Unix users, which reach your browser only through the
+shared tool.
 
 It works only through the bridge. A connection that reached Chrome without it (an older node, or an opener that
 couldn't start it) is already reported as a problem in `fleetlayer status`. The guard is in the agents' path only: you
