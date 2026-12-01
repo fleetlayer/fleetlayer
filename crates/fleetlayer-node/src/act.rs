@@ -3477,14 +3477,10 @@ mod live_tests {
         let old = SessionAction::Answer { prompt: "ui-0".into(), answers: yes.clone() };
         assert_eq!(here(&node, "s1", old, "person:nathan").await.unwrap_err().code, code::PROMPT_GONE);
         assert!(fake.asked.lock().unwrap().is_empty(), "a prompt that isn't showing is never answered");
-        let done = here(
-            &node,
-            "s1",
-            SessionAction::Answer { prompt: "ui-1".into(), answers: yes.clone() },
-            "person:nathan",
-        )
-        .await
-        .unwrap();
+        let done =
+            here(&node, "s1", SessionAction::Answer { prompt: "ui-1".into(), answers: yes.clone() }, "person:nathan")
+                .await
+                .unwrap();
         assert_eq!(done.done, "answered");
         let asked = fake.asked.lock().unwrap().clone();
         assert_eq!(
