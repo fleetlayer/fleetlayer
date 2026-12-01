@@ -51,6 +51,12 @@ public struct ApproverKeys: Sendable {
         context.localizedReason = reason
         // Every approval takes a fresh touch: an unlock a moment ago doesn't count.
         context.touchIDAuthenticationAllowableReuseDuration = 0
+        return try sign(bytes, with: which, context: context)
+    }
+
+    /// Signs with a context the app already has: one whose Touch ID it showed inside its own window and that the
+    /// person has just answered, so the signature asks nothing more.
+    public func sign(_ bytes: Data, with which: Which, context: LAContext) throws -> Data {
         guard let key = try find(which, context) else { throw ApproverKeyError.missing }
         var error: Unmanaged<CFError>?
         guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, bytes as CFData, &error) else {

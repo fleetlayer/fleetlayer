@@ -28,6 +28,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # The Xcode the app is built with on a Mac (27.2), or the runner's newest when it doesn't have that one. The
+      # code says its actor isolation itself, so an older compiler reads it the same way.
+      - run: |
+          xcode=/Applications/Xcode_27.2.app
+          [ -d "$xcode" ] || xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
       # The signed bytes against the control plane's test vector, with the platform's SHA-256.
       - run: swift test
         working-directory: apps/approve/ApproverKeys

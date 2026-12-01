@@ -1,5 +1,15 @@
 import FleetlayerCore
 import Foundation
+import LocalAuthentication
+
+/// A Touch ID or Face ID prompt the person has just answered, to sign one approval with. It's used once, by one task.
+public struct AnsweredPrompt: @unchecked Sendable {
+    let context: LAContext
+
+    public init(_ context: LAContext) {
+        self.context = context
+    }
+}
 
 /// The control plane as an enrolled approver device: every call signed by one of the device's keys.
 ///
@@ -33,11 +43,16 @@ public struct Approver<T: Transport>: Sendable {
     }
 
     /// Approves (Touch ID or Face ID, showing `reason`) or refuses (no prompt) the request as it was fetched.
-    public func decide(_ fetched: ApprovalAnswer, approve: Bool, reason: String) async throws -> Decided {
+    /// `answered` is a context whose prompt the app showed itself and the person has just answered: the approval is
+    /// signed with it and asks nothing more.
+    public func decide(_ fetched: ApprovalAnswer, approve: Bool, reason: String, answered: AnsweredPrompt? = nil) async throws -> Decided {
         let bytes = ApproverBytes.decision(fetched.request, approve: approve, sha256: sha256)
         let keys = keys
         // Off the caller's thread: the prompt blocks until the person answers it.
-        let signature = try await Task.detached { try keys.sign(bytes, with: approve ? .sign : .read, reason: reason) }.value
+        let signature = try await Task.detached {
+            if approve, let answered { return try keys.sign(bytes, with: .sign, context: answered.context) }
+            return try keys.sign(bytes, with: approve ? .sign : .read, reason: reason)
+        }.value
         return try await client.decide(fetched.request.id, approve: approve, ApproverSignature(key: keyID, signature: signature))
     }
 }

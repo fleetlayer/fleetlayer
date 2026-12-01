@@ -1403,6 +1403,12 @@ managers, machines that sleep.
     a provisioning profile inside the bundle, even for a Developer ID app; automatic development signing makes one;
   - looking a biometric key up must not prompt (`interactionNotAllowed` on the lookup's context), only signing does;
   - macOS writes "<App> is trying to" before the reason, so the reason starts with a verb;
+  - a button that then opens the system's Touch ID sheet is one click too many: `LAAuthenticationView`
+    (LocalAuthenticationEmbeddedUI) puts the sensor's mark in the app's own window, live as soon as the request is
+    drawn, and the context it answered signs with the Secure Enclave key without asking again. The prompt is tied to
+    the request on screen: if what's fetched changes, it's withdrawn and started again;
+  - a project that sets its default actor isolation in build settings compiles differently on an older Xcode, so the
+    code marks its main-actor classes itself;
   - a command-line subcommand of the app's own program gets the bundle's entitlements, so `keys` and `configure` can
     be plain arguments of the same executable;
   - the hash of the request's detail is computed where the bytes are built, from the fetched value, so no caller can

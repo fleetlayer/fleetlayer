@@ -2,10 +2,12 @@ import AppKit
 import ApproverKeys
 import ApproverUI
 import FleetlayerCore
+import LocalAuthentication
+import LocalAuthenticationEmbeddedUI
 import SwiftUI
 
 /// One request on screen: fetched by its ID, shown as fetched, and signed from the value that's shown.
-@Observable final class ApprovalModel {
+@MainActor @Observable final class ApprovalModel {
     let id: String
     let host: String
     private let approver: Approver<URLSessionTransport>
@@ -27,12 +29,22 @@ import SwiftUI
         }
     }
 
+    /// The Touch ID prompt inside the window, for the request that's shown. Nil when this Mac can't take a touch now
+    /// (no sensor, the lid closed): the Approve button stands in.
+    private(set) var touch: LAContext?
+    /// The request the prompt in `touch` was started for.
+    private var touching: ApprovalAnswer?
+
     private func read() async {
         do {
             let answer = try await approver.fetch(id)
             guard answer.request.id == id else { exit(5) }
             guard answer.request.isPending else { exit(3) }
-            if answer != shown { shown = answer }
+            if answer != shown {
+                shown = answer
+                // A touch is for what's on screen: a prompt started for anything else is withdrawn.
+                startTouch()
+            }
             if !busy { problem = nil }
         } catch APIError.notFound {
             exit(shown == nil ? 5 : 3)
@@ -44,13 +56,37 @@ import SwiftUI
         }
     }
 
-    func decide(approve: Bool) async {
+    /// Starts waiting for a touch, once the request is fetched and drawn. The touch approves exactly that request.
+    func startTouch() {
+        touch?.invalidate()
+        (touch, touching) = (nil, nil)
+        guard let shown else { return }
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return }
+        (touch, touching) = (context, shown)
+        Task {
+            // A beat for the window to draw the request before the sensor is live.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard touch === context else { return }
+            let touched = (try? await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "approve this. " + shown.reason(most: 200))) ?? false
+            // Still the same prompt, for the request still on screen.
+            guard touch === context, touching == self.shown else { return }
+            if touched {
+                await decide(approve: true, answered: AnsweredPrompt(context))
+            } else {
+                // Cancelled, or it gave up after failed tries: the button starts another.
+                touch = nil
+            }
+        }
+    }
+
+    func decide(approve: Bool, answered: AnsweredPrompt? = nil) async {
         guard let shown, !busy else { return }
         busy = true
         defer { busy = false }
         do {
             // macOS writes "Fleetlayer Approve is trying to" before this.
-            switch try await approver.decide(shown, approve: approve, reason: "approve this. " + shown.reason(most: 200)) {
+            switch try await approver.decide(shown, approve: approve, reason: "approve this. " + shown.reason(most: 200), answered: answered) {
             case .done: exit(0)
             case .answeredElsewhere: exit(3)
             }
@@ -63,7 +99,16 @@ import SwiftUI
         } catch {
             problem = "That didn't go through. Try again."
         }
+        if approve { touch = nil }
     }
+}
+
+/// Touch ID's own mark, live: a touch while it shows answers the context it was made with.
+struct TouchMark: NSViewRepresentable {
+    let context: LAContext
+
+    func makeNSView(context: Context) -> LAAuthenticationView { LAAuthenticationView(context: self.context, controlSize: .regular) }
+    func updateNSView(_ view: LAAuthenticationView, context: Context) {}
 }
 
 struct ApprovalWindow: View {
@@ -81,16 +126,22 @@ struct ApprovalWindow: View {
             if let problem = model.problem {
                 Text(problem).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Spacer()
+            HStack(spacing: 12) {
                 Button("Refuse", role: .cancel) { Task { await model.decide(approve: false) } }
                     .keyboardShortcut(.cancelAction)
-                Button {
-                    Task { await model.decide(approve: true) }
-                } label: {
-                    Label("Approve", systemImage: "touchid")
+                Spacer()
+                if let touch = model.touch {
+                    Text("Touch ID to approve").foregroundStyle(.secondary)
+                    TouchMark(context: touch).id(ObjectIdentifier(touch)).fixedSize()
+                } else {
+                    Button {
+                        model.startTouch()
+                        if model.touch == nil { Task { await model.decide(approve: true) } }
+                    } label: {
+                        Label("Approve", systemImage: "touchid")
+                    }
+                    .keyboardShortcut(.defaultAction)
                 }
-                .keyboardShortcut(.defaultAction)
             }
             .disabled(model.shown == nil || model.busy)
         }
@@ -127,7 +178,7 @@ struct StatusWindow: View {
 }
 
 /// The app's one window, in front of everything, with no Dock icon.
-final class Prompt: NSObject, NSApplicationDelegate, NSWindowDelegate {
+@MainActor final class Prompt: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let model: ApprovalModel?
     private var window: NSWindow?
 
