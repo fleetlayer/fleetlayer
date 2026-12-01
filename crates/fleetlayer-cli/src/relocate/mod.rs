@@ -465,6 +465,15 @@ fn stop_here(kind: &Kind, here: &Here, i: &Inspected, link_url: Option<&str>, j:
 }
 
 /// Put it back here as it was: only once the other machine is known not to run it.
+/// Ask this machine's node to link to the control plane again now, not after its backoff (up to a minute): the
+/// control plane it links to just started again, here (a rollback) or at its new address (a finished move). Nothing
+/// when no node runs here, or it's linked already.
+async fn relink_here() {
+    if services::running(&Kind::Node) {
+        let _ = receive::node_call("node/relink").await;
+    }
+}
+
 fn restart_here(kind: &Kind, here: &Here, j: &Journal) -> anyhow::Result<()> {
     for f in &j.move_files {
         let _ = std::fs::remove_file(f);
@@ -571,6 +580,7 @@ async fn finish(kind: &Kind, here: &Here, dest: &Dest, mut j: Journal) -> anyhow
         if let Err(e) = attempt.await {
             eprintln!("The move failed ({e}); undoing it there and starting it here again.");
             fail_back(kind, here, dest, &j, false)?;
+            relink_here().await;
             anyhow::bail!("not moved: {e}. It's running here again, as before.");
         }
         j.at(Stage::Healthy)?;
@@ -604,6 +614,7 @@ async fn finish(kind: &Kind, here: &Here, dest: &Dest, mut j: Journal) -> anyhow
             // This node follows by itself once the move is confirmed; if it isn't linked soon, a restart reads
             // node.yaml.
             if services::running(&Kind::Node) {
+                relink_here().await;
                 let mut linked = false;
                 for _ in 0..30 {
                     if receive::node_call("node/status").await.is_ok_and(|s| s["control"]["connected"] == true) {
@@ -691,6 +702,7 @@ pub async fn run(a: MoveArgs) -> anyhow::Result<()> {
                 j.destination
             );
             fail_back(&kind, &here, &dest, &j, a.force)?;
+            relink_here().await;
             println!(
                 "Rolled back: {} runs here again, and nothing of it is left on {}.",
                 kind.describe(),
@@ -960,6 +972,7 @@ pub async fn run(a: MoveArgs) -> anyhow::Result<()> {
     // Stop it here.
     if let Err(e) = stop_here(&kind, &here, &i, link_url.as_deref(), &mut j) {
         let _ = restart_here(&kind, &here, &j);
+        relink_here().await;
         j.remove();
         return Err(abort(e));
     }
@@ -982,6 +995,7 @@ pub async fn run(a: MoveArgs) -> anyhow::Result<()> {
         Err(e) => {
             eprintln!("The copy failed ({e}); undoing it there and starting it here again.");
             fail_back(&kind, &here, &dest, &j, false)?;
+            relink_here().await;
             anyhow::bail!("not moved: {e}. It's running here again, as before.");
         }
     }

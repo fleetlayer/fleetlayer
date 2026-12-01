@@ -129,6 +129,10 @@ Most releases need only the installer or a node's own update. These need more, o
   `hasCompletedOnboarding`, sign it in), instead of herdr's timeout. A herdr with no workspace gets one, where the start
   used to fail with "no active workspace".
 
+- **A control-plane move that's undone no longer leaves this machine unlinked for a minute.** After a rollback, a
+  failed move or a finished one, `fleetlayer move` asks the node on its machine to link again at once (`node/relink`
+  on its socket) instead of waiting out its reconnect backoff.
+
 ## v0.4.24 (1 December 2026)
 
 - **Approve from your phone or your Mac, with Face ID or Touch ID.** Any request your agents make that waits for you
