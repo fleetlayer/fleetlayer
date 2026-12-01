@@ -45,7 +45,10 @@ Everything stays on the machine, under `~/.local/state/fleetlayer/harness/<harne
   leave) or the session goes idle. pi's
   extension also takes a person's words and pictures as their own message (`{"type":"say","sessionId","text",
   "images","messageId"}`, answered `said` or `steered`) and answers the dialog showing (`{"type":"answer",
-  "sessionId","prompt","answers"}`), and its registration says whether it took over pi's dialogs (`"ui":
+  "sessionId","prompt","answers"}`). OpenCode's takes `answer` for a permission prompt, through OpenCode's own
+  plugin API (`postSessionIdPermissionsPermissionId`: once, always or reject, as the TUI offers them); its questions
+  have no reply a plugin can call (the TUI runs no server), so they're answered in its terminal and the plugin says
+  so (`answer.only: ["permission"]`). pi's registration says whether it took over pi's dialogs (`"ui":
   "wrapped"`, `"unwrappable"` or `"headless"`): pi's dialogs are answered only when wrapped, and an unwrappable pi
   shows as a problem in the plugin's status.
 - **Codex:** nothing is installed. The plugin attaches to Codex's app-server daemon of the same Unix user, as a

@@ -81,6 +81,27 @@ check("the turn that started first isn't queued", bool(q) and all(m["text"] != "
 gone = wait_for(lambda: queued_now(mark) == [], 40)
 check("once the answer takes them in, the queue is empty", gone is not None, (queued_now(mark), screen()[-500:]))
 
+# A permission prompt answered from elsewhere, through OpenCode's own API: the command runs.
+caps = role.get("capabilities", {}).get("prompts", {}).get("answer", {})
+check("its permission prompts can be answered from elsewhere, and only those", caps.get("only") == ["permission"], caps)
+mark = len(notes)
+keys("RUN: touch answered-from-elsewhere", "Enter")
+def prompt_now(since):
+    with lock: ns = notes[since:]
+    ps = [n["params"]["update"]["_meta"]["fleetlayer.dev/session"]["prompt"] for n in ns
+          if n["method"] == "session/update" and "prompt" in n["params"]["update"].get("_meta", {}).get("fleetlayer.dev/session", {})]
+    return ps[-1] if ps else None
+asked = wait_for(lambda: (lambda x: x if x and x.get("kind") == "permission" else None)(prompt_now(mark)), 20)
+check("a permission prompt shows, with OpenCode's three choices", bool(asked) and [o["label"] for o in asked.get("options", [])] == ["Allow once", "Always allow", "Reject"], asked)
+if asked and sid:
+    r = call("_fleetlayer.dev/harness/answer", {"sessionId": sid[0], "prompt": asked["id"], "answers": [{"pick": 1}]})
+    check("answered from here", "result" in r, r)
+    done = wait_for(lambda: os.path.exists(os.path.join(work, "answered-from-elsewhere")), 20)
+    check("and the command ran", bool(done), screen()[-500:])
+    check("the prompt goes once answered", wait_for(lambda: prompt_now(mark) is None, 10) is not None or prompt_now(mark) is None, prompt_now(mark))
+    r = call("_fleetlayer.dev/harness/answer", {"sessionId": sid[0], "prompt": asked["id"], "answers": [{"pick": 1}]})
+    check("and isn't answered again", r.get("error", {}).get("code") == -32015, r)
+
 p.terminate()
 print("all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

@@ -120,12 +120,20 @@ impl Kind {
             interrupt: true,
             prompts: (!kinds.is_empty()).then(|| ext::PromptCapabilities {
                 kinds,
-                answer: api.then(|| ext::AnswerCapabilities {
-                    other: true,
-                    // A question form from Codex (requestUserInput) may hold several questions.
-                    multi_question: self == Kind::Codex,
-                    ..Default::default()
-                }),
+                answer: match self {
+                    Kind::Pi | Kind::Codex => Some(ext::AnswerCapabilities {
+                        other: true,
+                        // A question form from Codex (requestUserInput) may hold several questions.
+                        multi_question: self == Kind::Codex,
+                        ..Default::default()
+                    }),
+                    // OpenCode's permissions, through its plugin API; its questions have no reply its plugins can
+                    // call (the TUI runs no server), so they're answered in its terminal.
+                    Kind::Opencode => {
+                        Some(ext::AnswerCapabilities { only: vec![PromptKind::Permission], ..Default::default() })
+                    }
+                    _ => None,
+                },
             }),
             transcript: true,
             // Codex: its spawned agents, from the rollouts (`_fleetlayer.dev/harness/subagents`).
@@ -319,8 +327,9 @@ impl Plugin {
     /// The shim process that runs `session` (pi), for a say or an answer through its own API.
     fn shim_for(&self, session: &str, address: Option<&str>) -> Result<shim::Registration, RpcError> {
         let s = self.s()?;
-        if self.kind != Kind::Pi {
-            return Err(RpcError::method_not_found("only pi's shim takes a say or an answer"));
+        // pi's takes says and answers; OpenCode's, answers to its permission prompts.
+        if !matches!(self.kind, Kind::Pi | Kind::Opencode) {
+            return Err(RpcError::method_not_found("only pi's and OpenCode's shims take a say or an answer"));
         }
         let regs = shim::registrations(&s.state);
         shim::find(&regs, session, address.filter(|a| !a.is_empty())).cloned().ok_or_else(|| {
@@ -1384,7 +1393,7 @@ impl Handler for Shared {
                             list: true,
                             // pi's shim takes a person's words and answers its dialogs through pi's own API.
                             say: matches!(kind, Kind::Pi | Kind::Codex),
-                            answer: matches!(kind, Kind::Pi | Kind::Codex),
+                            answer: matches!(kind, Kind::Pi | Kind::Codex | Kind::Opencode),
                             // Codex: a start's thread is created through its daemon, then opened by its ID.
                             create: kind == Kind::Codex,
                             // Codex: a turn stops through its daemon (turn/interrupt), with or without a pane.

@@ -93,7 +93,12 @@ mod tests {
             interrupt: true,
             prompts: Some(PromptCapabilities {
                 kinds: vec![PromptKind::Question],
-                answer: Some(AnswerCapabilities { multi_select: true, multi_question: true, other: true }),
+                answer: Some(AnswerCapabilities {
+                    multi_select: true,
+                    multi_question: true,
+                    other: true,
+                    only: vec![],
+                }),
             }),
             commands: true,
             subagents: true,

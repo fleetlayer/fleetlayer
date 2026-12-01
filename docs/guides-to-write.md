@@ -43,6 +43,11 @@ managers, machines that sleep.
   approval reaches clients with the child's `threadId`. Agent IDs are UUIDs, so anything that expects hex-only agent
   IDs (Claude Code's) drops them. Where it lives: `plugins/harness/src/codex.rs` (`spawned`, `child`),
   `plugins/harness/e2e/codex/check.py`, `plugins/harness/e2e/fake-model.py` (`SPAWN:`).
+- **Answering OpenCode's prompts from a plugin.** OpenCode 1.19's plugin `client` has
+  `postSessionIdPermissionsPermissionId({path: {id, permissionID}, body: {response: "once"|"always"|"reject"}})`,
+  which answers a permission prompt as the TUI does, but nothing for its questions (`question.asked`), and the TUI runs
+  no HTTP server a plugin could call (the plugin's `serverUrl` refuses connections). Where it lives:
+  `plugins/harness/shims/opencode.js`, `plugins/harness/e2e/opencode/`.
 - **Gemini CLI's queue lives only in its terminal.** In Gemini CLI 0.71, a message typed while it works is shown under
   "Queued (press ↑ to edit):" and run, one turn each, when it's idle. No hook fires when it's queued (`BeforeAgent`,
   with the `prompt`, comes only when it runs) and nothing reaches its chat file before then, so nothing outside the

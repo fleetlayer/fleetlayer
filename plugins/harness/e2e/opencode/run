@@ -13,7 +13,8 @@ mkdir -p "$HOME/.config/opencode"
 cat >"$HOME/.config/opencode/opencode.json" <<'JSON'
 {"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled", "model": "fake/fake",
  "provider": {"fake": {"npm": "@ai-sdk/openai-compatible", "name": "Fake",
-   "options": {"baseURL": "http://127.0.0.1:18080/v1", "apiKey": "x"}, "models": {"fake": {"name": "Fake"}}}}}
+   "options": {"baseURL": "http://127.0.0.1:18080/v1", "apiKey": "x"}, "models": {"fake": {"name": "Fake"}}}},
+ "permission": {"bash": "ask"}}
 JSON
 curl -sf http://127.0.0.1:18080/v1/models >/dev/null || { python3 "$here/../fake-model.py" >"$work/fake.log" 2>&1 & sleep 1; }
 "$tmux" -L fl-e2e-opencode kill-server 2>/dev/null || true

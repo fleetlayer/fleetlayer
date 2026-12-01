@@ -423,9 +423,15 @@ async fn through_harness(
         }
         SessionAction::Answer { prompt, answers } => {
             let p = session.meta.blocked_prompt().filter(|p| &p.id == prompt).ok_or_else(gone)?;
-            if !session.capabilities().prompts.is_some_and(|c| c.answer.is_some()) {
+            let Some(can) = session.capabilities().prompts.and_then(|c| c.answer) else {
                 return Err(RpcError::refused(format!(
                     "Fleetlayer can't answer this {harness} session's prompts now; answer it in its terminal (fleetlayer attach)"
+                )));
+            };
+            if !can.only.is_empty() && !can.only.contains(&p.kind) {
+                return Err(RpcError::refused(format!(
+                    "{harness}'s {} prompts can't be answered from elsewhere; answer it in its terminal (fleetlayer attach)",
+                    serde_json::to_value(p.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
                 )));
             }
             if answers.len() != p.questions.len().max(1) {
@@ -3351,7 +3357,12 @@ mod live_tests {
                 interrupt: true,
                 prompts: Some(ext::PromptCapabilities {
                     kinds: vec![ext::PromptKind::Question, ext::PromptKind::Permission, ext::PromptKind::Plan],
-                    answer: Some(ext::AnswerCapabilities { multi_select: true, multi_question: true, other: true }),
+                    answer: Some(ext::AnswerCapabilities {
+                        multi_select: true,
+                        multi_question: true,
+                        other: true,
+                        only: vec![],
+                    }),
                 }),
                 commands: true,
                 subagents: true,
@@ -4520,6 +4531,44 @@ mod live_tests {
         node.registry.update("pi", "s1", &u).await;
         let say = SessionAction::Say { text: "hi".into(), id: None, images: vec![] };
         assert_eq!(here(&node, "s1", say, "person:nathan").await.unwrap_err().code, code::BUSY);
+        assert!(fake.asked.lock().unwrap().is_empty());
+    }
+
+    /// A harness that answers only some kinds of prompt (OpenCode: permissions): a question is refused here, and
+    /// never reaches the plugin.
+    #[tokio::test]
+    async fn a_prompt_of_a_kind_the_harness_doesnt_answer_is_refused() {
+        let mut role = pi_api();
+        role.capabilities.as_mut().unwrap().prompts.as_mut().unwrap().answer.as_mut().unwrap().only =
+            vec![ext::PromptKind::Permission];
+        let (node, fake) = pi_setup_with(role).await;
+        let question = ext::BlockedPrompt {
+            id: "q-1".into(),
+            kind: ext::PromptKind::Question,
+            at: jiff::Timestamp::now(),
+            source: "hook".into(),
+            questions: vec![],
+            tool: None,
+            plan: None,
+            options: vec![],
+            options_from: None,
+            asked_by: None,
+            warning: None,
+            tool_use_id: None,
+        };
+        let u = SessionInfoUpdate {
+            session_update: SessionInfoTag::SessionInfoUpdate,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(
+                meta_key::SESSION,
+                &SessionMeta { prompt: Some(Some(question)), status: Some(Status::Blocked), ..Default::default() },
+            )),
+        };
+        node.registry.update("pi", "s1", &u).await;
+        let pick = vec![ext::PromptAnswer { pick: Some(1), picks: vec![], text: None }];
+        let e = here(&node, "s1", SessionAction::Answer { prompt: "q-1".into(), answers: pick }, ME).await.unwrap_err();
+        assert!(e.message.contains("answer it in its terminal"), "{}", e.message);
         assert!(fake.asked.lock().unwrap().is_empty());
     }
 

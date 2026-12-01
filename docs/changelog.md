@@ -55,6 +55,10 @@ Most releases need only the installer or a node's own update. These need more, o
   later, and held from every automatic message (other sessions, the scheduler, watches, subscriptions), which it gets
   when it carries on; the sender hears it was held. What a person types still goes in. `fleetlayer session unpause`
   carries one on by hand. Sessions without a tier never pause ([Usage](usage.md#pausing-optional-sessions)).
+- **OpenCode's permission prompts answered from anywhere.** An OpenCode session asking to run a command can be
+  answered from the phone, the dashboard or `fleetlayer session answer` (allow once, always allow, reject), through
+  OpenCode's own plugin API. Its questions are still answered in its terminal: `capabilities.prompts.answer.only`
+  says which kinds of prompt can be answered from elsewhere.
 - **Adding a phone works again.** "Add this device with your passkey" signed you in afresh, which made a new browser
   session that the page's yes no longer matched, so it asked again for ever. Signing in again as the same person now
   keeps the session and marks it verified.

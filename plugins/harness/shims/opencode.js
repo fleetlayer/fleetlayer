@@ -18,6 +18,13 @@ import * as path from "node:path";
 
 const PROTOCOL = 1;
 
+/// The answers to a permission prompt, as OpenCode's TUI offers them, in its API's words.
+const PERMISSION_CHOICES = [
+  { label: "Allow once", response: "once" },
+  { label: "Always allow", response: "always" },
+  { label: "Reject", response: "reject" },
+];
+
 export const FleetlayerHarness = async ({ client, directory }) => {
   const dir = path.join(process.env.HOME || os.homedir(), ".local/state/fleetlayer/harness/opencode");
   const base = path.join(dir, String(process.pid));
@@ -136,6 +143,40 @@ export const FleetlayerHarness = async ({ client, directory }) => {
           } catch (e) {
             c.end(JSON.stringify({ ok: false, code: "failed", error: String(e) }) + "\n");
           }
+        } else if (req.type === "answer") {
+          // A permission prompt that still shows in that session, answered as the TUI would. A question has no reply
+          // a plugin can call, so it's answered in the terminal.
+          const sid = String(req.sessionId);
+          const p = prompts.get(sid);
+          if (!p || p.id !== String(req.prompt)) {
+            c.end(JSON.stringify({ ok: false, code: "gone", error: "that prompt isn't showing any more" }) + "\n");
+            return;
+          }
+          if (p.kind !== "permission") {
+            c.end(JSON.stringify({ ok: false, code: "failed", error: "answer OpenCode's questions in its terminal" }) + "\n");
+            return;
+          }
+          const a = (req.answers || [])[0] || {};
+          const choice = PERMISSION_CHOICES[Number(a.pick) - 1];
+          if (!choice) {
+            c.end(JSON.stringify({ ok: false, code: "failed", error: "pick 1, 2 or 3" }) + "\n");
+            return;
+          }
+          try {
+            const r = await client.postSessionIdPermissionsPermissionId({
+              path: { id: sid, permissionID: p.id },
+              body: { response: choice.response },
+            });
+            if (r && r.error) {
+              const gone = r.response && r.response.status === 404;
+              c.end(JSON.stringify({ ok: false, code: gone ? "gone" : "failed", error: JSON.stringify(r.error) }) + "\n");
+            } else {
+              clear(sid, p.id);
+              c.end(JSON.stringify({ ok: true }) + "\n");
+            }
+          } catch (e) {
+            c.end(JSON.stringify({ ok: false, code: "failed", error: String(e) }) + "\n");
+          }
         } else {
           c.end(JSON.stringify({ ok: false, code: "failed", error: "unknown request" }) + "\n");
         }
@@ -242,6 +283,8 @@ export const FleetlayerHarness = async ({ client, directory }) => {
             id: p.id,
             kind: "permission",
             tool: { name: p.permission || p.type || "tool", input: p.metadata || { patterns: p.patterns || p.pattern } },
+            // OpenCode's own choices, answered through its API (`answer`).
+            options: PERMISSION_CHOICES.map((c, i) => ({ n: i + 1, label: c.label })),
           });
           tell();
           break;

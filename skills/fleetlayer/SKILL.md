@@ -342,7 +342,8 @@ where you are and what's next) and stop; your turn is interrupted after ten minu
 held until you carry on, and the carry-on notice is followed by them.
 
 What each of these works on depends on the session's agent and its session manager: `meta.capabilities` in
-`fleetlayer sessions --json` says (`prompts.answer` for `session answer`, `commands`, `interrupt`, `queue.sendNow`,
+`fleetlayer sessions --json` says (`prompts.answer` for `session answer`, with `prompts.answer.only` naming the
+only prompt kinds it takes when not all, as OpenCode's `["permission"]`; `commands`, `interrupt`, `queue.sendNow`,
 `subagents`). An absent member means it isn't supported there, and the command is refused: for those, tell the person
 to act in the session's terminal instead of trying.
 

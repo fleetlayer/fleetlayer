@@ -437,6 +437,10 @@ pub struct AnswerCapabilities {
     /// Free text where a question offers it (`other`, `{text}`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other: bool,
+    /// Only prompts of these kinds can be answered (the others are answered in the agent's terminal). Empty: every
+    /// kind in `kinds`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<PromptKind>,
 }
 
 /// One transcript file a harness plugin knows: a session's own, or one of its subagents' (`agentId`).

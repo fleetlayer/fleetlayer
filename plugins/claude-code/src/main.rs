@@ -475,7 +475,7 @@ fn capabilities(hooks: bool) -> SessionCapabilities {
         interrupt: true,
         prompts: hooks.then(|| PromptCapabilities {
             kinds: vec![PromptKind::Question, PromptKind::Permission, PromptKind::Plan],
-            answer: Some(AnswerCapabilities { multi_select: true, multi_question: true, other: true }),
+            answer: Some(AnswerCapabilities { multi_select: true, multi_question: true, other: true, only: vec![] }),
         }),
         commands: true,
         subagents: true,
