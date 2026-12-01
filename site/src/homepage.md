@@ -28,6 +28,22 @@ your browser or your files. Fleetlayer connects everything together and gives yo
 One account on one laptop? Claude Code or Codex's own features may be all you need for now:
 https://fleetlayer.ai/docs/claude-code/
 
+## Your team's agents, and your own
+
+Fleetlayer works for a company as well as for one person, and we run our own company on it. Your team signs in with
+your company's account, and each person, team and machine gets its own permissions.
+
+- **Sign in with your company's account.** Your team signs in with Google Workspace or any OpenID Connect provider.
+  Put people in teams, and decide what each team's agents may do. https://fleetlayer.ai/docs/guides/sign-in/
+- **Agents your whole team can use.** Run agents on your team's machines. Anyone you allow can type into their
+  sessions, and the audit log records who typed what. https://fleetlayer.ai/docs/access-control/
+- **Work and home, kept apart.** You can belong to your company and to your own household at the same time. A solo
+  founder's company agents and personal agents share one sign-in, but never each other's data.
+  https://fleetlayer.ai/docs/sso/
+
+Coming next: agents that know which teammate is talking to them, mentions that reach a teammate directly, and a
+company control plane that connects to the one you run at home.
+
 ## Check in from your phone
 
 Your agents keep working while you're away from your desk. Fleetlayer's iPhone app shows every session on every

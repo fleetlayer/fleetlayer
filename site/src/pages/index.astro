@@ -127,6 +127,55 @@ const title = "Fleetlayer: manage your AI agents across every machine";
     </p>
   </section>
 
+  <section class="teams" aria-labelledby="teams-title">
+    <header class="section-head">
+      <h2 id="teams-title">Your team's agents, and your own</h2>
+      <p>
+        Fleetlayer works for a company as well as for one person, and we run our own company on it. Your team signs in
+        with your company's account, and each person, team and machine gets its own permissions.
+      </p>
+    </header>
+    <ul class="cards">
+      <li>
+        <div class="card">
+          <div class="vignette vignette--signin" aria-hidden="true">
+            <p class="v-doc__title">Sign in to Fleetlayer</p>
+            <p class="v-button">Continue with your company account</p>
+            <p class="v-teams"><span class="v-chip">Engineering</span><span class="v-chip">Support</span></p>
+          </div>
+          <h3><a href="/docs/guides/sign-in/">Sign in with your company's account</a></h3>
+          <p>Your team signs in with Google Workspace or any OpenID Connect provider. Put people in teams, and decide what each team's agents may do.</p>
+        </div>
+      </li>
+      <li>
+        <div class="card">
+          <div class="vignette vignette--audit" aria-hidden="true">
+            <p class="v-chip"><span class="v-dot v-dot--busy"></span>release@build <span class="v-state">engineering</span></p>
+            <p class="v-file"><span>David typed into release</span><span class="v-dim">10:42</span></p>
+            <p class="v-file"><span>Sam typed into release</span><span class="v-dim">10:51</span></p>
+          </div>
+          <h3><a href="/docs/access-control/">Agents your whole team can use</a></h3>
+          <p>Run agents on your team's machines. Anyone you allow can type into their sessions, and the audit log records who typed what.</p>
+        </div>
+      </li>
+      <li>
+        <div class="card">
+          <div class="vignette vignette--orgs" aria-hidden="true">
+            <div class="v-org"><p class="v-cmd">Your company</p><p class="v-chip"><span class="v-dot"></span>billing</p><p class="v-chip"><span class="v-dot"></span>support</p></div>
+            <div class="v-org"><p class="v-cmd">Your home</p><p class="v-chip"><span class="v-dot"></span>errands</p><p class="v-chip"><span class="v-dot"></span>email</p></div>
+          </div>
+          <h3><a href="/docs/sso/">Work and home, kept apart</a></h3>
+          <p>You can belong to your company and to your own household at the same time. A solo founder's company agents and personal agents share one sign-in, but never each other's data.</p>
+        </div>
+      </li>
+    </ul>
+    <p class="teams__next">
+      Coming next: agents that know which teammate is talking to them, mentions that reach a teammate directly, and a
+      company control plane that connects to the one you run at home.
+    </p>
+  </section>
+  <!-- When sc-8273 is released: add sharing a page with a named teammate here. sc-8333 covers the rest of multiplayer. -->
+
   <section class="phone-band" aria-labelledby="phone-title">
     <div class="phone-band__inner">
       <div class="phone-band__copy">
