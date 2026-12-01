@@ -1544,6 +1544,14 @@ managers, machines that sleep.
   one line with its language tag showing (inline-only Markdown): fences are now split out and kept as written. Lives
   in `apps/mobile/ios/Fleetlayer/Demo.swift` and `SessionView.swift`. Also: App Store Connect now asks for iPhone
   screenshots at 1206 × 2622 (6.3") rather than the 6.9" size; take them on that simulator.
+- **A new app's first App Store review comes back "Information Needed" (Guideline 2.1), demo mode or not.** Two hours
+  after submitting, Apple asked for six things in the review notes: a screen recording made on a real iPhone (from
+  launch through the usual flow, sign-in included), the app's purpose and audience, how to get in, the outside
+  services it uses, regional differences, and anything regulated. Solved by putting all six in the notes before the
+  first submission next time, numbered as Apple numbers them, and attaching the recording under App Review
+  Information. For a client of a server people run themselves, say plainly that there's no account with the publisher
+  (so no demo login and no account deletion) and that the software is open for anyone to install (Guideline 3.2).
+  Lives here until the phone guide is written.
 - **Build slots held after the build (1 Dec 2026).** Most 20-minute waits for a shared build machine were slots held
   and unused: an agent took a lease in its session (`acquire` without `--pid` ties it to the session, so it lasts until
   the session idles past the kind's idle limit or the TTL), finished, and never released; one script read its lease's

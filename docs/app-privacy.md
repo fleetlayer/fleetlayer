@@ -35,7 +35,7 @@ policy covers that.
 
 ## Removing your data
 
-Sign out in Settings to remove the device token; remove the phone from your devices on your fleet's dashboard to
+Tap Disconnect in Settings to remove the device token; remove the phone from your devices on your fleet's dashboard to
 revoke it. There is no account with us to delete.
 
 ## Contact
