@@ -46,6 +46,7 @@ agents they limit can't change.
 | An internet host a role may connect to | `host:<name>[:<port>]` | `host:api.github.com`, `host:*.pastebin.com` |
 | A page, or an app, in a space | `page:<space>/<path>`, `app:<space>/<name>` | `page:handbook/*` |
 | What someone owns | `owned-by:person:<handle>`, `owned-by:team:<name>`; `owner` in `to` | `owned-by:team:support` |
+| The sessions the asker started | `children` in `to` | `to: [children]` |
 | An agent from outside this tenant | `outside` | |
 
 An endpoint's settings decide what its deliveries become, and a parser attached to it reads every raw delivery and can
@@ -122,6 +123,23 @@ services. Each request is decided in the tenant that owns what it
 touches, membership first; between agents, in every tenant either one is a member of. The verbs `sign_in`, `admin`
 and `write` are for services and pages, and `admin` and `write` ask first by default. All of it, with
 `owners:` and `agents_elsewhere`: [`docs/sso.md`](sso.md).
+
+## Agents cleaning up after themselves
+
+An agent that starts a session for a side job should be able to close it, and read it, without being allowed to close
+everyone's. `children` in `to` is the sessions the asker started:
+
+```yaml
+allow:
+  - { who: "*", can: [close, read], to: [children] }
+```
+
+A session's starter is its newest start (`fleetlayer session start`, `resume` or `handoff`), so a session someone else
+resumed is theirs from then on. A start recorded for the session that had a tab before isn't the next one's: a reused
+tab name gives nothing. A shell (`-@<node>`) is the node's own user, so a shell's starts count for every shell on that
+node. Like every rule about a tab name, a new session in the starter's old tab inherits its children. A `deny` rule
+still wins over it, and `ask:` rules can use it too. `acl test` cases take `startedBy: <who>` to test such rules
+offline.
 
 ## The policy file
 

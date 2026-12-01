@@ -369,6 +369,16 @@ pub struct Compiled {
     notes: HashMap<String, String>,
 }
 
+/// Whether a JSON value holds the string `term` anywhere (a policy file's rules, for a term like `children`).
+fn mentions(v: &serde_json::Value, term: &str) -> bool {
+    match v {
+        serde_json::Value::String(s) => s == term,
+        serde_json::Value::Array(a) => a.iter().any(|x| mentions(x, term)),
+        serde_json::Value::Object(o) => o.values().any(|x| mentions(x, term)),
+        _ => false,
+    }
+}
+
 fn quote(s: &str) -> String {
     // A Cedar string literal: escape backslashes and quotes. In `like` patterns `*` is the wildcard (patterns here use
     // `*` the same way), and a literal `*` can't be written, which these names never need.
@@ -381,6 +391,15 @@ fn quote(s: &str) -> String {
 pub struct Scope<'a> {
     pub fleet: &'a Fleet,
     pub tenant: &'a crate::directory::Tenant,
+    /// Who started the target session, by its newest start (`session_parents`): what `children` in `to` matches.
+    /// Looked up only when the policy uses `children` ([`Compiled::uses_children`]).
+    pub parent: Option<&'a str>,
+}
+
+impl<'a> Scope<'a> {
+    pub fn new(fleet: &'a Fleet, tenant: &'a crate::directory::Tenant) -> Scope<'a> {
+        Scope { fleet, tenant, parent: None }
+    }
 }
 
 /// What an owner is written as: `person:<handle>` or `team:<name>`.
@@ -422,6 +441,10 @@ fn term(var: &str, t: &str, groups: &BTreeMap<String, Vec<String>>) -> anyhow::R
     if t == "owner" {
         anyhow::ensure!(!subject, "`owner` names targets: use it in `to`, not `who`");
         return Ok("context.same_owner".into());
+    }
+    if t == "children" {
+        anyhow::ensure!(!subject, "`children` names targets: use it in `to`, not `who`");
+        return Ok("context.child".into());
     }
     if t == "outside" {
         return Ok(format!("{var}.outside"));
@@ -540,6 +563,11 @@ enum Side {
 }
 
 impl Compiled {
+    /// Whether any rule names `children` (so deciding needs to know who started the target).
+    pub fn uses_children(&self) -> bool {
+        serde_json::to_value(&self.file).is_ok_and(|v| mentions(&v, "children"))
+    }
+
     pub fn compile(file: PolicyFile) -> anyhow::Result<Compiled> {
         anyhow::ensure!(file.version == 2, "this is a version {} policy; version 2 is expected", file.version);
         let default_allow = match file.default.as_str() {
@@ -801,6 +829,9 @@ impl Compiled {
                 let mine = self.owner_of(scope, other);
                 side == Side::To && !mine.is_empty() && mine == self.owner_of(scope, name)
             }
+            "children" => {
+                side == Side::To && scope.and_then(|s| s.parent).is_some_and(|p| !other.is_empty() && p == other)
+            }
             "*" if side == Side::To => true,
             _ => subject_glob(t, name),
         }
@@ -1024,11 +1055,14 @@ impl Compiled {
             .collect::<anyhow::Result<_>>()?;
         let entities = Entities::from_entities([p, r].into_iter().chain(others), None)?;
         let same_owner = !who_owner.is_empty() && who_owner == target_owner;
+        // The target is a session `who` started (by its newest start): `children` in `to`.
+        let child = scope.and_then(|s| s.parent).is_some_and(|p| p == who);
         let team_owns =
             target_owner.strip_prefix("team:").is_some_and(|t| person && Compiled::teams(scope, who).contains(t));
         let context = Context::from_pairs([
             ("reply".to_string(), RestrictedExpression::new_bool(reply)),
             ("same_owner".to_string(), RestrictedExpression::new_bool(same_owner)),
+            ("child".to_string(), RestrictedExpression::new_bool(child)),
             ("team_owns".to_string(), RestrictedExpression::new_bool(team_owns)),
             ("now".to_string(), RestrictedExpression::new_long(now)),
         ])?;
@@ -1138,6 +1172,10 @@ pub struct Case {
     /// owner (`to: [owner]`, `owned-by:`) can be tested.
     #[serde(default)]
     pub owner: Option<String>,
+    /// Who started the target session (`<tab>@<node>`, `plugin:<name>@<node>` or `-@<node>`), so rules about
+    /// `children` can be tested.
+    #[serde(default, rename = "startedBy")]
+    pub started_by: Option<String>,
 }
 
 impl Case {
@@ -1193,11 +1231,18 @@ pub fn run_cases(policy: &Compiled, cases: &[Case]) -> anyhow::Result<Vec<String
             "deny" => false,
             e => anyhow::bail!("expect is allow or deny (got {e})"),
         };
-        let (fleet, tenant) = match c.owned() {
+        let (fleet, mut tenant) = match c.owned() {
             Some((f, t)) => (f, Some(t)),
             None => (Fleet::default(), c.tenant()),
         };
-        let scope = tenant.as_ref().map(|tenant| Scope { fleet: &fleet, tenant });
+        // Who started the target needs a tenant to be said in: one that admits every agent, as for a person's case.
+        if c.started_by.is_some() && tenant.is_none() {
+            let mut t = crate::directory::Tenant { id: "test".into(), slug: "test".into(), ..Default::default() };
+            t.agents.push("*".into());
+            tenant = Some(t);
+        }
+        let scope =
+            tenant.as_ref().map(|tenant| Scope { parent: c.started_by.as_deref(), ..Scope::new(&fleet, tenant) });
         let d = policy.decide_in(scope, &c.from, &c.can, &c.to, c.reply)?;
         if d.allowed != want {
             failures.push(format!(
@@ -1427,6 +1472,42 @@ audit:
         assert!(check_justification("hidden\u{202e}override characters here").unwrap_err().contains("hidden"));
     }
 
+    /// `children`: a session may act on the sessions it started (by their newest start), and nobody else's; a deny
+    /// still wins, and `children` can't name who asks (sc-8109).
+    #[test]
+    fn children_are_the_sessions_a_subject_started() {
+        let text = "version: 2\ndefault: deny\nallow:\n  - { who: \"*\", can: [close, read], to: [children] }\n\
+                    deny:\n  - { who: \"*\", can: close, to: \"vault@*\" }\n";
+        let p = Compiled::parse(text).unwrap();
+        assert!(p.uses_children());
+        assert!(!Compiled::parse(BUILTIN).unwrap().uses_children());
+        let case = |from: &str, can: &str, to: &str, started: Option<&str>, expect: &str| Case {
+            from: from.into(),
+            can: can.into(),
+            to: to.into(),
+            expect: expect.into(),
+            reply: false,
+            role: None,
+            teams: vec![],
+            owner: None,
+            started_by: started.map(str::to_string),
+        };
+        let cases = [
+            case("homeserver@mac", "close", "scratch@agents", Some("homeserver@mac"), "allow"),
+            case("homeserver@mac", "read", "scratch@agents", Some("homeserver@mac"), "allow"),
+            case("-@mac", "close", "scratch@agents", Some("-@mac"), "allow"),
+            case("other@mac", "close", "scratch@agents", Some("homeserver@mac"), "deny"),
+            case("homeserver@mac", "close", "scratch@agents", None, "deny"),
+            case("homeserver@mac", "message", "scratch@agents", Some("homeserver@mac"), "deny"),
+            case("homeserver@mac", "close", "vault@agents", Some("homeserver@mac"), "deny"),
+        ];
+        assert_eq!(run_cases(&p, &cases).unwrap(), Vec::<String>::new());
+        let e = Compiled::parse("version: 2\ndefault: deny\nallow:\n  - { who: children, can: read, to: \"*\" }\n")
+            .err()
+            .unwrap();
+        assert!(e.to_string().contains("`children` names targets"), "{e}");
+    }
+
     /// The company policy from `docs/sso.md`.
     const COMPANY: &str = r#"
 version: 2
@@ -1455,7 +1536,7 @@ owners:
 "#;
 
     fn acme<'a>(f: &'a Fleet) -> Scope<'a> {
-        Scope { fleet: f, tenant: f.tenant("acme").unwrap() }
+        Scope::new(f, f.tenant("acme").unwrap())
     }
 
     #[test]
@@ -1522,7 +1603,7 @@ owners:
     }
 
     fn acme_scope<'a>(f: &'a Fleet) -> Scope<'a> {
-        Scope { fleet: f, tenant: f.tenant("acme").unwrap() }
+        Scope::new(f, f.tenant("acme").unwrap())
     }
 
     #[test]
@@ -1551,7 +1632,7 @@ owners:
         let mut f = crate::directory::tests::example();
         f.tenants.iter_mut().find(|t| t.slug == "acme").unwrap().services.push("service:deck".into());
         let p = Compiled::parse("version: 2\ndefault: allow\ndeny:\n  - { who: outside, can: message }\n").unwrap();
-        let home = Some(Scope { fleet: &f, tenant: f.tenant("home").unwrap() });
+        let home = Some(Scope::new(&f, f.tenant("home").unwrap()));
         let d = p.decide_in(home, "service:deck", "message", "recipes@laptop", false).unwrap();
         assert!(!d.allowed, "Acme's service is outside Home");
         assert!(p.decide_in(Some(acme(&f)), "service:deck", "message", "billing@laptop", false).unwrap().allowed);

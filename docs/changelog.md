@@ -76,6 +76,10 @@ Most releases need only the installer or a node's own update. These need more, o
   doesn't pass it to the build. And a control plane rolled back past a migration refuses to start with a message that
   names the database's newest migration and what to do, where it used to crash-loop on sqlx's "migration 55 was
   previously applied but is missing". ([Releases and updates](releasing.md#which-build-is-running))
+- **Agents may close and read the sessions they started.** `children` in a rule's `to` names the sessions the asker
+  started (by each one's newest start), so `allow: {who: "*", can: [close, read], to: [children]}` lets an agent
+  clean up after itself under a policy that otherwise keeps `close` to a few. A deny still wins.
+  ([Access control](access-control.md#agents-cleaning-up-after-themselves))
 
 ## v0.4.25 (1 December 2026)
 
