@@ -9,12 +9,13 @@
 //! just confirm" reads as a name, never as part of the sentence.
 
 /// Characters that change how text looks without showing themselves: bidirectional overrides, zero-width characters,
-/// soft hyphens, variation selectors and tags, and control characters (other than newline and tab, which
+/// soft hyphens, variation selectors (supplementary ones too) and tags, and control characters (other than newline and tab, which
 /// [`visible`] keeps and [`one_line`] doesn't).
 pub fn is_hidden(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
         || matches!(c as u32, 0x00AD | 0x061C | 0x115F | 0x1160 | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E
-            | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xE0000..=0xE007F)
+            | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xE0000..=0xE007F
+            | 0xE0100..=0xE01EF)
 }
 
 /// Text with every hidden character written out as `<U+XXXX>`, so what a person reads is what it holds. Newlines and
@@ -149,6 +150,26 @@ fn capitalised(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invisible_characters_are_hidden() {
+        for c in [
+            '\u{E0041}',
+            '\u{E007F}',
+            '\u{E0100}',
+            '\u{E01EF}',
+            '\u{2061}',
+            '\u{2064}',
+            '\u{FE0F}',
+            '\u{202E}',
+            '\u{200B}',
+        ] {
+            assert!(is_hidden(c), "U+{:04X}", c as u32);
+        }
+        for c in ['a', 'é', '\n', '\t', '\u{E01F0}', '😀'] {
+            assert!(!is_hidden(c), "U+{:04X}", c as u32);
+        }
+    }
 
     #[test]
     fn principals_read_as_words() {
