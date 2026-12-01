@@ -503,6 +503,11 @@ pub fn why_not_ready(screen: &str, harness: &str) -> Option<String> {
     None
 }
 
+/// herdr's answer when no herdr server runs (the person quit it): `server_not_running`.
+pub fn server_not_running(error: &str) -> bool {
+    error.contains("server_not_running") || error.contains("no herdr server is running")
+}
+
 /// herdr has no workspace to put a tab in (a herdr server that never had a window open).
 fn no_workspace(stderr: &[u8]) -> bool {
     let t = String::from_utf8_lossy(stderr);
@@ -859,6 +864,14 @@ mod tests {
         assert!(r(trust).contains("asks whether to trust this folder"), "{}", r(trust));
         assert_eq!(super::why_not_ready("nathan@host:~$ ", "claude"), None);
         assert_eq!(super::why_not_ready(theme, "codex"), None, "only Claude Code's screens are known");
+    }
+
+    #[test]
+    fn a_stopped_server_is_recognised() {
+        // As herdr 0.9.x answers with no server at its socket.
+        let e = r#"herdr agent list: {"id":"cli:agent:list","error":{"code":"server_not_running","message":"no herdr server is running at /tmp/x.sock; run `herdr` to start or attach it"}}"#;
+        assert!(super::server_not_running(e));
+        assert!(!super::server_not_running("herdr agent list: permission denied"));
     }
 
     #[test]

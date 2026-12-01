@@ -28,7 +28,10 @@ It also adds your sessions to the fleet: the herdr plugin when [herdr](https://h
 [Rex](../plugins/rex.md) plugin when Rex is, the [tmux](../plugins/tmux.md) plugin when tmux is, and the Claude Code
 plugin when Claude Code is, a [harness plugin](../harnesses.md) for each of pi, Codex, OpenCode, Gemini CLI and Cursor's CLI
 it finds, and says which it added or skipped and why. Then `fleetlayer sessions` lists them, other
-machines can message them, and `fleetlayer session start` opens new ones. Session summaries stay off, since
+machines can message them, and `fleetlayer session start` opens new ones. Quitting herdr on a Mac is fine: the node
+lists no herdr sessions until you open it again, and stays healthy. On Linux a stopped herdr is a problem on the node's
+health, since there it usually runs as a service; `server_stopped: note` (or `problem`) in the herdr plugin's
+`config:` in node.yaml chooses either way. Session summaries stay off, since
 each one runs Claude Code and spends tokens: `fleetlayer up --summaries` turns them on.
 
 Open the status page. It shows each service, whether it's answering, and where alerts go. The hub, pages and the

@@ -139,6 +139,11 @@ Most releases need only the installer or a node's own update. These need more, o
   `hasCompletedOnboarding`, sign it in), instead of herdr's timeout. A herdr with no workspace gets one, where the start
   used to fail with "no active workspace".
 
+- **Quitting herdr on your laptop isn't a problem any more.** On a Mac, a herdr that isn't running means no herdr
+  sessions, and the node stays healthy instead of reporting that its sessions can't be read (and maybe paging).
+  Elsewhere, where herdr runs as a service, it's still a problem. `server_stopped: note | problem` in the herdr
+  plugin's config chooses. ([Laptop](guides/laptop.md))
+
 ## v0.4.24 (1 December 2026)
 
 - **Approve from your phone or your Mac, with Face ID or Touch ID.** Any request your agents make that waits for you
