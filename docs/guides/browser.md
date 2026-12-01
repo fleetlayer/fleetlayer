@@ -85,8 +85,11 @@ What each line is for:
   macOS asks nothing. The opener is also what puts Fleetlayer's browser bridge on the connection, which the
   background tabs and `browser_focus` need. It opens Google Chrome; for another browser set `FLEETLAYER_CHROME` in
   `env:` to its app (`/Applications/Google Chrome Beta.app`). On Linux set both: the opener as
-  `PLAYWRIGHT_MCP_EXECUTABLE_PATH` and the browser's program as `FLEETLAYER_CHROME` (`/usr/bin/google-chrome`); that
-  path hasn't been tested on a Linux desktop yet.
+  `PLAYWRIGHT_MCP_EXECUTABLE_PATH` and the browser's program as `FLEETLAYER_CHROME` (`/usr/bin/google-chrome`).
+  Tested on Linux under X (Chrome 132): agents' tabs work in the background (they render, take clicks and keys, and
+  screenshot while your tab stays in front) and `browser_focus` shows one. One difference from macOS: Chrome on Linux
+  ignores `--open-in-background` when the page is handed to the Chrome that's running, so each new connection's
+  connect page opens as the active tab in front of yours, once per connection; switch back to your tab.
 - **`--background`:** Playwright MCP's own switch (0.0.86 or later, with version 0.5.0 or later of its extension and
   Chrome 158 or later): tabs are created without being activated, and nothing focuses Chrome's window. By itself it
   isn't enough, which is what the bridge is for (see [below](#in-the-background-and-in-front-on-purpose)).

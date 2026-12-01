@@ -1328,8 +1328,11 @@ managers, machines that sleep.
   `fleetlayer mcp` reconnects with an id of its own (`fleetlayer-reinit`), and a guard on the whole `fleetlayer-`
   prefix stopped every session reconnecting. Written:
   `docs/guides/browser.md`, `skills/fleetlayer-browser/SKILL.md`, `crates/fleetlayer-node/src/browser_bridge.rs`.
-  Still to test: the Linux desktop path (`FLEETLAYER_CHROME`), and `window: true` on an unlocked Mac with the
-  person's own Chrome (seen working with a test Chrome).
+  Linux desktop path, tested (sc-8236, Chrome 132 under Xvfb, with the bridge's CDP calls): background tabs render
+  (rAF runs), take clicks and typed text and screenshot while the person's tab stays visible, and `Page.bringToFront`
+  shows one; but Chrome on Linux ignores `--open-in-background` on the handoff to a running Chrome, so the connect page
+  becomes the active tab, once per connection. Still to test: `window: true` on an unlocked Mac with the person's own
+  Chrome (seen working with a test Chrome).
 - **Typing several lines into an agent's terminal without submitting them.** In a terminal, a newline in typed text
   is Enter, so a message of several lines sent as plain text submits its first line and leaves the rest to arrive on
   their own (and a later line starting with `/` would run as a command). The fix is a bracketed paste: the text goes
