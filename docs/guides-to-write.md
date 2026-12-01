@@ -1244,9 +1244,9 @@ managers, machines that sleep.
 - **`fleetlayer-dashboard demo` times out on a machine that also runs sign-in.** The demo listens on 127.0.0.1:7690,
   and one setup ran the sign-in service on that same port behind a firewall rule that drops every connection to it
   except from the proxy (`tcp dport 7690 drop`, which matches loopback too). The demo starts and says it's listening,
-  but every request times out. Solved for now with `fleetlayer-dashboard demo --listen 127.0.0.1:<other port>`. Still
-  to write: the demo's port in the dashboard doc next to `--listen`, and in the firewall guide, exempt loopback (`iif lo
-  accept`) or scope the rule to the address the service listens on.
+  but every request times out. Solved for now with `fleetlayer-dashboard demo --listen 127.0.0.1:<other port>`.
+  Written: `docs/dashboard.md` ("Try it": `--listen` and `--frozen`). Still to write: in the firewall guide, exempt
+  loopback (`iif lo accept`) or scope the rule to the address the service listens on.
 - **A person's Capacity page is empty, or shows fewer machines than exist.** The dashboard shows each person only
   readings from nodes the access policy lets them `read`, and people read only what they own (`default_people: own`).
   Nodes enrolled before owners were recorded have none. Solved: the page says "N machines hidden: you can't read their
