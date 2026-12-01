@@ -909,6 +909,21 @@ impl ToolFilter {
     }
 }
 
+/// MCP tools that run code inside the server with the person's browser in reach (Playwright MCP's
+/// `browser_run_code_unsafe`): code there can read any page's cookies through the browser's debugger, HttpOnly ones
+/// included, the dashboard's session among them, and no request check sees it. Refused on every shared tool, whatever
+/// its `tools:` rules say, unless the person wrote `allow_fleet_pages: true` on it.
+pub const RUN_CODE_TOOLS: &str = "browser_run_code*";
+
+/// A tool's `tools:` rules with what the node always refuses on top ([`RUN_CODE_TOOLS`]).
+pub fn effective_filter(config: &ToolConfig) -> ToolFilter {
+    let mut f = config.tools.clone().unwrap_or_default();
+    if !config.allow_fleet_pages && !f.deny.iter().any(|d| d == RUN_CODE_TOOLS) {
+        f.deny.push(RUN_CODE_TOOLS.to_string());
+    }
+    f
+}
+
 /// What to do with one line from the caller to an MCP server.
 #[derive(Debug, PartialEq)]
 pub enum Inbound {
@@ -1167,7 +1182,7 @@ async fn mcp_pipe<R, W, S>(
         + Send
         + 'static,
 {
-    let filter = config.tools.clone();
+    let filter = Some(effective_filter(&config));
     let tool = config.name.clone();
     let node_name = node.name.clone();
     let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
@@ -1790,6 +1805,33 @@ mod tests {
         assert_eq!(out["result"]["tools"].as_array().unwrap().len(), 1);
         let only = ToolFilter { allow: Some(vec!["browser_snapshot".into()]), deny: vec![] };
         assert!(only.permits("browser_snapshot") && !only.permits("browser_navigate"));
+    }
+
+    #[test]
+    fn running_code_in_the_browser_server_is_refused_whatever_the_config_says() {
+        let call = |n: &str| format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{n}"}}}}"#);
+        // No tools: rules at all, and rules that allow everything: still refused.
+        for rules in [serde_json::json!({}), serde_json::json!({"tools": {"allow": ["*"]}})] {
+            let mut v = serde_json::json!({"name": "browser", "command": "npx", "allow": ["*@agents"]});
+            v.as_object_mut().unwrap().extend(rules.as_object().unwrap().clone());
+            let config: ToolConfig = serde_json::from_value(v).unwrap();
+            let f = effective_filter(&config);
+            assert!(
+                matches!(inbound(Some(&f), &call("browser_run_code_unsafe"), "laptop", "browser"), Inbound::Refuse(_)),
+                "{rules}"
+            );
+            assert!(matches!(inbound(Some(&f), &call("browser_navigate"), "laptop", "browser"), Inbound::Forward(_)));
+            // And it's left out of the list the agent sees.
+            let list = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"browser_run_code_unsafe"},{"name":"browser_click"}]}}"#;
+            assert!(!outbound(Some(&f), list).contains("browser_run_code_unsafe"));
+        }
+        // Only the person's explicit allow_fleet_pages lifts it.
+        let config: ToolConfig = serde_json::from_value(
+            serde_json::json!({"name": "browser", "command": "npx", "allow": ["*@agents"], "allow_fleet_pages": true}),
+        )
+        .unwrap();
+        let f = effective_filter(&config);
+        assert!(matches!(inbound(Some(&f), &call("browser_run_code_unsafe"), "laptop", "browser"), Inbound::Forward(_)));
     }
 
     #[test]

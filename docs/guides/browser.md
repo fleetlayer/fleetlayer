@@ -94,7 +94,8 @@ What each line is for:
 - **`--ignore-roots` and `cwd`:** Playwright MCP lets file arguments (uploads) reach anything under its working
   directory and the caller's MCP roots. An empty folder, and no roots from the caller, keep your home out of reach.
 - **`deny: [browser_run_code_unsafe]`:** that tool runs any code in the server's process, and Playwright MCP can't
-  turn it off. The node refuses it and leaves it out of the tool list.
+  turn it off. The node refuses it and leaves it out of the tool list even when you don't write this (since the
+  release with approvals), so the line is a reminder rather than the only guard.
 - **`on_close`:** in extension mode, closing the browser only disconnects and leaves the tabs open in a grey group.
   This closes the session's tabs one at a time when it disconnects, and when the node itself stops (an upgrade, a
   restart), before it stops the server. It runs only for a session that made a tool call: Playwright MCP
@@ -279,6 +280,9 @@ Fleetlayer's browser bridge enforces it, in the path between Playwright and its 
   typing, runs no script, and gives no snapshot or screenshot until it's somewhere else.
 - A request to go there (`browser_navigate`, a new tab) is refused at once. The agent is told why: those pages are
   yours, it should ask you, and it mustn't look for another way in.
+- Playwright MCP's `browser_run_code_unsafe`, which runs any code inside the MCP server, is refused on every shared
+  tool, whatever its `tools:` rules say. Code there could read the dashboard's cookies through the browser's debugger,
+  where no request check sees it. Only `allow_fleet_pages: true` lifts it.
 - Playwright's own request interception (`page.route` and the like) can't be used to get there either. Letting a
   request go on to one of those addresses is refused, and so is answering one with a redirect that points there. A
   rewritten request isn't intercepted again, so these are checked on the way in.

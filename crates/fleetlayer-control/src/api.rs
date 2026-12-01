@@ -1147,8 +1147,13 @@ fn plane(signin: Option<&str>, dashboard: Option<&str>, others: &[String]) -> Va
     for (key, address) in [("signin", signin), ("dashboard", dashboard)] {
         if let Some(a) = address {
             v[key] = json!(a);
-            if let Some(h) = a.split("://").nth(1).and_then(|r| r.split(['/', ':']).next()) {
-                hosts.push(h.to_ascii_lowercase());
+            if let Some(rest) = a.split("://").nth(1) {
+                // `[v6]:port` keeps its brackets; anything else ends at its port or path.
+                let h = match rest.strip_prefix('[') {
+                    Some(v6) => v6.split(']').next().map(|v| format!("[{v}]")),
+                    None => rest.split(['/', ':']).next().map(str::to_string),
+                };
+                hosts.extend(h.filter(|h| !h.is_empty()).map(|h| h.to_ascii_lowercase()));
             }
         }
     }

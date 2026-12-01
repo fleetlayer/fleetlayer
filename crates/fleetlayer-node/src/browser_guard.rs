@@ -133,6 +133,10 @@ pub fn unknown_list(problem: Option<&str>) -> bool {
 /// path. None for anything else.
 pub fn host(s: &str) -> Option<String> {
     let s = s.trim();
+    // A bare IPv6 address, which only parses in a URL inside brackets: written as URLs write it.
+    if let Ok(ip) = s.trim_start_matches('[').trim_end_matches(']').parse::<std::net::Ipv6Addr>() {
+        return Some(format!("[{ip}]"));
+    }
     let url = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
     let u = reqwest::Url::parse(&url).ok()?;
     if !matches!(u.scheme(), "http" | "https" | "ws" | "wss") {
@@ -559,6 +563,15 @@ mod tests {
         let ip = Guard::from_env_value("10.0.0.5");
         assert!(ip.refuses("http://10.0.0.5:7680/access"));
         assert_eq!(ip.patterns().len(), 4, "http and https, any port");
+        // An IPv6 address, bare or in a URL: refused on any port, and its patterns bracket it as URLs do.
+        let v6 = Guard::from_env_value("fd7a:115c:a1e0::5 https://[FD7A:115C:A1E0::6]:8443/");
+        assert_eq!(v6.origins(), ["[fd7a:115c:a1e0::5]", "[fd7a:115c:a1e0::6]"]);
+        assert!(v6.refuses("http://[fd7a:115c:a1e0::5]:7680/access"));
+        assert!(v6.refuses("https://[fd7a:115c:a1e0::6]/stepup"));
+        assert!(!v6.refuses("https://[fd7a:115c:a1e0::7]/"));
+        let urls: Vec<String> =
+            v6.patterns().iter().map(|p| p["urlPattern"].as_str().unwrap_or_default().to_string()).collect();
+        assert!(urls.contains(&"https://[fd7a:115c:a1e0::5]:*".to_string()), "{urls:?}");
     }
 
     #[test]
