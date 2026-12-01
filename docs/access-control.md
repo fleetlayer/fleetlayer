@@ -144,8 +144,9 @@ session ID, and a request counts only if every session it reaches is the asker's
   history, so grant `start` (and with it `resume`) only as widely as that.
 - **Once its ID is known.** A start counts from when its session's ID is known (the start usually reports it at once,
   or the session's next status does); until then it matches nothing. A start whose ID wasn't reported is taken only by
-  a session that first showed up after it: one that was running already, in a tab of the same name, never becomes
-  its child.
+  a session that wasn't listed in that tab when the start was recorded: one that was running already, in a tab of
+  the same name, never becomes its child. (A child that showed up before its own start was recorded is left out the
+  same way: its parent doesn't hear its notices, and nobody gets anything over it.)
 - **Ended children stay readable** by their parent: a session's start stays with it, even once another session
   starts in the same tab.
 - **Recorded in the session's own tenant**, the one its node belongs to.
