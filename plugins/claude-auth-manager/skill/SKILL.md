@@ -34,6 +34,9 @@ One line per account and node: its kind, account ID, node, time and data.
   each model's own week (`models`). Figures from sessions come as they work; the hub's per-model figures go stale
   while it sleeps, so check `at`.
 - `claude.sessions`: the Claude session IDs on each account on that node now.
+- `claude.overflow` (key `fleet`): which account is the overflow account and whether it's in use (`released`: every
+  other account is spent). Choosing it spends money, so it's only ever the person's choice, on the hub's page: never
+  set or change it yourself.
 - `claude.tokens`: running totals of the tokens this machine's sessions used per account and model since `since`.
   Rates, costs and when the accounts run out are worked out by the control plane (the dashboard's Usage page); to
   hear when they'll all run dry, subscribe to the `usage` channel (`usage.forecast`, then `usage.ok`).

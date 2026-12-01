@@ -15,7 +15,7 @@ async fn app() -> App {
 }
 
 fn pool(left_pct: f64, dry: bool) -> Pool {
-    Pool { left_pct, dry, next_reset: None, line: "Claude usage is low".into() }
+    Pool { overflow_in_use: false, left_pct, dry, next_reset: None, line: "Claude usage is low".into() }
 }
 
 #[test]
@@ -198,4 +198,15 @@ async fn dropped_messages_are_said_on_the_usage_channel() {
         summary,
         "3 messages held for worker@server were dropped (from plugin scheduler (server)): it ended while paused."
     );
+}
+
+#[test]
+fn only_the_tiers_the_person_names_keep_running_on_the_overflow_account() {
+    let mut p = Pausing::default();
+    let mut spent = pool(0.0, true);
+    spent.overflow_in_use = true;
+    assert_eq!(decide(&p, "claude", 2, &spent), (true, false), "by default no tier spends money");
+    p.overflow_spends = vec![2];
+    assert_eq!(decide(&p, "claude", 2, &spent), (false, true));
+    assert!(decide(&p, "claude", 1, &spent).0);
 }

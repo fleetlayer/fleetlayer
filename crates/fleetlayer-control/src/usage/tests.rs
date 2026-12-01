@@ -357,3 +357,23 @@ fn an_account_with_only_token_totals_shows_its_spend() {
     assert!(f["atAvg"].is_null());
     assert!((f["avgCostPerHour"].as_f64().unwrap() - 0.5).abs() < 0.02);
 }
+
+#[test]
+fn the_overflow_account_is_marked_and_left_out_of_the_pools_capacity() {
+    let now = T0 + 30 * HOUR;
+    let mut rows = steady("a", T0, now, 90.0, 0.1, now + 2 * DAY);
+    let mut over = steady("o", T0, now, 5.0, 0.0, now + 4 * DAY);
+    over.last_mut().unwrap().data["extraUsage"] =
+        json!({"is_enabled": true, "used_credits": 4100, "monthly_limit": 20000});
+    rows.extend(over);
+    let names = vec![json!({"kind": "claude.overflow", "key": "fleet", "node": "hub", "at": iso(now),
+        "data": {"account": "o", "email": "o@x", "released": false}})];
+    let t = trend(&rows, &[], &[], &names, now, now - DAY);
+    let f = &t["fleets"]["claude"];
+    assert_eq!(f["capacity"], 100.0, "only the subscription account counts");
+    assert_eq!(f["overflow"]["account"], "o");
+    assert_eq!(f["overflow"]["inUse"], false);
+    assert_eq!(f["overflow"]["extraUsage"]["used_credits"], 4100, "passed on as Claude reports it");
+    let o = t["accounts"].as_array().unwrap().iter().find(|a| a["key"] == "o").unwrap();
+    assert_eq!(o["overflow"], true);
+}

@@ -44,6 +44,8 @@ pub struct Pausing {
     pub resume_margin: f64,
     /// How long a paused session that's still working gets before its turn is interrupted; None never.
     pub interrupt_after: Option<i64>,
+    /// Tiers that keep running on the overflow account once it's in use (it spends money): none by default.
+    pub overflow_spends: Vec<u8>,
 }
 
 impl Default for Pausing {
@@ -54,6 +56,7 @@ impl Default for Pausing {
             forecast: vec![1],
             resume_margin: 5.0,
             interrupt_after: Some(10 * MIN),
+            overflow_spends: vec![],
         }
     }
 }
@@ -78,6 +81,8 @@ fn settings() -> &'static Pausing {
 /// next reset, and a line saying so.
 #[derive(Debug, Clone)]
 pub struct Pool {
+    /// The overflow account is in use: every subscription account is spent.
+    pub overflow_in_use: bool,
     pub left_pct: f64,
     pub dry: bool,
     pub next_reset: Option<String>,
@@ -102,7 +107,8 @@ pub fn pools(trend: &Value) -> BTreeMap<String, Pool> {
             if n == 1 { "" } else { "s" },
             next_reset.as_deref().map(|r| format!(", next reset {r}")).unwrap_or_default()
         );
-        out.insert(h.clone(), Pool { left_pct, dry, next_reset, line });
+        let overflow_in_use = f["overflow"]["inUse"] == true;
+        out.insert(h.clone(), Pool { overflow_in_use, left_pct, dry, next_reset, line });
     }
     out
 }
@@ -110,6 +116,10 @@ pub fn pools(trend: &Value) -> BTreeMap<String, Pool> {
 /// Whether a tier pauses, and whether it may carry on, at a pool's state.
 pub fn decide(p: &Pausing, harness: &str, tier: u8, pool: &Pool) -> (bool, bool) {
     let Some(t) = p.threshold(harness, tier) else { return (false, true) };
+    // A tier the person lets spend money keeps running on the overflow account while it's in use.
+    if pool.overflow_in_use && p.overflow_spends.contains(&tier) {
+        return (false, true);
+    }
     let by_forecast = p.forecast.contains(&tier) && pool.dry;
     let pause = pool.left_pct < t || by_forecast;
     let carry_on = pool.left_pct >= t + p.resume_margin && !by_forecast;

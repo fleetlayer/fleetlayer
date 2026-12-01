@@ -562,7 +562,7 @@ pub async fn get_usage_trend(
         .await
         .map_err(internal)?
         .into_iter()
-        .filter(|k| k.ends_with(".signin_age"))
+        .filter(|k| k.ends_with(".signin_age") || k.ends_with(".overflow"))
         .collect();
     let names = crate::readings::latest(&app.db, DEFAULT_TENANT, &kinds).await.map_err(internal)?;
     let names = visible(&app, &headers, names).await.map_err(internal)?;

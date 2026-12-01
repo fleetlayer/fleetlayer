@@ -70,6 +70,10 @@ pub struct HubAccount {
     /// The organization the setup token answered for, when the hub could read it.
     #[serde(default)]
     pub token_org_id: Option<String>,
+    /// The overflow account: used only once every other is spent (`overflow.rs`). Spends extra usage, so only the
+    /// person sets it, on this page; one account at a time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overflow: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -219,6 +223,8 @@ pub struct Hub {
     /// When each account's profile (its plan's tier, its organization) was last asked, so a plan change shows within
     /// [`PROFILE_EVERY`].
     profiled: Mutex<HashMap<u32, Instant>>,
+    /// Whether the overflow account is in use now (every other account spent), as last decided.
+    overflow_released: Mutex<bool>,
     login: Option<String>,
     oidc: Option<fleetlayer_oidc::Oidc>,
 }
@@ -478,6 +484,7 @@ impl Hub {
             failures: Mutex::default(),
             polled: Mutex::default(),
             profiled: Mutex::default(),
+            overflow_released: Mutex::default(),
             login,
             oidc,
         }))
@@ -885,6 +892,7 @@ impl Hub {
                     "signedInAt": a.signed_in_at, "signInDaysLeft": signin_left,
                     "signInWarn": signin_days.is_some_and(|d| d >= SIGNIN_WARN_DAYS) || signin_left.is_some_and(|l| l <= SIGNIN_LIFETIME_DAYS - SIGNIN_WARN_DAYS),
                     "hasToken": a.token.is_some(), "tokenAt": a.token_at, "tokenDaysLeft": token_left,
+                    "overflow": a.overflow,
                     "tokenWarn": token_left.is_some_and(|l| l <= TOKEN_WARN_DAYS_LEFT)})
             })
             .collect();
@@ -897,7 +905,8 @@ impl Hub {
             .filter(|(_, f)| f.is_running())
             .map(|(id, f)| json!({"id": id, "kind": f.kind, "slot": f.slot}))
             .collect();
-        json!({"accounts": accounts, "flows": flows})
+        let overflow_released = *self.overflow_released.lock().await;
+        json!({"accounts": accounts, "flows": flows, "overflowReleased": overflow_released})
     }
 
     /// The readings the hub publishes about its accounts: sign-in and setup-token ages, with warnings.
@@ -919,7 +928,8 @@ impl Hub {
             let why = number.and_then(|n| sign_in_needed.get(&n));
             out.push(json!({"kind": "claude.signin_age", "key": uuid, "at": now, "data": {
                 "email": a["email"], "daysLeft": a["signInDaysLeft"], "warn": a["signInWarn"],
-                "number": number, "signedIn": !a["signedInAt"].is_null(), "signInNeeded": why, "tier": a["tier"]}}));
+                "number": number, "signedIn": !a["signedInAt"].is_null(), "signInNeeded": why, "tier": a["tier"],
+                "overflow": a["overflow"] == true}}));
             if a["hasToken"] == true {
                 out.push(json!({"kind": "claude.setup_token_age", "key": uuid, "at": now, "data": {
                     "email": a["email"], "daysLeft": a["tokenDaysLeft"], "warn": a["tokenWarn"]}}));
@@ -1009,6 +1019,10 @@ impl Hub {
                         usage.insert(slot, r.clone());
                         let mut data = serde_json::to_value(&r).unwrap_or_default();
                         data["source"] = json!("poll");
+                        // Extra usage (an overflow account's spend), passed on as Claude answers it.
+                        if let Some(x) = body.get("extra_usage").filter(|v| !v.is_null()) {
+                            data["extraUsage"] = x.clone();
+                        }
                         readings.push(ext::Reading {
                             kind: crate::coordinator::USAGE_KIND.into(),
                             key: uuid,
@@ -1099,7 +1113,55 @@ impl Hub {
                 readings.push(r);
             }
         }
+        readings.push(self.overflow_reading().await);
         (readings, problems)
+    }
+
+    /// The fleet's one overflow decision, from this hub's polls (`overflow.rs`): `claude.overflow` keyed `fleet`,
+    /// `{account, email, released}`, with no account when none is nominated.
+    async fn overflow_reading(&self) -> ext::Reading {
+        let store = self.store.lock().await;
+        let polled = self.polled.lock().await;
+        let now = Timestamp::now().as_millisecond();
+        let chosen = store.accounts.iter().find(|(_, a)| a.overflow && a.signed_in_at.is_some());
+        let data = match chosen {
+            Some((slot, a)) => {
+                let others: Vec<Option<&crate::coordinator::model::Reading>> = store
+                    .accounts
+                    .iter()
+                    .filter(|(s, o)| *s != slot && o.signed_in_at.is_some())
+                    .map(|(s, _)| polled.get(s).and_then(|p| p.usage.as_ref()))
+                    .collect();
+                let mut was = self.overflow_released.lock().await;
+                let now_released = crate::overflow::released(&others, *was, now);
+                if now_released != *was {
+                    tracing::info!(released = now_released, "the overflow account changed");
+                }
+                *was = now_released;
+                json!({"account": a.account_uuid, "email": a.email, "released": now_released})
+            }
+            None => {
+                *self.overflow_released.lock().await = false;
+                json!({"account": null, "released": false})
+            }
+        };
+        ext::Reading { kind: crate::overflow::KIND.into(), key: "fleet".into(), at: Timestamp::now(), node: None, data }
+    }
+
+    /// Nominate `slot` as the overflow account (`on`), or no account; one at a time. False when there's no such
+    /// account.
+    pub async fn set_overflow(&self, slot: u32, on: bool) -> anyhow::Result<bool> {
+        let mut store = self.store.lock().await;
+        if !store.accounts.contains_key(&slot) {
+            return Ok(false);
+        }
+        for (s, a) in store.accounts.iter_mut() {
+            a.overflow = on && *s == slot;
+        }
+        let snapshot = store.clone();
+        drop(store);
+        self.save(&snapshot).await?;
+        Ok(true)
     }
 
     pub async fn beat(&self, problems: &[String]) {
@@ -1172,6 +1234,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/accounts/{slot}", axum::routing::delete(api_delete))
         .route("/api/accounts/{slot}/sign-in", post(api_sign_in))
         .route("/api/accounts/{slot}/setup-token", post(api_setup_token))
+        .route("/api/accounts/{slot}/overflow", post(api_overflow))
         .route("/api/flows/{id}", get(api_flow).delete(api_cancel))
         .route("/api/flows/{id}/code", post(api_code))
         .route("/assets/{name}", get(asset))
@@ -1474,6 +1537,26 @@ async fn api_setup_token(State(hub): Ctx, headers: HeaderMap, UrlPath(slot): Url
     }
     match hub.start_setup_token(slot).await {
         Ok(id) => Json(json!({"id": id})).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct OverflowBody {
+    on: bool,
+}
+
+/// The person nominates an account as the overflow account (it spends extra usage), or takes it back.
+async fn api_overflow(
+    State(hub): Ctx,
+    headers: HeaderMap,
+    UrlPath(slot): UrlPath<u32>,
+    Json(b): Json<OverflowBody>,
+) -> Response {
+    guard!(hub, headers);
+    match hub.set_overflow(slot, b.on).await {
+        Ok(true) => Json(json!({"ok": true})).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({"error": "no such account"}))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
     }
 }

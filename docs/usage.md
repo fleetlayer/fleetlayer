@@ -96,10 +96,32 @@ usage:
     forecast: [1]                     # tiers that also pause on the forecast
     resume_margin: 5                  # points above the threshold before carrying on
     interrupt_after: 10m              # or off: never cut a turn
+    overflow_spends: []               # tiers that keep running on the overflow account (it spends money)
 ```
 
 The check runs every minute. `/healthz` reports a problem when it hasn't run for 15 minutes while sessions are
 paused, since they wouldn't carry on.
+
+## An overflow account
+
+One Claude account can be the **overflow account**: sessions move to it only once every other account is spent, and
+it pays for that with Claude's extra usage, up to the monthly limit you set on claude.ai. Turn extra usage on for the
+account there first, then choose it on the Claude hub's page (its menu, "Use as overflow…"). Only one account is the
+overflow account at a time, and only you set it: it spends money.
+
+- **One decision for the fleet.** The hub, which polls every account, releases the overflow account once every other
+  account is spent by the account rotator's own marks (98% of the week, or 90% of a 5-hour window), and holds it back
+  again once any of them is 3 points clear of those (a reset). It publishes that as `claude.overflow`, and every
+  machine's rotator coordinator applies it: held back, the account shows to rotators as being retired, so sessions
+  neither move to it nor stay on it; released, it's where they go as each fills.
+- **The pool leaves it out.** The share of the week left (the Usage page, the forecast, pausing) counts only the
+  subscriptions. Optional sessions pause at their thresholds as before, so by default they never spend money; name the
+  tiers that may keep running on the overflow account with `usage.pause.overflow_spends: [2]`.
+- **What it costs.** The pool's `apiCost` and `apiCostToNextReset` estimate what the gap would cost, and the Usage
+  page names the overflow account and says when sessions are using it. The hub passes on the account's extra usage as
+  Claude reports it (`extraUsage` in its `claude.usage` readings, `overflow.extraUsage` in the trend).
+- **Events:** `usage.overflow` when sessions start spending on it (with the day's dollars an hour), `usage.overflow_ended`
+  when it's held back again.
 
 ## How it's worked out
 

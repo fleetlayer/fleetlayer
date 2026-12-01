@@ -82,6 +82,11 @@ node leaves that alone.
   and seven-day figures from response headers as they work, setup-token sessions included (seen in Claude Code's
   `rate_limit_event`; not yet confirmed through the rotator's `$.session.usage().rateLimits`); only the hub's polling has the per-model weeks, which go
   stale while the hub sleeps.
+- Kind `claude.overflow`, keyed `fleet`, from the hub: `{account, email, released}`, the account chosen as the
+  overflow account on its page and whether every other account is spent (`released`), decided from its own polls at
+  the rotator's marks ([An overflow account](../usage.md#an-overflow-account)). Every node's coordinator subscribes to
+  it and shows the account to rotators as `isRetiring` (plus `isOverflow`) while it's held back. The hub's polls also
+  pass on an account's extra usage as Claude reports it, as `extraUsage` in its `claude.usage` reading.
 - Kind `claude.sessions`, keyed by account UUID: `{sessions: [<Claude session ID>...]}`, the sessions registered
   with this machine's coordinator that are on that account now. Published when the list changes, and for every
   account every five minutes (an account with none gets an empty list). The dashboard's Usage page lists them by

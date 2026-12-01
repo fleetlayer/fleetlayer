@@ -144,6 +144,10 @@ pub fn usage_reading(account: &Account, reading: &Reading) -> Option<ext::Readin
 /// Takes `claude.usage` readings from elsewhere into the coordinator, skipping this node's own. Answers how many
 /// were for an account here.
 pub fn take_readings<D: core::Deps>(c: &Coordinator<D>, own_node: &str, readings: &[ext::Reading]) -> usize {
+    // The hub's overflow decision, the same on every node.
+    for r in readings.iter().filter(|r| r.kind == crate::overflow::KIND) {
+        c.set_overflow(r.data["account"].as_str().map(str::to_string), r.data["released"].as_bool() == Some(true));
+    }
     readings
         .iter()
         .filter(|r| r.kind == USAGE_KIND && r.node.as_deref() != Some(own_node))
@@ -335,7 +339,7 @@ async fn serve(peer: &Peer, env: &NodeEnv, layout: &Layout, mut applied: watch::
                 let asked = peer
                     .request_within::<_, ext::Readings>(
                         ext::method::READING_SUBSCRIBE,
-                        &json!({ "kinds": [USAGE_KIND] }),
+                        &json!({ "kinds": [USAGE_KIND, crate::overflow::KIND] }),
                         Duration::from_secs(30),
                     )
                     .await;

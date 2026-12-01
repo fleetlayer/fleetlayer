@@ -1224,3 +1224,33 @@ async fn each_account_lists_the_sessions_on_it_even_when_there_are_none() {
     assert_eq!(by["uuid-2"], vec!["s-a".to_string(), "s-b".to_string()]);
     assert!(by["uuid-3"].is_empty(), "an account with none is listed, so its old list clears");
 }
+
+#[tokio::test]
+async fn the_overflow_account_is_held_back_from_rotators_until_the_hub_releases_it() {
+    let w = World::new();
+    let c = borrowed(&w).await;
+    let before = c.state().accounts.len();
+    let r = ext_reading(json!({"account": "uuid-3", "released": false}));
+    super::take_readings(&c, "laptop", &[r]);
+    let three = account(&c, "3");
+    assert!(three.is_retiring && three.is_overflow, "held back: rotators neither move to it nor stay on it");
+    assert!(!account(&c, "2").is_retiring);
+    super::take_readings(&c, "laptop", &[ext_reading(json!({"account": "uuid-3", "released": true}))]);
+    let three = account(&c, "3");
+    assert!(!three.is_retiring && three.is_overflow, "released: every other account is spent");
+    // No overflow account any more: nothing held back.
+    super::take_readings(&c, "laptop", &[ext_reading(json!({"account": null, "released": false}))]);
+    assert!(!account(&c, "3").is_retiring && !account(&c, "3").is_overflow);
+    // Held back only ever as overflow: it isn't removed like a retiring account.
+    assert_eq!(c.state().accounts.len(), before);
+}
+
+fn ext_reading(data: Value) -> fleetlayer_protocol::ext::Reading {
+    fleetlayer_protocol::ext::Reading {
+        kind: crate::overflow::KIND.into(),
+        key: "fleet".into(),
+        at: jiff::Timestamp::now(),
+        node: Some("hub".into()),
+        data,
+    }
+}

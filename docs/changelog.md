@@ -100,6 +100,12 @@ Most releases need only the installer or a node's own update. These need more, o
   a `usage.forecast` event on the `usage` channel warns once when the last day's rate would run them all dry before
   they're topped up, and `usage.ok` follows when that's no longer so. The dashboard's Usage page opens with it: each
   pool's figures, forecast and week of charts, and each account's own line and when it runs out ([Usage](usage.md)).
+- **An overflow account.** Choose one Claude account with extra usage on as the overflow account (the hub's page,
+  its menu). Sessions move to it only once every other account is spent, by one decision for the whole fleet that
+  the hub publishes (`claude.overflow`) and every machine's rotator coordinator applies; it's held back again after a
+  reset. Optional sessions still pause first unless `usage.pause.overflow_spends` names their tier. The Usage page and
+  the `usage.overflow` / `usage.overflow_ended` events say when it's in use
+  ([Usage](usage.md#an-overflow-account)).
 - **Token totals and each account's sessions count again.** In v0.4.25 the Claude accounts plugin looked up
   transcripts and listed sessions by the account rotator's own session names (`<session>:<pid>`), so it published no
   `claude.tokens` and the Usage page matched no sessions to accounts. It uses Claude Code's session IDs now.

@@ -94,6 +94,7 @@ function tokenStatus(a) {
 
 let accounts = [];
 let running = [];
+let overflowReleased = false;
 let loaded = false;
 const find = (slot) => accounts.find((a) => a.slot === slot) || { slot };
 
@@ -102,6 +103,7 @@ async function load() {
     const s = await api('/api/state');
     accounts = (s.accounts || []).sort((x, y) => x.slot - y.slot);
     running = s.flows || [];
+    overflowReleased = s.overflowReleased === true;
     loaded = true;
     render();
   } catch (e) {
@@ -152,7 +154,10 @@ function row(a) {
   const next = nextAction(a, s, t);
   const tier = tierLabel(a.tier);
   const isNew = !a.email && !a.signedInAt && !a.hasToken;
-  const meta = isNew ? 'Not set up yet' : tier ? `<span class="tier">${tier}</span>` : '';
+  const overflow = a.overflow
+    ? `<span class="tier" title="Used only once every other account is spent; spends extra usage">Overflow · ${overflowReleased ? 'in use' : 'held back'}</span>`
+    : '';
+  const meta = isNew ? 'Not set up yet' : [tier ? `<span class="tier">${tier}</span>` : '', overflow].filter(Boolean).join(' ');
   const btn = next
     ? `<button class="btn btn-sm ${next.strong ? 'btn-primary' : ''}" type="button" data-act="${next.act}" data-slot="${a.slot}">${next.label}</button>`
     : '';
@@ -215,6 +220,7 @@ function openMenu(btn, slot) {
   menu.innerHTML = `
     <button type="button" role="menuitem" data-act="sign_in" data-slot="${slot}">${icon('login')}${a.signedInAt ? 'Sign in again' : 'Sign in'}</button>
     <button type="button" role="menuitem" data-act="setup_token" data-slot="${slot}">${icon('key')}${a.hasToken ? 'New setup token' : 'Make setup token'}</button>
+    <button type="button" role="menuitem" data-act="overflow" data-slot="${slot}">${icon('play')}${a.overflow ? 'Stop using as overflow' : 'Use as overflow…'}</button>
     <hr>
     <button type="button" role="menuitem" class="is-danger" data-act="delete" data-slot="${slot}">${icon('trash')}Delete account…</button>`;
   menu.showPopover();
@@ -249,6 +255,19 @@ addEventListener('scroll', () => { if (menu.matches(':popover-open')) menu.hideP
 addEventListener('resize', () => { if (menu.matches(':popover-open')) menu.hidePopover(); });
 
 // ------------------------------------------------------------------ actions
+
+// The overflow account spends money (Claude's extra usage), so it's only ever set here, by the person, after saying so.
+async function setOverflow(slot) {
+  const a = find(slot);
+  const on = !a.overflow;
+  if (on && !confirm(`Use ${a.email || `account ${slot}`} as the overflow account?\n\nSessions move to it only once every other account is spent, and it pays for that with Claude extra usage, up to the monthly limit set on claude.ai. Turn extra usage on there first.`)) return;
+  try {
+    await api(`/api/accounts/${slot}/overflow`, { method: 'POST', body: { on } });
+    await load();
+  } catch (e) {
+    if (e.status !== 401) toast(`Couldn't change the overflow account: ${e.message}`);
+  }
+}
 
 async function addAccount(btn) {
   btn?.classList.add('is-loading');
@@ -308,6 +327,7 @@ document.addEventListener('click', (e) => {
       return fl ? openFlow({ slot, mode: fl.kind, resume: fl.id }) : load();
     }
     case 'delete': return askDelete(slot);
+    case 'overflow': return setOverflow(slot);
     default: return undefined;
   }
 });

@@ -315,6 +315,8 @@ struct Account {
     json: Value,
     week: Option<Track>,
     spend: Option<Spend>,
+    /// The harness's overflow account: not part of its pool's capacity.
+    overflow: bool,
 }
 
 /// The pool's forecast: stepping forward from `now`, its accounts' weeks drain at `rate` points an hour, soonest reset
@@ -465,6 +467,7 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
             }),
             week: tracks.into_iter().find(|(n, _)| *n == "sevenDay").map(|(_, t)| t),
             spend,
+            overflow: false,
         });
     }
     // Accounts with token totals and no limits to read (an API key: pi's providers, Codex without a plan).
@@ -489,6 +492,7 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
                 "tokens": spend.json(now)}),
             week: None,
             spend: Some(spend),
+            overflow: false,
         });
     }
     // Names and numbers, from the newest account readings, else the newest usage reading that names its account.
@@ -520,6 +524,22 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
     }
     accounts
         .sort_by_key(|a| (a.harness.clone(), a.json["number"].as_i64().unwrap_or(i64::MAX), a.json["key"].to_string()));
+    // Each harness's overflow account (`<harness>.overflow`, the hub's decision): marked, and left out of its pool's
+    // capacity, since it spends money rather than a subscription's week.
+    let overflow_of = |h: &str| -> Option<&Value> {
+        names
+            .iter()
+            .filter(|r| r["kind"].as_str() == Some(&format!("{h}.overflow")))
+            .max_by_key(|r| r["at"].as_str().and_then(ms).unwrap_or(0))
+            .map(|r| &r["data"])
+            .filter(|d| d["account"].is_string())
+    };
+    for a in accounts.iter_mut() {
+        if overflow_of(&a.harness).is_some_and(|o| o["account"] == a.json["key"]) {
+            a.json["overflow"] = json!(true);
+            a.overflow = true;
+        }
+    }
     // Each harness's pool of accounts.
     let mut fleets = serde_json::Map::new();
     let harnesses: std::collections::BTreeSet<String> = accounts.iter().map(|a| a.harness.clone()).collect();
@@ -529,7 +549,19 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
         if mine.is_empty() {
             continue;
         }
-        fleets.insert(h, pool(&mine, now, since, step));
+        let mut p = pool(&mine, now, since, step);
+        if let Some(o) = overflow_of(&h) {
+            let key = o["account"].as_str().unwrap_or_default();
+            // Its extra usage as Claude reports it, newest from any node, passed on as it is.
+            let extra = usage
+                .iter()
+                .filter(|r| r.key == key && r.kind == format!("{h}.usage") && !r.data["extraUsage"].is_null())
+                .max_by_key(|r| r.at)
+                .map(|r| r.data["extraUsage"].clone());
+            p["overflow"] = json!({"account": key, "email": o["email"], "inUse": o["released"] == true,
+                "extraUsage": extra});
+        }
+        fleets.insert(h, p);
     }
     json!({"now": iso(now), "since": iso(since), "accounts": accounts.into_iter().map(|a| a.json).collect::<Vec<_>>(),
         "fleets": fleets})
@@ -549,7 +581,7 @@ fn strip_private(w: &mut serde_json::Map<String, Value>) {
 /// A pool's figures now, its forecast and its series. `left` and `capacity` are in points of one account's week
 /// (five accounts: 500), rates in points an hour.
 fn pool(accounts: &[&Account], now: i64, since: i64, step: i64) -> Value {
-    let weeks: Vec<&Track> = accounts.iter().filter_map(|a| a.week.as_ref()).collect();
+    let weeks: Vec<&Track> = accounts.iter().filter(|a| !a.overflow).filter_map(|a| a.week.as_ref()).collect();
     let nows: Vec<(f64, Option<i64>)> = weeks.iter().filter_map(|t| t.now(now)).collect();
     let capacity = 100.0 * nows.len() as f64;
     let left: f64 = nows.iter().map(|(p, _)| (100.0 - p).max(0.0)).sum();
@@ -639,12 +671,23 @@ pub async fn current(app: &App, tenant: &str, now: i64) -> anyhow::Result<Value>
     let usage = crate::readings::history(&app.db, tenant, ".usage", since).await?;
     let plans = crate::readings::history(&app.db, tenant, ".signin_age", 0).await?;
     let tokens = crate::readings::history(&app.db, tenant, ".tokens", since).await?;
-    Ok(trend(&usage, &tokens, &plans, &[], now, since))
+    let names = crate::readings::latest(&app.db, tenant, &account_kinds(app, tenant).await?).await?;
+    Ok(trend(&usage, &tokens, &plans, &names, now, since))
+}
+
+/// The kinds that name accounts and say which is the overflow account (`*.signin_age`, `*.overflow`).
+pub async fn account_kinds(app: &App, tenant: &str) -> anyhow::Result<Vec<String>> {
+    Ok(crate::readings::kinds(&app.db, tenant)
+        .await?
+        .into_iter()
+        .filter(|k| k.ends_with(".signin_age") || k.ends_with(".overflow"))
+        .collect())
 }
 
 pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> {
     let t = current(app, tenant, now).await?;
     for (harness, pool) in t["fleets"].as_object().into_iter().flatten() {
+        overflow_events(app, tenant, harness, pool, now).await?;
         let gap = pool["atAvg"]["gapHours"].as_f64().unwrap_or(0.0);
         let dry = !pool["atAvg"].is_null() && gap * HOUR as f64 >= WARN_GAP as f64;
         let key = format!("{tenant}/{harness}");
@@ -677,6 +720,42 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
             }
             _ => {}
         }
+    }
+    Ok(())
+}
+
+/// `usage.overflow` when a pool's overflow account comes into use (every subscription account spent), and
+/// `usage.overflow_ended` when it's held back again: once each per episode, kept in `usage_alerts`.
+async fn overflow_events(app: &App, tenant: &str, harness: &str, pool: &Value, now: i64) -> anyhow::Result<()> {
+    let in_use = pool["overflow"]["inUse"] == true;
+    let key = format!("{tenant}/{harness}/overflow");
+    let since: Option<i64> = sqlx::query_scalar("SELECT since FROM usage_alerts WHERE tenant = ?")
+        .bind(&key)
+        .fetch_optional(&app.db)
+        .await?;
+    let who = pool["overflow"]["email"].as_str().unwrap_or("the overflow account").to_string();
+    match (in_use, since) {
+        (true, None) => {
+            sqlx::query("INSERT OR IGNORE INTO usage_alerts (tenant, since) VALUES (?, ?)")
+                .bind(&key)
+                .bind(now)
+                .execute(&app.db)
+                .await?;
+            let rate = pool["avgCostPerHour"]
+                .as_f64()
+                .map(|c| format!(", about ${c:.2} an hour at the last day's rate"))
+                .unwrap_or_default();
+            let summary = format!(
+                "Every {harness} subscription account is spent: sessions now use {who}, the overflow account, which                  spends extra usage{rate}."
+            );
+            publish(app, tenant, "usage.overflow", harness, now, summary, pool).await;
+        }
+        (false, Some(started)) => {
+            sqlx::query("DELETE FROM usage_alerts WHERE tenant = ?").bind(&key).execute(&app.db).await?;
+            let summary = format!("{who} is held back again: a {harness} subscription account has room.");
+            publish(app, tenant, "usage.overflow_ended", harness, started, summary, pool).await;
+        }
+        _ => {}
     }
     Ok(())
 }

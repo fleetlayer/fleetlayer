@@ -172,8 +172,12 @@ pub struct AccountState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Ms>,
     pub weight: u32,
+    /// Being removed, or held back as the overflow account: rotators neither move to it nor stay on it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_retiring: bool,
+    /// The fleet's overflow account (`overflow.rs`): held back (`isRetiring`) until every other is spent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_overflow: bool,
     pub session_count: usize,
 }
 
@@ -249,6 +253,8 @@ struct St {
     refresh_tried_at: HashMap<String, Ms>,
     /// In the order they were asked for.
     retiring: Vec<String>,
+    /// The overflow account's UUID, and whether the hub has released it (`claude.overflow`).
+    overflow: Option<(String, bool)>,
     settings: Option<Settings>,
     chrome: Chrome,
     /// In the order they registered.
@@ -276,6 +282,16 @@ struct St {
 }
 
 impl St {
+    /// Whether `a` is the fleet's overflow account.
+    fn is_overflow(&self, a: &Account) -> bool {
+        self.overflow.as_ref().is_some_and(|(u, _)| a.account_uuid.as_deref() == Some(u.as_str()))
+    }
+
+    /// Whether `a` is the overflow account and the hub hasn't released it.
+    fn held_back(&self, a: &Account) -> bool {
+        self.is_overflow(a) && self.overflow.as_ref().is_some_and(|(_, released)| !released)
+    }
+
     fn find(&self, id: &str) -> Option<&Account> {
         self.accounts.iter().find(|a| a.id == id)
     }
@@ -498,7 +514,8 @@ impl<D: Deps> Coordinator<D> {
                 holder: st.holders.get(&a.id).cloned(),
                 expires_at: st.expires_at.get(&a.id).copied(),
                 weight: weight_of(a.tier.as_deref()),
-                is_retiring: st.retiring.contains(&a.id),
+                is_retiring: st.retiring.contains(&a.id) || st.held_back(a),
+                is_overflow: st.is_overflow(a),
                 session_count: st.session_count(&a.id),
             })
             .collect();
@@ -1177,6 +1194,17 @@ impl<D: Deps> Coordinator<D> {
     /// this UUID, kept as `put_reading` keeps any: the newest whole reading wins, and one without model weeks keeps
     /// the last ones. An older reading with model weeks the current one lacks gives it them. False when no account
     /// here has that UUID.
+    /// The hub's overflow decision (`claude.overflow`): which account, and whether it's released. Rotators see it held
+    /// back until then.
+    pub fn set_overflow(&self, account_uuid: Option<String>, released: bool) {
+        let mut st = self.st();
+        let new = account_uuid.map(|u| (u, released));
+        if st.overflow != new {
+            st.overflow = new;
+            self.changed(&mut st);
+        }
+    }
+
     pub fn borrow_reading(&self, account_uuid: &str, given: Reading, source: ReadingSource) -> bool {
         let mut st = self.st();
         let Some(id) = Self::id_of_uuid(&st, account_uuid) else {

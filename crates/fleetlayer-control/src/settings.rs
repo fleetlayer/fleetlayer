@@ -69,6 +69,7 @@ struct PauseFile {
     resume_margin: Option<f64>,
     /// `10m`, `90s`, `1h`, or `off`.
     interrupt_after: Option<String>,
+    overflow_spends: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -186,6 +187,9 @@ fn pausing(f: Option<PauseFile>) -> anyhow::Result<crate::pausing::Pausing> {
     p.harnesses = f.harnesses;
     if let Some(fc) = f.forecast {
         p.forecast = fc;
+    }
+    if let Some(o) = f.overflow_spends {
+        p.overflow_spends = o;
     }
     if let Some(m) = f.resume_margin {
         anyhow::ensure!((0.0..=50.0).contains(&m), "usage.pause.resume_margin: {m} isn't 0 to 50 points");

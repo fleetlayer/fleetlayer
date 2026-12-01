@@ -17,6 +17,7 @@ mod claude;
 mod coordinator;
 mod health;
 mod hub;
+mod overflow;
 mod slots;
 mod store;
 

@@ -175,7 +175,25 @@ fn pool_figures(harness: &str, f: &Value, now: i64) -> String {
         .map(|(v, l)| format!(r#"<div class="trend-tile"><b>{}</b><span>{}</span></div>"#, esc(v), esc(l)))
         .collect();
     let forecast = forecast_line(harness, f, now);
-    format!(r#"<div class="trend-tiles">{tiles}</div>{forecast}"#)
+    let overflow = overflow_line(f);
+    format!(r#"<div class="trend-tiles">{tiles}</div>{forecast}{overflow}"#)
+}
+
+/// The overflow account: who it is, and whether sessions are using it now (every subscription account spent).
+fn overflow_line(f: &Value) -> String {
+    let o = &f["overflow"];
+    let Some(who) = o["email"].as_str().or(o["account"].as_str()) else { return String::new() };
+    if o["inUse"] == true {
+        format!(
+            r#"<p class="trend-forecast is-warn">Every subscription is spent: sessions are using {}, the overflow account, which spends extra usage.</p>"#,
+            esc(who)
+        )
+    } else {
+        format!(
+            r#"<p class="trend-forecast">Overflow account: {}, used only once every subscription is spent.</p>"#,
+            esc(who)
+        )
+    }
 }
 
 /// "At the last day's rate, every Claude account runs out in 14 h and the first is back in 2 days: 34 h without,
@@ -339,6 +357,18 @@ mod tests {
         assert_eq!(html.matches("<svg").count(), 3);
         assert!(html.contains(r#"class="t-avg""#));
         assert!(html.contains("<title>"), "hover titles");
+    }
+
+    #[test]
+    fn the_overflow_account_has_its_line() {
+        let mut t = sample();
+        t["fleets"]["claude"]["overflow"] = json!({"account": "u9", "email": "spare@example.com", "inUse": false});
+        assert!(
+            section(Some(&t))
+                .contains("Overflow account: spare@example.com, used only once every subscription is spent.")
+        );
+        t["fleets"]["claude"]["overflow"]["inUse"] = json!(true);
+        assert!(section(Some(&t)).contains("sessions are using spare@example.com, the overflow account"));
     }
 
     #[test]
