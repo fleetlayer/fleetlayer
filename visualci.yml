@@ -5,3 +5,10 @@ threshold:
   "**": 0.1 # browser anti-aliasing
 uploads:
   - path: screenshots
+# Published at https://app.visualci.com/g/docspring/fleetlayer.json for fleetlayer.ai/screenshots/: only the approved
+# shots on main. The iPhone app's go under ios/ (its own group, first); everything at the top is the dashboard's.
+gallery:
+  groups:
+    - name: Web
+      title: The dashboard
+      include: ["*"]
