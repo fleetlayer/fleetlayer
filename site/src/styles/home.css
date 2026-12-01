@@ -791,6 +791,7 @@ main > section {
 .row h2 {
   font-size: var(--text-2xl);
   font-weight: 600;
+  line-height: 1.25;
 }
 .row__copy p {
   margin-top: var(--space-md);
@@ -862,6 +863,7 @@ main > section {
 .p-cta h2 {
   font-size: var(--text-2xl);
   font-weight: 600;
+  line-height: 1.25;
 }
 .p-cta p {
   margin-top: var(--space-xs);
