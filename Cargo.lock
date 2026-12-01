@@ -1719,6 +1719,7 @@ dependencies = [
  "fleetlayer-plugin",
  "fleetlayer-protocol",
  "jiff 1.0.3",
+ "nix 0.32.0",
  "serde",
  "serde_json",
  "tempfile",

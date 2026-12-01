@@ -5,8 +5,8 @@
 //! them; leases will admit work by them.
 //!
 //! Run it on one node per machine. Its config section in `node.yaml` (all optional): `machine` (the name its readings
-//! go by: default the node's machine name, or on a Mac its LocalHostName, which doesn't follow DHCP as its hostname
-//! does), `interval` (seconds between samples, default 15), `publish_every` (seconds between readings when nothing
+//! go by: default the node's machine name, or, on a Mac whose node.yaml names none, its LocalHostName, which doesn't
+//! follow DHCP as its hostname does), `interval` (seconds between samples, default 15), `publish_every` (seconds between readings when nothing
 //! changes, default 60), `boundaries` (default true) and `thresholds`. Grant: `reading.publish`.
 //!
 //! `fleetlayer-capacity sample [--json]` takes one look here and prints it, without a node.
@@ -137,7 +137,12 @@ impl Handler for CapacityHandler {
                         },
                         None => home.join(".local/state/fleetlayer/capacity"),
                     };
-                    let machine = machine_key(config.machine.as_deref(), &node.machine, mac_local_hostname());
+                    let machine = machine_key(
+                        config.machine.as_deref(),
+                        &node.machine,
+                        &hostname_default(),
+                        mac_local_hostname(),
+                    );
                     tokio::spawn(run(peer.clone(), machine, config, state_dir));
                 }
                 let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
@@ -162,12 +167,29 @@ impl Handler for CapacityHandler {
 }
 
 /// Sample until the node goes away, publishing readings and saying how it's doing.
-/// What this machine's readings go by: the configured name, else a Mac's LocalHostName (set by the person, unlike the
-/// hostname DHCP may hand it: "Mac.home" one day, "MacBook-Pro-3" the next, each leaving a stale reading behind), else
-/// the node's machine name. Lower case, as the node's is.
-fn machine_key(configured: Option<&str>, node_machine: &str, local_hostname: Option<String>) -> String {
-    let pick = configured.map(str::to_string).filter(|m| !m.trim().is_empty()).or(local_hostname);
-    pick.map(|m| m.trim().to_lowercase()).unwrap_or_else(|| node_machine.to_string())
+/// What this machine's readings go by: the configured name; else the node's machine name when node.yaml sets one (it
+/// differs from the hostname); else a Mac's LocalHostName (set by the person, unlike the hostname DHCP may hand it:
+/// "Mac.home" one day, "MacBook-Pro-3" the next, each leaving a stale reading behind); else the node's machine name.
+/// Lower case, as the node's is.
+fn machine_key(
+    configured: Option<&str>,
+    node_machine: &str,
+    from_hostname: &str,
+    local_hostname: Option<String>,
+) -> String {
+    if let Some(m) = configured.map(str::trim).filter(|m| !m.is_empty()) {
+        return m.to_lowercase();
+    }
+    if node_machine != from_hostname {
+        return node_machine.to_string();
+    }
+    local_hostname.map(|m| m.trim().to_lowercase()).unwrap_or_else(|| node_machine.to_string())
+}
+
+/// The machine name a node takes from the hostname when node.yaml names none (its first label, lower case).
+fn hostname_default() -> String {
+    let h = nix::unistd::gethostname().ok().and_then(|h| h.into_string().ok()).unwrap_or_default();
+    h.split('.').next().unwrap_or(&h).to_lowercase()
 }
 
 /// `scutil --get LocalHostName` on macOS; None elsewhere, or when it isn't set.
@@ -358,11 +380,13 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     #[test]
     fn a_macs_readings_go_by_a_name_that_doesnt_follow_dhcp() {
-        // Configured wins; a Mac's LocalHostName next; else the node's machine name (sc-8605).
-        assert_eq!(super::machine_key(Some("Studio"), "mac", Some("Nathans-MacBook".into())), "studio");
-        assert_eq!(super::machine_key(None, "mac", Some("Nathans-MacBook".into())), "nathans-macbook");
-        assert_eq!(super::machine_key(None, "pve", None), "pve");
-        assert_eq!(super::machine_key(Some(" "), "pve", None), "pve");
+        // Configured wins; then a machine name node.yaml sets; then a Mac's LocalHostName; else the node's (sc-8605).
+        let mbp = || Some("Nathans-MacBook".into());
+        assert_eq!(super::machine_key(Some("Studio"), "mac", "mac", mbp()), "studio");
+        assert_eq!(super::machine_key(None, "mac", "mac", mbp()), "nathans-macbook", "the hostname's default");
+        assert_eq!(super::machine_key(None, "nathans-mac", "mac", mbp()), "nathans-mac", "node.yaml's own name");
+        assert_eq!(super::machine_key(None, "pve", "pve", None), "pve");
+        assert_eq!(super::machine_key(Some(" "), "pve", "pve", None), "pve");
     }
 
     use super::*;
