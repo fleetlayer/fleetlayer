@@ -1254,3 +1254,30 @@ main > section {
     width: 15rem;
   }
 }
+.row__copy .ways {
+  list-style: none;
+  margin: var(--space-lg) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-md);
+}
+.ways li {
+  display: flex;
+  gap: var(--space-md);
+  align-items: flex-start;
+}
+.ways .glyph {
+  flex: none;
+}
+.ways h3 {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+.ways p {
+  margin: var(--space-2xs) 0 0;
+}
+.row__copy p.ways__note {
+  margin-top: var(--space-lg);
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}

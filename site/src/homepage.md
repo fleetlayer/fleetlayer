@@ -53,8 +53,13 @@ to anyone: email hello@fleetlayer.ai. Android coming soon.
 
 ## Approve from wherever you are
 
-When an agent needs your yes, the request comes to you. Approve it with Touch ID on your Mac, Face ID on your phone, or
-in the dashboard. Your device signs exactly the request it showed you, so an agent can't approve its own request.
+When an agent needs your yes, the request comes to you.
+
+- **On your Mac:** Touch ID, with who's asking and why.
+- **On your phone:** Face ID, in the app's Approvals tab.
+- **In the dashboard:** from any browser you're signed in on.
+
+Your device signs exactly the request it showed you, so an agent can't approve its own request.
 https://fleetlayer.ai/docs/approvals/
 
 ## Safe enough to leave running
