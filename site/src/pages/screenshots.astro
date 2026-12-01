@@ -1,0 +1,187 @@
+---
+// Every screen, light and dark, desktop and phone. The images are VisualCI's public gallery of this repo's project
+// (src/gallery.ts reads its manifest at build time); each URL serves the approved shot on main, so the pictures update
+// without a site deploy, and a new screen appears with the next one. Tabs show only when there's more than one group.
+import Marketing from "../layouts/Marketing.astro";
+import { load, type Size, type Theme } from "../gallery";
+
+const groups = await load();
+const tabs = groups.length > 1;
+const themes: Theme[] = ["light", "dark"];
+const sizeLabel: Record<Size, string> = { desktop: "Desktop", phone: "Phone" };
+---
+
+<Marketing
+  title="Screenshots | Fleetlayer"
+  description="Every screen of Fleetlayer's dashboard, light and dark, on a desktop and on a phone, from its demo fleet."
+  path="/screenshots/">
+  <section class="p-hero">
+    <h1>Screenshots</h1>
+    <p class="lede">
+      Every screen of the dashboard, light and dark, on a desktop and on a phone. They show a demo fleet, and CI takes
+      them again whenever the dashboard changes, so they're always the current version.
+    </p>
+  </section>
+
+  <section class="gallery" data-size="desktop" aria-label="Screenshots">
+    {tabs && (
+      <div class="g-tabs" role="tablist" aria-label="Apps">
+        {groups.map((g, i) => (
+          <button type="button" role="tab" id={`tab-${g.slug}`} aria-controls={`panel-${g.slug}`}
+            aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1}>{g.name}</button>
+        ))}
+      </div>
+    )}
+
+    {groups.map((g, i) => (
+      <div class="g-panel" id={`panel-${g.slug}`} data-sizes={g.sizes.join(" ")}
+        role={tabs ? "tabpanel" : undefined} aria-labelledby={tabs ? `tab-${g.slug}` : undefined} hidden={i > 0}>
+        <div class="g-bar">
+          <h2>{g.title}</h2>
+          <div class="g-controls">
+            <div class="g-seg" role="group" aria-label="Theme">
+              {themes.map((t) => <button type="button" data-set-theme={t} aria-pressed="false">{t === "light" ? "Light" : "Dark"}</button>)}
+            </div>
+            {g.sizes.length > 1 && (
+              <div class="g-seg" role="group" aria-label="Screen size">
+                {g.sizes.map((s) => <button type="button" data-set-size={s} aria-pressed={s === "desktop" ? "true" : "false"}>{sizeLabel[s]}</button>)}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <ul class="g-grid">
+          {g.screens.map((sc) => (
+            <li class="g-card">
+              <button type="button" class="g-thumb" data-open aria-label={`${sc.title}: view full size`}>
+                {(Object.keys(sc.shots) as Size[]).flatMap((s) =>
+                  themes.filter((t) => sc.shots[s]?.[t]).map((t) => {
+                    const img = sc.shots[s]![t]!;
+                    return (
+                      <img class="g-img" data-size={s} data-theme={t} src={img.url} width={img.width} height={img.height}
+                        alt={`${sc.title}, ${sizeLabel[s].toLowerCase()}, ${t}`} loading="lazy" decoding="async" />
+                    );
+                  }),
+                )}
+              </button>
+              <h3>{sc.title}</h3>
+              {sc.caption && <p>{sc.caption}</p>}
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
+
+    <p class="g-credit">
+      Screenshot Gallery Powered by <a href="https://visualci.com">VisualCI.com</a>
+    </p>
+
+    <dialog class="g-box" aria-labelledby="g-box-title">
+      <div class="g-box__bar">
+        <h2 id="g-box-title"></h2>
+        <div class="g-controls">
+          <div class="g-seg" role="group" aria-label="Theme">
+            {themes.map((t) => <button type="button" data-set-theme={t} aria-pressed="false">{t === "light" ? "Light" : "Dark"}</button>)}
+          </div>
+          <div class="g-seg g-box__sizes" role="group" aria-label="Screen size">
+            {(["desktop", "phone"] as Size[]).map((s) => <button type="button" data-set-size={s} aria-pressed={s === "desktop" ? "true" : "false"}>{sizeLabel[s]}</button>)}
+          </div>
+          <button type="button" class="g-icon" data-step="-1" aria-label="Previous screen">‹</button>
+          <button type="button" class="g-icon" data-step="1" aria-label="Next screen">›</button>
+          <button type="button" class="g-icon" data-close aria-label="Close">×</button>
+        </div>
+      </div>
+      <div class="g-box__view"></div>
+    </dialog>
+  </section>
+</Marketing>
+
+<script>
+  // Theme and size are one choice for the whole gallery (and its full-size view); the theme starts as the reader's.
+  const gallery = document.querySelector<HTMLElement>(".gallery")!;
+  const box = gallery.querySelector<HTMLDialogElement>(".g-box")!;
+  const view = box.querySelector<HTMLElement>(".g-box__view")!;
+  let current: HTMLElement | null = null;
+
+  function set(key: "theme" | "size", value: string) {
+    gallery.dataset[key] = value;
+    for (const b of gallery.querySelectorAll<HTMLButtonElement>(`[data-set-${key}]`)) {
+      b.setAttribute("aria-pressed", String(b.dataset[key === "theme" ? "setTheme" : "setSize"] === value));
+    }
+    if (box.open && current) show(current);
+  }
+  set("theme", matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  // On a phone, start with the phone-sized shots.
+  if (matchMedia("(max-width: 47.99rem)").matches) set("size", "phone");
+
+  gallery.addEventListener("click", (e) => {
+    const b = (e.target as Element).closest<HTMLButtonElement>("button");
+    if (!b) return;
+    if (b.dataset.setTheme) set("theme", b.dataset.setTheme);
+    else if (b.dataset.setSize) set("size", b.dataset.setSize);
+    else if (b.hasAttribute("data-open")) open(b.closest<HTMLElement>(".g-card")!);
+    else if (b.dataset.step) step(Number(b.dataset.step));
+    else if (b.hasAttribute("data-close")) box.close();
+  });
+
+  // Tabs: one panel at a time; a panel with one size (the iPhone app) switches the size to it.
+  const tabs = [...gallery.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  function select(tab: HTMLButtonElement) {
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute("aria-controls")!)!.hidden = !on;
+    }
+    const sizes = document.getElementById(tab.getAttribute("aria-controls")!)!.dataset.sizes!.split(" ");
+    if (!sizes.includes(gallery.dataset.size!)) set("size", sizes[0]);
+  }
+  for (const t of tabs) {
+    t.addEventListener("click", () => select(t));
+    t.addEventListener("keydown", (e) => {
+      const i = tabs.indexOf(t) + (e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0);
+      if (i === tabs.indexOf(t)) return;
+      const next = tabs[(i + tabs.length) % tabs.length];
+      next.focus();
+      select(next);
+    });
+  }
+
+  function cards(): HTMLElement[] {
+    return [...gallery.querySelectorAll<HTMLElement>(".g-panel:not([hidden]) .g-card")];
+  }
+  function show(card: HTMLElement) {
+    current = card;
+    box.querySelector("#g-box-title")!.textContent = card.querySelector("h3")!.textContent;
+    const sizes = card.closest<HTMLElement>(".g-panel")!.dataset.sizes!.split(" ");
+    box.querySelector<HTMLElement>(".g-box__sizes")!.hidden = sizes.length < 2;
+    const img = card.querySelector<HTMLImageElement>(
+      `.g-img[data-size="${gallery.dataset.size}"][data-theme="${gallery.dataset.theme}"]`,
+    );
+    view.dataset.size = gallery.dataset.size;
+    view.replaceChildren();
+    if (img) {
+      const big = img.cloneNode() as HTMLImageElement;
+      big.loading = "eager";
+      view.append(big);
+    }
+    view.scrollTop = 0;
+  }
+  function open(card: HTMLElement) {
+    show(card);
+    box.showModal();
+  }
+  function step(by: number) {
+    const list = cards();
+    if (!current || list.length === 0) return;
+    show(list[(list.indexOf(current) + by + list.length) % list.length]);
+  }
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight") step(1);
+    if (e.key === "ArrowLeft") step(-1);
+  });
+  // A click on the dimmed backdrop (outside the dialog's box) closes it.
+  box.addEventListener("click", (e) => {
+    if (e.target === box) box.close();
+  });
+</script>

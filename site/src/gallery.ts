@@ -1,0 +1,109 @@
+// The screenshots on /screenshots/, from VisualCI's public gallery of this repo's project (visualci.yml, `gallery:`):
+// the approved shots on main, each at a stable URL that updates when a change is approved. Read at build time, so the
+// page itself needs nothing from VisualCI but the images. https://visualci.com/docs/gallery/
+//
+// A shot's name says how it pairs: `<screen>-<light|dark>[-<width>]`, under a group's folder (`ios/`) or at the top
+// (the dashboard's, from scripts/screenshots/take.mjs). Light and dark, desktop and phone, are separate shots.
+
+export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
+
+export type Theme = "light" | "dark";
+export type Size = "desktop" | "phone";
+
+export interface Image {
+  url: string;
+  width: number;
+  height: number;
+}
+
+export interface Screen {
+  key: string;
+  title: string;
+  caption?: string;
+  /** shots[size][theme]; a screen may lack some. */
+  shots: Partial<Record<Size, Partial<Record<Theme, Image>>>>;
+}
+
+export interface Group {
+  name: string;
+  title: string;
+  slug: string;
+  sizes: Size[];
+  screens: Screen[];
+}
+
+interface ManifestItem {
+  name: string;
+  url: string;
+  width: number;
+  height: number;
+}
+interface Manifest {
+  groups: { name: string; title?: string; items: ManifestItem[] }[];
+}
+
+// Titles, captions and order for the screens we know; anything new comes after them, under its own name.
+const KNOWN: Record<string, [string, string]> = {
+  overview: ["Overview", "What needs you, every machine with its sessions, and the newest events."],
+  sessions: ["Sessions", "Every running session: waiting on you, working, idle or done, with its latest summary."],
+  machines: ["Machines", "Each machine and its nodes: versions, plugins, problems and the tools it shares."],
+  events: ["Events", "Webhooks, CI results and schedules, and which sessions each one reached."],
+  access: ["Access", "Requests waiting for your approval, and the admin windows that are open."],
+  capacity: ["Capacity", "How much room each machine has, and the queues for shared build servers."],
+  usage: ["Usage", "How fast your agents use each subscription, and when it runs out."],
+};
+const ORDER = Object.keys(KNOWN);
+
+const SHOT = /^(?<screen>.+?)-(?<theme>light|dark)(?:-(?<width>\d+))?$/;
+
+function titled(key: string): string {
+  return key.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+}
+
+export function group(manifest: Manifest): Group[] {
+  return manifest.groups
+    .map((g) => {
+      const screens = new Map<string, Screen>();
+      for (const item of g.items) {
+        const base = item.name.replace(/\.(png|jpe?g|webp)$/, "").split("/").pop()!;
+        const m = SHOT.exec(base);
+        if (!m?.groups) continue; // not a pair we can show
+        const { screen, theme, width } = m.groups;
+        // A phone's screen is under 1000 points wide; a shot with no width is the group's only size (iOS).
+        const size: Size = width && Number(width) >= 1000 ? "desktop" : "phone";
+        const known = KNOWN[screen];
+        const entry =
+          screens.get(screen) ?? { key: screen, title: known?.[0] ?? titled(screen), caption: known?.[1], shots: {} };
+        (entry.shots[size] ??= {})[theme as Theme] = { url: item.url, width: item.width, height: item.height };
+        screens.set(screen, entry);
+      }
+      const rank = (k: string) => (ORDER.includes(k) ? ORDER.indexOf(k) : ORDER.length);
+      const list = [...screens.values()].sort((a, b) => rank(a.key) - rank(b.key) || a.key.localeCompare(b.key));
+      const sizes = (["desktop", "phone"] as Size[]).filter((s) => list.some((sc) => sc.shots[s]));
+      return {
+        name: g.name,
+        title: g.title ?? g.name,
+        slug: g.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+        sizes,
+        screens: list,
+      };
+    })
+    .filter((g) => g.screens.length > 0);
+}
+
+export async function load(): Promise<Group[]> {
+  let last: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(MANIFEST, { signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const groups = group((await res.json()) as Manifest);
+      if (groups.length === 0) throw new Error("no screenshots in it");
+      return groups;
+    } catch (e) {
+      last = e;
+      await new Promise((r) => setTimeout(r, attempt * 2000));
+    }
+  }
+  throw new Error(`The screenshots page reads ${MANIFEST} at build time, and couldn't: ${last}`);
+}
