@@ -488,6 +488,15 @@ as the text and exactly one pill per picture. The node keeps the numbers of the 
 left, and finishes, takes back or withdraws only a box with exactly those (a picture the person dropped in is never
 sent or deleted). Only Claude Code takes pictures so far (`capabilities.say.pictures`).
 
+**Who said it.** In a session on a node the person doesn't own (a team's or a tenant's node, or someone else's
+machine), the control plane puts a first line in front of what they say: `From <display name, else handle> (<where>):
+`, where `<where>` is `the Fleetlayer app` (a device), `a page's chat` (the pages service's `speak` token), or the name
+of the service's token. The name and place are made one line of plain text. The person can't leave the line out, so
+words typed in someone else's session never pass for its owner's, and a "From …:" they type themselves comes after
+theirs. On their own machine it's typed as written. Each line added is recorded per node, and `GET
+/v1/sessions/timeline` marks a `user` item that starts with one: `speaker: {person, name, via, line}`, for the app to
+show the name from data (and leave the line out of the bubble).
+
 **Saying something, as the person.** `POST /v1/sessions/say` types text into a session whose `capabilities` have
 `say` (refused otherwise: the node reads only Claude Code's input box, so it can't check other agents' before Enter)
 and submits it, as the person's own input, with the same empty-input checks as a command: while it's idle, or, in Claude Code, while it

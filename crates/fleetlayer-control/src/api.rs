@@ -1128,7 +1128,7 @@ pub struct PostSay {
     /// most 5 MB, 8 MB together.
     #[serde(default)]
     images: Vec<fleetlayer_protocol::link::SayImage>,
-    /// Which app the person wrote it in. Accepted and ignored: what's said is typed exactly as written.
+    /// Which app the person wrote it in. Accepted and ignored: where it came from is known from the credential.
     #[serde(default)]
     #[allow(dead_code)]
     from: Option<String>,
@@ -1254,11 +1254,22 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
     // In a task of its own: a caller that hangs up mid-say (a phone changing networks, an app sent to the background)
     // drops this request, but the say carries on at the node, so its outcome is still recorded (the audit's "carried
     // out" or "failed", and the message ID's state) and a repeat of the same ID gets it.
+    let via = say_via(&app, &headers).await;
     let (app2, to, text, images) = (app.clone(), s.to.clone(), s.text.clone(), s.images);
     let task = tokio::spawn(async move {
         // The node keeps a message's ID with what a say left in the box: one person's IDs never meet another's.
         let node_id = id.as_ref().map(|id| format!("{person}/{id}"));
-        let done = crate::route::say_as_person(&app2, &tenant, &who, &to, &text, node_id.as_deref(), images).await;
+        let done = crate::route::say_as_person_via(
+            &app2,
+            &tenant,
+            &who,
+            &to,
+            &text,
+            node_id.as_deref(),
+            images,
+            via.as_deref(),
+        )
+        .await;
         if let Some(id) = id
             && let Err(e) = crate::sends::finish(&app2.db, &tenant, &person, &id, &done).await
         {
@@ -1274,6 +1285,17 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
 pub struct PostInterrupt {
     /// `<tab>@<node>`.
     to: String,
+}
+
+/// Where a say was written, for the line naming its speaker: the Fleetlayer app (a device), a page's chat (the pages
+/// service's speak token; its line names the page), or the name of the service's token (the dashboard).
+async fn say_via(app: &App, headers: &HeaderMap) -> Option<String> {
+    if crate::devices::of(app, headers).await.ok().flatten().is_some() {
+        return Some("the Fleetlayer app".into());
+    }
+    let token = bearer(headers)?;
+    let (_, scope, name) = db::token_info(&app.db, token).await.ok().flatten()?;
+    Some(if scope == "speak" { "a page's chat".into() } else { name })
 }
 
 /// The person a `POST /v1/sessions/say`, `interrupt` or `send-now` acts for: the device's owner, or the person a delegate

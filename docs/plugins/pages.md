@@ -145,7 +145,9 @@ From a page: [personal/2026-11-29-signing-qa, index.md line 13, under "Desktop",
 ```
 
 - **Your words are yours to the agent.** They go in through [say](../access-control.md), as the signed-in person, so
-  a change you ask for counts as yours, approvals included. The line is built by the pages service from the file on
+  a change you ask for counts as yours, approvals included. When the agent's machine isn't yours (a page shared
+  with you, a team's agent), your message reaches it as `From <your name> (a page's chat): …`, so it knows who's
+  asking. The line is built by the pages service from the file on
   disk, never by the browser: it finds the selection in the block it came from and writes the file, the lines and the
   heading itself. A selection from a block that's no longer in the file (the page changed since) is refused, and you
   select it again; one it can't find word for word in its block (across a footnote mark, say) is sent with the

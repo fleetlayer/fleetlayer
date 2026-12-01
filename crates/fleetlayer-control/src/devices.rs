@@ -752,7 +752,17 @@ pub async fn get_timeline(
     let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;
-    let items = chunk_items(&chunk)?;
+    let mut items = chunk_items(&chunk)?;
+    // Who said a person's message, when the control plane named them in front of it (`route::speaker_of`).
+    if let Some((_, node)) = crate::route::split_target(&q.to) {
+        for item in items.iter_mut().filter(|i| i["kind"] == "user") {
+            if let Some(text) = item["text"].as_str()
+                && let Some(speaker) = crate::route::speaker_of(&app, DEFAULT_TENANT, node, text).await
+            {
+                item["speaker"] = speaker;
+            }
+        }
+    }
     Ok(Json(json!({
         "sessionId": chunk.session_id,
         "epoch": chunk.epoch,
