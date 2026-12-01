@@ -203,7 +203,10 @@ says "No conversation found with session ID"), the tab it opened closes again an
 own last line.
 
 **What it won't do.** It refuses a tab name a running session already has, a session that's already running, and the
-home folder. Claude Code asks "Do you trust this folder?" every time in the home folder, and the session would wait
+home folder. In herdr it also refuses a tab name that's open at all, even with only a shell left in it, and says which
+tab: herdr can start the agent that ran there again by itself, and a resume beside it would make two copies of one
+session writing one transcript. Close that tab (`herdr tab close <id>`) and resume again. If two copies run anyway,
+the node's health names the session and both places until one is closed. Claude Code asks "Do you trust this folder?" every time in the home folder, and the session would wait
 there with nobody to answer, so start sessions in a project or scratch folder. In any other folder Fleetlayer marks
 that exact folder trusted for Claude Code first.
 

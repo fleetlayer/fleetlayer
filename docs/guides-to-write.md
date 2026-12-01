@@ -1589,3 +1589,9 @@ managers, machines that sleep.
   lines without other leases' IDs, a short `idle:` on light kinds, held-but-idle time counted apart from real waits,
   and a kind's `alert` for when builds really wait. Where it lives: `docs/plugins/leases.md`, the leases skill,
   `docs/guides/shared-build-machines.md`.
+- **An agent that exits leaves its herdr pane, and herdr can start it again.** When a Claude Code session ends but
+  its tab stays (it exited, or something ended the process instead of closing the tab), herdr keeps a shell there and
+  can resume the same session in it by itself, while Fleetlayer resumes it in a new tab: two agents on one
+  transcript. Solved: the herdr plugin refuses a tab name that's already open (start and resume), and the node's
+  health reports one session ID listed in two places. Advice: close sessions by closing their tab (`fleetlayer
+  session close`), never by ending the agent. Written: `docs/guides/day-to-day.md` ("What it won't do").

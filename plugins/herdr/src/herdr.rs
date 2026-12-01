@@ -71,6 +71,32 @@ pub struct TabList {
 struct Tab {
     tab_id: String,
     label: Option<String>,
+    #[serde(default)]
+    pane_count: Option<u32>,
+    #[serde(default)]
+    agent_status: Option<String>,
+}
+
+/// Why a new tab can't take the name `label`: a tab of that name is open already. A resumed session's tab is named
+/// as before, so this is mostly its old tab, left open with a shell after its agent ended, where herdr can start the
+/// agent again by itself, beside the resumed one, both on one transcript (sc-8012). None when the name is free.
+pub fn name_taken(tabs: &TabList, label: &str) -> Option<String> {
+    let t = tabs.tabs.iter().find(|t| t.label.as_deref() == Some(label))?;
+    let what = match (t.agent_status.as_deref(), t.pane_count) {
+        (None | Some("unknown"), Some(1) | None) => "a shell with no agent running".to_string(),
+        (None | Some("unknown"), Some(n)) => format!("{n} panes, no agent running"),
+        (Some(s), _) => format!("an agent there is {s}"),
+    };
+    Some(format!(
+        "a tab named {label} is open in herdr already ({}: {what}). An agent that ran there before can be started \
+         again in it, beside a new one, so close it first (herdr tab close {}) and try again",
+        t.tab_id, t.tab_id
+    ))
+}
+
+/// herdr's tabs.
+pub async fn tabs(herdr: &str) -> anyhow::Result<TabList> {
+    run_json(herdr, &["tab", "list"]).await
 }
 
 /// One agent session as herdr shows it.
@@ -730,6 +756,22 @@ pub async fn prompt(herdr: &str, pane: &str, text: &str) -> Result<(), Failure> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tab_name_already_open_is_named_with_how_to_close_it() {
+        let tabs: super::TabList = serde_json::from_value(serde_json::json!({"tabs": [
+            {"tab_id": "w1:t3", "label": "talira worker 2", "pane_count": 1, "agent_status": "unknown"},
+            {"tab_id": "w1:t4", "label": "review", "pane_count": 1, "agent_status": "idle"},
+            {"tab_id": "w1:t5", "label": "split", "pane_count": 2, "agent_status": "unknown"},
+            {"tab_id": "w1:t6", "label": null}]}))
+        .unwrap();
+        let e = super::name_taken(&tabs, "talira worker 2").unwrap();
+        assert!(e.contains("(w1:t3: a shell with no agent running)"), "{e}");
+        assert!(e.contains("close it first (herdr tab close w1:t3)"), "{e}");
+        assert!(super::name_taken(&tabs, "review").unwrap().contains("an agent there is idle"));
+        assert!(super::name_taken(&tabs, "split").unwrap().contains("2 panes, no agent running"));
+        assert_eq!(super::name_taken(&tabs, "new"), None);
+    }
+
     use super::*;
 
     #[test]

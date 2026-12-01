@@ -43,6 +43,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(crate::commands::problems(node));
     // Says to a session that keep failing for a reason nobody is expected to wait out (`says.rs`).
     problems.extend(node.says.problems());
+    // One agent session running in two places at once (a resume beside a revived copy).
+    problems.extend(node.registry.duplicate_problems());
     // A clean-up of the pictures people sent that failed (`inbox.rs`).
     problems.extend(crate::inbox::problems());
     // A shared browser whose last connection, in the past hour, went around Fleetlayer's bridge.
