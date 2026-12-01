@@ -393,6 +393,31 @@ async fn publish(app: &App, tenant: &str, kind: &str, who: &str, summary: String
     let _ = crate::route::publish(app, tenant, e, "fleetlayer usage check").await;
 }
 
+/// A node dropped messages it held for a paused session (`link/usage_dropped`): said as `usage.dropped`, so nothing
+/// vanishes silently.
+pub async fn dropped(app: &App, tenant: &str, node: &str, d: l::UsageDropped) {
+    let s = crate::db::session_data(&app.db, tenant, node, &d.session_id).await.ok().flatten().unwrap_or(Value::Null);
+    let who = name_of(&s, node, &d.session_id);
+    let why = if d.reason == "ended" { "it ended while paused" } else { "more came than a paused session keeps" };
+    let from = if d.senders.is_empty() { String::new() } else { format!(" (from {})", d.senders.join(", ")) };
+    let summary = format!(
+        "{} message{} held for {who} {} dropped{from}: {why}.",
+        d.count,
+        if d.count == 1 { "" } else { "s" },
+        if d.count == 1 { "was" } else { "were" }
+    );
+    let e = Event {
+        channel: CHANNEL.into(),
+        kind: "usage.dropped".into(),
+        subject: Some(who.clone()),
+        at: jiff::Timestamp::now(),
+        dedupe_key: Some(format!("usage.dropped:{who}:{}", now_ms())),
+        summary,
+        body: json!({"session": who, "count": d.count, "senders": d.senders, "reason": d.reason}),
+    };
+    let _ = crate::route::publish(app, tenant, e, "fleetlayer usage check").await;
+}
+
 /// A node's paused sessions, for `link/usage_paused`.
 pub async fn set_for(app: &App, tenant: &str, node: &str) -> Vec<PausedSession> {
     sqlx::query("SELECT session_id, until, why FROM usage_pauses WHERE tenant = ? AND node = ? ORDER BY session_id")

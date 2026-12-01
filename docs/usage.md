@@ -82,7 +82,8 @@ delivering them:
 
 When the pool recovers, the session gets a notice to carry on, followed by what was held, oldest first. A session
 that ended while paused stays ended, and its held messages go with it. Every pause and carry-on is an event on the
-`usage` channel (`usage.paused`, `usage.resumed`, subject `<tab>@<node>`), and `/v1/fleet` marks each session's
+`usage` channel (`usage.paused`, `usage.resumed`, subject `<tab>@<node>`), and so is every message that was held and
+then dropped, with how many and from whom (`usage.dropped`: the session ended, or more came than it keeps), and `/v1/fleet` marks each session's
 `usageTier` and `pausedForUsage` (`{since, until, why}`).
 
 Change the thresholds in the control plane's `control.yaml`:

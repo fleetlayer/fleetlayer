@@ -179,3 +179,23 @@ async fn a_check_that_stopped_with_sessions_paused_is_a_health_problem() {
     let p = problems(&app.db).await;
     assert!(p[0].contains("last ran 20 minutes ago: 1 paused session won't carry on"), "{p:?}");
 }
+
+#[tokio::test]
+async fn dropped_messages_are_said_on_the_usage_channel() {
+    let app = app().await;
+    session(&app, "w", "worker", "idle").await;
+    let d = l::UsageDropped {
+        session_id: "w".into(),
+        count: 3,
+        senders: vec!["plugin scheduler (server)".into()],
+        reason: "ended".into(),
+    };
+    dropped(&app, "default", "server", d).await;
+    let (kind, summary): (String, String) =
+        sqlx::query_as("SELECT kind, summary FROM events WHERE channel = 'usage'").fetch_one(&app.db).await.unwrap();
+    assert_eq!(kind, "usage.dropped");
+    assert_eq!(
+        summary,
+        "3 messages held for worker@server were dropped (from plugin scheduler (server)): it ended while paused."
+    );
+}

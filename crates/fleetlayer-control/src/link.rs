@@ -1038,6 +1038,13 @@ impl Handler for FromNode {
     async fn notification(&self, _peer: &Peer, method: &str, p: Value) {
         let (db, tenant, node) = (&self.app.db, self.tenant.as_str(), self.node.as_str());
         let r = match method {
+            l::method::USAGE_DROPPED => match serde_json::from_value::<l::UsageDropped>(p) {
+                Ok(d) => {
+                    crate::pausing::dropped(&self.app, tenant, node, d).await;
+                    Ok(())
+                }
+                Err(e) => Err(e.into()),
+            },
             l::method::SESSIONS => match serde_json::from_value::<SessionsPush>(p) {
                 Ok(s) => {
                     let old = db::node_sessions(db, tenant, node).await.unwrap_or_default();

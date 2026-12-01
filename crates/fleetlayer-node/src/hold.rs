@@ -35,6 +35,9 @@ struct State {
     held: BTreeMap<String, Vec<Held>>,
     /// How many were dropped at the cap, per session, to say on release.
     dropped: BTreeMap<String, usize>,
+    /// Who sent the dropped ones, per session.
+    #[serde(default)]
+    dropped_from: BTreeMap<String, Vec<String>>,
 }
 
 /// What a session gets when it carries on: its held messages, oldest first, and how many were dropped.
@@ -43,6 +46,8 @@ pub struct Released {
     pub session_id: String,
     pub held: Vec<Held>,
     pub dropped: usize,
+    /// Who sent the dropped ones.
+    pub dropped_from: Vec<String>,
 }
 
 pub struct Holds {
@@ -90,10 +95,16 @@ impl Holds {
         }
         list.push(Held { deliver, repeat_key, at: jiff::Timestamp::now() });
         let over = list.len().saturating_sub(HELD_MAX);
-        list.drain(..over);
+        let gone: Vec<String> = list.drain(..over).map(|h| h.deliver.from.label).collect();
         let n = list.len();
         if over > 0 {
             *st.dropped.entry(session_id.to_string()).or_default() += over;
+            let from = st.dropped_from.entry(session_id.to_string()).or_default();
+            for g in gone {
+                if !from.contains(&g) {
+                    from.push(g);
+                }
+            }
         }
         self.save(&st);
         n
@@ -109,7 +120,8 @@ impl Holds {
         for id in gone {
             let held = st.held.remove(&id).unwrap_or_default();
             let dropped = st.dropped.remove(&id).unwrap_or(0);
-            out.push(Released { session_id: id, held, dropped });
+            let dropped_from = st.dropped_from.remove(&id).unwrap_or_default();
+            out.push(Released { session_id: id, held, dropped, dropped_from });
         }
         st.paused = new;
         // Held for a session that was never in the set (it was un-paused while this node was away): delivered too.
@@ -117,7 +129,8 @@ impl Holds {
         for id in strays {
             let held = st.held.remove(&id).unwrap_or_default();
             let dropped = st.dropped.remove(&id).unwrap_or(0);
-            out.push(Released { session_id: id, held, dropped });
+            let dropped_from = st.dropped_from.remove(&id).unwrap_or_default();
+            out.push(Released { session_id: id, held, dropped, dropped_from });
         }
         self.save(&st);
         out

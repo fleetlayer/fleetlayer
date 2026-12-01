@@ -129,6 +129,9 @@ pub mod method {
     /// Control plane → node (notification): the whole set of this node's sessions paused for usage, replacing the
     /// last; sent when it changes and when the node links. `UsagePaused`.
     pub const USAGE_PAUSED: &str = "link/usage_paused";
+    /// Node → control plane (notification): messages held for a paused session were dropped (it ended while paused,
+    /// or more than the cap came), so the control plane says so (`usage.dropped`). `UsageDropped`.
+    pub const USAGE_DROPPED: &str = "link/usage_dropped";
     /// Node → control plane: set a session's usage tier, or carry a paused one on by hand (`fleetlayer session tier`,
     /// `fleetlayer session unpause`). `SessionTier` → `SessionTiered`.
     pub const SESSION_TIER: &str = "link/session_tier";
@@ -415,6 +418,18 @@ pub struct PausedSession {
     pub until: Option<String>,
     /// Why, in a line, for the senders of held messages.
     pub why: String,
+}
+
+/// `link/usage_dropped`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDropped {
+    pub session_id: String,
+    pub count: usize,
+    /// Who sent them (their labels), each once.
+    pub senders: Vec<String>,
+    /// `ended` (the session ended while paused) or `cap` (more came than a session keeps).
+    pub reason: String,
 }
 
 /// `link/usage_paused`

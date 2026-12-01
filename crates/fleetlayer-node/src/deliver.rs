@@ -272,12 +272,38 @@ pub fn held(session: &Session, node: &str, p: &fleetlayer_protocol::link::Paused
 
 /// Hand a session that carries on what was held for it, oldest first, after a line saying how many were dropped.
 pub async fn release(node: &Node, r: crate::hold::Released) {
+    // Nothing dropped goes unsaid: the control plane publishes `usage.dropped` with how many and from whom.
+    let tell = |count: usize, mut senders: Vec<String>, reason: &str| {
+        senders.dedup();
+        let d = fleetlayer_protocol::link::UsageDropped {
+            session_id: r.session_id.clone(),
+            count,
+            senders,
+            reason: reason.into(),
+        };
+        serde_json::to_value(d).unwrap_or_default()
+    };
     let Some(session) = node.registry.get(&r.session_id).await else {
-        if !r.held.is_empty() {
-            tracing::info!(session = %r.session_id, held = r.held.len(), "a paused session ended: its held messages are dropped");
+        let count = r.held.len() + r.dropped;
+        if count > 0 {
+            tracing::info!(session = %r.session_id, count, "a paused session ended: its held messages are dropped");
+            let mut senders = r.dropped_from.clone();
+            senders.extend(r.held.iter().map(|h| h.deliver.from.label.clone()));
+            senders.sort();
+            node.link
+                .send_or_hold(fleetlayer_protocol::link::method::USAGE_DROPPED, tell(count, senders, "ended"))
+                .await;
         }
         return;
     };
+    if r.dropped > 0 {
+        node.link
+            .send_or_hold(
+                fleetlayer_protocol::link::method::USAGE_DROPPED,
+                tell(r.dropped, r.dropped_from.clone(), "cap"),
+            )
+            .await;
+    }
     let pass = Hold { pass: true, repeat_key: None };
     if r.dropped > 0 {
         let from = From { label: "Fleetlayer".into(), ..Default::default() };
