@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.23 (1 December 2026)
+
 - **pi sessions read right, show what they've queued, and get Fleetlayer's tools.** A pi session's conversation
   follows the branch it's on (going back to an earlier point no longer mixes in the branch it left), shows where it
   went back and where it was compacted, and now includes pictures, thinking, `!` commands and what pi's extensions
@@ -36,6 +38,22 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Held-but-idle time and capacity alerts.** The `lease.kind` reading counts leases held while their session rests
   (`heldIdle`) apart from real waits (`waits.realHour`), and a kind's `alert: {wait, count, within}` publishes one
   `lease.slow` on the `capacity` channel when real waits pass it, then `lease.ok`.
+
+- **Share a page with a person.** A private page can be opened to one named person of the fleet, the way a document is
+  shared: from the page's Share pane (People, beside Anyone with the link) or by an agent with `fleetlayer pages share
+  <space>/<folder> --with <handle> [--for 7d]` (`unshare`, `shares`). They sign in and read that page, and nothing else
+  in the space. `share` is a new verb of the access policy: people may share what they own, agents when a rule allows
+  it, and Fleetlayer's default `ask:` rules put each agent's share to its person. A share fills only the gap no rule
+  decides (a `deny` or `only` still refuses), lasts while its sharer may still share the page, is kept by the person's
+  ID, and is audited; `fleetlayer-control shares list|remove`, `GET|POST /v1/shares` and `link/pages_share`.
+  ([Shares](access-control.md#shares-one-page-opened-to-one-person))
+- **Sharing a page by link is checked as `share` too, not `write`.** Owners keep it (people may do anything to what
+  they own). Someone who could write a page only through a rule, a team's writer for one, can't share it until a rule
+  allows `share`, and links they made stop within a minute of the upgrade. Add `share` beside `write` in such rules to
+  keep them.
+- **Every session says what started its last turn.** A Claude Code session idle since a node restart got no
+  `meta.turn` at all; it now gets the last one from its transcript. And a start's or resume's first prompt is the
+  starter's turn (`detail: "start"`, a message from the session that started it), not a person typing.
 
 ## v0.4.22 (1 December 2026)
 
@@ -63,21 +81,6 @@ Most releases need only the installer or a node's own update. These need more, o
   The control plane sends pictures only to a session that takes them, not to every node from v0.4.15.
 - **A message from the phone or a page to an agent Fleetlayer can't type into** (anything but Claude Code so far) is
   refused at once with the reason, instead of waiting as busy and never going in.
-- **Share a page with a person.** A private page can be opened to one named person of the fleet, the way a document is
-  shared: from the page's Share pane (People, beside Anyone with the link) or by an agent with `fleetlayer pages share
-  <space>/<folder> --with <handle> [--for 7d]` (`unshare`, `shares`). They sign in and read that page, and nothing else
-  in the space. `share` is a new verb of the access policy: people may share what they own, agents when a rule allows
-  it, and Fleetlayer's default `ask:` rules put each agent's share to its person. A share fills only the gap no rule
-  decides (a `deny` or `only` still refuses), lasts while its sharer may still share the page, is kept by the person's
-  ID, and is audited; `fleetlayer-control shares list|remove`, `GET|POST /v1/shares` and `link/pages_share`.
-  ([Shares](access-control.md#shares-one-page-opened-to-one-person))
-- **Sharing a page by link is checked as `share` too, not `write`.** Owners keep it (people may do anything to what
-  they own). Someone who could write a page only through a rule, a team's writer for one, can't share it until a rule
-  allows `share`, and links they made stop within a minute of the upgrade. Add `share` beside `write` in such rules to
-  keep them.
-- **Every session says what started its last turn.** A Claude Code session idle since a node restart got no
-  `meta.turn` at all; it now gets the last one from its transcript. And a start's or resume's first prompt is the
-  starter's turn (`detail: "start"`, a message from the session that started it), not a person typing.
 
 ## v0.4.21 (1 December 2026)
 
