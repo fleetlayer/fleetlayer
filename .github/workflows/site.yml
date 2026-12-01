@@ -11,6 +11,15 @@ on:
   pull_request:
     paths: ["docs/**", "site/**", "plugins-directory/**", "README.md", ".github/workflows/site.yml"]
   workflow_dispatch:
+  # /screenshots/ reads VisualCI's gallery manifest at build time (site/src/gallery.ts). Rebuild when main's screenshots
+  # are taken, and daily for changes approved later in VisualCI; the images themselves update without a build. A new
+  # workflow that sends screenshots to the gallery (the iPhone app's) joins this list.
+  workflow_run:
+    workflows: [Screenshots]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * *"
 
 permissions:
   contents: read
@@ -21,6 +30,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
