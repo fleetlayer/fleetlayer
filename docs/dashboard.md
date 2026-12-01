@@ -199,6 +199,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | `GET /v1/approvals` | Requests waiting for a person. |
 | `GET /v1/windows` | Windowed roles and recent windows. |
 | `GET /v1/readings` | Every reading's newest value; `?kind=a,b` for some kinds only. With a delegate token and `Fleetlayer-Person`, only readings from nodes that person may `read`, and nothing for someone who isn't a member. |
+| `GET /v1/usage/trend` | Each account's burn rate and forecast and the pool's, with their series ([Usage](usage.md)), for the Usage page, under the same rules as `/v1/readings`. |
 | `GET /v1/tools` | The tools each node shares (names, descriptions, `allow:` patterns, folder names; never paths). |
 | `GET /v1/token` | What its token is (scope) and which tenant it shows. |
 | `GET /v1/links` | Links to services Fleetlayer doesn't run, for Services (`POST /v1/links {name, url, description?}` and `DELETE /v1/links/<name>` for the tenant's admins). |

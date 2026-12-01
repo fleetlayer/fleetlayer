@@ -97,6 +97,7 @@ export const pages = [
   { file: "egress", group: "Reference", label: "Network access", description: "Reference for network access per role: the proxy, DNS, modes, presets, approvals and the commands." },
   { file: "approvals", group: "Reference", label: "Approvals", description: "Approve what your agents ask for from your phone with Face ID, your Mac with Touch ID or the dashboard, and how a device signs exactly the request it showed." },
   { file: "access-control", group: "Reference", label: "Access control", description: "Write the access policy: who may message whom, use which tools and receive which secrets, what needs your approval, and how to test and explain each decision." },
+  { file: "usage", group: "Reference", label: "Usage and forecasts", description: "See how fast your Claude accounts are being used, when they run out against their resets, and get warned before they all run dry." },
   { file: "events", group: "Reference", label: "Events", description: "Reference for events and channels: CI results, alerts, session status and the rest, how sessions and plugins subscribe and catch up, and how a service reads the event log over HTTP." },
   { file: "changelog", group: "Reference", label: "Changelog", description: "What changed in each release, newest first, and the steps to take when you upgrade from an older one." },
   { file: "releasing", group: "Reference", label: "Releases and updates", description: "How releases and self-updates work, how to check a release, and how to sign your own." },

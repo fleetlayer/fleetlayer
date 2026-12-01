@@ -226,6 +226,8 @@ fleetlayer readings claude.token_health claude.usage
 
 Each line is a reading's kind, account, node, time and data. `claude.token_health` with `"ok": true` means that node's
 check passed; `claude.usage` shows the five-hour and seven-day figures, and the hub's polls add each model's own week.
+The control plane keeps their history, so the dashboard and the phone show each account's burn rate and when it runs
+out, and a `usage.forecast` event warns before they all run dry ([Usage](../usage.md)).
 
 For sessions to switch accounts as they fill, install [the many-sessions fork of the Claude account
 rotator](https://github.com/ndbroadbent/claude-account-rotator), version 0.7.7 or later, in Claude Code. Its sessions

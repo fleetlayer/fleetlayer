@@ -1004,7 +1004,7 @@ It's the subscriber itself, `plugin:<name>@<node>`, and gets each event as the e
   guard against mistakes, not a boundary: every process of the node's Unix user can act as any of its plugins. A
   policy rule or grant for `plugin:<name>@<node>` reaches every agent on that node, so a plugin that needs wider event
   access than its agents runs on a node of its own, under its own Unix user.
-- Only the control plane publishes on `session.status` and `access`; a plugin's or a node's event there is refused.
+- Only the control plane publishes on `session.status`, `access` and `usage`; a plugin's or a node's event there is refused.
 
 An event source that can go quiet (a lost connection to the room or mailbox it reads) says so with
 `_fleetlayer.dev/plugin/status` ([section 10](#10-what-plugins-can-ask-the-node)), so the

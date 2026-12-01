@@ -1,0 +1,268 @@
+use super::*;
+
+const T0: i64 = 1_796_000_000_000;
+
+fn reading(node: &str, at: i64, source: &str, week: f64, resets: i64) -> Past {
+    Past {
+        kind: "claude.usage".into(),
+        key: "acct-1".into(),
+        node: node.into(),
+        at,
+        data: json!({"sevenDay": {"pct": week, "resetsAt": iso(resets)}, "source": source}),
+    }
+}
+
+/// An account polled every five minutes, its week rising by `per_hour` from `start`.
+fn steady(key: &str, from: i64, to: i64, start: f64, per_hour: f64, resets: i64) -> Vec<Past> {
+    let mut out = vec![];
+    let mut t = from;
+    while t <= to {
+        let pct = (start + per_hour * (t - from) as f64 / HOUR as f64).floor();
+        let mut r = reading("hub", t, "poll", pct, resets);
+        r.key = key.into();
+        out.push(r);
+        t += 5 * MIN;
+    }
+    out
+}
+
+#[test]
+fn a_steady_burn_gives_its_rate_and_when_it_runs_out() {
+    let now = T0 + 30 * HOUR;
+    let resets = now + 3 * DAY;
+    let rows = steady("a", T0, now, 10.0, 2.0, resets);
+    let t = trend(&rows, &[], &[], now, now - DAY);
+    let w = &t["accounts"][0]["windows"]["sevenDay"];
+    assert_eq!(w["pct"], 70.0);
+    let rate = w["ratePerHour"].as_f64().unwrap();
+    assert!((rate - 2.0).abs() < 0.3, "{rate}");
+    let avg = w["avgPerHour"].as_f64().unwrap();
+    assert!((avg - 2.0).abs() < 0.1, "{avg}");
+    // 30 points left at 2 an hour: about 15 hours, well before the reset in 3 days.
+    let out = ms(w["runsOutAt"].as_str().unwrap()).unwrap();
+    assert!((out - (now + 15 * HOUR)).abs() < 3 * HOUR, "{}", iso(out));
+    assert_eq!(w["beforeReset"], true);
+    assert_eq!(t["accounts"][0]["binding"], "sevenDay");
+    assert!(w.get("_runsOut").is_none(), "private fields stay out of the answer");
+    let series = t["accounts"][0]["series"].as_array().unwrap();
+    assert!(series.len() > 200 && series.len() <= 290, "{}", series.len());
+}
+
+#[test]
+fn polls_win_over_sessions_so_the_series_doesnt_jitter() {
+    let resets = T0 + 3 * DAY;
+    let mut rows = vec![];
+    for i in 0..24 {
+        let t = T0 + i * 5 * MIN;
+        rows.push(reading("hub", t, "poll", 50.0, resets));
+        // A session a minute later that rounds a point higher.
+        rows.push(reading("laptop", t + MIN, "session", 51.0, resets));
+    }
+    rows.sort_by_key(|r| r.at);
+    let refs: Vec<&Past> = rows.iter().collect();
+    let merged = merge(&refs);
+    assert!(merged.iter().all(|p| p.windows["sevenDay"].0 == 50.0));
+    // Without a poll in the last 15 minutes, the newest reading counts.
+    let late = reading("laptop", T0 + 3 * HOUR, "session", 52.0, resets);
+    let mut more = refs.clone();
+    more.push(&late);
+    assert_eq!(merge(&more).last().unwrap().windows["sevenDay"].0, 52.0);
+}
+
+#[test]
+fn a_reset_or_a_bigger_plan_starts_the_slope_again() {
+    let reset = T0 + 10 * HOUR;
+    // Climbing fast until the reset, then slowly in the new week.
+    let mut rows = steady("a", T0, reset - 5 * MIN, 20.0, 5.0, reset);
+    rows.extend(steady("a", reset, reset + 4 * HOUR, 0.0, 1.0, reset + WEEK));
+    let now = reset + 4 * HOUR;
+    let t = trend(&rows, &[], &[], now, now - DAY);
+    let avg = t["accounts"][0]["windows"]["sevenDay"]["avgPerHour"].as_f64().unwrap();
+    assert!(avg < 1.5, "the old week's climb isn't in the new week's average: {avg}");
+
+    // A plan change: the figure drops from 80 to 40 with the same reset (100% now means more).
+    let resets = T0 + 5 * DAY;
+    let mut rows = steady("a", T0, T0 + 5 * HOUR, 70.0, 2.0, resets);
+    rows.extend(steady("a", T0 + 5 * HOUR + 5 * MIN, T0 + 8 * HOUR, 40.0, 1.0, resets));
+    let plans = vec![
+        Past {
+            kind: "claude.signin_age".into(),
+            key: "a".into(),
+            node: "hub".into(),
+            at: T0,
+            data: json!({"tier": "max_5x"}),
+        },
+        Past {
+            kind: "claude.signin_age".into(),
+            key: "a".into(),
+            node: "hub".into(),
+            at: T0 + 5 * HOUR + MIN,
+            data: json!({"tier": "max_20x"}),
+        },
+    ];
+    let now = T0 + 8 * HOUR;
+    let t = trend(&rows, &plans, &[], now, now - DAY);
+    let a = &t["accounts"][0];
+    let avg = a["windows"]["sevenDay"]["avgPerHour"].as_f64().unwrap();
+    assert!((avg - 1.0).abs() < 0.3, "{avg}");
+    assert_eq!(a["plans"].as_array().unwrap().len(), 2);
+    assert_eq!(a["plans"][1]["tier"], "max_20x");
+}
+
+#[test]
+fn a_passed_reset_counts_as_empty_until_the_next_reading() {
+    let resets = T0 + HOUR;
+    let rows = steady("a", T0, T0 + 50 * MIN, 95.0, 1.0, resets);
+    let now = T0 + 2 * HOUR;
+    let t = trend(&rows, &[], &[], now, now - DAY);
+    let w = &t["accounts"][0]["windows"]["sevenDay"];
+    assert_eq!(w["pct"], 0.0);
+    assert_eq!(ms(w["resetsAt"].as_str().unwrap()), Some(resets + WEEK));
+    assert!(w["ratePerHour"].is_null());
+}
+
+#[test]
+fn the_pool_runs_dry_and_comes_back_at_the_first_reset() {
+    // Two accounts, 10 and 30 points left; they burn 2 points an hour between them.
+    let accounts = [(90.0, Some(T0 + 50 * HOUR)), (70.0, Some(T0 + 60 * HOUR))];
+    let (dry_at, back) = dry(&accounts, 2.0, T0).unwrap();
+    assert!((dry_at - (T0 + 20 * HOUR)).abs() <= STEP, "{}", iso(dry_at));
+    assert_eq!(back, T0 + 50 * HOUR);
+    // Slower, it lasts until the first reset tops it up, and on to the horizon.
+    assert_eq!(dry(&accounts, 0.5, T0), None);
+    // The account resetting first is used first: its points would be lost at the reset anyway.
+    let accounts = [(50.0, Some(T0 + 10 * HOUR)), (90.0, Some(T0 + 100 * HOUR))];
+    // 60 left, 4 an hour: 15 hours, but the first account's 50 are back at 10 hours. After the reset: 100 + whatever
+    // of the second's 10 is left, so it lasts well past 15 hours.
+    let (dry_at, _) = dry(&accounts, 4.0, T0).unwrap();
+    assert!(dry_at > T0 + 25 * HOUR, "{}", iso(dry_at));
+}
+
+#[test]
+fn the_pool_forecast_and_series_add_up_the_accounts() {
+    let now = T0 + 30 * HOUR;
+    let mut rows = steady("a", T0, now, 40.0, 1.0, now + 2 * DAY);
+    rows.extend(steady("b", T0, now, 50.0, 1.5, now + 3 * DAY));
+    let names = vec![
+        json!({"kind": "claude.signin_age", "key": "a", "node": "hub", "at": iso(now), "data": {"email": "a@x", "number": 2}}),
+        json!({"kind": "claude.signin_age", "key": "b", "node": "hub", "at": iso(now), "data": {"email": "b@x", "number": 1}}),
+    ];
+    let t = trend(&rows, &[], &names, now, now - DAY);
+    assert_eq!(t["accounts"][0]["key"], "b", "in the hub's order");
+    assert_eq!(t["accounts"][0]["email"], "b@x");
+    let f = &t["fleets"]["claude"];
+    assert_eq!(f["capacity"], 200.0);
+    // a: 70 used, b: 95 used.
+    assert_eq!(f["left"], 35.0);
+    let avg = f["avgPerHour"].as_f64().unwrap();
+    assert!((avg - 2.5).abs() < 0.2, "{avg}");
+    assert!(!f["atAvg"].is_null(), "35 points at 2.5 an hour run out long before the first reset in 2 days");
+    let gap = f["atAvg"]["gapHours"].as_f64().unwrap();
+    assert!(gap > 30.0 && gap < 36.0, "{gap}");
+    let last = f["series"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["left"], 35.0);
+    assert_eq!(last["accounts"], 2);
+}
+
+#[tokio::test]
+async fn the_warning_goes_out_once_and_the_all_clear_after() {
+    let app = App {
+        db: crate::db::open_memory().await.unwrap(),
+        links: Default::default(),
+        hook_limits: Default::default(),
+        admin_token_hash: None,
+        streams: Default::default(),
+        authz: Default::default(),
+        audit: crate::audit::Audit::new(None),
+    };
+    let now = crate::db::now_ms();
+    for r in steady("a", now - 30 * HOUR, now, 20.0, 2.5, now + 3 * DAY) {
+        crate::readings::publish(
+            &app,
+            "default",
+            "hub",
+            vec![json!({"kind": r.kind, "key": r.key, "at": iso(r.at), "data": r.data})],
+        )
+        .await
+        .unwrap();
+    }
+    let kinds = |app: &App| {
+        let db = app.db.clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT kind FROM events WHERE channel = 'usage' ORDER BY id")
+                .fetch_all(&db)
+                .await
+                .unwrap()
+        }
+    };
+    check_now(&app, "default", now).await.unwrap();
+    check_now(&app, "default", now + MIN).await.unwrap();
+    assert_eq!(kinds(&app).await, vec!["usage.forecast"]);
+    // The account resets early (a bigger plan, say): plenty left again.
+    crate::readings::publish(
+        &app,
+        "default",
+        "hub",
+        vec![json!({"kind": "claude.usage", "key": "a", "at": iso(now + 2 * MIN),
+            "data": {"sevenDay": {"pct": 1.0, "resetsAt": iso(now + 7 * DAY)}, "source": "poll"}})],
+    )
+    .await
+    .unwrap();
+    check_now(&app, "default", now + 3 * MIN).await.unwrap();
+    assert_eq!(kinds(&app).await, vec!["usage.forecast", "usage.ok"]);
+}
+
+#[tokio::test]
+async fn the_history_keeps_a_reading_every_five_minutes_and_every_change() {
+    let db = crate::db::open_memory().await.unwrap();
+    let data = |pct: f64, at: i64| json!({"sevenDay": {"pct": pct}, "at": at, "source": "poll"});
+    let put = |at: i64, pct: f64| {
+        let db = db.clone();
+        async move {
+            crate::readings::remember_for_test(&db, "claude.usage", at, &data(pct, at)).await;
+        }
+    };
+    put(T0, 10.0).await;
+    put(T0 + MIN, 10.0).await; // same, too soon: skipped
+    put(T0 + 2 * MIN, 11.0).await; // changed: kept
+    put(T0 + 7 * MIN + 1, 11.0).await; // five minutes on: kept
+    let rows = crate::readings::history(&db, "default", ".usage", 0).await.unwrap();
+    assert_eq!(rows.iter().map(|r| r.at - T0).collect::<Vec<_>>(), vec![0, 2 * MIN, 7 * MIN + 1]);
+    // A plan only when it changes.
+    for (i, tier) in ["max_5x", "max_5x", "max_20x"].iter().enumerate() {
+        crate::readings::remember_for_test(
+            &db,
+            "claude.signin_age",
+            T0 + i as i64 * HOUR,
+            &json!({"tier": tier, "daysLeft": i}),
+        )
+        .await;
+    }
+    let plans = crate::readings::history(&db, "default", ".signin_age", 0).await.unwrap();
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[0].data, json!({"tier": "max_5x"}));
+}
+
+#[test]
+fn another_harness_names_its_accounts_and_plans_in_its_usage_readings() {
+    let now = T0 + 6 * HOUR;
+    let resets = now + 3 * DAY;
+    let mut rows = vec![];
+    for (i, (pct, tier)) in [(60.0, "plus"), (61.0, "plus"), (20.0, "pro"), (21.0, "pro")].iter().enumerate() {
+        rows.push(Past {
+            kind: "codex.usage".into(),
+            key: "acct-c".into(),
+            node: "laptop".into(),
+            at: T0 + i as i64 * HOUR,
+            data: json!({"sevenDay": {"pct": pct, "resetsAt": iso(resets)}, "source": "session", "email": "c@x", "tier": tier}),
+        });
+    }
+    let t = trend(&rows, &[], &[], now, now - DAY);
+    let a = &t["accounts"][0];
+    assert_eq!(a["kind"], "codex");
+    assert_eq!(a["email"], "c@x");
+    assert_eq!(a["tier"], "pro");
+    assert_eq!(a["plans"].as_array().unwrap().len(), 2);
+    assert!(t["fleets"]["codex"].is_object());
+    assert!(t["fleets"].get("claude").is_none());
+}

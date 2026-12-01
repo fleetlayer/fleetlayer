@@ -166,6 +166,9 @@ fleetlayer unsubscribe infrastructure-alerts
 - **Other sessions' status** is a channel: `session.status` has an event each time a session starts working (with
   what started it: a person, a message, a scheduler entry or nothing seen), goes idle or done, gets blocked on a
   prompt, or goes away. The subject is `<tab>@<node>`.
+- **Usage running low** is a channel: `usage` has `usage.forecast` when the last day's rate would run every Claude
+  account (subject `claude`) dry before the first one resets, with when and for how long, and `usage.ok` when that's
+  no longer so. A session that runs optional work can subscribe and wind down on it.
 
 ## Webhook endpoints: what a sender's deliveries become
 

@@ -461,7 +461,13 @@ pub async fn get_readings(
         None => crate::readings::kinds(&app.db, DEFAULT_TENANT).await.map_err(internal)?,
     };
     let readings = crate::readings::latest(&app.db, DEFAULT_TENANT, &kinds).await.map_err(internal)?;
-    let readings = match reading_viewer(&app, &headers).await.map_err(internal)? {
+    let readings = visible(&app, &headers, readings).await.map_err(internal)?;
+    Ok(Json(json!({"readings": readings})))
+}
+
+/// Of `readings` (each with its source `node` and `kind`), the ones the request's viewer may see.
+async fn visible(app: &App, headers: &HeaderMap, readings: Vec<Value>) -> anyhow::Result<Vec<Value>> {
+    Ok(match reading_viewer(app, headers).await? {
         Viewer::Token => readings,
         // A delegate token on its own is the dashboard's shared view, shown to everyone signed in: never money.
         Viewer::Shared => {
@@ -478,7 +484,7 @@ pub async fn get_readings(
                     Some(ok) => *ok,
                     None => {
                         let ok = !node.is_empty()
-                            && crate::authz::may_read(&app, DEFAULT_TENANT, &who, &format!("-@{node}")).await;
+                            && crate::authz::may_read(app, DEFAULT_TENANT, &who, &format!("-@{node}")).await;
                         may.insert(node, ok);
                         ok
                     }
@@ -489,8 +495,72 @@ pub async fn get_readings(
             }
             out
         }
+    })
+}
+
+#[derive(serde::Deserialize)]
+pub struct TrendQuery {
+    /// How far back the series go: `7d`, `24h`, `30d` (7 days when absent; 400 days at most).
+    since: Option<String>,
+}
+
+/// `GET /v1/usage/trend?since=7d`: each account's usage now with its burn rate and when it runs out, each harness's
+/// pool of accounts with its forecast, and their series over time (`crate::usage`), from the sources the viewer may
+/// read.
+pub async fn get_usage_trend(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(q): Query<TrendQuery>,
+) -> ApiResult {
+    if crate::devices::of(&app, &headers).await?.is_none() {
+        guard(&app, &headers).await?;
+    }
+    let span = match q.since.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => 7 * 24,
+        Some(s) => {
+            let bad = || (StatusCode::BAD_REQUEST, format!("since: {s} isn't like 7d or 24h"));
+            let (n, hours) = match (s.strip_suffix('d'), s.strip_suffix('h')) {
+                (Some(n), _) => (n, 24),
+                (_, Some(n)) => (n, 1),
+                _ => return Err(bad()),
+            };
+            n.parse::<i64>().map_err(|_| bad())?.saturating_mul(hours)
+        }
+    }
+    .clamp(1, 400 * 24);
+    let now = db::now_ms();
+    let since = now - span * 3600 * 1000;
+    // A day before the series start, for the running average at their start.
+    let usage = crate::readings::history(&app.db, DEFAULT_TENANT, ".usage", since - 25 * 3600 * 1000)
+        .await
+        .map_err(internal)?;
+    let plans = crate::readings::history(&app.db, DEFAULT_TENANT, ".signin_age", 0).await.map_err(internal)?;
+    let as_value =
+        |p: crate::readings::Past| json!({"kind": p.kind, "key": p.key, "node": p.node, "at": p.at, "data": p.data});
+    let usage: Vec<Value> =
+        visible(&app, &headers, usage.into_iter().map(as_value).collect()).await.map_err(internal)?;
+    let plans: Vec<Value> =
+        visible(&app, &headers, plans.into_iter().map(as_value).collect()).await.map_err(internal)?;
+    let back = |v: Vec<Value>| -> Vec<crate::readings::Past> {
+        v.into_iter()
+            .map(|r| crate::readings::Past {
+                kind: r["kind"].as_str().unwrap_or_default().into(),
+                key: r["key"].as_str().unwrap_or_default().into(),
+                node: r["node"].as_str().unwrap_or_default().into(),
+                at: r["at"].as_i64().unwrap_or(0),
+                data: r["data"].clone(),
+            })
+            .collect()
     };
-    Ok(Json(json!({"readings": readings})))
+    let kinds: Vec<String> = crate::readings::kinds(&app.db, DEFAULT_TENANT)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .filter(|k| k.ends_with(".signin_age"))
+        .collect();
+    let names = crate::readings::latest(&app.db, DEFAULT_TENANT, &kinds).await.map_err(internal)?;
+    let names = visible(&app, &headers, names).await.map_err(internal)?;
+    Ok(Json(crate::usage::trend(&back(usage), &back(plans), &names, now, since)))
 }
 
 /// Whose eyes readings are for: a token's (the admin token, a read token: all of them), a delegate token on its own

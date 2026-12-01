@@ -368,6 +368,9 @@ pub async fn prune_events(app: Arc<App>) {
         if let Err(e) = crate::parents::prune(&app.db).await {
             tracing::warn!("pruning old session parents: {e}");
         }
+        if let Err(e) = crate::readings::prune_history(&app.db).await {
+            tracing::warn!("thinning the readings' history: {e}");
+        }
         tokio::time::sleep(Duration::from_secs(3600)).await;
     }
 }

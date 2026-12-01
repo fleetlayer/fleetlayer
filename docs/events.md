@@ -192,6 +192,13 @@ can't see otherwise), and for `working` the turn:
 Programs that show the fleet live (a deck's overseer, a dashboard) read them from the feed below with
 `channel=session.status`, instead of reading `/v1/fleet` over and over.
 
+## Usage forecasts: `usage`
+
+The control plane publishes `usage.forecast` on the `usage` channel when the last day's rate would run every account
+of a harness dry before the first one resets, and `usage.ok` when that's no longer so, once each per episode. The
+subject is the harness (`claude`). Only the control plane publishes on `usage`, as on `session.status` and `access`.
+[Usage](usage.md) has the figures in its body.
+
 ## Reading events from a service
 
 A program that isn't a session (a deck, a dashboard, a bridge to another chat) reads the event log over HTTP with a
@@ -220,7 +227,7 @@ GET /v1/events?after=4182&channel=alerts,ci&wait=30
 - Events are kept 30 days (`event_days:` in `control.yaml`), `session.status` seven at most. A cursor older than
   that just starts at the oldest event still kept. A `dedupeKey` is remembered as long as its event is kept: a
   source that repeats an event after that publishes it again.
-- Only the control plane publishes on `session.status` and `access`: an event there from a node, a plugin or a
+- Only the control plane publishes on `session.status`, `access` and `usage`: an event there from a node, a plugin or a
   webhook endpoint is refused.
 
 Without `after`, `GET /v1/events` answers the newest hundred events without their bodies, with where each was

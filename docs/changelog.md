@@ -27,7 +27,11 @@ Most releases need only the installer or a node's own update. These need more, o
   `kind` (`shell`, `edit`, `read`, `search`, `web`, `agent`, `other`) with the command, file or address it acts on, and
   an MCP tool its server, whatever the harness calls the tool. Apps read the kind instead of matching names like
   `Bash` or `exec_command`.
-
+- **Burn rate and forecasts for your Claude accounts.** The control plane keeps a history of every account's usage
+  (five-minute detail for 14 days, hourly for 400) and works out each account's burn rate, when each window runs out
+  against its reset, and when all your accounts run dry together and for how long. `GET /v1/usage/trend` serves it;
+  a `usage.forecast` event on the `usage` channel warns once when the last day's rate would run them all dry before
+  they're topped up, and `usage.ok` follows when that's no longer so ([Usage](usage.md)).
 - **Stop a Codex turn from anywhere.** Stop (and `fleetlayer session interrupt`) stops a Codex session's running turn
   through Codex's own daemon instead of pressing Esc in its pane, so it works for a Codex session no tab is known to
   show too.

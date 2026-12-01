@@ -38,10 +38,16 @@ pub async fn publish(app: &App, tenant: &str, node: &str, readings: Vec<Value>) 
         .bind(r["data"].to_string())
         .execute(&app.db)
         .await?;
+        if let Err(e) = remember(&app.db, tenant, &kind, &key, node, at.as_millisecond(), &r["data"]).await {
+            tracing::warn!("keeping a {kind} reading's history: {e}");
+        }
         stored.push(r);
     }
     if stored.is_empty() {
         return Ok(());
+    }
+    if stored.iter().any(|r| r["kind"].as_str().is_some_and(|k| k.ends_with(".usage"))) {
+        crate::usage::check(app, tenant).await;
     }
     // Pass them on to subscribed nodes that may read this node.
     let subs: Vec<((String, String), Vec<String>)> =
@@ -63,6 +69,124 @@ pub async fn publish(app: &App, tenant: &str, node: &str, readings: Vec<Value>) 
         }
     }
     Ok(())
+}
+
+/// How often a usage reading that hasn't changed goes into the history.
+const HISTORY_EVERY_MS: i64 = 5 * 60 * 1000;
+
+/// What of a reading goes into the history (`reading_history`), if anything: a usage reading (`*.usage`) whole, an
+/// account's plan (`*.signin_age`'s `tier`) alone.
+fn for_history(kind: &str, data: &Value) -> Option<Value> {
+    if kind.ends_with(".usage") {
+        return Some(data.clone());
+    }
+    if kind.ends_with(".signin_age") {
+        return data["tier"].as_str().map(|t| json!({"tier": t}));
+    }
+    None
+}
+
+/// The figures that matter for a usage reading's history, without when or where it was read.
+fn figures(v: &Value) -> Value {
+    json!({"fiveHour": v["fiveHour"], "sevenDay": v["sevenDay"], "models": v["models"], "tier": v["tier"]})
+}
+
+/// Add a reading to the history: a usage reading at most every five minutes unless a figure changed, a plan only when
+/// it changed.
+async fn remember(
+    db: &Db,
+    tenant: &str,
+    kind: &str,
+    key: &str,
+    node: &str,
+    at: i64,
+    data: &Value,
+) -> anyhow::Result<()> {
+    let Some(data) = for_history(kind, data) else { return Ok(()) };
+    let last = sqlx::query(
+        "SELECT at, data FROM reading_history WHERE tenant = ? AND kind = ? AND key = ? AND node = ? ORDER BY at DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(kind)
+    .bind(key)
+    .bind(node)
+    .fetch_optional(db)
+    .await?;
+    if let Some(row) = last {
+        let (last_at, last_data): (i64, String) = (row.get(0), row.get(1));
+        let last_data: Value = serde_json::from_str(&last_data).unwrap_or(Value::Null);
+        let changed = figures(&last_data) != figures(&data);
+        let plan = !kind.ends_with(".usage");
+        if at <= last_at || (!changed && (plan || at - last_at < HISTORY_EVERY_MS)) {
+            return Ok(());
+        }
+    }
+    sqlx::query("INSERT OR IGNORE INTO reading_history (tenant, kind, key, node, at, data) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(tenant)
+        .bind(kind)
+        .bind(key)
+        .bind(node)
+        .bind(at)
+        .bind(data.to_string())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub async fn remember_for_test(db: &Db, kind: &str, at: i64, data: &Value) {
+    remember(db, "default", kind, "acct", "hub", at, data).await.unwrap();
+}
+
+/// One reading from the history: `{kind, key, node, at (ms), data}`.
+#[derive(Debug, Clone)]
+pub struct Past {
+    pub kind: String,
+    pub key: String,
+    pub node: String,
+    pub at: i64,
+    pub data: Value,
+}
+
+/// The history of the kinds ending in `suffix` (`.usage`, `.signin_age`) since `since` (ms), oldest first.
+pub async fn history(db: &Db, tenant: &str, suffix: &str, since: i64) -> anyhow::Result<Vec<Past>> {
+    let rows = sqlx::query(
+        "SELECT kind, key, node, at, data FROM reading_history WHERE tenant = ? AND kind LIKE ? AND at >= ? ORDER BY at",
+    )
+    .bind(tenant)
+    .bind(format!("%{suffix}"))
+    .bind(since)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Past {
+            kind: r.get(0),
+            key: r.get(1),
+            node: r.get(2),
+            at: r.get(3),
+            data: serde_json::from_str(&r.get::<String, _>(4)).unwrap_or(Value::Null),
+        })
+        .collect())
+}
+
+/// Detail is kept this long, then thinned to the first reading of each hour.
+const HISTORY_DETAIL_MS: i64 = 14 * 24 * 3600 * 1000;
+/// Then deleted after this long.
+const HISTORY_KEEP_MS: i64 = 400 * 24 * 3600 * 1000;
+
+/// Thin and delete old history (`HISTORY_DETAIL_MS`, `HISTORY_KEEP_MS`). Answers how many rows went.
+pub async fn prune_history(db: &Db) -> anyhow::Result<u64> {
+    let now = crate::db::now_ms();
+    let gone = sqlx::query("DELETE FROM reading_history WHERE at < ?").bind(now - HISTORY_KEEP_MS).execute(db).await?;
+    let thinned = sqlx::query(
+        "DELETE FROM reading_history WHERE at < ?1 AND rowid NOT IN (
+           SELECT MIN(rowid) FROM reading_history WHERE at < ?1 GROUP BY tenant, kind, key, node, at / 3600000)",
+    )
+    .bind(now - HISTORY_DETAIL_MS)
+    .execute(db)
+    .await?;
+    Ok(gone.rows_affected() + thinned.rows_affected())
 }
 
 /// The newest reading of each key and source node, for the given kinds.

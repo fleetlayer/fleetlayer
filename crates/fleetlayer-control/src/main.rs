@@ -37,6 +37,7 @@ mod status;
 mod stepup;
 mod streams;
 mod summaries;
+mod usage;
 mod watches;
 mod windows;
 
@@ -1761,6 +1762,7 @@ async fn serve(
         .route("/v1/links", get(api::get_links).post(api::post_link))
         .route("/v1/links/{name}", axum::routing::delete(api::delete_link))
         .route("/v1/readings", get(api::get_readings))
+        .route("/v1/usage/trend", get(api::get_usage_trend))
         .route("/v1/tools", get(api::get_tools))
         .route("/v1/approvals", get(api::get_approvals))
         .route("/v1/audit/verify", get(api::get_audit_verify))

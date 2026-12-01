@@ -207,6 +207,9 @@ impl Flow {
     }
 }
 
+/// How often the hub reads each account's plan again.
+const TIER_EVERY: Duration = Duration::from_secs(6 * 3600);
+
 pub struct Hub {
     cfg: HubConfig,
     store: Mutex<Store>,
@@ -216,6 +219,8 @@ pub struct Hub {
     sessions: Mutex<HashMap<String, (Instant, Option<fleetlayer_oidc::Person>)>>,
     failures: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
     polled: Mutex<HashMap<u32, Polled>>,
+    /// When each account's plan was last read from its profile, so a plan change shows within `TIER_EVERY`.
+    tiers_checked: Mutex<HashMap<u32, Instant>>,
     login: Option<String>,
     oidc: Option<fleetlayer_oidc::Oidc>,
 }
@@ -457,6 +462,7 @@ impl Hub {
             sessions: Mutex::default(),
             failures: Mutex::default(),
             polled: Mutex::default(),
+            tiers_checked: Mutex::default(),
             login,
             oidc,
         }))
@@ -1005,6 +1011,36 @@ impl Hub {
                     problems.push(format!("account {slot}: the usage endpoint answered {status}"))
                 }
             }
+        }
+        // Each account's plan, every few hours: a bigger plan changes what its 100% means, and the usage history marks it.
+        let due: Vec<u32> = {
+            let checked = self.tiers_checked.lock().await;
+            self.store
+                .lock()
+                .await
+                .accounts
+                .iter()
+                .filter(|(slot, a)| {
+                    a.signed_in_at.is_some()
+                        && !sign_in_needed.contains_key(*slot)
+                        && checked.get(*slot).is_none_or(|t| t.elapsed() >= TIER_EVERY)
+                })
+                .map(|(slot, _)| *slot)
+                .collect()
+        };
+        for slot in due {
+            self.tiers_checked.lock().await.insert(slot, Instant::now());
+            let Some(tier) = self.identify(slot).await.and_then(|w| w.tier) else { continue };
+            let mut store = self.store.lock().await;
+            let Some(a) = store.accounts.get_mut(&slot) else { continue };
+            if a.tier.as_deref() == Some(tier.as_str()) {
+                continue;
+            }
+            tracing::info!(slot, from = ?a.tier, to = %tier, "an account's plan changed");
+            a.tier = Some(tier);
+            let snapshot = store.clone();
+            drop(store);
+            let _ = self.save(&snapshot).await;
         }
         // Accounts signed in before the hub kept their organization: from the stored sign-in's profile, once.
         let unknown: Vec<u32> = self

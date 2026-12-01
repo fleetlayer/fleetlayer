@@ -31,6 +31,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 ## Accounts and shared tools
 
 - [Your own Claude accounts on every machine, with each account's usage](guides/claude-accounts.md)
+- [Each account's burn rate, when it runs out, and a warning before they all run dry](usage.md)
 - [Your signed-in browser, for agents on any machine](guides/browser.md)
 - [Your Mac's screenshots and downloads, for agents anywhere](guides/shared-folders.md)
 - [Approved commands that run on another machine](guides/shared-commands.md)

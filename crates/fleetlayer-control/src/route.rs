@@ -1117,7 +1117,7 @@ pub fn render_event(e: &Event, source: &str) -> String {
 
 /// Channels only the control plane publishes on: what a session's status is (`session.status`) and what access control
 /// decided (`access`). A node, a plugin or a webhook that publishes there could forge them.
-pub const OWN_CHANNELS: &[&str] = &[crate::status::CHANNEL, "access"];
+pub const OWN_CHANNELS: &[&str] = &[crate::status::CHANNEL, "access", crate::usage::CHANNEL];
 
 /// Refuse an event from outside the control plane on one of its own channels.
 pub fn outside_publish_allowed(channel: &str) -> Result<(), RpcError> {
