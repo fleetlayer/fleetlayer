@@ -11,7 +11,8 @@ Each request reaches you wherever you are, with everything you need to decide:
 You answer in whichever place you see it first:
 
 - **On your phone:** the Fleetlayer app's Approvals tab. Approve with Face ID, or refuse.
-- **On your Mac:** a window opens with the request, and Touch ID approves it.
+- **On your Mac:** a window opens with the request, ready for your fingerprint. Touch to approve ("Touch ID to
+  approve"), or press Refuse.
 - **In the dashboard:** the Access page, from any browser you're signed in on.
 
 The first answer wins, and the others close. Every request and every answer goes into the audit log.
@@ -62,8 +63,8 @@ Three things make the prompt trustworthy even with agents running as you on the 
    ```
 
    This makes the keys and files a request that only you can approve. Approve it in the dashboard with your passkey
-   (the "Approve with passkey" button). The request shows the key's fingerprints: check they match the ones the
-   command printed.
+   (the "Approve with passkey" button): your passkey on that request enrols the key. The request shows the key's
+   fingerprints: check they match the ones the command printed.
 3. Add the plugin that opens the app to the Mac's `node.yaml`, then restart the node:
 
    ```yaml
@@ -83,9 +84,12 @@ window. `fleetlayer status` shows a problem when the app isn't installed or the 
 
 ### Setting it up on a phone
 
-In the Fleetlayer app, open Settings, then Approvals, then Set up Face ID approvals. The app makes its keys, shows
-their fingerprints, and opens the sign-in page so you can confirm with your passkey. From then on the Approvals tab
-lists what waits for you.
+In the Fleetlayer app, open Settings and tap **Set up** under "Approve from this phone". The app makes its keys and
+shows their fingerprints ("Approves" and "Reads"). Then it opens the sign-in page, where your passkey approves the
+enrolment in one step. Until then, the Approvals tab says "Waiting for your passkey", and "Confirm with your passkey"
+opens the page again. "Remove from this phone" removes the key later. From then on
+the Approvals tab lists what waits for you, with a badge. Approve is a button behind Face ID, so a glance at the phone
+never approves anything. Refuse needs no Face ID.
 
 ### Keys you no longer use
 
@@ -155,6 +159,12 @@ A decision takes no `for`: it holds for what the request asked. `404` means some
 signature doesn't match the request as it stands, or the key isn't active. The control plane's tests hold a worked
 example (`approvers.rs`, `canonical_bytes_match_the_shared_test_vector`).
 
-Enrolling files an `enroll` request on `approver:<handle>/<key ID>`. Only that person can approve it: with their
-passkey at the sign-in service's `/stepup` page, as for a role window, or by signing with another active key of
-theirs. Until then the key decides nothing.
+Enrolling files an `enroll` request on `approver:<handle>/<key ID>`. Only that person can approve it, in one of two
+ways:
+
+- **With their passkey** at the sign-in service's `/stepup?approval=<id>` page. For an enrolment, that step-up is the
+  approval itself.
+- **By signing** with another active key of theirs.
+
+Until then the key decides nothing. A read signed by a key that isn't active answers `403`. `/stepup` returns to
+`return=` only at its own origin, at a client's redirect origin, or at the phone app's own `ai.fleetlayer.mobile:/stepup`.

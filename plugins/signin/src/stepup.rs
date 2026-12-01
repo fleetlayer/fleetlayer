@@ -20,6 +20,8 @@ use crate::store::now_ms;
 use crate::web::{App, KEY_ICON, Mark, PASSKEY_JS, bad, esc, page, page_with, random};
 
 const CEREMONY_MS: i64 = 5 * 60_000;
+/// Where the Fleetlayer phone app's sign-in sheet comes back to after a step-up (enrolling its approver key).
+pub(crate) const APP_RETURN: &str = "ai.fleetlayer.mobile:/stepup";
 
 /// A step-up under way: whose, for which approval, and where to go after.
 pub(crate) struct Stepping {
@@ -54,6 +56,11 @@ pub fn origins(list: &[String]) -> anyhow::Result<Vec<String>> {
 pub(crate) fn allowed_return(app: &App, ret: Option<&str>) -> Option<String> {
     let r = ret?.trim();
     if r.starts_with('/') && !r.starts_with("//") && !r.contains('\\') {
+        return Some(r.to_string());
+    }
+    // The Fleetlayer phone app's own address for coming back from the system sign-in sheet: that exact one, never
+    // another custom scheme (an open redirect into any app).
+    if r == APP_RETURN {
         return Some(r.to_string());
     }
     let u = Url::parse(r).ok()?;
