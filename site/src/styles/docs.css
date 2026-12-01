@@ -50,6 +50,8 @@ h1#_top,
 
 .site-title {
   font-weight: 600;
+  /* The wordmark in the ink colour (white in dark mode), not Starlight's accent blue. */
+  color: var(--sl-color-white);
 }
 
 .sl-markdown-content :is(h2, h3) {
