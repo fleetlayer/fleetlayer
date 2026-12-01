@@ -1454,3 +1454,11 @@ managers, machines that sleep.
   another process can follow or withdraw it by ID.
 - **Where it lives:** `plugins/leases/src/engine.rs` (`request_key`, `WAIT_GRACE`), `crates/fleetlayer-cli/src/lease.rs`,
   `docs/plugins/leases.md`.
+- **Build slots held after the build (1 Dec 2026).** Most 20-minute waits for a shared build machine were slots held
+  and unused: an agent took a lease in its session (`acquire` without `--pid` ties it to the session, so it lasts until
+  the session idles past the kind's idle limit or the TTL), finished, and never released; one script read its lease's
+  ID from `acquire`'s waiting line, which named another session's lease first, and released that one instead. Solved
+  with `fleetlayer lease run <kind> -- <command>` (held only while the command runs), holder-only release, waiting
+  lines without other leases' IDs, a short `idle:` on light kinds, held-but-idle time counted apart from real waits,
+  and a kind's `alert` for when builds really wait. Where it lives: `docs/plugins/leases.md`, the leases skill,
+  `docs/guides/shared-build-machines.md`.

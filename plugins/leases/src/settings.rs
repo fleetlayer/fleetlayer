@@ -73,6 +73,25 @@ struct RawKind {
     description: Option<String>,
     admit: Option<crate::admit::RawAdmit>,
     extra_capacity: Option<ExtraCapacity>,
+    alert: Option<RawAlert>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAlert {
+    wait: String,
+    count: u32,
+    within: String,
+}
+
+/// When a kind's real waits say it needs more room: `count` waits of `wait` or longer `within` a window, waits behind
+/// a holder that sat idle not counted. Then the authority publishes `lease.slow` on the `capacity` channel, once, and
+/// `lease.ok` when it clears.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Alert {
+    pub wait: SignedDuration,
+    pub count: u32,
+    pub within: SignedDuration,
 }
 
 /// What one more slot of a kind would cost, so queue figures can say what removing the bottleneck costs:
@@ -131,6 +150,7 @@ pub struct Kind {
     /// Start a lease only while this machine has room (`admit.rs`); None: slots alone decide.
     pub admit: Option<crate::admit::Admit>,
     pub extra_capacity: Option<ExtraCapacity>,
+    pub alert: Option<Alert>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -280,6 +300,19 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
             return Err("extra_capacity.what: what the extra slot would be, in up to 120 characters".into());
         }
     }
+    let alert = match raw.alert {
+        None => None,
+        Some(a) => {
+            let wait = parse_duration(&a.wait).map_err(|e| format!("alert.wait: {e}"))?;
+            let within = parse_duration(&a.within).map_err(|e| format!("alert.within: {e}"))?;
+            if a.count == 0 || within <= wait {
+                return Err(
+                    "alert: count of at least 1, and within longer than wait (wait: 10m, count: 3, within: 1h)".into(),
+                );
+            }
+            Some(Alert { wait, count: a.count, within })
+        }
+    };
     if admit.is_some() && raw.slots.is_none() {
         return Err("admit decides when a slot may start, so it needs slots".into());
     }
@@ -298,6 +331,7 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
         payload,
         admit,
         extra_capacity: raw.extra_capacity,
+        alert,
     })
 }
 

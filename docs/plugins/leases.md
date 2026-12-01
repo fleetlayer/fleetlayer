@@ -103,11 +103,26 @@ the last good kinds running, and the plugin reports the problem.
 
 ## Taking a lease
 
+For one command, `lease run` takes the lease, runs the command, and releases it when the command ends, however it
+ends (its exit, an error, a signal it passes on to the command), with the command's exit code (128 plus the signal's
+number when a signal ended it):
+
+```sh
+fleetlayer lease run build-server --reason "release build" -- cargo build --release
+```
+
+The lease is tied to `lease run`'s own process, so even a `kill -9` of it releases the slot within seconds. Options:
+`--reason` (default: the command), `--or <kind>`, `--ttl`, `--at`. For a lease that spans several commands, `acquire`
+and `release`:
+
 ```sh
 id=$(fleetlayer lease acquire build-server --reason "release build" --wait)
 cargo build --release
 fleetlayer lease release "$id"
 ```
+
+Only a lease's holder may release it (a script on the holder's node counts as `-@<node>`; the node's own admin
+socket may release any): another session's `release` is refused, naming whose it is, even after the lease ended.
 
 `acquire` prints the lease's ID on standard output once it's held, and the rest on standard error. Without `--wait`,
 it fails at once when every slot is taken, naming who holds them; with `--wait` it waits its turn, saying where it is
@@ -247,6 +262,27 @@ says. A script's caller is `-@<node>`.
 
 ## Queue figures, and what more room would cost
 
+**Held but idle.** A lease held while its holder's session rests (idle, or waiting on the person) is room nobody
+uses: the `lease.kind` reading counts it apart (`heldIdle`: how many now, and seconds in the last hour and day), and a
+wait behind such a holder isn't a real wait (`waits.realHour` counts only the others). More slots wouldn't have saved
+those waits, so capacity decisions read the real ones. A short `idle:` on light kinds (5m to 10m) ends leases whose
+sessions stopped using them.
+
+**Alerting when builds really wait.** A kind's `alert` publishes one `lease.slow` event on the `capacity` channel
+when its real waits pass it, and `lease.ok` when they're back under it:
+
+```yaml
+kinds:
+  build-server:
+    slots: 1
+    idle: 10m
+    alert: { wait: 10m, count: 3, within: 1h }   # 3 real waits of 10 minutes or more within an hour
+```
+
+The event's body has the numbers: `kind`, each wait (`holder`, `secs`), how many wait now (`waiting`), who waited
+(`waited`), the held-but-idle seconds in the window (`heldIdleSecs`), the alert and the slots. Subscribe a session
+that decides on capacity (`fleetlayer subscribe capacity`); it hears once per slowdown, not every round.
+
 The authority keeps a week of finished waits and publishes, per kind, the last hour's and day's: how many, the
 typical and longest wait, and the **agent-hours lost**: time callers spent blocked on `--wait` (a wait still going
 counts as it goes; a caller that gave up isn't counted). Kinds the person approves are left out: their wait is for a
@@ -321,9 +357,11 @@ nothing is ever stopped or killed.
 ## Build slots for `scripts/on-dev`
 
 Fleetlayer's own `scripts/on-dev` and `scripts/build-images` take a build slot first when the machine has a helper:
-`$FLEETLAYER_DEV_SLOT`, `.dev-slot` at the checkout's root, or `fleetlayer-dev-slot` on PATH, called as `acquire
-<reason>` (prints an ID once a slot is free) and `release <ID>`. `scripts/fleetlayer-dev-slot` is that helper on
-`fleetlayer lease`:
+`$FLEETLAYER_DEV_SLOT`, `.dev-slot` at the checkout's root, or `fleetlayer-dev-slot` on PATH. With
+`scripts/fleetlayer-dev-slot` (and a `fleetlayer` with `lease run`), `on-dev` runs its whole command under `lease run`:
+one slot, held only while the command runs, released however it ends. Another helper is called as `acquire <reason>`
+(prints an ID once a slot is free) and `release <ID>` around each remote command. `scripts/fleetlayer-dev-slot` is
+the helper on `fleetlayer lease`:
 
 ```sh
 echo scripts/fleetlayer-dev-slot > .dev-slot       # in a checkout

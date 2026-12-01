@@ -422,6 +422,84 @@ impl Authority {
         out
     }
 
+    /// Each kind with an `alert`: when its real waits pass it (waits behind a resting holder don't count), one
+    /// `lease.slow` event on the `capacity` channel with the numbers, then `lease.ok` once they're back under it.
+    async fn alerts(self: &Arc<Self>, engine: &mut Engine, settings: &Settings) {
+        let now = Timestamp::now();
+        let mut queued = false;
+        for k in settings.kinds.values() {
+            let Some(a) = &k.alert else {
+                engine.state.alerted.remove(&k.name);
+                continue;
+            };
+            let waits = engine.real_waits(&k.name, now - a.within, a.wait, now);
+            let slow = waits.len() >= a.count as usize;
+            let was = engine.state.alerted.contains(&k.name);
+            if slow == was {
+                continue;
+            }
+            let waiting =
+                engine.state.leases.values().filter(|l| l.kind == k.name && l.phase == Phase::Waiting).count();
+            let idle = engine.held_idle_secs(&k.name, now - a.within, now);
+            let who: Vec<&str> = {
+                let mut w: Vec<&str> = waits.iter().map(|(h, _)| h.as_str()).collect();
+                w.sort_unstable();
+                w.dedup();
+                w
+            };
+            let (kind, summary) = if slow {
+                engine.state.alerted.insert(k.name.clone());
+                let longest = waits.iter().map(|(_, s)| *s).max().unwrap_or(0);
+                (
+                    "lease.slow",
+                    format!(
+                        "{}: {} waits of {}+ minutes in the last {} (longest {} min, {} in line now); held-but-idle {} min",
+                        k.name,
+                        waits.len(),
+                        a.wait.as_secs() / 60,
+                        crate::engine::words(a.within),
+                        longest / 60,
+                        waiting,
+                        idle / 60
+                    ),
+                )
+            } else {
+                engine.state.alerted.remove(&k.name);
+                ("lease.ok", format!("{}: waits are back under its alert", k.name))
+            };
+            engine.state.outbox.push_back(Event {
+                channel: "capacity".into(),
+                kind: kind.into(),
+                subject: Some(k.name.clone()),
+                at: now,
+                dedupe_key: Some(format!(
+                    "lease:{}:{}:{}:{kind}:{}",
+                    self.me,
+                    engine.state.epoch,
+                    k.name,
+                    now.as_second()
+                )),
+                summary,
+                body: json!({
+                    "kind": k.name,
+                    "waits": waits.iter().map(|(h, s)| json!({"holder": h, "secs": s})).collect::<Vec<_>>(),
+                    "waiting": waiting,
+                    "waited": who,
+                    "heldIdleSecs": idle,
+                    "alert": {"waitSecs": a.wait.as_secs(), "count": a.count, "withinSecs": a.within.as_secs()},
+                    "slots": k.slots,
+                    "authority": self.me,
+                }),
+            });
+            queued = true;
+        }
+        if queued {
+            self.save(engine).await;
+            let me = self.clone();
+            tokio::spawn(async move { me.flush().await });
+        }
+    }
+
     /// One reading per kind: how many hold, wait and ask, and since when.
     fn readings_now(&self, engine: &Engine, settings: &Settings) -> Vec<Reading> {
         let now = Timestamp::now();
@@ -453,7 +531,16 @@ impl Authority {
                             "hour": engine.wait_stats(&k.name, now - SignedDuration::from_hours(1), now),
                             "day": engine.wait_stats(&k.name, now - SignedDuration::from_hours(24), now),
                             "blockedNow": of(Phase::Waiting).filter(|l| l.bound).count(),
+                            // Waits more room would have saved: not the ones behind a holder that sat idle.
+                            "realHour": engine.real_waits(&k.name, now - SignedDuration::from_hours(1), SignedDuration::ZERO, now).len(),
                         },
+                        // Held while the holder's session rested: room nobody used, which more slots wouldn't fix.
+                        "heldIdle": {
+                            "now": of(Phase::Held).filter(|l| l.resting_since.is_some()).count(),
+                            "hourSecs": engine.held_idle_secs(&k.name, now - SignedDuration::from_hours(1), now),
+                            "daySecs": engine.held_idle_secs(&k.name, now - SignedDuration::from_hours(24), now),
+                        },
+                        "alerting": engine.state.alerted.contains(&k.name),
                         "extraCapacity": k.extra_capacity,
                         "machine": k.admit.as_ref().map(|a| a.machine.clone()),
                     }),
@@ -493,6 +580,7 @@ impl Authority {
             let tell = self.holders_to_tell(&engine, &verdicts).await;
             let changes = engine.tick(&settings, fleet.as_ref(), Timestamp::now());
             self.changed(&mut engine, changes).await;
+            self.alerts(&mut engine, &settings).await;
             let readings = self.readings_now(&engine, &settings);
             self.node.readings(readings);
             (tell, engine.state.leases.values().filter(|l| l.phase == Phase::Asking).map(|l| l.id).collect())

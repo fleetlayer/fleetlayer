@@ -59,6 +59,9 @@ pub struct Wait {
     pub started_at: Timestamp,
     #[serde(rename = "b")]
     pub blocked: bool,
+    /// It waited while a holder of its kind sat idle: room a finished holder could have given back, not missing room.
+    #[serde(rename = "i", default)]
+    pub behind_idle: bool,
 }
 
 /// Queue figures for one kind over a window: how many waits finished, how long they took, and the hours callers spent
@@ -139,6 +142,15 @@ pub struct Lease {
     /// A session-tied lease whose session or node wasn't seen since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_since: Option<Timestamp>,
+    /// Held while its session rested (idle, or waiting on the person): seconds before `resting_since`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rested_secs: i64,
+    /// Held and its session resting since then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resting_since: Option<Timestamp>,
+    /// Waiting while a holder of its kind rested.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub behind_idle: bool,
 }
 
 impl Lease {
@@ -199,6 +211,10 @@ pub struct Ended {
     pub by: Option<String>,
 }
 
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
 /// What happened, for the runner to act on: events, messages, answers to callers waiting.
 #[derive(Debug, Clone)]
 pub enum Change {
@@ -235,6 +251,9 @@ pub struct State {
     /// Finished waits of the last week, oldest first.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub waits: VecDeque<Wait>,
+    /// The kinds whose `alert` has fired and not yet cleared (a `lease.slow` went out; `lease.ok` will).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub alerted: std::collections::BTreeSet<String>,
 }
 
 /// What a caller asks for.
@@ -357,6 +376,49 @@ impl Engine {
     }
 
     /// A kind's finished waits since `since`, and the callers waiting on the call now.
+    /// Seconds a kind's leases were held while their sessions rested, in the window from `since`: the ones held now
+    /// and the ones that ended in it.
+    pub fn held_idle_secs(&self, kind: &str, since: Timestamp, now: Timestamp) -> i64 {
+        let of =
+            |l: &Lease| l.rested_secs + l.resting_since.map(|r| now.duration_since(r).as_secs().max(0)).unwrap_or(0);
+        let held: i64 = self.state.leases.values().filter(|l| l.kind == kind && l.phase == Phase::Held).map(of).sum();
+        let ended: i64 =
+            self.state.ended.iter().filter(|e| e.lease.kind == kind && e.ended_at >= since).map(|e| of(&e.lease)).sum();
+        held + ended
+    }
+
+    /// A kind's real waits from `since` (not behind a resting holder) of `at_least` or longer, the ones still waiting
+    /// included: what says more room is needed.
+    pub fn real_waits(
+        &self,
+        kind: &str,
+        since: Timestamp,
+        at_least: SignedDuration,
+        now: Timestamp,
+    ) -> Vec<(String, i64)> {
+        let mut out: Vec<(String, i64)> = self
+            .state
+            .waits
+            .iter()
+            .filter(|w| w.kind == kind && w.started_at >= since && !w.behind_idle)
+            .filter_map(|w| {
+                let secs = w.started_at.duration_since(w.requested_at);
+                let holder = self
+                    .ended(w.lease)
+                    .map(|e| e.lease.holder.clone())
+                    .or_else(|| self.state.leases.get(&w.lease).map(|l| l.holder.clone()));
+                (secs >= at_least).then(|| (holder.unwrap_or_default(), secs.as_secs()))
+            })
+            .collect();
+        for l in self.state.leases.values().filter(|l| l.kind == kind && l.phase == Phase::Waiting && !l.behind_idle) {
+            let secs = now.duration_since(l.requested_at);
+            if secs >= at_least {
+                out.push((l.holder.clone(), secs.as_secs()));
+            }
+        }
+        out
+    }
+
     pub fn wait_stats(&self, kind: &str, since: Timestamp, now: Timestamp) -> WaitStats {
         let mut secs: Vec<i64> = vec![];
         let mut lost = 0i64;
@@ -517,6 +579,9 @@ impl Engine {
             bound: req.wait && !kind.approval,
             attached: 0,
             missing_since: None,
+            rested_secs: 0,
+            resting_since: None,
+            behind_idle: false,
             events: None,
         };
         self.state.leases.insert(id, lease);
@@ -558,13 +623,8 @@ impl Engine {
             .values()
             .filter(|l| l.kind == kind && l.phase == Phase::Held && in_group(l, group))
             .map(|l| {
-                format!(
-                    "{} has #{} since {}: {}",
-                    l.holder,
-                    l.id,
-                    short(l.started_at.unwrap_or(l.requested_at)),
-                    l.reason
-                )
+                // Never another lease's ID: a script reading a waiting line for its own lease's ID could take it.
+                format!("{} since {}: {}", l.holder, short(l.started_at.unwrap_or(l.requested_at)), l.reason)
             })
             .collect()
     }
@@ -640,15 +700,25 @@ impl Engine {
         caller: Option<&str>,
         now: Timestamp,
     ) -> Result<Vec<Change>, String> {
-        let Some(l) = self.state.leases.get(&id) else {
-            // Releasing a lease that already ended is fine: the caller's work is done either way.
-            return if self.ended(id).is_some() { Ok(vec![]) } else { Err(format!("no lease #{id}")) };
+        // Only its holder may release a lease (a script on its node counts as the holder `-@<node>`); the node's own
+        // admin (no caller) may release any.
+        let mine = |holder: &str| {
+            caller.is_none_or(|c| {
+                c == holder
+                    || (holder.starts_with("-@")
+                        && c.rsplit_once('@').map(|(_, n)| n) == holder.rsplit_once('@').map(|(_, n)| n))
+            })
         };
-        if let Some(c) = caller {
-            let node = c.rsplit_once('@').map(|(_, n)| n).unwrap_or("");
-            if node != l.holder_node() {
-                return Err(format!("lease #{id} is {}'s: only its own node may release it", l.holder));
-            }
+        let Some(l) = self.state.leases.get(&id) else {
+            // Releasing your own lease that already ended is fine: your work is done either way.
+            return match self.ended(id) {
+                Some(e) if mine(&e.lease.holder) => Ok(vec![]),
+                Some(e) => Err(format!("lease #{id} was {}'s, not yours (it has ended)", e.lease.holder)),
+                None => Err(format!("no lease #{id}")),
+            };
+        };
+        if !mine(&l.holder) {
+            return Err(format!("lease #{id} is {}'s: only its holder may release it", l.holder));
         }
         let mut changes: Vec<Change> =
             self.end(id, EndReason::Released, None, caller.map(str::to_string), now).into_iter().collect();
@@ -742,6 +812,20 @@ impl Engine {
                         None => {
                             l.missing_since = None;
                             let s = &f.sessions[&(node, tab)];
+                            // Held-but-idle time: held while its session rests, which is room nobody uses.
+                            if l.phase == Phase::Held {
+                                match (s.resting, l.resting_since) {
+                                    (true, None) => {
+                                        let from = s.since.unwrap_or(now).max(l.started_at.unwrap_or(now));
+                                        l.resting_since = Some(from);
+                                    }
+                                    (false, Some(from)) => {
+                                        l.rested_secs += now.duration_since(from).as_secs().max(0);
+                                        l.resting_since = None;
+                                    }
+                                    _ => {}
+                                }
+                            }
                             if l.phase == Phase::Held
                                 && s.resting
                                 && let Some(since) = s.since
@@ -754,6 +838,19 @@ impl Engine {
                         }
                     }
                 }
+            }
+        }
+        // A wait behind a resting holder isn't one more room would have saved.
+        let resting_kinds: std::collections::HashSet<String> = self
+            .state
+            .leases
+            .values()
+            .filter(|l| l.phase == Phase::Held && l.resting_since.is_some())
+            .map(|l| l.kind.clone())
+            .collect();
+        for l in self.state.leases.values_mut().filter(|l| l.phase == Phase::Waiting) {
+            if resting_kinds.contains(&l.kind) {
+                l.behind_idle = true;
             }
         }
         let mut changes: Vec<Change> = vec![];
@@ -828,6 +925,7 @@ impl Engine {
                 requested_at: l.requested_at,
                 started_at: now,
                 blocked: l.bound,
+                behind_idle: l.behind_idle,
             });
         }
         l.phase = Phase::Held;
@@ -845,7 +943,11 @@ impl Engine {
         by: Option<String>,
         now: Timestamp,
     ) -> Option<Change> {
-        let lease = self.state.leases.remove(&id)?;
+        let mut lease = self.state.leases.remove(&id)?;
+        // Its held-but-idle time stops with it.
+        if let Some(from) = lease.resting_since.take() {
+            lease.rested_secs += now.duration_since(from).as_secs().max(0);
+        }
         let was_held = lease.phase == Phase::Held;
         let last_of_key = !self.state.leases.values().any(|o| o.phase == Phase::Held && o.same_claim(&lease));
         let ended = Ended { lease, ended_at: now, why, detail, by };

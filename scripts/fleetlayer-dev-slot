@@ -2,6 +2,9 @@
 # fleetlayer-dev-slot: the build-slot helper scripts/on-dev and scripts/build-images call, on `fleetlayer lease`
 # (docs/plugins/leases.md). Point them at it with `echo scripts/fleetlayer-dev-slot > .dev-slot`, or put it on PATH.
 #
+#   fleetlayer-dev-slot run <reason> -- <command>   waits for a slot, runs the command, releases it when the command
+#                                                  ends however it ends (fleetlayer lease run); on-dev uses this
+#   fleetlayer-dev-slot can-run   succeeds when run works here (the fleetlayer CLI has `lease run`)
 #   fleetlayer-dev-slot acquire <reason>   waits for a slot, prints the lease's ID
 #   fleetlayer-dev-slot release <id>
 #
@@ -15,7 +18,14 @@ kind=${FLEETLAYER_DEV_SLOT_KIND:-${FLEETLAYER_DEV_SLOT_RESOURCE:-build-server}}
 FLEETLAYER_LEASE_PID=${FLEETLAYER_LEASE_PID:-$PPID}
 export FLEETLAYER_LEASE_PID
 case "${1:-}" in
+  # Whether `run` works here: this helper has it, and so does the fleetlayer CLI on PATH (0.4.22 and later).
+  can-run) exec fleetlayer lease run --help > /dev/null 2>&1 ;;
+  run)
+    reason=${2:?give a reason}
+    shift 2
+    [ "${1:-}" = -- ] && shift
+    exec fleetlayer lease run "$kind" --reason "$reason" -- "$@" ;;
   acquire) exec fleetlayer lease acquire "$kind" --reason "${2:-a build}" --wait ;;
   release) exec fleetlayer lease release "${2:?give the lease ID}" ;;
-  *) echo "usage: fleetlayer-dev-slot acquire <reason> | release <id>" >&2; exit 2 ;;
+  *) echo "usage: fleetlayer-dev-slot run <reason> -- <command> | acquire <reason> | release <id>" >&2; exit 2 ;;
 esac
