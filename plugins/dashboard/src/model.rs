@@ -487,6 +487,13 @@ impl Snapshot {
     }
 
     /// Add `/v1/links`'s answer (an older control plane without it: no links).
+    /// What a signed-in person who isn't one of the dashboard's admins sees: no pending requests, role windows or
+    /// approver keys. The control plane answers those for the whole tenant, not per person, and they name other
+    /// people's sessions and requests.
+    pub fn for_non_admin(&self) -> Snapshot {
+        Snapshot { approvals: vec![], windows: vec![], window_history: vec![], approver_keys: vec![], ..self.clone() }
+    }
+
     pub fn with_links(mut self, links: Result<Value, Failed>) -> Snapshot {
         match links {
             Ok(v) => self.links = serde_json::from_value(v["links"].clone()).unwrap_or_default(),
@@ -564,51 +571,100 @@ impl Snapshot {
     }
 }
 
-/// The newest snapshot, read again when it's older than a few seconds, so several people (and the live refresh) don't
-/// each cost the control plane six calls.
+/// The newest snapshot for each viewer, read again when it's older than a few seconds, so several people (and the live
+/// refresh) don't each cost the control plane a round of calls. What a viewer may read differs per person (sc-8662):
+/// the fleet, the events and the readings are read as each signed-in person (`Fleetlayer-Person`, so the control
+/// plane answers with what they may read), and the tools are only those on the nodes in their fleet. The rest
+/// (approvals, windows, links, approver keys) is read once; what of it a viewer sees is [`Snapshot::for_non_admin`]'s
+/// to say.
 #[derive(Default)]
 pub struct Cache {
-    last: Mutex<Option<(Instant, std::sync::Arc<Snapshot>)>>,
+    shared: Mutex<Option<(Instant, Shared)>>,
+    /// By person ID; None for the login key's holder, who reads with the token's own rights.
+    per_person: Mutex<std::collections::HashMap<Option<String>, Kept>>,
+}
+
+/// A viewer's snapshot and when it was read.
+type Kept = (Instant, std::sync::Arc<Snapshot>);
+
+/// The parts read once for every viewer.
+#[derive(Clone)]
+struct Shared {
+    approvals: Result<Value, Failed>,
+    windows: Result<Value, Failed>,
+    tools: Result<Value, Failed>,
+    links: Result<Value, Failed>,
+    keys: Result<Value, Failed>,
 }
 
 const FRESH: Duration = Duration::from_secs(3);
 
+/// Viewers' snapshots kept at most: a person who stopped looking is dropped when the next one is made.
+const KEPT: usize = 64;
+
 impl Cache {
-    pub async fn get(&self, source: &Source) -> std::sync::Arc<Snapshot> {
-        let mut last = self.last.lock().await;
+    /// The snapshot `person` (their ID; None: the login key's holder) may see.
+    pub async fn get(&self, source: &Source, person: Option<&str>) -> std::sync::Arc<Snapshot> {
+        let key = person.map(str::to_string);
+        let mut per = self.per_person.lock().await;
+        if let Some((at, s)) = per.get(&key)
+            && at.elapsed() < FRESH
+        {
+            return s.clone();
+        }
+        let s = std::sync::Arc::new(match source {
+            Source::Control(c) => {
+                let mine = async {
+                    tokio::join!(
+                        c.get_for("/v1/fleet", person),
+                        c.get_for("/v1/events", person),
+                        c.get_for("/v1/readings", person)
+                    )
+                };
+                let ((fleet, events, readings), shared) = tokio::join!(mine, self.shared(c));
+                let mut s =
+                    Snapshot::from_parts(fleet, events, shared.approvals, shared.windows, readings, shared.tools)
+                        .with_links(shared.links)
+                        .with_approver_keys(shared.keys);
+                if person.is_some() {
+                    // A tool is shared by a node: shown only where the control plane showed the node to them.
+                    let nodes: std::collections::HashSet<String> = s.nodes.iter().map(|n| n.name.clone()).collect();
+                    s.tools.retain(|t| nodes.contains(&t.node));
+                }
+                s
+            }
+            Source::Demo(d) => d.snapshot(),
+        });
+        per.retain(|_, (at, _)| at.elapsed() < FRESH * 20);
+        if per.len() >= KEPT {
+            per.clear();
+        }
+        per.insert(key, (Instant::now(), s.clone()));
+        s
+    }
+
+    async fn shared(&self, c: &Control) -> Shared {
+        let mut last = self.shared.lock().await;
         if let Some((at, s)) = last.as_ref()
             && at.elapsed() < FRESH
         {
             return s.clone();
         }
-        let s = std::sync::Arc::new(read(source).await);
+        let (approvals, windows, tools, links, keys) = tokio::join!(
+            c.get("/v1/approvals"),
+            c.get("/v1/windows"),
+            c.get("/v1/tools"),
+            c.get("/v1/links"),
+            c.get("/v1/approver_keys"),
+        );
+        let s = Shared { approvals, windows, tools, links, keys };
         *last = Some((Instant::now(), s.clone()));
         s
     }
 
     pub async fn forget(&self) {
-        *self.last.lock().await = None;
-    }
-}
-
-async fn read(source: &Source) -> Snapshot {
-    match source {
-        Source::Control(c) => {
-            let (fleet, events, approvals, windows, readings, tools, links, keys) = tokio::join!(
-                c.get("/v1/fleet"),
-                c.get("/v1/events"),
-                c.get("/v1/approvals"),
-                c.get("/v1/windows"),
-                c.get("/v1/readings"),
-                c.get("/v1/tools"),
-                c.get("/v1/links"),
-                c.get("/v1/approver_keys"),
-            );
-            Snapshot::from_parts(fleet, events, approvals, windows, readings, tools)
-                .with_links(links)
-                .with_approver_keys(keys)
-        }
-        Source::Demo(d) => d.snapshot(),
+        *self.shared.lock().await = None;
+        self.per_person.lock().await.clear();
     }
 }
 

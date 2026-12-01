@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The dashboard shows each person their own sessions and events.** With its delegate token, it reads the fleet and
+  the events as each signed-in person, so two people signed in at once see only what the access policy lets each of
+  them read (it used to build one view for everyone). Readings and a node's tools are each person's too; pending
+  requests, role windows and approver keys show only to the dashboard's admins. People read what they
+  own by default, admins included: give nodes owners, or share them with a rule.
 - **Read tokens for one person.** `fleetlayer-control token add <name> --scope read --owner <person> [--channel
   'rooms.*,session.status']` makes a token that reads `GET /v1/fleet` and `/v1/events` as that person may: their
   sessions, events about sessions they may read, other channels only for an admin or where a rule lets them

@@ -191,9 +191,18 @@ figures from an earlier month, and marks a figure not read for twice its interva
   page for that request, which comes back to the dashboard to confirm; the control plane accepts it within five
   minutes, once, and only from that person. The login key's holder can't open windows from the dashboard.
 - When the access check can't be made (the control plane is down), the dashboard shows nothing rather than guessing.
+- The **Sessions** and **Events** pages, and every count of sessions, show a signed-in person only the sessions the
+  access policy lets them `read` and the events about them (the control plane answers `GET /v1/fleet` and
+  `/v1/events` as them, with the delegate token): two people signed in at once each see their own. Events on other
+  channels (alerts, CI, `access`) show to admins, and to anyone else only where a rule lets them `subscribe` to the
+  channel. People read what they own by default, admins included, so give each node an owner or share it with a rule
+  (below). With a `read` token, or for the login key's holder, everyone sees the whole fleet.
+- A node's **shared tools** show only to those who see the node. **Pending requests, role windows and approver keys**
+  are the tenant's, not filtered per person, so they show only to the dashboard's admins (`admin` on
+  `service:dashboard`) and the login key's holder.
 - The **Capacity** and **Readings** pages show a signed-in person only the readings from nodes the access policy lets
-  them `read` (asked of the control plane as them, with the delegate token), and say how many machines they left out
-  ("2 machines hidden: you can't read their nodes"). People read what they own by default, admins included, so give
+  them `read` (asked of the control plane as them, with the delegate token). They don't say how many they left out:
+  that would tell a person how many machines there are that they may not read. People read what they own by default, admins included, so give
   each node an owner (`fleetlayer-control node owner <name> <person>`) or share it with a rule for its figures to
   show. Put spend on a node of its own and share it with the admins only:
   `allow: [{who: "role:admin", can: [read], to: ["-@billing"]}]`. With a token that can't act as the person (admin,

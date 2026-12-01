@@ -31,9 +31,6 @@ pub struct App {
     token: std::sync::RwLock<Option<TokenInfo>>,
     /// An invite code just made, per session (by its CSRF token), shown once on the People page.
     flashes: tokio::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
-    /// Each person's readings, as the control plane answered for them, for a few seconds.
-    person_readings:
-        tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<crate::model::Reading>)>>,
     /// The usage trend per viewer (a person, or "" for the dashboard's own token), for a minute: it changes every five.
     trends: tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
     /// Invites each person made in the last hour (`admin::INVITES_PER_HOUR`).
@@ -60,8 +57,6 @@ pub struct Powers {
 
 type St = State<Arc<App>>;
 
-/// How long a person's readings are reused: the live view refreshes every three seconds.
-const PERSON_READINGS_FRESH: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long a usage trend is reused.
 const TREND_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -77,7 +72,6 @@ impl App {
             token: std::sync::RwLock::new(None),
             invites_made: Default::default(),
             flashes: Default::default(),
-            person_readings: Default::default(),
             trends: Default::default(),
         }
     }
@@ -184,39 +178,15 @@ impl App {
         v: &Viewer,
         snap: Arc<crate::model::Snapshot>,
     ) -> (Arc<crate::model::Snapshot>, Option<String>) {
-        let Source::Control(c) = &self.source else { return (snap, None) };
+        let Source::Control(_) = &self.source else { return (snap, None) };
         if v.person.is_none() {
             return (snap, None);
         }
         let mut mine = (*snap).clone();
         let note = match self.acting_as(v) {
-            Some(person) => match self.person_readings(c, person).await {
-                Ok(r) => {
-                    mine.readings = r;
-                    let hidden: Vec<&str> = snap
-                        .readings
-                        .iter()
-                        .filter(|r| r.kind == "capacity.host")
-                        .filter(|r| !mine.readings.iter().any(|m| m.kind == r.kind && m.key == r.key))
-                        .map(|r| r.key.as_str())
-                        .collect();
-                    // Machines only: the Machines page names them anyway. Other hidden readings aren't counted, so the
-                    // note never says how much there is that the person may not see.
-                    match hidden.len() {
-                        0 => None,
-                        n => Some(format!(
-                            "{n} machine{} hidden: you can't read {} node{}. An admin can make you their owner or share them in the access policy.",
-                            if n == 1 { "" } else { "s" },
-                            if n == 1 { "its" } else { "their" },
-                            if n == 1 { "" } else { "s" }
-                        )),
-                    }
-                }
-                Err(e) => {
-                    mine.readings.clear();
-                    Some(format!("Your readings can't be read right now ({e}), so none are shown."))
-                }
-            },
+            // Read as them already (the snapshot's readings are the person's own, sc-8662). No count of what they
+            // can't see: that would say how many machines there are that they may not read.
+            Some(_) => None,
             None => {
                 let before = mine.readings.len();
                 mine.readings.retain(|r| !r.kind.starts_with("spend."));
@@ -258,26 +228,6 @@ impl App {
         Arc::new(mine)
     }
 
-    /// The readings `person` may see, asked of the control plane as them, remembered for a few seconds per person so a
-    /// page left open (refreshed every three seconds) doesn't ask each time.
-    async fn person_readings(
-        &self,
-        c: &crate::control::Control,
-        person: &str,
-    ) -> Result<Vec<crate::model::Reading>, crate::control::Failed> {
-        {
-            let mut cache = self.person_readings.lock().await;
-            cache.retain(|_, (at, _)| at.elapsed() < PERSON_READINGS_FRESH);
-            if let Some((_, r)) = cache.get(person) {
-                return Ok(r.clone());
-            }
-        }
-        let r = c.get_for("/v1/readings", Some(person)).await?;
-        let list: Vec<crate::model::Reading> = serde_json::from_value(r["readings"].clone()).unwrap_or_default();
-        self.person_readings.lock().await.insert(person.to_string(), (std::time::Instant::now(), list.clone()));
-        Ok(list)
-    }
-
     /// The sign-in service's passkey page for approval `id`, coming back to the confirm page here.
     fn stepup_url(&self, v: &Viewer, id: &str) -> Option<String> {
         let (issuer, base, person) = (self.issuer.as_deref()?, self.base_url.as_deref()?, v.person.as_ref()?);
@@ -291,9 +241,20 @@ impl App {
         !self.base_url.as_deref().is_some_and(|b| b.starts_with("http://"))
     }
 
+    /// What `v` may see: the fleet, events, readings and tools as the control plane answered them for them, and the
+    /// tenant's pending requests, role windows and approver keys only for the dashboard's admins (the login key's
+    /// holder, or a person with `admin` on the service).
+    pub async fn snapshot(&self, v: &Viewer) -> std::sync::Arc<crate::model::Snapshot> {
+        let snap = self.cache.get(&self.source, person_id(v)).await;
+        if v.person.is_some() && !matches!(self.source, Source::Demo(_)) && self.auth.may_act(v).await != Access::Yes {
+            return std::sync::Arc::new(snap.for_non_admin());
+        }
+        snap
+    }
+
     /// Why the dashboard can't do its job, if it can't: the fleet can't be read with its token.
     pub async fn problem(&self) -> Option<String> {
-        let s = self.cache.get(&self.source).await;
+        let s = self.cache.get(&self.source, None).await;
         s.errors.get("fleet").map(|e| format!("the dashboard can't read the fleet from the control plane: {e}"))
     }
 }
@@ -557,6 +518,11 @@ fn simple(status: StatusCode, title: &str, body: &str) -> Response {
 }
 
 /// The viewer, if they may look; else the response that says why (or sends them to sign in).
+/// The person ID a viewer reads the fleet and events as (None: the login key's holder, with the token's own rights).
+fn person_id(v: &Viewer) -> Option<&str> {
+    v.person.as_ref().map(|p| p.sub.as_str())
+}
+
 #[allow(clippy::result_large_err)]
 async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result<Viewer, Response> {
     let Some(v) = app.auth.viewer(headers).await else {
@@ -671,7 +637,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         }
     };
     let powers = app.powers(&v).await;
-    let snap = app.cache.get(&app.source).await;
+    let snap = app.snapshot(&v).await;
     let (snap, hidden) = if matches!(which, Page::Capacity | Page::Usage | Page::Readings) {
         app.readings_for(&v, snap).await
     } else {
@@ -1109,7 +1075,7 @@ async fn confirm(
         Err(r) => return r,
     };
     app.cache.forget().await;
-    let snap = app.cache.get(&app.source).await;
+    let snap = app.snapshot(&v).await;
     let Some(a) = snap.approvals.iter().find(|a| a.id == id && a.status == "pending") else {
         return simple(
             StatusCode::NOT_FOUND,
@@ -1556,17 +1522,50 @@ mod tests {
         let person = |h: &HeaderMap| h.get("fleetlayer-person").and_then(|v| v.to_str().ok()).map(str::to_string);
         let router = Router::new()
             .route("/v1/token", get(move || async move { axum::Json(serde_json::json!({"scope": scope, "name": "dashboard", "tenant": "default", "tenantSlug": "home"})) }))
-            .route("/v1/fleet", get(|| async { axum::Json(serde_json::json!({"nodes": [], "sessions": []})) }))
-            .route("/v1/events", get(|| async { axum::Json(serde_json::json!({"events": []})) }))
+            .route(
+                "/v1/fleet",
+                get(move |h: HeaderMap| async move {
+                    // As the real one: with a delegate token, a named person gets only the sessions they may read
+                    // (Sam: api; Kim: invoices); the token alone, or another scope, every one.
+                    let h = if scope == "delegate" { h } else { HeaderMap::new() };
+                    let api = serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {"tab": "api-tab", "status": "idle"}});
+                    let inv = serde_json::json!({"sessionId": "s2", "node": "billing", "meta": {"tab": "invoices-tab", "status": "idle"}});
+                    let laptop = serde_json::json!({"name": "laptop", "online": true});
+                    let billing = serde_json::json!({"name": "billing", "online": true});
+                    let (nodes, sessions) = match h.get("fleetlayer-person").and_then(|v| v.to_str().ok()) {
+                        Some("p_sam") => (vec![laptop], vec![api]),
+                        Some("p_kim") => (vec![billing], vec![inv]),
+                        Some(_) => (vec![], vec![]),
+                        None => (vec![laptop, billing], vec![api, inv]),
+                    };
+                    axum::Json(serde_json::json!({"nodes": nodes, "sessions": sessions}))
+                }),
+            )
+            .route(
+                "/v1/events",
+                get(move |h: HeaderMap| async move {
+                    let h = if scope == "delegate" { h } else { HeaderMap::new() };
+                    let e = |id: i64, subject: &str| serde_json::json!({"id": id, "channel": "session.status", "kind": "session.idle",
+                        "subject": subject, "summary": format!("{subject} is idle"), "source": "control plane", "at": 1, "deliveries": []});
+                    let events = match h.get("fleetlayer-person").and_then(|v| v.to_str().ok()) {
+                        Some("p_sam") => vec![e(1, "api-tab@laptop")],
+                        Some("p_kim") => vec![e(2, "invoices-tab@billing")],
+                        Some(_) => vec![],
+                        None => vec![e(1, "api-tab@laptop"), e(2, "invoices-tab@billing")],
+                    };
+                    axum::Json(serde_json::json!({"events": events}))
+                }),
+            )
             .route(
                 "/v1/readings",
-                get(|h: HeaderMap| async move {
+                get(move |h: HeaderMap| async move {
                     // As the real one: the token alone sees every reading; a named person only those from nodes
                     // they may read (here, the laptop).
                     let laptop = serde_json::json!({"kind": "capacity.host", "key": "laptop", "node": "laptop", "at": jiff::Timestamp::now().to_string(), "data": {"state": "ok", "memTotal": 1000, "memAvailable": 500}});
                     let studio = serde_json::json!({"kind": "capacity.host", "key": "studio", "node": "studio", "at": jiff::Timestamp::now().to_string(), "data": {"state": "ok", "memTotal": 1000, "memAvailable": 500}});
                     let spend = serde_json::json!({"kind": "spend.month", "key": "cloud/acme", "node": "billing", "at": "2026-11-29T00:00:00Z", "data": {"spent": 120}});
-                    let readings = if h.contains_key("fleetlayer-person") { vec![laptop] } else { vec![laptop, studio, spend] };
+                    let as_person = scope == "delegate" && h.contains_key("fleetlayer-person");
+                    let readings = if as_person { vec![laptop] } else { vec![laptop, studio, spend] };
                     axum::Json(serde_json::json!({"readings": readings}))
                 }),
             )
@@ -1583,7 +1582,13 @@ mod tests {
                         "fleets": {who: {"accounts": 2, "capacity": 200.0, "left": 120.0, "avgPerHour": 0.5, "series": series}}}))
                 }),
             )
-            .route("/v1/tools", get(|| async { axum::Json(serde_json::json!({"tools": []})) }))
+            .route(
+                "/v1/tools",
+                get(|| async {
+                    axum::Json(serde_json::json!({"tools": [{"name": "laptop-browser", "node": "laptop", "online": true},
+                        {"name": "billing-ledger", "node": "billing", "online": true}]}))
+                }),
+            )
             .route("/v1/windows", get(|| async { axum::Json(serde_json::json!({"roles": [], "windows": []})) }))
             .route(
                 "/v1/approvals",
@@ -1668,13 +1673,77 @@ mod tests {
         String::from_utf8(b.to_vec()).unwrap()
     }
 
+    /// Two people signed in at once each see their own sessions and events, never the other's: the fleet and events
+    /// are read as each of them (sc-8662).
+    #[tokio::test]
+    async fn two_viewers_see_their_own_sessions_and_events() {
+        let (app, sam, _, _) = signed_in_person("delegate").await;
+        let kim = fleetlayer_oidc::Person {
+            sub: "p_kim".into(),
+            tenant: "home".into(),
+            handle: Some("kim".into()),
+            name: None,
+            sid: None,
+        };
+        let kim = format!("{}={}", auth::COOKIE, app.auth.start(Some(kim)).await);
+        for _ in 0..2 {
+            // Twice: what's cached for one is never served to the other.
+            let page = get_page(&app, "/sessions", &sam).await;
+            assert!(page.contains("api-tab") && !page.contains("invoices-tab"), "{page}");
+            let page = get_page(&app, "/sessions", &kim).await;
+            assert!(page.contains("invoices-tab") && !page.contains("api-tab"), "{page}");
+            let page = get_page(&app, "/events", &sam).await;
+            assert!(page.contains("api-tab@laptop") && !page.contains("invoices-tab"), "{page}");
+            let page = get_page(&app, "/events", &kim).await;
+            assert!(page.contains("invoices-tab@billing") && !page.contains("api-tab"), "{page}");
+        }
+        // Tools only on the nodes the control plane showed each of them.
+        let page = get_page(&app, "/machines", &sam).await;
+        assert!(page.contains("laptop-browser") && !page.contains("billing-ledger"), "{page}");
+        let page = get_page(&app, "/machines", &kim).await;
+        assert!(page.contains("billing-ledger") && !page.contains("laptop-browser"), "{page}");
+        // The dashboard's own health check reads with the token alone.
+        assert_eq!(app.problem().await, None);
+    }
+
+    /// Pending requests, role windows and approver keys are the tenant's, not filtered per person: only the
+    /// dashboard's admins see them (sc-8662).
+    #[tokio::test]
+    async fn only_the_dashboards_admins_see_the_tenants_requests() {
+        let (url, _seen) = fake_control("delegate").await;
+        let f = fleetlayer_oidc::testing::FakeIssuer::start().await;
+        let oidc = fleetlayer_oidc::Oidc::new(&f.url, "dashboard", "s", "https://d.example").unwrap();
+        // Kim may sign in but isn't an admin of the dashboard.
+        let checker = auth::Checker::Fixed(Box::new(|can: &str, _: &str| Ok(can != "admin")));
+        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into()).unwrap();
+        let control = crate::control::Control::new(&url, "t").unwrap();
+        let app = Arc::new(App::new(Source::Control(control), auth, Some("https://d.example".into()), vec![]));
+        let kim = fleetlayer_oidc::Person {
+            sub: "p_kim".into(),
+            tenant: "home".into(),
+            handle: Some("kim".into()),
+            name: None,
+            sid: None,
+        };
+        let kim = format!("{}={}", auth::COOKIE, app.auth.start(Some(kim)).await);
+        let page = get_page(&app, "/access", &kim).await;
+        assert!(!page.contains("tool:b@n"), "{page}");
+        // An admin sees them.
+        let (admin_app, sam, _, _) = signed_in_person("delegate").await;
+        let page = get_page(&admin_app, "/access", &sam).await;
+        assert!(page.contains("tool:b@n"), "{page}");
+    }
+
     #[tokio::test]
     async fn a_person_sees_only_the_readings_they_may_read() {
         // With a delegate token: as the person, and the page says what it left out.
         let (app, cookie, _, _) = signed_in_person("delegate").await;
         let page = get_page(&app, "/capacity", &cookie).await;
         assert!(page.contains("laptop") && !page.contains(">studio<"), "{page}");
-        assert!(page.contains("1 machine hidden: you can&#39;t read its node"), "{page}");
+        assert!(
+            !page.contains("machine hidden") && !page.contains("machines hidden"),
+            "no count of the machines they can't read: {page}"
+        );
         let page = get_page(&app, "/readings", &cookie).await;
         assert!(!page.contains("spend.month"), "{page}");
         // Other pages keep the shared view (machine health is for everyone who may look).
