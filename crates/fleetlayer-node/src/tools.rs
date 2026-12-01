@@ -1831,7 +1831,10 @@ mod tests {
         )
         .unwrap();
         let f = effective_filter(&config);
-        assert!(matches!(inbound(Some(&f), &call("browser_run_code_unsafe"), "laptop", "browser"), Inbound::Forward(_)));
+        assert!(matches!(
+            inbound(Some(&f), &call("browser_run_code_unsafe"), "laptop", "browser"),
+            Inbound::Forward(_)
+        ));
     }
 
     #[test]
