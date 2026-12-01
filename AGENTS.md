@@ -123,7 +123,8 @@ that breaks someone's work, and say which it is.
 
 Nathan's own fleet doesn't wait for releases: it deploys every commit on main that passes CI, about half an hour
 after it lands, and rolls back on a failed health check. So main must be deployable at every commit: a half-finished
-feature stays on its branch or behind a setting that's off.
+feature stays on its branch or behind a setting that's off. His fleet is Fleetlayer's staging: tag a release only from a
+commit that has run there without trouble.
 
 ## Git
 
