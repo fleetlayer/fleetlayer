@@ -130,6 +130,13 @@ session works in its own git worktree (`git worktree add ../fleetlayer-<tab> mai
 checkout. To reach another session, use its herdr tab name, which survives restarts: `fleetlayer msg send --to "<tab>@<node>"`.
 Claude Code's own session names (`fleetlayer-3d`) are random and change whenever the machine restarts.
 
+**Migrations** (`crates/fleetlayer-control/migrations/`) are numbered one after another, and parallel sessions reach
+for the same next number. Name yours after the highest on main. After every rebase, run `scripts/check-migrations`
+before pushing: it fails on a number used twice, a gap, or a new migration numbered at or below one main already has
+(a deployed database would run it out of order), and says which number to take. Never rename or remove a migration
+that's on main: deployed databases have applied it by its number. CI runs the same check, and a test in
+`fleetlayer-control` checks the numbering.
+
 After pushing, run `fleetlayer subscribe ci --commit` in your checkout (with a CLI older than v0.3.9:
 `fleetlayer subscribe ci --subject fleetlayer/fleetlayer@$(git rev-parse HEAD)`). Each workflow's result for your
 commit, success or failure, arrives as a message within seconds of the run ending, and the subscription ends by
