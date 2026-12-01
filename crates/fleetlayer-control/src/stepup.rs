@@ -20,7 +20,7 @@ pub const STEPUP_MS: i64 = 5 * 60_000;
 /// One approval as the sign-in page shows it, or None when there's none by that ID in the tenant.
 pub async fn view(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<serde_json::Value>> {
     let row = sqlx::query(
-        "SELECT id, subject, verb, target, status, hold_ms, created_at, detail FROM approvals WHERE tenant = ? AND id = ?",
+        "SELECT id, subject, verb, target, status, hold_ms, created_at, detail, strong FROM approvals WHERE tenant = ? AND id = ?",
     )
     .bind(tenant)
     .bind(id)
@@ -29,31 +29,30 @@ pub async fn view(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<serd
     Ok(row.map(|r| {
         serde_json::json!({"id": r.get::<String, _>(0), "from": r.get::<String, _>(1), "verb": r.get::<String, _>(2),
             "to": r.get::<String, _>(3), "status": r.get::<String, _>(4), "holdMs": r.get::<i64, _>(5),
-            "createdAt": r.get::<i64, _>(6), "detail": r.get::<Option<String>, _>(7)})
+            "createdAt": r.get::<i64, _>(6), "detail": r.get::<Option<String>, _>(7), "strong": r.get::<i64, _>(8) != 0})
     }))
 }
 
-/// Whether an approval's request opens a role window, so approving it with an approve token needs a step-up.
-pub fn needs_stepup(verb: &str, target: &str) -> bool {
-    verb == "activate" && target.starts_with("window:") || crate::approvers::enrols(verb, target).is_some()
+/// Whether approving a request needs the person's passkey on it: opening a role window, enrolling an approver key, or a
+/// request marked strong (a call a tool always asks about), which a signed device decision also approves.
+pub fn needs_stepup(verb: &str, target: &str, strong: bool) -> bool {
+    strong || verb == "activate" && target.starts_with("window:") || crate::approvers::enrols(verb, target).is_some()
 }
 
 /// Why a step-up for `id` by `person` (`person:<handle>`, of `role`) can't be recorded, or None when it can.
 pub async fn refusal(db: &Db, tenant: &str, id: &str, role: &str) -> anyhow::Result<Option<String>> {
     if role != "admin" {
-        return Ok(Some("only the tenant's admins approve role windows".into()));
+        return Ok(Some("only the tenant's admins approve these requests".into()));
     }
-    let row = sqlx::query("SELECT status, verb, target FROM approvals WHERE tenant = ? AND id = ?")
+    let row = sqlx::query("SELECT status, verb, target, strong FROM approvals WHERE tenant = ? AND id = ?")
         .bind(tenant)
         .bind(id)
         .fetch_optional(db)
         .await?;
     let Some(r) = row else { return Ok(Some(format!("there's no request {id}"))) };
-    let (status, verb, target): (String, String, String) = (r.get(0), r.get(1), r.get(2));
-    if !needs_stepup(&verb, &target) {
-        return Ok(Some(format!(
-            "request {id} doesn't open a role window or enrol an approver key, so it needs no passkey"
-        )));
+    let (status, verb, target, strong): (String, String, String, i64) = (r.get(0), r.get(1), r.get(2), r.get(3));
+    if !needs_stepup(&verb, &target, strong != 0) {
+        return Ok(Some(format!("request {id} needs no passkey")));
     }
     if status != "pending" {
         return Ok(Some(format!("request {id} isn't waiting any more (it's {status})")));

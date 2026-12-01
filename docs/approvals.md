@@ -17,6 +17,11 @@ You answer in whichever place you see it first:
 
 The first answer wins, and the others close. Every request and every answer goes into the audit log.
 
+Some requests take more than a click: an 'ask each time' secret, or any call a tool always asks about. Only your own
+Touch ID or Face ID approves those, or your passkey on that very request. A button in the dashboard, an approve
+token or the admin token never does, so an agent that can reach your browser or a token can't approve its own
+request. The dashboard shows "Approve with passkey" for them.
+
 ## What a request shows
 
 ```
@@ -107,6 +112,14 @@ phone never approves anything. Refuse needs no Face ID.
 If the fingerprints on the page don't match your device, tap **They don't match**: the key is removed, and something
 else asked to act as you.
 
+**Your first device, and every one after it.**
+- **The first device** you enrol is active once you've confirmed it, but approves nothing for ten minutes. It's listed
+  at once under "Approving devices" on the dashboard's Access page, and announced on the `access` channel. If you
+  didn't add it, Remove it there or from the phone.
+- **Every device after that** also needs a yes from one you already have. The enrolment request shows up on that
+  device like any other request, and you approve it with Touch ID or Face ID there. It counts once both are done
+  (passkey with "These match", and the other device's yes), and then it approves at once.
+
 ### Keys you no longer use
 
 `GET /v1/approver_keys` lists every key: whose it is, its name, where it was made, and when it was last used.
@@ -181,7 +194,11 @@ Enrolling (`POST /v1/approver_keys` with the device's own token) files an `enrol
 - then "These match" on the page that follows (`/stepup/match`), which shows the key's name and fingerprints.
 
 `POST /v1/approvals/<id>` refuses to approve an enrolment, whatever the token, the admin token included. It may still
-refuse one. Until it's approved the key decides nothing, and a pending key lapses after 15 minutes. A read signed by a
+refuse one. Until it's approved the key decides nothing, and a pending key lapses after 15 minutes. When the person already
+has an active key, the new one also needs that key's signed approval of the enrolment request (a signed
+`POST /v1/approvals/<id>`). The answer is `{vouched: true, waiting: "match"}` until the passkey half is done too. A
+person's first key has `usableAt` ten minutes after it's activated: until then it may refuse but not approve. Each
+newly active key is announced as an `access.approver` event. A read signed by a
 key that isn't active answers `403`, saying whether the key "is pending", "is lapsed" or "is removed". A device token removes only its own person's keys.
 
 `/stepup` returns to `return=` only in three places:

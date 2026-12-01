@@ -777,6 +777,10 @@ async fn decide_in(
             match status {
                 crate::approvals::Status::Approved => {}
                 crate::approvals::Status::Pending(id) => {
+                    // A call that always asks is approved only by the person's own strong confirmation.
+                    if forced {
+                        crate::approvals::mark_strong(&app.db, &s.tenant, &id).await.map_err(RpcError::internal)?;
+                    }
                     pending.get_or_insert(id.clone());
                     waiting.push((s.tenant.clone(), format!("waiting for the person to approve request {id}")))
                 }
@@ -1666,6 +1670,12 @@ mod tests {
         assert_eq!(ask(call("h0", false)).await.unwrap().decision, "allowed", "the policy allows it");
         let d = ask(call("h1", true)).await.unwrap();
         assert_eq!(d.decision, "pending", "{}", d.reason);
+        let strong: i64 = sqlx::query_scalar("SELECT strong FROM approvals WHERE id = ?")
+            .bind(d.approval.as_deref().unwrap())
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(strong, 1, "approved only by the person's own passkey or a signed decision");
         crate::approvals::decide(&app.db, "default", &d.approval.unwrap(), true, None, "admin").await.unwrap();
         assert_eq!(ask(call("h2", true)).await.unwrap().decision, "pending", "other arguments ask again");
         assert_eq!(ask(call("h1", true)).await.unwrap().decision, "allowed");

@@ -216,6 +216,17 @@ pub async fn announce_decided(app: &App, tenant: &str, id: &str, d: &Decided, ap
     let _ = crate::route::publish(app, tenant, e, "fleetlayer access control").await;
 }
 
+/// Mark a request as needing the person's own strong confirmation (`approvals.strong`): a signed decision or their
+/// passkey on it.
+pub async fn mark_strong(db: &Db, tenant: &str, id: &str) -> anyhow::Result<()> {
+    sqlx::query("UPDATE approvals SET strong = 1 WHERE tenant = ? AND id = ?")
+        .bind(tenant)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// An approval's state, looked up without filing a request or renewing one (`fleetlayer me`).
 pub enum Peek {
     /// Approved until then (milliseconds).
@@ -309,7 +320,7 @@ pub async fn decide(
 
 pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
-        "SELECT id, subject, verb, target, status, created_at, expires_at, detail, hold_ms FROM approvals WHERE tenant = ?
+        "SELECT id, subject, verb, target, status, created_at, expires_at, detail, hold_ms, strong FROM approvals WHERE tenant = ?
          AND (? = 1 OR status = 'pending') ORDER BY created_at DESC LIMIT 200",
     )
     .bind(tenant)
@@ -324,7 +335,7 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_
                 "line": fleetlayer_protocol::plain::ask_line(&from, &verb, &to), "from": from, "verb": verb,
                 "to": to, "status": r.get::<String, _>(4), "createdAt": r.get::<i64, _>(5),
                 "expiresAt": r.get::<Option<i64>, _>(6), "detail": r.get::<Option<String>, _>(7),
-                "once": r.get::<i64, _>(8) == crate::policy::ONCE})
+                "once": r.get::<i64, _>(8) == crate::policy::ONCE, "strong": r.get::<i64, _>(9) != 0})
         })
         .collect())
 }

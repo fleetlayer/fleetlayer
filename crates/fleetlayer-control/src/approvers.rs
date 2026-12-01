@@ -32,6 +32,9 @@ pub const PREFIX: &str = "apk_";
 const MAX_KEYS: i64 = 10;
 /// How long a key may wait for its person to approve it.
 pub const PENDING_MS: i64 = 15 * 60_000;
+/// How long a person's first key waits after it's activated before it decides anything: time to remove one an agent
+/// slipped past them (their phone and the dashboard are told at once).
+pub const COOL_OFF_MS: i64 = 10 * 60_000;
 /// How far a read's clock may be from ours.
 const READ_SKEW_MS: i64 = 5 * 60_000;
 
@@ -161,7 +164,7 @@ pub async fn get(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<Key>>
 /// readFingerprint, createdAt, lastUsedAt}`.
 pub async fn list(db: &Db, tenant: &str) -> anyhow::Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
-        "SELECT id, handle, person, name, node, sign_key, read_key, status, request, created_at, last_used_at
+        "SELECT id, handle, person, name, node, sign_key, read_key, status, request, created_at, last_used_at, usable_at
          FROM approver_keys WHERE tenant = ? AND status != 'removed' ORDER BY created_at",
     )
     .bind(tenant)
@@ -174,7 +177,7 @@ pub async fn list(db: &Db, tenant: &str) -> anyhow::Result<Vec<serde_json::Value
             serde_json::json!({"id": k.id, "handle": k.handle, "name": k.name, "node": k.node, "status": k.status,
                 "request": k.request, "signFingerprint": fingerprint(&k.sign_key),
                 "readFingerprint": fingerprint(&k.read_key), "createdAt": r.get::<i64, _>(9),
-                "lastUsedAt": r.get::<Option<i64>, _>(10)})
+                "lastUsedAt": r.get::<Option<i64>, _>(10), "usableAt": r.get::<Option<i64>, _>(11)})
         })
         .collect())
 }
@@ -288,23 +291,109 @@ pub fn enrols(verb: &str, target: &str) -> Option<(String, String)> {
     id.starts_with(PREFIX).then(|| (id.to_string(), handle.to_string()))
 }
 
-/// Activate key `id` for person ID `person`, after request `request`, its own enrolment, was approved: only while it's
-/// pending and hasn't lapsed.
-pub async fn activate(db: &Db, tenant: &str, id: &str, person: &str, request: &str) -> anyhow::Result<bool> {
+/// Tell the person's devices and the dashboard that a key became active (`access.approver`), so one they didn't add
+/// can be removed while it cools off.
+pub async fn announce_active(app: &App, tenant: &str, k: &Key, usable_at: i64) {
+    let e = fleetlayer_protocol::ext::Event {
+        channel: "access".into(),
+        kind: "access.approver".into(),
+        subject: Some(format!("person:{}", k.handle)),
+        at: jiff::Timestamp::now(),
+        dedupe_key: Some(format!("{}/active", k.id)),
+        summary: format!(
+            "A new approver key, {:?} from {}, now decides requests as person:{}{}. Not yours? Remove it now \
+             (DELETE /v1/approver_keys/{}, the phone's Settings or the dashboard's Access page).",
+            k.name,
+            k.node,
+            k.handle,
+            if usable_at > now_ms() { ", from ten minutes from now" } else { "" },
+            k.id
+        ),
+        body: serde_json::json!({"id": k.id, "handle": k.handle, "name": k.name, "node": k.node, "usableAt": usable_at,
+            "signFingerprint": fingerprint(&k.sign_key), "readFingerprint": fingerprint(&k.read_key)}),
+    };
+    let _ = crate::route::publish(app, tenant, e, "fleetlayer access control").await;
+}
+
+/// Whether `handle` has an active key other than `except`.
+pub async fn has_active(db: &Db, tenant: &str, handle: &str, except: &str) -> anyhow::Result<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM approver_keys WHERE tenant = ? AND handle = ? AND status = 'active' AND id != ?",
+    )
+    .bind(tenant)
+    .bind(handle)
+    .bind(except)
+    .fetch_one(db)
+    .await?;
+    Ok(n > 0)
+}
+
+/// Where an enrolment stands after one of its two halves.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Active now; it decides from `usable_at` (milliseconds).
+    Active { usable_at: i64 },
+    /// Waiting for the other half: "match" (the passkey and These match) or "vouch" (an existing device's yes).
+    Waiting(&'static str),
+    /// Not pending any more, lapsed, or not for this request.
+    Gone,
+}
+
+/// Record one half of key `id`'s enrolment (request `request`, person ID `person`): `matched` (the passkey and These
+/// match on the sign-in page) or `vouched_by` (an active key of the same person signed yes). A person's first key is
+/// active once matched, deciding nothing for [`COOL_OFF_MS`]; any later key needs both halves, and then decides at
+/// once.
+pub async fn confirm(
+    db: &Db,
+    tenant: &str,
+    id: &str,
+    request: &str,
+    person: &str,
+    matched: bool,
+    vouched_by: Option<&str>,
+) -> anyhow::Result<Step> {
     let now = now_ms();
+    let row = sqlx::query(
+        "SELECT handle, status, request, created_at, matched_at, vouched_by FROM approver_keys WHERE tenant = ? AND id = ?",
+    )
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    let Some(r) = row else { return Ok(Step::Gone) };
+    let (handle, status, req, created): (String, String, String, i64) = (r.get(0), r.get(1), r.get(2), r.get(3));
+    if status != "pending" || req != request || created <= now - PENDING_MS {
+        return Ok(Step::Gone);
+    }
+    let matched_at: Option<i64> = if matched { Some(now) } else { r.get(4) };
+    let vouched: Option<String> = vouched_by.map(str::to_string).or(r.get(5));
+    sqlx::query("UPDATE approver_keys SET matched_at = ?, vouched_by = ? WHERE tenant = ? AND id = ?")
+        .bind(matched_at)
+        .bind(&vouched)
+        .bind(tenant)
+        .bind(id)
+        .execute(db)
+        .await?;
+    let first = !has_active(db, tenant, &handle, id).await?;
+    let usable_at = match (matched_at.is_some(), vouched.is_some(), first) {
+        (true, _, true) => now + COOL_OFF_MS,
+        (true, true, false) => now,
+        (false, _, _) => return Ok(Step::Waiting("match")),
+        (true, false, false) => return Ok(Step::Waiting("vouch")),
+    };
     let done = sqlx::query(
-        "UPDATE approver_keys SET status = 'active', person = ?, activated_at = ? WHERE tenant = ? AND id = ?
-         AND request = ? AND status = 'pending' AND created_at > ?",
+        "UPDATE approver_keys SET status = 'active', person = ?, activated_at = ?, usable_at = ? WHERE tenant = ? AND id = ?
+         AND request = ? AND status = 'pending'",
     )
     .bind(person)
     .bind(now)
+    .bind(usable_at)
     .bind(tenant)
     .bind(id)
     .bind(request)
-    .bind(now - PENDING_MS)
     .execute(db)
     .await?;
-    Ok(done.rows_affected() == 1)
+    Ok(if done.rows_affected() == 1 { Step::Active { usable_at } } else { Step::Gone })
 }
 
 /// What the sign-in page shows of the key an enrolment request is for: `{id, handle, name, node, status,
@@ -394,6 +483,16 @@ async fn active(app: &App, tenant: &str, id: &str) -> Result<(Key, String), Stri
     Ok((k, pid))
 }
 
+/// When an active key starts deciding (milliseconds), or None for a key with no cool-off.
+async fn usable_at(db: &Db, tenant: &str, id: &str) -> Result<Option<i64>, String> {
+    sqlx::query_scalar("SELECT usable_at FROM approver_keys WHERE tenant = ? AND id = ?")
+        .bind(tenant)
+        .bind(id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 fn header<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty())
 }
@@ -436,6 +535,12 @@ pub async fn check_decision(
 ) -> Result<(Key, String), String> {
     let key_id = header(headers, KEY_HEADER).ok_or("no approver key")?;
     let (k, pid) = active(app, tenant, key_id).await?;
+    // A first key's cool-off: it may refuse, but approves nothing yet.
+    if approve && usable_at(&app.db, tenant, key_id).await?.is_some_and(|u| u > now_ms()) {
+        return Err(format!(
+            "approver key {key_id} was enrolled less than ten minutes ago: it approves from then on (refusing works now)"
+        ));
+    }
     let msg = decision_bytes(r, approve).ok_or("this request can't be signed")?;
     let sig = signature(headers)?;
     let ok = verify(&k.sign_key, &msg, &sig) || (!approve && verify(&k.read_key, &msg, &sig));

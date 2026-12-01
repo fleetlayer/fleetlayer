@@ -618,17 +618,69 @@ pub async fn post_approval(
     // Enrolling an approver key is approved only by its own person's passkey on the sign-in page, after they confirm
     // the fingerprints match (`signin::post_enrol_confirm`): never by a token or a key, the admin token included.
     let enrols = crate::approvers::enrols(&verb, &to);
+    // An active key of the same person vouching for a new one, signed (Touch ID or Face ID on the device they already
+    // have): one half of the enrolment. The other is their passkey and "These match" on the sign-in page.
+    if body.approve
+        && let (Some((new_key, key_handle)), Some((k, pid))) = (&enrols, &signed)
+    {
+        if k.handle != *key_handle || k.id == *new_key {
+            let why = format!("only another device of person:{key_handle} confirms their new key");
+            audit_refusal(&app, &by, &id, why.clone()).await;
+            return Err((StatusCode::FORBIDDEN, why));
+        }
+        let step = crate::approvers::confirm(&app.db, DEFAULT_TENANT, new_key, &id, pid, false, Some(&k.id))
+            .await
+            .map_err(internal)?;
+        return match step {
+            crate::approvers::Step::Active { usable_at } => {
+                let entry = crate::audit::Entry {
+                    decision: "approved".into(),
+                    subject: by.clone(),
+                    verb: "approve".into(),
+                    target: id.clone(),
+                    reason: format!(
+                        "{} may {verb} {to} (signed with approver key {}, after the passkey and matching fingerprints)",
+                        view["from"].as_str().unwrap_or("?"),
+                        k.id
+                    ),
+                };
+                app.audit.record(&app.db, DEFAULT_TENANT, entry).await.map_err(internal)?;
+                if let Some(d) =
+                    crate::approvals::decide(&app.db, DEFAULT_TENANT, &id, true, None, &by).await.map_err(internal)?
+                {
+                    crate::approvals::announce_decided(&app, DEFAULT_TENANT, &id, &d, true, &by).await;
+                }
+                if let Some(nk) = crate::approvers::get(&app.db, DEFAULT_TENANT, new_key).await.map_err(internal)? {
+                    crate::approvers::announce_active(&app, DEFAULT_TENANT, &nk, usable_at).await;
+                }
+                Ok(Json(json!({"id": id, "approved": true, "enrolled": new_key})))
+            }
+            crate::approvers::Step::Waiting(w) => Ok(Json(json!({"id": id, "vouched": true, "waiting": w}))),
+            crate::approvers::Step::Gone => Err((StatusCode::CONFLICT, format!("the key request {id} enrols lapsed"))),
+        };
+    }
     if body.approve && enrols.is_some() {
         let why = format!(
             "request {id} enrols an approver key: only its own person approves it, on the sign-in service's page \
-             (/stepup?approval={id}), with their passkey and after checking its fingerprints"
+             (/stepup?approval={id}), with their passkey and after checking its fingerprints, and with a signed yes \
+             from a device of theirs that already approves"
         );
         audit_refusal(&app, &by, &id, why.clone()).await;
         return Err((StatusCode::FORBIDDEN, why));
     }
-    // Opening a role window from a deck needs its owner's passkey for this very request, covering what it grants
-    // (`stepup.rs`). A signed decision is that already: the device's key behind a fingerprint.
-    let stepped = crate::stepup::needs_stepup(&verb, &to);
+    // Opening a role window, or a request marked strong (a call a tool always asks about), needs the person's passkey
+    // on this very request (`stepup.rs`). A signed decision is that already: the device's key behind a fingerprint.
+    // A strong request is never approved by a token alone, the admin token included: an agent that can click in the
+    // person's dashboard, or reach a token, mustn't approve its own call.
+    let strong = view["strong"] == true;
+    let stepped = crate::stepup::needs_stepup(&verb, &to, strong);
+    if body.approve && strong && signed.is_none() && person.is_none() {
+        let why = format!(
+            "request {id} is approved only by its person's own Touch ID, Face ID or passkey on it, never by a token"
+        );
+        audit_refusal(&app, &by, &id, why.clone()).await;
+        return Err((StatusCode::FORBIDDEN, why));
+    }
     if body.approve
         && stepped
         && signed.is_none()
@@ -638,8 +690,9 @@ pub async fn post_approval(
             .map_err(internal)?
     {
         let why = format!(
-            "opening a role window needs {} to confirm request {id} with their passkey first, at the sign-in \
-             service's /stepup page; then approve within 5 minutes, for no longer than the page showed",
+            "request {id} needs {} to confirm it with their passkey first, at the sign-in service's /stepup page \
+             (or with Touch ID or Face ID on an approver device); then approve within 5 minutes, for no longer than \
+             the page showed",
             by.split(' ').next().unwrap_or("its owner")
         );
         audit_refusal(&app, &by, &id, why.clone()).await;
@@ -2032,6 +2085,40 @@ mod tests {
         assert!(refused >= 3, "refusals are audited");
     }
 
+    /// A strong request (a call a tool always asks about) is approved only by the person's own passkey on it or a
+    /// signed device decision: never a plain dashboard click, an approve token or the admin token.
+    #[tokio::test]
+    async fn a_strong_request_needs_a_passkey_or_a_signed_decision() {
+        let app = app().await;
+        let db = &app.db;
+        let i = crate::people::NewInvite { handle: "sam", role: "admin", teams: &[], person: None };
+        let code = crate::people::invite(db, DEFAULT_TENANT, i, "admin").await.unwrap();
+        let sam = crate::people::invite_redeem(db, &code, crate::people::Redeemer::New { display_name: "sam" })
+            .await
+            .unwrap()
+            .person;
+        let token = db::add_token(db, DEFAULT_TENANT, "dashboard", "delegate").await.unwrap();
+        let mut dash = bearer(&token);
+        dash.insert(PERSON_HEADER, sam.parse().unwrap());
+        let path = |id: &str| axum::extract::Path(id.to_string());
+        pending(&app, "ap_reveal", "call", "tool:1password/reveal/ab@secrets#h1").await;
+        crate::approvals::mark_strong(db, DEFAULT_TENANT, "ap_reveal").await.unwrap();
+        let listed = crate::approvals::list(db, DEFAULT_TENANT, false).await.unwrap();
+        assert_eq!(listed[0]["strong"], true, "the dashboard knows to ask for a passkey");
+        let e =
+            post_approval(State(app.clone()), bearer("admin-token"), path("ap_reveal"), body(true)).await.unwrap_err();
+        assert!(e.1.contains("never by a token"), "{}", e.1);
+        let e = post_approval(State(app.clone()), dash.clone(), path("ap_reveal"), body(true)).await.unwrap_err();
+        assert!(e.1.contains("passkey"), "a plain click: {}", e.1);
+        // Refusing one is fine from anywhere.
+        pending(&app, "ap_other", "call", "tool:1password/reveal/cd@secrets#h2").await;
+        crate::approvals::mark_strong(db, DEFAULT_TENANT, "ap_other").await.unwrap();
+        let _ = post_approval(State(app.clone()), dash.clone(), path("ap_other"), body(false)).await.unwrap();
+        // With their passkey on that very request, it goes through.
+        crate::stepup::record(db, DEFAULT_TENANT, "ap_reveal", &sam, "signin", 3_600_000).await.unwrap();
+        let _ = post_approval(State(app.clone()), dash, path("ap_reveal"), body(true)).await.unwrap();
+    }
+
     /// Approver keys (`approvers.rs`): enrolled only by their own person's passkey; then a request is read with the read
     /// key and approved only with the sign key's signature over that very request as it stands.
     #[tokio::test]
@@ -2097,9 +2184,14 @@ mod tests {
         let now = crate::db::now_ms();
         let read_h = |id: &str| signed(&read, &crate::approvers::read_bytes(&key, id, now), Some(now));
         assert!(get_approval(State(app.clone()), read_h("ap_tool"), path("ap_tool")).await.is_err(), "not active yet");
-        // Activation is bound to the key's own enrolment request.
-        assert!(!crate::approvers::activate(db, DEFAULT_TENANT, &key, &sam, "ap_other").await.unwrap());
-        assert!(crate::approvers::activate(db, DEFAULT_TENANT, &key, &sam, &e.request).await.unwrap());
+        // Activation is bound to the key's own enrolment request. Sam's first key is active once matched, and cools
+        // off for ten minutes before it approves anything.
+        use crate::approvers::{Step, confirm};
+        assert_eq!(confirm(db, DEFAULT_TENANT, &key, "ap_other", &sam, true, None).await.unwrap(), Step::Gone);
+        assert!(matches!(
+            confirm(db, DEFAULT_TENANT, &key, &e.request, &sam, true, None).await.unwrap(),
+            Step::Active { usable_at } if usable_at > crate::db::now_ms() + 9 * 60_000
+        ));
         // Reads: the read key, for that request, at about now.
         let Json(v) = get_approval(State(app.clone()), read_h("ap_tool"), path("ap_tool")).await.unwrap();
         assert_eq!(v["request"]["to"], "tool:1password/reveal/ab@secrets#h1");
@@ -2117,6 +2209,9 @@ mod tests {
             assert_eq!(err.0, StatusCode::FORBIDDEN, "{}", err.1);
         }
         let h = signed(&sign, &crate::approvers::decision_bytes(&r, true).unwrap(), None);
+        let err = post_approval(State(app.clone()), h.clone(), path("ap_tool"), body(true)).await.unwrap_err();
+        assert!(err.1.contains("less than ten minutes ago"), "cooling off: {}", err.1);
+        sqlx::query("UPDATE approver_keys SET usable_at = 0 WHERE id = ?").bind(&key).execute(db).await.unwrap();
         let with_for = Json(ApprovalBody { approve: true, hold: Some("1h".into()) });
         assert!(post_approval(State(app.clone()), h.clone(), path("ap_tool"), with_for).await.is_err(), "no `for`");
         let _ = post_approval(State(app.clone()), h.clone(), path("ap_tool"), body(true)).await.unwrap();
@@ -2143,7 +2238,37 @@ mod tests {
             .execute(db)
             .await
             .unwrap();
-        assert!(!crate::approvers::activate(db, DEFAULT_TENANT, &late.id, &sam, &late.request).await.unwrap());
+        assert_eq!(confirm(db, DEFAULT_TENANT, &late.id, &late.request, &sam, true, None).await.unwrap(), Step::Gone);
+        // A second key, while sam has an active one: the passkey and These match aren't enough on their own; sam's
+        // existing device signs yes too, and only then does it count (with no cool-off).
+        let (sign2, read2) = (pair(), pair());
+        let second = crate::approvers::enroll(
+            &app,
+            DEFAULT_TENANT,
+            "person:sam",
+            "device phone",
+            "sam",
+            "new phone",
+            &b64(sign2.public_key().as_ref()),
+            &b64(read2.public_key().as_ref()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            confirm(db, DEFAULT_TENANT, &second.id, &second.request, &sam, true, None).await.unwrap(),
+            Step::Waiting("vouch")
+        );
+        let enrol_req = crate::approvers::request(db, DEFAULT_TENANT, &second.request).await.unwrap().unwrap();
+        let h = signed(&sign, &crate::approvers::decision_bytes(&enrol_req, true).unwrap(), None);
+        let Json(v) = post_approval(State(app.clone()), h, path(&second.request), body(true)).await.unwrap();
+        assert_eq!(v["enrolled"], second.id.as_str());
+        let k2 = crate::approvers::get(db, DEFAULT_TENANT, &second.id).await.unwrap().unwrap();
+        assert_eq!(k2.status, "active");
+        let announced: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE kind = 'access.approver'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        assert!(announced >= 1, "a new active key is announced");
         // A device removes only its own person's keys.
         let (_, lee_phone) = crate::devices::add(db, DEFAULT_TENANT, &lee, "Lee's phone", "test").await.unwrap();
         let (_, sam_phone) = crate::devices::add(db, DEFAULT_TENANT, &sam, "Sam's phone", "test").await.unwrap();
