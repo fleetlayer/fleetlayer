@@ -130,6 +130,9 @@ pub struct Lease {
     /// with the same key and kind gets this lease instead of a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_key: Option<String>,
+    /// Asked for a priority place in line: it waits ahead of everyone who didn't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub priority: bool,
     /// Live connections keeping it: a `--wait` caller, a keeper. Not saved: none survive a restart.
     #[serde(skip)]
     pub attached: u32,
@@ -271,6 +274,8 @@ pub struct Request {
     pub wait: bool,
     /// The caller's key for this request, the same across its retries.
     pub request_key: Option<String>,
+    /// Go ahead of everyone waiting (never ahead of a holder): only for callers the settings' `priority:` names.
+    pub priority: bool,
 }
 
 /// Why a request wasn't taken.
@@ -492,6 +497,13 @@ impl Engine {
         if !req.holder.contains('@') {
             return Err(invalid("the caller isn't <tab>@<node>".into()));
         }
+        if req.priority && !settings.may_jump(&req.holder) {
+            return Err(invalid(format!(
+                "{} may not ask for priority: the leases settings' `priority:` list doesn't name it. Ask without \
+                 --priority to wait in line",
+                req.holder
+            )));
+        }
         let payload = kind.check_payload(req.payload.as_ref()).map_err(invalid)?;
         let key = payload.as_ref().map(payload_key);
         let ttl = match req.ttl {
@@ -576,6 +588,7 @@ impl Engine {
             idle_secs: idle.as_secs(),
             approval: None,
             request_key,
+            priority: req.priority,
             bound: req.wait && !kind.approval,
             attached: 0,
             missing_since: None,
@@ -634,12 +647,16 @@ impl Engine {
         self.waiting_in(kind, None)
     }
 
+    /// The leases waiting for `kind` (in `group`), in turn: priority requests first, then first come first.
     fn waiting_in(&self, kind: &str, group: Option<&str>) -> Vec<&Lease> {
-        self.state
+        let mut w: Vec<&Lease> = self
+            .state
             .leases
             .values()
             .filter(|l| l.kind == kind && l.phase == Phase::Waiting && in_group(l, group))
-            .collect()
+            .collect();
+        w.sort_by_key(|l| (!l.priority, l.id));
+        w
     }
 
     /// Where a waiting lease is in its queue (1: next): its kind's, or its group's when the kind counts `per` a field.

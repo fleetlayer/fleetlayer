@@ -130,6 +130,17 @@ in line. Other options: `--ttl 30m`, `--idle 1h`, `--payload '{"account":"work",
 `--pid <pid>`, and `--at <node>` for the authority (default `$FLEETLAYER_LEASES`, else the one `leases` tool this
 session may use).
 
+**Priority, for a deploy someone is waiting on.** `--priority` (on `acquire` and `lease run`) puts the request ahead of
+everyone waiting, never ahead of a holder; priority requests among themselves go in the order they came. Only callers
+the leases settings name may ask for it, anyone else is refused:
+
+```yaml
+priority: ["-@agents", "deploy@agents"]   # <tab>@<node> patterns, * any characters; a script is -@<node>
+```
+
+`fleetlayer lease list` marks such a request "(priority)". Give the right to the deployer (and to people's own
+scripts, if you like), not to agents in general: a priority request pushes everyone else back.
+
 While it waits, `acquire --wait` says once which request is in line ("In line as lease #14"). With `--json`, that's a
 first line on standard output, as soon as the request is in line, before the final one:
 

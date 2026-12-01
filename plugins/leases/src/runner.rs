@@ -887,6 +887,7 @@ impl Authority {
             idle: dur("idle")?,
             wait,
             request_key: args["requestKey"].as_str().map(str::to_string),
+            priority: args["priority"].as_bool().unwrap_or(false),
         };
         if !alternatives.is_empty() {
             return self.acquire_any(req, alternatives, progress, closed).await;
@@ -1165,7 +1166,8 @@ impl Authority {
                     "ttl": crate::engine::words(k.ttl),
                     "idle": crate::engine::words(k.idle),
                     "held": of(Phase::Held),
-                    "waiting": of(Phase::Waiting),
+                    // In turn: priority requests first.
+                    "waiting": engine.waiting(&k.name),
                     "asking": of(Phase::Asking),
                     "admit": k.admit.as_ref().map(|a| json!({
                         "machine": a.machine,

@@ -28,6 +28,13 @@
 //! ```
 //!
 //! A field's pattern must match its whole value.
+//!
+//! ```yaml
+//! priority: ["-@agents", "deploy@agents"]   # who may jump the line (`--priority`): `<tab>@<node>` patterns, `*` any
+//! ```
+//!
+//! A priority request goes ahead of everyone waiting, never ahead of a holder. Only callers this list names may ask for
+//! one (a deployer someone's fix is waiting on); anyone else asking is refused.
 
 use std::collections::BTreeMap;
 
@@ -54,6 +61,8 @@ fn hidden(c: char) -> bool {
 struct File {
     #[serde(default)]
     kinds: BTreeMap<String, RawKind>,
+    #[serde(default)]
+    priority: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,6 +165,35 @@ pub struct Kind {
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub kinds: BTreeMap<String, Kind>,
+    /// Who may ask to go ahead of everyone waiting (`priority:`): `<tab>@<node>` patterns, `*` any characters.
+    pub priority: Vec<String>,
+}
+
+impl Settings {
+    /// Whether `caller` may ask for a priority place in line.
+    pub fn may_jump(&self, caller: &str) -> bool {
+        self.priority.iter().any(|p| glob(p, caller))
+    }
+}
+
+/// `*` matches any characters; everything else matches itself, the whole value.
+fn glob(pattern: &str, value: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == value;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !value.starts_with(first) || !value[first.len()..].ends_with(last) || value.len() < first.len() + last.len() {
+        return false;
+    }
+    let mut rest = &value[first.len()..value.len() - last.len()];
+    for p in &parts[1..parts.len() - 1] {
+        match rest.find(p) {
+            Some(i) => rest = &rest[i + p.len()..],
+            None => return false,
+        }
+    }
+    true
 }
 
 /// A kind's name, a payload field's name: lower case, digits, `-`, `_` and `.`, so it's safe in an access target.
@@ -216,10 +254,15 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             Err(e) => problems.push(format!("kind '{name}': {e}")),
         }
     }
+    for p in &file.priority {
+        if !p.contains('@') || p.chars().any(char::is_control) || p.len() > 200 {
+            problems.push(format!("priority: '{p}' isn't a <tab>@<node> pattern"));
+        }
+    }
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    Ok(Settings { kinds })
+    Ok(Settings { kinds, priority: file.priority })
 }
 
 fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
