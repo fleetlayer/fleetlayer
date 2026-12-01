@@ -411,9 +411,20 @@ impl Handler for FromControl {
                 // This node builds the texts for its routes: the line naming a message's sender is added here.
                 let w = ext::Warnings { outside_data: r.outside_data, untrusted_sender: r.untrusted_sender };
                 let body = ext::message_body(&r.text, w);
-                let marks = crate::deliver::Marks { untrusted: r.untrusted, subkind: r.subkind, queue: r.queue };
+                // Only the control plane's own usage notices pass a usage hold: they come over this link, never from
+                // anything on this node.
+                let hold = crate::deliver::Hold {
+                    pass: r.subkind.as_deref().is_some_and(|k| k.starts_with("usage.")),
+                    repeat_key: r.repeat_key.clone(),
+                };
+                let marks = crate::deliver::Marks {
+                    untrusted: r.untrusted,
+                    subkind: r.subkind,
+                    queue: r.queue,
+                    repeat_key: r.repeat_key,
+                };
                 let d = crate::deliver::build(&session, r.delivery_id, r.kind, marks, r.from, body);
-                answer(&crate::deliver::deliver(&self.node, &session, &d, r.queue).await?)
+                answer(&crate::deliver::deliver(&self.node, &session, &d, r.queue, hold).await?)
             }
             l::method::EVENT_DELIVER => {
                 let r: l::EventDeliverRequest = params(p)?;
@@ -439,6 +450,22 @@ impl Handler for FromControl {
                         Some(Moving { url: m.url, proof, since: std::time::Instant::now() });
                 }
                 Err(why) => tracing::warn!(url = %m.url, "ignored link/moved: {why}"),
+            }
+            return;
+        }
+        if method == l::method::USAGE_PAUSED {
+            match serde_json::from_value::<l::UsagePaused>(p) {
+                Ok(u) => {
+                    let released = self.node.holds.set(u.sessions).await;
+                    let node = self.node.clone();
+                    // Delivering takes a while: not on the link's reader.
+                    tokio::spawn(async move {
+                        for r in released {
+                            crate::deliver::release(&node, r).await;
+                        }
+                    });
+                }
+                Err(e) => tracing::warn!("a usage pause list the node can't read: {e}"),
             }
             return;
         }

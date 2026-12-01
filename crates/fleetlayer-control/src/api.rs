@@ -201,6 +201,7 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
         .collect();
     crate::handoffs::link_sessions(&mut sessions, &crate::handoffs::recent(&app.db, tenant, 1000).await?);
     crate::parents::link_sessions(&mut sessions, &crate::parents::all(app, tenant).await?);
+    crate::pausing::mark_sessions(app, tenant, &mut sessions).await?;
     Ok(json!({"nodes": nodes, "sessions": sessions}))
 }
 
@@ -1295,6 +1296,7 @@ pub async fn healthz(
         degraded.extend(crate::windows::problems(&app.db).await);
         degraded.extend(crate::hooks::parser_problems(&app.db).await);
         degraded.extend(crate::starts::problems(&app.db).await);
+        degraded.extend(crate::pausing::problems(&app.db).await);
     }
     let ok = degraded.is_empty();
     let status = if !ok && q.contains_key("strict") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };

@@ -752,6 +752,7 @@ impl Handler for FromPlugin {
                     untrusted: m.untrusted,
                     subkind: m.subkind.clone(),
                     queue: !m.refuse_if_blocked,
+                    repeat_key: m.repeat_key.clone(),
                 };
                 let d = crate::deliver::send(&self.node, &m.to, &m.text, from, None, marks).await?;
                 answer(&d)

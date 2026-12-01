@@ -158,6 +158,18 @@ impl Demo {
                 "Rolled the gateway update out to the VPS and checked every service answers.",
             ),
         ];
+        // Optional work: a second docs worker that pauses first when usage runs low, and one paused now.
+        for x in sessions.iter_mut() {
+            match x["sessionId"].as_str() {
+                Some("a7c2") => x["usageTier"] = json!(2),
+                Some("f4e2") => {
+                    x["usageTier"] = json!(1);
+                    x["pausedForUsage"] = json!({"since": iso(now - 25 * min), "until": iso(now + 20 * hour),
+                        "why": "Claude usage is low: 13% of the week left across 3 accounts"});
+                }
+                _ => {}
+            }
+        }
         let mut blocked = session(
             "33c7",
             "workers",
@@ -616,6 +628,21 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(render(), first);
         }
+    }
+
+    #[test]
+    fn sessions_show_their_usage_tier_and_a_pause() {
+        let s = super::Demo::new().snapshot();
+        let c =
+            crate::views::Ctx { can_act: true, csrf: "t", now: super::now_ms(), stepup: &|_: &str| None, here: "/" };
+        let o = crate::views::sessions(&s, &c, None);
+        assert!(
+            o.contains(
+                r#"title="Claude usage is low: 13% of the week left across 3 accounts">paused for usage, tier 1</span>"#
+            ),
+            "{o}"
+        );
+        assert!(o.contains(">tier 2</span>"), "{o}");
     }
 
     #[test]

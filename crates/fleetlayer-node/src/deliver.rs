@@ -118,6 +118,16 @@ pub struct Marks {
     pub subkind: Option<String>,
     /// Send it even if the session waits on its person (`--queue`): it waits in its queue instead of being refused.
     pub queue: bool,
+    /// Held for a session paused for usage, a newer message with the same key replaces an older one.
+    pub repeat_key: Option<String>,
+}
+
+/// How a delivery may pass a usage hold (`hold.rs`).
+#[derive(Debug, Clone, Default)]
+pub struct Hold {
+    /// The control plane's own usage notice, arrived over its link: never held. Nothing sent on this node sets it.
+    pub pass: bool,
+    pub repeat_key: Option<String>,
 }
 
 /// Send `text` to the session `to` names, from `from` (which names the sending session, when there is one).
@@ -147,6 +157,7 @@ pub async fn send(
             untrusted: marks.untrusted,
             subkind: marks.subkind,
             queue: marks.queue,
+            repeat_key: marks.repeat_key,
         };
         return peer.request_within(fleetlayer_protocol::link::method::SEND, &req, Duration::from_secs(12)).await;
     }
@@ -164,6 +175,7 @@ pub async fn send(
                 untrusted: marks.untrusted,
                 subkind: marks.subkind.clone(),
                 queue: marks.queue,
+                repeat_key: marks.repeat_key.clone(),
             };
             return match peer
                 .request_within(fleetlayer_protocol::link::method::SEND, &req, Duration::from_secs(12))
@@ -184,8 +196,9 @@ pub async fn send(
     let w = ext::Warnings { outside_data: marks.untrusted, untrusted_sender: false };
     let body = ext::message_body(text, w);
     let queue = marks.queue;
+    let hold = Hold { pass: false, repeat_key: marks.repeat_key.clone() };
     let d = build(&session, node.deliveries.new_id(&node.name), DeliveryKind::Message, marks, from, body);
-    deliver(node, &session, &d, queue).await
+    deliver(node, &session, &d, queue, hold).await
 }
 
 /// The delivery a session gets, its texts built for every route from the body after the sender line.
@@ -213,7 +226,20 @@ pub fn build(
 
 /// Put a rendered delivery in front of a session. Once it's in, it's the session's latest turn signal: whatever
 /// turn the session starts next was started by it.
-pub async fn deliver(node: &Node, session: &Session, d: &Deliver, queue: bool) -> Result<Delivered, RpcError> {
+pub async fn deliver(
+    node: &Node,
+    session: &Session,
+    d: &Deliver,
+    queue: bool,
+    hold: Hold,
+) -> Result<Delivered, RpcError> {
+    // A session paused for usage gets nothing automatic until it carries on: held, and the sender told.
+    if !hold.pass
+        && let Some(p) = node.holds.paused(&session.session_id).await
+    {
+        let n = node.holds.hold(&session.session_id, d.clone(), hold.repeat_key).await;
+        return Err(held(session, &node.name, &p, n));
+    }
     if !queue && node.blocked_messages == crate::config::BlockedMessages::Refuse && blocked(session) {
         node.registry.note_refused(&session.session_id, &d.from.label).await;
         return Err(refusal(session, &node.name));
@@ -226,6 +252,50 @@ pub async fn deliver(node: &Node, session: &Session, d: &Deliver, queue: bool) -
         node.registry.note_turn(&session.session_id, turn_of(d, jiff::Timestamp::now())).await;
     }
     r
+}
+
+/// What a sender hears when a session is paused for usage: that it's held, until when, and the way on.
+pub fn held(session: &Session, node: &str, p: &fleetlayer_protocol::link::PausedSession, n: usize) -> RpcError {
+    let who = match (session.tab(), &session.meta.address) {
+        (Some(t), _) => format!("{t}@{node}"),
+        (None, Some(a)) => a.clone(),
+        _ => session.session_id.clone(),
+    };
+    let until = p.until.as_deref().map(|u| format!(" until about {u}")).unwrap_or_default();
+    let message = format!(
+        "{who} is paused for usage{until} ({}). Your message is held ({n} held for it now) and is delivered when it          carries on; a newer one with the same repeat key replaces it. If this can't wait, start a new session          (fleetlayer session start, briefed, in its own worktree or on other files) and leave this one a note of what          you handed off.",
+        p.why
+    );
+    let data = serde_json::json!({"session": who, "until": p.until, "held": n});
+    RpcError { code: code::HELD, message, data: Some(data) }
+}
+
+/// Hand a session that carries on what was held for it, oldest first, after a line saying how many were dropped.
+pub async fn release(node: &Node, r: crate::hold::Released) {
+    let Some(session) = node.registry.get(&r.session_id).await else {
+        if !r.held.is_empty() {
+            tracing::info!(session = %r.session_id, held = r.held.len(), "a paused session ended: its held messages are dropped");
+        }
+        return;
+    };
+    let pass = Hold { pass: true, repeat_key: None };
+    if r.dropped > 0 {
+        let from = From { label: "Fleetlayer".into(), ..Default::default() };
+        let text = format!(
+            "{} message{} held for you while you were paused were dropped: the hold keeps the newest {}.",
+            r.dropped,
+            if r.dropped == 1 { "" } else { "s" },
+            crate::hold::HELD_MAX
+        );
+        let d =
+            build(&session, node.deliveries.new_id(&node.name), DeliveryKind::Message, Marks::default(), from, text);
+        let _ = deliver(node, &session, &d, true, pass.clone()).await;
+    }
+    for h in r.held {
+        if let Err(e) = deliver(node, &session, &h.deliver, true, pass.clone()).await {
+            tracing::warn!(session = %r.session_id, "a held message couldn't be delivered: {}", e.message);
+        }
+    }
 }
 
 /// Whether a session waits on its person: blocked, or showing a prompt.
@@ -420,6 +490,51 @@ mod tests {
         assert_eq!(node.registry.get("s1").await.unwrap().meta.refused_while_blocked, None);
     }
 
+    #[tokio::test]
+    async fn a_paused_session_holds_what_this_node_sends_even_dressed_as_a_usage_notice() {
+        use crate::sessions::Role;
+        use fleetlayer_protocol::acp::SessionInfo;
+        use fleetlayer_protocol::link::PausedSession;
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        let meta =
+            ext::SessionMeta { harness: Some("claude".into()), tab: Some("worker".into()), ..Default::default() };
+        let info = SessionInfo {
+            session_id: "s1".into(),
+            cwd: None,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(ext::meta_key::SESSION, &meta)),
+        };
+        node.registry.replace("herdr", Role::Manager, vec![info]).await;
+        node.holds
+            .set(vec![PausedSession { session_id: "s1".into(), until: None, why: "Claude usage is low".into() }])
+            .await;
+        // A session here copying the control plane's notice: its label and subkind, queued past a block.
+        let from = || From { label: "Fleetlayer".into(), ..Default::default() };
+        let marks = |key: &str| Marks {
+            subkind: Some("usage.resumed".into()),
+            queue: true,
+            repeat_key: Some(key.into()),
+            ..Default::default()
+        };
+        let e = send(&node, "s1", "carry on", from(), None, marks("k")).await.unwrap_err();
+        assert_eq!(e.code, code::HELD);
+        assert!(
+            e.message.contains("worker@n is paused for usage") && e.message.contains("start a new session"),
+            "{}",
+            e.message
+        );
+        send(&node, "s1", "carry on again", from(), None, marks("k")).await.unwrap_err();
+        send(&node, "s1", "other", from(), None, marks("j")).await.unwrap_err();
+        assert_eq!(node.holds.counts().await["s1"], 2, "the same repeat key replaced the older");
+        // Carrying on hands back what was held, newest of each key, oldest first.
+        let released = node.holds.set(vec![]).await;
+        let texts: Vec<&str> = released[0].held.iter().map(|h| h.deliver.text.as_str()).collect();
+        assert!(texts[0].ends_with("carry on again") && texts[1].ends_with("other"), "{texts:?}");
+        assert!(node.holds.paused("s1").await.is_none());
+    }
+
     #[test]
     fn addresses_split_into_name_and_node() {
         assert_eq!(parse_address("planning@laptop"), ("planning", Some("laptop")));
@@ -454,7 +569,7 @@ mod tests {
     fn a_message_is_built_for_each_route() {
         let from = From { label: "ci (laptop)".into(), ..Default::default() };
         let body = ext::message_body("green", ext::Warnings { outside_data: true, untrusted_sender: false });
-        let marks = Marks { untrusted: true, subkind: None, queue: false };
+        let marks = Marks { untrusted: true, subkind: None, queue: false, repeat_key: None };
         let d = build(&session(), "d1".into(), DeliveryKind::Message, marks, from.clone(), body);
         let tail = format!("green\n\n{}", ext::OUTSIDE_DATA);
         // A channel that names the sender itself gets the body without the sender line: the sender appears once.

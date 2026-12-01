@@ -146,6 +146,7 @@ impl bot::Node for ViaNode {
             untrusted: true,
             subkind: None,
             refuse_if_blocked: false,
+            repeat_key: None,
         };
         self.0.request_within::<_, Value>(ext::method::MESSAGE_SEND, &m, NODE_TIMEOUT).await.map(|_| ())
     }

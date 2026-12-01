@@ -649,6 +649,19 @@ pub fn machines(s: &Snapshot, c: &Ctx) -> String {
 
 // ------------------------------------------------------------------ sessions
 
+/// A session's usage tier, and that it's paused for usage (with why, on hover).
+fn usage_tag(x: &Session) -> String {
+    match (&x.paused_for_usage, x.usage_tier) {
+        (Some(p), t) => format!(
+            r#" <span class="tag is-warn" title="{}">paused for usage{}</span>"#,
+            esc(p["why"].as_str().unwrap_or_default()),
+            t.map(|t| format!(", tier {t}")).unwrap_or_default()
+        ),
+        (None, Some(t)) => format!(r#" <span class="tag" title="Paused when usage runs low">tier {t}</span>"#),
+        _ => String::new(),
+    }
+}
+
 pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>) -> String {
     let mut o = errors(s);
     let live: Vec<&Session> = s.live_sessions().filter(|x| node.is_none_or(|n| x.node == n)).collect();
@@ -700,7 +713,8 @@ pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>) -> String {
                 esc(x.harness()),
                 x.prompt_line()
                     .map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p)))
-                    .unwrap_or_default(),
+                    .unwrap_or_default()
+                    + &usage_tag(x),
                 esc(&[x.parent_line(), x.sentence().map(str::to_string)]
                     .into_iter()
                     .flatten()

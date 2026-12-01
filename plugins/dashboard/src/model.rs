@@ -102,6 +102,10 @@ pub struct Session {
     pub summary: Option<Value>,
     /// The session, plugin or shell that started it (`{subject, kind, via, at}`), when the control plane recorded it.
     pub parent: Option<Value>,
+    /// Its tier for usage-aware pausing (1 pauses first), when it has one.
+    pub usage_tier: Option<u8>,
+    /// Paused for usage: `{since, until, why}`.
+    pub paused_for_usage: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

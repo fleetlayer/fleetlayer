@@ -55,15 +55,25 @@ pub const USAGE_KIND: &str = "claude.usage";
 pub const SESSIONS_KIND: &str = "claude.sessions";
 const SESSIONS_EVERY: Duration = Duration::from_secs(300);
 
+/// Claude Code's own session ID from the rotator's, which adds the process: `<session uuid>:<pid>`.
+pub fn claude_session_id(rotator_id: &str) -> &str {
+    rotator_id.split(':').next().unwrap_or(rotator_id)
+}
+
 /// Each account's sessions here (by account UUID, IDs sorted), every account listed even with none, so a list that
 /// emptied is published empty.
 fn sessions_by_account(st: &core::SharedState) -> HashMap<String, Vec<String>> {
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for a in &st.accounts {
         let Some(uuid) = &a.account.account_uuid else { continue };
-        let mut ids: Vec<String> =
-            st.sessions.iter().filter(|s| s.account_id == a.account.id).map(|s| s.id.clone()).collect();
+        let mut ids: Vec<String> = st
+            .sessions
+            .iter()
+            .filter(|s| s.account_id == a.account.id)
+            .map(|s| claude_session_id(&s.id).to_string())
+            .collect();
         ids.sort();
+        ids.dedup();
         out.insert(uuid.clone(), ids);
     }
     out
@@ -430,7 +440,10 @@ async fn serve(peer: &Peer, env: &NodeEnv, layout: &Layout, mut applied: watch::
                 let sessions: Vec<(String, String, Option<String>)> = st
                     .sessions
                     .iter()
-                    .filter_map(|s| uuid.get(&s.account_id).map(|u| (s.id.clone(), u.clone(), s.cwd.clone())))
+                    .filter_map(|s| {
+                        uuid.get(&s.account_id)
+                            .map(|u| (claude_session_id(&s.id).to_string(), u.clone(), s.cwd.clone()))
+                    })
                     .collect();
                 let projects = projects.clone();
                 let now = jiff::Timestamp::now().as_millisecond();

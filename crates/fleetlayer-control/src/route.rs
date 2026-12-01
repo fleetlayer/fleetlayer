@@ -869,6 +869,25 @@ async fn check_bound(
     Ok(())
 }
 
+/// Interrupt the turn of a session paused for usage that's still working past its time (`pausing.rs`): the control
+/// plane's own act, under the person's `usage.pause.interrupt_after` setting.
+pub async fn interrupt_for_usage(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    session: &str,
+) -> Result<l::SessionActed, RpcError> {
+    let e = crate::audit::Entry {
+        decision: "allowed".into(),
+        subject: "fleetlayer usage check".into(),
+        verb: "interrupt".into(),
+        target: format!("{session}@{node}"),
+        reason: "paused for usage and still working past usage.pause.interrupt_after".into(),
+    };
+    let _ = app.audit.record(&app.db, tenant, e).await;
+    serve_act(app, tenant, "usage-check@control", session, node, l::SessionAction::Interrupt).await
+}
+
 async fn serve_act(
     app: &App,
     tenant: &str,
@@ -1070,6 +1089,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         outside_data: s.untrusted,
         untrusted_sender: by_policy,
         queue: s.queue,
+        repeat_key: s.repeat_key,
     };
     deliver(app, tenant, &s.to, d).await
 }
@@ -1110,6 +1130,7 @@ pub async fn send_as_service(
         outside_data: false,
         untrusted_sender: untrusted,
         queue: false,
+        repeat_key: None,
     };
     deliver(app, tenant, to, d).await
 }
@@ -1312,6 +1333,8 @@ pub async fn deliver_event_with(
         outside_data: false,
         untrusted_sender: false,
         queue: line.is_some(),
+        // Held for a paused session, the newest event of a channel and subject stands for the rest.
+        repeat_key: Some(format!("event:{}:{}", e.channel, e.subject.as_deref().unwrap_or(&e.kind))),
     };
     let r = deliver(app, tenant, &target, d).await;
     TargetResult { target, ok: r.is_ok(), error: r.err().map(|e| e.message) }
@@ -2617,6 +2640,7 @@ mod tests {
                 untrusted: false,
                 subkind: None,
                 queue: false,
+                repeat_key: None,
             };
             send(&app, "default", "laptop", msg("ci")).await.unwrap();
             send(&app, "default", "laptop", msg("inbox")).await.unwrap();

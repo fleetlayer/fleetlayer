@@ -23,6 +23,7 @@ mod me;
 mod mentions;
 mod pages;
 mod parents;
+mod pausing;
 mod people;
 mod policy;
 mod policy_files;
@@ -712,6 +713,7 @@ async fn main() -> anyhow::Result<()> {
     api::signin_is(settings.signin.clone());
     api::dashboard_is(settings.dashboard.clone());
     api::other_names_are(settings.other_names.clone());
+    pausing::configure(settings.pausing.clone());
     if cli.db.is_none() {
         cli.db = settings.db.clone();
     }
@@ -789,6 +791,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(status::prune_events(app.clone()));
             tokio::spawn(status::resume_pending(app.clone()));
             tokio::spawn(watches::run(app.clone()));
+            tokio::spawn(pausing::run(app.clone()));
             tokio::spawn(hooks::run_deadlines(app.clone()));
             if !policy_files.is_empty() {
                 // Applied before the server answers, so it never decides with an older policy than the file's.

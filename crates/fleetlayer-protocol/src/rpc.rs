@@ -105,6 +105,9 @@ pub mod code {
     /// Fleetlayer: the session is waiting on its person (a question, a permission prompt), so a message to it wasn't
     /// sent. `data` says what it waits on; the sender may send it anyway to wait in its queue (`queue`).
     pub const BLOCKED: i64 = -32017;
+    /// Fleetlayer: the session is paused for usage, so a message to it was held: it's delivered when the session carries
+    /// on (a newer one with the same repeat key replaces it). `data` says until when.
+    pub const HELD: i64 = -32018;
     /// Fleetlayer: the other side went away before answering.
     pub const CLOSED: i64 = -32099;
 }

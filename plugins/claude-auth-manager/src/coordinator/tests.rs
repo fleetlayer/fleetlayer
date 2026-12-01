@@ -1217,8 +1217,9 @@ async fn a_rejected_token_needs_a_new_one_until_a_response_or_a_check_shows_it_w
 async fn each_account_lists_the_sessions_on_it_even_when_there_are_none() {
     let w = World::new();
     let c = borrowed(&w).await;
-    c.register("s-b", None, SLOT2, None, true);
-    c.register("s-a", None, SLOT2, None, true);
+    // The rotator names a session by Claude Code's ID and its process.
+    c.register("s-b:4242", None, SLOT2, None, true);
+    c.register("s-a:17", None, SLOT2, None, true);
     let by = super::sessions_by_account(&c.state());
     assert_eq!(by["uuid-2"], vec!["s-a".to_string(), "s-b".to_string()]);
     assert!(by["uuid-3"].is_empty(), "an account with none is listed, so its old list clears");

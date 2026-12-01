@@ -1557,6 +1557,22 @@ managers, machines that sleep.
 - **Where it lives:** `plugins/leases/src/engine.rs` (`request_key`, `WAIT_GRACE`), `crates/fleetlayer-cli/src/lease.rs`,
   `docs/plugins/leases.md`.
 
+## Keeping optional agents from spending the last of a subscription
+
+- **What:** with several Claude subscriptions and agents that run all day (queue workers, scheduled tidy-ups), the
+  week runs out before the reset and the important sessions stop along with the optional ones. Turning optional agents
+  off by hand means watching the figures; stopping their scheduler entries and watchers is easy to forget, and they
+  wake the agent again.
+- **How it was solved:** sessions get a tier; the control plane checks the pool's share of the week left every minute
+  (and the day's-rate forecast) and pauses tiers below their thresholds. Pausing is a notice that reaches even a
+  blocked session, an interrupt only after a delay (cutting a turn mid-change is worse than ten more minutes), and a
+  hold on every automatic message, kept on the node, because sends between sessions on one machine never reach the
+  control plane. The hold is told apart from a forged notice by where it came from (the control plane's link), never
+  by a label or kind a local sender could copy. Repeat keys keep a scheduler that fires hourly from piling up 50
+  copies. The check's last run is on `/healthz`: a check that died would leave sessions paused for good.
+- **Where it lives:** `crates/fleetlayer-control/src/pausing.rs`, `crates/fleetlayer-node/src/hold.rs`,
+  `docs/usage.md` (Pausing optional sessions).
+
 ## A second control plane for a company, beside your own
 
 - **What:** someone already running Fleetlayer for themselves sets up a separate plane for their company (its own

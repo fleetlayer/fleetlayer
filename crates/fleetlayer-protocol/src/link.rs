@@ -126,6 +126,12 @@ pub mod method {
     /// Node → control plane: have a working session on another node read its queued messages now (Claude Code's send
     /// now), after `interrupt` on `<session>@<node>`. `SessionActRequest` (action `send_now`) → `SessionActed`.
     pub const SESSION_SEND_NOW: &str = "link/session_send_now";
+    /// Control plane → node (notification): the whole set of this node's sessions paused for usage, replacing the
+    /// last; sent when it changes and when the node links. `UsagePaused`.
+    pub const USAGE_PAUSED: &str = "link/usage_paused";
+    /// Node → control plane: set a session's usage tier, or carry a paused one on by hand (`fleetlayer session tier`,
+    /// `fleetlayer session unpause`). `SessionTier` → `SessionTiered`.
+    pub const SESSION_TIER: &str = "link/session_tier";
     /// Control plane → node: close, answer, interrupt or type into one of its sessions for a caller. `SessionActServe` → `SessionActed`.
     pub const SESSION_ACT_SERVE: &str = "link/session_act_serve";
     /// Node → control plane: part of a session's transcript on another node, after `read` on `<session>@<node>`.
@@ -364,6 +370,10 @@ pub struct SendRequest {
     /// refused (`code::BLOCKED`), unless the receiving node is set to queue (`blocked_messages: queue`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queue: bool,
+    /// Held for a session paused for usage, a newer message with the same key replaces an older one (a scheduler
+    /// entry's fires).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_key: Option<String>,
 }
 
 /// Deliver to the session `name` names on the receiving node, in parts: that node builds the text for its route
@@ -390,6 +400,58 @@ pub struct DeliverRequest {
     /// Deliver it even if the session waits on its person (`SendRequest::queue`; a fired watch, a parent's notice).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queue: bool,
+    /// `SendRequest::repeat_key`; events carry their subscription's (`event:<channel>:<subject>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_key: Option<String>,
+}
+
+/// A session paused for usage (`link/usage_paused`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PausedSession {
+    pub session_id: String,
+    /// When it's expected to carry on (the pool's next reset), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// Why, in a line, for the senders of held messages.
+    pub why: String,
+}
+
+/// `link/usage_paused`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsagePaused {
+    pub sessions: Vec<PausedSession>,
+}
+
+/// `link/session_tier`: set `tier` (1 pauses first; None: never paused), or with `unpause` carry a paused session on
+/// until usage next crosses its threshold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTier {
+    /// `<tab>@<node>`, or a tab or session ID on the caller's node.
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpause: bool,
+    /// The calling session's name (its tab), `plugin:<name>` for a plugin, or `-` for a shell, on `caller_node`.
+    pub caller: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justification: Option<String>,
+}
+
+/// What `link/session_tier` did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTiered {
+    pub node: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u8>,
+    pub paused: bool,
 }
 
 /// A session asks for a tool on another node.

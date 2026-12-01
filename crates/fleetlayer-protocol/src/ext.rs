@@ -1310,6 +1310,10 @@ pub struct MessageSend {
     /// its queue. A scheduler's sets it, so a fire that couldn't go in is logged as missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refuse_if_blocked: bool,
+    /// Held for a session paused for usage, a newer message with the same key replaces an older one: a scheduler sets
+    /// its entry's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_key: Option<String>,
 }
 
 #[cfg(test)]

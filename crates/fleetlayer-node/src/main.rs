@@ -12,6 +12,7 @@ mod deliver;
 mod gate;
 mod handoffs;
 mod heartbeat;
+mod hold;
 mod inbox;
 mod keys;
 mod lazy;
@@ -135,6 +136,8 @@ pub struct Node {
     pub windows: window::Windows,
     /// What says left in input boxes, and how says have gone (`says.rs`).
     pub says: says::Says,
+    /// Sessions paused for usage and the messages held for them (`hold.rs`).
+    pub holds: hold::Holds,
 }
 
 #[cfg(test)]
@@ -181,6 +184,7 @@ impl Node {
             skills: Default::default(),
             windows: window::Windows::new(vec![]),
             says: says::Says::new(home.join(".local/state/fleetlayer")),
+            holds: hold::Holds::new(home.join(".local/state/fleetlayer")),
         })
     }
 }
@@ -306,6 +310,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         skills: skills::at_start(cfg.skills, &config::home(), env!("CARGO_PKG_VERSION")),
         windows: window::Windows::new(cfg.windows.clone()),
         says: says::Says::new(config::home().join(".local/state/fleetlayer")),
+        holds: hold::Holds::new(config::home().join(".local/state/fleetlayer")),
     });
     tracing::info!(node = %node.name, machine = %node.machine, plugins = node.plugins.len(), "fleetlayer-node starting");
     for p in &node.plugins {

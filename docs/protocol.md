@@ -44,7 +44,15 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   minute; nothing was done) and `-32017` "blocked" (a message to a session waiting on its person wasn't sent: `data`
   says what it waits on, `{session, since, prompt: {kind, tool, askedBy}}`; `queue: true` on the send, or
   `blocked_messages: queue` on the receiving node, lets it wait in the session's queue instead, and the session's
-  `meta.refusedWhileBlocked` counts the refusals: [When an agent is waiting on you](guides/blocked-sessions.md)).
+  `meta.refusedWhileBlocked` counts the refusals: [When an agent is waiting on you](guides/blocked-sessions.md)),
+  and `-32018` "held" (the session is paused for usage, so the message was held by its node and is delivered when it
+  carries on; `data` is `{session, until, held}`: [Pausing optional sessions](usage.md#pausing-optional-sessions)).
+  A send's optional `repeatKey` (`MessageSend`, `SendRequest`, `DeliverRequest`) says which held messages a newer one
+  replaces: the scheduler sets `scheduler:<entry>`, the control plane `event:<channel>:<subject>` and `watch:<id>`.
+  The control plane sends each node the whole set of its sessions paused for usage as `link/usage_paused`
+  `{sessions: [{sessionId, until?, why}]}` (on every change and when the node links); only a delivery over the link
+  whose subkind starts `usage.` gets past a node's hold. `link/session_tier` `{to, tier?, unpause?, caller, why?}` sets
+  a session's tier.
 
 ## 2. Naming rules for extensions
 

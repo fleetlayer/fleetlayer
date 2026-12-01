@@ -100,7 +100,7 @@ struct ToNode(Peer);
 
 #[async_trait]
 impl runner::Node for ToNode {
-    async fn send(&self, to: &str, text: &str) -> Result<Value, RpcError> {
+    async fn send(&self, name: &str, to: &str, text: &str) -> Result<Value, RpcError> {
         let m = MessageSend {
             to: to.to_string(),
             text: text.to_string(),
@@ -108,6 +108,7 @@ impl runner::Node for ToNode {
             subkind: Some("scheduled".into()),
             // A session waiting on its person doesn't get a fire: it's logged as missed, and the next one tries again.
             refuse_if_blocked: true,
+            repeat_key: Some(format!("scheduler:{name}")),
         };
         self.0.request_within(ext::method::MESSAGE_SEND, &m, SEND_TIMEOUT).await
     }
@@ -262,7 +263,7 @@ async fn fire(state_dir: &Path, name: &str) -> anyhow::Result<()> {
         if let Some(r) = state.manual.iter().find(|r| r.id == id) {
             let err = r.error.as_deref().map(|e| format!(": {e}")).unwrap_or_default();
             println!("{name}: {}{err}", r.result.words());
-            if r.result == engine::Outcome::Sent {
+            if matches!(r.result, engine::Outcome::Sent | engine::Outcome::Held) {
                 return Ok(());
             }
             std::process::exit(1);

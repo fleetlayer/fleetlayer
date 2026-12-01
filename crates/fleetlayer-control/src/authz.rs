@@ -74,6 +74,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // Each press asked for by default, with the session named (`route::act_as`).
     (m::SESSION_INTERRUPT, Some("interrupt")),
     (m::SESSION_SEND_NOW, Some("interrupt")),
+    // Its own tier freely; another session's needs `close` on it (`pausing::set_tier`).
+    (m::SESSION_TIER, Some("close")),
     (m::TOOLS, None),
     // About the caller's own session only, decided item by item without asking (`me.rs`).
     (m::ME, None),

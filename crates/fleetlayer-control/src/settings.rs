@@ -49,6 +49,26 @@ struct File {
     dashboard: Option<String>,
     #[serde(default)]
     other_names: Vec<String>,
+    usage: Option<UsageFile>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UsageFile {
+    pause: Option<PauseFile>,
+}
+
+/// `usage.pause` (`docs/usage.md`, "Pausing").
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseFile {
+    tiers: Option<std::collections::BTreeMap<u8, f64>>,
+    #[serde(default)]
+    harnesses: std::collections::BTreeMap<String, std::collections::BTreeMap<u8, f64>>,
+    forecast: Option<Vec<u8>>,
+    resume_margin: Option<f64>,
+    /// `10m`, `90s`, `1h`, or `off`.
+    interrupt_after: Option<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -70,6 +90,8 @@ pub struct Settings {
     /// Every other name the fleet's own services answer to (a LAN address, a tailnet name, the control plane's public
     /// name when nodes link to it by another): shared browsers refuse each, on any scheme and port.
     pub other_names: Vec<String>,
+    /// `usage.pause`: tiers' thresholds and when a paused session's turn is interrupted.
+    pub pausing: crate::pausing::Pausing,
 }
 
 fn home() -> PathBuf {
@@ -113,6 +135,7 @@ impl Settings {
         }
         let signin = address("signin", "the sign-in service's", f.signin.as_deref())?;
         let dashboard = address("dashboard", "the dashboard's", f.dashboard.as_deref())?;
+        let pausing = pausing(f.usage.and_then(|u| u.pause))?;
         Ok(Settings {
             db: f.db.as_deref().map(expand),
             listen: f.listen,
@@ -137,8 +160,55 @@ impl Settings {
                     Ok(n.to_ascii_lowercase())
                 })
                 .collect::<anyhow::Result<_>>()?,
+            pausing,
         })
     }
+}
+
+/// `usage.pause`, over the defaults.
+fn pausing(f: Option<PauseFile>) -> anyhow::Result<crate::pausing::Pausing> {
+    let mut p = crate::pausing::Pausing::default();
+    let Some(f) = f else { return Ok(p) };
+    let check = |m: &std::collections::BTreeMap<u8, f64>, at: &str| -> anyhow::Result<()> {
+        for (t, pct) in m {
+            anyhow::ensure!((1..=9).contains(t), "{at}: tier {t}: tiers are 1 (pauses first) to 9");
+            anyhow::ensure!((0.0..=100.0).contains(pct), "{at}: tier {t}: {pct} isn't a share of the week (0 to 100)");
+        }
+        Ok(())
+    };
+    if let Some(t) = f.tiers {
+        check(&t, "usage.pause.tiers")?;
+        p.tiers = t;
+    }
+    for (h, m) in &f.harnesses {
+        check(m, &format!("usage.pause.harnesses.{h}"))?;
+    }
+    p.harnesses = f.harnesses;
+    if let Some(fc) = f.forecast {
+        p.forecast = fc;
+    }
+    if let Some(m) = f.resume_margin {
+        anyhow::ensure!((0.0..=50.0).contains(&m), "usage.pause.resume_margin: {m} isn't 0 to 50 points");
+        p.resume_margin = m;
+    }
+    if let Some(a) = f.interrupt_after.as_deref().map(str::trim) {
+        p.interrupt_after = match a {
+            "off" | "never" => None,
+            a => {
+                let (n, unit) = a.split_at(a.find(|c: char| !c.is_ascii_digit()).unwrap_or(a.len()));
+                let n: i64 =
+                    n.parse().map_err(|_| anyhow::anyhow!("usage.pause.interrupt_after: {a} isn't like 10m or off"))?;
+                let ms = match unit {
+                    "s" => n * 1000,
+                    "m" | "" => n * 60_000,
+                    "h" => n * 3_600_000,
+                    _ => anyhow::bail!("usage.pause.interrupt_after: {a} isn't like 10m or off"),
+                };
+                Some(ms)
+            }
+        };
+    }
+    Ok(p)
 }
 
 /// A service's address in `control.yaml`: an http(s) URL with nothing after its path, kept without a trailing slash.
@@ -212,6 +282,25 @@ mod tests {
             Settings::parse("dashboard: https://fleet.example.com/\n").unwrap().dashboard.as_deref(),
             Some("https://fleet.example.com")
         );
+    }
+
+    #[test]
+    fn usage_pause_settings_override_the_defaults_and_bad_ones_are_named() {
+        let s = Settings::parse("").unwrap();
+        assert_eq!(s.pausing, crate::pausing::Pausing::default());
+        let s = Settings::parse(
+            "usage:\n  pause:\n    tiers: {1: 40, 2: 20}\n    harnesses: {codex: {1: 50}}\n    forecast: []\n    resume_margin: 10\n    interrupt_after: off\n",
+        )
+        .unwrap();
+        assert_eq!(s.pausing.tiers.get(&1), Some(&40.0));
+        assert_eq!(s.pausing.harnesses["codex"].get(&1), Some(&50.0));
+        assert!(s.pausing.forecast.is_empty());
+        assert_eq!((s.pausing.resume_margin, s.pausing.interrupt_after), (10.0, None));
+        let s = Settings::parse("usage:\n  pause:\n    interrupt_after: 90s\n").unwrap();
+        assert_eq!(s.pausing.interrupt_after, Some(90_000));
+        let e = Settings::parse("usage:\n  pause:\n    tiers: {1: 140}\n").unwrap_err().to_string();
+        assert!(e.contains("isn't a share of the week"), "{e}");
+        assert!(Settings::parse("usage:\n  pause:\n    interrupt_after: soon\n").is_err());
     }
 
     #[test]

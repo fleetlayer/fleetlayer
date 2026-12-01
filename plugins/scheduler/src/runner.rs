@@ -18,7 +18,8 @@ use crate::settings;
 /// How the runner reaches the node: the real one sends `_fleetlayer.dev/message/send` and `plugin/status`.
 #[async_trait]
 pub trait Node: Send + Sync {
-    async fn send(&self, to: &str, text: &str) -> Result<Value, RpcError>;
+    /// Send a fire of entry `name`: held for a session paused for usage, a later fire of the same entry replaces it.
+    async fn send(&self, name: &str, to: &str, text: &str) -> Result<Value, RpcError>;
     fn status(&self, problem: Option<String>, detail: Value);
 }
 
@@ -127,7 +128,7 @@ impl Runner {
         // Saved before sending, with each fire marked in flight: a stop mid-send never sends it twice.
         self.save(now).await;
         for s in &sends {
-            let result = node.send(&s.to, &s.text).await;
+            let result = node.send(&s.name, &s.to, &s.text).await;
             let (outcome, error) = engine::classify(&result);
             match &error {
                 Some(e) => tracing::warn!(entry = s.name, to = s.to, "{}: {e}", outcome.words()),

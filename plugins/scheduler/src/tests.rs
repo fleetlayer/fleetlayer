@@ -436,7 +436,7 @@ struct FakeNode {
 
 #[async_trait]
 impl crate::runner::Node for FakeNode {
-    async fn send(&self, to: &str, text: &str) -> Result<Value, RpcError> {
+    async fn send(&self, _name: &str, to: &str, text: &str) -> Result<Value, RpcError> {
         self.sent.lock().unwrap().push((to.into(), text.into()));
         match self.answer.lock().unwrap().clone() {
             Some((c, m)) => Err(RpcError::new(c, m)),
@@ -493,4 +493,11 @@ async fn the_runner_saves_state_reloads_settings_and_takes_fire_requests() {
     assert_eq!(node.sent.lock().unwrap().len(), 3, "the old entry still fires");
     let problem = node.statuses.lock().unwrap().last().unwrap().clone().unwrap();
     assert!(problem.starts_with("its settings file can't be read, so the last good entries run"), "{problem}");
+}
+
+#[test]
+fn a_held_fire_is_no_failure_and_isnt_retried() {
+    let (outcome, _) = crate::engine::classify(&Err(RpcError::new(fleetlayer_protocol::rpc::code::HELD, "paused")));
+    assert_eq!(outcome, Outcome::Held);
+    assert!(!outcome.failed_for_test());
 }

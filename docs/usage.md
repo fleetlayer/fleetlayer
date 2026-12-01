@@ -43,6 +43,63 @@ the pool's figures: `left`, `capacity`, `ratePerHour`, `avgPerHour`, `atAvg {dry
 session that should act on it (`fleetlayer subscribe usage`), or route the channel to your alerts. Only the control
 plane publishes on `usage`.
 
+## Pausing optional sessions
+
+Give a session a **tier** and it pauses by itself when usage runs low, then carries on after the reset: a second
+queue worker that only runs while there's plenty, a nightly tidy-up that can wait. Sessions without a tier never
+pause; that's every session until you choose.
+
+```sh
+fleetlayer session start --tab worker-2 --cwd ~/src/app --tier 1 --prompt "Work the queue"
+fleetlayer session tier worker-1@server 2        # a running session; `none` takes the tier away
+fleetlayer session unpause worker-2@server       # carry one on now, until usage next drops below its threshold
+```
+
+A tier pauses when the share of the week left across its harness's accounts (the pool on the Usage page) drops
+below its threshold. Tier 1 pauses first:
+
+| Tier | Pauses below | Also pauses when |
+|---|---|---|
+| 1 | 30% left | the last day's rate would run every account dry before the first one resets (`usage.forecast`) |
+| 2 | 15% left | |
+| 3 | 5% left | |
+
+It carries on once the pool is 5 points above the threshold again, which in practice means a reset. A session may set
+its own tier; setting another's needs `close` on it, as closing it would.
+
+**What pausing does.** The session gets a notice from the control plane, which reaches it even while it waits on its
+person: usage is low, park your work now (commit, note where you are) and stop. It shows as paused at once. If it's
+still working ten minutes later, its turn is interrupted, as Stop does. While it's paused, its node holds every
+message and event sent to it, from other sessions, plugins, the scheduler, watches and subscriptions, instead of
+delivering them:
+
+- The sender hears it was **held** (error code `-32018`), until when, and that it can start a new session if it
+  can't wait. The scheduler counts a held fire as held, not failed.
+- A newer message with the same **repeat key** replaces an older one: one scheduler entry's fires, one watch's, one
+  channel and subject's events. Messages from sessions are all kept. A session keeps at most 50; past that the oldest
+  go, and it's told how many.
+- What **you** type into it (the dashboard, the phone, its tab) goes straight in: you're choosing to spend.
+
+When the pool recovers, the session gets a notice to carry on, followed by what was held, oldest first. A session
+that ended while paused stays ended, and its held messages go with it. Every pause and carry-on is an event on the
+`usage` channel (`usage.paused`, `usage.resumed`, subject `<tab>@<node>`), and `/v1/fleet` marks each session's
+`usageTier` and `pausedForUsage` (`{since, until, why}`).
+
+Change the thresholds in the control plane's `control.yaml`:
+
+```yaml
+usage:
+  pause:
+    tiers: {1: 30, 2: 15, 3: 5}       # percent of the week left
+    harnesses: {codex: {1: 50}}      # a harness's own, in place of tiers
+    forecast: [1]                     # tiers that also pause on the forecast
+    resume_margin: 5                  # points above the threshold before carrying on
+    interrupt_after: 10m              # or off: never cut a turn
+```
+
+The check runs every minute. `/healthz` reports a problem when it hasn't run for 15 minutes while sessions are
+paused, since they wouldn't carry on.
+
 ## How it's worked out
 
 - **History.** The control plane keeps every usage reading it receives: one per account and source node every five

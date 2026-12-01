@@ -1,0 +1,181 @@
+use super::*;
+
+const HOUR: i64 = 60 * MIN;
+
+async fn app() -> App {
+    App {
+        db: crate::db::open_memory().await.unwrap(),
+        links: Default::default(),
+        hook_limits: Default::default(),
+        admin_token_hash: None,
+        streams: Default::default(),
+        authz: Default::default(),
+        audit: crate::audit::Audit::new(None),
+    }
+}
+
+fn pool(left_pct: f64, dry: bool) -> Pool {
+    Pool { left_pct, dry, next_reset: None, line: "Claude usage is low".into() }
+}
+
+#[test]
+fn each_tier_pauses_below_its_threshold_and_carries_on_past_the_margin() {
+    let p = Pausing::default();
+    // 30 / 15 / 5, margin 5; tier 1 also on the forecast.
+    assert_eq!(decide(&p, "claude", 1, &pool(29.0, false)), (true, false));
+    assert_eq!(decide(&p, "claude", 2, &pool(29.0, false)), (false, true));
+    assert_eq!(decide(&p, "claude", 1, &pool(32.0, false)), (false, false), "between: neither");
+    assert_eq!(decide(&p, "claude", 1, &pool(36.0, false)), (false, true));
+    assert_eq!(decide(&p, "claude", 1, &pool(80.0, true)), (true, false), "the forecast pauses tier 1");
+    assert_eq!(decide(&p, "claude", 2, &pool(80.0, true)), (false, true), "but not tier 2");
+    assert_eq!(decide(&p, "claude", 7, &pool(1.0, true)), (false, true), "a tier without a threshold never pauses");
+    let mut p = p;
+    p.harnesses.insert("codex".into(), BTreeMap::from([(1, 60.0)]));
+    assert!(decide(&p, "codex", 1, &pool(50.0, false)).0);
+    assert!(!decide(&p, "codex", 2, &pool(1.0, false)).0, "codex's own list has no tier 2");
+}
+
+#[test]
+fn a_pool_is_read_from_the_trend() {
+    let t = json!({"fleets": {"claude": {"accounts": 5, "capacity": 500.0, "left": 60.0, "nextResetAt": "2026-12-05T09:00:00Z",
+        "atAvg": {"gapHours": 19.0}}, "pi": {"capacity": 0.0}}});
+    let p = pools(&t);
+    assert_eq!(p.len(), 1, "a pool with no limits (an API key) never pauses anything");
+    let c = &p["claude"];
+    assert!((c.left_pct - 12.0).abs() < 1e-9 && c.dry);
+    assert!(c.line.contains("12% of the week left across 5 accounts, next reset 2026-12-05T09:00:00Z"), "{}", c.line);
+}
+
+/// A week's readings for one account at `pct`, the hub's polls every five minutes for the last two hours.
+async fn usage_at(app: &App, pct: f64, now: i64) {
+    let mut t = now - 2 * HOUR;
+    while t <= now {
+        let r = json!({"kind": "claude.usage", "key": "acct", "at": jiff::Timestamp::from_millisecond(t).unwrap().to_string(),
+            "data": {"sevenDay": {"pct": pct, "resetsAt": jiff::Timestamp::from_millisecond(now + 3 * 24 * HOUR).unwrap().to_string()},
+                     "source": "poll"}});
+        crate::readings::publish(app, "default", "hub", vec![r]).await.unwrap();
+        t += 5 * MIN;
+    }
+}
+
+async fn session(app: &App, id: &str, tab: &str, status: &str) {
+    let s = json!({"sessionId": id, "meta": {"harness": "claude", "tab": tab, "status": status, "running": true}, "ended": null});
+    crate::db::upsert_session(&app.db, "default", "server", &s).await.unwrap();
+}
+
+async fn tier(app: &App, id: &str, t: i64) {
+    sqlx::query("INSERT INTO session_tiers (tenant, node, session_id, tier, unpaused, set_by, at) VALUES ('default', 'server', ?, ?, 0, 'test', 0)")
+        .bind(id)
+        .bind(t)
+        .execute(&app.db)
+        .await
+        .unwrap();
+}
+
+async fn paused_ids(app: &App) -> Vec<String> {
+    set_for(app, "default", "server").await.into_iter().map(|p| p.session_id).collect()
+}
+
+#[tokio::test]
+async fn tiers_pause_in_order_and_carry_on_after_a_reset() {
+    let app = app().await;
+    let now = now_ms();
+    session(&app, "w2", "worker-2", "working").await;
+    session(&app, "w1", "worker-1", "idle").await;
+    session(&app, "main", "main", "working").await;
+    tier(&app, "w2", 1).await;
+    tier(&app, "w1", 2).await;
+    // 80% used: 20% left, below tier 1's 30 but not tier 2's 15.
+    usage_at(&app, 80.0, now).await;
+    check(&app, "default", now).await.unwrap();
+    assert_eq!(paused_ids(&app).await, vec!["w2"]);
+    let why = &set_for(&app, "default", "server").await[0].why;
+    assert!(why.contains("20% of the week left"), "{why}");
+    // 90% used: tier 2 goes too; the untiered session never does.
+    usage_at(&app, 90.0, now + MIN).await;
+    check(&app, "default", now + MIN).await.unwrap();
+    assert_eq!(paused_ids(&app).await, vec!["w1", "w2"]);
+    // The fleet shows it.
+    let mut sessions: Vec<Value> = crate::db::sessions(&app.db, "default")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(n, mut s)| {
+            s["node"] = json!(n);
+            s
+        })
+        .collect();
+    mark_sessions(&app, "default", &mut sessions).await.unwrap();
+    let w2 = sessions.iter().find(|s| s["sessionId"] == "w2").unwrap();
+    assert_eq!(w2["usageTier"], 1);
+    assert!(w2["pausedForUsage"]["why"].as_str().unwrap().contains("usage is low"));
+    assert!(sessions.iter().find(|s| s["sessionId"] == "main").unwrap().get("pausedForUsage").is_none());
+    // The reset: back to 0% used, and both carry on.
+    usage_at(&app, 0.0, now + 2 * MIN).await;
+    check(&app, "default", now + 2 * MIN).await.unwrap();
+    assert!(paused_ids(&app).await.is_empty());
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM events WHERE channel = 'usage' ORDER BY id")
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(kinds.iter().filter(|k| *k == "usage.paused").count(), 2, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|k| *k == "usage.resumed").count(), 2, "{kinds:?}");
+}
+
+#[tokio::test]
+async fn a_session_carried_on_by_hand_stays_running_until_usage_crosses_again() {
+    let app = app().await;
+    let now = now_ms();
+    session(&app, "w", "worker", "idle").await;
+    tier(&app, "w", 1).await;
+    usage_at(&app, 80.0, now).await;
+    check(&app, "default", now).await.unwrap();
+    assert_eq!(paused_ids(&app).await, vec!["w"]);
+    sqlx::query("UPDATE session_tiers SET unpaused = 1").execute(&app.db).await.unwrap();
+    check(&app, "default", now + MIN).await.unwrap();
+    assert!(paused_ids(&app).await.is_empty(), "carried on");
+    check(&app, "default", now + 2 * MIN).await.unwrap();
+    assert!(paused_ids(&app).await.is_empty(), "and stays running while usage is still low");
+    // Usage recovers, then drops again: this crossing pauses it.
+    usage_at(&app, 10.0, now + 3 * MIN).await;
+    check(&app, "default", now + 3 * MIN).await.unwrap();
+    usage_at(&app, 85.0, now + 4 * MIN).await;
+    check(&app, "default", now + 4 * MIN).await.unwrap();
+    assert_eq!(paused_ids(&app).await, vec!["w"]);
+}
+
+#[tokio::test]
+async fn a_blocked_session_is_paused_but_not_interrupted() {
+    let app = app().await;
+    let now = now_ms();
+    let s = json!({"sessionId": "b", "meta": {"harness": "claude", "tab": "blocked-one", "status": "blocked", "running": true,
+        "prompt": {"id": "p", "kind": "question"}}, "ended": null});
+    crate::db::upsert_session(&app.db, "default", "server", &s).await.unwrap();
+    tier(&app, "b", 1).await;
+    usage_at(&app, 95.0, now).await;
+    check(&app, "default", now).await.unwrap();
+    assert_eq!(paused_ids(&app).await, vec!["b"]);
+    // Its interrupt time passes while it waits on its person: nothing to interrupt, and it stays paused.
+    check(&app, "default", now + 11 * MIN).await.unwrap();
+    let at: Option<i64> = sqlx::query_scalar("SELECT interrupt_at FROM usage_pauses").fetch_one(&app.db).await.unwrap();
+    assert_eq!(at, None, "its time came and went");
+    // The person answers and it works again: still paused (nothing automatic reaches it).
+    session(&app, "b", "blocked-one", "working").await;
+    check(&app, "default", now + 12 * MIN).await.unwrap();
+    assert_eq!(paused_ids(&app).await, vec!["b"]);
+}
+
+#[tokio::test]
+async fn a_check_that_stopped_with_sessions_paused_is_a_health_problem() {
+    let app = app().await;
+    assert!(problems(&app.db).await.is_empty(), "nothing paused: nothing to watch");
+    let now = now_ms();
+    session(&app, "w", "worker", "idle").await;
+    tier(&app, "w", 1).await;
+    usage_at(&app, 90.0, now).await;
+    check(&app, "default", now).await.unwrap();
+    assert!(problems(&app.db).await.is_empty(), "it just ran");
+    sqlx::query("UPDATE usage_checks SET at = ?").bind(now - 20 * MIN).execute(&app.db).await.unwrap();
+    let p = problems(&app.db).await;
+    assert!(p[0].contains("last ran 20 minutes ago: 1 paused session won't carry on"), "{p:?}");
+}

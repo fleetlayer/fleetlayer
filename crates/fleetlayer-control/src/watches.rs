@@ -281,6 +281,7 @@ pub async fn expire(app: &App) -> anyhow::Result<usize> {
             outside_data: false,
             untrusted_sender: false,
             queue: true,
+            repeat_key: Some(format!("watch:{id}")),
         };
         if let Err(e) = crate::route::deliver(app, &tenant, &target, d).await {
             tracing::info!(%target, watch = %id, "a watch's end couldn't be told: {}", e.message);

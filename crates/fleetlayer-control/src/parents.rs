@@ -432,6 +432,7 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
             outside_data: false,
             untrusted_sender: untrusted,
             queue: true,
+            repeat_key: None,
         };
         let r = crate::route::deliver(app, tenant, parent, d).await;
         TargetResult { target: parent.clone(), ok: r.is_ok(), error: r.err().map(|e| e.message) }

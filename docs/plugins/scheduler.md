@@ -94,6 +94,7 @@ it has handled (`state.json` in its state directory) before each send and after.
 |---|---|---|
 | Delivered | Records it | |
 | The session is waiting on a person | `queue`: tries every minute until the next fire; `skip`: waits for the next fire | Only if still waiting when the next fire comes |
+| The session is paused for usage ([Pausing](../usage.md#pausing-optional-sessions)) | Held by its node and delivered when it carries on; a later fire of the same entry replaces it | |
 | The session isn't running, or no session has that name | Records it, tries again at the next fire | Yes |
 | Refused (access control, a missing `message.send` grant) | Records why, tries again at the next fire | Yes |
 | No answer within 30 seconds | Records it, doesn't send it again (it may have arrived) | Yes |

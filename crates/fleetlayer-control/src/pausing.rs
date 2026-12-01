@@ -1,0 +1,573 @@
+//! Usage-aware pausing (`docs/usage.md`, "Pausing"). Sessions marked with a tier (1 pauses first) pause when the share
+//! of the week left across their harness's accounts drops below the tier's threshold (tier 1 also when the day's rate
+//! runs the pool dry before a reset), and carry on once it's back above the threshold and a margin, which normally
+//! means a reset. Unmarked sessions never pause.
+//!
+//! Pausing tells the session (the control plane's own notice, which reaches it even when it waits on its person),
+//! marks it paused, and has its node hold every message and event to it (`link/usage_paused`; the node keeps them,
+//! since sends on one node never come through here). A session still working after `interrupt_after` has its turn
+//! interrupted. Carrying on tells it, then its node hands it what was held.
+//!
+//! A loop runs the check every minute and records when it last ran: `problems` reports a check that stopped while
+//! sessions are paused, since they'd stay paused for good.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use fleetlayer_protocol::ext::{DeliveryKind, Event, From};
+use fleetlayer_protocol::link::{self as l, DeliverRequest, PausedSession};
+use fleetlayer_protocol::rpc::RpcError;
+use serde_json::{Value, json};
+use sqlx::Row;
+
+use crate::App;
+use crate::db::now_ms;
+
+const MIN: i64 = 60_000;
+/// How often the check runs.
+const EVERY: Duration = Duration::from_secs(60);
+/// A check older than this, with sessions paused, is a problem.
+const STALE: i64 = 15 * MIN;
+const CHANNEL: &str = crate::usage::CHANNEL;
+
+/// `usage.pause` in the control plane's settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pausing {
+    /// The share of the week left (percent) below which each tier pauses, for every harness.
+    pub tiers: BTreeMap<u8, f64>,
+    /// Per harness, in place of `tiers`.
+    pub harnesses: BTreeMap<String, BTreeMap<u8, f64>>,
+    /// Tiers that also pause when the day's rate runs the pool dry before a reset.
+    pub forecast: Vec<u8>,
+    /// Points above its threshold the share must be back at before a tier carries on.
+    pub resume_margin: f64,
+    /// How long a paused session that's still working gets before its turn is interrupted; None never.
+    pub interrupt_after: Option<i64>,
+}
+
+impl Default for Pausing {
+    fn default() -> Pausing {
+        Pausing {
+            tiers: BTreeMap::from([(1, 30.0), (2, 15.0), (3, 5.0)]),
+            harnesses: BTreeMap::new(),
+            forecast: vec![1],
+            resume_margin: 5.0,
+            interrupt_after: Some(10 * MIN),
+        }
+    }
+}
+
+impl Pausing {
+    fn threshold(&self, harness: &str, tier: u8) -> Option<f64> {
+        self.harnesses.get(harness).unwrap_or(&self.tiers).get(&tier).copied()
+    }
+}
+
+static SETTINGS: OnceLock<Pausing> = OnceLock::new();
+
+pub fn configure(p: Pausing) {
+    let _ = SETTINGS.set(p);
+}
+
+fn settings() -> &'static Pausing {
+    SETTINGS.get_or_init(Pausing::default)
+}
+
+/// A pool's state, from the trend: the share of the week left, whether the day's rate runs it dry before a reset, its
+/// next reset, and a line saying so.
+#[derive(Debug, Clone)]
+pub struct Pool {
+    pub left_pct: f64,
+    pub dry: bool,
+    pub next_reset: Option<String>,
+    pub line: String,
+}
+
+pub fn pools(trend: &Value) -> BTreeMap<String, Pool> {
+    let mut out = BTreeMap::new();
+    for (h, f) in trend["fleets"].as_object().into_iter().flatten() {
+        let cap = f["capacity"].as_f64().unwrap_or(0.0);
+        if cap <= 0.0 {
+            continue;
+        }
+        let left_pct = f["left"].as_f64().unwrap_or(0.0) / cap * 100.0;
+        let n = f["accounts"].as_u64().unwrap_or(0);
+        let gap = f["atAvg"]["gapHours"].as_f64().unwrap_or(0.0);
+        let dry = f["atAvg"].is_object() && gap >= 1.0;
+        let next_reset = f["nextResetAt"].as_str().map(str::to_string);
+        let name = if h == "claude" { "Claude".to_string() } else { h.clone() };
+        let line = format!(
+            "{name} usage is low: {left_pct:.0}% of the week left across {n} account{}{}",
+            if n == 1 { "" } else { "s" },
+            next_reset.as_deref().map(|r| format!(", next reset {r}")).unwrap_or_default()
+        );
+        out.insert(h.clone(), Pool { left_pct, dry, next_reset, line });
+    }
+    out
+}
+
+/// Whether a tier pauses, and whether it may carry on, at a pool's state.
+pub fn decide(p: &Pausing, harness: &str, tier: u8, pool: &Pool) -> (bool, bool) {
+    let Some(t) = p.threshold(harness, tier) else { return (false, true) };
+    let by_forecast = p.forecast.contains(&tier) && pool.dry;
+    let pause = pool.left_pct < t || by_forecast;
+    let carry_on = pool.left_pct >= t + p.resume_margin && !by_forecast;
+    (pause, carry_on)
+}
+
+/// A session's harness, as its pool is named (`claude-code` → `claude`).
+fn harness_of(s: &Value) -> Option<String> {
+    let h = s["meta"]["harness"].as_str()?;
+    Some(h.split('-').next().unwrap_or(h).to_string())
+}
+
+fn live(s: &Value) -> bool {
+    s["ended"].is_null() && s["meta"]["running"].as_bool().unwrap_or(true)
+}
+
+/// The loop: the check every minute, for every tenant with tiers.
+pub async fn run(app: Arc<App>) {
+    loop {
+        tokio::time::sleep(EVERY).await;
+        let tenants: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT tenant FROM session_tiers UNION SELECT DISTINCT tenant FROM usage_pauses",
+        )
+        .fetch_all(&app.db)
+        .await
+        .unwrap_or_default();
+        for t in tenants {
+            if let Err(e) = check(&app, &t, now_ms()).await {
+                tracing::warn!(tenant = %t, "the usage pause check failed: {e}");
+            }
+        }
+    }
+}
+
+struct Tiered {
+    node: String,
+    session_id: String,
+    tier: u8,
+    unpaused: bool,
+}
+
+struct Paused {
+    node: String,
+    session_id: String,
+    harness: String,
+    tier: u8,
+    interrupt_at: Option<i64>,
+}
+
+async fn tiered(app: &App, tenant: &str) -> anyhow::Result<Vec<Tiered>> {
+    let rows = sqlx::query("SELECT node, session_id, tier, unpaused FROM session_tiers WHERE tenant = ?")
+        .bind(tenant)
+        .fetch_all(&app.db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Tiered {
+            node: r.get(0),
+            session_id: r.get(1),
+            tier: r.get::<i64, _>(2).clamp(1, 9) as u8,
+            unpaused: r.get::<i64, _>(3) != 0,
+        })
+        .collect())
+}
+
+async fn paused_now(app: &App, tenant: &str) -> anyhow::Result<Vec<Paused>> {
+    let rows = sqlx::query("SELECT node, session_id, harness, tier, interrupt_at FROM usage_pauses WHERE tenant = ?")
+        .bind(tenant)
+        .fetch_all(&app.db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Paused {
+            node: r.get(0),
+            session_id: r.get(1),
+            harness: r.get(2),
+            tier: r.get::<i64, _>(3).clamp(1, 9) as u8,
+            interrupt_at: r.get(4),
+        })
+        .collect())
+}
+
+/// One check: pause, carry on and interrupt as the pools say now.
+pub async fn check(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> {
+    let p = settings();
+    let pools = pools(&crate::usage::current(app, tenant, now).await?);
+    let sessions: BTreeMap<(String, String), Value> = crate::db::sessions(&app.db, tenant)
+        .await?
+        .into_iter()
+        .filter_map(|(node, s)| Some(((node, s["sessionId"].as_str()?.to_string()), s)))
+        .collect();
+    let paused = paused_now(app, tenant).await?;
+    let is_paused = |node: &str, id: &str| paused.iter().any(|x| x.node == node && x.session_id == id);
+    let mut touched: Vec<String> = vec![];
+    // Carry on: the pool is back, or the session is no longer tiered.
+    let tiers = tiered(app, tenant).await?;
+    for x in &paused {
+        let still = tiers.iter().find(|t| t.node == x.node && t.session_id == x.session_id);
+        let back = match (still, pools.get(&x.harness)) {
+            (None, _) => true,
+            (Some(t), _) if t.unpaused => true,
+            (Some(t), Some(pool)) => decide(p, &x.harness, t.tier, pool).1,
+            // No figures for the pool any more: carry on rather than hold it blind.
+            (Some(_), None) => true,
+        };
+        if back {
+            let why = pools.get(&x.harness).map(|pool| format!("{:.0}% of the week left", pool.left_pct));
+            resume(app, tenant, x, why.as_deref()).await;
+            touched.push(x.node.clone());
+        }
+    }
+    // Pause: tiered, live, not carried on by hand, and its pool below the threshold.
+    for t in &tiers {
+        let Some(s) = sessions.get(&(t.node.clone(), t.session_id.clone())) else { continue };
+        let Some(harness) = harness_of(s) else { continue };
+        let Some(pool) = pools.get(&harness) else { continue };
+        let (pause, _) = decide(p, &harness, t.tier, pool);
+        if t.unpaused {
+            // Carried on by hand until usage next crosses: the crossing has ended once it wouldn't pause.
+            if !pause {
+                sqlx::query("UPDATE session_tiers SET unpaused = 0 WHERE tenant = ? AND node = ? AND session_id = ?")
+                    .bind(tenant)
+                    .bind(&t.node)
+                    .bind(&t.session_id)
+                    .execute(&app.db)
+                    .await?;
+            }
+            continue;
+        }
+        if pause && live(s) && !is_paused(&t.node, &t.session_id) {
+            self::pause(app, tenant, t, &harness, s, pool, now).await?;
+            touched.push(t.node.clone());
+        }
+    }
+    // Interrupt: still working when its time is up.
+    for x in paused_now(app, tenant).await? {
+        if x.interrupt_at.is_none_or(|at| at > now) {
+            continue;
+        }
+        if let Some(s) = sessions.get(&(x.node.clone(), x.session_id.clone()))
+            && s["meta"]["status"].as_str() == Some("working")
+            && s["meta"]["prompt"].is_null()
+        {
+            match crate::route::interrupt_for_usage(app, tenant, &x.node, &x.session_id).await {
+                Ok(_) => {
+                    tracing::info!(node = %x.node, session = %x.session_id, "interrupted a session paused for usage")
+                }
+                Err(e) => {
+                    tracing::info!(node = %x.node, session = %x.session_id, "couldn't interrupt a paused session: {}", e.message)
+                }
+            }
+        }
+        sqlx::query("UPDATE usage_pauses SET interrupt_at = NULL WHERE tenant = ? AND node = ? AND session_id = ?")
+            .bind(tenant)
+            .bind(&x.node)
+            .bind(&x.session_id)
+            .execute(&app.db)
+            .await?;
+    }
+    touched.sort();
+    touched.dedup();
+    for node in touched {
+        send_set(app, tenant, &node).await;
+    }
+    sqlx::query(
+        "INSERT INTO usage_checks (tenant, at) VALUES (?, ?) ON CONFLICT (tenant) DO UPDATE SET at = excluded.at",
+    )
+    .bind(tenant)
+    .bind(now)
+    .execute(&app.db)
+    .await?;
+    app.links.fleet_touched();
+    Ok(())
+}
+
+fn name_of(s: &Value, node: &str, id: &str) -> String {
+    match s["meta"]["tab"].as_str() {
+        Some(t) => format!("{t}@{node}"),
+        None => format!("{id}@{node}"),
+    }
+}
+
+async fn pause(
+    app: &App,
+    tenant: &str,
+    t: &Tiered,
+    harness: &str,
+    s: &Value,
+    pool: &Pool,
+    now: i64,
+) -> anyhow::Result<()> {
+    let p = settings();
+    let interrupt_at = p.interrupt_after.map(|d| now + d);
+    sqlx::query(
+        "INSERT OR REPLACE INTO usage_pauses (tenant, node, session_id, harness, tier, paused_at, interrupt_at, until, why)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(tenant)
+    .bind(&t.node)
+    .bind(&t.session_id)
+    .bind(harness)
+    .bind(i64::from(t.tier))
+    .bind(now)
+    .bind(interrupt_at)
+    .bind(&pool.next_reset)
+    .bind(&pool.line)
+    .execute(&app.db)
+    .await?;
+    let who = name_of(s, &t.node, &t.session_id);
+    let until = pool.next_reset.as_deref().map(|r| format!(" until about {r}")).unwrap_or_default();
+    let cut = match p.interrupt_after {
+        Some(ms) => format!(" If you're still working in {} minutes, your turn is interrupted.", ms / MIN),
+        None => String::new(),
+    };
+    let text = format!(
+        "{}. You're tier {} (an optional session), so you're paused{until}: park your work now (commit what's done, \
+         note where you are and what's next) and stop.{cut} Messages to you are held meanwhile; you'll be told when to \
+         carry on, and get them then.",
+        pool.line, t.tier
+    );
+    notify(app, tenant, &t.node, &t.session_id, "usage.paused", text).await;
+    publish(app, tenant, "usage.paused", &who, format!("{who} paused for usage (tier {}): {}.", t.tier, pool.line))
+        .await;
+    tracing::info!(session = %who, tier = t.tier, "paused for usage");
+    Ok(())
+}
+
+async fn resume(app: &App, tenant: &str, x: &Paused, why: Option<&str>) {
+    let s =
+        crate::db::session_data(&app.db, tenant, &x.node, &x.session_id).await.ok().flatten().unwrap_or(Value::Null);
+    let who = name_of(&s, &x.node, &x.session_id);
+    let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
+    let text = format!(
+        "Usage is back{why}: carry on with your work. Anything sent to you while you were paused follows this."
+    );
+    // Told while still paused, so it's the first thing it reads; then its node hands it what was held.
+    if live(&s) {
+        notify(app, tenant, &x.node, &x.session_id, "usage.resumed", text).await;
+    }
+    let _ = sqlx::query("DELETE FROM usage_pauses WHERE tenant = ? AND node = ? AND session_id = ?")
+        .bind(tenant)
+        .bind(&x.node)
+        .bind(&x.session_id)
+        .execute(&app.db)
+        .await;
+    publish(app, tenant, "usage.resumed", &who, format!("{who} carries on{why} (tier {}).", x.tier)).await;
+    tracing::info!(session = %who, "carries on after a usage pause");
+}
+
+/// The control plane's own notice to a session: over its node's link, as `usage.*`, so it passes the hold and a
+/// session waiting on its person (`queue`).
+async fn notify(app: &App, tenant: &str, node: &str, session_id: &str, subkind: &str, text: String) {
+    let d = DeliverRequest {
+        name: String::new(),
+        delivery_id: format!("{subkind}-{tenant}-{node}-{session_id}-{}", now_ms()),
+        kind: DeliveryKind::Message,
+        subkind: Some(subkind.into()),
+        untrusted: false,
+        from: From { label: "Fleetlayer's usage check".into(), ..Default::default() },
+        text,
+        outside_data: false,
+        untrusted_sender: false,
+        queue: true,
+        repeat_key: None,
+    };
+    if let Err(e) = crate::route::deliver(app, tenant, &format!("{session_id}@{node}"), d).await {
+        tracing::info!(%node, session = %session_id, "a usage notice couldn't be delivered: {}", e.message);
+    }
+}
+
+async fn publish(app: &App, tenant: &str, kind: &str, who: &str, summary: String) {
+    let e = Event {
+        channel: CHANNEL.into(),
+        kind: kind.into(),
+        subject: Some(who.into()),
+        at: jiff::Timestamp::now(),
+        dedupe_key: Some(format!("{kind}:{who}:{}", now_ms())),
+        summary,
+        body: json!({"session": who}),
+    };
+    let _ = crate::route::publish(app, tenant, e, "fleetlayer usage check").await;
+}
+
+/// A node's paused sessions, for `link/usage_paused`.
+pub async fn set_for(app: &App, tenant: &str, node: &str) -> Vec<PausedSession> {
+    sqlx::query("SELECT session_id, until, why FROM usage_pauses WHERE tenant = ? AND node = ? ORDER BY session_id")
+        .bind(tenant)
+        .bind(node)
+        .fetch_all(&app.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| PausedSession { session_id: r.get(0), until: r.get(1), why: r.get(2) })
+        .collect()
+}
+
+/// Send a node its whole set of paused sessions (when it changes, and when the node links).
+pub async fn send_set(app: &App, tenant: &str, node: &str) {
+    let sessions = set_for(app, tenant, node).await;
+    if let Some(peer) = app.links.peer(tenant, node).await {
+        peer.notify(l::method::USAGE_PAUSED, &l::UsagePaused { sessions });
+    }
+}
+
+/// `link/session_tier`: set a session's tier, or carry a paused one on by hand. A session may set its own; another
+/// needs `close` on it.
+pub async fn set_tier(
+    app: &App,
+    tenant: &str,
+    from_node: &str,
+    r: l::SessionTier,
+) -> Result<l::SessionTiered, RpcError> {
+    let plain = |c: &str| !c.is_empty() && !c.contains([':', '@']);
+    if !r.caller.strip_prefix("plugin:").map_or(plain(&r.caller), plain) {
+        return Err(RpcError::invalid_params(format!("{} isn't a caller a node can name", r.caller)));
+    }
+    if r.tier.is_some_and(|t| !(1..=9).contains(&t)) {
+        return Err(RpcError::invalid_params("a tier is 1 (pauses first) to 9"));
+    }
+    let (name, node) = match r.to.rsplit_once('@') {
+        Some((n, node)) if !n.is_empty() => (n.to_string(), node.to_string()),
+        _ => (r.to.clone(), from_node.to_string()),
+    };
+    let sessions = crate::db::node_sessions(&app.db, tenant, &node).await.map_err(RpcError::internal)?;
+    let found: Vec<&Value> = sessions
+        .iter()
+        .filter(|s| {
+            live(s)
+                && (s["sessionId"].as_str() == Some(name.as_str()) || s["meta"]["tab"].as_str() == Some(name.as_str()))
+        })
+        .collect();
+    let s = match found.as_slice() {
+        [one] => *one,
+        [] => return Err(RpcError::no_such(&format!("no running session named '{name}' on {node}"), vec![])),
+        _ => return Err(RpcError::refused(format!("{name} is ambiguous on {node}: give its session ID"))),
+    };
+    let id = s["sessionId"].as_str().unwrap_or_default().to_string();
+    let tab = s["meta"]["tab"].as_str().map(str::to_string);
+    let caller = format!("{}@{from_node}", r.caller);
+    let itself = node == from_node && (tab.as_deref() == Some(r.caller.as_str()) || id == r.caller);
+    let target = format!("{}@{node}", tab.as_deref().unwrap_or(&id));
+    if !itself {
+        crate::authz::check_why(app, tenant, &caller, "close", &target, r.justification.as_deref()).await?;
+    }
+    let now = now_ms();
+    if r.unpause {
+        let n = sqlx::query("UPDATE session_tiers SET unpaused = 1 WHERE tenant = ? AND node = ? AND session_id = ?")
+            .bind(tenant)
+            .bind(&node)
+            .bind(&id)
+            .execute(&app.db)
+            .await
+            .map_err(|e| RpcError::internal(anyhow::Error::from(e)))?
+            .rows_affected();
+        if n == 0 {
+            return Err(RpcError::refused(format!("{target} has no tier, so it never pauses")));
+        }
+    } else {
+        match r.tier {
+            Some(t) => {
+                sqlx::query(
+                    "INSERT INTO session_tiers (tenant, node, session_id, tier, unpaused, set_by, at) VALUES (?, ?, ?, ?, 0, ?, ?)
+                     ON CONFLICT (tenant, node, session_id) DO UPDATE SET tier = excluded.tier, set_by = excluded.set_by,
+                     at = excluded.at",
+                )
+                .bind(tenant)
+                .bind(&node)
+                .bind(&id)
+                .bind(i64::from(t))
+                .bind(&caller)
+                .bind(now)
+                .execute(&app.db)
+                .await
+                .map_err(|e| RpcError::internal(anyhow::Error::from(e)))?;
+            }
+            None => {
+                sqlx::query("DELETE FROM session_tiers WHERE tenant = ? AND node = ? AND session_id = ?")
+                    .bind(tenant)
+                    .bind(&node)
+                    .bind(&id)
+                    .execute(&app.db)
+                    .await
+                    .map_err(|e| RpcError::internal(anyhow::Error::from(e)))?;
+            }
+        }
+    }
+    // Act on it now rather than within the minute.
+    if let Err(e) = check(app, tenant, now).await {
+        tracing::warn!("the usage pause check after a tier change failed: {e}");
+    }
+    let paused = set_for(app, tenant, &node).await.iter().any(|p| p.session_id == id);
+    let tier: Option<i64> =
+        sqlx::query_scalar("SELECT tier FROM session_tiers WHERE tenant = ? AND node = ? AND session_id = ?")
+            .bind(tenant)
+            .bind(&node)
+            .bind(&id)
+            .fetch_optional(&app.db)
+            .await
+            .map_err(|e| RpcError::internal(anyhow::Error::from(e)))?;
+    Ok(l::SessionTiered { node, session_id: id, tab, tier: tier.map(|t| t as u8), paused })
+}
+
+/// Each session's tier and pause, for `/v1/fleet`: `usageTier`, and `pausedForUsage` `{since, until, why}`.
+pub async fn mark_sessions(app: &App, tenant: &str, sessions: &mut [Value]) -> anyhow::Result<()> {
+    let tiers: BTreeMap<(String, String), i64> =
+        sqlx::query("SELECT node, session_id, tier FROM session_tiers WHERE tenant = ?")
+            .bind(tenant)
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .map(|r| ((r.get(0), r.get(1)), r.get(2)))
+            .collect();
+    let paused: BTreeMap<(String, String), Value> =
+        sqlx::query("SELECT node, session_id, paused_at, until, why FROM usage_pauses WHERE tenant = ?")
+            .bind(tenant)
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .map(|r| {
+                let since = jiff::Timestamp::from_millisecond(r.get(2)).map(|t| t.to_string()).unwrap_or_default();
+                (
+                    (r.get(0), r.get(1)),
+                    json!({"since": since, "until": r.get::<Option<String>, _>(3), "why": r.get::<String, _>(4)}),
+                )
+            })
+            .collect();
+    for s in sessions.iter_mut() {
+        let key = (
+            s["node"].as_str().unwrap_or_default().to_string(),
+            s["sessionId"].as_str().unwrap_or_default().to_string(),
+        );
+        if let Some(t) = tiers.get(&key) {
+            s["usageTier"] = json!(t);
+        }
+        if let Some(p) = paused.get(&key) {
+            s["pausedForUsage"] = p.clone();
+        }
+    }
+    Ok(())
+}
+
+/// For `/healthz`: the check stopped while sessions are paused (they'd stay paused for good).
+pub async fn problems(db: &crate::db::Db) -> Vec<String> {
+    let paused: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_pauses").fetch_one(db).await.unwrap_or(0);
+    if paused == 0 {
+        return vec![];
+    }
+    let last: Option<i64> = sqlx::query_scalar("SELECT MAX(at) FROM usage_checks").fetch_one(db).await.unwrap_or(None);
+    match last {
+        Some(at) if now_ms() - at <= STALE => vec![],
+        Some(at) => vec![format!(
+            "the usage pause check last ran {} minutes ago: {paused} paused session{} won't carry on",
+            (now_ms() - at) / MIN,
+            if paused == 1 { "" } else { "s" }
+        )],
+        None => vec![format!("the usage pause check hasn't run: {paused} paused sessions won't carry on")],
+    }
+}
+
+#[cfg(test)]
+mod tests;

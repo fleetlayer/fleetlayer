@@ -132,11 +132,18 @@ pub enum Outcome {
     Unknown,
     /// Still waiting on a person when the next fire came.
     Expired,
+    /// Held: the session is paused for usage, and gets it when it carries on (a later fire replaces it).
+    Held,
 }
 
 impl Outcome {
     fn failed(self) -> bool {
         matches!(self, Outcome::Offline | Outcome::Refused | Outcome::Unknown | Outcome::Expired)
+    }
+
+    #[cfg(test)]
+    pub fn failed_for_test(self) -> bool {
+        self.failed()
     }
 
     pub fn words(self) -> &'static str {
@@ -149,6 +156,7 @@ impl Outcome {
             Outcome::Refused => "refused",
             Outcome::Unknown => "no answer: it may have arrived",
             Outcome::Expired => "not delivered: still waiting on a person at the next fire",
+            Outcome::Held => "held: the session is paused for usage, and gets it when it carries on",
         }
     }
 }
@@ -160,6 +168,7 @@ pub fn classify(result: &Result<Value, RpcError>) -> (Outcome, Option<String>) {
         Err(e) => {
             let outcome = match e.code {
                 code::BUSY | code::BLOCKED => Outcome::Waiting,
+                code::HELD => Outcome::Held,
                 code::NOT_HERE | code::NO_SUCH | code::UNKNOWN_SESSION => Outcome::Offline,
                 code::REFUSED | code::METHOD_NOT_FOUND => Outcome::Refused,
                 _ => Outcome::Unknown,

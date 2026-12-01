@@ -219,6 +219,10 @@
           "description": "The new tab's name; refused if a session is already running in a tab of that name",
           "type": "string"
         },
+        "tier": {
+          "description": "Mark it optional: paused when your accounts run low, tier 1 first (`fleetlayer session tier`)",
+          "type": "string"
+        },
         "why": {
           "description": "Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY",
           "type": "string"

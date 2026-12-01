@@ -323,7 +323,7 @@ enum RoleCommand {
 enum SessionCommand {
     /// Start a session in a new tab, without taking focus from anyone: `fleetlayer session start --on server --tab
     /// review --cwd /srv/app --prompt "…"`. Answers once the agent takes input. With --json:
-    /// `{node, tab, address, sessionId, promptError}`.
+    /// `{node, tab, address, sessionId, promptError, tier, tierError}`.
     Start {
         /// The new tab's name; refused if a session is already running in a tab of that name.
         #[arg(long)]
@@ -348,7 +348,30 @@ enum SessionCommand {
         effort: Option<String>,
         #[command(flatten)]
         notify: NotifyArgs,
+        /// Mark it optional: paused when your accounts run low, tier 1 first (`fleetlayer session tier`).
+        #[arg(long)]
+        tier: Option<u8>,
         /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
+    /// Mark a session optional for usage: when the share of the week left across its harness's accounts drops below
+    /// its tier's threshold (30%, 15%, 5% for tiers 1, 2, 3 unless the control plane's settings say otherwise), it's
+    /// paused until they reset: told to park its work, then held from every automatic message. `none` (the default
+    /// for every session) never pauses. A session may set its own; another needs `close` on it.
+    Tier {
+        /// `<tab>@<node>`, a tab on this node, or a session ID.
+        to: String,
+        /// 1 (pauses first) to 9, or `none`.
+        tier: String,
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
+    /// Carry a session paused for usage on now, with what was held for it: it stays running until usage next drops
+    /// below its tier's threshold.
+    Unpause {
+        /// `<tab>@<node>`, a tab on this node, or a session ID.
+        to: String,
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -1369,6 +1392,25 @@ fn parse_answer(p: &str) -> anyhow::Result<Value> {
         .map(|n| n.trim().parse::<u32>().map_err(|_| anyhow::anyhow!("--pick {p}: give option numbers, or =text")))
         .collect::<anyhow::Result<_>>()?;
     Ok(if picks.len() == 1 && !p.contains(',') { json!({"pick": picks[0]}) } else { json!({"picks": picks}) })
+}
+
+/// What `session tier` and `session unpause` did.
+fn print_tiered(v: &Value, json: bool) {
+    if json {
+        println!("{v}");
+        return;
+    }
+    let who = format!(
+        "{}@{}",
+        v["tab"].as_str().or(v["sessionId"].as_str()).unwrap_or("?"),
+        v["node"].as_str().unwrap_or("?")
+    );
+    let tier = match v["tier"].as_u64() {
+        Some(t) => format!("tier {t}"),
+        None => "no tier: never paused for usage".into(),
+    };
+    let paused = if v["paused"].as_bool() == Some(true) { ", paused for usage now" } else { "" };
+    println!("{who}: {tier}{paused}.");
 }
 
 fn print_acted(v: &Value, json: bool) {
@@ -2485,6 +2527,25 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 peer.request_within("node/session_command", &req, std::time::Duration::from_secs(60)).await?;
             print_acted(&v, cli.json);
         }
+        Command::Session { command: SessionCommand::Tier { to, tier, why } } => {
+            let tier: Option<u8> = match tier.trim() {
+                "none" | "off" => None,
+                t => Some(
+                    t.parse()
+                        .ok()
+                        .filter(|t| (1..=9).contains(t))
+                        .ok_or_else(|| anyhow::anyhow!("a tier is 1 (pauses first) to 9, or none"))?,
+                ),
+            };
+            let req = json!({"to": to, "tier": tier, "why": why, "caller": caller()});
+            let v: Value = peer.request_within("node/session_tier", &req, std::time::Duration::from_secs(60)).await?;
+            print_tiered(&v, cli.json);
+        }
+        Command::Session { command: SessionCommand::Unpause { to, why } } => {
+            let req = json!({"to": to, "unpause": true, "why": why, "caller": caller()});
+            let v: Value = peer.request_within("node/session_tier", &req, std::time::Duration::from_secs(60)).await?;
+            print_tiered(&v, cli.json);
+        }
         Command::Session { command: SessionCommand::Interrupt { to, why } } => {
             let req = json!({"to": to, "why": why, "caller": caller()});
             let v: Value =
@@ -2534,6 +2595,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Session { command } => {
             let req = match command {
+                SessionCommand::Tier { .. } | SessionCommand::Unpause { .. } => unreachable!("handled above"),
                 SessionCommand::Answer { .. }
                 | SessionCommand::Close { .. }
                 | SessionCommand::Interrupt { .. }
@@ -2541,9 +2603,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 | SessionCommand::Command { .. }
                 | SessionCommand::Handoff { .. }
                 | SessionCommand::HandoffNote { .. } => unreachable!("handled above"),
-                SessionCommand::Start { tab, cwd, on, harness, prompt, model, effort, notify, why } => json!({
+                SessionCommand::Start { tab, cwd, on, harness, prompt, model, effort, notify, tier, why } => json!({
                     "tab": tab, "cwd": absolute(&cwd, on.is_some()), "on": on, "harness": harness, "prompt": prompt,
-                    "model": model, "effort": effort, "notify": notify.value(), "why": why, "caller": caller(),
+                    "model": model, "effort": effort, "notify": notify.value(), "tier": tier, "why": why,
+                    "caller": caller(),
                 }),
                 SessionCommand::Resume { session_id, on, tab, cwd, prompt, model, effort, notify, why } => json!({
                     "resume": session_id, "tab": tab, "cwd": cwd.map(|c| absolute(&c, on.is_some())), "on": on,
@@ -2560,6 +2623,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 if let Some(e) = v["promptError"].as_str() {
                     println!("  The first prompt didn't go in: {e}");
                 }
+                if let Some(t) = v["tier"].as_u64() {
+                    println!("  Tier {t}: paused when your accounts run low.");
+                }
+                if let Some(e) = v["tierError"].as_str() {
+                    println!("  Its tier wasn't set: {e}");
+                }
             }
         }
         Command::Msg { command: Msg::Send { to, text, why, queue } } => {
@@ -2571,7 +2640,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .await;
             // A session waiting on its person: what it waits on and the ways on, and exit 75 (try later).
             let v = match r {
-                Err(e) if e.code == fleetlayer_protocol::rpc::code::BLOCKED => {
+                Err(e)
+                    if e.code == fleetlayer_protocol::rpc::code::BLOCKED
+                        || e.code == fleetlayer_protocol::rpc::code::HELD =>
+                {
                     eprintln!("fleetlayer: {}", e.message);
                     std::process::exit(75);
                 }

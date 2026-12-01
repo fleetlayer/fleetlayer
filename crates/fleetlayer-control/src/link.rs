@@ -187,6 +187,8 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
     }
     app.links.fleet_touched();
     tracing::info!(node = %name, tenant = %tenant, "node linked");
+    // Its sessions paused for usage, which replace the set it kept while away.
+    crate::pausing::send_set(&app, &tenant, &name).await;
 
     let pinger = {
         let peer = peer.clone();
@@ -835,6 +837,7 @@ impl Handler for FromNode {
                 }
                 answer(&crate::route::act_session(app, tenant, &self.node, r).await?)
             }
+            l::method::SESSION_TIER => answer(&crate::pausing::set_tier(app, tenant, &self.node, params(p)?).await?),
             l::method::TRANSCRIPT_SEARCH => {
                 answer(&crate::route::search_transcripts(app, tenant, &self.node, params(p)?).await?)
             }

@@ -333,6 +333,7 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
                 params["tab"] = json!(a.need("tab")?);
                 params["cwd"] = json!(cwd.ok_or("cwd is required")?);
                 params["harness"] = json!(a.s("harness"));
+                params["tier"] = json!(a.n("tier")?);
             } else {
                 params["resume"] = json!(a.need("session_id")?);
             }
@@ -617,6 +618,7 @@ mod tests {
             ("status", _) => json!(["idle"]),
             ("duration", _) => json!("2h"),
             ("notify", _) => json!("done"),
+            ("tier", _) => json!("2"),
             (_, Some("boolean")) => json!(true),
             (_, Some("integer")) => json!(7),
             (_, Some("object")) => json!({"account": "work"}),

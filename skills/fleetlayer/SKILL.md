@@ -103,6 +103,9 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
   can't wait, start a session with a similar role (`fleetlayer session start`, briefed, in its own worktree or on
   other files) and leave the waiting one a note (`--queue`) of what you handed off. More: fleetlayer.ai's guide "When
   an agent is waiting on you".
+- It's **held** (exit 75, "held") when the session is paused for usage: it gets it when it carries on, normally after
+  the accounts reset, and a newer message with the same repeat key replaces it. If it can't wait, start a new session
+  for the work (`fleetlayer session start`, briefed) and leave the paused one a note.
 - A message from another session names its sender once, as `<tab> (<node>)`: in Claude Code, the message's sender;
   elsewhere, a first line `Message from <tab> (<node>) via Fleetlayer:`. Reply with `fleetlayer msg send --to
   '<tab>@<node>' "…"`. You may always answer a session that wrote to you in the last 24 hours.
@@ -313,6 +316,21 @@ fleetlayer session send-now review@server    # Claude Code: it reads what's queu
 ```
 
 On another node both are the `interrupt` verb, which asks the person for each press by default.
+
+**Optional work and usage.** A session with a tier pauses by itself when the share of the week left across its
+accounts runs low (tier 1 first, at 30% by default, then 2 at 15%, 3 at 5%) and carries on after the reset. Give one
+to work that can wait (a second worker, a tidy-up) when the person asks for it or the work is clearly optional; a
+session may set its own:
+
+```sh
+fleetlayer session start --tab worker-2 --cwd ~/src/app --tier 1 --prompt "…"
+fleetlayer session tier worker-1@server 2        # none: never paused (every session's default)
+fleetlayer session unpause worker-2@server       # only when the person asks: it spends their last usage
+```
+
+When you're paused, a notice from Fleetlayer's usage check says so: park your work at once (commit what's done, note
+where you are and what's next) and stop; your turn is interrupted after ten minutes otherwise. Messages to you are
+held until you carry on, and the carry-on notice is followed by them.
 
 What each of these works on depends on the session's agent and its session manager: `meta.capabilities` in
 `fleetlayer sessions --json` says (`prompts.answer` for `session answer`, `commands`, `interrupt`, `queue.sendNow`,

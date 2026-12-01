@@ -103,6 +103,9 @@ struct SessionOpen {
     on: Option<String>,
     why: Option<String>,
     caller: Option<Caller>,
+    /// Mark it optional for usage once it's running (`session tier`).
+    #[serde(default)]
+    tier: Option<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -351,7 +354,30 @@ impl Local {
             "node/session_open" => {
                 let o: SessionOpen = params(p)?;
                 let caller = self.caller(o.caller.as_ref()).await;
-                answer(&crate::start::open(node, o.spec, o.on.as_deref(), o.why, caller.as_ref()).await?)
+                let started = crate::start::open(node, o.spec, o.on.as_deref(), o.why.clone(), caller.as_ref()).await?;
+                let mut v = serde_json::to_value(&started).map_err(RpcError::internal)?;
+                // Its tier, once it's running: kept by the control plane. A start that worked isn't undone by a
+                // tier that couldn't be set; the answer says so.
+                if let Some(tier) = o.tier {
+                    let name =
+                        caller.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                    let to = format!(
+                        "{}@{}",
+                        v["sessionId"].as_str().or(v["tab"].as_str()).unwrap_or_default(),
+                        v["node"].as_str().unwrap_or(&node.name)
+                    );
+                    let req =
+                        l::SessionTier { to, tier: Some(tier), unpause: false, caller: name, justification: o.why };
+                    let set = match node.link.peer().await {
+                        Some(peer) => peer.request::<_, Value>(l::method::SESSION_TIER, &req).await,
+                        None => Err(RpcError::not_here("this node isn't linked to a control plane now")),
+                    };
+                    match set {
+                        Ok(t) => v["tier"] = t["tier"].clone(),
+                        Err(e) => v["tierError"] = serde_json::json!(e.message),
+                    }
+                }
+                Ok(v)
             }
             "node/session_handoff" => {
                 let c =
@@ -404,6 +430,28 @@ impl Local {
                     }
                 };
                 answer(&crate::act::act(node, &a.to, action, a.why, name).await?)
+            }
+            "node/session_tier" => {
+                let c =
+                    self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+                let caller = c.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                let peer = node.link.peer().await.ok_or_else(|| {
+                    RpcError::not_here(format!("{} isn't linked to a control plane now, which keeps tiers", node.name))
+                })?;
+                let req = l::SessionTier {
+                    to: p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?.to_string(),
+                    tier: p["tier"].as_u64().map(|t| t.min(255) as u8),
+                    unpause: p["unpause"].as_bool().unwrap_or(false),
+                    caller,
+                    justification: p["why"].as_str().map(str::to_string),
+                };
+                peer.request::<_, Value>(l::method::SESSION_TIER, &req).await.map_err(|e| {
+                    if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
+                        RpcError::refused("the control plane is older than this node and has no usage tiers: update it")
+                    } else {
+                        e
+                    }
+                })
             }
             "node/role_activate" | "node/role_deactivate" | "node/role_list" => {
                 let c =
@@ -498,8 +546,12 @@ impl Local {
                         From { label, ..Default::default() }
                     }
                 };
-                let marks =
-                    crate::deliver::Marks { untrusted: s.untrusted, subkind: s.subkind.clone(), queue: s.queue };
+                let marks = crate::deliver::Marks {
+                    untrusted: s.untrusted,
+                    subkind: s.subkind.clone(),
+                    queue: s.queue,
+                    repeat_key: None,
+                };
                 answer(&crate::deliver::send(node, &s.to, &s.text, from, s.why.clone(), marks).await?)
             }
             _ => Err(RpcError::method_not_found(method)),

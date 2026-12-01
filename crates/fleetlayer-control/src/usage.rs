@@ -632,12 +632,18 @@ pub async fn check(app: &App, tenant: &str) {
     }
 }
 
-pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> {
+/// The trend as the control plane itself sees it (every node's readings), over the last day: enough for rates now and
+/// the day's average.
+pub async fn current(app: &App, tenant: &str, now: i64) -> anyhow::Result<Value> {
     let since = now - AVG_WINDOW - HOUR;
     let usage = crate::readings::history(&app.db, tenant, ".usage", since).await?;
     let plans = crate::readings::history(&app.db, tenant, ".signin_age", 0).await?;
     let tokens = crate::readings::history(&app.db, tenant, ".tokens", since).await?;
-    let t = trend(&usage, &tokens, &plans, &[], now, since);
+    Ok(trend(&usage, &tokens, &plans, &[], now, since))
+}
+
+pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> {
+    let t = current(app, tenant, now).await?;
     for (harness, pool) in t["fleets"].as_object().into_iter().flatten() {
         let gap = pool["atAvg"]["gapHours"].as_f64().unwrap_or(0.0);
         let dry = !pool["atAvg"].is_null() && gap * HOUR as f64 >= WARN_GAP as f64;
