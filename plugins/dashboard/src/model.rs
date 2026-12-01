@@ -152,6 +152,8 @@ impl Session {
         Some(match p["via"].as_str() {
             Some("resume") => format!("resumed by {who}"),
             Some("handoff") => format!("handed off by {who}"),
+            // `session switch`: the same work, in another agent, still owed to whoever started it.
+            Some("switch") => format!("switched to {} for {who}", self.harness()),
             _ => format!("started by {who}"),
         })
     }
@@ -700,5 +702,14 @@ mod tests {
             Ok(json!({"tools": []})),
         );
         assert_eq!(s.errors.get("fleet").map(String::as_str), Some("a read or admin token is needed"));
+    }
+
+    #[test]
+    fn a_switched_session_says_so_and_who_it_still_works_for() {
+        let s: Session = serde_json::from_value(serde_json::json!({"sessionId": "n", "node": "laptop",
+            "meta": {"harness": "codex", "tab": "worker"},
+            "parent": {"subject": "planning@laptop", "via": "switch"}}))
+        .unwrap();
+        assert_eq!(s.parent_line().as_deref(), Some("switched to codex for planning@laptop"));
     }
 }

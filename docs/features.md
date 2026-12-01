@@ -34,6 +34,9 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 
 - [Your own Claude accounts on every machine, with each account's usage](guides/claude-accounts.md)
 - [Each account's burn rate, when it runs out, and a warning before they all run dry](usage.md)
+- [Optional agents that pause themselves when usage runs low, and carry on after the reset](usage.md#pausing-optional-sessions)
+- [An overflow account with extra usage, used only once every other account is spent](usage.md#an-overflow-account)
+- [An agent handed to Codex (or back) in its own tab when one plan runs low](usage.md#switching-a-session-to-another-agent)
 - [Your signed-in browser, for agents on any machine](guides/browser.md)
 - [Your Mac's screenshots and downloads, for agents anywhere](guides/shared-folders.md)
 - [Approved commands that run on another machine](guides/shared-commands.md)
