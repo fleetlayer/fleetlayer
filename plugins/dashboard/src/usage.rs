@@ -38,16 +38,15 @@ pub fn page(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
     o
 }
 
-/// Usage over time and when each limit will be reached (sc-8481), first on the page. Nothing until readings keep a
-/// history: the control plane holds only each reading's newest value.
-fn trend(_s: &Snapshot, _c: &Ctx) -> String {
-    String::new()
+/// Usage over time and when each limit will be reached (`trend.rs`), first on the page. Nothing until the control plane
+/// has a history.
+fn trend(s: &Snapshot, _c: &Ctx) -> String {
+    crate::trend::section(s.usage_trend.as_ref())
 }
 
-/// Under an account's allowances: its usage over time and when it will run out (sc-8481). Nothing until readings keep a
-/// history.
-fn account_extra(_s: &Snapshot, _c: &Ctx, _key: &str) -> String {
-    String::new()
+/// Under an account's allowances: its week over time, when it will run out, and its tokens and their API cost an hour.
+fn account_extra(s: &Snapshot, _c: &Ctx, key: &str) -> String {
+    crate::trend::account_extra(s.usage_trend.as_ref(), "claude", key)
 }
 
 /// One allowance: its share used, and when it starts again (None once it has).

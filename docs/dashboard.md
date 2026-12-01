@@ -27,7 +27,11 @@ Teams, Rules).
   bottom; figures older than three minutes show as stale. Each machine also says what the last week predicts (a disk
   that will fill, the week's memory peak), and each queue its last day: how many waited, how long, the agent-hours
   lost, and what one more slot would cost when its kind names `extra_capacity`.
-- **Usage**: what the agents use of each subscription. Each Claude account with its plan, its 5-hour window, its week
+- **Usage**: what the agents use of each subscription. First, the burn rate and forecast for each harness's
+  accounts together: how much of the week is left, how fast it's going now and over the last day, when they all run
+  dry and for how long, tokens an hour and what they'd cost on the API, with charts over the last week (the rate
+  solid, the day's average dashed; hover for the figures) ([Usage and forecasts](usage.md)). Each account's row adds
+  a line of its week and when it runs out. Then each Claude account with its plan, its 5-hour window, its week
   and each model's own week, every one with when it resets, and how many accounts' worth of the week is left; how many
   sessions of each harness are running; Codex and any other harness whose node reads its usage (a `<harness>.usage`
   reading, same shape as `claude.usage`). Each figure comes from the newest reading that has it, so the hub's

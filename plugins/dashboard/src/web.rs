@@ -34,6 +34,8 @@ pub struct App {
     /// Each person's readings, as the control plane answered for them, for a few seconds.
     person_readings:
         tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<crate::model::Reading>)>>,
+    /// The usage trend per viewer (a person, or "" for the dashboard's own token), for a minute: it changes every five.
+    trends: tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
     /// Invites each person made in the last hour (`admin::INVITES_PER_HOUR`).
     invites_made: tokio::sync::Mutex<std::collections::HashMap<String, Vec<std::time::Instant>>>,
 }
@@ -60,6 +62,8 @@ type St = State<Arc<App>>;
 
 /// How long a person's readings are reused: the live view refreshes every three seconds.
 const PERSON_READINGS_FRESH: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a usage trend is reused.
+const TREND_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl App {
     pub fn new(source: Source, auth: Auth, base_url: Option<String>, trusted_proxies: Vec<IpAddr>) -> App {
@@ -74,6 +78,7 @@ impl App {
             invites_made: Default::default(),
             flashes: Default::default(),
             person_readings: Default::default(),
+            trends: Default::default(),
         }
     }
 
@@ -222,6 +227,35 @@ impl App {
             }
         };
         (Arc::new(mine), note)
+    }
+
+    /// The usage trend for the Usage page, as the viewer may see it (asked as the person when the dashboard acts for
+    /// them), into the snapshot. A failure is said on the page; the rest of it still shows.
+    pub async fn with_trend(&self, v: &Viewer, snap: Arc<crate::model::Snapshot>) -> Arc<crate::model::Snapshot> {
+        let Source::Control(c) = &self.source else { return snap };
+        let person = self.acting_as(v);
+        let key = person.unwrap_or_default().to_string();
+        let cached = {
+            let mut cache = self.trends.lock().await;
+            cache.retain(|_, (at, _)| at.elapsed() < TREND_FRESH);
+            cache.get(&key).map(|(_, t)| t.clone())
+        };
+        let mut mine = (*snap).clone();
+        match cached {
+            Some(t) => mine.usage_trend = Some(t),
+            None => match c.get_for("/v1/usage/trend?since=7d", person).await {
+                Ok(t) => {
+                    self.trends.lock().await.insert(key, (std::time::Instant::now(), t.clone()));
+                    mine.usage_trend = Some(t);
+                }
+                // A control plane older than the trend: nothing to show yet, nothing wrong.
+                Err(crate::control::Failed::Missing(_)) => {}
+                Err(e) => {
+                    mine.errors.insert("usage trend", e.to_string());
+                }
+            },
+        }
+        Arc::new(mine)
     }
 
     /// The readings `person` may see, asked of the control plane as them, remembered for a few seconds per person so a
@@ -632,6 +666,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     } else {
         (snap, None)
     };
+    let snap = if which == Page::Usage { app.with_trend(&v, snap).await } else { snap };
     let stepup = |id: &str| if powers.windows { app.stepup_url(&v, id) } else { None };
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: path };
     let mut main = match which {
@@ -1519,6 +1554,19 @@ mod tests {
                     axum::Json(serde_json::json!({"readings": readings}))
                 }),
             )
+            .route(
+                "/v1/usage/trend",
+                get(|h: HeaderMap| async move {
+                    // Only the person's own figures: a pool named after them, so the test can tell whose it is.
+                    let now = jiff::Timestamp::now();
+                    let at = |h: i64| (now - jiff::SignedDuration::from_hours(h)).to_string();
+                    let who = h.get("fleetlayer-person").and_then(|v| v.to_str().ok()).unwrap_or("token").to_string();
+                    let series: Vec<serde_json::Value> =
+                        (0..3).rev().map(|h| serde_json::json!({"at": at(h), "left": 200.0 - h as f64})).collect();
+                    axum::Json(serde_json::json!({"now": now.to_string(), "since": at(168), "accounts": [],
+                        "fleets": {who: {"accounts": 2, "capacity": 200.0, "left": 120.0, "avgPerHour": 0.5, "series": series}}}))
+                }),
+            )
             .route("/v1/tools", get(|| async { axum::Json(serde_json::json!({"tools": []})) }))
             .route("/v1/windows", get(|| async { axum::Json(serde_json::json!({"roles": [], "windows": []})) }))
             .route(
@@ -1625,6 +1673,17 @@ mod tests {
         let (app, cookie, _, _) = signed_in_person("delegate").await;
         let page = get_page(&app, "/usage", &cookie).await;
         assert!(!page.contains("machine hidden"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn the_usage_page_shows_the_trend_the_person_may_see() {
+        let (app, cookie, _, _) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/usage", &cookie).await;
+        assert!(page.contains("Burn rate and forecast") && page.contains("<h3>p_sam</h3>"), "{page}");
+        assert!(page.contains("60%"), "120 of 200 left: {page}");
+        // Other pages don't ask for it.
+        let page = get_page(&app, "/capacity", &cookie).await;
+        assert!(!page.contains("Burn rate and forecast"), "{page}");
     }
 
     #[tokio::test]

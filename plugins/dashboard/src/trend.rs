@@ -1,0 +1,377 @@
+//! The Usage page's trend (`GET /v1/usage/trend`, `docs/usage.md`): for each harness's pool of accounts, what's left
+//! and how fast it's going, when it runs dry, tokens and their API cost, with charts over the last week; and for each
+//! account row, a sparkline of its week and when it runs out. Charts are inline SVG in the page's own colours: one
+//! measure per chart, the rate solid and its running average dashed, with a legend and a table to read the figures.
+
+use serde_json::Value;
+
+use crate::views::esc;
+
+const HOUR: i64 = 3_600_000;
+/// The chart's drawing box; it stretches to the page's width.
+const W: f64 = 600.0;
+const H: f64 = 120.0;
+
+fn ms(s: &str) -> Option<i64> {
+    s.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond())
+}
+
+/// "in 40 min", "in 14 h", "in 2 days 4 h".
+fn in_words(at: i64, now: i64) -> String {
+    let m = ((at - now).max(0) + 30_000) / 60_000;
+    match m {
+        0..=59 => format!("in {m} min"),
+        60..=2879 => format!("in {} h", (m + 30) / 60),
+        _ => {
+            let h = (m + 30) / 60;
+            match h % 24 {
+                0 => format!("in {} days", h / 24),
+                r => format!("in {} days {r} h", h / 24),
+            }
+        }
+    }
+}
+
+/// "14 h", "2 days 4 h": a length of time.
+fn span(hours: f64) -> String {
+    let h = hours.round() as i64;
+    match (h / 24, h % 24) {
+        (0, h) => format!("{h} h"),
+        (1, 0) => "1 day".into(),
+        (d, 0) => format!("{d} days"),
+        (d, h) => format!("{d} day{} {h} h", if d == 1 { "" } else { "s" }),
+    }
+}
+
+fn dollars(x: f64) -> String {
+    if x >= 100.0 { format!("${x:.0}") } else { format!("${x:.2}") }
+}
+
+/// "2.1M", "640k", "900".
+fn count(x: f64) -> String {
+    if x >= 1e6 {
+        format!("{:.1}M", x / 1e6)
+    } else if x >= 1e3 {
+        format!("{:.0}k", x / 1e3)
+    } else {
+        format!("{x:.0}")
+    }
+}
+
+fn title_of(harness: &str) -> String {
+    match harness {
+        "claude" => "Claude".into(),
+        "codex" => "Codex".into(),
+        "pi" => "pi".into(),
+        h => esc(h),
+    }
+}
+
+/// The points of one field of a series: (when, value), skipping points without it.
+fn field(series: &Value, name: &str) -> Vec<(i64, f64)> {
+    series
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["at"].as_str().and_then(ms)?, p[name].as_f64()?)))
+        .collect()
+}
+
+/// An SVG path through the points, broken where readings are missing for more than three steps.
+fn path(points: &[(i64, f64)], x: &dyn Fn(i64) -> f64, y: &dyn Fn(f64) -> f64, gap: i64) -> String {
+    let mut d = String::new();
+    let mut last: Option<i64> = None;
+    for (at, v) in points {
+        let cmd = if last.is_some_and(|l| at - l <= gap) { 'L' } else { 'M' };
+        d.push_str(&format!("{cmd}{:.1} {:.1} ", x(*at), y(*v)));
+        last = Some(*at);
+    }
+    d
+}
+
+/// One chart: `main` solid, `avg` dashed (with a legend when there is one), its own y scale from 0, the time axis from
+/// `since` to `now`, and a hover title on every point. `fmt` writes a value for the axis and the titles.
+fn chart(
+    label: &str,
+    main: (&str, &[(i64, f64)]),
+    avg: Option<(&str, &[(i64, f64)])>,
+    since: i64,
+    now: i64,
+    fmt: &dyn Fn(f64) -> String,
+) -> String {
+    if main.1.len() < 2 {
+        return String::new();
+    }
+    let top = main.1.iter().chain(avg.map(|a| a.1).unwrap_or(&[])).map(|p| p.1).fold(0.0_f64, f64::max);
+    let top = if top <= 0.0 { 1.0 } else { top * 1.1 };
+    let x = |at: i64| (at - since).max(0) as f64 / (now - since).max(1) as f64 * W;
+    let y = |v: f64| H - v / top * H;
+    let step = main.1.windows(2).map(|w| w[1].0 - w[0].0).min().unwrap_or(HOUR).max(60_000);
+    let gap = step * 3;
+    let mut hover = String::new();
+    let width = (step as f64 / (now - since).max(1) as f64 * W).max(1.0);
+    for (at, v) in main.1 {
+        let when =
+            jiff::Timestamp::from_millisecond(*at).map(|t| t.strftime("%a %H:%M UTC").to_string()).unwrap_or_default();
+        let extra = avg
+            .and_then(|a| a.1.iter().find(|p| p.0 == *at))
+            .map(|p| format!(", {} {}", esc(avg.map_or("", |a| a.0)), fmt(p.1)))
+            .unwrap_or_default();
+        hover.push_str(&format!(
+            r#"<rect x="{:.1}" y="0" width="{width:.1}" height="{H}"><title>{when}: {} {}{extra}</title></rect>"#,
+            x(*at) - width / 2.0,
+            esc(main.0),
+            fmt(*v)
+        ));
+    }
+    let legend = avg.map_or(String::new(), |a| {
+        format!(
+            r#"<p class="trend-legend"><span class="trend-key"><i class="k-main"></i>{}</span><span class="trend-key"><i class="k-avg"></i>{}</span></p>"#,
+            esc(main.0),
+            esc(a.0)
+        )
+    });
+    let avg_path = avg.map_or(String::new(), |a| format!(r#"<path class="t-avg" d="{}"/>"#, path(a.1, &x, &y, gap)));
+    let days = (now - since) / (24 * HOUR);
+    format!(
+        r#"<figure class="trend-chart"><figcaption>{label}</figcaption>{legend}<div class="trend-plot"><span class="trend-top">{}</span><svg viewBox="0 0 {W} {H}" preserveAspectRatio="none" role="img" aria-label="{label}"><line class="t-base" x1="0" y1="{H}" x2="{W}" y2="{H}"/><path class="t-main" d="{}"/>{avg_path}<g class="t-hover">{hover}</g></svg><span class="trend-axis"><span>{}</span><span>now</span></span></div></figure>"#,
+        fmt(top / 1.1),
+        path(main.1, &x, &y, gap),
+        if days >= 1 {
+            format!("{days} day{} ago", if days == 1 { "" } else { "s" })
+        } else {
+            format!("{} h ago", (now - since) / HOUR)
+        },
+        label = esc(label),
+    )
+}
+
+/// The figures of one pool in a row of tiles, and its forecast in a sentence.
+fn pool_figures(harness: &str, f: &Value, now: i64) -> String {
+    let mut tiles = vec![];
+    let cap = f["capacity"].as_f64().unwrap_or(0.0);
+    if cap > 0.0 {
+        let left = f["left"].as_f64().unwrap_or(0.0);
+        let accounts = f["accounts"].as_u64().unwrap_or(0);
+        tiles.push((
+            format!("{:.0}%", left / cap * 100.0),
+            format!("of the week left across {accounts} account{}", if accounts == 1 { "" } else { "s" }),
+        ));
+        if let Some(r) = f["ratePerHour"].as_f64() {
+            tiles.push((
+                format!("{:.0}%", r / cap * 100.0 * 24.0),
+                "of the week used a day, at the last two hours' rate".into(),
+            ));
+        }
+        if let Some(a) = f["avgPerHour"].as_f64() {
+            tiles.push((format!("{:.0}%", a / cap * 100.0 * 24.0), "a day, at the last day's rate".into()));
+        }
+    }
+    if let Some(t) = f["tokensPerHour"].as_f64() {
+        tiles.push((count(t), "tokens an hour".into()));
+    }
+    if let Some(c) = f["costPerHour"].as_f64() {
+        tiles.push((dollars(c), "an hour at API prices".into()));
+    }
+    if let Some(c) = f["apiCostToNextReset"].as_f64() {
+        tiles.push((dollars(c), "at API prices until the next reset".into()));
+    }
+    let tiles: String = tiles
+        .iter()
+        .map(|(v, l)| format!(r#"<div class="trend-tile"><b>{}</b><span>{}</span></div>"#, esc(v), esc(l)))
+        .collect();
+    let forecast = forecast_line(harness, f, now);
+    format!(r#"<div class="trend-tiles">{tiles}</div>{forecast}"#)
+}
+
+/// "At the last day's rate, every Claude account runs out in 14 h and the first is back in 2 days: 34 h without,
+/// $410 at API prices." Or that it lasts.
+fn forecast_line(harness: &str, f: &Value, now: i64) -> String {
+    if f["capacity"].as_f64().unwrap_or(0.0) <= 0.0 {
+        return String::new();
+    }
+    let (basis, x) = if f["atAvg"].is_object() {
+        ("At the last day's rate", &f["atAvg"])
+    } else if f["atRate"].is_object() {
+        ("At the last two hours' rate", &f["atRate"])
+    } else if f["avgPerHour"].is_number() || f["ratePerHour"].is_number() {
+        return format!(
+            r#"<p class="trend-forecast is-ok">At this rate, {} usage lasts until accounts reset.</p>"#,
+            title_of(harness)
+        );
+    } else {
+        return String::new();
+    };
+    let (Some(dry), Some(back)) = (x["dryAt"].as_str().and_then(ms), x["backAt"].as_str().and_then(ms)) else {
+        return String::new();
+    };
+    let cost = x["apiCost"].as_f64().map(|c| format!(", about {} at API prices", dollars(c))).unwrap_or_default();
+    format!(
+        r#"<p class="trend-forecast is-warn">{basis}, every {} account runs out {}, and the first one is back {}: {} without{cost}.</p>"#,
+        title_of(harness),
+        in_words(dry, now),
+        in_words(back, now),
+        span(x["gapHours"].as_f64().unwrap_or(0.0)),
+    )
+}
+
+/// The Usage page's trend section: each pool's figures, forecast and charts. Empty when there's no history yet.
+pub fn section(t: Option<&Value>) -> String {
+    let Some(t) = t else { return String::new() };
+    let (Some(now), Some(since)) = (t["now"].as_str().and_then(ms), t["since"].as_str().and_then(ms)) else {
+        return String::new();
+    };
+    let Some(fleets) = t["fleets"].as_object().filter(|f| !f.is_empty()) else { return String::new() };
+    let mut order: Vec<&String> = fleets.keys().collect();
+    order.sort_by_key(|h| (h.as_str() != "claude", h.as_str() != "codex", h.as_str().to_string()));
+    let mut body = String::new();
+    for h in order {
+        let f = &fleets[h.as_str()];
+        let pct = |v: f64| format!("{v:.2}%");
+        let cap = f["capacity"].as_f64().unwrap_or(0.0);
+        let left: Vec<(i64, f64)> = if cap > 0.0 {
+            field(&f["series"], "left").into_iter().map(|(a, v)| (a, v / cap * 100.0)).collect()
+        } else {
+            vec![]
+        };
+        // Rates as a share of the whole pool's week, like what's left.
+        let share = |name: &str| -> Vec<(i64, f64)> {
+            if cap > 0.0 {
+                field(&f["series"], name).into_iter().map(|(a, v)| (a, v / cap * 100.0)).collect()
+            } else {
+                vec![]
+            }
+        };
+        let rate = share("rate");
+        let avg = share("avg");
+        let tokens = field(&f["series"], "tokens");
+        let tokens_avg = field(&f["series"], "tokensAvg");
+        let charts = [
+            chart("Week left across the accounts", ("Left", &left), None, since, now, &|v| format!("{v:.0}%")),
+            chart("Burn rate, % of the week an hour", ("Now", &rate), Some(("Day's average", &avg)), since, now, &pct),
+            chart("Tokens an hour", ("Now", &tokens), Some(("Day's average", &tokens_avg)), since, now, &count),
+        ]
+        .concat();
+        body.push_str(&format!(
+            r#"<div class="trend-pool"><h3>{}</h3>{}<div class="trend-charts">{charts}</div></div>"#,
+            title_of(h),
+            pool_figures(h, f, now)
+        ));
+    }
+    format!(
+        r#"<section aria-labelledby="use-trend"><h2 id="use-trend">Burn rate and forecast</h2>{body}<p class="sub">Rates are slopes of each account's own figures; dollars are what the same tokens would cost at API list prices. How it's worked out: <a href="https://fleetlayer.ai/docs/usage/">Usage</a>.</p></section>"#
+    )
+}
+
+/// What an account's row adds: a sparkline of its week and when it runs out, and its tokens and API cost an hour.
+pub fn account_extra(t: Option<&Value>, kind: &str, key: &str) -> String {
+    let Some(t) = t else { return String::new() };
+    let Some(now) = t["now"].as_str().and_then(ms) else { return String::new() };
+    let since = t["since"].as_str().and_then(ms).unwrap_or(now - 7 * 24 * HOUR);
+    let Some(a) = t["accounts"].as_array().into_iter().flatten().find(|a| a["kind"] == kind && a["key"] == key) else {
+        return String::new();
+    };
+    let mut parts = vec![];
+    let week = field(&a["series"], "sevenDay");
+    if week.len() >= 2 {
+        let x = |at: i64| (at - since).max(0) as f64 / (now - since).max(1) as f64 * 120.0;
+        let y = |v: f64| 24.0 - v.clamp(0.0, 100.0) / 100.0 * 24.0;
+        parts.push(format!(
+            r#"<svg class="trend-spark" viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label="Its week over the last {} days"><path d="{}"/></svg>"#,
+            (now - since) / (24 * HOUR),
+            path(&week, &x, &y, 3 * 3_600_000)
+        ));
+    }
+    if let Some(b) = a["binding"].as_str() {
+        let w = match b.strip_prefix("model:") {
+            Some(m) => &a["windows"]["models"][m],
+            None => &a["windows"][b],
+        };
+        if let Some(out) = w["runsOutAt"].as_str().and_then(ms) {
+            let what = match b {
+                "sevenDay" => "Its week".to_string(),
+                "fiveHour" => "Its 5 hours".to_string(),
+                m => format!("Its {} week", esc(m.trim_start_matches("model:"))),
+            };
+            parts.push(format!(r#"<span class="is-warn-text">{what} runs out {}</span>"#, in_words(out, now)));
+        }
+    } else if let Some(r) = a["windows"]["sevenDay"]["avgPerHour"].as_f64() {
+        parts.push(format!(r#"<span class="sub">{:.1}% of its week an hour</span>"#, r));
+    }
+    if let Some(c) = a["tokens"]["avgCostPerHour"].as_f64() {
+        let n = a["tokens"]["avgPerHour"].as_f64().unwrap_or(0.0);
+        parts.push(format!(r#"<span class="sub">{} tokens, {} an hour at API prices</span>"#, count(n), dollars(c)));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(r#"<div class="trend-account">{}</div>"#, parts.join(""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample() -> Value {
+        let now = "2026-12-01T12:00:00Z";
+        let at = |h: i64| jiff::Timestamp::from_millisecond(ms(now).unwrap() - h * HOUR).unwrap().to_string();
+        let series: Vec<Value> = (0..48)
+            .rev()
+            .map(|h| {
+                json!({"at": at(h), "left": 300.0 - (48 - h) as f64, "rate": 1.0, "avg": 0.9,
+                "tokens": 2.0e6, "tokensAvg": 1.8e6, "cost": 11.0})
+            })
+            .collect();
+        json!({
+            "now": now, "since": at(48),
+            "accounts": [{"kind": "claude", "key": "u1", "binding": "sevenDay",
+                "windows": {"sevenDay": {"pct": 90, "runsOutAt": at(-14), "beforeReset": true}},
+                "series": [{"at": at(2), "sevenDay": 88}, {"at": at(1), "sevenDay": 89}, {"at": at(0), "sevenDay": 90}],
+                "tokens": {"avgPerHour": 1.8e6, "avgCostPerHour": 9.5}}],
+            "fleets": {"claude": {"accounts": 5, "capacity": 500.0, "left": 252.0, "ratePerHour": 1.0, "avgPerHour": 0.9,
+                "tokensPerHour": 2.0e6, "costPerHour": 11.0, "apiCostToNextReset": 420.0,
+                "atAvg": {"dryAt": at(-14), "backAt": at(-48), "gapHours": 34.0, "apiCost": 410.0},
+                "series": series}}
+        })
+    }
+
+    #[test]
+    fn the_section_shows_the_pool_its_forecast_and_charts() {
+        let html = section(Some(&sample()));
+        assert!(html.contains(r#"aria-labelledby="use-trend""#));
+        assert!(html.contains("50%"), "252 of 500 left");
+        assert!(html.contains("every Claude account runs out in 14 h, and the first one is back in 2 days: 1 day 10 h without, about $410 at API prices"), "{html}");
+        assert_eq!(html.matches("<svg").count(), 3);
+        assert!(html.contains(r#"class="t-avg""#));
+        assert!(html.contains("<title>"), "hover titles");
+    }
+
+    #[test]
+    fn nothing_shows_without_a_history() {
+        assert_eq!(section(None), "");
+        assert_eq!(
+            section(Some(&json!({"now": "2026-12-01T12:00:00Z", "since": "2026-11-24T12:00:00Z", "fleets": {}}))),
+            ""
+        );
+    }
+
+    #[test]
+    fn an_account_row_gets_its_sparkline_and_when_it_runs_out() {
+        let t = sample();
+        let html = account_extra(Some(&t), "claude", "u1");
+        assert!(html.contains("trend-spark"));
+        assert!(html.contains("Its week runs out in 14 h"));
+        assert!(html.contains("$9.50 an hour"));
+        assert_eq!(account_extra(Some(&t), "claude", "other"), "");
+    }
+
+    #[test]
+    fn times_read_as_words() {
+        assert_eq!(in_words(90 * 60_000, 0), "in 2 h");
+        assert_eq!(in_words(52 * HOUR, 0), "in 2 days 4 h");
+        assert_eq!(span(34.0), "1 day 10 h");
+        assert_eq!(dollars(9.5), "$9.50");
+        assert_eq!(count(2_100_000.0), "2.1M");
+    }
+}

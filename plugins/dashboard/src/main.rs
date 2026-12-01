@@ -31,6 +31,7 @@ mod graph;
 mod icons;
 mod model;
 mod services;
+mod trend;
 mod usage;
 mod views;
 mod web;

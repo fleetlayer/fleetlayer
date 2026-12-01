@@ -364,3 +364,35 @@ select.input { appearance: auto; }
   .field { max-width: none; }
   .form-spacer { display: none; }
 }
+
+/* ---------------------------------------------------------------- usage trend (trend.rs) */
+
+.trend-pool { display: grid; gap: var(--space-sm); margin-block: var(--space-sm) var(--space-lg); }
+.trend-pool h3 { font-size: var(--text-md); margin: 0; }
+.trend-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--space-xs); }
+.trend-tile { display: grid; gap: 2px; padding: var(--space-xs) var(--space-sm); border: 1px solid var(--color-rule); border-radius: var(--radius-sm); background: var(--color-surface); }
+.trend-tile b { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; color: var(--color-ink); font-variant-numeric: tabular-nums; }
+.trend-tile span { font-size: var(--text-xs); color: var(--color-ink-3); }
+.trend-forecast { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+.trend-forecast.is-warn::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--color-warn); margin-right: 0.5em; vertical-align: middle; }
+.trend-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: var(--space-md); }
+.trend-chart { margin: 0; display: grid; gap: 4px; min-width: 0; }
+.trend-chart figcaption { font-size: var(--text-sm); font-weight: 600; color: var(--color-ink); }
+.trend-legend { display: flex; gap: var(--space-sm); margin: 0; font-size: var(--text-xs); color: var(--color-ink-3); }
+.trend-key { display: inline-flex; align-items: center; gap: 6px; }
+.trend-key i { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--color-accent); }
+.trend-key i.k-avg { border-top: 2px dashed var(--color-ink-3); }
+.trend-plot { position: relative; display: grid; gap: 2px; }
+.trend-plot svg { display: block; width: 100%; height: 7.5rem; overflow: visible; }
+.trend-top { font-size: var(--text-xs); color: var(--color-ink-3); font-family: var(--font-mono); }
+.trend-axis { display: flex; justify-content: space-between; font-size: var(--text-xs); color: var(--color-ink-3); }
+.t-base { stroke: var(--color-rule); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.t-main { fill: none; stroke: var(--color-accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.t-avg { fill: none; stroke: var(--color-ink-3); stroke-width: 2; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
+.t-hover rect { fill: transparent; }
+@media (hover: hover) { .t-hover rect:hover { fill: color-mix(in oklch, var(--color-accent) 12%, transparent); } }
+.trend-account { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-sm); margin-top: 4px; font-size: var(--text-xs); }
+.trend-spark { width: 7.5rem; height: 1.5rem; overflow: visible; }
+.trend-spark path { fill: none; stroke: var(--color-accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.is-warn-text { color: var(--color-ink-2); }
+.is-warn-text::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--color-warn); margin-right: 0.4em; vertical-align: middle; }

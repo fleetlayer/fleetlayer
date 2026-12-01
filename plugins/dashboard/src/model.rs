@@ -332,6 +332,8 @@ pub struct Snapshot {
     pub approver_keys: Vec<ApproverKey>,
     /// What couldn't be read, per part (`fleet`, `events`...), in words.
     pub errors: BTreeMap<&'static str, String>,
+    /// Burn rates and forecasts (`GET /v1/usage/trend`, `trend.rs`), fetched for the Usage page only.
+    pub usage_trend: Option<Value>,
 }
 
 impl Snapshot {
