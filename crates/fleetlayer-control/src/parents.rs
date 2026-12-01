@@ -61,14 +61,22 @@ pub struct Parent {
     pub via: String,
     pub notify: Notify,
     pub started_at: i64,
-    /// For a start recorded without its session ID: the sessions listed in its tab then, never taken for it.
-    pub listed_at_start: Vec<String>,
+    /// For a start recorded without its session ID: the sessions listed in its tab then, never taken for it. None
+    /// (an older row, or one that can't be read): it's taken for no session at all.
+    pub listed_at_start: Option<Vec<String>>,
     pub worked: bool,
     pub notified_at: Option<i64>,
     pub notice: Option<String>,
 }
 
 impl Parent {
+    /// Whether this start, recorded without its session ID, may be taken for `session_id` found in its tab: only a
+    /// session that wasn't listed there when it was recorded, and never by a row that doesn't say (`listed_at_start`).
+    fn adoptable_by(&self, session_id: &str) -> bool {
+        self.child_session_id.is_none()
+            && self.listed_at_start.as_ref().is_some_and(|l| !l.iter().any(|x| x == session_id))
+    }
+
     /// `parent` on a fleet session: `{subject, kind, via, at, notify}`.
     pub fn json(&self) -> Value {
         json!({
@@ -91,10 +99,7 @@ fn row(r: &sqlx::sqlite::SqliteRow) -> Parent {
         via: r.get("via"),
         notify: Notify::parse(r.get::<String, _>("notify").as_str()).unwrap_or_default(),
         started_at: r.get("started_at"),
-        listed_at_start: r
-            .get::<Option<String>, _>("listed_at_start")
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default(),
+        listed_at_start: r.get::<Option<String>, _>("listed_at_start").and_then(|t| serde_json::from_str(&t).ok()),
         worked: r.get::<i64, _>("worked") != 0,
         notified_at: r.get("notified_at"),
         notice: r.get("notice"),
@@ -172,22 +177,18 @@ pub async fn record(
     .bind(MAX_PER_NODE - 1)
     .execute(&mut *tx)
     .await?;
-    // The tab's earlier start that never learned its session (it's replaced), and this session's own earlier start.
-    // Another session's start, in the same tab or not, stays: it's that session's, and only its own ID retires it.
-    sqlx::query(
-        "DELETE FROM session_parents WHERE tenant = ? AND child_node = ?
-           AND ((child_tab = ? AND child_session_id IS NULL) OR child_session_id = ?)",
-    )
-    .bind(tenant)
-    .bind(child_node)
-    .bind(child_tab)
-    .bind(child_session_id)
-    .execute(&mut *tx)
-    .await?;
+    // This session's own earlier start. Any other start stays, in the same tab or not, even one that hasn't learned its
+    // session yet: it's that start's, and only its own session ID retires it.
+    sqlx::query("DELETE FROM session_parents WHERE tenant = ? AND child_node = ? AND child_session_id = ?")
+        .bind(tenant)
+        .bind(child_node)
+        .bind(child_session_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "INSERT INTO session_parents (tenant, child_node, child_tab, child_session_id, parent, kind, via, notify,
-                                      started_at, worked, listed_at_start)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                      started_at, worked, listed_at_start, id_source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(child_node)
@@ -200,6 +201,8 @@ pub async fn record(
     .bind(db::now_ms())
     .bind(worked)
     .bind(listed_at_start)
+    // The session ID came with the start itself: what the policy's `children` trusts.
+    .bind(child_session_id.map(|_| "start"))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -239,29 +242,32 @@ pub async fn of(app: &App, tenant: &str, node: &str, session_id: &str, tab: Opti
     let mut p = row(&r);
     // A start found by its tab is never this session's if the session was listed in the tab when it was recorded:
     // one already running there (in a tab of the same name) never becomes the starter's child.
-    if p.child_session_id.is_none() && p.listed_at_start.iter().any(|l| l == session_id) {
+    if p.child_session_id.is_none() && !p.adoptable_by(session_id) {
         return None;
     }
     // A session the node lists by its address (`@w1-1`) before the harness names it isn't adopted.
     if p.child_session_id.is_none() && !session_id.starts_with('@') && !session_id.is_empty() {
-        let _ =
-            sqlx::query("UPDATE session_parents SET child_session_id = ? WHERE id = ? AND child_session_id IS NULL")
-                .bind(session_id)
-                .bind(p.id)
-                .execute(&app.db)
-                .await;
+        let _ = sqlx::query(
+            "UPDATE session_parents SET child_session_id = ?, id_source = 'adopted'
+                 WHERE id = ? AND child_session_id IS NULL",
+        )
+        .bind(session_id)
+        .bind(p.id)
+        .execute(&app.db)
+        .await;
         p.child_session_id = Some(session_id.to_string());
     }
     Some(p)
 }
 
 /// Who started the session `session_id` on `node`, by its newest start recorded under that ID, for the policy's
-/// `children` (`authz::child_fact`): read only. A start whose session ID isn't known yet matches nothing (so a tab
-/// opened later under the same name never becomes its child), and an ended session's start still counts.
+/// `children` (`authz::child_fact`): read only. Only a start whose session ID came with the start itself counts; one
+/// filled in later from a session found in its tab (adopted) is a guess, good for notices, never for access. An ended
+/// session's start still counts.
 pub async fn started_by_id(app: &App, tenant: &str, node: &str, session_id: &str) -> Option<String> {
     sqlx::query_scalar(
         "SELECT parent FROM session_parents WHERE tenant = ? AND child_node = ? AND child_session_id = ?
-           AND started_at >= ?
+           AND id_source = 'start' AND started_at >= ?
          ORDER BY id DESC LIMIT 1",
     )
     .bind(tenant)
@@ -295,9 +301,8 @@ pub fn link_sessions(sessions: &mut [Value], parents: &[Parent]) {
         let found = own.or_else(|| {
             parents.iter().find(|p| {
                 Some(p.child_node.as_str()) == node
-                    && p.child_session_id.is_none()
                     && Some(p.child_tab.as_str()) == tab
-                    && !id.is_some_and(|i| p.listed_at_start.iter().any(|l| l == i))
+                    && id.is_some_and(|i| p.adoptable_by(i))
             })
         });
         if let Some(p) = found {

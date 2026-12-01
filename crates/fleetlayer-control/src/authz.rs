@@ -1567,10 +1567,14 @@ mod tests {
         set(vec![listed("s1", "finances"), listed("s9", "finances")]).await;
         assert!(close("recipes@laptop", "finances@laptop").await.is_err(), "s9 isn't its");
 
-        // A start whose session ID never became known matches nothing, not a later session with that tab.
+        // A start whose session ID didn't come with it grants nothing, not even once a session in its tab is taken
+        // for it (adopted: good enough for notices, never for access).
         started("later", None, "recipes@laptop", "start").await.unwrap();
         set(vec![listed("s3", "later")]).await;
-        assert!(close("recipes@laptop", "later@laptop").await.is_err());
+        let adopted = crate::parents::of(&app, "default", "laptop", "s3", Some("later")).await.unwrap();
+        assert_eq!((adopted.parent.as_str(), adopted.child_session_id.as_deref()), ("recipes@laptop", Some("s3")));
+        assert!(close("recipes@laptop", "later@laptop").await.is_err(), "an adopted start grants no close");
+        assert!(!read("recipes@laptop", "s3@laptop").await, "nor read");
 
         // A start recorded in another tenant, on its own node called laptop, counts for nothing here.
         crate::db::enrol(&app.db, &acme, "laptop").await.unwrap();
