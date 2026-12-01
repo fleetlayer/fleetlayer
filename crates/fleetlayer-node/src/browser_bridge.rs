@@ -14,10 +14,12 @@
 //! the connect page's in place of the relay's, opens the page in the browser, and then passes every message between
 //! the extension and the relay unchanged, adding two commands of its own to the extension:
 //!
-//! - after each `chrome.debugger.attach` that succeeded, `Emulation.setFocusEmulationEnabled` for that tab, and a
-//!   script ([`QUIET_AUTOFILL`]) that keeps password managers' menus out of the tab's form fields: Chrome takes the
-//!   debugger away from a tab the moment another extension puts a frame in it (1Password's menu on a name or email
-//!   field), and Playwright then reports the tab closed although it's still open;
+//! - after each `chrome.debugger.attach` that succeeded, `Emulation.setFocusEmulationEnabled` for that tab, and, only
+//!   when the tool's settings ask for it ([`HIDE_PASSWORD_MANAGERS_ENV`]), a script ([`QUIET_AUTOFILL`]) that keeps
+//!   password managers' menus out of the tab's form fields: Chrome takes the debugger away from a tab the moment
+//!   another extension puts a frame in it (1Password's menu on a name or email field), and Playwright then reports
+//!   the tab closed although it's still open. It's off by default: people sign in in the tabs agents open, and their
+//!   password manager must work there;
 //! - `Page.bringToFront` for the tab that receives a command carrying a focus marker ([`marker`]): the node's
 //!   `browser_focus` tool makes Playwright evaluate a string with the marker in the session's current tab, which is
 //!   how the bridge learns which tab that is. A marker is a number and a proof made from it with a key only the node
@@ -58,6 +60,10 @@ pub const EVENTS_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_EVENTS";
 /// The browser to open the connect page in: an app bundle (`…/Google Chrome Beta.app`) or a program. Default on
 /// macOS: Google Chrome. Needed everywhere else.
 pub const CHROME_ENV: &str = "FLEETLAYER_CHROME";
+/// `1` (or `true`) in the browser tool's `env:` hides password managers' menus in agents' tabs ([`QUIET_AUTOFILL`]),
+/// so an agent filling a form never loses its tab to one. Off by default: the person can't fill from their password
+/// manager in those tabs while it's on.
+pub const HIDE_PASSWORD_MANAGERS_ENV: &str = "FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS";
 
 /// How long the extension has to connect after the page is opened, when it connects by itself (with a token).
 /// Playwright gives up after 30 seconds. Without a token the person approves the connection on the page, and
@@ -241,6 +247,8 @@ pub struct Bridge {
     pub can_raise: bool,
     /// The fleet's own pages, out of the agents' reach (`browser_guard.rs`).
     pub guard: crate::browser_guard::Guard,
+    /// Whether attached tabs get [`QUIET_AUTOFILL`] ([`HIDE_PASSWORD_MANAGERS_ENV`]). Off by default.
+    pub hide_password_managers: bool,
 }
 
 #[derive(Deserialize)]
@@ -265,6 +273,7 @@ impl Bridge {
             raise: false,
             can_raise: false,
             guard: Default::default(),
+            hide_password_managers: false,
         }
     }
 
@@ -429,9 +438,12 @@ impl Bridge {
                 let params = json!({"enabled": true});
                 let own = self.own(Own::Emulate { tab }, tab, "Emulation.setFocusEmulationEnabled", params);
                 out.extension.push(own);
-                let params = json!({"source": QUIET_AUTOFILL, "worldName": "fleetlayer", "runImmediately": true});
-                let own = self.own(Own::QuietAutofill { tab }, tab, "Page.addScriptToEvaluateOnNewDocument", params);
-                out.extension.push(own);
+                if self.hide_password_managers {
+                    let params = json!({"source": QUIET_AUTOFILL, "worldName": "fleetlayer", "runImmediately": true});
+                    let own =
+                        self.own(Own::QuietAutofill { tab }, tab, "Page.addScriptToEvaluateOnNewDocument", params);
+                    out.extension.push(own);
+                }
                 // The guard: interception on, and the attach answered to the relay only once the guard knows where
                 // the tab's page is.
                 let mut commands = self.guard.on_attached(tab);
@@ -588,6 +600,8 @@ pub struct Settings {
     /// [`crate::browser_guard::ORIGINS_ENV`]: the origins to refuse. None when the node set none (a bridge started by
     /// hand, or a node from before the guard).
     pub refused: Option<String>,
+    /// [`HIDE_PASSWORD_MANAGERS_ENV`].
+    pub hide_password_managers: bool,
 }
 
 impl Settings {
@@ -600,6 +614,8 @@ impl Settings {
             ready: var(READY_ENV).map(Into::into),
             notes: var(EVENTS_ENV).map(Into::into),
             refused: var(crate::browser_guard::ORIGINS_ENV),
+            hide_password_managers: var(HIDE_PASSWORD_MANAGERS_ENV)
+                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
         }
     }
 }
@@ -715,7 +731,7 @@ async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, 
 }
 
 async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
-    let Settings { chrome, key, log: to, ready, notes, refused } = settings;
+    let Settings { chrome, key, log: to, ready, notes, refused, hide_password_managers } = settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
     // The address comes last; with none (only switches), just bring the browser up.
@@ -744,6 +760,12 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
     log("the extension is connected");
 
     let mut state = Bridge::new(key);
+    state.hide_password_managers = hide_password_managers;
+    log(if hide_password_managers {
+        "hiding password managers' menus in agents' tabs"
+    } else {
+        "password managers work in agents' tabs"
+    });
     state.can_raise = raise(chrome.as_deref(), macos).is_some();
     state.guard = crate::browser_guard::Guard::from_env_value(refused.as_deref().unwrap_or_default());
     if state.guard.active() {
@@ -882,8 +904,9 @@ mod tests {
     }
 
     #[test]
-    fn every_attached_tab_gets_focus_emulation_and_quiet_autofill_before_the_relay_hears_its_attached() {
+    fn with_hiding_on_every_attached_tab_gets_focus_emulation_and_quiet_autofill_before_the_relay_hears_its_attached() {
         let mut b = Bridge::new(Some("k".into()));
+        b.hide_password_managers = true;
         let a = attach(1, 7);
         assert_eq!(b.on_relay(a.clone()), Out { extension: vec![a], relay: vec![] });
         // Other traffic passes as it came, events included.
@@ -909,6 +932,20 @@ mod tests {
             assert_eq!(b.on_extension(json!({"id": id, "result": {}}).to_string()), Out::default());
         }
         assert!(b.events.is_empty());
+    }
+
+    #[test]
+    fn by_default_password_managers_work_in_agents_tabs() {
+        let mut b = Bridge::new(Some("k".into()));
+        b.on_relay(attach(1, 7));
+        let out = b.on_extension(r#"{"id":1,"result":{}}"#.to_string());
+        let own = sent(&out);
+        assert!(
+            own.iter().all(|c| c["params"][1] != "Page.addScriptToEvaluateOnNewDocument"),
+            "no script hides the person's password manager: {own:?}"
+        );
+        assert!(own.iter().any(|c| c["params"][1] == "Emulation.setFocusEmulationEnabled"));
+        assert!(!Settings::default().hide_password_managers);
     }
 
     #[test]
@@ -990,6 +1027,7 @@ mod tests {
     #[test]
     fn a_failed_quiet_autofill_is_logged_and_the_attach_still_goes_through() {
         let mut b = Bridge::new(None);
+        b.hide_password_managers = true;
         b.on_relay(attach(1, 7));
         let ok = r#"{"id":1,"result":{}}"#.to_string();
         let out = b.on_extension(ok.clone());
@@ -1217,6 +1255,7 @@ mod tests {
             ready: Some(dir.path().join("ready")),
             notes: Some(dir.path().join("notes")),
             refused: None,
+            hide_password_managers: true,
         };
         let bridge = tokio::spawn(run(vec!["--open-in-background".into(), page], settings));
         // The extension: reads the page's address and connects to the bridge it names.

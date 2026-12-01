@@ -211,10 +211,16 @@ and passes their messages through unchanged, adding a few of its own:
   `tools: deny:`; if you list the tools agents may use (`tools: allow:`), add it there to offer it. On a tool with
   `check_calls: true` it's checked with the access policy like every other call.
 
-- **Password managers' menus kept out of the session's form fields.** Chrome takes the debugger away from a tab the
-  moment another extension puts a frame in it, and a password manager's menu is one: 1Password opens it a moment after
-  a name, email or address field gets focus. Playwright then answers "Target page, context or browser has been
-  closed" while the tab is still open in your browser, and the agent can't get it back. So the bridge has Chrome run
+- **Your password manager works in the session's tabs.** Signing in to a page an agent opened for you is what the
+  shared browser is most often for, so 1Password, LastPass and Bitwarden fill there as in any tab. The catch: Chrome
+  takes the debugger away from a tab the moment another extension puts a frame in it, and a password manager's menu
+  is one, so once you've filled a form the agent loses that tab (Playwright answers "Target page, context or browser
+  has been closed" while it's still open). The agent is told so, and opens the page again once you're done; your
+  sign-in carries over.
+
+  If your agents fill forms on their own and keep losing tabs to your password manager's menu, you can hide the menus
+  in their tabs instead: set `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS: "1"` in the browser tool's `env:`. Then you
+  can't fill from your password manager in those tabs. With it on, the bridge has Chrome run
   a small script in every page of a session's tabs, in a world of its own that the page's scripts can't see, which
   gives each form field the attributes 1Password, LastPass and Bitwarden read as "don't offer to fill here"
   (`data-1p-ignore`, `data-lpignore`, `data-bwignore`), on the fields there at the start and on each one added
@@ -365,8 +371,8 @@ If you only ever run one Claude account on one machine, Claude in Chrome is the 
   `~/.local/state/fleetlayer/open-chrome`; the bridge's log says whether the extension connected through it.
 - **`browser_focus` answers that the connection "didn't go through Fleetlayer's browser bridge":** the same cause.
 - **An agent's tab "has been closed" a few seconds after it typed into a form,** and the tab is still there in your
-  browser: another extension put a frame in the tab, and Chrome detached the debugger (see above). Password managers'
-  menus are kept out from the release after v0.4.9; for another extension, turn it off on that site, or set its site
-  access to "On click".
+  browser: another extension put a frame in the tab, and Chrome detached the debugger (see above). A password manager
+  filling a form does it too, unless you've hidden their menus (`FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS`); for
+  another extension, turn it off on that site, or set its site access to "On click".
 - **Refused, with a reason:** the laptop is asleep, off the networks you listed, or the session isn't allowed. The
   refusal says which.

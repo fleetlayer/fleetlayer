@@ -267,8 +267,9 @@ const LOST_PAGE: [&str; 2] = ["Target page, context or browser has been closed",
 /// What the node adds to that answer when the bridge saw Chrome take the tab away (`target_closed`, tab still open).
 const LOST_HINT: &str = "Fleetlayer: this tab was taken away from you, not closed: Chrome detached its debugger from \
     the tab, which it does when another extension puts a frame in it, and the tab is still open in the person's \
-    browser. Fleetlayer keeps password managers' menus out of your form fields; another extension on this page (a \
-    translation or writing helper) can still do it. Open the page again with browser_navigate and go on. If it happens \
+    browser. The person's password manager filling a sign-in form does this (its menu is such a frame), as can \
+    another extension on this page (a translation or writing helper). If the person was signing in, wait until \
+    they're done, then open the page again with browser_navigate (their sign-in carries over) and go on. If it happens \
     again at the same step, tell the person which page and field instead of retrying. Don't close the person's other \
     tabs to find yours.";
 /// And when the person cancelled the tab's debugging (the bar Chrome shows on a debugged tab).
@@ -780,8 +781,8 @@ impl Connections {
             (n >= LOST_PROBLEM).then(|| {
                 format!(
                     "shared tool {tool}: Chrome took {n} tabs away from agents in the last hour, which it does when \
-                     another extension puts a frame in a tab. The bridge keeps password managers' menus out; the \
-                     browser's .bridge.log names the tabs (\"Chrome detached the debugger\"), and another extension \
+                     another extension puts a frame in a tab (a password manager's menu, unless the tool hides them with \
+                     FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS); the browser's .bridge.log names the tabs (\"Chrome detached the debugger\"), and another extension \
                      on those pages is the likely cause"
                 )
             })
