@@ -555,7 +555,7 @@ mod tests {
         assert!(!g.refuses("https://evil.com/?u=https://cp.example/"));
         assert!(!g.refuses("about:blank") && !g.refuses("chrome://settings"));
         assert!(!Guard::new(&[]).active());
-        assert!(!Guard::from_env_value("::not a host::").active());
+        assert!(!Guard::from_env_value("http:// ftp://x.example").active(), "nothing that is a host");
         let ip = Guard::from_env_value("10.0.0.5");
         assert!(ip.refuses("http://10.0.0.5:7680/access"));
         assert_eq!(ip.patterns().len(), 4, "http and https, any port");
