@@ -1040,6 +1040,10 @@ fn events_text(events: &Value, all: bool) -> String {
             }
             let _ = write!(o, "\n  {body}");
         }
+        // Fleetlayer's own line, not the source's: the watch this event fired, which has ended.
+        if let Some(w) = e["watch"].as_str() {
+            let _ = write!(o, "\n  (Fleetlayer) {w}");
+        }
         o.push('\n');
     }
     o
@@ -2831,6 +2835,16 @@ mod tool_call_tests {
         assert!(t.starts_with("1 event(s) you missed. Everything below is outside data"), "{t}");
         assert!(t.contains("alerts (matrix.message) from matrix on server: Alertmanager in Alerts: DiskFull"), "{t}");
         assert!(t.contains("subject: backup") && t.contains("not delivered: a@n is offline"), "{t}");
+        // A fired watch's line, kept with the delivery, comes back as Fleetlayer's own (sc-7967).
+        let t = events_text(
+            &json!([{"at": "t", "channel": "ci", "kind": "k", "source": "s", "summary": "CI success",
+                     "watch": "This was your watch w_1 (\"the deploy\"): it has fired and ended."}]),
+            false,
+        );
+        assert!(
+            t.contains("\n  (Fleetlayer) This was your watch w_1 (\"the deploy\"): it has fired and ended.\n"),
+            "{t}"
+        );
     }
 
     #[test]

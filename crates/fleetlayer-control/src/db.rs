@@ -1430,7 +1430,7 @@ pub async fn missed_events(
         .map_or(0, |r| r.get(0));
     let rows = sqlx::query(
         "SELECT e.id, e.channel, e.kind, e.subject, e.summary, e.body, e.source, e.at,
-                json_extract(d.value, '$.ok'), json_extract(d.value, '$.error')
+                json_extract(d.value, '$.ok'), json_extract(d.value, '$.error'), json_extract(d.value, '$.watch')
          FROM events e, json_each(e.deliveries) d
          WHERE e.tenant = ? AND e.id > ? AND e.at > ? AND (? IS NULL OR e.channel = ?)
            AND json_extract(d.value, '$.target') = ? AND (? OR NOT json_extract(d.value, '$.ok'))
@@ -1458,6 +1458,7 @@ pub async fn missed_events(
                 "at": jiff::Timestamp::from_millisecond(r.get(7)).ok(),
                 "delivered": r.get::<Option<bool>, _>(8).unwrap_or(false),
                 "error": r.get::<Option<String>, _>(9),
+                "watch": r.get::<Option<String>, _>(10),
             })
         })
         .collect();

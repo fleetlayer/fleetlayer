@@ -233,6 +233,8 @@ fleetlayer unwatch w_3f9c…
 
 - A session already in a status you name fires at once ("Already: review@server is idle"), and no watch is set.
 - `--for` defaults to a day (at most 30d). `--note` is shown back to you when it fires or ends: write what you'll do.
+  If it fired while you couldn't take it, `fleetlayer events` shows the event with "(Fleetlayer) This was your watch
+  …": the watch has ended, so act on it then.
 - A watch is for the session that sets it. For every event on a channel, subscribe instead.
 
 ## Start or resume a session (from v0.3.9)

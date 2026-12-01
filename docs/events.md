@@ -72,7 +72,9 @@ fleetlayer unwatch <id>
   (`--kind`, any when none). `--session <tab>@<node>` is a watch on `session.status` about that session, for
   `--status idle,done,blocked,gone` by default: it stopped working.
 - A session already in one of those statuses fires at once, and no watch is set.
-- It lasts `--for` (a day by default, 30 days at most). `--note` is shown when it fires or ends.
+- It lasts `--for` (a day by default, 30 days at most). `--note` is shown when it fires or ends. A watch that fires
+  while its session can't take the message (its node offline, the session waiting on a person) is over all the same,
+  and `fleetlayer events` shows the event with the watch's line, "(Fleetlayer) This was your watch …".
 - Watches are for the session that sets them, and need `subscribe` on the channel. A watch on a session's status
   needs `read` on that session, checked when it's set and again when it fires: one that can't read the event isn't
   used up by it. Each session can have 100 at once, each node's sessions 1000.

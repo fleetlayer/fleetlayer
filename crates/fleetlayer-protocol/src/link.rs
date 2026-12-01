@@ -675,6 +675,10 @@ pub struct TargetResult {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The line a fired watch added to this target's delivery ("This was your watch …: it has fired and ended."),
+    /// kept so catching up later (`fleetlayer events`) shows it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<String>,
 }
 
 /// A watch: the first event on `channel` (about `subject`, of one of `kinds`) goes to `target`, once.

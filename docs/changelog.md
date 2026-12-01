@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Catching up shows a fired watch's line.** A watch whose event couldn't be delivered (the session offline or
+  waiting on a person) is still over, and `fleetlayer events` now shows the line that says it was that session's
+  watch, with its note, instead of the bare event.
 - **Message limits hold across a control-plane restart.** `messages_per_hour` and `distinct_recipients_per_hour` were
   counted in memory, so a restart let a sender at its limit start afresh. They're counted in the database now, like
   start limits, and only for senders a limit covers.

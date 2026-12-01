@@ -1317,7 +1317,8 @@ pub async fn deliver_event_with(
         && let Some(plugin) = name.strip_prefix("plugin:")
     {
         let r = deliver_to_plugin(app, tenant, node, plugin, id, e, source).await;
-        return TargetResult { target, ok: r.is_ok(), error: r.err().map(|e| e.message) };
+        let watch = line.map(str::to_string);
+        return TargetResult { target, ok: r.is_ok(), error: r.err().map(|e| e.message), watch };
     }
     let d = DeliverRequest {
         name: String::new(),
@@ -1337,7 +1338,8 @@ pub async fn deliver_event_with(
         repeat_key: Some(format!("event:{}:{}", e.channel, e.subject.as_deref().unwrap_or(&e.kind))),
     };
     let r = deliver(app, tenant, &target, d).await;
-    TargetResult { target, ok: r.is_ok(), error: r.err().map(|e| e.message) }
+    // Kept with the delivery: a session that missed it reads the line again when it catches up (sc-7967).
+    TargetResult { target, ok: r.is_ok(), error: r.err().map(|e| e.message), watch: line.map(str::to_string) }
 }
 
 #[cfg(test)]
@@ -1525,6 +1527,42 @@ mod tests {
             crate::people::agent_admit(&app.db, "default", "*@home", "admin").await.unwrap();
             let home = link(&app, "home").await;
             (app, home)
+        }
+
+        /// A watch that fires while its session's node is offline: the watch is gone, but catching up later still
+        /// says it was that session's watch (sc-7967).
+        #[tokio::test]
+        async fn a_fired_watchs_line_is_kept_for_catching_up() {
+            let (app, _home) = fleet().await;
+            let w = fleetlayer_protocol::link::WatchRequest {
+                channel: "ci".into(),
+                subject: Some("fleetlayer/fleetlayer@abc".into()),
+                kinds: vec![],
+                target: "planning@laptop".into(),
+                note: Some("the deploy".into()),
+                for_secs: None,
+            };
+            let added = crate::watches::add(&app, "default", &w).await.unwrap();
+            let id = added["id"].as_str().unwrap().to_string();
+            let e = Event {
+                channel: "ci".into(),
+                kind: "github.workflow_run".into(),
+                subject: Some("fleetlayer/fleetlayer@abc".into()),
+                at: jiff::Timestamp::now(),
+                dedupe_key: None,
+                summary: "CI success".into(),
+                body: json!({"conclusion": "success"}),
+            };
+            let r = publish(&app, "default", e, "github webhook").await.unwrap();
+            let d = r.deliveries.iter().find(|d| d.target == "planning@laptop").expect("the watch fired");
+            assert!(!d.ok, "laptop isn't linked");
+            let missed =
+                crate::db::missed_events(&app.db, "default", "planning@laptop", None, false, true, 10).await.unwrap();
+            assert_eq!(missed.len(), 1);
+            assert_eq!(
+                missed[0]["watch"].as_str(),
+                Some(format!("This was your watch {id} (\"the deploy\"): it has fired and ended.").as_str())
+            );
         }
 
         #[tokio::test]

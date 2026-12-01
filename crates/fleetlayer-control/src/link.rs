@@ -720,7 +720,7 @@ impl Handler for FromNode {
                             }
                         }
                     };
-                    results.push(l::TargetResult { target: copy.node, ok: r.is_ok(), error: r.err() });
+                    results.push(l::TargetResult { target: copy.node, ok: r.is_ok(), error: r.err(), watch: None });
                 }
                 answer(&json!({"results": results}))
             }
