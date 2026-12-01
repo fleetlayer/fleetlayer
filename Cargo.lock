@@ -1697,7 +1697,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-approve-mac"
-version = "0.4.21"
+version = "0.4.22"
 dependencies = [
  "async-trait",
  "fleetlayer-plugin",
