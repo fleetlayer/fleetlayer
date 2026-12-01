@@ -30,7 +30,7 @@ Code, pi and Codex today; for the others you see what it waits on and answer in 
 
 A start-up screen that waits for a person shows as blocked, with a `startup` prompt answered in the terminal: Claude
 Code's folder trust, Codex's "Hooks need review" (a hook new or changed since it was trusted) and its sign-in, and
-Gemini CLI's sign-in question. `fleetlayer session start` that finds one fails with which screen and what to do,
+Gemini CLI's sign-in and folder trust questions. `fleetlayer session start` that finds one fails with which screen and what to do,
 leaving the tab open for it.
 
 Each session says what Fleetlayer can do with it in its `capabilities` ([protocol](protocol.md#what-a-session-can-do-capabilities)):
