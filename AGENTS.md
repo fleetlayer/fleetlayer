@@ -121,6 +121,10 @@ Deployers get one release per set of features: a version tag (`v0.2.0`) with rel
 release can mean a backup and a rollout for them. A tag outside that rhythm only for an urgent security fix or a bug
 that breaks someone's work, and say which it is.
 
+Nathan's own fleet doesn't wait for releases: it deploys every commit on main that passes CI, about half an hour
+after it lands, and rolls back on a failed health check. So main must be deployable at every commit: a half-finished
+feature stays on its branch or behind a setting that's off.
+
 ## Git
 
 Fleetlayer is built semi-autonomously: agent sessions commit, push to main, release and deploy as they go, without
