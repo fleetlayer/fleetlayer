@@ -315,7 +315,9 @@ the private site is itself reached through Cloudflare (behind Cloudflare Access)
 `public.private_behind_cloudflare: true` to turn that guard off. Point only that
 port at the internet, never `listen`. With Cloudflare: a tunnel (`cloudflared`) with one public hostname,
 `share.example.com`, to `http://127.0.0.1:7671`, and an uptime check on `https://share.example.com/healthz` from
-outside. Sharing needs `signin:` (only a person signed in through Fleetlayer shares), so `fleetlayer up`'s laptop
+outside. A tunnel or proxy that passes only some paths needs just `/s/*` and `/healthz`: a shared page's stylesheet
+and icon are under `/s/_/` too. Every answer, a 404 included, says `Cache-Control: private, no-store`, so a CDN in
+front never keeps a revoked page or a miss. Sharing needs `signin:` (only a person signed in through Fleetlayer shares), so `fleetlayer up`'s laptop
 setup, which uses the login key, has no Share button.
 
 ## Running it

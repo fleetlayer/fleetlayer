@@ -5,7 +5,9 @@
 //! - `GET /s/<token>/<file>`: a file the page refers to (its images; a mock-up's stylesheets, fonts and the files
 //!   they name), of a type a page shows, inside the page's folder. Files the page doesn't refer to aren't served,
 //!   whatever their name.
-//! - `GET /_/assets/pages.css` and `/_/assets/icon.svg`: the rendered page's style.
+//! - `GET /s/_/pages.css` and `/s/_/icon.svg`: the rendered page's style, under the share prefix so a tunnel or proxy
+//!   that passes only `/s/*` (and `/healthz`) still styles the page (`_` is never a token). The older
+//!   `/_/assets/pages.css` and `/_/assets/icon.svg` answer too.
 //! - `GET /healthz`: 200 while the spaces and the shares file can be read, else 503, with no details.
 //!
 //! No sign-in, chat, apps, space or page lists, other folders or directory listings. An unknown, expired or revoked
@@ -88,7 +90,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let path = req.uri().path().to_string();
     match path.as_str() {
         "/healthz" => return healthz(&app),
-        "/_/assets/pages.css" | "/_/assets/icon.svg" => {
+        "/s/_/pages.css" | "/s/_/icon.svg" | "/_/assets/pages.css" | "/_/assets/icon.svg" => {
             return web::asset(axum::extract::Path(path.rsplit('/').next().unwrap_or_default().to_string())).await;
         }
         _ => {}
@@ -123,7 +125,7 @@ fn healthz(app: &App) -> Response {
 const NOT_FOUND: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><meta name="robots" content="noindex, nofollow">
-<title>Not found</title><link rel="stylesheet" href="/_/assets/pages.css"></head>
+<title>Not found</title><link rel="stylesheet" href="/s/_/pages.css"></head>
 <body class="shared"><main class="wrap empty-page"><div class="empty"><h1>Not found</h1><p>There's nothing at this address.</p></div></main></body></html>
 "#;
 
@@ -209,8 +211,8 @@ fn page(app: &App, token: &str) -> Response {
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <title>{t}</title>
-<link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/_/assets/pages.css">
+<link rel="icon" href="/s/_/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/s/_/pages.css">
 </head>
 <body class="shared">
 <main class="wrap"><div id="content">{content}</div></main>
@@ -548,6 +550,15 @@ mod tests {
         assert_eq!(get(&app, &format!("{at}notes.txt")).await.status(), StatusCode::OK);
         assert_eq!(get(&app, "/_/assets/pages.css").await.status(), StatusCode::OK);
         assert_eq!(get(&app, "/_/assets/pages.js").await.status(), StatusCode::NOT_FOUND);
+        // The style under the share prefix, which the page links to: a tunnel passing only /s/* still styles it.
+        assert_eq!(get(&app, "/s/_/pages.css").await.status(), StatusCode::OK);
+        assert_eq!(get(&app, "/s/_/icon.svg").await.status(), StatusCode::OK);
+        assert_eq!(get(&app, "/s/_/pages.js").await.status(), StatusCode::NOT_FOUND);
+        let html = body(get(&app, &at).await).await;
+        assert!(html.contains(r#"href="/s/_/pages.css""#) && !html.contains("/_/assets/"), "{html}");
+        // A miss is never cached, by a CDN either.
+        let miss = get(&app, "/s/_/nope.css").await;
+        assert_eq!(miss.headers()[header::CACHE_CONTROL], "private, no-store");
         // Without the slash, to the slash (relative links need it).
         let r = get(&app, at.trim_end_matches('/')).await;
         assert_eq!(r.headers()[header::LOCATION], at.as_str());

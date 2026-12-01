@@ -29,6 +29,8 @@ Most releases need only the installer or a node's own update. These need more, o
   owner's, and the agent addresses them by name with their authority (the fleetlayer skill says how to read it). On
   your own machine nothing changes. `GET /v1/sessions/timeline` marks such messages with `speaker`, so apps show the
   name from data. ([Protocol](protocol.md))
+- **A shared page keeps its style behind a tunnel that passes only `/s/*`.** Its stylesheet and icon are served
+  under `/s/_/` (the old `/_/assets/` paths still answer), so routing the share prefix and `/healthz` is enough.
 
 ## v0.4.23 (1 December 2026)
 
