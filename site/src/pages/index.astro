@@ -17,8 +17,8 @@ const title = "Fleetlayer: manage your AI agents across every machine";
            tell the homeserver pve session before changing it. -->
       <p class="lede">
         Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude
-        account you use. They message each other and share your signed-in browser, and you answer them from your
-        phone.
+        account you use. They can message each other and share your signed-in browser, and you can answer them from
+        your phone.
       </p>
       <div class="actions">
         <a class="btn btn--primary" href="#start">Set it up with your agent</a>
@@ -67,7 +67,7 @@ const title = "Fleetlayer: manage your AI agents across every machine";
             <p class="v-chip"><span class="v-dot v-dot--busy"></span>api@laptop <span class="v-state">fixing</span></p>
           </div>
           <h3><a href="/messaging/#events">CI results find their agent</a></h3>
-          <p>When CI fails, the agent that pushed the code hears about it and starts on a fix. You don't forward anything.</p>
+          <p>Point your CI's webhook at Fleetlayer, and a failed run can go straight to the agent that pushed the code, instead of to your inbox.</p>
         </div>
       </li>
       <li>
@@ -83,7 +83,7 @@ const title = "Fleetlayer: manage your AI agents across every machine";
             </div>
           </div>
           <h3><a href="/pages/">Pages you can chat with</a></h3>
-          <p>Agents show you reports and screenshots as web pages. Select a line and ask for a change right there.</p>
+          <p>Agents can publish reports and screenshots as web pages. Select a line and ask the agent for a change right there.</p>
         </div>
       </li>
       <li>
@@ -159,21 +159,21 @@ const title = "Fleetlayer: manage your AI agents across every machine";
   <section class="safety" aria-labelledby="safety-title">
     <header class="section-head">
       <h2 id="safety-title">Safe enough to leave running</h2>
-      <p>Each agent gets what its job needs. An agent sets the rules up for you, and you can turn any of them off.</p>
+      <p>Give each agent only what its job needs. Your agent can set the rules up for you, and you can turn any of them off.</p>
     </header>
     <ul class="trio">
       <li>
         <span class="glyph" aria-hidden="true">
           <svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z M4 7l8 6 8-6" /></svg>
         </span>
-        <h3>An agent that reads email can't borrow the others' rights</h3>
-        <p>It runs as its own Unix user, and whatever it passes on arrives marked as outside data.</p>
+        <h3>Keep an agent that reads email away from the others' rights</h3>
+        <p>Run it as its own Unix user. Whatever it passes on arrives marked as outside data.</p>
       </li>
       <li>
         <span class="glyph" aria-hidden="true">
           <svg viewBox="0 0 24 24"><path d="M5 12l4 4 10-10" /></svg>
         </span>
-        <h3>Risky steps wait for your yes</h3>
+        <h3>Make risky steps wait for your yes</h3>
         <p>Access rules decide which agent may message, start or take over which session, and an audit log records who did what.</p>
       </li>
       <li>

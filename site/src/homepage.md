@@ -3,7 +3,7 @@
 Manage your agents across every machine.
 
 Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude account
-you use. They message each other and share your signed-in browser, and you answer them from your phone.
+you use. They can message each other and share your signed-in browser, and you can answer them from your phone.
 
 Free and open source (Apache 2.0): https://github.com/fleetlayer/fleetlayer. Works with herdr, tmux and Rex, and with
 Claude Code, Codex, Gemini CLI, pi, OpenCode and Cursor's CLI. Many more coming soon.
@@ -13,16 +13,16 @@ Claude Code, Codex, Gemini CLI, pi, OpenCode and Cursor's CLI. Many more coming 
 One agent on one laptop works fine. Add a server, a second account or Codex, and your agents can't reach each other,
 your browser or your files. Fleetlayer connects everything together and gives you a unified interface:
 
-- **Your server's agent can't use the browser you're signed in to.** With Fleetlayer, any agent on any machine uses
+- **Your server's agent can't use the browser you're signed in to.** With Fleetlayer, any agent on any machine can use
   the Chrome on your Mac, signed in as you, in background tabs that leave yours alone.
   https://fleetlayer.ai/docs/guides/browser/
-- **Sessions on different machines can't talk to each other.** Any agent messages any other by name:
+- **Sessions on different machines can't talk to each other.** Any agent can message any other by name:
   `fleetlayer msg send --to api@laptop "the staging deploy is done"`. https://fleetlayer.ai/docs/guides/day-to-day/
-- **A CI failure lands in your inbox, and you pass it on.** The result goes straight to the session that pushed the
-  commit, which already knows the code. https://fleetlayer.ai/docs/guides/ci-results/
-- **An account runs out halfway through a task.** Every session sees how much each of your Claude accounts has left,
-  and every machine gets a year-long sign-in for each one. https://fleetlayer.ai/docs/guides/claude-accounts/
-- **Artifacts only work for Claude, on one account.** Any agent publishes pages and small apps behind your own
+- **A CI failure lands in your inbox, and you pass it on.** Point your CI's webhook at Fleetlayer, and the result can go
+  straight to the session that pushed the commit, which already knows the code. https://fleetlayer.ai/docs/guides/ci-results/
+- **An account runs out halfway through a task.** Sign into each of your Claude accounts once and every machine can
+  use it for a year. Every session can see how much each account has left. https://fleetlayer.ai/docs/guides/claude-accounts/
+- **Artifacts only work for Claude, on one account.** Any agent can publish pages and small apps behind your own
   sign-in, and you chat with the agent that made a page from inside the page. https://fleetlayer.ai/docs/guides/pages/
 
 One account on one laptop? Claude Code or Codex's own features may be all you need for now:
@@ -38,12 +38,12 @@ to anyone: email hello@fleetlayer.ai.
 
 ## Safe enough to leave running
 
-Each agent gets what its job needs and nothing more. An agent sets the rules up for you, and you can turn off any of
+Give each agent only what its job needs. Your agent can set the rules up for you, and you can turn off any of
 them.
 
-- **An agent that reads email can't borrow the others' rights.** It runs as its own Unix user, and what it passes on
+- **Keep an agent that reads email away from the others' rights.** Run it as its own Unix user. What it passes on
   arrives marked as outside data. https://fleetlayer.ai/docs/guides/untrusted-input/
-- **Risky steps wait for your yes.** Access rules decide which agent may message, start or take over which session,
+- **Make risky steps wait for your yes.** Access rules decide which agent may message, start or take over which session,
   and an audit log records who did what. https://fleetlayer.ai/docs/access-control/
 - **Secrets stay on your machines.** 1Password items reach only the roles you grant them to, and the control plane
   never stores them. https://fleetlayer.ai/docs/credentials/

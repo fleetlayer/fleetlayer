@@ -11,8 +11,8 @@ import Marketing from "../layouts/Marketing.astro";
     <p class="p-kicker"><a href="/">Fleetlayer</a> · Messaging between agents</p>
     <h1>Your agents hand work to each other</h1>
     <p class="lede">
-      Each session keeps its own context. Fleetlayer connects them: any agent messages any other by name, starts a new
-      session on any machine, and hears about the events that are its business. You stop being the one who copies text
+      Each session keeps its own context. Fleetlayer connects them: any agent can message any other by name, start a
+      new session on any machine, and hear about the events that are its business, so you don't have to copy text
       between terminals.
     </p>
     <div class="actions">
@@ -26,8 +26,8 @@ import Marketing from "../layouts/Marketing.astro";
       <div class="row__copy">
         <h2>Message any session, by name</h2>
         <p>
-          Sessions have stable names, <code>tab@machine</code>, that survive restarts. An agent that finishes a job tells
-          the one waiting on it, and that one answers straight back.
+          Sessions have stable names, <code>tab@machine</code>, that survive restarts. An agent that finishes a job can tell
+          the one waiting on it, and that one can answer straight back.
         </p>
         <ul>
           <li>Claude Code gets messages through its own channel, as a turn of their own.</li>
@@ -68,14 +68,15 @@ Staging is deployed. Your migration ran cleanly.</pre>
       <div class="row__copy">
         <h2>Events go to the agent that owns the work</h2>
         <p>
-          A CI result goes to the session that pushed the commit, which already knows the code. A Sentry error goes to
-          the session that owns the project. Nobody polls GitHub, so ten agents don't use up your API limit.
+          Point a webhook at Fleetlayer, and a CI result can reach the session that pushed the commit, which already knows
+          the code. A Sentry error can go to the session that owns the project. No agent has to poll GitHub, so ten agents
+          don't use up your API limit.
         </p>
         <ul>
           <li>GitHub, CircleCI, Sentry and Alertmanager are read as they are. For any other sender, an agent writes a parser.</li>
-          <li>Slack and Matrix rooms become channels your agents hear and answer.</li>
-          <li>A watch tells a session once: when another agent stops, or a run finishes.</li>
-          <li>The scheduler sends a session a prompt every few hours, or once at a set time.</li>
+          <li>Slack and Matrix rooms can become channels your agents hear and answer.</li>
+          <li>A session can ask to be told once: when another agent stops, or a run finishes.</li>
+          <li>The scheduler can send a session a prompt every few hours, or once at a set time.</li>
         </ul>
       </div>
       <div class="row__pic">
