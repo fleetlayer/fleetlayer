@@ -841,7 +841,8 @@ FTS5's secure delete on, and the segments merged and the write-ahead log emptied
 neither such a secret nor a forgotten transcript's text stays in the file. A text is at most 512 characters and 32
 words, checked by the control plane and again by the node, and one sharing six letters or digits in a row with a
 delivered secret (whatever separates them) finds nothing. An indexer reads what's new every 30 seconds (256 MB at most
-a round, a second apart while it's behind), from where it stopped in each file (a replaced or shortened file starts
+a round, a second apart while it's behind, five on battery or when the one-minute load is over 2), on a thread of
+its own (on Linux at nice 10 and in the idle I/O class), from where it stopped in each file (a replaced or shortened file starts
 again), and forgets the files no harness lists. Building a big history, or scrubbing it again, isn't a problem while it
 moves: the node's health says when the index is failing, has made no progress for 15 minutes while behind, has been
 behind the transcripts for 15 minutes after having caught up, or is over `max_size_mb` (2048). Its `node.status`

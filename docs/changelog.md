@@ -34,7 +34,7 @@ Most releases need only the installer or a node's own update. These need more, o
   hours to index, and the node's health said it had been "behind the transcripts" from the start of the build. Now only a
   build that stops moving for 15 minutes, or an index that falls 15 minutes behind after catching up, is a problem; while
   it builds, the node's status shows its progress (`building`, `filesLeft`, `rowsPerMinute`). It builds faster too: rounds
-  are a second apart while it's behind, rows it has just stored aren't scrubbed a second time, and a transcript whose last
+  are a second apart while it's behind (five on battery or a busy machine; on Linux at low priority), rows it has just stored aren't scrubbed a second time, and a transcript whose last
   line was never finished no longer keeps it from catching up.
 - **Fleet instructions.** An admin sets instructions for every agent once, with `fleetlayer-control instructions
   set` (for everyone, or `--for 'node:<pattern>'`), and every node writes them where its harnesses read their global

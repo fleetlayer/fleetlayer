@@ -50,6 +50,11 @@ pub const EVERY: Duration = Duration::from_secs(30);
 /// The pause between rounds while it's behind (building, catching up or scrubbing again): short, so a first index of a
 /// big history takes minutes rather than hours, but a pause, so searches and the rest of the node get the lock.
 pub const BEHIND_PAUSE: Duration = Duration::from_secs(1);
+/// The same on battery, or while the machine is busy with something else: slower, so a laptop's build or its battery
+/// doesn't feel it.
+pub const GENTLE_PAUSE: Duration = Duration::from_secs(5);
+/// The one-minute load past which the machine counts as busy: the indexer's own round is about one.
+const BUSY_LOAD: f64 = 2.0;
 /// The most it reads in one round, so a first index of a big history doesn't hold the machine.
 const ROUND_BYTES: u64 = 256 << 20;
 /// A line longer than this (a huge tool result) is skipped.
@@ -642,6 +647,19 @@ pub async fn run(node: std::sync::Arc<crate::Node>) {
     if !node.transcript_index.config.enabled {
         return;
     }
+    // Rounds run on a thread of their own at low priority, so a big build gives way to everything else on the machine.
+    let (jobs, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+    let worker = std::thread::Builder::new().name("transcript-index".into()).spawn(move || {
+        lower_priority();
+        for job in rx {
+            job();
+        }
+    });
+    if let Err(e) = worker {
+        node.transcript_index.failed(format!("can't start its thread: {e}"));
+        return;
+    }
+    let mut power = Power::default();
     loop {
         let files = crate::transcripts::listed_files(&node).await;
         node.secrets.refresh();
@@ -651,12 +669,17 @@ pub async fn run(node: std::sync::Arc<crate::Node>) {
         let generation = scrubber.fingerprint(&node.transcript_index.salt());
         let home = node.home.to_string_lossy().into_owned();
         let index = node.transcript_index.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        let (tx, done) = tokio::sync::oneshot::channel();
+        let job = Box::new(move || {
             let scrub = |t: &str| scrubber.scrub(t).0.into_owned();
-            index.round(&files, &home, &scrub, &generation)
-        })
-        .await;
+            let _ = tx.send(index.round(&files, &home, &scrub, &generation));
+        });
+        let result = match jobs.send(job) {
+            Ok(()) => done.await.map_err(|_| "its thread stopped".to_string()),
+            Err(_) => Err("its thread stopped".to_string()),
+        };
         let pause = match &result {
+            Ok(Ok(false)) if power.gentle() => GENTLE_PAUSE,
             Ok(Ok(false)) => BEHIND_PAUSE,
             _ => EVERY,
         };
@@ -669,6 +692,101 @@ pub async fn run(node: std::sync::Arc<crate::Node>) {
             Err(e) => node.transcript_index.failed(format!("its round stopped: {e}")),
         }
         tokio::time::sleep(pause).await;
+    }
+}
+
+/// The calling thread at low priority. On Linux: nice 10 and the idle I/O class, set on the thread's own ID with `renice`
+/// and `ionice` (this crate has no unsafe code). Elsewhere it isn't lowered; going gently on battery or a busy machine
+/// ([`Power`]) is what keeps it out of the way there.
+fn lower_priority() {
+    #[cfg(target_os = "linux")]
+    {
+        let tid = std::fs::read_link("/proc/thread-self")
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .filter(|t| t.chars().all(|c| c.is_ascii_digit()));
+        let Some(tid) = tid else { return };
+        for (cmd, args) in [("renice", vec!["-n", "10", "-p", &tid]), ("ionice", vec!["-c", "3", "-p", &tid])] {
+            let ok = std::process::Command::new(cmd)
+                .args(&args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                tracing::debug!(cmd, "the transcript index couldn't lower its priority");
+            }
+        }
+    }
+}
+
+/// Whether to go gently: on battery (checked once a minute) or the machine busy with other work (every 10 seconds).
+#[derive(Default)]
+struct Power {
+    battery_checked: Option<Instant>,
+    battery: bool,
+    load_checked: Option<Instant>,
+    busy: bool,
+}
+
+impl Power {
+    fn gentle(&mut self) -> bool {
+        if self.battery_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            self.battery = on_battery();
+            self.battery_checked = Some(Instant::now());
+        }
+        if self.load_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            self.busy = load().is_some_and(|l| l > BUSY_LOAD);
+            self.load_checked = Some(Instant::now());
+        }
+        self.battery || self.busy
+    }
+}
+
+/// The one-minute load average: `/proc/loadavg` on Linux, `sysctl vm.loadavg` on macOS (`{ 1.23 1.10 1.00 }`).
+fn load() -> Option<f64> {
+    #[cfg(target_os = "macos")]
+    let text = std::process::Command::new("sysctl")
+        .args(["-n", "vm.loadavg"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())?;
+    #[cfg(not(target_os = "macos"))]
+    let text = std::fs::read_to_string("/proc/loadavg").ok()?;
+    parse_load(&text)
+}
+
+fn parse_load(text: &str) -> Option<f64> {
+    text.split_whitespace().find(|w| *w != "{").and_then(|w| w.parse().ok())
+}
+
+/// Whether the machine runs on its battery now (a desktop or server never does).
+fn on_battery() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") else { return false };
+        let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_string();
+        let mut battery = false;
+        let mut mains_online = false;
+        for e in dir.flatten() {
+            match read(e.path().join("type")).as_str() {
+                "Battery" => battery = true,
+                "Mains" | "USB" => mains_online |= read(e.path().join("online")) == "1",
+                _ => {}
+            }
+        }
+        battery && !mains_online
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("pmset")
+            .args(["-g", "batt"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("'Battery Power'"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        false
     }
 }
 
@@ -929,6 +1047,13 @@ mod tests {
         // New secrets: the stored row is scrubbed again, once.
         ix.round(&[a], "", &counting, "g2").unwrap();
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn the_load_reads_on_linux_and_macos() {
+        assert_eq!(parse_load("0.52 0.58 0.59 1/389 12345\n"), Some(0.52));
+        assert_eq!(parse_load("{ 2.31 1.98 1.75 }\n"), Some(2.31));
+        assert_eq!(parse_load(""), None);
     }
 
     #[test]
