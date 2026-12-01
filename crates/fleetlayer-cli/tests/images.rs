@@ -5,7 +5,7 @@
 mod common;
 
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn bin_dir() -> PathBuf {
@@ -39,10 +39,6 @@ impl Machine {
         c
     }
 
-    fn fleetlayer(&self, args: &[&str]) -> Output {
-        self.command("fleetlayer").args(args).output().unwrap()
-    }
-
     fn control(&self, args: &[&str]) -> String {
         let out = self
             .command("fleetlayer-control")
@@ -64,9 +60,14 @@ impl Machine {
         p
     }
 
+    /// Start or stop a service. A stop never panics: it runs in `Drop`, where a panic while the test is already
+    /// failing aborts the whole run ("panic in a destructor during cleanup") and hides the test's own message.
     fn service(&self, verb: &str, component: &str) {
-        let out = self.fleetlayer(&["move-receive", "service", verb, component]);
-        assert!(verb != "start" || out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = self.command("fleetlayer").args(["move-receive", "service", verb, component]).output();
+        if verb == "start" {
+            let out = out.unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 }
 

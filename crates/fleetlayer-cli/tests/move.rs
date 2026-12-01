@@ -139,8 +139,9 @@ impl Machine {
         self.ok(&["move-receive", "service", "start", component]);
     }
 
+    /// Never panics: it runs in `Drop` (see `common::bin_dir`).
     fn stop(&self, component: &str) {
-        let _ = self.fleetlayer(&["move-receive", "service", "stop", component]);
+        let _ = self.command("fleetlayer").args(["move-receive", "service", "stop", component]).output();
     }
 
     fn status(&self) -> Option<Value> {
