@@ -23,6 +23,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The agent sees who is speaking.** In a session on a machine that isn't the speaker's own (a team's or a company's
+  node, a colleague's machine), a person's message starts with a line naming them: `From Dana Scully (the Fleetlayer
+  app): …`, or `(a page's chat)`, or the dashboard's token name. It can't be left out, so nobody's words pass for the
+  owner's, and the agent addresses them by name with their authority (the fleetlayer skill says how to read it). On
+  your own machine nothing changes. `GET /v1/sessions/timeline` marks such messages with `speaker`, so apps show the
+  name from data. ([Protocol](protocol.md))
+
 ## v0.4.23 (1 December 2026)
 
 - **pi sessions read right, show what they've queued, and get Fleetlayer's tools.** A pi session's conversation
