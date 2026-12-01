@@ -344,7 +344,11 @@ mod tests {
             at: "2026-12-01T09:30:00Z".parse().unwrap(),
             source: "hook".into(),
             questions: vec![],
-            tool: Some(ext::PromptTool { name: "Bash".into(), input: serde_json::json!({"command": "cargo test"}) }),
+            tool: Some(ext::PromptTool {
+                name: "Bash".into(),
+                input: serde_json::json!({"command": "cargo test"}),
+                ..Default::default()
+            }),
             plan: None,
             options: vec![],
             options_from: None,
