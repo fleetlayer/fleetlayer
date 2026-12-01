@@ -125,7 +125,29 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
         case ("GET", "/v1/approvals"):
             guard Self.locked({ Self.enrolled }) else { return (403, ["error": "key not active"]) }
             let waiting = Self.locked { Self.approving }
-            return (200, ["approvals": waiting ? [["id": "ap_1", "line": Self.approvalLine, "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets", "status": "pending", "strong": true]] : []])
+            var list: [[String: Any]] = []
+            if waiting {
+                list.append(["id": "ap_1", "line": Self.approvalLine, "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets", "status": "pending", "strong": true])
+            }
+            if Self.locked({ Self.proposing }) {
+                list.append(["id": "ap_2", "line": Self.proposalLine, "from": "docs@server", "verb": "update", "to": "instructions:everyone", "status": "pending", "strong": true, "detailBy": "fleetlayer"])
+            }
+            return (200, ["approvals": list])
+        case ("GET", "/v1/approvals/ap_2"):
+            guard Self.locked({ Self.proposing }) else { return (404, [:]) }
+            return (
+                200,
+                [
+                    "request": [
+                        "id": "ap_2", "from": "docs@server", "verb": "update", "to": "instructions:everyone",
+                        "detail": Self.proposal, "detailBy": "fleetlayer", "holdMs": 0, "createdAt": 1_796_000_000_000, "status": "pending",
+                    ] as [String: Any], "line": Self.proposalLine,
+                ]
+            )
+        case ("POST", "/v1/approvals/ap_2"):
+            guard request.value(forHTTPHeaderField: "Fleetlayer-Approver-Signature")?.isEmpty == false else { return (403, [:]) }
+            Self.locked { Self.proposing = false }
+            return (200, ["id": "ap_2", "approved": body["approve"] as? Bool ?? false])
         case ("GET", "/v1/approvals/ap_1"):
             guard Self.locked({ Self.approving }) else { return (404, [:]) }
             let detail = #"{"refs":["op://infra/registry/password"],"command":"make release","cwd":"/home/sam/app","why":"Publishing this week's release."}"#
@@ -323,6 +345,34 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
 
     /// A search of the demo's conversations, as a fleet answers one: the newest lines holding every word, three a
     /// session, and the machine that's offline named.
+    nonisolated(unsafe) private static var proposing = true
+    private static let proposalLine = "docs@server proposes new fleet instructions for everyone"
+    /// A proposed change to the fleet's instructions, as the control plane writes its detail.
+    private static let proposal = """
+        FROM FLEETLAYER: docs@server proposes new fleet instructions for `everyone`, read by every agent on every node in every session. Based on version 4 of that part.
+
+        THE AGENT'S REASON (its own words, one line, not checked):
+        Three sessions this week wrote dates as 12/03, which reads differently in different countries.
+
+        THE CHANGE (built by Fleetlayer from the stored texts):
+        --- everyone (version 4)
+        +++ everyone (proposed)
+        @@ -2,3 +2,4 @@
+         Run the tests before you push.
+        -Write dates however you like.
+        +Write dates as 3 Dec 2026, never 12/03.
+        +Times carry their zone.
+         Ask before deleting anything.
+
+        THE NEW TEXT IN FULL (139 bytes, about 35 tokens):
+        Keep commits small.
+        Run the tests before you push.
+        Write dates as 3 Dec 2026, never 12/03.
+        Times carry their zone.
+        Ask before deleting anything.
+
+        """
+
     private static func search(_ q: String) -> [String: Any] {
         let words = q.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         var hits: [[String: Any]] = []

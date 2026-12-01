@@ -2,7 +2,8 @@ import FleetlayerCore
 import SwiftUI
 
 /// Everything a request has, as the control plane sent it: the plain line, who asks, the target, how long an
-/// approval holds, and the asker's own detail, marked as its own. Drawn only from a fetched `ApprovalAnswer`.
+/// approval holds, and the detail: the asker's own, marked as its own, or one the control plane wrote, shown as
+/// Fleetlayer's. Drawn only from a fetched `ApprovalAnswer`.
 public struct ApprovalContent: View {
     let answer: ApprovalAnswer
 
@@ -34,6 +35,8 @@ public struct ApprovalContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 .accessibilityIdentifier("approval.device")
+            } else if answer.request.detailIsFleetlayers, let detail = answer.request.detail, !detail.isEmpty {
+                fleetlayers(FleetlayerDetail(detail))
             } else if let detail = answer.request.detail, !detail.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     // The asker wrote this part: it's shown, never trusted.
@@ -52,6 +55,45 @@ public struct ApprovalContent: View {
                 .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 .accessibilityIdentifier("approval.detail")
             }
+        }
+    }
+
+    /// A detail the control plane wrote from what it stored (a proposed change: the diff, then the whole new text):
+    /// the agent's one line on its own, marked as its words, then every line as written, in a box that scrolls.
+    private func fleetlayers(_ detail: FleetlayerDetail) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let reason = detail.reason, !reason.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("In its own words").font(.caption).foregroundStyle(.secondary).textCase(.uppercase)
+                    Text(verbatim: reason).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityIdentifier("approval.reason")
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("From Fleetlayer").font(.caption).foregroundStyle(.secondary).textCase(.uppercase)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(detail.lines) { line in
+                            Text(verbatim: line.text.isEmpty ? " " : line.text)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(line.mark == .added ? Color.green : line.mark == .removed ? Color.red : Color.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 4)
+                                .background(
+                                    line.mark == .added ? Color.green.opacity(0.12) : line.mark == .removed ? Color.red.opacity(0.12) : Color.clear)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    .padding(6)
+                }
+                .frame(maxHeight: 340)
+                .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .accessibilityIdentifier("approval.detail")
         }
     }
 

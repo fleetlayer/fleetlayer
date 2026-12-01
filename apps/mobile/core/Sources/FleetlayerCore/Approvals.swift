@@ -13,8 +13,12 @@ public struct Approval: Decodable, Equatable, Sendable, Identifiable {
     public var from: String
     public var verb: String
     public var to: String
-    /// The asker's own words, or JSON of its own making. Never trusted, only shown.
+    /// The asker's own words, or JSON of its own making. Never trusted, only shown. When `detailBy` is
+    /// `"fleetlayer"`, the control plane wrote it from what it stored (a proposed change to the fleet's
+    /// instructions), but for one line: see `FleetlayerDetail`.
     public var detail: String?
+    /// Who wrote `detail`: `"fleetlayer"` for the control plane; nil for the asker.
+    public var detailBy: String?
     /// How long an approval holds, in milliseconds; 0 for this once.
     public var holdMs: Int64
     public var createdAt: Int64
@@ -22,11 +26,16 @@ public struct Approval: Decodable, Equatable, Sendable, Identifiable {
     public var status: String
 
     public init(
-        id: String, from: String, verb: String, to: String, detail: String?, holdMs: Int64, createdAt: Int64, status: String
+        id: String, from: String, verb: String, to: String, detail: String?, holdMs: Int64, createdAt: Int64, status: String,
+        detailBy: String? = nil
     ) {
         (self.id, self.from, self.verb, self.to) = (id, from, verb, to)
         (self.detail, self.holdMs, self.createdAt, self.status) = (detail, holdMs, createdAt, status)
+        self.detailBy = detailBy
     }
+
+    /// The control plane wrote the detail, so it isn't the asker's words (though one line in it may be).
+    public var detailIsFleetlayers: Bool { detailBy == "fleetlayer" }
 
     public var isPending: Bool { status == "pending" }
 
@@ -76,6 +85,46 @@ public struct ListedApproval: Decodable, Equatable, Sendable, Identifiable {
     public var once: Bool?
     /// Only the person's own passkey, Touch ID or Face ID answers it: a click in the dashboard doesn't.
     public var strong: Bool?
+    /// `"fleetlayer"` when the control plane wrote the request's detail.
+    public var detailBy: String?
+}
+
+/// A detail the control plane wrote (a proposed change to the fleet's instructions: a diff and the whole new text),
+/// read for showing: line for line, the diff's added and removed lines marked, and the one line that's the agent's.
+public struct FleetlayerDetail: Equatable, Sendable {
+    /// The line after which one line is the agent's own, as the control plane writes it.
+    public static let reasonLabel = "THE AGENT'S REASON (its own words, one line, not checked):"
+
+    public enum Mark: Equatable, Sendable { case added, removed }
+
+    public struct Line: Equatable, Sendable, Identifiable {
+        public var id: Int
+        public var text: String
+        public var mark: Mark?
+    }
+
+    public var lines: [Line]
+    /// The agent's one line, when the detail has one.
+    public var reason: String?
+
+    public init(_ detail: String) {
+        var lines: [Line] = []
+        var inHunk = false
+        var reason: String?
+        let all = detail.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        for (n, text) in all.enumerated() {
+            // A diff's lines are marked only inside a hunk (from an "@@" line to the next empty one), so a list's
+            // "- item" elsewhere isn't shown as removed.
+            if text.hasPrefix("@@") { inHunk = true } else if text.isEmpty { inHunk = false }
+            let mark: Mark? = !inHunk ? nil : text.hasPrefix("+") ? .added : text.hasPrefix("-") ? .removed : nil
+            lines.append(Line(id: n, text: text, mark: mark))
+            if text == Self.reasonLabel, reason == nil, n + 1 < all.count { reason = all[n + 1] }
+        }
+        // The text ends with a line break: no empty line after it.
+        if lines.last?.text.isEmpty == true { lines.removeLast() }
+        self.lines = lines
+        self.reason = reason
+    }
 }
 
 /// What a request to enrol an approver key says in its detail, which the control plane writes: the device's name,

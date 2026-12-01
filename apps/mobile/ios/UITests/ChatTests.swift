@@ -307,6 +307,12 @@ final class ChatTests: XCTestCase {
         row.tap()
         XCTAssertTrue(text("For 10 minutes").waitForExistence(timeout: 5))
         try shot("approval")
+        app.navigationBars.buttons.firstMatch.tap()
+        let proposal = text("docs@server proposes")
+        XCTAssertTrue(proposal.waitForExistence(timeout: 8))
+        proposal.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["approval.reason"].waitForExistence(timeout: 5))
+        try shot("proposal")
     }
 
     func testThePhoneIsSetUpToApproveAndApprovesWhatAnAgentWaitsOn() {
@@ -335,7 +341,18 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(text("For 10 minutes").waitForExistence(timeout: 5))
         XCTAssertTrue(text("Publishing this week's release.").exists && text("op://infra/registry/password").exists)
         app.buttons["Approve"].tap()
-        XCTAssertTrue(text("Nothing waiting").waitForExistence(timeout: 8), "the request stayed after it was approved")
+        // A proposed change to the fleet's instructions: the control plane wrote its detail, so it's Fleetlayer's,
+        // and only the agent's one line is its own words.
+        let proposal = text("docs@server proposes")
+        XCTAssertTrue(proposal.waitForExistence(timeout: 8), "the proposal isn't listed")
+        XCTAssertFalse(text("release@studio may call").exists, "the request stayed after it was approved")
+        proposal.tap()
+        XCTAssertTrue(text("FROM FLEETLAYER").waitForExistence(timeout: 5), "a detail Fleetlayer wrote isn't shown as Fleetlayer's")
+        XCTAssertFalse(text("IN ITS OWN WORDS").exists && !app.descendants(matching: .any)["approval.reason"].exists)
+        XCTAssertTrue(text("Three sessions this week wrote dates").exists, "the agent's reason isn't shown on its own")
+        XCTAssertTrue(text("+Write dates as 3 Dec 2026").exists, "the diff isn't shown line for line")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text("Nothing waiting").waitForExistence(timeout: 8), "the proposal stayed after it was approved")
     }
 
     func testAPermissionPromptShowsItsCommandAndTakesAnAnswer() {
