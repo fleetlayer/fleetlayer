@@ -24,6 +24,8 @@ android {
         kotlin.srcDirs("src/main/kotlin", "../../android-core/kotlin/main")
         // The core's libraries, as `scripts/on-dev android-core LINKING=static` leaves them.
         jniLibs.srcDirs("../../android-core/out/static/jniLibs")
+        // The licences of what the core carries, shown in Settings.
+        assets.srcDirs("build/licence-assets")
     }
 
     packaging {
@@ -47,3 +49,10 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
 }
+
+// The licence texts live with the core; the app packs them under assets/licenses.
+val licences = tasks.register<Copy>("licenceAssets") {
+    from("../../android-core/licenses")
+    into(layout.buildDirectory.dir("licence-assets/licenses"))
+}
+tasks.named("preBuild") { dependsOn(licences) }
