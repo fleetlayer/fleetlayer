@@ -1543,6 +1543,16 @@ pub async fn recent_events(db: &Db, tenant: &str, limit: i64) -> anyhow::Result<
 
 #[cfg(test)]
 mod tests {
+    /// Migrations are numbered 1 upwards, each once, with no gaps: two sessions that each added the next number on
+    /// their own branch collide once one rebases onto the other, and this fails until one takes the next free number
+    /// (sc-8040; `scripts/check-migrations` also checks a push against what main had).
+    #[test]
+    fn migrations_are_numbered_one_after_another() {
+        let versions: Vec<i64> = sqlx::migrate!("./migrations").migrations.iter().map(|m| m.version).collect();
+        let expected: Vec<i64> = (1..=versions.len() as i64).collect();
+        assert_eq!(versions, expected, "renumber the newest migration to the next free number");
+    }
+
     use super::*;
 
     #[tokio::test]

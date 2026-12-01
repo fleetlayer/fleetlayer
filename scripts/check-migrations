@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# The control plane's migrations, checked before they reach a deployed database (sc-8040):
+# - numbered 0001_ upwards, each number once, with no gaps (two sessions that each added 0054 on their own branch
+#   collide as soon as one rebases onto the other: rename yours to the next free number);
+# - against a base commit (default origin/main; CI gives the push's or the pull request's base): every migration the
+#   base has is still there under the same name (a deployed database has applied it by that number), and every new
+#   one is numbered after all of them (a lower one would run after higher ones already applied).
+#
+#   scripts/check-migrations [<base commit>]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dir=crates/fleetlayer-control/migrations
+base=${1-origin/main}
+
+names() { grep -E '^[0-9]{4}_[a-z0-9_]+\.sql$' | sort; }
+num() { echo $((10#${1:0:4})); }
+
+now=$(ls "$dir" | names)
+bad=$(ls "$dir" | grep -vE '^[0-9]{4}_[a-z0-9_]+\.sql$' || true)
+if [ -n "$bad" ]; then
+  echo "check-migrations: not named NNNN_snake_case.sql: $bad" >&2
+  exit 1
+fi
+
+expect=1
+for f in $now; do
+  n=$(num "$f")
+  if [ "$n" -lt "$expect" ]; then
+    echo "check-migrations: $(printf '%04d' "$n") is used twice ($(ls "$dir" | grep "^$(printf '%04d' "$n")_" | tr '\n' ' ')): give the newer one the next free number" >&2
+    exit 1
+  fi
+  if [ "$n" -gt "$expect" ]; then
+    echo "check-migrations: $f follows $(printf '%04d' $((expect - 1))): number it $(printf '%04d' "$expect"), with no gap" >&2
+    exit 1
+  fi
+  expect=$((expect + 1))
+done
+
+if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+  echo "check-migrations: $((expect - 1)) migrations, numbered in order (no base to compare with)."
+  exit 0
+fi
+before=$(git ls-tree --name-only "$base" "$dir/" | xargs -rn1 basename | names)
+for f in $before; do
+  if ! grep -qxF "$f" <<<"$now"; then
+    echo "check-migrations: $f is on $base already, so deployed databases may have applied it: never rename or remove it" >&2
+    exit 1
+  fi
+done
+top=0
+[ -n "$before" ] && top=$(num "$(tail -1 <<<"$before")")
+for f in $now; do
+  grep -qxF "$f" <<<"$before" && continue
+  if [ "$(num "$f")" -le "$top" ]; then
+    echo "check-migrations: $f is new, but $base already goes up to $(printf '%04d' "$top"): number it after that" >&2
+    exit 1
+  fi
+done
+echo "check-migrations: $((expect - 1)) migrations, numbered in order, $(( $(wc -w <<<"$now") - $(wc -w <<<"$before") )) new since $base."
