@@ -774,6 +774,12 @@ managers, machines that sleep.
   the agent subscribed are sent at once. Footguns: GitHub's workflow run payload has no job list (the message names
   the workflow; the agent runs `gh run view --log-failed`), and a workflow chained by `on: workflow_run` starts after
   the others finished. Written: `docs/guides/ci-results.md`.
+- **A CI result GitHub couldn't deliver is lost.** A delivery that fails (a 502 while the control plane restarts)
+  isn't retried by GitHub, and redelivering needs a token with `admin:repo_hook`, which the control plane mustn't hold.
+  Solved with a deadline on commit subscriptions (`--within`, default 45 minutes from the last run's start): past it,
+  the session is told what's still pending and how to check (`gh run list --commit`), and the subscription ends. A
+  subscription made just after `gh run rerun` waits five minutes for the new attempt's start, which can come after it.
+  Written: `docs/guides/ci-results.md`.
 - **CircleCI results and Sentry errors without code.** CircleCI's webhooks (`workflow-completed`, `job-completed`) and
   Sentry's (an internal integration's issue alerts and issue events, or the older per-project Webhooks integration)
   carry none of the fields a generic reader looks for. Solved with built-in readers (`crates/fleetlayer-control/src/readers.rs`):

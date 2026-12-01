@@ -1235,6 +1235,67 @@ pub async fn drop_subject(db: &Db, tenant: &str, channel: &str, subject: &str) -
     Ok(rows.into_iter().map(|r| r.get(0)).collect())
 }
 
+/// Give a commit subscription its deadline: it ends at `expires_at` (ms), told so unless every run had completed;
+/// `within_secs` is how far a run starting again moves it on.
+pub async fn set_commit_deadline(
+    db: &Db,
+    tenant: &str,
+    s: &Subscription,
+    expires_at: i64,
+    within_secs: u64,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE subscriptions SET expires_at = ?, within_secs = ?
+         WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?",
+    )
+    .bind(expires_at)
+    .bind(within_secs as i64)
+    .bind(tenant)
+    .bind(&s.channel)
+    .bind(&s.subject)
+    .bind(&s.target)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// One of a commit's runs started (a re-run too): its subscriptions wait their whole time again from now.
+pub async fn extend_commit_deadlines(db: &Db, tenant: &str, channel: &str, subject: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE subscriptions SET expires_at = MAX(expires_at, ? + within_secs * 1000)
+         WHERE tenant = ? AND channel = ? AND subject = ? AND expires_at IS NOT NULL AND within_secs IS NOT NULL",
+    )
+    .bind(now_ms())
+    .bind(tenant)
+    .bind(channel)
+    .bind(subject)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// A subscription that reached its deadline, removed: (tenant, channel, subject, target, within_secs).
+pub type Expired = (String, String, String, String, i64);
+
+/// Remove the subscriptions past their deadline at `now` (ms).
+pub async fn take_expired_subscriptions(db: &Db, now: i64) -> anyhow::Result<Vec<Expired>> {
+    let rows = sqlx::query(
+        "DELETE FROM subscriptions WHERE expires_at IS NOT NULL AND expires_at <= ?
+         RETURNING tenant, channel, subject, target, within_secs",
+    )
+    .bind(now)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let subject: Option<String> = r.get(2);
+            let within: Option<i64> = r.get(4);
+            (r.get(0), r.get(1), subject.unwrap_or_default(), r.get(3), within.unwrap_or(0))
+        })
+        .collect())
+}
+
 /// Forget runs, and subscriptions to commits (`<repo>@<40 hex>`), older than a day.
 pub async fn prune_commits(db: &Db) -> anyhow::Result<()> {
     let before = now_ms() - COMMIT_KEEP_MS;

@@ -602,6 +602,8 @@ impl Handler for FromNode {
                 answer(&out)
             }
             l::method::SUBSCRIBE => {
+                // A commit subscription's wait (`--within`), in seconds.
+                let within = p.get("within").and_then(Value::as_u64);
                 let mut s: Subscription = params(p)?;
                 self.own(&s.target)?;
                 crate::starts::check(&s)?;
@@ -611,7 +613,7 @@ impl Handler for FromNode {
                 }
                 crate::mentions::may_subscribe(app, tenant, &s.target, &s.channel).await?;
                 crate::authz::check(app, tenant, &s.target, "subscribe", &format!("channel:{}", s.channel)).await?;
-                crate::hooks::subscribe(app, tenant, &s).await
+                crate::hooks::subscribe(app, tenant, &s, within).await
             }
             l::method::UNSUBSCRIBE => {
                 let s: Subscription = params(p)?;

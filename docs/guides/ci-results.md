@@ -84,8 +84,19 @@ gh api repos/your-org/your-repo/hooks -f name=web -F active=true -f 'events[]=wo
 git push && fleetlayer subscribe ci --commit
 ```
 
-Keep polling only as a fallback: if nothing arrives within the usual CI time plus five minutes, the agent checks once
-with `gh run watch <id> --interval 60`.
+No polling is needed, not even as a fallback: the subscription has a deadline. If no result has come within 45
+minutes of the last time one of the commit's runs started (`--within 20m` to change it; set it a little over your CI's
+usual time), the agent is told so and the subscription ends:
+
+```
+No ci result for your-org/your-repo@1a2b3c4 within 20 minutes (CI still pending as far as Fleetlayer heard). A result
+can be lost (GitHub doesn't retry a delivery that failed), so check it yourself: gh run list --repo your-org/your-repo
+--commit 1a2b3c4…. This subscription has ended; subscribe again (fleetlayer subscribe ci --commit 1a2b3c4) to keep
+waiting.
+```
+
+That covers every way a result goes missing: a delivery GitHub sent while the control plane was restarting (GitHub
+gets an error and never retries), a webhook that was switched off, a workflow that never reports.
 
 `--commit` reads the repository from the `origin` remote and the commit from `HEAD` (or give one: `--commit
 <rev>`), and subscribes to `<owner/repo>@<sha>`. This is what makes it work when every agent pushes to the same
@@ -100,8 +111,10 @@ Pending: CI. Each result arrives as a message when it completes.
 
 A commit subscription ends by itself. The control plane tracks every run of the commit (GitHub tells it when each is
 requested), and once none is pending, the subscription is removed. A workflow that finished before the agent
-subscribed (a 30-second docs build) is sent straight away, and if everything has already finished, the subscription
-ends at once. Runs are remembered for a day, and a commit subscription that's still there after a day is removed.
+subscribed (a 30-second docs build) is sent straight away. If everything has already finished, the results are sent
+and the subscription waits five more minutes for a re-run (`gh run rerun` and then subscribing: GitHub's word that the
+new attempt started can come a moment after), then ends quietly. A re-run's start gives the subscription its whole
+wait again. Runs are remembered for a day.
 
 Each result arrives as one message, marked as outside data:
 
