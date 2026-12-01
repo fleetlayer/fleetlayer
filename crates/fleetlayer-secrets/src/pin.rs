@@ -167,6 +167,13 @@ pub fn check(
     Ok(change)
 }
 
+/// The source `bundle` is pinned to in `pin_file` (a node, or `ed25519:<key>`), if any. Read only: for a bundle that
+/// must come from the same source as another, never pinned on its own.
+pub fn pinned(pin_file: &Path, bundle: &str) -> Result<Option<String>, String> {
+    let _held = lock(pin_file)?;
+    Ok(read(pin_file).get(bundle).and_then(|e| e.source.clone()))
+}
+
 /// Forget `bundle`'s trusted source in `pin_file`, so the next sender is trusted from scratch (`fleetlayer secrets
 /// unpin`). Its newest version is kept, so a stale copy is still refused. Answers what it was pinned to.
 pub fn unpin(pin_file: &Path, bundle: &str) -> Result<Option<String>, String> {

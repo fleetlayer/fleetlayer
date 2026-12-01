@@ -338,6 +338,9 @@ impl Handler for Shared {
                         bin: codex::find_codex(&home, config.codex_bin.as_deref()),
                         state: home.join(".local/state/fleetlayer/claude-auth-manager"),
                         signal: codex::signal_file(&home),
+                        codex_home: std::env::var_os("CODEX_HOME")
+                            .filter(|v| !v.is_empty())
+                            .map_or_else(|| home.join(".codex"), PathBuf::from),
                     };
                     *self.0.codex.lock().await = Some(codex_cfg.clone());
                     tokio::spawn(codex_loop(
@@ -351,7 +354,7 @@ impl Handler for Shared {
                     return Err(RpcError::refused("hub: needs role: hub"));
                 }
                 let mut tokens_file = config.tokens_file.clone();
-                let mut codex_file: Option<PathBuf> = None;
+                let mut codex_hub: Option<Arc<hub::Hub>> = None;
                 let mut signing_key: Option<PathBuf> = None;
                 if let Some(h) = &config.hub {
                     let dir = expand(&home, h.dir.as_deref().unwrap_or("~/.local/state/fleetlayer/claude-hub"));
@@ -377,10 +380,11 @@ impl Handler for Shared {
                         trusted_proxies: h.trusted_proxies.clone(),
                         heartbeat: h.heartbeat.clone(),
                         login_hint: h.login_hint.clone(),
+                        targets: config.targets.clone(),
                     })
                     .map_err(|e| RpcError::refused(format!("the hub: {e}")))?;
                     tokens_file.get_or_insert_with(|| hub.tokens_file());
-                    codex_file = Some(hub.codex_file());
+                    codex_hub = Some(hub.clone());
                     *self.0.hub.lock().await = Some(hub.clone());
                     tokio::spawn(hub_subscribe(peer.clone(), hub.clone(), subscribed(applies, true)));
                     {
@@ -413,11 +417,12 @@ impl Handler for Shared {
                     let key = fleetlayer_secrets::sign::BundleKey::load_or_create(&key_path)
                         .map_err(|e| RpcError::refused(format!("the hub's bundle signing key: {e}")))?;
                     tracing::info!(key = %key.id(), "signing the tokens bundle");
-                    if let Some(cf) = codex_file {
-                        // The same key, from the same file: the Codex bundle is the hub's as much as the tokens are.
+                    if let Some(hub) = codex_hub {
+                        // The same key, from the same file: a node takes the Codex bundle only from the key it
+                        // trusts for the tokens.
                         let codex_key = fleetlayer_secrets::sign::BundleKey::load_or_create(&key_path)
                             .map_err(|e| RpcError::refused(format!("the hub's bundle signing key: {e}")))?;
-                        tokio::spawn(publish_loop(peer.clone(), Bundle::Codex, cf, config.targets.clone(), codex_key));
+                        tokio::spawn(codex_publish_loop(peer.clone(), hub, codex_key));
                     }
                     tokio::spawn(publish_loop(peer.clone(), Bundle::Tokens, file, config.targets.clone(), key));
                 }
@@ -560,9 +565,18 @@ impl Shared {
     async fn apply_codex(&self, a: &SyncApply) -> Result<Value, RpcError> {
         let cfg = self.0.codex.lock().await.clone().ok_or_else(|| RpcError::refused("not a node"))?;
         let home = self.0.home.lock().await.clone().ok_or_else(|| RpcError::refused("not a node"))?;
+        // Not opted in: nothing from the bundle is looked at or kept, and no source is pinned for it. A sign-in the
+        // hub made before the machine opted out goes.
+        if !cfg.enabled {
+            if let Err(e) = codex::opted_out(&cfg).await {
+                tracing::error!("signing Codex out after codex: true was turned off: {e}");
+            }
+            register_codex(&home, None);
+            return Ok(json!({"applied": false, "codex": "not opted in (codex: true)"}));
+        }
         let pins = home.join(".local/state/fleetlayer/claude-auth-manager/sources.json");
         let from = self.0.from.lock().await.clone();
-        let pin_change = match check_source(&pins, a, from.as_deref()) {
+        let pin_change = match check_codex_source(&pins, a, from.as_deref()) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("{e}");
@@ -602,9 +616,75 @@ impl Shared {
     }
 }
 
+/// Whether a Codex bundle may be applied: signed, by the very key this node already trusts for the hub's tokens
+/// bundle. It's never pinned on first sight on its own: any node can run a plugin of this name and publish a bundle of
+/// the same name, and a Codex sign-in from the wrong source would run this machine's Codex on someone else's account.
+/// Then the usual check, for its version (a stale copy sent again is refused).
+fn check_codex_source(
+    pins: &std::path::Path,
+    a: &SyncApply,
+    configured: Option<&str>,
+) -> Result<Option<fleetlayer_secrets::pin::PinChange>, String> {
+    let signer = signer_of(a)?.ok_or_else(|| format!("{} arrived unsigned: refused", codex::BUNDLE))?;
+    let trusted = fleetlayer_secrets::pin::pinned(pins, BUNDLE)?
+        .filter(|p| p.starts_with(fleetlayer_secrets::sign::KEY_PREFIX))
+        .ok_or_else(|| {
+            format!(
+                "{} is taken only from the hub that signs this machine's Claude tokens, and none is trusted yet:                  refused until its tokens bundle has arrived",
+                codex::BUNDLE
+            )
+        })?;
+    if signer != trusted {
+        return Err(format!(
+            "{} came signed by another key than the hub's this machine trusts for {BUNDLE}: refused",
+            codex::BUNDLE
+        ));
+    }
+    check_source(pins, a, configured)
+}
+
+/// The hub's Codex bundles: one per target, sealed to it and holding only its own account (none when it didn't opt
+/// in), sent when what that target should hold changes. A target that hasn't said whether it opted in gets nothing.
+async fn codex_publish_loop(peer: Peer, hub: Arc<hub::Hub>, key: fleetlayer_secrets::sign::BundleKey) {
+    let mut last: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    while !peer.is_closed() {
+        for target in hub.targets().to_vec() {
+            let Some(items) = hub.codex_for(&target).await else { continue };
+            let json = serde_json::to_string(&items).unwrap_or_default();
+            let digest = hex::encode(Sha256::digest(json.as_bytes()));
+            if last.get(&target) == Some(&digest) {
+                continue;
+            }
+            let version = jiff::Timestamp::now().as_millisecond() as u64;
+            let p = SyncPublish {
+                bundle: codex::BUNDLE.into(),
+                version,
+                secret: true,
+                targets: vec![SyncTarget { node: target.clone() }],
+                items: signed_items(&key, Bundle::Codex, version, json),
+            };
+            match peer.request_within::<_, Value>(ext::method::SYNC_PUBLISH, &p, Duration::from_secs(90)).await {
+                Ok(r) => {
+                    tracing::info!(target = %target, accounts = items.len(), version, results = %r["results"], "published the Codex bundle");
+                    last.insert(target, digest);
+                }
+                Err(e) => tracing::warn!("publishing the Codex bundle to {target}: {e}"),
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
 /// The node's Codex rounds: a `codex.account` reading after each bundle and every half hour, and a
 /// `codex.token_health` check when the hub's sign-in is new, a day after the last, and an hour after a failed one.
 async fn codex_loop(peer: Peer, cfg: codex::NodeCfg, node: String, mut applied: tokio::sync::watch::Receiver<u64>) {
+    // `codex: true` turned off since the hub signed this machine in: that sign-in goes now, not at the next bundle.
+    match codex::opted_out(&cfg).await {
+        Ok(true) => tracing::warn!("codex: true is off: signed out the Codex sign-in the hub made"),
+        Ok(false) => {}
+        Err(e) => tracing::error!("signing Codex out after codex: true was turned off: {e}"),
+    }
     tokio::time::sleep(Duration::from_secs(25)).await;
     let mut last_check: Option<(jiff::Timestamp, bool, String)> = None;
     let mut last_account: Option<std::time::Instant> = None;
@@ -901,5 +981,46 @@ mod signing_tests {
         forged.items[0].content = "[{\"slot\": 2}]".into();
         assert!(signer_of(&forged).is_err(), "a changed bundle doesn't verify");
         assert_eq!(signing_key_beside(Path::new("/h/tokens.json")), Path::new("/h/tokens.json.signing-key"));
+    }
+
+    /// The Codex bundle is taken only when signed by the key already trusted for the tokens: never pinned on first
+    /// sight on its own, so another node's self-signed bundle is refused.
+    #[test]
+    fn a_codex_bundle_is_taken_only_from_the_key_trusted_for_the_tokens() {
+        let d = tempfile::tempdir().unwrap();
+        let hub = fleetlayer_secrets::sign::BundleKey::load_or_create(&d.path().join("hub-key")).unwrap();
+        let other = fleetlayer_secrets::sign::BundleKey::load_or_create(&d.path().join("other-key")).unwrap();
+        let pins = d.path().join("sources.json");
+        let codex = |key: &fleetlayer_secrets::sign::BundleKey, from: &str, version: u64| SyncApply {
+            bundle: codex::BUNDLE.into(),
+            version,
+            items: signed_items(key, Bundle::Codex, version, "[]".into()),
+            from: Some(from.into()),
+        };
+        // Before the tokens have pinned the hub, no Codex bundle is taken, not even the hub's.
+        let e = check_codex_source(&pins, &codex(&hub, "server", 1), None).unwrap_err();
+        assert!(e.contains("none is trusted yet"), "{e}");
+        assert_eq!(
+            fleetlayer_secrets::pin::pinned(&pins, codex::BUNDLE).unwrap(),
+            None,
+            "nothing pinned on first sight"
+        );
+        // The tokens pin the hub's key.
+        let tokens = SyncApply {
+            bundle: BUNDLE.into(),
+            version: 1,
+            items: signed_items(&hub, Bundle::Tokens, 1, "[]".into()),
+            from: Some("server".into()),
+        };
+        check_source(&pins, &tokens, None).unwrap();
+        // Another node's self-signed bundle is refused; so is an unsigned one.
+        let e = check_codex_source(&pins, &codex(&other, "agents", 2), None).unwrap_err();
+        assert!(e.contains("another key"), "{e}");
+        let mut unsigned = codex(&hub, "server", 3);
+        unsigned.items.truncate(1);
+        assert!(check_codex_source(&pins, &unsigned, None).unwrap_err().contains("unsigned"));
+        // The hub's, from wherever it runs now, is taken; an older version again is not.
+        check_codex_source(&pins, &codex(&hub, "server-moved", 5), None).unwrap();
+        assert!(check_codex_source(&pins, &codex(&hub, "server-moved", 4), None).is_err(), "a stale copy");
     }
 }

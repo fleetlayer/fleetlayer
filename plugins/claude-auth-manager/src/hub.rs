@@ -97,6 +97,8 @@ pub struct HubConfig {
     /// Shown under the login box: where this deployment keeps its login key (never the key or its file's path).
     pub login_hint: Option<String>,
     pub heartbeat: Option<Heartbeat>,
+    /// The nodes the hub sends to: the only ones whose Codex readings it takes.
+    pub targets: Vec<String>,
 }
 
 /// The hub as a client of Fleetlayer's sign-in service (`docs/plugins/signin.md`). Who may open the hub is the
@@ -502,18 +504,16 @@ impl Hub {
         self.cfg.dir.join("tokens.json")
     }
 
-    /// The Codex bundle: its accounts that haven't expired (`codex.rs`), 0600.
-    pub fn codex_file(&self) -> PathBuf {
-        self.cfg.dir.join("codex-tokens.json")
+    /// What target `node`'s Codex bundle holds now (`codex::for_node`): its own account when it opted in, nothing
+    /// when it didn't, None while it hasn't said (then nothing is sent).
+    pub async fn codex_for(&self, node: &str) -> Option<Vec<crate::codex::Delivered>> {
+        let said = self.codex_seen.lock().await.get(node).cloned();
+        let store = self.store.lock().await;
+        crate::codex::for_node(&store.codex, said.as_ref(), Timestamp::now())
     }
 
-    /// Write the Codex bundle when it differs from what's there (an account added, removed or just expired).
-    fn write_codex(&self, store: &Store) -> anyhow::Result<()> {
-        let text = serde_json::to_string_pretty(&crate::codex::bundle(&store.codex, Timestamp::now()))?;
-        if std::fs::read_to_string(self.codex_file()).ok().as_deref() != Some(text.as_str()) {
-            write_private(&self.codex_file(), text.as_bytes())?;
-        }
-        Ok(())
+    pub fn targets(&self) -> &[String] {
+        &self.cfg.targets
     }
 
     /// A Codex account from the page: its kind, the pasted secret (checked, never echoed), a name for it and, for an
@@ -559,9 +559,12 @@ impl Hub {
         Ok(true)
     }
 
-    /// A `codex.account` or `codex.token_health` reading from a node.
+    /// A `codex.account` or `codex.token_health` reading from one of the hub's targets (any other node's is ignored).
     pub async fn take_codex_reading(&self, r: &ext::Reading) {
-        let Some(node) = r.node.clone().or_else(|| Some(r.key.clone())) else { return };
+        let Some(node) = r.node.clone() else { return };
+        if !self.cfg.targets.contains(&node) {
+            return;
+        }
         let map = match r.kind.as_str() {
             crate::codex::ACCOUNT_KIND => &self.codex_seen,
             crate::codex::HEALTH_KIND => &self.codex_health,
@@ -601,7 +604,6 @@ impl Hub {
             })
             .collect();
         write_private(&self.tokens_file(), serde_json::to_string_pretty(&tokens)?.as_bytes())?;
-        self.write_codex(store)?;
         Ok(())
     }
 
@@ -983,9 +985,10 @@ impl Hub {
             .iter()
             .map(|(node, s)| {
                 let h = health.get(node);
+                let text = |v: &Value| v.as_str().map(crate::codex::clean);
                 json!({"node": node, "optedIn": s["optedIn"], "managed": s["managed"], "number": s["number"],
-                    "status": s["status"], "ok": h.map(|h| h["ok"].clone()), "error": h.map(|h| h["error"].clone()),
-                    "at": s["at"]})
+                    "account": s["account"], "status": text(&s["status"]), "ok": h.map(|h| h["ok"].clone()),
+                    "error": h.and_then(|h| text(&h["error"])), "at": s["at"]})
             })
             .collect();
         let codex: Vec<Value> = store
@@ -1219,13 +1222,11 @@ impl Hub {
             }
         }
         readings.push(self.overflow_reading().await);
-        // Codex: an account that just expired leaves the bundle; an expired one or a failing machine fails the beat.
+        // Codex: an expired account, or a machine the hub signed in whose check fails, fails the beat.
         let store = self.store.lock().await.clone();
-        if let Err(e) = self.write_codex(&store) {
-            problems.push(format!("writing the Codex bundle: {e}"));
-        }
+        let seen = self.codex_seen.lock().await.clone();
         let health = self.codex_health.lock().await.clone();
-        problems.extend(crate::codex::problems(&store.codex, &health, Timestamp::now()));
+        problems.extend(crate::codex::problems(&store.codex, &seen, &health, Timestamp::now()));
         (readings, problems)
     }
 
@@ -1826,6 +1827,7 @@ mod tests {
             trusted_proxies: vec![],
             heartbeat: None,
             login_hint: None,
+            targets: vec!["server".into(), "laptop".into()],
         })
         .unwrap();
         assert!(hub.check_login(&"x".repeat(40)));
@@ -1855,6 +1857,7 @@ mod tests {
             trusted_proxies: vec![],
             heartbeat: None,
             login_hint: None,
+            targets: vec!["server".into(), "laptop".into()],
         })
         .unwrap();
         let mut s = Store::default();
@@ -1931,6 +1934,7 @@ mod tests {
             trusted_proxies: vec![],
             heartbeat: None,
             login_hint: None,
+            targets: vec!["server".into(), "laptop".into()],
         })
         .unwrap();
         let key = "sk-proj-abcdefghijklmnopqrstuvwxyz1234";
@@ -1939,12 +1943,8 @@ mod tests {
         assert!(hub.add_codex(Kind::AccessToken, key, None, Some(30)).await.is_err(), "a key isn't a token");
         let token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhIn0.sig0123456789abcdefghijklmnop";
         assert_eq!(hub.add_codex(Kind::AccessToken, token, None, Some(30)).await.unwrap(), 2);
-        let file: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(hub.codex_file()).unwrap()).unwrap();
-        assert_eq!(file.len(), 2);
-        assert_eq!((file[0]["kind"].as_str(), file[0]["label"].as_str()), (Some("apiKey"), Some("Work")));
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(hub.codex_file()).unwrap().permissions().mode() & 0o777, 0o600);
-        // A machine reports it signed in with account 2; another didn't opt in.
+        // Nothing goes to a target that hasn't said whether it opted in.
+        assert_eq!(hub.codex_for("server").await, None);
         let reading = |kind: &str, node: &str, data: Value| ext::Reading {
             kind: kind.into(),
             key: node.into(),
@@ -1952,22 +1952,27 @@ mod tests {
             node: Some(node.into()),
             data,
         };
+        let account = crate::codex::ACCOUNT_KIND;
         hub.take_codex_reading(&reading(
-            crate::codex::ACCOUNT_KIND,
+            account,
             "server",
-            json!({"optedIn": true, "managed": true, "number": 2, "status": "Logged in"}),
+            json!({"optedIn": true, "account": 2, "managed": true, "number": 2, "status": "Logged in"}),
         ))
         .await;
-        hub.take_codex_reading(&reading(
-            crate::codex::ACCOUNT_KIND,
-            "laptop",
-            json!({"optedIn": false, "managed": false}),
-        ))
-        .await;
+        hub.take_codex_reading(&reading(account, "laptop", json!({"optedIn": false, "managed": false}))).await;
+        // A node that isn't a target is never heard: it can't fail the heartbeat or show on the page.
+        hub.take_codex_reading(&reading(account, "agents", json!({"optedIn": true, "account": 1}))).await;
+        hub.take_codex_reading(&reading(crate::codex::HEALTH_KIND, "agents", json!({"ok": false, "error": "made up"})))
+            .await;
+        // Each target gets only its own account; one that didn't opt in gets nothing at all.
+        let server = hub.codex_for("server").await.unwrap();
+        assert_eq!((server.len(), server[0].number, server[0].secret.as_str()), (1, 2, token));
+        assert_eq!(hub.codex_for("laptop").await, Some(vec![]));
+        assert_eq!(hub.codex_for("agents").await, None);
         hub.take_codex_reading(&reading(
             crate::codex::HEALTH_KIND,
             "server",
-            json!({"ok": false, "error": "401 Unauthorized"}),
+            json!({"ok": false, "error": "401 Unauthorized\n\u{1b}[31mx"}),
         ))
         .await;
         let st = hub.state_json().await;
@@ -1975,19 +1980,21 @@ mod tests {
         assert_eq!(st["codex"][1]["machines"][0]["node"], "server");
         assert_eq!(st["codex"][0]["machines"].as_array().unwrap().len(), 0);
         assert_eq!(st["codexMachines"].as_array().unwrap().len(), 2);
+        assert!(!st["codexMachines"][1]["error"].as_str().unwrap().contains('\n'), "{st}");
         let (_, problems) = hub.poll().await;
+        assert_eq!(problems.iter().filter(|p| p.contains("Codex")).count(), 1, "{problems:?}");
         assert!(problems.iter().any(|p| p.contains("server") && p.contains("401")), "{problems:?}");
-        // Expired: it leaves the bundle at the next round, and the heartbeat says so.
+        // Expired: it leaves the bundle, and the heartbeat says so.
         {
             let mut st = hub.store.lock().await;
             st.codex.get_mut(&2).unwrap().expires_at = Some(Timestamp::now() - SignedDuration::from_hours(1));
         }
+        assert_eq!(hub.codex_for("server").await, Some(vec![]));
         let (_, problems) = hub.poll().await;
         assert!(problems.iter().any(|p| p.contains("account 2") && p.contains("expired")), "{problems:?}");
-        let file: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(hub.codex_file()).unwrap()).unwrap();
-        assert_eq!(file.len(), 1);
         assert!(hub.delete_codex(1).await.unwrap() && !hub.delete_codex(1).await.unwrap());
-        assert_eq!(std::fs::read_to_string(hub.codex_file()).unwrap().trim(), "[]");
+        let saved = std::fs::read_to_string(d.path().join("hub/hub.json")).unwrap();
+        assert!(!saved.contains(key), "a deleted account's secret is gone from the hub's file");
     }
 
     async fn get(hub: &Arc<Hub>, uri: &str, cookie: Option<&str>) -> (StatusCode, Vec<String>, Option<String>, String) {
@@ -2030,6 +2037,7 @@ mod tests {
             trusted_proxies: vec![],
             heartbeat: None,
             login_hint: None,
+            targets: vec!["server".into(), "laptop".into()],
         })
         .unwrap();
         let (_, _, _, page) = get(&hub, "/login", None).await;
@@ -2143,6 +2151,7 @@ mod tests {
             trusted_proxies: vec![],
             heartbeat: None,
             login_hint: None,
+            targets: vec!["server".into(), "laptop".into()],
         })
         .unwrap()
     }

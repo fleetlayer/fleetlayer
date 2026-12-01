@@ -228,8 +228,10 @@ The settings refuse unknown keys. Besides the ones above:
 ## Codex sign-ins
 
 The hub keeps Codex sign-ins beside the Claude accounts, numbered on their own, and sends them sealed the same way, in a
-second signed bundle, `claude-auth-manager/codex`. Only two kinds can go to many machines at once, since neither
-refreshes:
+second signed bundle, `claude-auth-manager/codex`: one per target, holding only the account that machine uses, and
+nothing for a machine that didn't opt in, so no machine holds another's credential. A target gets none until its
+`codex.account` reading has said whether it opted in and which account it wants. Only two kinds can go to many
+machines at once, since neither refreshes:
 
 - **An OpenAI API key** (`sk-…`, from platform.openai.com), billed per token. It doesn't expire.
 - **A Codex access token**, for ChatGPT Business and Enterprise workspaces, made at chatgpt.com/admin/access-tokens
@@ -245,14 +247,17 @@ every machine is being tested.
   their `codex.account` readings; the machines that haven't opted in are listed too. Delete takes it out of the
   bundle, and every machine signed in with it signs out (revoke the key or token itself where you made it).
 - **On each node, only with `codex: true`** in its claude-auth-manager config, so a hub never takes over a machine's
-  own Codex sign-in unless the machine says so. `codex_account: <n>` picks the hub's account (default 1), and
+  own Codex sign-in unless the machine says so. Without it, a delivered bundle isn't looked at and no source is pinned
+  for it. With it, the bundle is taken only when signed by the key the node already trusts for the tokens bundle;
+  it's never pinned on first sight on its own, so a node that hasn't had the hub's tokens yet takes none. `codex_account: <n>` picks the hub's account (default 1), and
   `codex_bin` the Codex binary (default: `codex` on PATH, then `~/.local/bin`, `/opt/homebrew/bin`,
   `/usr/local/bin`). The node signs in through Codex's own command (`codex login --with-api-key` or
   `--with-access-token`, the secret on stdin, never in a process list), so it lands wherever Codex keeps it (its
   `auth.json` or the keyring), and remembers what it signed in with in `codex-managed.json` beside its other state
   (a digest of the secret, never the secret). The same credential again changes nothing. When the account leaves
-  the bundle, or the node's secrets window ends (`sync/forget`), it signs out with `codex logout`, but only a sign-in
-  it made itself. The secret is listed in the node's secrets registry as `codex://account/<n>`, so it's redacted.
+  the bundle, the node's secrets window ends (`sync/forget`), or `codex: true` is turned off, it signs out with
+  `codex logout`, but only while Codex is still signed in with what the hub gave it (the key's digest in `auth.json`,
+  else `codex login status`'s words): a sign-in the person made by hand since is left alone. The secret is listed in the node's secrets registry as `codex://account/<n>`, so it's redacted.
 - **Codex's daemon reads its sign-in only when it starts**, so after a change the node touches
   `~/.local/state/fleetlayer/codex-signin-changed`, and Codex's harness plugin restarts the daemon: at once when no
   thread is working or waiting on the person, else once none is, with "its daemon restarts once no thread is working"
@@ -262,8 +267,9 @@ every machine is being tested.
 - **Readings** (never a secret): `codex.account`, keyed by node, `{optedIn, managed, number, credential, last4,
   expiresAt, status}` (`status` is `codex login status`'s first line), after each bundle and every half hour; and
   `codex.token_health`, keyed by node, `{ok, error?, number, credential, codexVersion}`, from one tiny `codex exec`
-  in an empty folder when the sign-in is new, then daily, and hourly after a failure. The hub subscribes to both; an
-  expired account, or a machine whose check fails, fails its heartbeat.
+  in a fresh private folder when the sign-in is new, then daily, and hourly after a failure. The hub subscribes to both
+  and takes them only from its targets; an expired account, or a machine it signed in whose check from the last
+  three days fails, fails its heartbeat (a machine's text cut to one line of 200 characters).
 
 ```yaml
 plugins:

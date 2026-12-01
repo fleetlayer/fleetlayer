@@ -282,9 +282,11 @@ machines: claude-auth-manager with the fork. The design notes are in
 
 ## Limit who can send tokens
 
-A node that could publish the tokens bundle could put its own tokens in your slots. Each node defends itself by
-applying only bundles signed by the hub's key (step 4); `from: <node>` in its plugin's `config:` narrows it further to
-one node. Also allow only the hub's node, in your [access policy](../access-control.md):
+A node that could publish the tokens bundle could put its own tokens in your slots, and one that could publish the
+Codex bundle could sign Codex in to someone else's account. Each node defends itself by applying only bundles signed
+by the hub's key (step 4), and takes the Codex bundle only from the key it already trusts for the tokens, never from
+a key it sees first; `from: <node>` in its plugin's `config:` narrows it further to one node. Also allow only the
+hub's node to send either, in your [access policy](../access-control.md):
 
 ```yaml
 version: 2
@@ -293,9 +295,9 @@ default: allow
 deny:
   - who: "*"
     can: [sync]
-    to: ["sync:claude-auth-manager/tokens@*"]
+    to: ["sync:claude-auth-manager/*@*"]
     except: ["-@server-claudehub"]
-    why: Only the hub's node sends Claude tokens.
+    why: Only the hub's node sends Claude tokens and Codex sign-ins.
 
 ask:                    # replaces the default, which also asks before each first sync
   - who: "*"
