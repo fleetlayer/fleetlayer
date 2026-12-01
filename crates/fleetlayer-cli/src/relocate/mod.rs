@@ -179,17 +179,7 @@ impl Dest {
         args: &[&str],
         input: impl FnOnce(&mut dyn Write) -> anyhow::Result<()>,
     ) -> anyhow::Result<Value> {
-        let mut child = self
-            .command(args)?
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| anyhow::anyhow!("starting the step there: {e}"))?;
-        let mut stdin = std::io::BufWriter::new(child.stdin.take().expect("piped"));
-        let wrote = input(&mut stdin).and_then(|()| Ok(stdin.flush()?));
-        drop(stdin);
-        let out = child.wait_with_output()?;
+        let out = run_step(self.command(args)?, input)?;
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         if !out.status.success() {
             let err = err.lines().rfind(|l| !l.is_empty()).unwrap_or("").trim_start_matches("fleetlayer: ");
@@ -202,7 +192,6 @@ impl Dest {
             }
             anyhow::bail!("{} ({}): {err}", self.name(), args.first().unwrap_or(&""));
         }
-        wrote?;
         let text = String::from_utf8_lossy(&out.stdout);
         let line = text.lines().rev().find(|l| l.starts_with('{')).unwrap_or("{}");
         Ok(serde_json::from_str(line)?)
@@ -211,6 +200,34 @@ impl Dest {
     fn call(&self, args: &[&str], input: &Value) -> anyhow::Result<Value> {
         self.call_with(args, |w| Ok(w.write_all(serde_json::to_vec(input)?.as_slice())?))
     }
+}
+
+/// Run one step's command, writing its input with `input`. A step that succeeds without reading its input (start,
+/// confirm, undo, done take none) may close its end first: the write's broken pipe is then no failure (sc-8496, a
+/// resumed move failed with "Broken pipe" under load). Any other write error, or a broken pipe from a step that
+/// failed, still counts.
+fn run_step(
+    mut command: Command,
+    input: impl FnOnce(&mut dyn Write) -> anyhow::Result<()>,
+) -> anyhow::Result<std::process::Output> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("starting the step there: {e}"))?;
+    let mut stdin = std::io::BufWriter::new(child.stdin.take().expect("piped"));
+    let wrote = input(&mut stdin).and_then(|()| Ok(stdin.flush()?));
+    // Dropping a writer whose flush failed would try again; take the pipe out and close it.
+    drop(stdin.into_parts().0);
+    let out = child.wait_with_output()?;
+    if out.status.success()
+        && let Err(e) = wrote
+        && !e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+    {
+        return Err(e);
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ the move
@@ -991,6 +1008,21 @@ pub async fn receive(step: &str, args: &[String]) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// A step that exits without reading its input isn't failed by the broken pipe of writing it; one that fails
+    /// still fails, with its own error.
+    #[test]
+    fn a_step_that_takes_no_input_isnt_failed_by_its_closed_pipe() {
+        let big = vec![b'x'; 4 << 20]; // more than a pipe holds, so the write meets the closed end
+        let out = super::run_step(std::process::Command::new("true"), |w| Ok(w.write_all(&big)?)).unwrap();
+        assert!(out.status.success());
+        let out = super::run_step(std::process::Command::new("false"), |w| Ok(w.write_all(&big)?)).unwrap();
+        assert!(!out.status.success());
+        let mut cat = std::process::Command::new("sh");
+        cat.args(["-c", "wc -c"]);
+        let out = super::run_step(cat, |w| Ok(w.write_all(&big)?)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), (4 << 20).to_string());
+    }
+
     use super::*;
 
     #[test]
