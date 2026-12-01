@@ -716,7 +716,7 @@ extension AppModel {
             // start, not as delivered and then as waiting once the fleet says so.
             let state = waiting[message.id]?.state
             let onItsWay = state == nil || state == .sending || state == .queued
-            if session.status == .working, saidWhileWorking.contains(message.id), onItsWay, outbox.stoppedAhead(of: message.id) == 0,
+            if session.status == .working, session.queuesWhileWorking, saidWhileWorking.contains(message.id), onItsWay, outbox.stoppedAhead(of: message.id) == 0,
                 message.at.timeIntervalSinceNow > -8
             {
                 early.append(ChatEntry(id: "sent-\(message.id)", kind: .queued(message.text, last: false, images: message.images ?? [])))

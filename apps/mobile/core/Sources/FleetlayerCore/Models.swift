@@ -142,6 +142,9 @@ extension Session {
     public var promptsCanBeAnswered: Bool { capabilities.map { $0.prompts?.answer != nil } ?? true }
     public var listsSubagents: Bool { capabilities.map { $0.subagents == true } ?? true }
     public var hasTranscript: Bool { capabilities.map { $0.transcript == true } ?? true }
+    /// Whether a message said while it works waits in its queue (drawn as waiting). One that takes it into its
+    /// running turn at once ("steer") has it drawn as sent; a node that doesn't say queues.
+    public var queuesWhileWorking: Bool { (capabilities?.say?.whileWorking ?? .queue) == .queue }
     /// The most pictures one message to it may carry.
     public var mostPictures: Int { max(1, capabilities?.say?.pictures?.max ?? SayImage.most) }
     /// The most bytes one picture may be, so that as many as it takes always fit in one message.
