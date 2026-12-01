@@ -310,13 +310,13 @@ impl Demo {
         let extra: Vec<Value> = vec![
             json!({"kind": "claude.usage", "key": "account-1", "node": "edge", "at": iso(now - 2 * min),
              "data": {"fiveHour": {"pct": 34.0, "resetsAt": iso(now + 3 * hour)},
-                      "sevenDay": {"pct": 58.0, "resetsAt": iso(now + 3 * day)},
+                      "sevenDay": {"pct": 88.0, "resetsAt": iso(now + 2 * day)},
                       "models": {"Fable": {"pct": 71.0, "resetsAt": iso(now + 3 * day)}}, "source": "poll"}}),
             json!({"kind": "claude.usage", "key": "account-2", "node": "edge", "at": iso(now - 2 * min),
              "data": {"fiveHour": {"pct": 12.0, "resetsAt": iso(now + 4 * hour)},
-                      "sevenDay": {"pct": 21.0, "resetsAt": iso(now + 5 * day)}, "source": "poll"}}),
+                      "sevenDay": {"pct": 79.0, "resetsAt": iso(now + 3 * day)}, "source": "poll"}}),
             json!({"kind": "claude.usage", "key": "account-3", "node": "edge", "at": iso(now - min),
-             "data": {"sevenDay": {"pct": 92.0, "resetsAt": iso(now + 20 * hour)}, "source": "poll"}}),
+             "data": {"sevenDay": {"pct": 95.0, "resetsAt": iso(now + 20 * hour)}, "source": "poll"}}),
             json!({"kind": "claude.signin_age", "key": "account-1", "node": "edge", "at": iso(now - 2 * min),
              "data": {"email": "alex@example.com", "tier": "default_claude_max_20x", "daysLeft": 300}}),
             json!({"kind": "claude.signin_age", "key": "account-2", "node": "edge", "at": iso(now - 2 * min),
@@ -442,7 +442,7 @@ impl Demo {
             {"name": "handbook", "url": "https://handbook.example.com", "description": "How the team works", "addedBy": "person:alex (via dashboard)"},
             {"name": "ci", "url": "https://ci.example.com", "description": "Build and test runs", "addedBy": "person:alex (via dashboard)"},
         ]});
-        Snapshot::from_parts(
+        let mut s = Snapshot::from_parts(
             Ok(fleet),
             Ok(json!({"events": events})),
             Ok(approvals),
@@ -450,8 +450,127 @@ impl Demo {
             Ok(readings),
             Ok(tools),
         )
-        .with_links(Ok(links))
+        .with_links(Ok(links));
+        s.usage_trend = Some(trend(now));
+        s
     }
+}
+
+/// A demo account: its key, its week's figure now, its reset, and where its previous week ended.
+type Acct = (&'static str, f64, i64, f64);
+
+/// A week of the demo's three Claude accounts in `GET /v1/usage/trend`'s shape, ending at their readings above (88%,
+/// 79% and 95% of their weeks, resetting in 2 days, 3 days and 20 hours): busier in working hours, quieter at night.
+fn trend(now: i64) -> Value {
+    let hour = 3_600_000_i64;
+    let day = 24 * hour;
+    // How much work by `t`: an hour counts 1.4 in the day (09:00-19:00 UTC), 0.35 at night.
+    let work = |t: i64| -> f64 {
+        let w = |h: i64| if (9..19).contains(&h.rem_euclid(24)) { 1.4 } else { 0.35 };
+        let whole = t.div_euclid(hour);
+        let days = whole.div_euclid(24);
+        let full: f64 = (0..24).map(w).sum::<f64>() * days as f64 + (days * 24..whole).map(w).sum::<f64>();
+        full + w(whole) * (t.rem_euclid(hour) as f64 / hour as f64)
+    };
+    // (key, figure now, its reset, and where its previous week ended).
+    let accounts: [Acct; 3] = [
+        ("account-1", 88.0, now + 2 * day, 81.0),
+        ("account-2", 79.0, now + 3 * day, 64.0),
+        ("account-3", 95.0, now + 20 * hour, 70.0),
+    ];
+    let pct = |a: &Acct, t: i64| -> f64 {
+        let start = a.2 - 7 * day;
+        if t >= start {
+            a.1 * (work(t) - work(start)) / (work(now) - work(start)).max(1e-9)
+        } else {
+            a.3 * (work(t) - work(start - 7 * day)) / (work(start) - work(start - 7 * day))
+        }
+    };
+    // Points of the window an hour, over `span` up to `t`, within the same week.
+    let rate = |a: &Acct, t: i64, span: i64| -> f64 {
+        let from = (t - span).max(if t >= a.2 - 7 * day { a.2 - 7 * day } else { i64::MIN });
+        if t - from < hour / 2 {
+            return 0.0;
+        }
+        ((pct(a, t) - pct(a, from)) / ((t - from) as f64 / hour as f64)).max(0.0)
+    };
+    // One point of an account's week: about 180k tokens, $0.96 at API prices (made-up figures).
+    let (tokens_per_pt, dollars_per_pt) = (180_000.0, 0.96);
+    let since = now - 7 * day;
+    let step = 7 * day / 288;
+    let times: Vec<i64> = (1..=288).map(|i| since + i * step).collect();
+    let round2 = |x: f64| (x * 100.0).round() / 100.0;
+    let mut out_accounts = vec![];
+    for a in &accounts {
+        let series: Vec<Value> = times
+            .iter()
+            .map(|t| {
+                let r = rate(a, *t, 2 * hour);
+                json!({"at": iso(*t), "sevenDay": pct(a, *t).round(), "rate": round2(r), "avg": round2(rate(a, *t, day)),
+                    "tokens": (r * tokens_per_pt).round(), "cost": round2(r * dollars_per_pt)})
+            })
+            .collect();
+        let (r, avg) = (rate(a, now, 2 * hour), rate(a, now, day));
+        let out = now + ((100.0 - a.1) / avg.max(0.01) * hour as f64) as i64;
+        let before = out < a.2;
+        out_accounts.push(json!({"kind": "claude", "key": a.0, "binding": if before { json!("sevenDay") } else { Value::Null },
+            "windows": {"sevenDay": {"pct": a.1, "resetsAt": iso(a.2), "ratePerHour": round2(r), "avgPerHour": round2(avg),
+                "runsOutAt": iso(out), "beforeReset": before}},
+            "series": series,
+            "tokens": {"perHour": (r * tokens_per_pt).round(), "avgPerHour": (avg * tokens_per_pt).round(),
+                "costPerHour": round2(r * dollars_per_pt), "avgCostPerHour": round2(avg * dollars_per_pt), "unpriced": []}}));
+    }
+    let sum = |f: &dyn Fn(&Acct) -> f64| accounts.iter().map(f).sum::<f64>();
+    let pool: Vec<Value> = times
+        .iter()
+        .map(|t| {
+            let (r, avg) = (sum(&|a| rate(a, *t, 2 * hour)), sum(&|a| rate(a, *t, day)));
+            json!({"at": iso(*t), "left": sum(&|a| 100.0 - pct(a, *t)).round(), "accounts": 3, "rate": round2(r),
+                "avg": round2(avg), "tokens": (r * tokens_per_pt).round(), "tokensAvg": (avg * tokens_per_pt).round(),
+                "cost": round2(r * dollars_per_pt)})
+        })
+        .collect();
+    let (r, avg) = (sum(&|a| rate(a, now, 2 * hour)), sum(&|a| rate(a, now, day)));
+    // The pool's forecast at the day's rate, as the control plane makes it: drained soonest reset first, each reset
+    // topping its account up again.
+    let left: f64 = sum(&|a| 100.0 - a.1);
+    let mut pots: Vec<(f64, i64)> = accounts.iter().map(|a| (100.0 - a.1, a.2)).collect();
+    let (mut t, mut dry, mut back) = (now, None, None);
+    while t < now + 8 * day && dry.is_none() {
+        t += 10 * 60_000;
+        for p in pots.iter_mut().filter(|p| p.1 <= t) {
+            *p = (100.0, p.1 + 7 * day);
+        }
+        pots.sort_by_key(|p| p.1);
+        let mut need = avg / 6.0;
+        for p in pots.iter_mut() {
+            let take = need.min(p.0);
+            p.0 -= take;
+            need -= take;
+        }
+        if need > 1e-9 {
+            dry = Some(t);
+            back = pots.iter().map(|p| p.1).min();
+        }
+    }
+    json!({
+        "now": iso(now), "since": iso(since), "accounts": out_accounts,
+        "fleets": {"claude": {"accounts": 3, "capacity": 300.0, "left": left, "ratePerHour": round2(r),
+            "avgPerHour": round2(avg), "nextResetAt": iso(now + 20 * hour),
+            "atAvg": match (dry, back) {
+                (Some(d), Some(b)) => {
+                    let gap = (b - d) as f64 / hour as f64;
+                    json!({"dryAt": iso(d), "backAt": iso(b), "gapHours": round2(gap),
+                        "apiCost": round2(gap * avg * dollars_per_pt)})
+                }
+                _ => Value::Null,
+            },
+            "atRate": Value::Null,
+            "tokensPerHour": (r * tokens_per_pt).round(), "avgTokensPerHour": (avg * tokens_per_pt).round(),
+            "costPerHour": round2(r * dollars_per_pt), "avgCostPerHour": round2(avg * dollars_per_pt),
+            "apiCostToNextReset": round2(avg * dollars_per_pt * 20.0),
+            "series": pool}}
+    })
 }
 
 #[cfg(test)]
@@ -491,5 +610,14 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(render(), first);
         }
+    }
+
+    #[test]
+    fn the_demo_has_a_week_of_usage_trend() {
+        let s = super::Demo::new().snapshot();
+        let html = crate::trend::section(s.usage_trend.as_ref());
+        assert_eq!(html.matches("<svg").count(), 3, "{html}");
+        assert!(html.contains("runs out in"), "{html}");
+        assert!(crate::trend::account_extra(s.usage_trend.as_ref(), "claude", "account-3").contains("trend-spark"));
     }
 }
