@@ -125,6 +125,9 @@ Nathan's own fleet doesn't wait for releases: it deploys every commit on main th
 after it lands, and rolls back on a failed health check. So main must be deployable at every commit: a half-finished
 feature stays on its branch or behind a setting that's off. His fleet is Fleetlayer's staging: tag a release only from a
 commit that has run there without trouble.
+A change that needs a config change on his machines (a renamed or removed setting, a new required grant) must reach
+homeserver pve before you push: send it what changes and the commit, so its templates switch with that commit (they
+gate on `git describe`); the deployer deploys commits, not config.
 
 ## Git
 
