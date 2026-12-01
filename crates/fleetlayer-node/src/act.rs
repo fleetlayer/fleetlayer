@@ -2390,8 +2390,9 @@ pub async fn screen_tick(node: &Node, session: &Session, peer: &fleetlayer_plugi
     let now = session.meta.blocked_prompt();
     let from_screen = now.is_some_and(|p| p.source == "screen");
     let blocked = session.meta.status == Some(ext::Status::Blocked);
+    // A permission prompt still to bind to its showing (only a bound one can be answered), or still missing who asks.
     let to_fill =
-        now.is_some_and(|p| p.kind == PromptKind::Permission && (p.tool_use_id.is_none() || p.asked_by.is_none()));
+        now.is_some_and(|p| p.kind == PromptKind::Permission && (!p.id.starts_with(SCREEN_ID) || p.asked_by.is_none()));
     if !claude || !session.running() || !(from_screen || (blocked && (now.is_none() || to_fill))) {
         *w = ScreenWatch::default();
         return;
