@@ -10,7 +10,7 @@ source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/approve-mac
 install: bundled
 command: fleetlayer-approve-mac
 platforms: [macos]
-min_fleetlayer: 0.4.22
+min_fleetlayer: 0.4.23
 protocol: 1
 needs: [the Fleetlayer Approve app, enrolled with fleetlayer approver enroll]
 grants: [event.subscribe]
