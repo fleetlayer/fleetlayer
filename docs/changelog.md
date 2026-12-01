@@ -55,6 +55,9 @@ Most releases need only the installer or a node's own update. These need more, o
   The control plane sends pictures only to a session that takes them, not to every node from v0.4.15.
 - **A message from the phone or a page to an agent Fleetlayer can't type into** (anything but Claude Code so far) is
   refused at once with the reason, instead of waiting as busy and never going in.
+- **Every session says what started its last turn.** A Claude Code session idle since a node restart got no
+  `meta.turn` at all; it now gets the last one from its transcript. And a start's or resume's first prompt is the
+  starter's turn (`detail: "start"`, a message from the session that started it), not a person typing.
 
 ## v0.4.21 (1 December 2026)
 

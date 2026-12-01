@@ -541,7 +541,16 @@ impl Registry {
         {
             s.declared = Some(c);
         }
-        let incoming = meta.turn.take();
+        let mut incoming = meta.turn.take();
+        // The harness saying a person typed, while a start the node made waits for its first prompt's turn: that's the
+        // first prompt going in, and the start's own turn (who started it) stays.
+        let start_echo =
+            incoming.as_ref().is_some_and(|t| t.cause == TurnCause::Person && t.detail.as_deref() == Some("typed"))
+                && s.meta.turn.as_ref().is_some_and(|t| t.detail.as_deref() == Some("start"))
+                && self.starting(session_id).is_some();
+        if start_echo {
+            incoming = None;
+        }
         if let Some(p) = meta.prompt.take() {
             // A prompt that ended here isn't brought back by a plugin that still reports it: no change.
             if !p.as_ref().is_some_and(|p| self.prompt_ended(session_id, p)) {
@@ -1083,6 +1092,47 @@ mod tests {
         // A manager's list keeps it.
         r.replace("herdr", Role::Manager, vec![info("a", "a", json!({}))]).await;
         assert_eq!(r.get("a").await.unwrap().meta.turn.unwrap().cause, TurnCause::Person);
+    }
+
+    /// A start's first prompt is the starter's turn: the harness's "typed" for it, however long Claude Code takes to
+    /// begin, doesn't make it a person's. Once its turn began, a person typing is theirs again.
+    #[tokio::test]
+    async fn a_starts_first_prompt_is_the_starters_turn() {
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![info("a", "a", json!({}))]).await;
+        let t0 = Timestamp::now();
+        let typed = |secs: i64| SessionInfoUpdate {
+            session_update: SessionInfoTag::SessionInfoUpdate,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(
+                meta_key::SESSION,
+                &SessionMeta {
+                    turn: Some(Turn {
+                        cause: TurnCause::Person,
+                        at: t0 + SignedDuration::from_secs(secs),
+                        from: None,
+                        detail: Some("typed".into()),
+                    }),
+                    ..Default::default()
+                },
+            )),
+        };
+        r.note_starting("a", t0, std::time::Duration::from_secs(60));
+        r.note_turn("a", crate::start::start_turn(Some("quietdeck@agents"), t0)).await;
+        r.update("claude-code", "a", &typed(25)).await;
+        let t = r.get("a").await.unwrap().meta.turn.unwrap();
+        assert_eq!(
+            (t.cause, t.from.as_deref(), t.detail.as_deref()),
+            (TurnCause::Message, Some("quietdeck@agents"), Some("start"))
+        );
+        r.started("a");
+        r.update("claude-code", "a", &typed(40)).await;
+        assert_eq!(r.get("a").await.unwrap().meta.turn.unwrap().cause, TurnCause::Person);
+        // A person's start (or their shell's) is a person's turn.
+        let p = crate::start::start_turn(Some("person:nathan"), t0);
+        assert_eq!((p.cause, p.from.as_deref()), (TurnCause::Person, Some("nathan")));
+        assert_eq!(crate::start::start_turn(None, t0).cause, TurnCause::Person);
     }
 
     #[tokio::test]

@@ -169,10 +169,13 @@ can't see otherwise), and for `working` the turn:
 - `cause` is `person` (a prompt they typed, or one of the agent's prompts they answered: `detail` is `typed` or
   `answered`), `message` (another session's message, a plugin's, or a channel's event: `detail` `message` or
   `event`), `scheduler` (a scheduler entry), or `unknown` (nothing anyone saw: background work finishing, the agent
-  carrying on by itself).
+  carrying on by itself). A start's or resume's first prompt is `detail: "start"`, from whoever started it: a
+  `message` from the session that did, a `person`'s when a person did (or their shell).
 - It comes from what the node delivered or typed into the session and what the agent's harness reported (Claude
   Code's prompt hook), each used for one turn at most. Working again after `blocked` with nothing else seen is the
-  person answering in the tab. A harness without a prompt hook gives `unknown` for turns a person typed.
+  person answering in the tab. A harness without a prompt hook gives `unknown` for turns a person typed. A Claude
+  Code session the plugin hasn't heard a prompt from since it started (after a node restart) gets its last turn from
+  its transcript, so it always has one.
 - `working` and `blocked` events go out three seconds after the change, so the cause and the prompt that go with them
   have arrived. A session's events are always in order.
 - A subscribed session gets an event only when the access policy lets it `read` the session it's about, under every

@@ -58,6 +58,8 @@ struct Plugin {
     queued: std::sync::Mutex<std::collections::HashMap<String, Vec<ext::QueuedMessage>>>,
     /// Each running session's queue for the node alone (`_fleetlayer.dev/harness/queue`), as the last read left it.
     queues: std::sync::Mutex<std::collections::HashMap<String, ext::QueueReport>>,
+    /// The sessions whose last turn was looked up in their transcript (once each, since this plugin started).
+    seeded: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Plugin {
@@ -137,6 +139,19 @@ impl Handler for Shared {
                     *watching = true;
                     tokio::spawn(watch(plugin.clone(), peer.clone()));
                     tokio::spawn(follow_queues(plugin.clone(), peer.clone()));
+                }
+                // A session the hooks haven't spoken of since this plugin started still has a last turn: its
+                // transcript's.
+                let dir = plugin.dir().await?;
+                for r in &regs {
+                    let known =
+                        plugin.tracker.lock().expect("tracker").get(&r.session_id).is_some_and(|w| w.turn.is_some());
+                    if known || !plugin.seeded.lock().expect("seeded").insert(r.session_id.clone()) {
+                        continue;
+                    }
+                    if let Some(turn) = socket::transcript(&dir, &r.session_id).and_then(|p| hooks::last_turn(&p)) {
+                        plugin.tracker.lock().expect("tracker").seed_turn(&r.session_id, turn);
+                    }
                 }
                 let sessions = regs
                     .into_iter()

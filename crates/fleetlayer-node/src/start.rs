@@ -58,7 +58,8 @@ pub async fn open(
     let Some(target) = target else {
         let (notify, prompted, via) =
             (spec.notify, spec.prompt.is_some(), if spec.resume.is_some() { "resume" } else { "start" });
-        let started = here(node, spec).await?;
+        let from = caller.map(|c| format!("{}@{}", c.tab().unwrap_or(&c.session_id), node.name));
+        let started = here(node, spec, from.as_deref()).await?;
         // Who started it, for the control plane to record (starts through it are recorded there).
         if let Some(peer) = node.link.peer().await {
             let p = l::SessionParent {
@@ -95,6 +96,22 @@ pub async fn open(
     })
 }
 
+/// The turn a start's first prompt begins: `detail: "start"`, from the session or person that started it.
+pub fn start_turn(from: Option<&str>, at: jiff::Timestamp) -> ext::Turn {
+    use ext::{Turn, TurnCause};
+    match from {
+        Some(f) if !f.starts_with("person:") => {
+            Turn { cause: TurnCause::Message, at, from: Some(f.into()), detail: Some("start".into()) }
+        }
+        f => Turn {
+            cause: TurnCause::Person,
+            at,
+            from: f.and_then(|f| f.strip_prefix("person:")).map(str::to_string),
+            detail: Some("start".into()),
+        },
+    }
+}
+
 /// Who a prompt from this node is from, and where its answer goes.
 pub fn sender(node: &Node, caller: Option<&Session>) -> From {
     match caller {
@@ -114,7 +131,8 @@ pub fn sender(node: &Node, caller: Option<&Session>) -> From {
 /// Control plane → node: a start for a caller on another node, already allowed there.
 pub async fn serve(node: &Arc<Node>, req: SessionServe) -> Result<Value, RpcError> {
     tracing::info!(caller = %req.caller, tab = ?req.spec.tab, resume = ?req.spec.resume, "session start asked");
-    let started = tokio::time::timeout(SERVE_TIMEOUT, here(node, req.spec))
+    let from = Some(req.caller.as_str()).filter(|c| *c != "-");
+    let started = tokio::time::timeout(SERVE_TIMEOUT, here(node, req.spec, from))
         .await
         // Not a refusal: its tab may be open already, so the start still counts against the caller's limits.
         .map_err(|_| RpcError::internal("the session didn't start within two and a half minutes"))??;
@@ -196,7 +214,9 @@ fn claim_tab(tab: &str) -> Result<Starting, RpcError> {
 }
 
 /// Start or resume a session on this node.
-pub async fn here(node: &Arc<Node>, spec: StartSpec) -> Result<SessionStarted, RpcError> {
+/// Start a session here. `from` is who asked (`<tab>@<node>`, `person:<handle>`), or none for a shell on this node:
+/// the first prompt's turn is theirs.
+pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Result<SessionStarted, RpcError> {
     let plan = plan(node, &spec).await?;
     // Held until the session is listed (or the start gives up): a second start of this tab is refused meanwhile.
     let _starting = claim_tab(&plan.tab)?;
@@ -238,6 +258,9 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec) -> Result<SessionStarted, R
         && let Some(id) = session_id.clone()
     {
         node.registry.note_starting(&id, opened_at, FIRST_TURN_WAIT);
+        // The first prompt is the starter's: a message from the session that started it, a person's when a person
+        // did (or their shell). The harness's "typed" for it, when Claude Code takes it, doesn't replace that.
+        node.registry.note_turn(&id, start_turn(from, opened_at)).await;
         tokio::spawn(make_sure_submitted(node.clone(), id, opened_at, prompt));
     }
     Ok(SessionStarted {
