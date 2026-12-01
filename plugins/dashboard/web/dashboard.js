@@ -1,15 +1,22 @@
-// On a narrow screen the tabs scroll sideways: bring the current page's tab into view.
+// On a phone the sidebar is a menu: the button opens it over the page; a tap outside it, a link in it or Escape
+// closes it.
 (() => {
-  const tabs = document.querySelector(".tabs");
-  const here = tabs && tabs.querySelector('[aria-current="page"]');
-  if (!tabs || !here) return;
-  const centre = () => {
-    if (tabs.scrollWidth <= tabs.clientWidth) return;
-    const t = tabs.getBoundingClientRect(), h = here.getBoundingClientRect();
-    tabs.scrollLeft += h.left - t.left - (t.width - h.width) / 2;
+  const btn = document.querySelector(".menu-btn");
+  const side = document.getElementById("side");
+  const scrim = document.querySelector(".scrim");
+  if (!btn || !side || !scrim) return;
+  const set = (open) => {
+    document.body.dataset.nav = open ? "open" : "";
+    btn.setAttribute("aria-expanded", String(open));
+    scrim.hidden = !open;
+    if (open) (side.querySelector('[aria-current="page"]') || side.querySelector("a")).focus();
   };
-  // Measured once the web fonts are in: the fallback font's narrower tabs would put it in the wrong place.
-  if (document.fonts) document.fonts.ready.then(centre); else centre();
+  btn.addEventListener("click", () => set(btn.getAttribute("aria-expanded") !== "true"));
+  scrim.addEventListener("click", () => set(false));
+  side.addEventListener("click", (e) => { if (e.target.closest("a")) set(false); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && btn.getAttribute("aria-expanded") === "true") { set(false); btn.focus(); }
+  });
 })();
 
 // The live view: fetch the page's <main> again every few seconds and swap it in when it changed. Paused while the tab

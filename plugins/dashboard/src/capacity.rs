@@ -1,6 +1,5 @@
-//! The Capacity tab: how much room the fleet has. The Claude accounts' use this week, each machine's CPU, memory, swap,
-//! disk and pressure with what runs inside it (`capacity.host` readings from the capacity plugin), and the lease queues
-//! now. It shows only what's measured: a part that isn't set up is one line saying how to set it up.
+//! The Capacity page: how much room the fleet has. Each machine's CPU, memory, swap, disk and pressure with what runs
+//! inside it (`capacity.host` readings from the capacity plugin), and the lease queues now. It shows only what's measured: a part that isn't set up is one line saying how to set it up.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -14,19 +13,19 @@ use crate::views::{Ctx, ago, dot, empty, errors, esc, page_head, sec_head, tile}
 /// often (`publishEvery`) gets twice its interval and half a minute.
 const STALE_MS: i64 = 3 * 60_000;
 
-fn is_stale(r: &Reading, now: i64) -> bool {
+pub(crate) fn is_stale(r: &Reading, now: i64) -> bool {
     let every = r.data["publishEvery"].as_i64().unwrap_or(0) * 1000;
     let limit = STALE_MS.max(2 * every + 30_000);
     iso_ms(&r.at).is_none_or(|t| now - t >= limit)
 }
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-fn iso_ms(s: &str) -> Option<i64> {
+pub(crate) fn iso_ms(s: &str) -> Option<i64> {
     s.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond())
 }
 
 /// The newest reading of `kind` from each node, by node.
-fn newest_per_node<'a>(s: &'a Snapshot, kind: &str) -> BTreeMap<&'a str, &'a Reading> {
+pub(crate) fn newest_per_node<'a>(s: &'a Snapshot, kind: &str) -> BTreeMap<&'a str, &'a Reading> {
     let mut m: BTreeMap<&str, &Reading> = BTreeMap::new();
     for r in s.readings.iter().filter(|r| r.kind == kind) {
         let at = iso_ms(&r.at).unwrap_or(0);
@@ -38,7 +37,7 @@ fn newest_per_node<'a>(s: &'a Snapshot, kind: &str) -> BTreeMap<&'a str, &'a Rea
 }
 
 /// The newest reading of `kind` per key (several nodes can report the same account or machine).
-fn newest<'a>(s: &'a Snapshot, kind: &str) -> Vec<&'a Reading> {
+pub(crate) fn newest<'a>(s: &'a Snapshot, kind: &str) -> Vec<&'a Reading> {
     let mut m: BTreeMap<&str, &Reading> = BTreeMap::new();
     for r in s.readings.iter().filter(|r| r.kind == kind) {
         let at = iso_ms(&r.at).unwrap_or(0);
@@ -62,12 +61,12 @@ pub fn bytes(b: f64) -> String {
     }
 }
 
-fn num(v: &Value) -> Option<f64> {
+pub(crate) fn num(v: &Value) -> Option<f64> {
     v.as_f64()
 }
 
 /// A labelled bar: `warn` and `bad` from the share.
-fn meter(label: &str, pct: f64, value: &str, warn: f64, bad: f64, title: &str) -> String {
+pub(crate) fn meter(label: &str, pct: f64, value: &str, warn: f64, bad: f64, title: &str) -> String {
     let tone = if pct >= bad {
         " is-bad"
     } else if pct >= warn {
@@ -104,51 +103,38 @@ fn state_word(state: &str) -> &'static str {
     }
 }
 
-pub fn page(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
+pub fn page(s: &Snapshot, c: &Ctx) -> String {
     let mut o = errors(s);
     let hosts = newest(s, "capacity.host");
-    let accounts = newest(s, "claude.usage");
     let fresh = |r: &Reading| !is_stale(r, c.now);
 
-    // The summary: the machines that need a look, and the week's room on the accounts.
-    let mut summary = vec![];
-    if !hosts.is_empty() {
+    // The summary: the machines that need a look.
+    let summary = if hosts.is_empty() {
+        "Each machine's room and the lease queues.".to_string()
+    } else {
         let tight: Vec<String> = hosts
             .iter()
             .filter(|r| fresh(r) && matches!(r.data["state"].as_str(), Some("strained" | "critical")))
             .map(|r| r.key.clone())
             .collect();
-        summary.push(if tight.is_empty() {
+        if tight.is_empty() {
             format!("{} measured, none short of room.", plural(hosts.len(), "machine"))
         } else {
             format!("{} measured; short of room: {}.", plural(hosts.len(), "machine"), tight.join(", "))
-        });
-    }
-    // Only accounts with a weekly figure count: one with none isn't known to be free.
-    let weeks: Vec<f64> = accounts.iter().filter_map(|r| window_pct(&r.data["sevenDay"], c.now)).collect();
-    if !weeks.is_empty() {
-        let left: f64 = weeks.iter().map(|p| 100.0 - p.clamp(0.0, 100.0)).sum();
-        summary.push(format!("Claude: {:.1} of {} accounts' weekly use left.", left / 100.0, weeks.len()));
-    }
-    if summary.is_empty() {
-        summary.push("How much room the fleet has: AI accounts, machines and queues.".into());
-    }
-    o.push_str(&page_head("Capacity", &esc(&summary.join(" "))));
-
-    o.push_str(&ai_section(s, &accounts, c));
-    o.push_str(&spend_section(s, c, tag));
+        }
+    };
+    o.push_str(&page_head("Capacity", &esc(&summary)));
     o.push_str(&machines_section(s, &hosts, c));
     o.push_str(&queues_section(s, c));
-
     o
 }
 
-fn plural(n: usize, one: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
 /// A usage window's share, or 0 once it has reset.
-fn window_pct(w: &Value, now: i64) -> Option<f64> {
+pub(crate) fn window_pct(w: &Value, now: i64) -> Option<f64> {
     let pct = num(&w["pct"]).or_else(|| num(w))?;
     match w["resetsAt"].as_str().and_then(iso_ms) {
         Some(t) if t <= now => Some(0.0),
@@ -156,284 +142,19 @@ fn window_pct(w: &Value, now: i64) -> Option<f64> {
     }
 }
 
-fn resets(w: &Value, now: i64) -> Option<String> {
-    let t = w["resetsAt"].as_str().and_then(iso_ms)?;
+/// "resets in 3 h", or "reset" once it has.
+pub(crate) fn resets_at(t: i64, now: i64) -> String {
     if t <= now {
-        return Some("reset".into());
+        return "reset".into();
     }
     let mins = (t - now) / 60_000;
-    Some(if mins < 60 {
+    if mins < 60 {
         format!("resets in {mins} min")
     } else if mins < 48 * 60 {
         format!("resets in {} h", mins / 60)
     } else {
         format!("resets in {} days", mins / (24 * 60))
-    })
-}
-
-/// Spend this month: each provider account's `spend.month` reading (AI extra usage, machines and hosting), with its
-/// budget and forecast, and totals per currency. Shown only to people who may read the node it comes from: the page's
-/// readings are already the viewer's.
-fn spend_section(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
-    // Only this month's figures, and only accounts the newest index from their node still lists: readings are never
-    // deleted, so an account taken out (or renamed) would otherwise count for ever.
-    let indexes = newest_per_node(s, "spend.index");
-    let listed = |r: &Reading| match indexes.get(r.node.as_str()) {
-        Some(ix) => ix.data["accounts"].as_array().is_some_and(|a| a.iter().any(|k| k.as_str() == Some(&r.key))),
-        None => true,
-    };
-    let this_month = |r: &Reading| r.data["periodEnd"].as_str().and_then(iso_ms).is_none_or(|end| end > c.now);
-    let all: Vec<&Reading> = newest(s, "spend.month").into_iter().filter(|r| listed(r) && this_month(r)).collect();
-    let tags_of = |r: &Reading| -> Vec<String> {
-        r.data["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect()
-    };
-    let spend: Vec<&Reading> =
-        all.iter().copied().filter(|r| tag.is_none_or(|t| tags_of(r).iter().any(|x| x == t))).collect();
-    if all.is_empty() {
-        return r#"<p class="hint">Spend on extra AI usage and on machines shows here once a provider plugin reads those bills (and only to people allowed to read them).</p>"#.into();
     }
-    let mut o = String::from(r#"<section aria-labelledby="cap-spend">"#);
-    o.push_str(&sec_head("cap-spend", "Spend this month", Some(spend.len()), None));
-    if spend.is_empty() {
-        let _ = write!(o, r#"<p class="hint">No account is tagged {}.</p>"#, esc(tag.unwrap_or("")));
-    }
-    // Filter by purpose: an account tagged with several counts in each.
-    let mut every_tag: Vec<String> = all.iter().flat_map(|r| tags_of(r)).collect();
-    every_tag.sort();
-    every_tag.dedup();
-    if !every_tag.is_empty() {
-        o.push_str(r#"<nav class="filters" aria-label="Spend by purpose">"#);
-        let _ =
-            write!(o, r#"<a href="/capacity"{}>All</a>"#, if tag.is_none() { r#" aria-current="page""# } else { "" });
-        for t in &every_tag {
-            let enc: String = form_urlencoded::byte_serialize(t.as_bytes()).collect();
-            let _ = write!(
-                o,
-                r#"<a href="/capacity?tag={enc}"{}>{}</a>"#,
-                if tag == Some(t.as_str()) { r#" aria-current="page""# } else { "" },
-                esc(t)
-            );
-        }
-        o.push_str("</nav>");
-    }
-    // Totals per category and currency, spent and forecast.
-    let mut totals: BTreeMap<(String, String), (f64, f64, Option<f64>)> = BTreeMap::new();
-    o.push_str(r#"<div class="list">"#);
-    let mut rows: Vec<&&Reading> = spend.iter().collect();
-    rows.sort_by(|a, b| {
-        let cat = |r: &Reading| r.data["category"].as_str().unwrap_or("other").to_string();
-        (cat(a), num(&b.data["spent"]).unwrap_or(0.0).to_bits())
-            .cmp(&(cat(b), num(&a.data["spent"]).unwrap_or(0.0).to_bits()))
-    });
-    for r in rows {
-        let d = &r.data;
-        let cur = d["currency"].as_str().unwrap_or("").to_string();
-        let spent = num(&d["spent"]).unwrap_or(0.0);
-        let forecast = num(&d["forecast"]);
-        let budget = num(&d["budget"]);
-        let cat = d["category"].as_str().unwrap_or("other").to_string();
-        let t = totals.entry((cat.clone(), cur.clone())).or_insert((0.0, 0.0, None));
-        t.0 += spent;
-        t.1 += forecast.unwrap_or(spent);
-        if let Some(b) = budget {
-            t.2 = Some(t.2.unwrap_or(0.0) + b);
-        }
-        let label = d["label"].as_str().map(str::to_string).unwrap_or_else(|| r.key.clone());
-        let mut sub = vec![category_word(&cat).to_string()];
-        if let Some(f) = forecast {
-            sub.push(format!("on course for {}", money(f, &cur)));
-        }
-        let meter = match budget.filter(|b| *b > 0.0) {
-            Some(b) => {
-                let pct = forecast.unwrap_or(spent) * 100.0 / b;
-                sub.push(format!("budget {}", money(b, &cur)));
-                format!(
-                    r#"<div class="meters cap-usage">{}</div>"#,
-                    meter(
-                        "of budget",
-                        pct,
-                        &format!("{pct:.0}%"),
-                        90.0,
-                        100.0,
-                        "the month's forecast against its budget"
-                    )
-                )
-            }
-            None => String::new(),
-        };
-        let tone = match budget {
-            Some(b) if b > 0.0 && forecast.unwrap_or(spent) > b => "bad",
-            Some(b) if b > 0.0 && forecast.unwrap_or(spent) > b * 0.9 => "warn",
-            _ => "",
-        };
-        let read = iso_ms(&r.at).unwrap_or(0);
-        let every_ms = d["every"].as_i64().unwrap_or(3600) * 1000;
-        // Not read for twice its interval and an hour: the figure may be out of date.
-        let at = if c.now - read > 2 * every_ms + 3_600_000 {
-            format!("read {}, may be out of date", ago(read, c.now))
-        } else {
-            ago(read, c.now)
-        };
-        let _ = write!(
-            o,
-            r#"<div class="row">{}<div class="row-body"><p class="row-title">{} <span class="sub">{}</span></p><p class="row-sub">{}</p>{meter}</div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
-            tile("rocket", tone),
-            esc(&label),
-            esc(&money(spent, &cur)),
-            esc(&sub.join(" · ")),
-            esc(&at)
-        );
-    }
-    o.push_str("</div>");
-    let lines: Vec<String> = totals
-        .iter()
-        .map(|((cat, cur), (spent, forecast, budget))| {
-            let mut l = format!(
-                "{}: {} so far, on course for {}",
-                category_word(cat),
-                money(*spent, cur),
-                money(*forecast, cur)
-            );
-            if let Some(b) = budget {
-                l.push_str(&format!(" against {}", money(*b, cur)));
-            }
-            l
-        })
-        .collect();
-    let _ = write!(o, r#"<p class="hint">{}.</p>"#, esc(&lines.join("; ")));
-    // Each purpose's month so far, against its budget (from the index).
-    let budgets: Vec<Value> =
-        indexes.values().flat_map(|ix| ix.data["budgets"].as_array().cloned().unwrap_or_default()).collect();
-    let mut by_tag: BTreeMap<(String, String), (f64, f64)> = BTreeMap::new();
-    for r in &spend {
-        let cur = r.data["currency"].as_str().unwrap_or("").to_string();
-        let spent = num(&r.data["spent"]).unwrap_or(0.0);
-        let forecast = num(&r.data["forecast"]).unwrap_or(spent);
-        for t in tags_of(r) {
-            let e = by_tag.entry((t, cur.clone())).or_insert((0.0, 0.0));
-            e.0 += spent;
-            e.1 += forecast;
-        }
-    }
-    if !by_tag.is_empty() {
-        let mut parts = vec![];
-        for ((t, cur), (spent, forecast)) in &by_tag {
-            let of_tag: Vec<&Value> = budgets.iter().filter(|b| b["tag"].as_str() == Some(t.as_str())).collect();
-            let b =
-                of_tag.iter().find(|b| b["currency"].as_str() == Some(cur.as_str())).and_then(|b| num(&b["monthly"]));
-            let over = b.is_some_and(|b| *forecast > b);
-            let mut p = format!("{t}: {} so far, on course for {}", money(*spent, cur), money(*forecast, cur));
-            if let Some(b) = b {
-                p.push_str(&format!(" of a {} budget{}", money(b, cur), if over { ", over" } else { "" }));
-            } else if let Some(other) = of_tag.first().and_then(|b| b["currency"].as_str()) {
-                p.push_str(&format!(" (its budget is in {other}, this spend in {cur})"));
-            }
-            parts.push(p);
-        }
-        let _ = write!(
-            o,
-            r#"<p class="hint">By purpose (an account with several counts in each): {}.</p>"#,
-            esc(&parts.join("; "))
-        );
-    }
-    o + "</section>"
-}
-
-fn category_word(c: &str) -> &'static str {
-    match c {
-        "ai" => "AI usage",
-        "machines" => "Machines and hosting",
-        _ => "Other",
-    }
-}
-
-/// `120.50 EUR`.
-fn money(v: f64, cur: &str) -> String {
-    if cur.is_empty() { format!("{v:.2}") } else { format!("{v:.2} {cur}") }
-}
-
-fn ai_section(s: &Snapshot, accounts: &[&Reading], c: &Ctx) -> String {
-    let mut o = String::from(r#"<section aria-labelledby="cap-ai">"#);
-    o.push_str(&sec_head("cap-ai", "AI subscriptions", Some(accounts.len()), None));
-    if accounts.is_empty() {
-        let _ = write!(
-            o,
-            r#"<div class="list">{}</div>"#,
-            empty(
-                "gauge",
-                "No account usage yet",
-                "The Claude hub and the sessions on each machine report every account's use here."
-            )
-        );
-        return o + "</section>";
-    }
-    let signins = newest(s, "claude.signin_age");
-    let mut rows: Vec<(String, String, &Reading)> = accounts
-        .iter()
-        .map(|r| {
-            let si = signins.iter().find(|x| x.key == r.key).map(|x| &x.data);
-            let name = si
-                .and_then(|d| d["email"].as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("Account {}", r.key.chars().take(8).collect::<String>()));
-            let tier = si.and_then(|d| d["tier"].as_str()).map(tier_words).unwrap_or_default();
-            (name, tier, *r)
-        })
-        .collect();
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    o.push_str(r#"<div class="list">"#);
-    for (name, tier, r) in rows {
-        let d = &r.data;
-        let mut meters = String::new();
-        let mut sub = vec![];
-        if !tier.is_empty() {
-            sub.push(tier);
-        }
-        for (key, label) in [("fiveHour", "5 hours"), ("sevenDay", "7 days")] {
-            if let Some(p) = window_pct(&d[key], c.now) {
-                let when = resets(&d[key], c.now).unwrap_or_default();
-                meters.push_str(&meter(label, p, &format!("{p:.0}%"), 75.0, 90.0, &when));
-                if key == "sevenDay" && !when.is_empty() {
-                    sub.push(format!("week {when}"));
-                }
-            }
-        }
-        let at = iso_ms(&r.at).map(|t| ago(t, c.now)).unwrap_or_default();
-        let week = window_pct(&d["sevenDay"], c.now).unwrap_or(0.0);
-        let tone = if week >= 90.0 {
-            "bad"
-        } else if week >= 75.0 {
-            "warn"
-        } else {
-            ""
-        };
-        let _ = write!(
-            o,
-            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p><div class="meters cap-usage">{meters}</div></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
-            tile("gauge", tone),
-            esc(&name),
-            esc(&sub.join(" · ")),
-            esc(&at)
-        );
-    }
-    o.push_str("</div>");
-    if s.readings.iter().all(|r| r.kind != "codex.usage") {
-        o.push_str(r#"<p class="hint">Codex accounts show here once a node reads their usage.</p>"#);
-    }
-    o + "</section>"
-}
-
-/// `default_claude_max_20x` → "Max 20x".
-fn tier_words(t: &str) -> String {
-    let t = t.trim_start_matches("default_claude_");
-    let mut w: Vec<String> = t.split('_').map(str::to_string).collect();
-    if let Some(first) = w.first_mut() {
-        let mut ch = first.chars();
-        if let Some(f) = ch.next() {
-            *first = f.to_uppercase().collect::<String>() + ch.as_str();
-        }
-    }
-    w.join(" ")
 }
 
 fn machines_section(s: &Snapshot, hosts: &[&Reading], c: &Ctx) -> String {
@@ -794,38 +515,23 @@ mod tests {
     #[test]
     fn the_demo_reads_as_a_capacity_page() {
         let s = crate::demo::Demo::new().snapshot();
-        let o = page(&s, &ctx(now_ms()), None);
+        let o = page(&s, &ctx(now_ms()));
         assert!(o.contains("<h1>Capacity</h1>"), "{o}");
-        assert!(o.contains("AI subscriptions") && o.contains("7 days"));
         assert!(o.contains("short of room: build"), "{o}");
         assert!(o.contains("Inside: ") && o.contains("LXC container"));
         assert!(o.contains("Queues now"));
         assert!(o.contains("23 waits in the last day, typically 4 min") && o.contains("2.3 agent-hours lost"), "{o}");
         assert!(o.contains("a second build server would cost about 0.45 EUR an hour"));
         assert!(o.contains("At the last week&#39;s rate: / fills in about 6 days"), "{o}");
-        assert!(o.contains("Spend this month") && o.contains("Claude extra usage") && o.contains("182.40 USD"), "{o}");
-        assert!(o.contains("on course for 259.00 EUR") && o.contains("budget 250.00 EUR"), "{o}");
-        assert!(
-            o.contains("Machines and hosting: 168.20 EUR so far, on course for 259.00 EUR against 250.00 EUR"),
-            "{o}"
-        );
-        assert!(
-            o.contains("By purpose")
-                && o.contains("ci: 168.20 EUR so far, on course for 259.00 EUR of a 200.00 EUR budget, over"),
-            "{o}"
-        );
-        let ci = page(&s, &ctx(now_ms()), Some("ci"));
-        assert!(ci.contains("Hetzner build server") && !ci.contains("Claude extra usage"), "{ci}");
-        assert!(ci.contains(r#"href="/capacity?tag=ci" aria-current="page""#), "{ci}");
-        assert!(!o.contains("An account taken out"), "an account the index no longer lists isn't counted");
-        assert!(page(&s, &ctx(now_ms()), Some("nope")).contains("No account is tagged nope"));
         assert!(o.contains("Not measured: "));
+        // Only machines and queues: accounts and spend are on the Usage page.
+        assert!(!o.contains("AI subscriptions") && !o.contains("Spend this month") && !o.contains("7 days"), "{o}");
         assert!(!o.contains('\u{2014}'), "no em dashes");
         assert!(!o.contains("<script"));
     }
 
     #[test]
-    fn an_old_reading_is_stale_and_a_reset_window_is_empty() {
+    fn an_old_reading_is_stale() {
         let mut s = Snapshot::default();
         let now = now_ms();
         let old = jiff::Timestamp::from_millisecond(now - 10 * 60_000).unwrap().to_string();
@@ -833,20 +539,12 @@ mod tests {
             kind: "capacity.host".into(),
             key: "mini".into(),
             node: "mini".into(),
-            at: old.clone(),
+            at: old,
             data: serde_json::json!({"state": "critical", "reasons": ["memory 99% used"], "memTotal": 1000, "memAvailable": 10}),
         });
-        s.readings.push(Reading {
-            kind: "claude.usage".into(),
-            key: "acct".into(),
-            node: "mini".into(),
-            at: old.clone(),
-            data: serde_json::json!({"sevenDay": {"pct": 97.0, "resetsAt": old}}),
-        });
-        let o = page(&s, &ctx(now), None);
+        let o = page(&s, &ctx(now));
         assert!(o.contains("No figures since 10 min ago"), "{o}");
         assert!(!o.contains("Memory 99% used"));
-        assert!(o.contains("1.0 of 1 accounts"), "{o}");
     }
 
     #[test]
@@ -868,7 +566,6 @@ mod tests {
 
     #[test]
     fn words() {
-        assert_eq!(tier_words("default_claude_max_20x"), "Max 20x");
         assert_eq!(bytes(8.0 * GB), "8.0 GB");
         assert_eq!(bytes(512.0 * 1024.0 * 1024.0), "512 MB");
         assert_eq!(wait_words(3 * 60_000), "3 min");

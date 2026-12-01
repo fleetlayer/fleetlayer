@@ -306,7 +306,8 @@ impl Demo {
         let extra: Vec<Value> = vec![
             json!({"kind": "claude.usage", "key": "account-1", "node": "edge", "at": iso(now - 2 * min),
              "data": {"fiveHour": {"pct": 34.0, "resetsAt": iso(now + 3 * hour)},
-                      "sevenDay": {"pct": 58.0, "resetsAt": iso(now + 3 * day)}, "source": "poll"}}),
+                      "sevenDay": {"pct": 58.0, "resetsAt": iso(now + 3 * day)},
+                      "models": {"Fable": {"pct": 71.0, "resetsAt": iso(now + 3 * day)}}, "source": "poll"}}),
             json!({"kind": "claude.usage", "key": "account-2", "node": "edge", "at": iso(now - 2 * min),
              "data": {"fiveHour": {"pct": 12.0, "resetsAt": iso(now + 4 * hour)},
                       "sevenDay": {"pct": 21.0, "resetsAt": iso(now + 5 * day)}, "source": "poll"}}),

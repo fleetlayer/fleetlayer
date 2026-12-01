@@ -1,7 +1,7 @@
 # fleetlayer-spend
 
 This month's spend for each cloud and AI account, and where the month is heading, tagged by what the account is for
-(`agents`, `ci`, `production`, `dev`...). The dashboard's Capacity tab shows it beside the machines and the queues,
+(`agents`, `ci`, `production`, `dev`...). The dashboard's Usage page shows it below the subscriptions' usage,
 grouped and filtered by tag, against a budget per tag, and only to people allowed to see money.
 
 It's a node plugin that ships with Fleetlayer as `fleetlayer-spend`. It reads:

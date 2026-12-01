@@ -11,21 +11,29 @@ look around, not the only way in. The same dashboard works with a control plane 
 
 ## The pages
 
+The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
+Sessions, Events, Access), the fleet (Machines, Capacity, Usage, Services, Graph, Readings) and its admin (People,
+Teams, Rules).
+
 - **Overview**: four numbers (machines online, sessions, what's waiting on you, problems), a list of what needs you
   (an agent waiting at a prompt, a request to approve, an open admin window, an offline machine, a failing plugin),
   every machine with its nodes, sessions and plugins, the newest events and the sessions working now.
 - **Machines**: each machine and its nodes (one per Unix user), each node's version, when it was last heard from, its
   plugins and their state, its problems, and the tools it shares and with whom.
-- **Capacity**: how much room the fleet has. Each Claude account's use over 5 hours and 7 days with when it resets,
-  and how many accounts' worth of the week is left; each machine's CPU, memory, swap, fullest disk and pressure, in
-  one state (room to spare, busy, strained, critical) with the reasons in words, and the VMs, containers and Unix
-  users inside it (the `capacity.host` reading from [`fleetlayer-capacity`](plugins/capacity.md)); and each lease
-  queue now: slots held, who holds them, and how long the oldest has waited. A machine without the capacity plugin is
-  named at the bottom; figures older than three minutes show as stale. Each machine also says what the last week
-  predicts (a disk that will fill, the week's memory peak), and each queue its last day: how many waited, how long,
-  the agent-hours lost, and what one more slot would cost when its kind names `extra_capacity`. **Spend this month**
-  lists each `spend.month` reading (below), with its budget and where the month is heading, and totals per category
-  and currency; it shows only to people allowed to read the node the bills are read on.
+- **Capacity**: how much room the machines have. Each machine's CPU, memory, swap, fullest disk and pressure, in one
+  state (room to spare, busy, strained, critical) with the reasons in words, and the VMs, containers and Unix users
+  inside it (the `capacity.host` reading from [`fleetlayer-capacity`](plugins/capacity.md)); and each lease queue now:
+  slots held, who holds them, and how long the oldest has waited. A machine without the capacity plugin is named at the
+  bottom; figures older than three minutes show as stale. Each machine also says what the last week predicts (a disk
+  that will fill, the week's memory peak), and each queue its last day: how many waited, how long, the agent-hours
+  lost, and what one more slot would cost when its kind names `extra_capacity`.
+- **Usage**: what the agents use of each subscription. Each Claude account with its plan, its 5-hour window, its week
+  and each model's own week, every one with when it resets, and how many accounts' worth of the week is left; how many
+  sessions of each harness are running; Codex and any other harness whose node reads its usage (a `<harness>.usage`
+  reading, same shape as `claude.usage`). Each figure comes from the newest reading that has it, so the hub's
+  per-model weeks stay when a session reports a newer week. **Spend this month** lists each `spend.month` reading
+  (below), with its budget and where the month is heading, and totals per category and currency; it shows only to
+  people allowed to read the node the bills are read on.
 - **Services**: every web service the fleet runs (pages, the Claude hub, sign-in, the dashboard, and everything a
   gateway routes, such as a deck or Executor) with its link, the machine and plugin that run it, and whether it answers
   its health check; the services that sign people in with Fleetlayer are marked, and admins add links to services
@@ -159,8 +167,8 @@ account, keyed `<provider>/<account>`, from a node of its own that only the peop
 `category` is `ai` or `machines` (anything else counts as other); `spent` is this period so far, `forecast` where it's
 heading (optional), `budget` the period's limit (optional), `tags` its purposes (`agents`, `ci`, `production`...),
 `every` how often it's read, in seconds. A `spend.index` reading from the same node (`{accounts: [keys], budgets:
-[{tag, monthly, currency}]}`) says which accounts count now and each tag's budget. The Capacity tab filters spend by
-tag (`/capacity?tag=ci`), totals each tag against its budget (an account with several tags counts in each), skips
+[{tag, monthly, currency}]}`) says which accounts count now and each tag's budget. The Usage page filters spend by
+tag (`/usage?tag=ci`; an old `/capacity?tag=` link goes there), totals each tag against its budget (an account with several tags counts in each), skips
 figures from an earlier month, and marks a figure not read for twice its interval as possibly out of date.
 [`fleetlayer-spend`](plugins/spend.md) publishes all of it. Sums only: never invoices, card details or tokens.
 

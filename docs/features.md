@@ -26,7 +26,8 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 ## Your phone and the dashboard
 
 - [The dashboard: machines, sessions, events and approvals, live](dashboard.md)
-- [A Capacity tab: CPU, memory, pressure and disk on every machine and inside its VMs and containers](plugins/capacity.md)
+- [A Capacity page: CPU, memory, pressure and disk on every machine and inside its VMs and containers](plugins/capacity.md)
+- [A Usage page: each Claude account's 5-hour, weekly and per-model use with its reset times, other harnesses' usage, and the month's spend](dashboard.md#the-pages)
 - [Every machine on your phone, through one herdr relay](guides/phone.md)
 
 ## Accounts and shared tools

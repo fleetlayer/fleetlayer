@@ -287,7 +287,7 @@ The authority keeps a week of finished waits and publishes, per kind, the last h
 typical and longest wait, and the **agent-hours lost**: time callers spent blocked on `--wait` (a wait still going
 counts as it goes; a caller that gave up isn't counted). Kinds the person approves are left out: their wait is for a
 person, not for room. A caller using `--or` waits in each kind's queue, so it shows in each one's live figures; the
-wait it finishes counts once. Name what one more slot would cost, and the Capacity tab
+wait it finishes counts once. Name what one more slot would cost, and the Capacity page
 puts the two side by side ("2.3 agent-hours lost waiting; a second build VM would cost about 0.45 EUR an hour"):
 
 ```yaml
@@ -333,7 +333,7 @@ kinds:
   held for five minutes, so a machine hovering around a threshold doesn't message anyone every round.
 - `acquire` without `--wait` says why there's no room; `fleetlayer lease list` shows it under the kind ("no room,
   starts nobody: alex is present (this kind runs only while away or asleep)"), and so do the `lease.kind` reading and
-  the dashboard's Capacity tab. A queue that waits for room on purpose isn't reported as stuck.
+  the dashboard's Capacity page. A queue that waits for room on purpose isn't reported as stuck.
 - The authority's node needs the `reading.subscribe` grant for it (it asks for the newest `capacity.host` and
   `presence` readings each round), and the access policy must let it `read` the machine's node and the presence
   authority's node: readings it may not read never reach it. When the readings can't be read for five minutes, the

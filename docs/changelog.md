@@ -26,6 +26,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The dashboard's pages are down the left.** The tab bar had grown too long, so the pages now sit in a sidebar in
+  three groups (what's happening, the fleet, admin), behind a Menu button on a phone. Every page keeps its address.
+- **A Usage page.** Each Claude account's 5-hour window, week and per-model weeks with when each resets, how many
+  sessions of each harness run, Codex and other harnesses' usage once their nodes read it, and the month's spend, which
+  moved here from Capacity (`/capacity?tag=` links go to `/usage?tag=`). Capacity now shows only machines and queues.
 - **`chat: off` in a page's frontmatter** (`<meta name="fleetlayer-chat" content="off">` in a mock-up) says it has no
   chat on purpose, so the page no longer lists "Nobody can chat about this page" as a problem.
 - **Tag a person in a page's chat.** A message that starts with `@david` is for David: he's told (by a Slack direct

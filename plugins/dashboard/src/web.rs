@@ -2,6 +2,7 @@
 //! own routes live under `/_/`; every page also answers `?fragment=1` with just its `<main>`, which the page's script
 //! fetches every few seconds for the live view.
 
+use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -169,7 +170,7 @@ impl App {
         v.person.as_ref().map(|p| p.sub.as_str())
     }
 
-    /// The readings this viewer may see, for the pages that show readings wholesale (Capacity, Readings), with a
+    /// The readings this viewer may see, for the pages that show readings wholesale (Capacity, Usage, Readings), with a
     /// line saying what was left out. With a delegate token the control plane answers as the person, from the nodes
     /// the policy lets them read. With any other token a person's view can't be filtered, so it leaves out every kind
     /// that may carry money (`spend.*`). The login key's holder (and the demo) sees everything.
@@ -280,6 +281,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/", get(page_overview))
         .route("/machines", get(page_machines))
         .route("/capacity", get(page_capacity))
+        .route("/usage", get(page_usage))
         .route("/services", get(page_services))
         .route("/_/links", post(link_add))
         .route("/_/links/{name}/remove", post(link_remove))
@@ -371,6 +373,7 @@ enum Page {
     Overview,
     Machines,
     Capacity,
+    Usage,
     Services,
     Sessions,
     Events,
@@ -384,17 +387,43 @@ enum Page {
 
 const NAV: &[(Page, &str, &str)] = &[
     (Page::Overview, "/", "Overview"),
-    (Page::Machines, "/machines", "Machines"),
-    (Page::Capacity, "/capacity", "Capacity"),
-    (Page::Services, "/services", "Services"),
     (Page::Sessions, "/sessions", "Sessions"),
     (Page::Events, "/events", "Events"),
     (Page::Access, "/access", "Access"),
+    (Page::Machines, "/machines", "Machines"),
+    (Page::Capacity, "/capacity", "Capacity"),
+    (Page::Usage, "/usage", "Usage"),
+    (Page::Services, "/services", "Services"),
     (Page::Graph, "/graph", "Graph"),
     (Page::Readings, "/readings", "Readings"),
     (Page::People, "/people", "People"),
     (Page::Teams, "/teams", "Teams"),
     (Page::Rules, "/rules", "Rules"),
+];
+
+/// The sidebar: the pages in groups (a group's heading, then its pages), each with its icon.
+const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
+    (
+        "",
+        &[
+            (Page::Overview, "layout-dashboard"),
+            (Page::Sessions, "list-details"),
+            (Page::Events, "webhook"),
+            (Page::Access, "shield-check"),
+        ],
+    ),
+    (
+        "Fleet",
+        &[
+            (Page::Machines, "server"),
+            (Page::Capacity, "gauge"),
+            (Page::Usage, "chart-bar"),
+            (Page::Services, "world"),
+            (Page::Graph, "topology-star-3"),
+            (Page::Readings, "database"),
+        ],
+    ),
+    ("Admin", &[(Page::People, "users"), (Page::Teams, "users-group"), (Page::Rules, "scale")]),
 ];
 
 #[derive(Deserialize, Default)]
@@ -405,19 +434,30 @@ struct PageQuery {
     node: Option<String>,
     #[serde(default)]
     msg: Option<String>,
-    /// The Capacity tab's spend, for one tag only (`agents`, `ci`, `production`...).
+    /// The Usage page's spend, for one tag only (`agents`, `ci`, `production`...).
     #[serde(default)]
     tag: Option<String>,
 }
 
 fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> String {
-    let (_, path, title) = NAV.iter().find(|(p, _, _)| *p == page).copied().unwrap_or((page, "/", "Overview"));
-    let nav: String = NAV
-        .iter()
-        .map(|(p, href, label)| {
-            format!(r#"<a href="{href}"{}>{label}</a>"#, if *p == page { r#" aria-current="page""# } else { "" })
-        })
-        .collect();
+    let title = NAV.iter().find(|(p, _, _)| *p == page).map(|(_, _, t)| *t).unwrap_or("Overview");
+    let mut nav = String::new();
+    for (group, pages) in SIDEBAR {
+        if !group.is_empty() {
+            let _ = write!(nav, r#"<p class="nav-label">{group}</p>"#);
+        }
+        nav.push_str("<ul>");
+        for (p, icon) in *pages {
+            let Some((_, href, label)) = NAV.iter().find(|(x, _, _)| x == p) else { continue };
+            let _ = write!(
+                nav,
+                r#"<li><a href="{href}"{}>{}<span>{label}</span></a></li>"#,
+                if *p == page { r#" aria-current="page""# } else { "" },
+                crate::icons::icon(icon)
+            );
+        }
+        nav.push_str("</ul>");
+    }
     let who = if app.auth.is_open() {
         String::new()
     } else {
@@ -427,7 +467,8 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
             esc(&viewer.csrf)
         )
     };
-    let _ = path;
+    let brand =
+        r#"<a class="brand" href="/"><img src="/_/assets/mark.svg" alt="" width="26" height="26">Fleetlayer</a>"#;
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -441,16 +482,19 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
 <link rel="stylesheet" href="/_/assets/dashboard.css">
 <script src="/_/assets/dashboard.js" defer></script>
 </head>
-<body>
-<header class="topbar"><div class="wrap topbar-in">
-<a class="brand" href="/"><img src="/_/assets/mark.svg" alt="" width="26" height="26">Fleetlayer</a>
-<nav class="tabs" aria-label="Dashboard">{nav}</nav>
-<div class="topbar-end"><span class="live" data-state="on" aria-live="polite"><span class="live-dot"></span><span class="live-label">Live</span></span>{who}</div>
-</div></header>
+<body class="app">
+<header class="mobilebar">{brand}<button class="btn btn-sm btn-ghost menu-btn" type="button" aria-controls="side" aria-expanded="false">{menu}<span>Menu</span></button></header>
+<aside class="side" id="side">
+<div class="side-top">{brand}</div>
+<nav class="side-nav" aria-label="Dashboard">{nav}</nav>
+<div class="side-foot"><span class="live" data-state="on" aria-live="polite"><span class="live-dot"></span><span class="live-label">Live</span></span>{who}</div>
+</aside>
+<div class="scrim" hidden></div>
 <main id="main" class="wrap" data-refresh="{}">{main}</main>
 </body>
 </html>"#,
-        esc(refresh)
+        esc(refresh),
+        menu = crate::icons::icon("menu-2"),
     )
 }
 
@@ -514,6 +558,10 @@ async fn page_capacity(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Capacity).await
 }
 
+async fn page_usage(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Usage).await
+}
+
 async fn page_sessions(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Sessions).await
 }
@@ -555,7 +603,14 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         here = format!("{path}?node={n}");
         refresh = format!("{path}?fragment=1&node={n}");
     }
-    if let Some(t) = q.tag.as_deref().filter(|_| which == Page::Capacity) {
+    // Spend moved from Capacity to Usage: an old link with a tag lands on the same list.
+    if which == Page::Capacity
+        && let Some(t) = &q.tag
+    {
+        let t: String = form_urlencoded::byte_serialize(t.as_bytes()).collect();
+        return Redirect::to(&format!("/usage?tag={t}")).into_response();
+    }
+    if let Some(t) = q.tag.as_deref().filter(|_| which == Page::Usage) {
         let t: String = form_urlencoded::byte_serialize(t.as_bytes()).collect();
         here = format!("{path}?tag={t}");
         refresh = format!("{path}?fragment=1&tag={t}");
@@ -572,14 +627,18 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     };
     let powers = app.powers(&v).await;
     let snap = app.cache.get(&app.source).await;
-    let (snap, hidden) =
-        if matches!(which, Page::Capacity | Page::Readings) { app.readings_for(&v, snap).await } else { (snap, None) };
+    let (snap, hidden) = if matches!(which, Page::Capacity | Page::Usage | Page::Readings) {
+        app.readings_for(&v, snap).await
+    } else {
+        (snap, None)
+    };
     let stepup = |id: &str| if powers.windows { app.stepup_url(&v, id) } else { None };
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: path };
     let mut main = match which {
         Page::Overview => views::overview(&snap, &c),
         Page::Machines => views::machines(&snap, &c),
-        Page::Capacity => crate::capacity::page(&snap, &c, q.tag.as_deref()),
+        Page::Capacity => crate::capacity::page(&snap, &c),
+        Page::Usage => crate::usage::page(&snap, &c, q.tag.as_deref()),
         Page::Services => {
             let mine = app.services_for(&v, snap.services()).await;
             crate::services::page(&snap, &mine, &crate::services::Ctx { can_manage: powers.act, csrf: &v.csrf })
@@ -596,6 +655,8 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
             admin_page(&app, &v, which, invite.as_deref(), path).await
         }
     };
+    // The note about hidden machines belongs to the pages that list machines, not to Usage.
+    let hidden = hidden.filter(|h| which != Page::Usage || !h.contains("machine"));
     if let Some(h) = hidden {
         main.insert_str(0, &format!(r#"<p class="hint cap-hidden" role="note">{}</p>"#, esc(&h)));
     }
@@ -1346,6 +1407,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_sidebar_lists_every_page_and_marks_this_one() {
+        let app = demo();
+        let (_, _, body) = get(&app, "/usage", None).await;
+        for (_, path, label) in NAV {
+            assert!(
+                body.contains(&format!(r#"<a href="{path}""#)) && body.contains(&format!("<span>{label}</span>")),
+                "{path}"
+            );
+        }
+        let side = &body[body.find(r#"<nav class="side-nav""#).unwrap()..body.find("</nav>").unwrap()];
+        assert_eq!(side.matches(r#"aria-current="page""#).count(), 1, "{side}");
+        assert!(body.contains(r#"<a href="/usage" aria-current="page">"#), "{body}");
+        assert!(
+            body.contains(r#"<p class="nav-label">Fleet</p>"#) && body.contains(r#"<p class="nav-label">Admin</p>"#)
+        );
+        assert!(body.contains(r#"aria-controls="side" aria-expanded="false""#), "the phone's menu button");
+        assert!(!body.contains(r#"class="tabs""#), "no tab bar any more");
+        // Every page in the sidebar is in exactly one group.
+        let grouped: Vec<Page> = SIDEBAR.iter().flat_map(|(_, p)| p.iter().map(|(p, _)| *p)).collect();
+        assert_eq!(grouped.len(), NAV.len());
+        assert!(NAV.iter().all(|(p, _, _)| grouped.contains(p)));
+    }
+
+    #[tokio::test]
+    async fn an_old_capacity_spend_link_lands_on_usage() {
+        let app = demo();
+        let (status, h, _) = get(&app, "/capacity?tag=ci", None).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(h["location"], "/usage?tag=ci");
+        let (_, _, body) = get(&app, "/usage?tag=ci", None).await;
+        assert!(
+            body.contains("Hetzner build server") && body.contains(r#"data-refresh="/usage?fragment=1&amp;tag=ci""#),
+            "{body}"
+        );
+        let (_, _, body) = get(&app, "/capacity", None).await;
+        assert!(!body.contains("Spend this month") && body.contains("Queues now"), "{body}");
+    }
+
+    #[tokio::test]
     async fn without_a_session_pages_send_you_to_sign_in() {
         let app = keyed();
         let (status, h, _) = get(&app, "/sessions?node=build", None).await;
@@ -1519,6 +1619,12 @@ mod tests {
         let page = get_page(&app, "/readings", &cookie).await;
         assert!(!page.contains("spend.month") && page.contains("capacity.host"), "{page}");
         assert!(page.contains("Spend is hidden"), "{page}");
+        let page = get_page(&app, "/usage", &cookie).await;
+        assert!(page.contains("Spend is hidden") && !page.contains("Spend this month"), "{page}");
+        // As the person, Usage has no note about machines.
+        let (app, cookie, _, _) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/usage", &cookie).await;
+        assert!(!page.contains("machine hidden"), "{page}");
     }
 
     #[tokio::test]
@@ -1697,11 +1803,11 @@ mod tests {
         for hidden in ["executor", "grafana", "control.fleet", "https://ci.example.com"] {
             assert!(!body.contains(hidden), "{hidden} shown: {body}");
         }
-        // The Services tab sits right after Machines.
+        // Services sits with the fleet's pages, after Machines and before Graph.
         let m = body.find(r#"href="/machines""#).unwrap();
         let sv = body.find(r#"href="/services""#).unwrap();
-        let se = body.find(r#"href="/sessions""#).unwrap();
-        assert!(m < sv && sv < se);
+        let g = body.find(r#"href="/graph""#).unwrap();
+        assert!(m < sv && sv < g);
     }
 
     #[test]
