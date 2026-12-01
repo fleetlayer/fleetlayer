@@ -1114,7 +1114,7 @@ main > section {
   border-radius: 0 2px 2px 0;
 }
 
-/* The gaps, simply: three cards with a picture each, then three plain lines. */
+/* The gaps: six cards, each a picture of the feature at work, a title and a sentence. */
 .cards {
   list-style: none;
   margin: 0;
@@ -1145,44 +1145,21 @@ main > section {
 }
 .card .vignette {
   margin: 0 0 var(--space-md);
-  min-height: 9.5rem;
+  height: 9.5rem;
+  overflow: hidden;
   align-content: center;
 }
 .card h3 {
   font-size: var(--text-lg);
   font-weight: 600;
 }
-.minis {
-  list-style: none;
-  margin: var(--space-2xl) 0 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-lg);
-}
-.minis li {
-  display: flex;
-  gap: var(--space-md);
-  align-items: flex-start;
-}
-.minis h3 {
-  font-size: var(--text-base);
-  font-weight: 600;
-}
-.minis h3 a {
-  color: var(--color-ink);
-  text-decoration: none;
-}
-.minis h3 a:hover {
-  color: var(--color-accent);
-}
-.minis p {
-  margin-top: var(--space-2xs);
-  font-size: var(--text-sm);
-}
 @media (min-width: 48rem) {
-  .cards,
-  .minis {
+  .cards {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+}
+.v-bubble--plain {
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  color: var(--color-ink-2);
 }

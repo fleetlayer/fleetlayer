@@ -86,20 +86,39 @@ const title = "Fleetlayer: manage your AI agents across every machine";
           <p>Agents show you reports and screenshots as web pages. Select a line and ask for a change right there.</p>
         </a>
       </li>
-    </ul>
-
-    <ul class="minis">
       <li>
-        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19V9 M12 19V5 M19 19v-7" /></svg></span>
-        <div><h3><a href="/accounts/#claude-accounts">Use all your Claude accounts</a></h3><p>Sign each one in once and every machine can use it. Any session can see how much each account has left.</p></div>
+        <a class="card" href="/accounts/#claude-accounts">
+          <div class="vignette vignette--usage" aria-hidden="true">
+            <p class="v-meter"><span>work</span><span class="v-bar"><span style="--fill: 82%"></span></span><span>82%</span></p>
+            <p class="v-meter"><span>personal</span><span class="v-bar"><span style="--fill: 35%"></span></span><span>35%</span></p>
+            <p class="v-meter"><span>spare</span><span class="v-bar"><span style="--fill: 6%"></span></span><span>6%</span></p>
+          </div>
+          <h3>Use all your Claude accounts</h3>
+          <p>Sign each one in once and every machine can use it. Any session can see how much each account has left.</p>
+        </a>
       </li>
       <li>
-        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M3 12h18 M12 3c3 3.5 3 14.5 0 18 M12 3c-3 3.5 -3 14.5 0 18" /></svg></span>
-        <div><h3><a href="/accounts/#browser">Let agents use your browser</a></h3><p>An agent on your server can check a dashboard or fill in a form in the Chrome on your Mac, already signed in as you.</p></div>
+        <a class="card" href="/accounts/#browser">
+          <div class="vignette vignette--msg" aria-hidden="true">
+            <div class="v-chip"><span class="v-dot v-dot--busy"></span>infra@server</div>
+            <div class="v-line"></div>
+            <div class="v-chip"><span class="v-dot"></span>your Chrome</div>
+            <p class="v-bubble v-bubble--plain">Signed in as you, in its own tabs.</p>
+          </div>
+          <h3>Let agents use your browser</h3>
+          <p>An agent on your server can check a dashboard or fill in a form in the Chrome on your Mac, already signed in as you.</p>
+        </a>
       </li>
       <li>
-        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z" /></svg></span>
-        <div><h3><a href="/accounts/#folders">Show an agent your screenshot</a></h3><p>Take a screenshot on your Mac, then ask an agent on any machine to look at it.</p></div>
+        <a class="card" href="/accounts/#folders">
+          <div class="vignette vignette--files" aria-hidden="true">
+            <p class="v-cmd">laptop <span class="v-dim">· ~/Screenshots</span></p>
+            <p class="v-file"><span>Screenshot 14.02.11.png</span><span class="v-dim">just now</span></p>
+            <p class="v-file"><span>Screenshot 13.47.50.png</span><span class="v-dim">14 min</span></p>
+          </div>
+          <h3>Show an agent your screenshot</h3>
+          <p>Take a screenshot on your Mac, then ask an agent on any machine to look at it.</p>
+        </a>
       </li>
     </ul>
     <p class="gaps__note">
