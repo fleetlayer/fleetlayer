@@ -40,3 +40,21 @@ ARG NDK
 RUN test -n "$NDK" && curl -fSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-${NDK}-linux.zip \
     && unzip -q /tmp/ndk.zip -d /opt && rm /tmp/ndk.zip
 ENV ANDROID_NDK_HOME=/opt/android-ndk-${NDK}
+
+# The Android app: the SDK's platform and build tools, and Gradle.
+FROM android AS app
+ARG ANDROID_CMDLINE_TOOLS
+ARG ANDROID_PLATFORM
+ARG ANDROID_BUILD_TOOLS
+ARG GRADLE
+ENV ANDROID_HOME=/opt/android-sdk
+RUN test -n "$ANDROID_CMDLINE_TOOLS" && test -n "$ANDROID_PLATFORM" && test -n "$ANDROID_BUILD_TOOLS" && test -n "$GRADLE" \
+    && curl -fSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/tools.zip \
+       https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS}_latest.zip \
+    && mkdir -p $ANDROID_HOME/cmdline-tools && unzip -q /tmp/tools.zip -d $ANDROID_HOME/cmdline-tools \
+    && mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest && rm /tmp/tools.zip \
+    && yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null \
+    && $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}" "platform-tools" > /dev/null \
+    && curl -fSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-${GRADLE}-bin.zip \
+    && unzip -q /tmp/gradle.zip -d /opt && rm /tmp/gradle.zip
+ENV PATH=/opt/gradle-${GRADLE}/bin:$PATH
