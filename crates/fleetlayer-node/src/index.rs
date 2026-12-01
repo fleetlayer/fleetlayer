@@ -6,7 +6,8 @@
 //! - Indexed: what the person and the agent said (and a peer's messages), and the names of the tools the agent
 //!   called. A tool's output only when `transcript_index.tool_output` is on (it's where secrets and noise live).
 //! - Every text is scrubbed of the secrets delivered to this node before it's stored, and every excerpt again when
-//!   it's served.
+//!   it's served. When the node's secrets change, every stored row is scrubbed again with them, a batch a round, so
+//!   a secret delivered after its text was indexed doesn't stay in the database either.
 //! - The indexer follows the files the harness plugins list, carrying on in each from where it stopped (a file that
 //!   was replaced or cut shorter starts again), and forgets the files that are gone.
 //! - Its health: a failure, falling behind the transcripts for long, and growing past `max_size_mb` are problems on
@@ -54,6 +55,8 @@ const LINE_MAX: usize = 8 << 20;
 const BEHIND_TOO_LONG: Duration = Duration::from_secs(15 * 60);
 /// The most rows one query reads before ranking them.
 const QUERY_ROWS: usize = 4000;
+/// The most stored rows scrubbed again in one round after the secrets changed.
+const RESCRUB_ROWS: usize = 50_000;
 
 #[derive(Debug, Default)]
 struct State {
@@ -118,6 +121,7 @@ impl TranscriptIndex {
         files: &[ext::TranscriptFile],
         home: &str,
         scrub: &dyn Fn(&str) -> String,
+        generation: &str,
     ) -> Result<bool, String> {
         let Some(conn) = &self.conn else { return Ok(false) };
         let mut conn = conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
@@ -135,6 +139,8 @@ impl TranscriptIndex {
             }
         }
         forget_gone(&mut conn, &listed).map_err(|e| e.to_string())?;
+        // Rows stored before a secret was delivered: scrubbed with the secrets the node holds now.
+        all &= rescrub(&mut conn, generation, scrub).map_err(|e| format!("scrubbing stored rows again: {e}"))?;
         let rows = conn.query_row("SELECT COUNT(*) FROM msgs", [], |r| r.get::<_, i64>(0)).unwrap_or(0).max(0) as u64;
         drop(conn);
         let size = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
@@ -266,6 +272,7 @@ fn open_db(path: &Path) -> rusqlite::Result<Connection> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS files (
              path TEXT PRIMARY KEY, session_id TEXT NOT NULL, agent_id TEXT, epoch TEXT, indexed INTEGER NOT NULL);
          CREATE VIRTUAL TABLE IF NOT EXISTS msgs USING fts5(
@@ -378,6 +385,53 @@ fn indexed_text(item: &fleetlayer_timeline::Item, tool_output: bool) -> Option<S
     }
 }
 
+fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()
+}
+
+fn set_meta(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )
+    .map(|_| ())
+}
+
+/// Scrub the stored rows again with the secrets of `generation`, [`RESCRUB_ROWS`] a round, from where the last round
+/// stopped (from the start again if the secrets changed meanwhile). True once every row has been.
+fn rescrub(conn: &mut Connection, generation: &str, scrub: &dyn Fn(&str) -> String) -> rusqlite::Result<bool> {
+    if meta(conn, "scrubbed_with")?.as_deref() == Some(generation) {
+        return Ok(true);
+    }
+    let from: i64 = match (meta(conn, "rescrub_with")?, meta(conn, "rescrub_from")?) {
+        (Some(g), Some(f)) if g == generation => f.parse().unwrap_or(0),
+        _ => 0,
+    };
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT rowid, text FROM msgs WHERE rowid > ?1 ORDER BY rowid LIMIT ?2")?;
+        stmt.query_map(params![from, RESCRUB_ROWS as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .filter_map(Result::ok)
+            .collect()
+    };
+    let tx = conn.transaction()?;
+    for (id, text) in &rows {
+        let clean = scrub(text);
+        if &clean != text {
+            tx.execute("UPDATE msgs SET text = ?1 WHERE rowid = ?2", params![clean, id])?;
+        }
+    }
+    let done = rows.len() < RESCRUB_ROWS;
+    if done {
+        set_meta(&tx, "scrubbed_with", generation)?;
+        tx.execute("DELETE FROM meta WHERE key IN ('rescrub_with', 'rescrub_from')", [])?;
+    } else if let Some((last, _)) = rows.last() {
+        set_meta(&tx, "rescrub_with", generation)?;
+        set_meta(&tx, "rescrub_from", &last.to_string())?;
+    }
+    tx.commit()?;
+    Ok(done)
+}
+
 /// Forget the files no harness lists any more (transcripts removed with their retention).
 fn forget_gone(conn: &mut Connection, listed: &std::collections::HashSet<&str>) -> rusqlite::Result<()> {
     let known: Vec<String> = {
@@ -438,12 +492,14 @@ pub async fn run(node: std::sync::Arc<crate::Node>) {
     }
     loop {
         let files = crate::transcripts::listed_files(&node).await;
+        node.secrets.refresh();
         let scrubber = node.secrets.scrubber();
+        let generation = node.secrets.generation();
         let home = node.home.to_string_lossy().into_owned();
         let index = node.transcript_index.clone();
         let result = tokio::task::spawn_blocking(move || {
             let scrub = |t: &str| scrubber.scrub(t).0.into_owned();
-            index.round(&files, &home, &scrub)
+            index.round(&files, &home, &scrub, &generation)
         })
         .await;
         match result {
@@ -530,7 +586,7 @@ mod tests {
         lines.extend(tool("Bash", "billing logs: all green", "2026-12-01T10:02:00Z"));
         let a = file(dir.path(), "aaaa.jsonl", &lines);
         let b = file(dir.path(), "bbbb.jsonl", &[assistant("Nothing about that here.", "2026-11-01T10:00:00Z")]);
-        assert!(ix.round(&[a.clone(), b.clone()], "", &scrub).unwrap(), "read to the end");
+        assert!(ix.round(&[a.clone(), b.clone()], "", &scrub, "g1").unwrap(), "read to the end");
         assert!(ix.ready());
 
         let hits = found(&ix, "billing");
@@ -550,7 +606,7 @@ mod tests {
         let mut more = lines.clone();
         more.push(assistant("Rolled billing back.", "2026-12-01T11:00:00Z"));
         let a = file(dir.path(), "aaaa.jsonl", &more);
-        ix.round(&[a.clone(), b.clone()], "", &scrub).unwrap();
+        ix.round(&[a.clone(), b.clone()], "", &scrub, "g1").unwrap();
         assert_eq!(found(&ix, "billing").len(), 3);
         assert_eq!(found(&ix, "Rolled").len(), 1);
         // A line still being written waits for its end.
@@ -560,17 +616,47 @@ mod tests {
             .open(&path)
             .and_then(|mut f| std::io::Write::write_all(&mut f, br#"{"type":"assistant","message":{"role":"assi"#))
             .unwrap();
-        ix.round(&[a.clone(), b.clone()], "", &scrub).unwrap();
+        ix.round(&[a.clone(), b.clone()], "", &scrub, "g1").unwrap();
         assert_eq!(found(&ix, "billing").len(), 3);
 
         // A replaced transcript starts again; a removed one is forgotten.
         let a = file(dir.path(), "aaaa.jsonl", &[user("Something else entirely.", "2026-12-02T10:00:00Z")]);
-        ix.round(&[a.clone(), b.clone()], "", &scrub).unwrap();
+        ix.round(&[a.clone(), b.clone()], "", &scrub, "g1").unwrap();
         assert!(found(&ix, "billing").is_empty());
-        ix.round(&[b], "", &scrub).unwrap();
+        ix.round(&[b], "", &scrub, "g1").unwrap();
         assert!(found(&ix, "Something").is_empty());
         assert_eq!(ix.detail()["caughtUp"], true);
         assert!(ix.problems().is_empty());
+    }
+
+    /// A secret delivered after its text was indexed: once the node's secrets change, the stored rows are scrubbed
+    /// again, so the database on disk doesn't keep it either (sc-8150 review).
+    #[test]
+    fn a_secret_delivered_later_is_scrubbed_from_the_stored_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = TranscriptIndex::open(dir.path(), IndexConfig::default());
+        let a =
+            file(dir.path(), "eeee.jsonl", &[user("the deploy key is k3yvalue99 for prod", "2026-12-01T10:00:00Z")]);
+        let none = |t: &str| t.to_string();
+        ix.round(std::slice::from_ref(&a), "", &none, "before").unwrap();
+        let stored = |ix: &TranscriptIndex| -> i64 {
+            let conn = ix.conn.as_ref().unwrap().lock().unwrap();
+            conn.query_row("SELECT COUNT(*) FROM msgs WHERE text LIKE '%k3yvalue99%'", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(stored(&ix), 1, "not a secret yet");
+        // The key is delivered to the node: the next round scrubs what's stored.
+        let knows = |t: &str| t.replace("k3yvalue99", "[redacted]");
+        assert!(ix.round(std::slice::from_ref(&a), "", &knows, "after").unwrap());
+        assert_eq!(stored(&ix), 0, "the database no longer holds it");
+        assert_eq!(ix.search("deploy", 10, 10, &none).unwrap().len(), 1, "the row is still found by its other words");
+        // The same secrets again: nothing more to do.
+        let calls = std::cell::Cell::new(0);
+        let counting = |t: &str| {
+            calls.set(calls.get() + 1);
+            t.to_string()
+        };
+        ix.round(&[a], "", &counting, "after").unwrap();
+        assert_eq!(calls.get(), 0, "the stored rows aren't read again for the same secrets");
     }
 
     #[test]
@@ -582,7 +668,7 @@ mod tests {
             "cccc.jsonl",
             &tool("Bash", "billing logs: all green, key hunter2", "2026-12-01T10:02:00Z"),
         );
-        ix.round(&[a], "", &scrub).unwrap();
+        ix.round(&[a], "", &scrub, "g1").unwrap();
         assert_eq!(found(&ix, "green"), [("cccc".to_string(), "result".to_string())]);
         assert!(found(&ix, "hunter2").is_empty(), "scrubbed like the rest");
     }
@@ -594,7 +680,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ix = TranscriptIndex::open(dir.path(), IndexConfig { max_size_mb: 0, ..Default::default() });
         let a = file(dir.path(), "dddd.jsonl", &[user("hello there", "2026-12-01T10:00:00Z")]);
-        ix.round(&[a], "", &scrub).unwrap();
+        ix.round(&[a], "", &scrub, "g1").unwrap();
         assert!(ix.problems().iter().any(|p| p.contains("over its 0 MB")), "{:?}", ix.problems());
         ix.failed("disk full".into());
         assert!(!ix.ready());

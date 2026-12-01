@@ -835,7 +835,8 @@ Each node keeps a full-text index of its own transcripts (`transcript-index.db` 
 nudge to the recent), the text read as words and "quoted phrases", every one required, never as FTS5's own syntax.
 Indexed: what the person, a peer and the agent said, and the names of the tools it called; what a tool answered only
 with `transcript_index: {tool_output: true}` in node.yaml. Every text is scrubbed of delivered secrets before it's
-stored, and each excerpt again when it's served. An indexer reads what's new every 30 seconds, from where it stopped
+stored, and each excerpt again when it's served; when the node's secrets change, the stored rows are scrubbed again
+with them (50,000 a round), so a secret delivered after its text was indexed doesn't stay on disk either. An indexer reads what's new every 30 seconds, from where it stopped
 in each file (a replaced or shortened file starts again), and forgets the files no harness lists. The node's health
 says when the index is failing, has been behind the transcripts for 15 minutes, or is over `max_size_mb` (2048), and
 its `node.status` reading carries `transcriptIndex: {enabled, caughtUp, sizeBytes, rows, toolOutput}`.
