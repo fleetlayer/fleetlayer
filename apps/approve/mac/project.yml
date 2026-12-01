@@ -26,7 +26,7 @@ targets:
       base:
         PRODUCT_NAME: Fleetlayer Approve
         EXECUTABLE_NAME: fleetlayer-approve
-        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.approve
+        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.approve.mac
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"
