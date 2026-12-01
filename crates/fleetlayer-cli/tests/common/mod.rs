@@ -7,7 +7,16 @@ use std::time::SystemTime;
 /// `cargo test` rebuilds only the binary under test (`fleetlayer`), never the node, the control plane or a plugin,
 /// and an old one fails in strange ways (an old node doesn't know a newer first line). `scripts/on-dev test` builds
 /// them all first; this catches a run that didn't.
+///
+/// Checked once per test binary, then remembered: a test's cleanup (stopping the services it started, in a `Drop`)
+/// calls this too, and a check that failed there while the test was already failing would turn the test's own message
+/// into "panic in a destructor during cleanup".
 pub fn bin_dir(bins: &[&str]) -> PathBuf {
+    static CHECKED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CHECKED.get_or_init(|| check_bin_dir(bins)).clone()
+}
+
+fn check_bin_dir(bins: &[&str]) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_BIN_EXE_fleetlayer")).parent().unwrap().to_path_buf();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let shared =

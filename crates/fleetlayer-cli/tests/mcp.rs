@@ -66,9 +66,12 @@ impl Machine {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
+    /// Start or stop a service. A stop never panics: it runs in `Drop`, where a panic while the test is already
+    /// failing aborts the whole run ("panic in a destructor during cleanup") and hides the test's own message.
     fn service(&self, verb: &str, component: &str) {
-        let out = self.fleetlayer(&["move-receive", "service", verb, component]);
+        let out = self.command("fleetlayer").args(["move-receive", "service", verb, component]).output();
         if verb == "start" {
+            let out = out.unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         }
     }
