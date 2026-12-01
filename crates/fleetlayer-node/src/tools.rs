@@ -116,6 +116,12 @@ pub struct ToolConfig {
     /// tabs open and the cleanup at disconnect no longer sees them.
     #[serde(default)]
     pub close_with: Vec<String>,
+    /// How long, in seconds, a stdio server a caller used outlives that caller's connection (default 600; 0: not at
+    /// all). A connection that ends because a link dropped (a restart of either node or the control plane, a rollout)
+    /// comes back within that time: it takes the same server over, with its browser tabs as they were, instead of a
+    /// new one, and the `on_close` cleanup runs only once nobody has come back by then.
+    #[serde(default = "reattach_default")]
+    pub reattach_secs: u64,
     /// For a stdio MCP server: start it at the caller's first tool call, answering `initialize` and `tools/list` from
     /// what it answered last time (`lazy.rs`), not when the caller connects. Sessions connect at launch whether or not
     /// they'll use the tool. Default true; false starts it on connect.
@@ -277,6 +283,7 @@ const LOST_KEPT: Duration = Duration::from_secs(3600);
 const LOST_PROBLEM: usize = 3;
 
 /// What a browser connection's bridge was started with.
+#[derive(Clone)]
 struct Bridged {
     key: String,
     /// The file the bridge writes once the extension has connected through it.
@@ -580,6 +587,10 @@ pub fn upstream(node: &Node, tool: &ToolConfig) -> Result<crate::mcp_http::Upstr
     Ok(crate::mcp_http::Upstream { url, headers })
 }
 
+fn reattach_default() -> u64 {
+    600
+}
+
 fn yes() -> bool {
     true
 }
@@ -617,6 +628,8 @@ pub struct Connections {
     closing: tokio::sync::watch::Sender<bool>,
     changed: tokio::sync::Notify,
     state: std::sync::Mutex<ConnState>,
+    /// Servers kept for a caller whose connection ended (`reattach_secs`), by tool and caller.
+    parked: std::sync::Mutex<HashMap<(String, String), Kept>>,
 }
 
 #[derive(Default)]
@@ -648,6 +661,7 @@ impl Default for Connections {
             closing: tokio::sync::watch::channel(false).0,
             changed: tokio::sync::Notify::new(),
             state: Default::default(),
+            parked: Default::default(),
         }
     }
 }
@@ -711,6 +725,20 @@ impl Connections {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    fn park(&self, tool: &str, caller: &str, kept: Kept) {
+        self.parked.lock().unwrap_or_else(|e| e.into_inner()).insert((tool.into(), caller.into()), kept);
+    }
+
+    /// The server kept for `caller`, taken: its hold is waiting for the connection that takes it over.
+    fn take_parked(&self, tool: &str, caller: &str) -> Option<Kept> {
+        self.parked.lock().unwrap_or_else(|e| e.into_inner()).remove(&(tool.to_string(), caller.to_string()))
+    }
+
+    /// Stop keeping the server for `caller`: false when a connection took it over meanwhile.
+    fn unpark(&self, tool: &str, caller: &str) -> bool {
+        self.take_parked(tool, caller).is_some()
     }
 
     /// A browser connection found out whether it went through its bridge.
@@ -1173,6 +1201,7 @@ async fn mcp_pipe<R, W, S>(
     stream_id: String,
     mut conn: Conn,
     bridged: Option<Bridged>,
+    park: Option<Park>,
 ) where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -1211,15 +1240,25 @@ async fn mcp_pipe<R, W, S>(
     // Replies to our own cleanup calls go here, not to the caller.
     let (close_tx, mut close_rx) = tokio::sync::mpsc::channel::<Value>(8);
     // And replies to our own evaluations for the focus tool, on a browser that has a bridge.
+    let kept_bridged = bridged.clone();
     let (ready, focus_key, notes_path) = match bridged {
         Some(b) => (Some(b.ready), Some(b.key), Some(b.notes)),
         None => (None, None, None),
     };
     let mut notes = notes_path.clone().map(Notes::new);
-    let (focus, focus_tx) = match focus_key.map(Focus::new) {
-        Some((f, tx)) => (Some(f), Some(tx)),
+    // A server taken over carries on: its focus markers keep counting (the bridge takes each number once).
+    let (park, resumed) = match park {
+        Some(Park { done, resumed }) => (Some(done), resumed),
         None => (None, None),
     };
+    let (focus, focus_tx) = match resumed.as_ref().and_then(|r| r.focus.clone()) {
+        Some((f, tx)) => (Some(f), Some(tx)),
+        None => match focus_key.map(Focus::new) {
+            Some((f, tx)) => (Some(f), Some(tx)),
+            None => (None, None),
+        },
+    };
+    let kept_focus = focus.clone().zip(focus_tx.clone());
     // Judged once, at the server's first tool result that isn't an error: by then it has connected to the browser.
     let mut judge = ready.clone().map(|ready| (ready, node.tool_connections.clone(), tool.clone()));
     let down = tokio::spawn(async move {
@@ -1284,11 +1323,18 @@ async fn mcp_pipe<R, W, S>(
     let mut checks = tokio::task::JoinSet::new();
     // Caller to tool, line by line.
     let mut buf: Vec<u8> = Vec::new();
-    let mut seq = 0u32;
+    let mut seq = resumed.as_ref().map_or(0, |r| r.seq);
+    // Ended by the node stopping: the tabs of a caller that was working stay as they are.
+    let mut stopped = false;
+    // When the caller last made a tool call.
+    let mut last_call: Option<std::time::Instant> = None;
     // Whether the server has run a tool call since it started or last cleaned up. Until then there's nothing to clean
     // up, and a cleanup call would itself start what it means to close: Playwright MCP opens its browser connection,
     // and with it a tab, at its first tool call of any kind.
     let used = conn.used.clone();
+    if resumed.as_ref().is_some_and(|r| r.used) {
+        used.set(true);
+    }
     'read: loop {
         let m = tokio::select! {
             r = tokio::time::timeout(IDLE, ws_rx.next()) => match r {
@@ -1297,6 +1343,7 @@ async fn mcp_pipe<R, W, S>(
             },
             () = conn.stopping() => {
                 tracing::info!(tool = %tool, caller = %caller, "the node is stopping: closing the connection");
+                stopped = true;
                 break;
             }
         };
@@ -1317,7 +1364,11 @@ async fn mcp_pipe<R, W, S>(
             // thing to the gate (which keeps the last) and another to the server.
             let line = format!("{}\n", crate::gate::reencode(&text));
             let mut gated = if config.check_calls { crate::gate::gated(&text, &config.call_targets) } else { None };
-            match inbound(filter.as_ref(), &text, &node_name, &tool) {
+            let inb = inbound(filter.as_ref(), &text, &node_name, &tool);
+            if matches!(inb, Inbound::Forward(Some(_))) {
+                last_call = Some(std::time::Instant::now());
+            }
+            match inb {
                 Inbound::Forward(Some(n)) if config.close_with.contains(&n) => {
                     // The caller is done: close what it opened, the same way as when it disconnects.
                     let made = if used.get() {
@@ -1420,11 +1471,21 @@ async fn mcp_pipe<R, W, S>(
     }
     // Calls still being checked are dropped with the caller: nobody is left to answer.
     checks.abort_all();
+    // A server the caller used is kept for it to come back (its link dropped), with its tabs: the hold cleans up if
+    // nobody does (`reattach_secs`). The node stopping leaves the tabs as they are.
+    let parking = park.is_some() && config.reattach_secs > 0 && used.get() && !stopped;
+    // A node stopping (an update, a restart) leaves the tabs of a caller in the middle of something (a form half
+    // filled): only the person can finish it now. One that has been idle a while is cleaned up as usual.
+    let mid_task = stopped && last_call.is_some_and(|t| t.elapsed() < LEAVE_TABS_WITHIN);
     // Clean up after the session (close its browser tabs) before the server stops.
     // One call at a time, each waiting for its reply: an MCP server may run calls concurrently, and cleanup calls that
     // race each other leave things behind.
     let mut w = stdin.lock().await;
-    if used.get() && !config.on_close.is_empty() {
+    if mid_task && used.get() && !config.on_close.is_empty() {
+        tracing::info!(tool = %tool, caller = %caller, "the node is stopping mid-task: the session's tabs are left open");
+    } else if parking {
+        tracing::info!(tool = %tool, caller = %caller, "the connection ended: its server is kept for it to come back");
+    } else if used.get() && !config.on_close.is_empty() {
         let (made, finished) = cleanup(&mut *w, &mut close_rx, &config.on_close, &mut seq).await;
         if finished {
             tracing::info!(tool = %tool, caller = %caller, calls = made, "cleaned up after the session");
@@ -1434,21 +1495,34 @@ async fn mcp_pipe<R, W, S>(
                 "the cleanup after the session didn't finish: it may have left something open");
         }
     }
+    if let Some(done) = park {
+        let _ = done.send(if parking {
+            Parting::Park(Resumed { used: true, seq, focus: kept_focus, bridged: kept_bridged })
+        } else {
+            Parting::End
+        });
+    }
     drop(conn);
     let _ = w.shutdown().await;
     drop(w);
     drop(stdin);
     let _ = tokio::time::timeout(DRAIN, down).await;
     // After the server's last output: a first result that arrives while the connection ends is still judged by it.
-    if let Some(ready) = &ready {
-        let _ = std::fs::remove_file(ready);
-    }
-    if let Some(notes) = &notes_path {
-        let _ = std::fs::remove_file(notes);
+    // A kept server's bridge goes on: its hold removes these when it ends.
+    if !parking {
+        if let Some(ready) = &ready {
+            let _ = std::fs::remove_file(ready);
+        }
+        if let Some(notes) = &notes_path {
+            let _ = std::fs::remove_file(notes);
+        }
     }
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_secs(2), sender).await;
 }
+
+/// How recently a caller must have made a tool call for a stopping node to leave its tabs open.
+const LEAVE_TABS_WITHIN: Duration = Duration::from_secs(600);
 
 /// Run the `on_close` calls one at a time, each waiting for its reply. Answers how many were made, and whether the
 /// cleanup finished: every call answered, and each repeated call stopped by an error (nothing left to close) rather
@@ -1492,6 +1566,225 @@ async fn cleanup<W: AsyncWrite + Unpin>(
     (made, finished)
 }
 
+// ---------------------------------------------------------------- a server that outlives its connection
+//
+// A stdio server a caller used is held by a task of its own, between the server and the connection's pipe
+// (`mcp_pipe`). When the connection ends because its link dropped (a node or the control plane restarting, a rollout),
+// the hold keeps the server, and with it the caller's browser tabs, for `reattach_secs`: the caller's next connection
+// takes it over, the hold answering its `initialize` with what the server answered first, so the server never sees a
+// second one. Nobody back by then: the hold runs the `on_close` cleanup and stops the server, as the connection would
+// have. A connection that cleaned up after itself (`close_with`), or never used the server, ends it at once.
+
+/// What a connection that ended tells its server's hold.
+enum Parting {
+    /// Keep the server for the caller to come back.
+    Park(Resumed),
+    /// Stop it.
+    End,
+}
+
+/// What a connection that takes a kept server over carries on with.
+struct Resumed {
+    used: bool,
+    seq: u32,
+    focus: Option<(Arc<Focus>, tokio::sync::mpsc::Sender<Value>)>,
+    bridged: Option<Bridged>,
+}
+
+/// A connection's link to the hold of its server.
+struct Park {
+    done: tokio::sync::oneshot::Sender<Parting>,
+    resumed: Option<Resumed>,
+}
+
+/// A server kept for a caller (`Connections::parked`).
+struct Kept {
+    attach: tokio::sync::mpsc::Sender<Attach>,
+    resumed: Resumed,
+}
+
+/// A connection taking a kept server over: the hold's end of its pipe, and how it says what to do when it ends.
+struct Attach {
+    side: tokio::io::DuplexStream,
+    done: tokio::sync::oneshot::Receiver<Parting>,
+}
+
+/// Put a hold between a stdio server and the connection's pipe: the pipe's ends for `mcp_pipe`, and its `Park`.
+fn hold<R, W>(
+    node: Arc<Node>,
+    config: ToolConfig,
+    caller: String,
+    proc_out: R,
+    proc_in: W,
+) -> (tokio::io::ReadHalf<tokio::io::DuplexStream>, tokio::io::WriteHalf<tokio::io::DuplexStream>, Park)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (pipe, side) = tokio::io::duplex(1 << 16);
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(run_hold(node, config, caller, proc_out, proc_in, side, done_rx));
+    let (r, w) = tokio::io::split(pipe);
+    (r, w, Park { done: done_tx, resumed: None })
+}
+
+fn is_close_reply(line: &str) -> Option<Value> {
+    if !line.contains("fleetlayer-close-") {
+        return None;
+    }
+    let v: Value = serde_json::from_str(line).ok()?;
+    v["id"].as_str().is_some_and(|id| id.starts_with("fleetlayer-close-")).then_some(v)
+}
+
+async fn run_hold<R, W>(
+    node: Arc<Node>,
+    config: ToolConfig,
+    caller: String,
+    proc_out: R,
+    mut proc_in: W,
+    first: tokio::io::DuplexStream,
+    first_done: tokio::sync::oneshot::Receiver<Parting>,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let tool = config.name.clone();
+    let mut out = BufReader::new(proc_out).lines();
+    // What the server answered the first `initialize`: a connection that takes it over gets the same answer.
+    let mut init_answer: Option<Value> = None;
+    let (attach_tx, mut attach_rx) = tokio::sync::mpsc::channel::<Attach>(1);
+    let mut next = Some((first, first_done, false));
+    let mut bridged: Option<Bridged> = None;
+    while let Some((conn, done, reattached)) = next.take() {
+        let (cr, mut cw) = tokio::io::split(conn);
+        let mut conn_lines = BufReader::new(cr).lines();
+        let mut init_id: Option<Value> = None;
+        // Both ways, while the connection lasts. True when the server ended.
+        let server_ended = loop {
+            tokio::select! {
+                l = out.next_line() => match l {
+                    Ok(Some(line)) => {
+                        if init_answer.is_none()
+                            && let Some(id) = &init_id
+                            && let Ok(v) = serde_json::from_str::<Value>(&line)
+                            && v.get("id") == Some(id)
+                            && v.get("result").is_some()
+                        {
+                            init_answer = Some(v["result"].clone());
+                        }
+                        let _ = cw.write_all(format!("{line}\n").as_bytes()).await;
+                        let _ = cw.flush().await;
+                    }
+                    _ => break true,
+                },
+                l = conn_lines.next_line() => match l {
+                    Ok(Some(line)) => {
+                        let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                        match v["method"].as_str() {
+                            Some("initialize") if reattached && init_answer.is_some() => {
+                                let reply = serde_json::json!({"jsonrpc": "2.0", "id": v["id"], "result": init_answer});
+                                let _ = cw.write_all(format!("{reply}\n").as_bytes()).await;
+                                let _ = cw.flush().await;
+                                continue;
+                            }
+                            Some("notifications/initialized") if reattached => continue,
+                            Some("initialize") => init_id = Some(v["id"].clone()),
+                            _ => {}
+                        }
+                        if proc_in.write_all(format!("{line}\n").as_bytes()).await.is_err() || proc_in.flush().await.is_err() {
+                            break true;
+                        }
+                    }
+                    _ => break false,
+                },
+            }
+        };
+        drop(cw);
+        drop(conn_lines);
+        if server_ended {
+            break;
+        }
+        let resumed = match tokio::time::timeout(Duration::from_secs(60), done).await {
+            Ok(Ok(Parting::Park(r))) => r,
+            _ => break,
+        };
+        bridged = resumed.bridged.clone();
+        let (used, seq) = (resumed.used, resumed.seq);
+        // Counted while it's kept, and the node's stop waits for its cleanup.
+        let mut keep = node.tool_connections.open(&tool, &caller);
+        keep.used.set(used);
+        node.tool_connections.park(&tool, &caller, Kept { attach: attach_tx.clone(), resumed });
+        tracing::info!(tool = %tool, caller = %caller, secs = config.reattach_secs,
+            "the connection ended: keeping its server for the caller to come back");
+        let deadline = tokio::time::sleep(Duration::from_secs(config.reattach_secs));
+        tokio::pin!(deadline);
+        // Once taken over (by `take_parked`), its attach is on the way: only that ends the wait.
+        let mut taken = false;
+        let attached = loop {
+            tokio::select! {
+                a = attach_rx.recv() => break a,
+                l = out.next_line() => match l {
+                    Ok(Some(_)) => {}
+                    _ => {
+                        node.tool_connections.unpark(&tool, &caller);
+                        break None;
+                    }
+                },
+                () = &mut deadline, if !taken => {
+                    if node.tool_connections.unpark(&tool, &caller) {
+                        break None;
+                    }
+                    taken = true;
+                }
+                () = keep.stopping(), if !taken => {
+                    if node.tool_connections.unpark(&tool, &caller) {
+                        break None;
+                    }
+                    taken = true;
+                }
+            }
+        };
+        if let Some(a) = attached {
+            tracing::info!(tool = %tool, caller = %caller, "the caller came back: it takes its server over");
+            drop(keep);
+            next = Some((a.side, a.done, true));
+            continue;
+        }
+        // Nobody came back: clean up after the caller, reading the replies from the server.
+        if used && !config.on_close.is_empty() {
+            let (close_tx, mut close_rx) = tokio::sync::mpsc::channel::<Value>(8);
+            let mut seq = seq;
+            let pump = async {
+                while let Ok(Some(line)) = out.next_line().await {
+                    if let Some(v) = is_close_reply(&line) {
+                        let _ = close_tx.send(v).await;
+                    }
+                }
+            };
+            let clean = cleanup(&mut proc_in, &mut close_rx, &config.on_close, &mut seq);
+            tokio::select! {
+                (made, finished) = clean => {
+                    if finished {
+                        tracing::info!(tool = %tool, caller = %caller, calls = made, "nobody came back: cleaned up after the session");
+                    } else {
+                        keep.unfinished();
+                        tracing::warn!(tool = %tool, caller = %caller, calls = made,
+                            "the cleanup after the session didn't finish: it may have left something open");
+                    }
+                }
+                () = pump => {}
+            }
+        }
+        drop(keep);
+        break;
+    }
+    if let Some(b) = bridged {
+        let _ = std::fs::remove_file(&b.ready);
+        let _ = std::fs::remove_file(&b.notes);
+    }
+    let _ = proc_in.shutdown().await;
+}
+
 // ---------------------------------------------------------------- serving a tool this node shares
 
 /// The control plane asks this node to start a tool for a caller.
@@ -1519,10 +1812,35 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
         let (caller, stream_id) = (req.caller.clone(), req.stream_id.clone());
         let conn = node.tool_connections.open(&tool.name, &caller);
         tokio::spawn(async move {
-            mcp_pipe(r, w, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn, None).await;
+            mcp_pipe(r, w, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn, None, None).await;
             tracing::info!(tool = %tool.name, caller = %caller, "tool connection closed");
         });
         return Ok(serde_json::json!({}));
+    }
+    // The caller came back within `reattach_secs`: it takes its kept server over, tabs and all.
+    if tool.reattach_secs > 0
+        && let Some(kept) = node.tool_connections.take_parked(&tool.name, &req.caller)
+    {
+        let (pipe, side) = tokio::io::duplex(1 << 16);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        if kept.attach.send(Attach { side, done: done_rx }).await.is_ok() {
+            let ws =
+                connect_stream(&node, &req.stream_id, "serve").await.map_err(|e| RpcError::refused(e.to_string()))?;
+            tracing::info!(tool = %tool.name, caller = %req.caller, stream = %&req.stream_id[..8],
+                "tool connection opened (its kept server)");
+            let (r, w) = tokio::io::split(pipe);
+            let (caller, stream_id) = (req.caller.clone(), req.stream_id.clone());
+            let conn = node.tool_connections.open(&tool.name, &caller);
+            let bridged = kept.resumed.bridged.clone();
+            let park = Park { done: done_tx, resumed: Some(kept.resumed) };
+            tokio::spawn(async move {
+                mcp_pipe(r, w, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn, bridged, Some(park))
+                    .await;
+                tracing::info!(tool = %tool.name, caller = %caller, "tool connection closed");
+            });
+            return Ok(serde_json::json!({}));
+        }
+        // Its server stopped meanwhile: a new one, as for any connection.
     }
     let args: Vec<String> = substitute(&tool.args, &name, &req.caller);
     let mut env = tool.env.clone();
@@ -1589,7 +1907,12 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
     let (caller, stream_id) = (req.caller.clone(), req.stream_id.clone());
     let conn = node.tool_connections.open(&tool.name, &caller);
     tokio::spawn(async move {
-        mcp_pipe(stdout, stdin, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn, focus).await;
+        if tool.reattach_secs > 0 {
+            let (r, w, park) = hold(node.clone(), tool.clone(), caller.clone(), stdout, stdin);
+            mcp_pipe(r, w, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn, focus, Some(park)).await;
+        } else {
+            mcp_pipe(stdout, stdin, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn, focus, None).await;
+        }
         tracing::info!(tool = %tool.name, caller = %caller, "tool connection closed");
     });
     Ok(serde_json::json!({}))
@@ -1759,6 +2082,7 @@ mod tests {
             networks: vec![],
             on_close: vec![],
             close_with: vec![],
+            reattach_secs: 600,
             lazy: true,
             cwd: None,
         };
@@ -1978,6 +2302,7 @@ mod liveness_tests {
             else
               printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"### Result\\n\\"%s:%s\\"\\n### Ran Playwright code\\nawait page.evaluate(%s:pending);"}]}}\n' "$id" "$m" "$FOCUS" "$m"
             fi ;;
+          *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"fake"}}}\n' "$id" ;;
           *tools/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"browser_navigate"}]}}\n' "$id" ;;
           *browser_wait_for*) printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"### Error\\nError: Target page, context or browser has been closed"}]}}\n' "$id" ;;
           *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}\n' "$id" ;;
@@ -2036,7 +2361,8 @@ mod liveness_tests {
             let notes = dir.path().join("notes");
             let focus = focus.map(|key| Bridged { key: key.to_string(), ready, notes: notes.clone() });
             let (caller_name, stream) = ("ci@agents".to_string(), "s".repeat(8));
-            let task = tokio::spawn(mcp_pipe(stdout, stdin, ws_near, config, node, caller_name, stream, conn, focus));
+            let task =
+                tokio::spawn(mcp_pipe(stdout, stdin, ws_near, config, node, caller_name, stream, conn, focus, None));
             Fake { caller, task, child, conns, log, notes, _dir: dir }
         }
 
@@ -2068,6 +2394,116 @@ mod liveness_tests {
             let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
             std::fs::read_to_string(&self.log).unwrap()
         }
+    }
+
+    /// A server the caller used outlives its connection when the link drops: the caller's next connection takes it
+    /// over (the server sees one `initialize`, its tabs stay), and once nobody comes back in time it's cleaned up and
+    /// stopped (sc-8459).
+    #[tokio::test]
+    async fn a_dropped_connection_comes_back_to_its_server_and_a_lost_one_is_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server.log");
+        std::fs::write(&log, "").unwrap();
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", FAKE_SERVER])
+            .env("LOG", &log)
+            .env("FOCUS", "pending")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let config: ToolConfig = serde_json::from_value(serde_json::json!({
+            "name": "browser", "command": "x", "reattach_secs": 2,
+            "on_close": [{"name": "browser_tabs", "arguments": {"action": "close", "index": 0}, "repeat": 50}],
+        }))
+        .unwrap();
+        let node = Node::for_test(dir.path());
+        let caller = "ci@agents".to_string();
+        let connect = || async {
+            let (near, far) = duplex(1 << 16);
+            let ws = WebSocketStream::from_raw_socket(near, Role::Server, None).await;
+            let client = WebSocketStream::from_raw_socket(far, Role::Client, None).await;
+            (ws, client)
+        };
+        async fn send(c: &mut WebSocketStream<tokio::io::DuplexStream>, line: &str) {
+            c.send(Message::Binary(format!("{line}\n").into_bytes().into())).await.unwrap();
+        }
+        async fn reply(c: &mut WebSocketStream<tokio::io::DuplexStream>) -> Value {
+            loop {
+                let m = tokio::time::timeout(Duration::from_secs(10), c.next()).await.unwrap().unwrap().unwrap();
+                if let Message::Binary(b) = m
+                    && !b.is_empty()
+                {
+                    return serde_json::from_slice(&b).unwrap();
+                }
+            }
+        }
+        const INIT: &str =
+            r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
+
+        // The first connection initializes and uses the browser, then its link drops.
+        let (r, w, park) = hold(node.clone(), config.clone(), caller.clone(), stdout, stdin);
+        let (ws, mut client) = connect().await;
+        let conn = node.tool_connections.open("browser", &caller);
+        let first = tokio::spawn(mcp_pipe(
+            r,
+            w,
+            ws,
+            config.clone(),
+            node.clone(),
+            caller.clone(),
+            "s".repeat(8),
+            conn,
+            None,
+            Some(park),
+        ));
+        send(&mut client, INIT).await;
+        assert_eq!(reply(&mut client).await["result"]["serverInfo"]["name"], "fake");
+        send(&mut client, NAVIGATE).await;
+        assert_eq!(reply(&mut client).await["id"], 2);
+        client.send(Message::Binary(Vec::new().into())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), first).await.unwrap().unwrap();
+        assert!(!std::fs::read_to_string(&log).unwrap().contains("fleetlayer-close-"), "kept, not cleaned up");
+
+        // It comes back: the same server, its initialize answered by the hold.
+        let kept = node.tool_connections.take_parked("browser", &caller).expect("kept for the caller");
+        let (pipe, side) = duplex(1 << 16);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        kept.attach.send(Attach { side, done: done_rx }).await.unwrap();
+        let (r, w) = tokio::io::split(pipe);
+        let (ws, mut client) = connect().await;
+        let conn = node.tool_connections.open("browser", &caller);
+        let park = Park { done: done_tx, resumed: Some(kept.resumed) };
+        let second = tokio::spawn(mcp_pipe(
+            r,
+            w,
+            ws,
+            config.clone(),
+            node.clone(),
+            caller.clone(),
+            "t".repeat(8),
+            conn,
+            None,
+            Some(park),
+        ));
+        send(&mut client, &INIT.replace(r#""id":0"#, r#""id":7"#)).await;
+        let again = reply(&mut client).await;
+        assert_eq!((again["id"].as_i64(), again["result"]["serverInfo"]["name"].as_str()), (Some(7), Some("fake")));
+        send(&mut client, NAVIGATE).await;
+        assert_eq!(reply(&mut client).await["id"], 2);
+        let seen = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(seen.matches(r#""method":"initialize""#).count(), 1, "the server is initialized once: {seen}");
+        assert_eq!(seen.matches("browser_navigate").count(), 2, "both calls reached the same server: {seen}");
+
+        // It leaves for good: after reattach_secs the hold cleans up after it and stops the server.
+        client.send(Message::Binary(Vec::new().into())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), second).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(20), child.wait()).await.unwrap().unwrap();
+        let seen = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(seen.matches("fleetlayer-close-").count(), 1, "cleaned up once nobody came back: {seen}");
+        assert!(node.tool_connections.take_parked("browser", &caller).is_none());
     }
 
     const LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
@@ -2341,8 +2777,10 @@ mod liveness_tests {
         assert!(!f.leave().await.contains("browser_navigate"));
     }
 
+    /// A node stopping (an update) closes its connections at once, and leaves the tabs of a caller in the middle of
+    /// something: a form half filled is the person's to finish now (sc-8459).
     #[tokio::test]
-    async fn a_stopping_node_cleans_up_live_connections_first() {
+    async fn a_stopping_node_closes_live_connections_and_leaves_a_working_callers_tabs() {
         let mut f = Fake::start().await;
         f.send(NAVIGATE).await;
         assert_eq!(f.reply().await["id"], 2);
@@ -2351,7 +2789,7 @@ mod liveness_tests {
         assert_eq!(conns.readings(&tools)[0]["data"]["used"], 1);
         assert_eq!(conns.close_all(Duration::from_secs(10)).await, 0, "every connection closed in time");
         let log = f.finish().await;
-        assert_eq!(log.matches("fleetlayer-close-").count(), 1, "{log}");
+        assert_eq!(log.matches("fleetlayer-close-").count(), 0, "a working caller's tabs stay: {log}");
         assert_eq!(conns.readings(&tools)[0]["data"]["open"], 0);
     }
 

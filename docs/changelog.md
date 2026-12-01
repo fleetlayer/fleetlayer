@@ -52,6 +52,10 @@ Most releases need only the installer or a node's own update. These need more, o
   control plane's `/healthz` and `/version` and the dashboard's `/version` answer it, and `fleetlayer fleet --json`
   gives each node's `commit`. Every push to main also leaves the macOS tarball a release would have as a workflow
   artifact, for a fleet that follows main. ([Releases and updates](releasing.md#which-build-is-running))
+- **A restart no longer closes an agent's tab in your browser mid-task.** When a session's link to the shared browser
+  drops (a rollout, the control plane or a node restarting), the laptop keeps its Playwright server and tabs for ten
+  minutes (`reattach_secs`), and the session's next call picks up the same tabs. Tabs close only once it hasn't come
+  back. The laptop's own node restarting leaves a working session's tabs open. ([Browser](guides/browser.md))
 
 ## v0.4.25 (1 December 2026)
 

@@ -1659,3 +1659,9 @@ managers, machines that sleep.
 - **Where the knowledge lives now:** `docs/events.md` (People: mentions and shares) on the exact-name rule. To do:
   `acl test` could apply the people channel's rule itself, or say a case on `channel:people` is decided by more than the
   policy.
+- **Rollouts and the shared browser.** Restarting the control plane or an agent's node used to end every agent's
+  browser connection, and the laptop then closed their tabs, losing a form an agent was filling in. Solved: the laptop
+  keeps a session's Playwright server for `reattach_secs` (10 minutes) after its connection ends and hands it back to
+  the session's next connection, tabs and all; the laptop's own node restarting leaves a working session's tabs open.
+  For people rolling out often (a fleet that follows main): roll out while agents aren't mid-form, or expect them to
+  pick up where they were. Written: `docs/guides/browser.md` ("Leftover tabs"); to write: a line in the upgrade guide.
