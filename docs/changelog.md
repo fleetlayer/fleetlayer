@@ -23,6 +23,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.22 (1 December 2026)
+
 - **Talk to pi from the phone or a page, and answer its dialogs from anywhere.** A person's message goes into a pi
   session through pi's own API, as their own message, with pictures attached as images, steered into the turn when
   pi is working, without touching what's being typed in its terminal. The dialogs pi's extensions show (a choice, a
