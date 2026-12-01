@@ -38,8 +38,7 @@ to anyone: email hello@fleetlayer.ai. Android coming soon.
 
 ## Safe enough to leave running
 
-Give each agent only what its job needs. Your agent can set the rules up for you, and you can turn off any of
-them.
+Give each agent only what its job needs. Your agent can set the rules up for you, and every rule is optional.
 
 - **Keep an agent that reads email away from the others' rights.** Run it as its own Unix user. What it passes on
   arrives marked as outside data. https://fleetlayer.ai/docs/guides/untrusted-input/
