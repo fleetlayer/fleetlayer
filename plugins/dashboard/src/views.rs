@@ -24,6 +24,40 @@ pub fn esc(s: &str) -> String {
     o
 }
 
+/// A request's detail with several lines (a proposed change's diff and text), as HTML: line for line in a box that
+/// scrolls (`.detail-block`), with the added and removed lines of a diff's hunks marked. Only inside a hunk (from an
+/// `@@` line to the next empty line), so a list's "- item" elsewhere isn't shown as removed.
+pub fn detail_block(d: &str) -> String {
+    let mut out = String::from("<pre class=\"detail-block\">");
+    let mut in_hunk = false;
+    for line in d.lines() {
+        if line.starts_with("@@") {
+            in_hunk = true;
+        } else if line.is_empty() {
+            in_hunk = false;
+        }
+        let class = match line.chars().next() {
+            Some('+') if in_hunk => Some("add"),
+            Some('-') if in_hunk => Some("del"),
+            _ => None,
+        };
+        match class {
+            Some(c) => out.push_str(&format!("<span class=\"{c}\">{}</span>", esc(line))),
+            None => {
+                out.push_str(&esc(line));
+                out.push('\n');
+            }
+        }
+    }
+    out.push_str("</pre>");
+    out
+}
+
+/// One line of detail as `one` makes it; several in a [`detail_block`].
+fn short_or_block(d: &str, one: impl Fn(&str) -> String) -> String {
+    if d.trim_end().contains('\n') { detail_block(d) } else { one(d) }
+}
+
 fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
@@ -367,10 +401,10 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         for a in &approvals {
             let _ = write!(
                 o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
+                r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
                 tile("key", "warn"),
                 ask_title(a),
-                esc(a.detail.as_deref().unwrap_or("")),
+                short_or_block(a.detail.as_deref().unwrap_or(""), esc),
                 esc(&ago(a.created_at, now)),
                 approval_buttons(&a.id, &a.verb, a.strong, c),
             );
@@ -862,10 +896,10 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
     for a in &pending {
         let _ = write!(
             o,
-            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}{}</p></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
             tile("key", "warn"),
             ask_title(a),
-            esc(&sentence(a.detail.as_deref().unwrap_or(""))),
+            short_or_block(a.detail.as_deref().unwrap_or(""), |d| esc(&sentence(d))),
             a.expires_at.map(|e| format!(" Expires {}.", esc(&until(e, now)))).unwrap_or_default(),
             esc(&ago(a.created_at, now)),
             approval_buttons(&a.id, &a.verb, a.strong, c),
@@ -1101,6 +1135,21 @@ pub fn graph(s: &Snapshot, _c: &Ctx) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A multi-line detail keeps its lines; only a diff hunk's + and - lines are marked, never a list's "- item".
+    #[test]
+    fn a_detail_block_keeps_lines_and_marks_only_the_diff() {
+        let d = "FROM FLEETLAYER: x\n\nTHE CHANGE:\n--- a\n+++ b\n@@ -1 +1 @@\n-Old <b>\n+New\n context\n\nTHE NEW TEXT:\n- a rule\n";
+        let h = detail_block(d);
+        assert!(h.starts_with("<pre class=\"detail-block\">"));
+        assert!(
+            h.contains("<span class=\"del\">-Old &lt;b&gt;</span><span class=\"add\">+New</span> context\n"),
+            "{h}"
+        );
+        assert!(h.contains("--- a\n+++ b\n"), "headers before the hunk aren't marked: {h}");
+        assert!(h.contains("THE NEW TEXT:\n- a rule\n"), "a list item isn't a removal: {h}");
+        assert_eq!(short_or_block("one line", esc), "one line");
+    }
 
     fn ctx() -> Ctx<'static> {
         Ctx {

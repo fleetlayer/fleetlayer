@@ -102,6 +102,35 @@ fn duration(ms: i64) -> String {
     }
 }
 
+/// A request's detail with several lines (a proposed change's diff and text), as HTML: line for line in a box that
+/// scrolls (`.detail-block`), with the added and removed lines of a diff's hunks marked. Only inside a hunk (from an
+/// `@@` line to the next empty line), so a list's "- item" elsewhere isn't shown as removed.
+pub fn detail_block(d: &str) -> String {
+    let mut out = String::from("<pre class=\"detail-block\">");
+    let mut in_hunk = false;
+    for line in d.lines() {
+        if line.starts_with("@@") {
+            in_hunk = true;
+        } else if line.is_empty() {
+            in_hunk = false;
+        }
+        let class = match line.chars().next() {
+            Some('+') if in_hunk => Some("add"),
+            Some('-') if in_hunk => Some("del"),
+            _ => None,
+        };
+        match class {
+            Some(c) => out.push_str(&format!("<span class=\"{c}\">{}</span>", esc(line))),
+            None => {
+                out.push_str(&esc(line));
+                out.push('\n');
+            }
+        }
+    }
+    out.push_str("</pre>");
+    out
+}
+
 /// The request's lines, for the page.
 fn describe(v: &Value) -> String {
     let field = |k: &str| v[k].as_str().map(esc).unwrap_or_default();
@@ -110,7 +139,11 @@ fn describe(v: &Value) -> String {
         .filter(|h| *h > 0)
         .map(|h| format!("<tr><th>For</th><td>{}</td></tr>", duration(h)))
         .unwrap_or_default();
-    let detail = v["detail"].as_str().map(|d| format!("<p class=\"why\">{}</p>", esc(d))).unwrap_or_default();
+    // A detail of several lines (a proposed change's diff and text) as written, line for line; one line as a sentence.
+    let detail = v["detail"]
+        .as_str()
+        .map(|d| if d.trim_end().contains('\n') { detail_block(d) } else { format!("<p class=\"why\">{}</p>", esc(d)) })
+        .unwrap_or_default();
     // An enrolment: the device's key, to compare with what the device itself shows.
     let key = &v["approverKey"];
     let detail = if key.is_object() {

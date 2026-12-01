@@ -894,12 +894,18 @@ hour after a version was set. Nothing is sent before an admin has set instructio
 to the asking node (`everyone` and `node:<it>`, listed even when empty), each with the version it last changed in.
 `link/instructions_propose` `{caller, part, text, why, base?}` → `{proposal, approval, part, base}`: a session proposes
 the whole new text of `everyone` or its own node's part, written against `base` (the part's current version when left
-out; another is refused at once). One whose messages are outside data (the policy's `untrusted:`) is refused unless a
+out; another is refused at once). The caller is checked as a start's is (no `@`, `:`, control or hidden characters, at most 128 bytes), the text may
+hold no hidden characters (`plain::is_hidden`, a lone carriage return, U+2028 or U+2029), and `why` is one line of
+plain text of at most 500 characters. One that reads outside data (the policy's `untrusted:`, a subscription or watch
+targeting it, a channel's fallback naming it, or a start made by a subscription's event) is refused unless a
 person allowed it (`fleetlayer-control instructions proposers allow`). It files a strong approval request (verb `set`,
 target `instructions:<part>#<proposal>`, for once) whose detail the control plane builds from the stored texts; the
 server's loop applies an approval by one of the tenant's admins as the next version (none if the part changed since
 `base`: `stale`), and tells the proposer each outcome (applied, refused, stale, lapsed after 7 days, withdrawn when its
-newer proposal for the part replaced it). Ten a day per session, twenty pending per tenant.
+newer proposal for the part replaced it, only while its request waited). Ten a day per session, twenty a day per
+node, twenty pending per tenant. Checking the part's version and writing the next one happen in one transaction.
+The request's `detailBy` is `fleetlayer`: everything in it is the control plane's, except the one line after "THE
+AGENT'S REASON", which apps show as the agent's words.
 
 `fleetlayer transcript <session> --agent <agentId>` (`agentId` in a read: hex digits, or a UUID for a Codex subagent's thread) reads a subagent's transcript,
 and a session ID the node no longer lists (a UUID; never other text) is read from the harness plugins that know it,

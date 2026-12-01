@@ -75,8 +75,27 @@ pub fn compose(parts: &[(String, String)], node: &str) -> Option<String> {
 /// Set (`Some`) or clear (`None`) one part, as a new version. Answers the version, or None when nothing changed.
 pub async fn set(db: &Db, tenant: &str, part: &str, text: Option<&str>, by: &str) -> anyhow::Result<Option<i64>> {
     check_part(part).map_err(anyhow::Error::msg)?;
+    // IMMEDIATE: the read of the current text and the write happen with no other writer between them.
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let v = write_part(&mut tx, tenant, part, text, by).await?;
+    tx.commit().await?;
+    Ok(v)
+}
+
+/// [`set`]'s work inside a transaction the caller holds (with `BEGIN IMMEDIATE`), so it can check more in the same one.
+pub async fn write_part(
+    tx: &mut sqlx::SqliteConnection,
+    tenant: &str,
+    part: &str,
+    text: Option<&str>,
+    by: &str,
+) -> anyhow::Result<Option<i64>> {
     let text = text.map(str::trim_end).filter(|t| !t.trim().is_empty());
-    let current = parts(db, tenant).await?;
+    let rows = sqlx::query("SELECT part, text FROM instruction_parts WHERE tenant = ?")
+        .bind(tenant)
+        .fetch_all(&mut *tx)
+        .await?;
+    let current: Vec<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     let old = current.iter().find(|(p, _)| p == part).map(|(_, t)| t.as_str());
     if old == text {
         return Ok(None);
@@ -91,7 +110,6 @@ pub async fn set(db: &Db, tenant: &str, part: &str, text: Option<&str>, by: &str
             MAX_BYTES / 1024
         );
     }
-    let mut tx = db.begin().await?;
     let v: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) + 1 FROM instruction_versions WHERE tenant = ?")
         .bind(tenant)
         .fetch_one(&mut *tx)
@@ -125,8 +143,31 @@ pub async fn set(db: &Db, tenant: &str, part: &str, text: Option<&str>, by: &str
                 .await?;
         }
     }
-    tx.commit().await?;
     Ok(Some(v))
+}
+
+/// Characters in `text` that change how it reads without showing themselves (`plain::is_hidden`: tags, bidi overrides,
+/// zero-widths, control characters), a carriage return not followed by a newline, and line or paragraph separators:
+/// each as `line N: U+XXXX`. Instructions every agent obeys must read the same to the person as to the agents.
+pub fn hidden_chars(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut line = 1;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let bad = match c {
+            '\n' => {
+                line += 1;
+                false
+            }
+            '\r' => chars.peek() != Some(&'\n'),
+            '\u{2028}' | '\u{2029}' => true,
+            c => fleetlayer_protocol::plain::is_hidden(c),
+        };
+        if bad {
+            out.push(format!("line {line}: U+{:04X}", c as u32));
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -369,6 +410,11 @@ mod tests {
         assert_eq!(compose(&parts, "home").unwrap(), "Be brief.");
         assert_eq!(compose(&parts[1..], "home"), None);
         assert_eq!(approx_tokens("abcde"), 2);
+        assert!(hidden_chars("Plain text.\r\nWith CRLF and\ttabs.\n").is_empty());
+        assert_eq!(
+            hidden_chars("ok\nbad\u{E0041}\u{202E}\rx\u{2028}"),
+            ["line 2: U+E0041", "line 2: U+202E", "line 2: U+000D", "line 2: U+2028"]
+        );
     }
 
     #[tokio::test]

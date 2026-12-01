@@ -101,6 +101,11 @@ pub struct Request {
     pub hold_ms: i64,
     pub created_at: i64,
     pub status: String,
+    /// Who wrote `detail`: None for the agent that asked (its own words); `fleetlayer` when the control plane built it
+    /// from what it stored (a proposal's diff and text). Apps title the detail by it. Not signed: it changes how the
+    /// text is labelled, never what's approved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail_by: Option<String>,
 }
 
 /// The bytes a device signs to decide `r`. Every field on a line of its own, each a length and the value, so no value
@@ -442,7 +447,8 @@ async fn touch(db: &Db, tenant: &str, id: &str) {
 /// One request as devices see it, or None.
 pub async fn request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<Request>> {
     let row = sqlx::query(
-        "SELECT id, subject, verb, target, detail, hold_ms, created_at, status FROM approvals WHERE tenant = ? AND id = ?",
+        "SELECT id, subject, verb, target, detail, hold_ms, created_at, status, detail_by FROM approvals
+         WHERE tenant = ? AND id = ?",
     )
     .bind(tenant)
     .bind(id)
@@ -457,6 +463,7 @@ pub async fn request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<R
         hold_ms: r.get(5),
         created_at: r.get(6),
         status: r.get(7),
+        detail_by: r.get(8),
     }))
 }
 
@@ -569,6 +576,7 @@ mod tests {
             hold_ms: 0,
             created_at: 1_700_000_000_000,
             status: "pending".into(),
+            detail_by: None,
         }
     }
 
@@ -609,6 +617,7 @@ mod tests {
             hold_ms: 0,
             created_at: 1_796_000_000_000,
             status: "pending".into(),
+            detail_by: None,
         };
         let b = decision_bytes(&r, true).unwrap();
         assert_eq!(

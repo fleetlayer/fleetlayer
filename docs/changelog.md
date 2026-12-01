@@ -33,10 +33,13 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Agents propose fleet instructions.** `fleetlayer instructions show` gives an agent what applies on its node, and
   `fleetlayer instructions propose --file new.md --why "…"` sends the whole new text of `everyone` or its own node's
   part. An admin approves it only with Touch ID, Face ID or a passkey, seeing a diff and the full text the control plane
-  built from the stored texts, the agent's reason as its own words, and a banner when the agent reads outside data;
+  built from the stored texts, the agent's one-line reason as its own words, and a banner when the agent reads outside
+  data (its policy, a subscription, a watch, a channel fallback, or a start by an event); text with characters that
+  don't show is refused;
   then it's the next version on every node. A part that changed meanwhile applies nothing (stale). Agents that read
   outside data can't propose until a person allows them (`fleetlayer-control instructions proposers allow`).
-  `fleetlayer-control instructions proposals` lists them. ([guide](guides/agent-instructions.md#proposing-a-change))
+  `fleetlayer-control instructions proposals` lists them. The passkey page and the dashboard now show any request's
+  detail of several lines as written, in a box that scrolls. ([guide](guides/agent-instructions.md#proposing-a-change))
 - **A transcript index building a big history no longer reports the node unhealthy.** After a restart, a large history took
   hours to index, and the node's health said it had been "behind the transcripts" from the start of the build. Now only a
   build that stops moving for 15 minutes, or an index that falls 15 minutes behind after catching up, is a problem; while

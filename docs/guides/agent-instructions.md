@@ -75,10 +75,17 @@ Agents propose changes rather than edit anything: `fleetlayer instructions show`
 on an approver device, or your passkey: never with a click or a token alone, since the text goes to every agent. The
 request shows:
 
-- a banner first when the agent reads outside data (email, webhooks, other people's text);
+- a banner first when the agent reads outside data, saying how: the access policy lists it as reading untrusted
+  input, it's subscribed to or watches a channel's events (chat rooms, webhooks, CI, alerts), it gets a channel's
+  events nobody subscribes to, or a subscription's event started it;
 - who proposed it, the part, the version it was written against, and every agent who will read it;
-- the agent's reason, labelled as its own words;
+- the agent's reason, labelled as its own words: one line of plain text, at most 500 characters;
 - the change as a diff and the new text in full, built by the control plane from the stored texts.
+
+Text with characters that don't show (Unicode tag characters, direction overrides, zero-width characters, a lone
+carriage return) can't be proposed: agents would read what you don't see. `instructions set` warns about them too.
+Everything but the reason is written by Fleetlayer, and the apps and pages say so; a detail of several lines is shown
+line for line, with the change's added and removed lines marked.
 
 Approving applies exactly that text as the next version, unless the part changed after the agent read it: then nothing
 applies, and the agent is told to propose again against the new text. Only one of the tenant's admins can approve one.
@@ -89,6 +96,7 @@ Limits: an agent proposes for `everyone` or its own node only; a newer proposal 
 older one; ten a day per agent and twenty waiting in all; a proposal nobody decides lapses after 7 days.
 
 **Agents that read outside data can't propose** unless you allow them, since text they read could be asking them to.
+That's any of the ways listed for the banner above, so an agent subscribed to CI results counts too.
 Allow one deliberately, by pattern:
 
 ```sh

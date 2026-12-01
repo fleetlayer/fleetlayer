@@ -27,3 +27,6 @@ CREATE TABLE instruction_proposers (
     at INTEGER NOT NULL,
     PRIMARY KEY (tenant, pattern)
 );
+-- Who wrote a request's detail: NULL for the agent that asked (its own words), `fleetlayer` for one the control plane
+-- built from what it stored (a proposal's diff and text), which the apps show as such.
+ALTER TABLE approvals ADD COLUMN detail_by TEXT;

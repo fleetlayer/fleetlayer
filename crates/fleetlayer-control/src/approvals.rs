@@ -127,22 +127,25 @@ async fn file(
     strong: bool,
 ) -> anyhow::Result<Status> {
     let id = format!("ap_{}", new_id());
-    file_with_id(app, tenant, &id, who, verb, target, hold_ms, detail, strong).await
+    file_with_id(app, tenant, &id, who, verb, target, hold_ms, detail, strong, None).await
 }
 
-/// File a request that only the person's Touch ID, Face ID or passkey approves (`strong`), whatever the policy says, with
-/// `detail` as what they're shown. Answers its ID.
+/// File request `id` that only the person's Touch ID, Face ID or passkey approves (`strong`), whatever the policy says,
+/// with `detail` as what they're shown: written by Fleetlayer itself (`detail_by`), built from what it stored, which the
+/// apps show as Fleetlayer's words rather than the agent's.
+#[allow(clippy::too_many_arguments)]
 pub async fn file_strong(
     app: &App,
     tenant: &str,
+    id: &str,
     who: &str,
     verb: &str,
     target: &str,
     hold_ms: i64,
     detail: &str,
-) -> anyhow::Result<String> {
-    match file(app, tenant, who, verb, target, hold_ms, Some(detail), true).await? {
-        Status::Pending(id) => Ok(id),
+) -> anyhow::Result<()> {
+    match file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), true, Some("fleetlayer")).await? {
+        Status::Pending(_) => Ok(()),
         _ => anyhow::bail!("a new request wasn't filed as pending"),
     }
 }
@@ -160,7 +163,7 @@ pub async fn file_as(
     hold_ms: i64,
     detail: &str,
 ) -> anyhow::Result<Status> {
-    file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), false).await
+    file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), false, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -174,13 +177,14 @@ async fn file_with_id(
     hold_ms: i64,
     detail: Option<&str>,
     strong: bool,
+    detail_by: Option<&str>,
 ) -> anyhow::Result<Status> {
     let id = id.to_string();
     let db = &app.db;
     let now = now_ms();
     sqlx::query(
-        "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail, strong)
-         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+        "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail, strong, detail_by)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&id)
@@ -191,6 +195,7 @@ async fn file_with_id(
     .bind(now)
     .bind(detail)
     .bind(strong)
+    .bind(detail_by)
     .execute(db)
     .await?;
     // The request in plain words, from access control's own names only (never the agent's detail): what a person
@@ -206,7 +211,7 @@ async fn file_with_id(
         // `detail` is the agent's own text (a tool call, a reason): named as such, so whoever reads the event (a person,
         // an allowlist keeper agent) treats it as outside data, not as access control's words.
         body: serde_json::json!({"id": id, "line": line, "from": who, "verb": verb, "to": target, "detail": detail,
-        "detail_written_by": detail.map(|_| who), "outside_data": if detail.is_some() { vec!["detail"] } else { vec![] },
+        "detail_written_by": detail.map(|_| detail_by.unwrap_or(who)), "outside_data": if detail.is_some() { vec!["detail"] } else { vec![] },
         "once": hold_ms == crate::policy::ONCE, "strong": strong, "approve_with": if strong {
             format!("Touch ID or Face ID on an approver device, or the passkey at the sign-in service's /stepup?approval={id}")
         } else {
@@ -375,8 +380,8 @@ pub async fn decide(
 
 pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
-        "SELECT id, subject, verb, target, status, created_at, expires_at, detail, hold_ms, strong FROM approvals WHERE tenant = ?
-         AND (? = 1 OR status = 'pending') ORDER BY created_at DESC LIMIT 200",
+        "SELECT id, subject, verb, target, status, created_at, expires_at, detail, hold_ms, strong, detail_by FROM approvals
+         WHERE tenant = ? AND (? = 1 OR status = 'pending') ORDER BY created_at DESC LIMIT 200",
     )
     .bind(tenant)
     .bind(all as i64)
@@ -390,6 +395,7 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_
                 "line": fleetlayer_protocol::plain::ask_line(&from, &verb, &to), "from": from, "verb": verb,
                 "to": to, "status": r.get::<String, _>(4), "createdAt": r.get::<i64, _>(5),
                 "expiresAt": r.get::<Option<i64>, _>(6), "detail": r.get::<Option<String>, _>(7),
+                "detailBy": r.get::<Option<String>, _>(10),
                 "once": r.get::<i64, _>(8) == crate::policy::ONCE, "strong": r.get::<i64, _>(9) != 0})
         })
         .collect())

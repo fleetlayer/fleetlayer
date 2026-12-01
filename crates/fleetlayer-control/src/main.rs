@@ -1805,6 +1805,14 @@ async fn main() -> anyhow::Result<()> {
                         "{} is empty: to remove the part, use clear",
                         file.display()
                     );
+                    let hidden = instructions::hidden_chars(&text);
+                    if !hidden.is_empty() {
+                        eprintln!(
+                            "Warning: the text has characters that don't show ({}). Agents read them; a person \
+                             reading it doesn't see them. Remove them unless you meant them.",
+                            hidden.join(", ")
+                        );
+                    }
                     match instructions::set(&db, &t.id, &part, Some(&text), &cli.actor).await? {
                         Some(v) => println!(
                             "Version {v}: {part} is {} bytes (about {} tokens). Nodes online get it within seconds.",

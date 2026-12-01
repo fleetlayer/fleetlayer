@@ -229,3 +229,15 @@ main.wrap { padding-top: var(--space-lg); padding-bottom: var(--space-xl); }
   .spinner, .btn.is-loading::after { animation: spin 1.6s linear infinite !important; }
   .skeleton { animation: none !important; }
 }
+
+/* A request's detail with several lines (a proposed change's diff and text): line for line as written, in a box that
+   scrolls, with a diff's added and removed lines marked. */
+.detail-block {
+  margin: var(--space-xs) 0 0; padding: var(--space-xs); max-height: 22rem; overflow: auto;
+  background: var(--color-surface-2); color: var(--color-ink-2); border-radius: var(--radius-md);
+  font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+  text-align: left;
+}
+.detail-block .add, .detail-block .del { display: block; }
+.detail-block .add { background: var(--color-ok-soft); color: var(--color-ok); }
+.detail-block .del { background: var(--color-bad-soft); color: var(--color-bad); }

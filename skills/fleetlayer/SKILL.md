@@ -601,12 +601,13 @@ fleetlayer instructions propose --file new.md --why "Agents keep pushing to main
 fleetlayer instructions propose --part node:<this node> --file node.md --why "…"
 ```
 
-Write the whole part as it should read (start from `show`'s text), and say why in a line the person can judge. A person
+Write the whole part as it should read (start from `show`'s text), in plain text, and say why in one line of at most
+500 characters that the person can judge. A person
 approves it with Touch ID, Face ID or their passkey, and you're told what came of it: applied (with its version),
 refused, stale (the part changed meanwhile: read it again and propose against the new text), or lapsed after 7 days.
-A newer proposal of yours for the same part replaces your older one; ten a day at most. If your messages are outside
-data (you read email, webhooks or other people's text), you can't propose unless a person has allowed it: say so to
-your person instead.
+A newer proposal of yours for the same part replaces your older one; ten a day at most. If you read outside data
+(the policy says so, you're subscribed to or watch a channel's events, or an event started you), you can't propose
+unless a person has allowed it: the refusal says why; tell your person what you'd change instead.
 
 ## When `fleetlayer` doesn't answer
 

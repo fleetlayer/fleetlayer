@@ -174,7 +174,7 @@ ASN.1 DER, in base64.
 | Call | What it does |
 |---|---|
 | `GET /v1/approvals` | Pending requests (newest first) |
-| `GET /v1/approvals/<id>` | One request, `{request: {id, from, verb, to, detail, holdMs, createdAt, status}, line}` |
+| `GET /v1/approvals/<id>` | One request, `{request: {id, from, verb, to, detail, holdMs, createdAt, status, detailBy?}, line}`; `detailBy: "fleetlayer"` when the control plane wrote the detail (a proposed instructions change), so it isn't titled as the agent's words |
 | `POST /v1/approvals/<id>` `{approve}` | Decide it, signed |
 | `POST /v1/approver_keys` `{name, signKey, readKey}` | Enrol a key, with the device's own device token (phone or Mac app) |
 | `GET /v1/approver_keys`, `DELETE /v1/approver_keys/<id>` | List and remove keys |
