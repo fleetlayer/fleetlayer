@@ -20,6 +20,7 @@ mod presence;
 mod relocate;
 mod run;
 mod secrets;
+mod secretspec;
 #[cfg(test)]
 mod skill_check;
 #[cfg(test)]
@@ -59,6 +60,10 @@ enum Command {
     /// its identity, keys and data: stop it here, copy it sealed and checked, start it there, point everything at it,
     /// then remove the copy here. `--dry-run` prints the plan. docs/guides/moving.md.
     Move(relocate::MoveArgs),
+    /// secretspec's provider endpoint for `fleetlayer://` (Secret Provider Protocol 1, on stdin and stdout): secretspec
+    /// runs it as `<executable> provider` (`fleetlayer secrets secretspec-install` registers it).
+    #[command(hide = true)]
+    Provider,
     /// The destination's half of `fleetlayer move`, run over SSH.
     #[command(name = "move-receive", hide = true)]
     MoveReceive {
@@ -1802,6 +1807,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let Command::Move(a) = cli.command else { unreachable!() };
             return relocate::run(a).await;
         }
+        Command::Provider => {
+            let socket = cli.socket.clone().unwrap_or_else(default_socket);
+            std::process::exit(secretspec::provider(socket).await?);
+        }
         _ => {}
     }
     if let Command::Secrets { command } = &cli.command
@@ -1876,7 +1885,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         json: cli.json,
     };
     match cli.command {
-        Command::Up(_) | Command::Down | Command::Services { .. } | Command::Move(_) | Command::MoveReceive { .. } => {
+        Command::Up(_)
+        | Command::Down
+        | Command::Services { .. }
+        | Command::Move(_)
+        | Command::MoveReceive { .. }
+        | Command::Provider => {
             unreachable!("handled before connecting")
         }
         Command::Status => {

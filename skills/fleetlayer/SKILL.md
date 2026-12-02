@@ -556,7 +556,10 @@ send a secret's value, and never decode a redacted one. "not delivered to this n
 it: tell your person which reference you need and why (`fleetlayer secrets grants` shows who has what). An item
 granted "ask each time" isn't on your machine: run `fleetlayer secrets run --why "<what this run does and why>" --
 <command>`, which asks your person once for everything the run needs and waits for their answer (the
-`fleetlayer-1password` skill has the details). The node also
+`fleetlayer-1password` skill has the details). A project with a `secretspec.toml` that routes secrets to
+`fleetlayer://` takes them through secretspec instead: `secretspec run --reason "<why>" -- <command>` (the reason is
+the why the person sees for an ask-each-time item), and `fleetlayer secrets check` says which declared secrets your
+role can't get and who has them. The node also
 redacts delivered secrets from your messages and summaries; if it does, it raises an alert to rotate that secret, so
 say so to your person too.
 

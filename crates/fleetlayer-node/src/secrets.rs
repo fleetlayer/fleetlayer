@@ -22,6 +22,11 @@ use tokio::sync::mpsc;
 
 use crate::Node;
 
+/// How long a value a run got for itself stays redacted from what the node sends.
+pub const ASKED_FOR: Duration = Duration::from_secs(24 * 3600);
+/// At most this many such values at once (the oldest go first).
+const ASKED_MAX: usize = 500;
+
 /// How long a redaction keeps the node's health failing.
 const LEAK_HOLD: Duration = Duration::from_secs(24 * 3600);
 
@@ -44,6 +49,9 @@ pub struct Secrets {
     /// Secrets removed from this node (`sync::forget_all`), still redacted until the node restarts: its sessions saw
     /// them. Kept in memory only.
     forgotten: Mutex<Vec<Secret>>,
+    /// Secrets a run got without delivery (asked each time, read from a store per run), redacted for [`ASKED_FOR`]
+    /// after: a session saw them. Kept in memory only, so a restart forgets them.
+    asked: Mutex<Vec<(Secret, std::time::Instant)>>,
     /// What the registry holds now, by reference, and the files that couldn't be read.
     loaded: Mutex<(Vec<String>, Vec<String>)>,
     leaks: Mutex<BTreeMap<String, Leak>>,
@@ -59,6 +67,7 @@ impl Secrets {
             current: RwLock::new(Arc::new(Scrubber::default())),
             stamp: Mutex::new(vec![]),
             forgotten: Mutex::new(vec![]),
+            asked: Mutex::new(vec![]),
             loaded: Mutex::new((vec![], vec![])),
             leaks: Mutex::new(BTreeMap::new()),
             alerts: tx,
@@ -81,6 +90,10 @@ impl Secrets {
         }
         let refs: Vec<String> = secrets.iter().map(|s| s.reference.clone()).collect();
         secrets.extend(self.forgotten.lock().map(|f| f.clone()).unwrap_or_default());
+        if let Ok(mut asked) = self.asked.lock() {
+            asked.retain(|(_, at)| at.elapsed() < ASKED_FOR);
+            secrets.extend(asked.iter().map(|(s, _)| s.clone()));
+        }
         let scrubber = Arc::new(Scrubber::new(&secrets));
         if !scrubber.too_short().is_empty() {
             tracing::warn!(refs = ?scrubber.too_short(), "secrets too short to redact (under {} characters)",
@@ -100,11 +113,30 @@ impl Secrets {
     /// Read the registry again if it changed. Answers whether it did.
     pub fn refresh(&self) -> bool {
         let now = registry::stamp(&self.home);
-        if self.stamp.lock().map(|s| *s == now).unwrap_or(false) {
+        let expired = self.asked.lock().is_ok_and(|a| a.iter().any(|(_, at)| at.elapsed() >= ASKED_FOR));
+        if !expired && self.stamp.lock().map(|s| *s == now).unwrap_or(false) {
             return false;
         }
         self.reload();
         true
+    }
+
+    /// Redact values a run got for itself (not delivered: asked each time, or read from a store) for [`ASKED_FOR`].
+    /// Values too short to redact are skipped by the scrubber as usual.
+    pub fn remember(&self, secrets: Vec<Secret>) {
+        if secrets.is_empty() {
+            return;
+        }
+        if let Ok(mut asked) = self.asked.lock() {
+            let now = std::time::Instant::now();
+            for s in secrets {
+                asked.retain(|(o, _)| o != &s);
+                asked.push((s, now));
+            }
+            let over = asked.len().saturating_sub(ASKED_MAX);
+            asked.drain(..over);
+        }
+        self.reload();
     }
 
     /// Keep redacting what the registry holds now after it's removed.

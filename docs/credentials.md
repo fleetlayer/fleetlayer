@@ -112,6 +112,10 @@ command's output comes back with every delivered secret redacted (`--no-masking`
 references) as a reading. `fleetlayer secrets forget` removes everything delivered to this node; the next delivery
 puts it back.
 
+A project that declares its secrets in a [secretspec](https://github.com/cachix/secretspec) `secretspec.toml` can
+take them from Fleetlayer too: `fleetlayer://` is a secretspec provider answering from the same grants, ask-each-time
+items included ([secretspec with Fleetlayer](guides/secretspec.md)).
+
 ### Scrubbing what leaves a node
 
 The node knows exactly which secrets it delivered, so it removes exact matches, with no

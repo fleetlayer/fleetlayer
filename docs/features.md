@@ -60,6 +60,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Access rules, approvals and a tamper-evident audit log](access-control.md)
 - [Agents that read strangers' text, kept in a Unix user of their own](guides/untrusted-input.md)
 - [Secrets per role from 1Password, scrubbed from what leaves a machine](credentials.md)
+- [A secretspec provider: projects declare their secrets, Fleetlayer supplies them](guides/secretspec.md)
 - [Network access per role, with approvals for new hosts (Linux)](guides/egress.md)
 - [An admin role that's off until you start a timed window](guides/admin-window.md)
 - [One passkey sign-in for your services, with single sign-on and teams](guides/sign-in.md)

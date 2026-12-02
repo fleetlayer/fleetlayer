@@ -1785,3 +1785,14 @@ managers, machines that sleep.
   (sc-8689) tiers the kinds, and the owner marks the box's kind down before deleting it (`lease kind down`), which
   needs no node on the box. A reachability probe was rejected: a deleted box's address can come back as someone
   else's machine.
+- **secretspec's provider protocol is strict, on purpose.** Writing an out-of-tree provider for secretspec 0.21 (the
+  Secret Provider Protocol, version 1): every request carries `_meta.deadline_unix_ms` (clamped to 300 s), request
+  IDs must strictly increase, unknown members in `params` are errors, a miss is `{"status": "missing"}` while a refusal
+  is an error (never a miss: a fallback provider would quietly cover it), and errors carry only a stable `kind`, never
+  backend text. Approval that outlasts the deadline answers `interaction_required` with an opaque interaction ID; the
+  host never retries by itself. The provider is found through a claim file (`<scheme>.secretspec.json` in
+  `providers.d`) naming an absolute executable, run as `<executable> provider` with a trimmed environment (list extra
+  variables in the claim). It refuses a claim, binary or any folder above them that a group or the world can write
+  (found testing with secretspec 0.21.1: a umask of 002 makes both). Solved by `fleetlayer provider` and `fleetlayer
+  secrets secretspec-install`, which writes the claim 0644 and names unsafe folders. Written:
+  `docs/guides/secretspec.md`; to write: a guide for moving a repo from `op run` scripts to secretspec.

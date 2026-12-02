@@ -56,6 +56,20 @@ pub enum SecretsCommand {
     },
     /// What's delivered to this node, by reference (never values), and which source brought it.
     List,
+    /// The secrets a checkout's secretspec.toml declares for Fleetlayer (its `fleetlayer://` providers), and whether
+    /// this node's role can get each: delivered, asks each time, or not granted (with who is granted it). Exits 1 when
+    /// any isn't granted.
+    Check {
+        /// The manifest (default: secretspec.toml here or in a folder above).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// The profile (default: $SECRETSPEC_PROFILE, else `default`).
+        #[arg(long, env = "SECRETSPEC_PROFILE")]
+        profile: Option<String>,
+    },
+    /// Register Fleetlayer as secretspec's `fleetlayer://` provider for this user: a claim in secretspec's
+    /// providers.d naming this `fleetlayer` binary.
+    SecretspecInstall,
     /// Who may read what: every secrets source's grants (role, nodes, references, read or read-write), from the
     /// readings of every node this one may read.
     Grants,
@@ -221,6 +235,8 @@ pub async fn run(cmd: SecretsCommand, socket: &Path) -> anyhow::Result<i32> {
             Ok(0)
         }
         SecretsCommand::Unpin { bundle } => unpin(&home(), bundle.as_deref()),
+        SecretsCommand::SecretspecInstall => crate::secretspec::install(),
+        SecretsCommand::Check { file, profile } => crate::secretspec::check(socket, file, profile).await,
         SecretsCommand::Grants | SecretsCommand::Forget => unreachable!("asks the node"),
     }
 }
@@ -316,23 +332,107 @@ fn ask_sources(readings: &serde_json::Value, node: &str) -> BTreeMap<String, Str
     out
 }
 
-/// Ask the 1Password source for 'ask each time' references, once for the whole run, and wait for the person.
-async fn ask_values(ask: &Ask<'_>, refs: &[String], command: &[String]) -> anyhow::Result<BTreeMap<String, String>> {
+/// The node's name and which 1Password source grants it each 'ask each time' reference: `{reference: source node}`.
+pub async fn ask_grants(peer: &fleetlayer_plugin::Peer) -> anyhow::Result<(String, BTreeMap<String, String>)> {
     use serde_json::{Value, json};
-    let stream = tokio::net::UnixStream::connect(ask.socket).await.map_err(|e| {
-        anyhow::anyhow!(
-            "{} {} delivered here; asking for them needs the node, which isn't reachable at {} ({e})",
-            refs.join(", "),
-            if refs.len() == 1 { "isn't" } else { "aren't" },
-            ask.socket.display()
-        )
-    })?;
-    let (r, w) = stream.into_split();
-    let (peer, _task) = fleetlayer_plugin::connect(r, w, std::sync::Arc::new(crate::NoRequests));
     let status: Value = peer.request("node/status", &json!({})).await?;
     let node = status["node"].as_str().unwrap_or_default().to_string();
     let grants: Value = peer.request("node/readings", &json!({"kinds": ["secrets.grants"]})).await?;
     let sources = ask_sources(&grants["readings"], &node);
+    Ok((node, sources))
+}
+
+/// What one ask to a 1Password source came to.
+pub enum Revealed {
+    /// The person approved: the values, by reference.
+    Values(BTreeMap<String, String>),
+    /// Waiting for the person, on this approval request.
+    Waiting(String),
+}
+
+/// Ask a 1Password source once for 'ask each time' references (one approval for the set). The person's answer comes
+/// back sealed to this node's key and is opened here; nothing is kept.
+pub async fn reveal_once(
+    peer: &fleetlayer_plugin::Peer,
+    socket: &Path,
+    source: &str,
+    refs: &[String],
+    why: &str,
+    command: &[String],
+    cwd: Option<String>,
+) -> anyhow::Result<Revealed> {
+    use serde_json::{Value, json};
+    let tools = socket.with_extension("tools.sock");
+    let target = format!("1password@{source}");
+    let args = json!({"refs": refs, "set": reference_set(refs), "why": why, "command": command, "cwd": cwd});
+    let r = crate::tool_once(
+        &tools,
+        &target,
+        Some(why),
+        "tools/call",
+        json!({"name": "reveal", "arguments": args}),
+        std::time::Duration::from_secs(180),
+    )
+    .await?;
+    let text = r["content"][0]["text"].as_str().unwrap_or_default().to_string();
+    if r["isError"] == true {
+        if text.contains("haven't answered yet") {
+            let id = text.split("(request ").nth(1).and_then(|t| t.split(')').next()).unwrap_or("?");
+            return Ok(Revealed::Waiting(id.to_string()));
+        }
+        anyhow::bail!("{target} refused: {text}");
+    }
+    let answer: Value = serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("{target} answered: {text}"))?;
+    let sealed = answer["sealed"].as_str().ok_or_else(|| anyhow::anyhow!("{target} answered: {text}"))?;
+    let opened: Value = peer.request("node/secrets_open", &json!({"sealed": sealed})).await?;
+    let content = opened["items"][0]["content"].as_str().unwrap_or_default();
+    let body: Value = serde_json::from_str(content).map_err(|e| anyhow::anyhow!("{target}'s answer: {e}"))?;
+    let mut out = BTreeMap::new();
+    for s in body["secrets"].as_array().into_iter().flatten() {
+        if let (Some(r), Some(v)) = (s["ref"].as_str(), s["value"].as_str())
+            && refs.iter().any(|x| x == r)
+        {
+            out.insert(r.to_string(), v.to_string());
+        }
+    }
+    let missing: Vec<&String> = refs.iter().filter(|r| !out.contains_key(*r)).collect();
+    if !missing.is_empty() {
+        anyhow::bail!("{target} didn't send {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    Ok(Revealed::Values(out))
+}
+
+/// Have the node redact values it got for one run (asked each time, so not in the registry) from everything it sends
+/// out, for a day, in memory only: a value a session pastes into a message later is caught like a delivered one.
+pub async fn remember(peer: &fleetlayer_plugin::Peer, values: &BTreeMap<String, String>) {
+    use serde_json::json;
+    let secrets: Vec<serde_json::Value> = values.iter().map(|(r, v)| json!({"ref": r, "value": v})).collect();
+    if let Err(e) = peer.request::<_, serde_json::Value>("node/secrets_remember", &json!({"secrets": secrets})).await {
+        eprintln!("fleetlayer: the node won't redact this run's asked secrets from what it sends later ({e})");
+    }
+}
+
+/// Connect to the node's socket for the secrets calls.
+pub async fn node_peer(
+    socket: &Path,
+    what: &str,
+) -> anyhow::Result<(fleetlayer_plugin::Peer, tokio::task::JoinHandle<()>)> {
+    let stream = tokio::net::UnixStream::connect(socket)
+        .await
+        .map_err(|e| anyhow::anyhow!("{what} needs the node, which isn't reachable at {} ({e})", socket.display()))?;
+    let (r, w) = stream.into_split();
+    Ok(fleetlayer_plugin::connect(r, w, std::sync::Arc::new(crate::NoRequests)))
+}
+
+/// Ask the 1Password source for 'ask each time' references, once for the whole run, and wait for the person.
+async fn ask_values(ask: &Ask<'_>, refs: &[String], command: &[String]) -> anyhow::Result<BTreeMap<String, String>> {
+    let what = format!(
+        "{} {} delivered here; asking for them",
+        refs.join(", "),
+        if refs.len() == 1 { "isn't" } else { "aren't" }
+    );
+    let (peer, _task) = node_peer(ask.socket, &what).await?;
+    let (_, sources) = ask_grants(&peer).await?;
     let mut by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut ungranted = vec![];
     for r in refs {
@@ -357,60 +457,34 @@ async fn ask_values(ask: &Ask<'_>, refs: &[String], command: &[String]) -> anyho
         );
     };
     let cwd = std::env::current_dir().ok().map(|d| d.display().to_string());
-    let tools = ask.socket.with_extension("tools.sock");
     let started = std::time::Instant::now();
     let mut out = BTreeMap::new();
     for (source, refs) in by_source {
-        let target = format!("1password@{source}");
-        let args = json!({"refs": refs, "set": reference_set(&refs), "why": why, "command": command, "cwd": cwd});
         let mut told = false;
-        let result = loop {
-            let r = crate::tool_once(
-                &tools,
-                &target,
-                Some(why),
-                "tools/call",
-                json!({"name": "reveal", "arguments": args}),
-                std::time::Duration::from_secs(180),
-            )
-            .await?;
-            let text = r["content"][0]["text"].as_str().unwrap_or_default().to_string();
-            if r["isError"] != true {
-                break text;
+        loop {
+            match reveal_once(&peer, ask.socket, &source, &refs, why, command, cwd.clone()).await? {
+                Revealed::Values(v) => {
+                    out.extend(v);
+                    break;
+                }
+                Revealed::Waiting(id) => {
+                    if started.elapsed() >= ask.wait {
+                        anyhow::bail!("1password@{source}: your person hasn't answered request {id} yet");
+                    }
+                    if !told {
+                        eprintln!(
+                            "fleetlayer: waiting for your person to approve request {id} ({} secret(s) for this run); \
+                             they can answer on their phone, on their Mac or in the dashboard",
+                            refs.len()
+                        );
+                        told = true;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
             }
-            let waiting = text.contains("haven't answered yet");
-            if !waiting || started.elapsed() >= ask.wait {
-                anyhow::bail!("{target} refused: {text}");
-            }
-            if !told {
-                let id = text.split("(request ").nth(1).and_then(|t| t.split(')').next()).unwrap_or("?");
-                eprintln!(
-                    "fleetlayer: waiting for your person to approve request {id} ({} secret(s) for this run); they can \
-                     answer on their phone, on their Mac or in the dashboard",
-                    refs.len()
-                );
-                told = true;
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        };
-        let answer: Value =
-            serde_json::from_str(&result).map_err(|_| anyhow::anyhow!("{target} answered: {result}"))?;
-        let sealed = answer["sealed"].as_str().ok_or_else(|| anyhow::anyhow!("{target} answered: {result}"))?;
-        let opened: Value = peer.request("node/secrets_open", &json!({"sealed": sealed})).await?;
-        let content = opened["items"][0]["content"].as_str().unwrap_or_default();
-        let body: Value = serde_json::from_str(content).map_err(|e| anyhow::anyhow!("{target}'s answer: {e}"))?;
-        for s in body["secrets"].as_array().into_iter().flatten() {
-            if let (Some(r), Some(v)) = (s["ref"].as_str(), s["value"].as_str())
-                && refs.iter().any(|x| x == r)
-            {
-                out.insert(r.to_string(), v.to_string());
-            }
-        }
-        let missing: Vec<&String> = refs.iter().filter(|r| !out.contains_key(*r)).collect();
-        if !missing.is_empty() {
-            anyhow::bail!("{target} didn't send {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
         }
     }
+    remember(&peer, &out).await;
     Ok(out)
 }
 

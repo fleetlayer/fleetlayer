@@ -344,6 +344,20 @@ impl Local {
                     .map_err(|e| RpcError::refused(format!("opening it with this node's key: {e}")))?;
                 answer(&json!({"items": items}))
             }
+            // Values a run of this Unix user got without delivery (asked each time): redacted from what the node sends
+            // for a day. Any process of the user could do worse than add redactions, so this gives nothing new.
+            "node/secrets_remember" => {
+                let secrets: Vec<fleetlayer_secrets::Secret> = p
+                    .get("secrets")
+                    .and_then(|s| serde_json::from_value(s.clone()).ok())
+                    .ok_or_else(|| RpcError::invalid_params("secrets: [{ref, value}]"))?;
+                if secrets.len() > 100 {
+                    return Err(RpcError::invalid_params("at most 100 secrets at once"));
+                }
+                let n = secrets.len();
+                node.secrets.remember(secrets);
+                answer(&json!({"remembered": n, "forSecs": crate::secrets::ASKED_FOR.as_secs()}))
+            }
             "node/secrets_forget" => match crate::sync::forget_all(node).await {
                 Ok(n) => answer(&json!({"forgotten": n})),
                 Err(e) => Err(RpcError::refused(e.to_string())),

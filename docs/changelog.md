@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fleetlayer as a secretspec provider.** A project's `secretspec.toml` can route secrets to `fleetlayer://`
+  (secretspec 0.21+): `fleetlayer secrets secretspec-install` registers it, and secretspec then reads the secrets
+  delivered to the machine's role, and asks the person for "ask each time" ones with secretspec's `--reason` as the
+  why. `fleetlayer secrets check` lists what a manifest needs that this role can't get. Values got by asking, here and
+  in `fleetlayer secrets run`, are now redacted from everything the node sends for a day, not only from the run's
+  output. ([guide](guides/secretspec.md))
 - **The favicon is centred, with rounded corners,** on the site and the dashboard (its grid sat a pixel off to the right on a square tile).
 - **Lease pools: own machines first, a rented box only as overflow.** `pools:` in the leases settings groups kinds by
   tier, and a pool's name is taken like a kind's (`fleetlayer lease run build -- …`): a lease waits in every
