@@ -135,7 +135,7 @@ control:
 plugins:
   - name: claude-auth-manager
     command: fleetlayer-claude-auth-manager
-    grants: [sync.publish, reading.publish]
+    grants: [sync.publish, reading.publish, reading.subscribe]   # subscribe: the machines' Codex readings
     config:
       role: hub
       targets: [laptop, server]                    # the nodes that get the tokens
