@@ -893,4 +893,37 @@
       load();
     });
   }
+  // ---------------------------------------------------------------- history and restoring a version
+
+  const historyHref = document.body.dataset.history;
+  if (historyHref) {
+    const end = document.querySelector(".appbar-end");
+    const a = el("a", "btn btn-ghost btn-sm history-link");
+    a.href = historyHref;
+    a.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></svg><span class="live-label">History</span>';
+    a.setAttribute("aria-label", "This page's history");
+    end?.insertBefore(a, end.querySelector("form"));
+  }
+
+  const restoreButton = document.getElementById("restore");
+  if (restoreButton) {
+    const note = document.getElementById("restore-note");
+    restoreButton.addEventListener("click", async () => {
+      restoreButton.disabled = true;
+      try {
+        const res = await fetch(restoreButton.dataset.restore, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "x-pages-edit": restoreButton.dataset.editToken },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `The service answered ${res.status}.`);
+        location.href = location.pathname.replace(/[^/]+\/$/, "");
+      } catch (e) {
+        note.textContent = e.message;
+        note.classList.add("is-error");
+        restoreButton.disabled = false;
+      }
+    });
+  }
 })();

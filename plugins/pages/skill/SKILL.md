@@ -78,6 +78,9 @@ attributes, nothing from other sites; its own files by relative path; a `<title>
 Edit the files in the folder. The link stays the same and an open page shows the change by itself. A new round that
 should be kept beside the old one gets a new folder (a new date or name).
 
+Every version is kept by the pages service (the page's **History**), so the person can see what you changed and go
+back. You don't need to keep copies yourself; write the page as it should be now.
+
 ## Sharing a page with a person
 
 Pages are private to the people who may read the space. To show one page to someone in the fleet (a teammate), share

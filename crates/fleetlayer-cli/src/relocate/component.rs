@@ -189,10 +189,9 @@ fn declared(command: &str, config: &Value) -> Declared {
         "fleetlayer-pages" => {
             d.files.extend(strs(&config["login_file"]));
             d.files.extend(strs(&config["signin"]["secret_file"]));
-            // Page chats (their history and the delegate token they speak with) and shared pages' links.
-            if !config["control"].is_null() || !config["public"].is_null() {
-                d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/pages"));
-            }
+            // Every page's history, page chats (their history and the delegate token they speak with) and shared
+            // pages' links.
+            d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/pages"));
             d.files.extend(strs(&config["control"]["token_file"]));
             for s in config["spaces"].as_object().into_iter().flat_map(|o| o.values()) {
                 d.content.extend(strs(&s["dir"]));
@@ -811,7 +810,10 @@ mod tests {
         assert!(hub.listens);
         assert_eq!(hub.route.as_ref().unwrap().name, "claude-hub");
         let pages = inspect_plugin(&here, "pages", &[]).unwrap();
-        assert!(pages.state.is_empty());
+        assert!(pages.state.is_empty(), "nothing kept yet");
+        std::fs::create_dir_all(home.join(".local/state/fleetlayer/pages/history")).unwrap();
+        let pages = inspect_plugin(&here, "pages", &[]).unwrap();
+        assert_eq!(pages.state, vec![home.join(".local/state/fleetlayer/pages")], "pages' history moves with it");
         assert_eq!(pages.content, vec![home.join("Fleetlayer/personal/pages")]);
         assert_eq!(pages.route.unwrap().hosts, vec!["*--*.apps"]);
         assert!(inspect_plugin(&here, "nope", &[]).is_err());

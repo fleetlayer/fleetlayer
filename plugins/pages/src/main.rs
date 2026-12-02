@@ -17,6 +17,8 @@
 mod apps;
 mod auth;
 mod chat;
+mod edit;
+mod history;
 mod public;
 mod share;
 use fleetlayer_oidc as oidc;
@@ -195,7 +197,16 @@ fn build(mut cfg: Config, home: &Path, peer: Option<&Peer>) -> anyhow::Result<Bu
         }
         None => None,
     };
+    let history = match history::History::new(&state) {
+        Ok(h) => Some(Arc::new(h)),
+        Err(e) => {
+            tracing::warn!("pages' history can't be kept in {}: {e}", state.display());
+            None
+        }
+    };
     let app = web::App {
+        history,
+        state: state.clone(),
         spaces: cfg.spaces,
         auth: auth::Auth::new(key, oidc, checker)?,
         trusted_proxies: cfg.trusted_proxies,
@@ -368,6 +379,20 @@ async fn run(built: Built, peer: Option<Peer>) -> anyhow::Result<()> {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 web::sweep_gone_shares(&a).await;
+            }
+        });
+    }
+    if let Some(h) = app.history.clone() {
+        let a = app.clone();
+        tokio::spawn(async move {
+            loop {
+                let (h, a2) = (h.clone(), a.clone());
+                if let Err(e) =
+                    tokio::task::spawn_blocking(move || h.sweep(&a2.spaces, &|s, f| a2.likely_writer(s, f))).await
+                {
+                    tracing::warn!("looking for changed pages: {e}");
+                }
+                tokio::time::sleep(history::EVERY).await;
             }
         });
     }

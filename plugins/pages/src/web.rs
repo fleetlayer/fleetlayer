@@ -28,6 +28,10 @@ use crate::space::{self, Cache, SpaceConfig, Summary};
 
 pub struct App {
     pub spaces: BTreeMap<String, SpaceConfig>,
+    /// Every version of every page (`history.rs`); none when its folder can't be made.
+    pub history: Option<Arc<crate::history::History>>,
+    /// The service's state folder.
+    pub state: std::path::PathBuf,
     pub auth: Auth,
     pub trusted_proxies: Vec<IpAddr>,
     pub login_hint: Option<String>,
@@ -46,7 +50,7 @@ pub struct App {
     pub private_behind_cloudflare: bool,
 }
 
-type Ctx = State<Arc<App>>;
+pub(crate) type Ctx = State<Arc<App>>;
 
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
@@ -66,6 +70,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/chat/{space}/{folder}/resume", post(chat_resume))
         .route("/_/chat/{space}/{folder}/stop", post(chat_stop))
         .route("/_/chat/{space}/{folder}/events", get(chat_events))
+        .route("/_/history/{space}/{folder}", get(add_slash_history))
+        .route("/_/history/{space}/{folder}/", get(crate::edit::history_page))
+        .route("/_/history/{space}/{folder}/{n}/", get(crate::edit::version_page))
+        .route("/_/history/{space}/{folder}/{n}/restore", post(crate::edit::restore))
         .route("/_/share/{space}/{folder}", get(share_get).post(share_post))
         .route("/_/share/{space}/{folder}/unshare", post(share_unshare))
         .route("/_/share/{space}/{folder}/people", post(people_add))
@@ -217,7 +225,18 @@ impl App {
     pub fn problems(&self) -> Vec<String> {
         let mut problems: Vec<String> = self.spaces.iter().filter_map(|(n, c)| space::check(n, c).err()).collect();
         problems.extend(self.chat.as_ref().and_then(|c| c.fleet_problem()));
+        problems.extend(self.history.as_ref().and_then(|h| h.disk_problem()));
         problems
+    }
+
+    /// The session that likely changed a page on disk: the one that pushed it, else the one it names.
+    pub fn likely_writer(&self, space: &str, folder: &str) -> Option<String> {
+        if let Some(p) = crate::chat::read_pushed(&self.state, space, folder).and_then(|p| p.session) {
+            return Some(p);
+        }
+        let cfg = self.spaces.get(space)?;
+        let page = render::page(&cfg.dir, Path::new(folder));
+        page.front.session.clone()
     }
 }
 
@@ -475,7 +494,7 @@ async fn logout(State(app): Ctx, headers: HeaderMap) -> Response {
 
 /// The viewer, or the response that sends them to sign in.
 #[allow(clippy::result_large_err)] // the response is built once per request either way
-async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result<Viewer, Response> {
+pub(crate) async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result<Viewer, Response> {
     match app.auth.viewer(headers).await {
         Some(v) => Ok(v),
         None => {
@@ -489,7 +508,7 @@ async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result<Viewer, Re
 /// `page:<space>/<folder>`, `app:<space>/<name>`). Something they may not read is "not found"; when access can't be
 /// checked, a page that says so (never the content).
 #[allow(clippy::result_large_err)] // the response is built once per request either way
-async fn readable<'a>(
+pub(crate) async fn readable<'a>(
     app: &'a App,
     v: &Viewer,
     name: &str,
@@ -520,12 +539,12 @@ pub(crate) fn cant_check() -> Response {
 
 // ------------------------------------------------------------ layout
 
-struct Crumb {
-    label: String,
-    href: Option<String>,
+pub(crate) struct Crumb {
+    pub(crate) label: String,
+    pub(crate) href: Option<String>,
 }
 
-fn layout(title: &str, crumbs: &[Crumb], body: &str, live: Option<&str>, signed_in: bool) -> String {
+pub(crate) fn layout(title: &str, crumbs: &[Crumb], body: &str, live: Option<&str>, signed_in: bool) -> String {
     layout_with(title, crumbs, body, live, signed_in, false)
 }
 
@@ -535,7 +554,7 @@ fn layout_with(title: &str, crumbs: &[Crumb], body: &str, live: Option<&str>, si
 }
 
 /// [`layout_with`], with more attributes on `<body>` (already escaped).
-fn layout_full(
+pub(crate) fn layout_full(
     title: &str,
     crumbs: &[Crumb],
     body: &str,
@@ -594,7 +613,7 @@ fn layout_full(
     )
 }
 
-fn html_page(status: StatusCode, s: String) -> Response {
+pub(crate) fn html_page(status: StatusCode, s: String) -> Response {
     (status, Html(s)).into_response()
 }
 
@@ -613,7 +632,7 @@ async fn not_found_any(State(app): Ctx, headers: HeaderMap) -> Response {
     )
 }
 
-fn not_found(what: &str) -> Response {
+pub(crate) fn not_found(what: &str) -> Response {
     html_page(StatusCode::NOT_FOUND, layout("Not found · Pages", &[], &not_found_body(what), None, true))
 }
 
@@ -685,7 +704,7 @@ fn count(n: usize, what: &str) -> String {
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// `2026-11-27` → `27 Nov 2026`.
-fn pretty_date(d: &str) -> String {
+pub(crate) fn pretty_date(d: &str) -> String {
     let parts: Vec<&str> = d.split('-').collect();
     match parts.as_slice() {
         [y, m, day] => {
@@ -709,12 +728,16 @@ async fn add_slash(UrlPath(space): UrlPath<String>) -> Redirect {
     Redirect::permanent(&format!("/{}/", url_seg(&space)))
 }
 
+async fn add_slash_history(UrlPath((space, folder)): UrlPath<(String, String)>) -> Redirect {
+    Redirect::permanent(&format!("/_/history/{}/{}/", url_seg(&space), url_seg(&folder)))
+}
+
 async fn add_slash2(UrlPath((space, folder)): UrlPath<(String, String)>) -> Redirect {
     Redirect::permanent(&format!("/{}/{}/", url_seg(&space), url_seg(&folder)))
 }
 
 /// A path segment, percent-encoded.
-fn url_seg(s: &str) -> String {
+pub(crate) fn url_seg(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
@@ -1021,6 +1044,7 @@ async fn page_view(
     let mut r = render::page(&cfg.dir, Path::new(&folder));
     let mut chat_attrs = chat_context(&app, &v, &headers, &name, &folder, cfg, &mut r).await;
     chat_attrs.push_str(&share_attrs(&app, &v, &headers, &name, &folder));
+    chat_attrs.push_str(&crate::edit::attrs(&app, &v, &headers, &name, &folder, r.kind));
     let date = space::folder_date(&folder).map(str::to_string).unwrap_or_else(|| {
         space::day(
             std::fs::metadata(cfg.dir.join(&folder))
@@ -1140,7 +1164,7 @@ fn same_site_request(app: &App, headers: &HeaderMap) -> bool {
 }
 
 /// A request's origin is this site's own, and header `name` carries `token(<session ID>)`.
-fn same_site_with(app: &App, headers: &HeaderMap, name: &str, token: fn(&str) -> String) -> bool {
+pub(crate) fn same_site_with(app: &App, headers: &HeaderMap, name: &str, token: fn(&str) -> String) -> bool {
     let Some(sid) = auth::session_id(headers) else { return false };
     let token_ok = headers.get(name).and_then(|v| v.to_str().ok()).is_some_and(|t| {
         let want = token(&sid);
@@ -1161,7 +1185,7 @@ fn same_site_with(app: &App, headers: &HeaderMap, name: &str, token: fn(&str) ->
     token_ok && origin_ok
 }
 
-fn json_error(status: StatusCode, msg: &str) -> Response {
+pub(crate) fn json_error(status: StatusCode, msg: &str) -> Response {
     (status, axum::Json(serde_json::json!({ "error": msg }))).into_response()
 }
 
@@ -2313,6 +2337,8 @@ pub(crate) mod tests {
             },
         );
         let app = App {
+            history: Some(Arc::new(crate::history::History::new(&d.path().join(".state")).unwrap())),
+            state: std::path::PathBuf::new(),
             spaces,
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, None).unwrap(),
             trusted_proxies: vec![],
@@ -2377,6 +2403,37 @@ pub(crate) mod tests {
         assert!(b.contains(r#"<p class="lead">What it shows.</p>"#));
         assert!(!b.contains(r#"id="problems""#));
         assert_eq!(get(&app, "/personal/2026-11-27-qa", Some(&sid)).await.status(), StatusCode::PERMANENT_REDIRECT);
+    }
+
+    #[tokio::test]
+    async fn a_pages_history_lists_its_versions_and_only_a_person_may_restore_one() {
+        let (app, d) = app();
+        let sid = signed_in(&app).await;
+        let h = app.history.clone().unwrap();
+        h.sweep(&app.spaces, &|_, _| None);
+        let page = d.path().join("2026-11-27-qa");
+        std::fs::write(page.join("index.md"), "# QA round\n\nWhat it shows now.\n").unwrap();
+        h.record("personal", "2026-11-27-qa", &page, "person:nathan").unwrap();
+        let b = body(get(&app, "/personal/2026-11-27-qa/", Some(&sid)).await).await;
+        assert!(b.contains(r#"data-history="/_/history/personal/2026-11-27-qa/""#), "{b}");
+        assert!(!b.contains("data-edit="), "the login key can't change pages");
+        let b = body(get(&app, "/_/history/personal/2026-11-27-qa/", Some(&sid)).await).await;
+        assert!(b.contains("#2") && b.contains("nathan") && b.contains("first kept"), "{b}");
+        assert!(b.find("#2").unwrap() < b.find("#1").unwrap(), "newest first");
+        let b = body(get(&app, "/_/history/personal/2026-11-27-qa/2/", Some(&sid)).await).await;
+        assert!(b.contains("diff-add") && b.contains("What it shows now."), "{b}");
+        let b = body(get(&app, "/_/history/personal/2026-11-27-qa/1/", Some(&sid)).await).await;
+        assert!(!b.contains(r#"id="restore""#), "no Restore for the login key: {b}");
+        assert_eq!(get(&app, "/_/history/personal/2026-11-27-qa/9/", Some(&sid)).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(&app, "/_/history/personal/nothing/", Some(&sid)).await.status(), StatusCode::NOT_FOUND);
+        let mut req = Request::post("/_/history/personal/2026-11-27-qa/1/restore")
+            .header(header::COOKIE, format!("{}={sid}", auth::COOKIE))
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))));
+        let r = router(app.clone()).oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert!(std::fs::read_to_string(page.join("index.md")).unwrap().contains("now"), "not restored");
     }
 
     #[tokio::test]
@@ -2507,6 +2564,8 @@ pub(crate) mod tests {
             },
         );
         let app = App {
+            history: None,
+            state: std::path::PathBuf::new(),
             spaces,
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, None).unwrap(),
             trusted_proxies: vec![],
@@ -2766,6 +2825,8 @@ pub(crate) mod tests {
         down.title = Some("Down".into());
         spaces.insert("down".into(), down);
         let app = App {
+            history: None,
+            state: std::path::PathBuf::new(),
             spaces,
             auth: auth::Auth::new(None, Some(oidc), Some(checker)).unwrap(),
             trusted_proxies: vec![],
@@ -2998,6 +3059,8 @@ pub(crate) mod tests {
             s.sessions = sessions;
         }
         let app = App {
+            history: None,
+            state: std::path::PathBuf::new(),
             spaces,
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, Some(checker)).unwrap(),
             trusted_proxies: vec![],
@@ -3347,6 +3410,8 @@ pub(crate) mod tests {
         }));
         let shares = share::Shares::open(&d.path().join(".state"), "https://share.example.com").unwrap();
         let app = App {
+            history: None,
+            state: std::path::PathBuf::new(),
             spaces: base.spaces.clone(),
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, Some(checker)).unwrap(),
             trusted_proxies: vec![],
@@ -3519,6 +3584,8 @@ pub(crate) mod tests {
         }));
         let shares = base.shares.clone().unwrap();
         let app = Arc::new(App {
+            history: None,
+            state: std::path::PathBuf::new(),
             spaces: base.spaces.clone(),
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, Some(checker)).unwrap(),
             trusted_proxies: vec![],
@@ -3714,6 +3781,8 @@ pub(crate) mod tests {
             Ok(fleetlayer_protocol::link::AccessDecision { allowed, ..Default::default() })
         }));
         let app = App {
+            history: None,
+            state: std::path::PathBuf::new(),
             spaces: base.spaces.clone(),
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, Some(checker)).unwrap(),
             trusted_proxies: vec![],

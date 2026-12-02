@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Every version of every page is kept.** A page's History lists its versions with when, who and what changed, shows
+  each one's changes, and restores one as a new version. Kept by the pages service in its state folder, never the
+  vault; nothing is removed by itself, and the service's health check fails when that disk runs low.
 - **The Claude hub's setup in the docs lacked a grant.** A hub that signs machines in to Codex hears their Codex
   readings, which needs `reading.subscribe`; without it, the hub's log warns every minute and its page doesn't show
   which machine uses which Codex account. Add it to the hub's `grants:`.

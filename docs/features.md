@@ -54,6 +54,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Share one page with a teammate, the rest stays private, and let them ask its agent for changes; they hear about it in Slack](plugins/pages.md#sharing-a-page-with-people)
 - [Tag a teammate in a page's chat: they hear about it directly, and the agent never sees it](plugins/pages.md#chat)
 - [Share one page publicly with a link, from the page](plugins/pages.md#sharing-a-page-with-a-link)
+- [Every version of every page kept, whoever changed it: see what changed and restore any of them](plugins/pages.md#history)
 
 ## Safety
 

@@ -124,6 +124,27 @@ the file's size and modification time), and a mock-up's frame one from its whole
 URL and the browser fetches it instead of showing the copy it already has. Keep writing the files you link as they
 are: the version is added when the page is shown.
 
+## History
+
+Every version of every page is kept, whoever changed it: an agent writing the folder, a sync from another machine, a
+person restoring an old version. A page's **History** button lists its versions, newest first, with when, who and
+what changed; open one to see its text's changes and **Restore** it. A restore is a new version, so it can be undone
+too.
+
+- **How:** every 10 seconds the service looks at each page's files (names, sizes, change times; a file is read only
+  when those change). A change is recorded once the page has held still for one look, so a page written with its
+  pictures makes one version; a page that keeps changing is still recorded every minute.
+- **Who:** a person's change is recorded with their name. A change seen on disk says "changed on disk", with the
+  session that likely made it: the one that pushed the page, or the one its `session:` names.
+- **Where:** in the service's state folder (`history/`), never in the vault, so nothing extra syncs to phones or the
+  search index, and an agent writing the vault can't change what's kept. Each file's contents are stored once,
+  compressed, however many versions share them. Files over 50 MB, hidden files and symbolic links aren't kept.
+- **Kept forever.** Nothing removes a version by itself. The History page shows how much the space's history takes,
+  and `/healthz` and the heartbeat fail when the disk it's on runs low (under 1 GB or 5% free).
+- **Who may restore:** the space's owner, and anyone the policy lets `write` the page (`page:<space>/<folder>`),
+  asked of the control plane, which audits it. Restoring needs a person signed in, never the login key. Anyone who
+  may read the page may read its history.
+
 ## Chat
 
 Each page can have a chat with the agent that made it. Select text and choose **Chat about this** (on a phone, the
@@ -389,8 +410,8 @@ and routes `pages` on this machine's gateway to it ([Moving a piece](../guides/m
 - **Settings** are the plugin's section of the node's config: nothing about the machine is assumed. The addresses
   (`base_url`, `apps_domain`) and folders are settings; the move rewrites the folders for the other machine's home
   and `listen` for its address.
-- **State:** the login file, and with chat or sharing the state folder (chat history, push records, shared pages'
-  links) and the token file. Shared links keep working after the move; `public.listen` is left as it is, so set it
+- **State:** the login file, the state folder (every page's history, chat history, push records, shared pages'
+  links) and, with chat, the token file. Shared links keep working after the move; `public.listen` is left as it is, so set it
   for the new machine and point the tunnel at it. Sessions are
   kept in memory, so moving signs everyone out once.
 - **The vault folders move with the share**, not with the service: a space folder the other machine already has
@@ -509,7 +530,7 @@ and the state is tied to the browser that started the sign-in by a cookie. The I
 
 Each space's folder holds a `.fleetlayer-space` file, made when the space is set up. A share that has dropped looks
 like an empty folder, so the marker is what tells the two apart. `GET /healthz` answers 200 while every space's
-folder and marker can be read, else 503 with the spaces that can't. The heartbeat is pushed every minute,
+folder and marker can be read and the disk that keeps pages' history isn't nearly full, else 503 with what's wrong. The heartbeat is pushed every minute,
 `success=false` with the reasons in the same case. With sharing on, the public listener's `GET /healthz` answers the
 same way without the reasons; check it from outside, through the tunnel, so a tunnel that's down alerts too.
 

@@ -98,7 +98,7 @@ pub fn record_push(state: &Path, space: &str, folder: &str, caller: &str, untrus
     std::fs::write(f, serde_json::to_vec(&p).unwrap_or_default())
 }
 
-fn read_pushed(state: &Path, space: &str, folder: &str) -> Option<Pushed> {
+pub fn read_pushed(state: &Path, space: &str, folder: &str) -> Option<Pushed> {
     serde_json::from_slice(&std::fs::read(pushed_path(state, space, folder)).ok()?).ok()
 }
 
