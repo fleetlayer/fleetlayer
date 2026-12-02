@@ -67,8 +67,8 @@ only under the tests' own launch argument, and the demo stays something a strang
 and dark: sessions, a conversation, search, machines, usage, settings and the approvals. CI runs it on a simulator of
 its own for every change to the app (`.github/workflows/ios-screenshots.yml`) and sends the pictures to
 [VisualCI](https://visualci.com) as a suite of their own. A changed screen waits there for review; once approved on
-main it's published at a stable address, and the website's [screenshots page](https://fleetlayer.ai/screenshots/)
-and the App Store listing take them from there. It doubles as an end-to-end run of the app. The workflow runs on every
+main it's published at a stable address ([the gallery's list](https://app.visualci.com/g/docspring/fleetlayer.json)),
+and the website's screenshots page (fleetlayer.ai/screenshots) and the App Store listing take them from there. It doubles as an end-to-end run of the app. The workflow runs on every
 push, so the check always arrives, but a quick job decides first: when the app didn't change, it sends VisualCI an
 empty build (`visualci build create --name ios --subset`, then `finalize --allow-empty`) that carries the last
 pictures forward, and the macOS runner isn't asked for. A workflow skipped with `paths:` would leave no check at all.
