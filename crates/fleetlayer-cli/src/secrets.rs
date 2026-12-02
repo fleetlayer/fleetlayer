@@ -99,6 +99,10 @@ pub enum SecretsCommand {
         /// Restrict logins to these addresses (repeat; OpenBao's token_bound_cidrs), such as the node's.
         #[arg(long = "cidr")]
         cidrs: Vec<String>,
+        /// An ask-each-time item the node may read with the person's approval for a run, as its path on the ask mount
+        /// (`agents/hetzner`; repeat): its own policy and role, which only a token naming it can use.
+        #[arg(long = "ask")]
+        asks: Vec<String>,
     },
     /// Who may read what: every secrets source's grants (role, nodes, references, read or read-write), from the
     /// readings of every node this one may read.
@@ -266,8 +270,11 @@ pub async fn run(cmd: SecretsCommand, socket: &Path) -> anyhow::Result<i32> {
         }
         SecretsCommand::Unpin { bundle } => unpin(&home(), bundle.as_deref()),
         SecretsCommand::SecretspecInstall => crate::secretspec::install(),
-        SecretsCommand::OpenbaoConfig { node, tenant_id, issuer, read, kv, ask_kv, mount, cidrs } => {
+        SecretsCommand::OpenbaoConfig { node, tenant_id, issuer, read, kv, ask_kv, mount, cidrs, asks } => {
             print!("{}", openbao_config(&node, &tenant_id, &issuer, &read, &kv, &ask_kv, &mount, &cidrs)?);
+            for a in &asks {
+                print!("{}", openbao_ask_config(&node, &tenant_id, &ask_kv, &mount, a, &cidrs)?);
+            }
             Ok(0)
         }
         SecretsCommand::Check { file, profile } => crate::secretspec::check(socket, file, profile).await,
@@ -540,11 +547,23 @@ async fn run_command(
     all.extend(file_vars.iter().cloned());
     let (bao, wanted): (Vec<String>, Vec<String>) =
         undelivered(&all, &values).into_iter().partition(|r| r.starts_with("bao://"));
-    // OpenBao: read by the node for this run, with a workload token for it.
+    // OpenBao: read by the node for this run, with a workload token for it. Ask-each-time items (their own mount)
+    // wait for the person's approval first.
     if !bao.is_empty() {
+        if bao.iter().any(|r| r.starts_with("bao://secret-ask/")) {
+            eprintln!(
+                "fleetlayer: asking your person to approve this run's ask-each-time OpenBao items (Touch ID, Face ID or \
+                 their passkey)"
+            );
+        }
         let (peer, _task) = node_peer(ask.socket, "bao:// references").await?;
         let v: serde_json::Value = peer
-            .request("node/secrets_resolve", &serde_json::json!({"refs": bao}))
+            .request(
+                "node/secrets_resolve",
+                &serde_json::json!({"refs": bao, "why": ask.why, "command": command,
+                    "cwd": std::env::current_dir().ok().map(|d| d.display().to_string()).unwrap_or_default(),
+                    "waitSecs": ask.wait.as_secs()}),
+            )
             .await
             .map_err(|e| anyhow::anyhow!("reading from OpenBao: {e}"))?;
         for (r, val) in v["values"].as_object().into_iter().flatten() {
@@ -816,6 +835,52 @@ pub fn openbao_config(
          bao policy write fleetlayer-{node} - <<'EOF'\n{paths}EOF\n\n\
          # Its role: only a workload token for this node, in this tenant (its ID).\n\
          bao write auth/{mount}/role/{node} - <<'EOF'\n{}\nEOF\n",
+        serde_json::to_string_pretty(&role)?
+    ))
+}
+
+/// The `bao` commands for one ask-each-time item: a policy that reads only its current version, and a role bound like
+/// the node's plus `fleetlayer_approved` naming the item, which only a token made after the sign-in service checked the
+/// person's approval carries. Its tokens last a minute and read once.
+pub fn openbao_ask_config(
+    node: &str,
+    tenant_id: &str,
+    ask_kv: &str,
+    mount: &str,
+    path: &str,
+    cidrs: &[String],
+) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        !path.is_empty()
+            && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+            && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')),
+        "--ask {path:?}: an item's path on the ask mount, such as {node}/hetzner"
+    );
+    let data = format!("{ask_kv}/data/{path}");
+    let name = format!("{node}-ask-{}", path.replace('/', "-"));
+    let mut role = serde_json::json!({
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_subject": format!("{tenant_id}/node/{node}"),
+        "bound_audiences": ["openbao-workload"],
+        "bound_claims": {"token_use": "workload", "fleetlayer_tenant": tenant_id, "fleetlayer_node": node,
+                         "fleetlayer_approved": data},
+        "claim_mappings": {"fleetlayer_node": "node", "fleetlayer_tenant": "tenant"},
+        "token_policies": [format!("fleetlayer-{name}")],
+        "token_no_default_policy": true,
+        "token_type": "service",
+        "token_ttl": "1m",
+        "token_max_ttl": "1m",
+        "token_num_uses": 1,
+    });
+    if !cidrs.is_empty() {
+        role["token_bound_cidrs"] = serde_json::json!(cidrs);
+    }
+    Ok(format!(
+        "\n# Ask-each-time: {path}, read only with the person's approval of a run (and only its current version).\n\
+         bao policy write fleetlayer-{name} - <<'EOF'\n\
+         path \"{data}\" {{\n  capabilities = [\"read\"]\n  denied_parameters = {{ \"version\" = [] }}\n}}\nEOF\n\
+         bao write auth/{mount}/role/{name} - <<'EOF'\n{}\nEOF\n",
         serde_json::to_string_pretty(&role)?
     ))
 }

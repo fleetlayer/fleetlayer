@@ -559,7 +559,8 @@ granted "ask each time" isn't on your machine: run `fleetlayer secrets run --why
 `fleetlayer-1password` skill has the details). References to OpenBao (`bao://secret/<path>#<field>`) work the same
 way in `fleetlayer secrets run`, read for that run with a short-lived token about your node; "isn't confirmed" means
 your node's key needs an admin's confirmation (`fleetlayer identity enrol` prints the link for them), and "refused" or
-"permission denied" means OpenBao's policy for your node doesn't cover it: tell your person which path you need. A
+"permission denied" means OpenBao's policy for your node doesn't cover it: tell your person which path you need.
+`bao://secret-ask/…` items are ask-each-time: give `--why`, and the run waits for your person's approval. A
 project with a `secretspec.toml` that routes secrets to
 `fleetlayer://` takes them through secretspec instead: `secretspec run --reason "<why>" -- <command>` (the reason is
 the why the person sees for an ask-each-time item), and `fleetlayer secrets check` says which declared secrets your

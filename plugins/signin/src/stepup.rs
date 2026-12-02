@@ -302,6 +302,18 @@ pub async fn finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Js
     match app.control.stepup(&st.tenant, &st.person, &st.approval).await {
         Ok(v) => {
             app.control.event(&st.tenant, &st.person, "stepup", None, &format!("approval {}", st.approval)).await;
+            // Kept here, with what was approved: workload tokens for OpenBao's ask-each-time items check it.
+            if let Some(w) = &app.workload
+                && let Ok(Some(view)) = app.control.approval_view(&st.tenant, &st.approval).await
+            {
+                w.record_stepup(
+                    &st.approval,
+                    &tenant_id(&app, &st.person, &st.tenant).await,
+                    &st.person,
+                    view["detail"].as_str(),
+                )
+                .await;
+            }
             // Enrolling one of their approver keys: one more page, to say whether the fingerprints match.
             if v["confirm"] == "enrol" {
                 let mut to = format!("/stepup/match?tenant={}&approval={}", enc(&st.tenant), enc(&st.approval));
@@ -395,6 +407,14 @@ pub async fn match_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b)
     match app.control.enrol_confirm(&b.tenant, &person, &b.approval, b.matches).await {
         Ok(_) if b.matches => {
             app.control.event(&b.tenant, &person, "approver_enrolled", None, &format!("approval {}", b.approval)).await;
+            // The key the person just confirmed, pinned here: what this device's signatures are checked with later.
+            if let Some(w) = &app.workload
+                && let Ok(Some(view)) = app.control.approval_view(&b.tenant, &b.approval).await
+                && let (Some(id), Some(key)) =
+                    (view["approverKey"]["id"].as_str(), view["approverKey"]["signKey"].as_str())
+            {
+                w.pin_approver(id, &tenant_id(&app, &person, &b.tenant).await, &person, key).await;
+            }
             let to = allowed_return(&app, b.ret.as_deref()).unwrap_or_else(|| "/stepup/enrolled".into());
             Json(json!({"redirect": to})).into_response()
         }
@@ -419,4 +439,17 @@ pub async fn refused() -> Response {
         "<p>The device wasn't enrolled, and its key is gone. If you didn't start this, tell whoever looks after your \
          fleet.</p>",
     )
+}
+
+/// A tenant's ID as the person's membership names it (the step-up pages carry a slug or an ID).
+async fn tenant_id(app: &App, person: &str, tenant: &str) -> String {
+    match app.control.person(person).await {
+        Ok(Some(p)) => p
+            .tenants
+            .iter()
+            .find(|m| m.tenant == tenant || m.slug == tenant)
+            .map(|m| m.tenant.clone())
+            .unwrap_or_else(|| tenant.to_string()),
+        _ => tenant.to_string(),
+    }
 }

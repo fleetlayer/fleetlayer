@@ -125,8 +125,8 @@ EOF
 - **`--read '*'`** gives a node everything on the plain KV mount.
 - **Ask-each-time items** (secrets the person approves for each run) live on a KV mount of their own, `secret-ask/` by
   default (`--ask-kv`). No plain policy names that mount, so no node token reads or lists them. A deny beside a broad
-  grant in the same policy wouldn't hold: within one OpenBao policy only the most specific path pattern applies. This
-  version refuses `bao://secret-ask/...` references; reading them with the person's approval comes in the next one.
+  grant in the same policy wouldn't hold: within one OpenBao policy only the most specific path pattern applies.
+  `--ask <path>` prints each item's own policy and role (below).
 - **`--cidr`** sets `token_bound_cidrs`, so a token works only from the node's address. Without it,
   `openbao-config` warns.
 - **In OpenBao's audit device,** leave `jwt` out of `audit_non_hmac_request_keys`, so tokens are never written in the
@@ -139,6 +139,45 @@ runs it on every push):
 - it can't read or list ask-each-time items;
 - a login fails when any one binding is off: a people ID token, the audience, `token_use`, the tenant or node claim
   with the right subject, the subject, or an address outside `--cidr`.
+
+## Ask-each-time items
+
+Some secrets should be read only when the person says yes, run by run: a production database password, a payment
+provider's key. Put them on the ask mount, and print a role for each with `--ask`:
+
+```sh
+bao kv put -mount=secret-ask agents/stripe token=...
+fleetlayer secrets openbao-config --node agents --tenant-id <tenant ID> --issuer https://signin.example.com \
+  --cidr 10.0.0.37/32 --ask agents/stripe
+```
+
+An agent reads one like any other, with a reason:
+
+```sh
+STRIPE_KEY=bao://secret-ask/agents/stripe#token fleetlayer secrets run --why "refund order 1234" -- ./refund.sh
+```
+
+1. The node files a request for the run with the control plane: the paths, the reason, the command and the folder,
+   with a fresh nonce. It's strong (Touch ID or Face ID on an approver device, or the person's passkey; never a token
+   or the operator CLI), held once, and its text is Fleetlayer's, built from those fields.
+2. The person approves it on their phone, their Mac or the dashboard; the run waits (`--wait`, ten minutes by
+   default).
+3. The node asks the sign-in service for a token naming the approved paths. The sign-in service checks the person's
+   yes itself, never on the control plane's word:
+   - it rebuilds the request's text from what the node signed and compares it with the request the control plane
+     holds;
+   - the yes must be a device signature over exactly that request, by a key whose person confirmed it on the sign-in
+     service when the device was enrolled, or the person's passkey on the sign-in service's own confirmation page for
+     that same text;
+   - each approval makes one token, which lasts 30 seconds and names only those paths (`fleetlayer_approved`).
+4. With it, the node logs in to each item's own role (`<node>-ask-<path>`), which binds `fleetlayer_approved` to the
+   item, and reads it once. Its token lasts a minute, reads once, and only the current version (`denied_parameters`
+   on `version`, so a `?version=` reference to an ask item is refused).
+
+What an approval allows: this node may read those paths for 30 seconds, not exactly once. OpenBao doesn't check a
+token's `jti`, so the approved token can log in again until it expires, and each login reads once. Approver devices
+enrolled before the sign-in service had `workload:` set aren't pinned there: approve with your passkey, or enrol the
+device again.
 
 ## Reading
 
