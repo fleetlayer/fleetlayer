@@ -31,15 +31,51 @@ impl Demo {
     pub fn search(&self, q: &str) -> serde_json::Value {
         serde_json::json!({
             "hits": [
-                {"node": "studio", "sessionId": "d3m0-0001", "tab": "api", "offset": 18432, "kind": "assistant",
+                {"node": "workers", "sessionId": "d1f0", "tab": "api-refactor", "offset": 18432, "kind": "assistant",
                  "timestamp": "2026-11-30T14:02:11Z", "score": 2140,
                  "excerpt": format!("…ran the migration again after the fix; {q} now passes on staging…")},
-                {"node": "laptop", "sessionId": "d3m0-0002", "tab": "docs", "offset": 4096, "kind": "user",
+                {"node": "workers", "sessionId": "a7c2", "tab": "docs-site", "offset": 4096, "kind": "user",
                  "timestamp": "2026-11-29T09:41:00Z", "score": 1210,
                  "excerpt": format!("…can you write up how {q} works for the guide…")},
             ],
             "missing": [{"node": "build", "why": "offline"}],
         })
+    }
+
+    /// A page of a session's conversation in the demo, in the timeline's shape: the same made-up exchange for any
+    /// session, about its own tab, timed back from now; `before` (an earlier page) gives the first few items.
+    pub fn timeline(&self, tab: &str, before: Option<u64>) -> Value {
+        let now = now_ms();
+        let min = 60_000;
+        let at = |ago: i64| iso(now - ago * min);
+        let all = vec![
+            json!({"id": "120.0", "kind": "user", "at": at(52), "text": format!("Pick up {tab}: the plan is in the issue, start with the tests."), "speaker": {"name": "Alex"}}),
+            json!({"id": "980.0", "kind": "thought", "at": at(51), "text": "The issue lists three parts. The tests come first, so read the failing ones before changing anything."}),
+            json!({"id": "1460.0", "kind": "tool", "at": at(51), "tool": {"id": "t1", "name": "Bash", "summary": "cargo test -p billing", "kind": "shell"}}),
+            json!({"id": "2210.0", "kind": "result", "at": at(50), "tool": {"id": "t1"}, "text": "test result: FAILED. 41 passed; 3 failed", "error": true}),
+            json!({"id": "3050.0", "kind": "assistant", "at": at(49), "text": "Three tests fail, all in the invoice totals: they round each line before adding. I'll round once at the end, as the plan says, and run them again."}),
+            json!({"id": "4120.0", "kind": "tool", "at": at(47), "tool": {"id": "t2", "name": "Edit", "summary": "src/invoice/totals.rs", "kind": "edit"}}),
+            json!({"id": "4700.0", "kind": "result", "at": at(47), "tool": {"id": "t2"}, "text": "The file was updated."}),
+            json!({"id": "5230.0", "kind": "peer", "at": at(30), "from": "pr-review@reviewer", "text": "The totals change looks right. Can you add a test for a zero-amount line too?"}),
+            json!({"id": "6010.0", "kind": "tool", "at": at(29), "tool": {"id": "t3", "name": "Bash", "summary": "cargo test -p billing", "kind": "shell"}}),
+            json!({"id": "6600.0", "kind": "result", "at": at(28), "tool": {"id": "t3"}, "text": "test result: ok. 45 passed; 0 failed"}),
+            json!({"id": "7150.0", "kind": "notice", "at": at(20), "text": "The conversation was compacted."}),
+            json!({"id": "7400.0", "kind": "user", "at": at(6), "text": "Nice. Open the pull request when the docs are updated.", "speaker": {"name": "Alex"}, "images": 1}),
+            json!({"id": "8020.0", "kind": "assistant", "at": at(4), "text": format!("Added the zero-amount test and updated the docs. The pull request for {tab} is open, with all 45 tests passing.")}),
+        ];
+        let (items, offset): (Vec<Value>, u64) = match before {
+            Some(_) => (all[..4].to_vec(), 0),
+            None => (all[4..].to_vec(), 4120),
+        };
+        json!({"sessionId": "demo", "epoch": "demo", "size": 9000, "offset": offset, "next": 9000, "items": items})
+    }
+
+    /// The handoffs in the demo: one session's work moved to the workers machine.
+    pub fn handoffs(&self) -> Vec<Value> {
+        let now = now_ms();
+        vec![json!({"id": "h0000000000000001", "from": "api-refactor@laptop",
+            "to": "api-refactor@workers", "toSessionId": "d1f0", "by": "api-refactor@laptop",
+            "createdAt": iso(now - 3 * 60 * 60_000)})]
     }
 
     /// The fleet as it is at `now`: the same `now` gives the same fleet, byte for byte.

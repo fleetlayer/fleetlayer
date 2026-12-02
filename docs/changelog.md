@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The dashboard has a page for each session** (sc-8029): its summary, folder and ID, the handoffs into and out of it,
+  and its conversation a page at a time, read as the signed-in person with the same `read` check as `fleetlayer
+  transcript` and the phone app. The login key's holder sees no conversation. The control plane's session reads
+  (`/v1/sessions/timeline`, `/record`, `/subagents`, `/image`) take a delegate token naming a person in
+  `Fleetlayer-Person`, and `/v1/handoffs` with one is filtered for that person.
 - **`acl test` and `acl explain` decide `subscribe` on `channel:people` as the control plane does**: only a plugin an
   `allow` rule names exactly may hear it, so a case expecting an agent to be refused passes without an extra `deny`
   rule, and the refusal says why (sc-8626).

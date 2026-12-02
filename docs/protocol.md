@@ -670,7 +670,9 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   answers 404.
 - `GET /v1/sessions/timeline?to=<tab or session ID>@<node>` → `{sessionId, epoch, size, offset, next, items}`: a
   page of the session's conversation as items, one shape for every harness, checked as the person's `read` on the
-  session under every name it goes by. The node that holds the transcript makes the items (after redacting its
+  session under every name it goes by. The person is a device's (its token), or the one a delegate token names in
+  `Fleetlayer-Person` (the dashboard, for whoever is signed in); this and the session reads below are never answered
+  with a token's own rights. The node that holds the transcript makes the items (after redacting its
   secrets) and the control plane passes them on and keeps none. An item is `{id, kind, at?, text?, cut?, from?,
   tool?, error?, images?}`:
   - `user` (what a person typed, with `images`: how many came with it), `peer` (a message from another session,
@@ -942,7 +944,8 @@ toSessionId?, note?, by, createdAt}`: for the session the work went to, or a cal
 `/v1/fleet` marks each session with `handoffFrom` `{id, from, fromSessionId, at}` and `handoffTo` `{id, to,
 toSessionId, at}` (the newest), matched by session ID when known; `/v1/handoffs` lists the newest 200 (`?since=<cursor>`: the feed after it, oldest first, with `nextCursor`) and
 `/v1/handoffs/<id>` has one, with its note only for the admin token (a read or delegate token can't be checked for
-`read` on the session it came from).
+`read` on the session it came from). A person-scoped read token, or a delegate token naming a person in
+`Fleetlayer-Person`, gets only the handoffs with an end that person may read, the other end left blank.
 
 ### Terminals
 

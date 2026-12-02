@@ -170,6 +170,20 @@ pub async fn of(app: &App, headers: &HeaderMap) -> Result<Option<Device>, (Statu
 }
 
 /// Like [`of`], for a route only a device reaches.
+/// Who reads a session's transcript (its timeline, a record, its subagents, an image): the person whose device's
+/// token the request carries, or the person a delegate token names in Fleetlayer-Person (the dashboard, for whoever is
+/// signed in). Never a token's own rights: a transcript is read only as a person, whose `read` the policy decides.
+async fn transcript_reader(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
+    if let Some(d) = of(app, headers).await? {
+        return Ok(d.who());
+    }
+    crate::api::delegated_person(app, headers).await?.ok_or((
+        StatusCode::UNAUTHORIZED,
+        "a transcript is read as a person: a device's token, or a delegate token naming them in Fleetlayer-Person"
+            .to_string(),
+    ))
+}
+
 async fn needed(app: &App, headers: &HeaderMap) -> Result<Device, (StatusCode, String)> {
     of(app, headers).await?.ok_or((StatusCode::UNAUTHORIZED, "a device's token is needed".to_string()))
 }
@@ -734,7 +748,7 @@ fn chunk_items(chunk: &fleetlayer_protocol::link::TranscriptChunk) -> Result<Vec
 }
 
 /// `GET /v1/sessions/timeline?to=<tab>@<node>`: a page of a session's conversation as items, the same shape for every
-/// harness (a device token, checked as the person's `read`). `{sessionId, epoch, size, offset, next, items}`: with
+/// harness (as a person, `transcript_reader`: checked as their `read`). `{sessionId, epoch, size, offset, next, items}`: with
 /// no `after`, the newest items (ending at `before`, for the page before one the app has, whose `offset` it passes);
 /// with `after`, what came since. `next` is the `after` of the following read, and an answer with no items changes
 /// nothing. `epoch` names the transcript: when it differs from the one the app's items came with, they're dropped.
@@ -743,7 +757,7 @@ pub async fn get_timeline(
     headers: HeaderMap,
     Query(q): Query<TimelineQuery>,
 ) -> ApiResult {
-    let d = needed(&app, &headers).await?;
+    let who = transcript_reader(&app, &headers).await?;
     let kinds: Option<Vec<String>> = q
         .kinds
         .as_deref()
@@ -758,7 +772,7 @@ pub async fn get_timeline(
         kinds,
         ..Default::default()
     };
-    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
+    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;
     let mut items = chunk_items(&chunk)?;
@@ -789,7 +803,7 @@ pub struct SubagentsQuery {
 }
 
 /// `GET /v1/sessions/subagents?to=<tab>@<node>`: the agents a session started that have conversations of their own (a
-/// device token, checked as the person's `read`, like its timeline). `{sessionId, subagents: [{agentId,
+/// person, checked as their `read`, like its timeline). `{sessionId, subagents: [{agentId,
 /// description?, kind?, startedAt?, updatedAt?, finished}]}`, newest first; each one's conversation is the session's
 /// timeline with its `agentId`. None for a harness that has no subagents.
 pub async fn get_subagents(
@@ -797,11 +811,11 @@ pub async fn get_subagents(
     headers: HeaderMap,
     Query(q): Query<SubagentsQuery>,
 ) -> ApiResult {
-    let d = needed(&app, &headers).await?;
+    let who = transcript_reader(&app, &headers).await?;
     // A node that doesn't know `subagents` reads the transcript instead: asked for one line, and never passed on.
     let range =
         fleetlayer_protocol::link::TranscriptRange { subagents: Some(true), lines: Some(1), ..Default::default() };
-    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
+    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;
     subagents_answer(&q.to, &chunk)
@@ -838,14 +852,14 @@ pub struct RecordQuery {
 /// `{sessionId, format, record}`; 404 when no record starts there.
 pub async fn get_record(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<RecordQuery>) -> ApiResult {
     use base64::Engine;
-    let d = needed(&app, &headers).await?;
+    let who = transcript_reader(&app, &headers).await?;
     let range = fleetlayer_protocol::link::TranscriptRange {
         offset: Some(q.at),
         lines: Some(1),
         agent_id: q.agent_id,
         ..Default::default()
     };
-    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &d.who(), &q.to, range)
+    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;
     let data = base64::engine::general_purpose::STANDARD.decode(&chunk.data).map_err(internal)?;
@@ -915,12 +929,11 @@ fn image_refund(person: &str, bytes: u64, reserved_ms: i64) {
 /// is too old; 429 past the person's allowance for the minute.
 pub async fn get_image(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<ImageQuery>) -> ApiResult {
     use fleetlayer_protocol::link as l;
-    let d = needed(&app, &headers).await?;
+    let who = transcript_reader(&app, &headers).await?;
     if l::image_line(&format!("![]({})", q.path)).is_none() {
         return Err((StatusCode::BAD_REQUEST, "path is absolute or under ~/".to_string()));
     }
     // A whole piece is set aside before the node reads anything; what isn't used comes back.
-    let who = d.who();
     let reserved = now_ms();
     if !image_reserve(&who, l::IMAGE_CHUNK_MAX, reserved) {
         return Err((StatusCode::TOO_MANY_REQUESTS, "too many images this minute: try again shortly".to_string()));
@@ -1493,6 +1506,16 @@ mod tests {
         assert!(list[0].get("note").is_none(), "{v}");
         let Json(v) = crate::api::get_handoffs(State(app.clone()), bearer(&full), q()).await.unwrap();
         assert_eq!(v["handoffs"].as_array().unwrap().len(), 2);
+        // The dashboard's delegate token: filtered for the person it names, as the scoped token is; naming nobody, the
+        // whole list as before.
+        let delegate = db::add_token(&app.db, DEFAULT_TENANT, "dashboard", "delegate").await.unwrap();
+        let mut as_sam = bearer(&delegate);
+        as_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+        let Json(v) = crate::api::get_handoffs(State(app.clone()), as_sam, q()).await.unwrap();
+        let list = v["handoffs"].as_array().unwrap();
+        assert_eq!((list.len(), list[0]["to"].as_str()), (1, Some("")), "{v}");
+        let Json(v) = crate::api::get_handoffs(State(app.clone()), bearer(&delegate), q()).await.unwrap();
+        assert_eq!(v["handoffs"].as_array().unwrap().len(), 2);
 
         // Readings: from the nodes Sam may read, as a delegate request naming him gets them.
         for node in ["laptop", "billing"] {
@@ -1656,7 +1679,23 @@ mod tests {
         let e = get_record(State(app.clone()), h.clone(), record("api@laptop")).await.unwrap_err();
         assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{e:?}");
         let e = get_timeline(State(app.clone()), bearer("flt_nothing"), page("api@laptop")).await.unwrap_err();
-        assert_eq!(e.0, StatusCode::UNAUTHORIZED, "only a device token: {e:?}");
+        assert_eq!(e.0, StatusCode::UNAUTHORIZED, "not a device's token: {e:?}");
+        // The dashboard reads as the person signed in: its delegate token naming them reads what they may, and only
+        // that; naming nobody reads nothing, whatever the token itself may do.
+        let e = get_timeline(State(app.clone()), bearer(&delegate), page("api@laptop")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::UNAUTHORIZED, "a delegate token naming nobody: {e:?}");
+        let mut as_sam = bearer(&delegate);
+        as_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+        let e = get_timeline(State(app.clone()), as_sam.clone(), page("api@laptop")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "their own session, its node not linked: {e:?}");
+        let e = get_timeline(State(app.clone()), as_sam.clone(), page("invoices@billing")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        let e = get_record(State(app.clone()), as_sam.clone(), record("invoices@billing")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        let mut as_nobody = bearer(&delegate);
+        as_nobody.insert(crate::api::PERSON_HEADER, "p_nobody".parse().unwrap());
+        let e = get_timeline(State(app.clone()), as_nobody, page("api@laptop")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "not one of the tenant's people: {e:?}");
         // A message with an ID: refused with nothing typed (the node is offline), so the same ID may be tried again.
         let say = |extra: Value| {
             let mut v = json!({"to": "api@laptop", "text": "hi"});

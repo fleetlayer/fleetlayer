@@ -14,6 +14,7 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright")
 const pages = [
   ["overview", "/"],
   ["sessions", "/sessions"],
+  ["session", "/sessions/workers/d1f0"],
   ["machines", "/machines"],
   ["events", "/events"],
   ["access", "/access"],

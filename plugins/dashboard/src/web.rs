@@ -282,6 +282,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/links", post(link_add))
         .route("/_/links/{name}/remove", post(link_remove))
         .route("/sessions", get(page_sessions))
+        .route("/sessions/{node}/{session}", get(page_session))
         .route("/_/search", post(search))
         .route("/events", get(page_events))
         .route("/access", get(page_access))
@@ -732,6 +733,74 @@ async fn search(State(app): St, headers: HeaderMap, Form(f): Form<SearchForm>) -
     };
     let main = views::search_results(&q, answer.as_ref().map_err(String::as_str), &v.csrf);
     Html(shell(Page::Sessions, &v, &app, "", &main)).into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct SessionQuery {
+    /// The page of the conversation before this offset (an earlier page's `offset`).
+    before: Option<u64>,
+}
+
+fn enc(s: &str) -> String {
+    form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// `GET /sessions/<node>/<session ID>`: one session's page, with its handoffs and a page of its conversation. Only a
+/// session in the viewer's own view of the fleet has one (a 404 otherwise, so it says nothing of sessions they can't
+/// see). The conversation is read as the person signed in, through the control plane's timeline with Fleetlayer-Person,
+/// the same `read` check as `fleetlayer transcript` and the phone app; never with the dashboard's own rights, so the
+/// login key's holder sees none. Nothing of it is kept here, and the page isn't cached.
+async fn page_session(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Query(q): Query<SessionQuery>,
+) -> Response {
+    let here = format!("/sessions/{}/{}", enc(&node), enc(&id));
+    let v = match viewer(&app, &headers, &here).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let snap = app.snapshot(&v).await;
+    let Some(x) = snap.sessions.iter().find(|s| s.node == node && s.session_id == id) else {
+        return simple(StatusCode::NOT_FOUND, "Not here", r#"<p><a href="/sessions">Back to the sessions</a></p>"#);
+    };
+    let (transcript, handoffs): (Result<Value, String>, Vec<Value>) = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(d), _) => (Ok(d.timeline(&x.name(), q.before)), d.handoffs()),
+        (Source::Control(c), Some(person)) => {
+            let mut path = format!("/v1/sessions/timeline?to={}", enc(&format!("{id}@{node}")));
+            if let Some(b) = q.before {
+                let _ = write!(path, "&before={b}");
+            }
+            let t = c.get_for(&path, Some(person)).await.map_err(|e| failed_words(&e));
+            let h = c
+                .get_for("/v1/handoffs?limit=1000", Some(person))
+                .await
+                .ok()
+                .and_then(|v| v["handoffs"].as_array().cloned())
+                .unwrap_or_default();
+            (t, h)
+        }
+        (Source::Control(_), None) if v.person.is_none() => (
+            Err("A conversation is shown only to a person, as the access policy lets them read it: sign in with your passkey rather than the login key.".into()),
+            vec![],
+        ),
+        (Source::Control(_), None) => (
+            Err("Showing a conversation needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate).".into()),
+            vec![],
+        ),
+    };
+    let handoffs: Vec<Value> = handoffs
+        .into_iter()
+        .filter(|h| h["fromSessionId"].as_str() == Some(id.as_str()) || h["toSessionId"].as_str() == Some(id.as_str()))
+        .collect();
+    let powers = app.powers(&v).await;
+    let stepup = |_: &str| None;
+    let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: &here };
+    let main = views::session_page(x, &c, transcript.as_ref().map_err(String::as_str), &handoffs, q.before);
+    let mut r = Html(shell(Page::Sessions, &v, &app, "", &main)).into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
 }
 
 async fn not_found(State(app): St, headers: HeaderMap) -> Response {
@@ -1446,6 +1515,59 @@ mod tests {
         (status, headers, String::from_utf8_lossy(&b).into())
     }
 
+    /// A session's page reads its conversation and handoffs as the person signed in, shows a refusal as the control
+    /// plane words it, and has no page for a session outside their view (sc-8029).
+    #[tokio::test]
+    async fn a_session_page_reads_the_conversation_as_the_person() {
+        let (app, sam, _, seen) = signed_in_person("delegate").await;
+        let req = Request::get("/sessions/laptop/s1").header(header::COOKIE, &sam).body(Body::empty()).unwrap();
+        let r = router(app.clone()).oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store", "a conversation is never cached");
+        let page = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        assert!(page.contains("Shipped the api."), "{page}");
+        assert!(page.contains("&lt;script&gt;") && !page.contains("<script>alert"), "a message is text: {page}");
+        assert!(page.contains("Handed over from") && page.contains("a session you can't see"), "{page}");
+        assert!(page.contains(r#"href="/sessions/laptop/s1?before=300""#), "an earlier page: {page}");
+        assert!(seen.lock().unwrap().contains(&("timeline s1@laptop".into(), Some("p_sam".into()))), "read as Sam");
+        // The refusal, as the control plane words it, with its rule.
+        let page = get_page(&app, "/sessions/laptop/s1?before=300", &sam).await;
+        assert!(page.contains("deny[0] (old history)"), "{page}");
+        // Not in Sam's view of the fleet: no page, and nothing asked of the control plane.
+        let before = seen.lock().unwrap().len();
+        let (status, _, _) = get(&app, "/sessions/billing/s2", Some(&sam)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(seen.lock().unwrap().len(), before);
+        // The Sessions list links to it.
+        let page = get_page(&app, "/sessions", &sam).await;
+        assert!(page.contains(r#"href="/sessions/laptop/s1""#), "{page}");
+    }
+
+    /// The login key's holder isn't a person the policy can judge: a session's page shows no conversation and asks
+    /// for a passkey sign-in, and reads nothing with the dashboard's own token.
+    #[tokio::test]
+    async fn the_login_key_reads_no_conversation() {
+        let (app, cookie, _, seen) = keyed_control("delegate", None).await;
+        let page = get_page(&app, "/sessions/laptop/s1", &cookie).await;
+        assert!(page.contains("sign in with your passkey"), "{page}");
+        assert!(!seen.lock().unwrap().iter().any(|(what, _)| what.starts_with("timeline")), "nothing read");
+    }
+
+    #[tokio::test]
+    async fn the_demo_shows_a_session_page() {
+        let app = demo();
+        let (status, h, body) = get(&app, "/sessions/workers/d1f0", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h[header::CACHE_CONTROL], "no-store");
+        assert!(body.contains("api-refactor@workers") && body.contains("Handed over from"), "{body}");
+        assert!(body.contains("cargo test -p billing"), "{body}");
+        let (status, _, body) = get(&app, "/sessions/workers/d1f0?before=4120", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Pick up api-refactor") && body.contains(">Newest<"), "{body}");
+        let (status, _, _) = get(&app, "/sessions/workers/nope", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
     #[tokio::test]
     async fn the_demo_serves_every_page_and_its_fragments() {
         let app = demo();
@@ -1652,6 +1774,38 @@ mod tests {
                 }),
             )
             .route("/v1/windows", get(|| async { axum::Json(serde_json::json!({"roles": [], "windows": []})) }))
+            .route(
+                "/v1/sessions/timeline",
+                get({
+                    let s4 = seen.clone();
+                    move |h: HeaderMap, Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                        // As the real one: only as a person, and only a session they may read (Sam: s1).
+                        let to = q.get("to").cloned().unwrap_or_default();
+                        s4.lock().unwrap().push((format!("timeline {to}"), person(&h)));
+                        if q.contains_key("before") {
+                            return (StatusCode::FORBIDDEN, "person:sam may not read s1@laptop: deny[0] (old history)").into_response();
+                        }
+                        match (person(&h).as_deref(), to.as_str()) {
+                            (Some("p_sam"), "s1@laptop") => axum::Json(serde_json::json!({"sessionId": "s1", "epoch": "e", "size": 900, "offset": 300, "next": 900,
+                                "items": [{"id": "300.0", "kind": "user", "at": "2026-12-03T10:00:00Z", "text": "ship it <script>alert(1)</script>"},
+                                          {"id": "600.0", "kind": "assistant", "at": "2026-12-03T10:01:00Z", "text": "Shipped the api."}]})).into_response(),
+                            (None, _) => (StatusCode::UNAUTHORIZED, "a transcript is read as a person").into_response(),
+                            _ => (StatusCode::FORBIDDEN, "may not read").into_response(),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/handoffs",
+                get(move |h: HeaderMap| async move {
+                    // As the real one: filtered for the person named; an end they can't read comes blank.
+                    let handoffs = match person(&h).as_deref() {
+                        Some("p_sam") => serde_json::json!([{"id": "h1", "from": "", "to": "api-tab@laptop", "toSessionId": "s1", "by": "", "createdAt": "2026-12-03T09:00:00Z"}]),
+                        _ => serde_json::json!([]),
+                    };
+                    axum::Json(serde_json::json!({"handoffs": handoffs}))
+                }),
+            )
             .route(
                 "/v1/approvals",
                 get(move |h: HeaderMap| async move {

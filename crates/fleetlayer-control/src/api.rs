@@ -121,9 +121,25 @@ async fn refuse_scoped(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode
     Ok(())
 }
 
+/// The person a delegate token acts for (`person:<handle>`), when the request names one in Fleetlayer-Person: the
+/// dashboard reading a session's transcript or handoffs for the person signed in. None for any other token, and for a
+/// delegate request that names nobody (which keeps the token's own rights where a route allows that).
+pub async fn delegated_person(app: &App, headers: &HeaderMap) -> Result<Option<String>, (StatusCode, String)> {
+    if scope_of(app, headers).await != Some(Scope::Delegate) {
+        return Ok(None);
+    }
+    match headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) {
+        Some(id) => Ok(Some(person_name(app, id).await?)),
+        None => Ok(None),
+    }
+}
+
 /// The person a read token is scoped to (`person:<handle>`), if it is one: the routes that filter to a person
 /// (summaries, handoffs, catch-up) do so for it. A delegate token keeps its own rules there.
 async fn scoped_person(app: &App, headers: &HeaderMap) -> Result<Option<String>, (StatusCode, String)> {
+    if let Some(who) = delegated_person(app, headers).await? {
+        return Ok(Some(who));
+    }
     if scope_of(app, headers).await != Some(Scope::Read) {
         return Ok(None);
     }

@@ -52,7 +52,10 @@ Teams, Rules).
   https.
 - **Sessions**: every running session, grouped by whether it's waiting on you, working, idle or done, with who
   started it and its latest one-line summary, its usage tier and whether it's paused for usage
-  ([Pausing](usage.md#pausing-optional-sessions)); filter by node.
+  ([Pausing](usage.md#pausing-optional-sessions)); filter by node. Each session has a **page of its own**: its
+  summary, folder and session ID, the handoffs into and out of it, and its conversation a page at a time (what people
+  and other sessions said, the agent's answers, each tool call as one line with its result and the agent's reasoning
+  folded away), with Earlier and Newest to move through it.
 - **Events**: the newest hundred events (webhooks, CI results, schedules) and which sessions each reached.
 - **Access**: requests waiting for a person's approval, with Approve and Deny, and the windowed roles (`docs/access-control.md`,
   "Windows"): which are open and until when, with Close now, and the recent windows.
@@ -203,6 +206,14 @@ figures from an earlier month, and marks a figure not read for twice its interva
   only the nodes and sessions they may read, best matches first, each with the command that reads it from there, and
   the nodes it couldn't search. It's a form, so the text never goes in an address or an access log. It needs the
   delegate token (the control plane searches as the person) and a signed-in person, not the login key.
+- A **session's page** reads its conversation as the signed-in person, with the same `read` check as `fleetlayer
+  transcript` and the phone app (the control plane's `GET /v1/sessions/timeline`, with the delegate token and their
+  `Fleetlayer-Person`). A session that isn't in their view of the fleet has no page (it's "Not here", so the page says
+  nothing of it); one they see but may not read shows the control plane's refusal with the rule that refused it. The
+  login key's holder isn't a person the policy can judge, so their pages show no conversation and ask them to sign
+  in with a passkey. The dashboard keeps nothing of a conversation, and the page is sent with `Cache-Control:
+  no-store`. Its handoffs are read the same way: only those with an end the person may read, the other end left
+  blank, never a note.
 - A node's **shared tools** show only to those who see the node. **Pending requests, role windows and approver keys**
   are read as the signed-in person: the tenant's admins see them all and decide them; anyone else sees their own
   (requests from the agents and machines they may read, the roles whose `asked_by` names them, their own approving
@@ -228,7 +239,8 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 |---|---|
 | `GET /v1/fleet` | Nodes (linked or not, version, last seen) and sessions with their summaries, and the handoffs that link them (`handoffFrom`, `handoffTo`). |
 | `POST /v1/search` | `{q, limit?, perSession?}`: every node's transcripts searched as the person named in `Fleetlayer-Person` (or a device's, or a scoped read token's), best first, with the nodes that couldn't answer in `missing` ([Transcript search](protocol.md#transcript-search)). |
-| `GET /v1/handoffs` | The newest 200 handoffs; `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |
+| `GET /v1/sessions/timeline` | A page of a session's conversation, read as the person named in `Fleetlayer-Person` (the phone app's timeline, in the [protocol](protocol.md)), for a session's page. |
+| `GET /v1/handoffs` | The newest 200 handoffs (with `Fleetlayer-Person`, only those with an end that person may read); `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |
 | `GET /v1/events` | The newest hundred events and their deliveries. `?after=<id>` is the cursor feed services read events with ([Events](events.md)). |
 | `GET /v1/approvals` | Requests waiting for a person. |
 | `GET /v1/windows` | Windowed roles and recent windows. |

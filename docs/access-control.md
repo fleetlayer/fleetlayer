@@ -455,7 +455,10 @@ an event about a session only if he may read it; any other channel only if he's 
 `subscribe` to it), on its channels only ([Events](events.md#reading-events-from-a-service)). It also reads, as Sam:
 `GET /v1/summaries` (only summaries of sessions he may read, decided by each summary's own session ID),
 `/v1/handoffs` (only those with an end he may read, the other end left blank, never a note) and `/v1/readings` (from
-the nodes he may read). A scoped read token may ask for a catch-up of a session it may read (`POST
+the nodes he may read). A delegate token reads `/v1/handoffs` the same way when its request names a person in
+`Fleetlayer-Person` (with nobody named, it reads them all, as before), and reads a session's transcript (`GET
+/v1/sessions/timeline`, `/record`, `/subagents`, `/image`) only as the person it names, checked as their `read`:
+never with its own rights. A scoped read token may ask for a catch-up of a session it may read (`POST
 /v1/sessions/<id>/catchup`); writing one uses the summaries plugin's model. It can search every node's transcripts as
 Sam (`POST /v1/search`, only the nodes and sessions he may read), unless it has `--channel`: a token limited to
 channels reads events only. Every other route refuses it. Note that
