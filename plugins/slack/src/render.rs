@@ -282,6 +282,9 @@ pub fn session_text(m: &Value, names: &Names, people: &HashMap<String, String>, 
     }
     let place = if dm {
         "who wrote to the bot in a direct message".to_string()
+    } else if m["type"].as_str() == Some("message") {
+        // A reply in a thread the bot was mentioned in (`follow_threads`): they didn't mention it this time.
+        format!("who replied in a thread in {} where the bot was mentioned", names.conversation(conv))
     } else if thread.is_some_and(|t| t != ts) {
         format!("who mentioned the bot in a thread in {}", names.conversation(conv))
     } else {
@@ -419,6 +422,7 @@ mod tests {
             session: None,
             from: From::People,
             post: true,
+            follow_threads: false,
         }
     }
 
@@ -463,6 +467,15 @@ mod tests {
              Their message, quoted:\n\n\
              > why is the nas full?"
         );
+        // A reply in a followed thread says so: they didn't mention the bot this time.
+        let reply = json!({"type": "message", "channel": "C0123ABCDEF", "user": "U012ABCDEF", "text": "and now?",
+                           "ts": "1700000000.000200", "thread_ts": "1700000000.000100"});
+        let t = session_text(&reply, &names(), &people, Some("slack@server"));
+        assert!(
+            t.starts_with("A Slack message for you from person:sam (\"Sam Jones\" in Slack) who replied in a thread in #alerts where the bot was mentioned.\n"),
+            "{t}"
+        );
+        assert!(t.contains("thread=1700000000.000100") && t.ends_with("> and now?"), "{t}");
         let stranger =
             json!({"channel": "D0999ABCDEF", "channel_type": "im", "user": "U999ABCDEF", "text": "hi", "ts": "5.5"});
         let t = session_text(&stranger, &names(), &people, None);

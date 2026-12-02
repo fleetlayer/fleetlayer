@@ -98,6 +98,7 @@ workspace. Run it on a machine that's always on.
 | `channels` | Each conversation: `id` (`C…`, or `G…` for an old private channel), and at least one of `channel` (publish its messages as events there) and `session` (send mentions of the bot there). Also `routes` (with `channel`), `from` and `post` (default true: agents may post in it through the tool). |
 | `routes` | In order, the first that matches wins: `match` (a regular expression on the message's text, attachments included; `(?i)` for any case), `sender` (only from this Slack user ID, bot ID or bot name), `subject`. A message no route matches has no subject. |
 | `from` | Whose mentions reach the session: `people` (only the Slack users listed under `people:`, the default) or `anyone` in the channel. |
+| `follow_threads` | With `session`: once a mention reaches the session, later replies in that thread reach it too, without mentioning the bot again, from the same people `from` admits and under the same hourly limit. A reply that mentions the bot goes once, as a mention; bots' replies and edits never go; anyone `from` doesn't admit is left alone. A thread is followed until a day after the last reply that reached the session. Default false, since it widens what reaches the session. |
 | `dms` | Direct messages to the bot: `session`, and `from` as above. Leave it out to ignore them. |
 | `people` | Slack user ID → Fleetlayer person handle. It's how a message says who wrote it, and how the policy decides. |
 | `tenant` | Ask the access policy in this tenant before a person's mention or DM reaches a session (below). |
@@ -231,8 +232,8 @@ tools:
   the plugin remembers the messages it sent to sessions, so a message read twice reaches nobody twice.
 - Socket Mode keeps nothing for a bot that's away. After the connection was down (or the plugin was stopped), the
   plugin reads each configured channel's messages since the newest one it saw, up to 1,000, and publishes what it
-  missed; mentions of the bot among them go to the session. Replies inside threads and direct messages sent while it
-  was down aren't read back.
+  missed; mentions of the bot among them go to the session. Replies inside threads (followed ones too) and direct
+  messages sent while it was down aren't read back.
 - A message for a session that isn't running is tried again for 30 minutes, then the plugin says in the thread that it
   didn't get through.
 

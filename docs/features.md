@@ -21,7 +21,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 
 - [CI results to the agent that pushed, through webhooks](guides/ci-results.md)
 - [Matrix rooms as channels agents hear and answer](plugins/matrix.md)
-- [Slack: alert channels your agents hear, and a bot that answers when mentioned](plugins/slack.md)
+- [Slack: alert channels your agents hear, and a bot that answers when mentioned and follows the thread after](plugins/slack.md)
 
 ## Your phone and the dashboard
 

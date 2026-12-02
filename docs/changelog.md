@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Slack: replies in a thread reach the session without mentioning the bot again**, in a channel with
+  `follow_threads: true`: once a mention starts a thread with the session, later replies there from the people `from`
+  admits go to the same session, under the same hourly limit, for a day after the last one.
 - **`fleetlayer pages share --edit`**: an agent can let a teammate change a page from the browser, as a person can in
   the Share pane, only while the agent may change the page itself, and only when its person asked.
 - **The pages service reports its status to its node** every minute: its problems (a space it can't read, the disk

@@ -72,6 +72,8 @@ pub struct Shared {
     pub sends_ready: Notify,
     pub people: HashMap<String, String>,
     pub health: Mutex<Health>,
+    /// The threads a mention started, followed for their sessions (`follow_threads`), kept in `threads.json`.
+    threads: Mutex<route::Threads>,
 }
 
 #[derive(Default)]
@@ -105,6 +107,19 @@ pub enum Away {
     TooMany,
 }
 
+fn load_threads(dir: &std::path::Path) -> route::Threads {
+    std::fs::read(dir.join("threads.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_threads(dir: &std::path::Path, t: &route::Threads) {
+    let written = serde_json::to_vec(t)
+        .map_err(std::io::Error::other)
+        .and_then(|b| crate::store::write_private(&dir.join("threads.json"), &b));
+    if let Err(e) = written {
+        tracing::warn!(error = %e, "keeping the followed threads");
+    }
+}
+
 fn short(t: Timestamp) -> String {
     t.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
@@ -116,6 +131,7 @@ impl Shared {
             tracing::error!(error = %e, dir = %dir.display(), "making the state directory");
         }
         let people = cfg.people.clone().into_iter().collect();
+        let threads = Mutex::new(load_threads(&dir));
         Shared {
             api: Api::new(cfg.api_url()),
             events: Mutex::new(Queue::load(&dir, "events.json")),
@@ -136,6 +152,7 @@ impl Shared {
             sends_ready: Notify::new(),
             people,
             health: Mutex::new(Health { started: Some(Instant::now()), ..Default::default() }),
+            threads,
         }
     }
 
@@ -356,7 +373,15 @@ impl Shared {
     pub async fn take(&self, payload: &Value) -> Option<(String, String, String, Away)> {
         let ev = &payload["event"];
         let me = self.me.lock().await.clone();
-        let mut r = route::route(&self.cfg, &self.convs, &me, ev);
+        let mut r = {
+            let mut threads = self.threads.lock().await;
+            let before = threads.clone();
+            let r = route::route_with(&self.cfg, &self.convs, &me, ev, &mut threads, Timestamp::now().as_millisecond());
+            if *threads != before {
+                save_threads(&self.dir, &threads);
+            }
+            r
+        };
         self.health.lock().await.received += 1;
         let mut flooded = None;
         let mut kept = vec![];

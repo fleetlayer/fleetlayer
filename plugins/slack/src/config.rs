@@ -89,6 +89,10 @@ pub struct ChannelConfig {
     /// Whether agents may post to it through the tool (still under the access policy). Default true.
     #[serde(default = "yes")]
     pub post: bool,
+    /// With `session`: once a mention reaches the session, later replies in that thread from people `from:` admits
+    /// reach it too, without mentioning the bot again (for 24 hours after the last one). Default false.
+    #[serde(default)]
+    pub follow_threads: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -135,6 +139,8 @@ pub struct Conversation {
     pub session: Option<String>,
     pub from: From,
     pub post: bool,
+    /// Replies in a thread a mention started reach the session too (`ChannelConfig::follow_threads`).
+    pub follow_threads: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -246,6 +252,9 @@ impl Config {
             if out.iter().any(|x| x.id == c.id) {
                 problems.push(format!("{} is listed twice", c.id));
             }
+            if c.follow_threads && c.session.is_none() {
+                problems.push(format!("{}: follow_threads needs session (the session a thread's replies go to)", c.id));
+            }
             let mut routes = vec![];
             for (i, rt) in c.routes.iter().enumerate() {
                 match Regex::new(&rt.pattern) {
@@ -265,6 +274,7 @@ impl Config {
                 session: c.session.clone(),
                 from: c.from,
                 post: c.post,
+                follow_threads: c.follow_threads,
             });
         }
         if let Some(d) = &self.dms

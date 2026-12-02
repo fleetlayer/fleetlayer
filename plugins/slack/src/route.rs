@@ -122,8 +122,65 @@ pub fn slim(ev: &Value) -> Value {
     Value::Object(out)
 }
 
-/// The items for one Events API event (`payload.event`).
+/// A thread stops being followed this long after the last message from it reached its session.
+pub const THREAD_FOR_MS: i64 = 24 * 3600 * 1000;
+/// The most threads followed at once; the ones quiet longest go first.
+pub const THREADS_MAX: usize = 1000;
+
+/// The threads a mention started with a session, in conversations with `follow_threads` (sc-8058): a later message in
+/// one, from someone `from:` admits, goes to the same session without mentioning the bot again. Kept in the plugin's
+/// state folder; each is forgotten [`THREAD_FOR_MS`] after the last message from it reached the session.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Threads {
+    /// `<conversation>:<thread ts>` → (session, when a message from it last reached the session, ms).
+    threads: std::collections::BTreeMap<String, (String, i64)>,
+}
+
+impl Threads {
+    fn key(conv: &str, thread: &str) -> String {
+        format!("{conv}:{thread}")
+    }
+
+    /// Follow (or keep following) a thread for `session`, as of `now` (ms).
+    pub fn follow(&mut self, conv: &str, thread: &str, session: &str, now: i64) {
+        self.threads.insert(Self::key(conv, thread), (session.to_string(), now));
+        self.prune(now);
+    }
+
+    /// The session following this thread, if it still is at `now`.
+    pub fn session(&self, conv: &str, thread: &str, now: i64) -> Option<&str> {
+        let (session, at) = self.threads.get(&Self::key(conv, thread))?;
+        (now - at < THREAD_FOR_MS).then_some(session.as_str())
+    }
+
+    fn prune(&mut self, now: i64) {
+        self.threads.retain(|_, (_, at)| now - *at < THREAD_FOR_MS);
+        while self.threads.len() > THREADS_MAX {
+            let oldest = self.threads.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => self.threads.remove(&k),
+                None => break,
+            };
+        }
+    }
+}
+
+/// The items for one Events API event (`payload.event`), with no thread followed (the tests' shorthand).
+#[cfg(test)]
 pub fn route(cfg: &Config, convs: &[Conversation], me: &Me, ev: &Value) -> Routed {
+    route_with(cfg, convs, me, ev, &mut Threads::default(), 0)
+}
+
+/// The items for one Events API event (`payload.event`). `threads` are the followed threads, updated here as of `now`
+/// (ms).
+pub fn route_with(
+    cfg: &Config,
+    convs: &[Conversation],
+    me: &Me,
+    ev: &Value,
+    threads: &mut Threads,
+    now: i64,
+) -> Routed {
     let mut out = Routed::default();
     let (Some(conv_id), Some(ts)) = (ev["channel"].as_str(), ev["ts"].as_str()) else {
         return out;
@@ -141,6 +198,9 @@ pub fn route(cfg: &Config, convs: &[Conversation], me: &Me, ev: &Value) -> Route
                 return out;
             }
             if cfg.admits(c.from, user) {
+                if c.follow_threads {
+                    threads.follow(conv_id, ev["thread_ts"].as_str().unwrap_or(ts), session, now);
+                }
                 let target = Target::Session { session: session.clone(), route: c.id.clone() };
                 out.items.push(item(conv_id, ts, target, ev));
             } else {
@@ -152,6 +212,26 @@ pub fn route(cfg: &Config, convs: &[Conversation], me: &Me, ev: &Value) -> Route
                 out.seen = Some((conv_id.into(), ts.into()));
                 if let Some(channel) = &c.channel {
                     out.items.push(item(conv_id, ts, Target::Channel { channel: channel.clone() }, ev));
+                }
+                // A reply in a thread a mention started, without mentioning the bot (one that does is its own
+                // `app_mention`): to the same session, from someone `from:` admits; anyone else is left alone, since
+                // they didn't address the bot.
+                let user = ev["user"].as_str().unwrap_or_default();
+                let mentions =
+                    !me.user.is_empty() && ev["text"].as_str().is_some_and(|t| t.contains(&format!("<@{}>", me.user)));
+                if c.follow_threads
+                    && let (Some(session), Some(thread)) = (&c.session, ev["thread_ts"].as_str())
+                    && thread != ts
+                    && !mentions
+                    && !user.is_empty()
+                    && ev["bot_id"].is_null()
+                    && ev["subtype"].is_null()
+                    && threads.session(conv_id, thread, now) == Some(session.as_str())
+                    && cfg.admits(c.from, user)
+                {
+                    threads.follow(conv_id, thread, session, now);
+                    let target = Target::Session { session: session.clone(), route: c.id.clone() };
+                    out.items.push(item(conv_id, ts, target, ev));
                 }
             } else if ev["channel_type"].as_str() == Some("im")
                 && let Some(d) = &cfg.dms
@@ -251,6 +331,66 @@ mod tests {
         let elsewhere =
             json!({"type": "message", "channel": "C0NOTOURS1", "user": "U012ABCDEF", "text": "hi", "ts": "1.4"});
         assert_eq!(route(&c, &convs, &me(), &elsewhere), Routed::default());
+    }
+
+    /// With `follow_threads`, a reply in the thread a mention started reaches the same session without a new mention,
+    /// from people `from:` admits, until the thread has been quiet a day; never a bot's, an edit, or a reply that
+    /// mentions the bot (its own `app_mention` goes), and never in a channel without it.
+    #[test]
+    fn replies_in_a_followed_thread_reach_its_session_without_a_new_mention() {
+        let c: Config = serde_json::from_value(json!({
+            "bot_token_file": "/b", "app_token_file": "/a",
+            "people": {"U012ABCDEF": "sam"},
+            "channels": [
+                {"id": "C0SUPPORT1", "session": "support@server", "follow_threads": true},
+                {"id": "C0PLAIN001", "session": "plain@server"}
+            ]
+        }))
+        .unwrap();
+        let convs = c.check().unwrap();
+        let mut threads = Threads::default();
+        let mut at = |ev: Value, now: i64| route_with(&c, &convs, &me(), &ev, &mut threads, now);
+        let reply = |user: &str, ts: &str, text: &str| json!({"type": "message", "channel": "C0SUPPORT1", "user": user, "text": text, "ts": ts, "thread_ts": "3.1"});
+        // Not followed yet: a reply goes nowhere.
+        assert!(at(reply("U012ABCDEF", "3.2", "anyone?"), 0).items.is_empty());
+        // The mention starts it.
+        let mention = json!({"type": "app_mention", "channel": "C0SUPPORT1", "user": "U012ABCDEF", "text": "<@UBOT000001> look", "ts": "3.1"});
+        assert_eq!(at(mention, 1000).items.len(), 1);
+        let r = at(reply("U012ABCDEF", "3.3", "and the logs say this"), 2000);
+        assert_eq!(targets(&r), [Target::Session { session: "support@server".into(), route: "C0SUPPORT1".into() }]);
+        // Not someone `from:` doesn't admit (silently), a bot, an edit, or a reply that mentions the bot.
+        let r = at(reply("U0STRANGER", "3.4", "me too"), 3000);
+        assert!(r.items.is_empty() && r.turned_away.is_none());
+        let mut bot = reply("U012ABCDEF", "3.5", "beep");
+        bot["bot_id"] = json!("B0OTHER001");
+        assert!(at(bot, 3000).items.is_empty());
+        let mut edit = reply("U012ABCDEF", "3.6", "edited");
+        edit["subtype"] = json!("message_changed");
+        assert!(at(edit, 3000).items.is_empty());
+        assert!(at(reply("U012ABCDEF", "3.7", "<@UBOT000001> again"), 3000).items.is_empty(), "its app_mention goes");
+        // A day after the last reply that reached the session, the thread isn't followed any more.
+        assert_eq!(at(reply("U012ABCDEF", "3.8", "still there?"), 2000 + THREAD_FOR_MS - 1).items.len(), 1);
+        assert!(at(reply("U012ABCDEF", "3.9", "hello?"), 2000 + 2 * THREAD_FOR_MS).items.is_empty());
+        // A channel without follow_threads: replies need a mention, as before.
+        let plain = json!({"type": "app_mention", "channel": "C0PLAIN001", "user": "U012ABCDEF", "text": "<@UBOT000001> hi", "ts": "4.1"});
+        assert_eq!(at(plain, 5000).items.len(), 1);
+        let plain_reply = json!({"type": "message", "channel": "C0PLAIN001", "user": "U012ABCDEF", "text": "more", "ts": "4.2", "thread_ts": "4.1"});
+        assert!(at(plain_reply, 6000).items.is_empty());
+        // follow_threads needs a session.
+        let bad: Config = serde_json::from_value(json!({"bot_token_file": "/b", "app_token_file": "/a",
+            "channels": [{"id": "C0ALERTS01", "channel": "alerts", "follow_threads": true}]}))
+        .unwrap();
+        assert!(bad.check().unwrap_err().contains("follow_threads needs session"));
+    }
+
+    #[test]
+    fn followed_threads_are_bounded() {
+        let mut t = Threads::default();
+        for i in 0..(THREADS_MAX + 10) {
+            t.follow("C0SUPPORT1", &format!("{i}.0"), "support@server", i as i64);
+        }
+        assert!(t.session("C0SUPPORT1", "0.0", 10_000).is_none(), "the quietest went first");
+        assert!(t.session("C0SUPPORT1", &format!("{}.0", THREADS_MAX + 9), 10_000).is_some());
     }
 
     #[test]
