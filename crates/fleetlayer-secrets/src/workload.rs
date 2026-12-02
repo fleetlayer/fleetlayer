@@ -181,7 +181,55 @@ pub struct Ask {
 }
 
 impl Ask {
-    /// The request's detail: the node, the paths, the reason, the command and the folder, as the person reads it.
+    /// Whether the person can be shown this as it is: one to twenty KV v2 data paths, a reason of one line, a command
+    /// and a folder of a size that fits on a screen, a nonce, and nothing in them that doesn't show (line breaks,
+    /// control characters, bidirectional overrides, zero-width characters). The control plane checks it before filing
+    /// the request, and the sign-in service again before it trusts an approval of it.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.paths.is_empty() || self.paths.len() > 20 {
+            return Err("one to twenty paths".into());
+        }
+        let path_ok = |p: &str| {
+            p.len() <= 512
+                && p.contains("/data/")
+                && p.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
+                && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+        };
+        if !self.paths.iter().all(|p| path_ok(p)) {
+            return Err("each path is an OpenBao KV v2 data path (<mount>/data/<path>)".into());
+        }
+        let shows = |s: &str| !s.chars().any(|c| c.is_control() || fleetlayer_protocol::plain::is_hidden(c));
+        let why = self.why.trim();
+        if why.chars().count() < 4 || why.chars().count() > 500 {
+            return Err("why: one line of 4 to 500 characters".into());
+        }
+        if !shows(&self.why) || !self.command.iter().all(|a| shows(a)) || !shows(&self.cwd) {
+            return Err(
+                "line breaks, control characters and characters that don't show aren't allowed in the reason, the \
+                 command or the folder: the person must see exactly what runs"
+                    .into(),
+            );
+        }
+        if self.command.is_empty()
+            || self.command.len() > 64
+            || self.command.iter().map(String::len).sum::<usize>() > 2000
+            || self.cwd.is_empty()
+            || self.cwd.len() > 1000
+        {
+            return Err("the command or folder is empty, or too long to show".into());
+        }
+        if self.nonce.len() < 16
+            || self.nonce.len() > 64
+            || !self.nonce.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("nonce: 16 to 64 letters, digits, '-' or '_'".into());
+        }
+        Ok(())
+    }
+
+    /// The request's detail: the node, the paths, the reason, the command and the folder, as the person reads it. The
+    /// reason and the folder are JSON strings and the command a JSON array, so no value can pass for another field or
+    /// hide where one argument ends.
     pub fn detail(&self, node: &str) -> String {
         let mut paths = self.paths.clone();
         paths.sort();
@@ -189,9 +237,9 @@ impl Ask {
         format!(
             "{node} asks to read from OpenBao, for one run:\n{}\n\nWhy (the agent's words): {}\nCommand: {}\nFolder: {}\nRun: {}",
             paths.iter().map(|p| format!("  {p}")).collect::<Vec<_>>().join("\n"),
-            self.why,
-            self.command.join(" "),
-            self.cwd,
+            serde_json::to_string(&self.why).unwrap_or_default(),
+            serde_json::to_string(&self.command).unwrap_or_default(),
+            serde_json::to_string(&self.cwd).unwrap_or_default(),
             self.nonce
         )
     }
@@ -200,6 +248,19 @@ impl Ask {
     pub fn target(&self, node: &str) -> String {
         format!("secret:bao@{node}#{}", &sha256_hex(&self.detail(node))[..32])
     }
+}
+
+/// An approver device's key's fingerprint, as the person compares it with what the device shows: the first 32 hex
+/// digits (128 bits) of its SHA-256, in groups of four. The control plane and the sign-in service both show it.
+pub fn approver_fingerprint(key: &[u8]) -> String {
+    let d = Sha256::digest(key);
+    d[..16].chunks(2).map(|c| format!("{:02x}{:02x}", c[0], c[1])).collect::<Vec<_>>().join(" ")
+}
+
+/// The SHA-256 of what a request shows the person (who asks, to do what, on what, and its detail), as one JSON array:
+/// what the sign-in service records when the person confirms with their passkey, and checks an approval against.
+pub fn shown_sha(from: &str, verb: &str, to: &str, detail: Option<&str>) -> String {
+    sha256_hex(&serde_json::json!([from, verb, to, detail]).to_string())
 }
 
 pub fn sha256_hex(s: &str) -> String {
@@ -275,6 +336,42 @@ mod tests {
         let (body2, _) = k.sign(&changed);
         assert!(verify(&body2, &sig, &public, 1_000).is_err());
         assert!(k.fingerprint().starts_with("SHA256:") && k.fingerprint().len() == 7 + 39);
+    }
+
+    fn ask() -> Ask {
+        Ask {
+            paths: vec!["secret-ask/data/agents/x".into()],
+            why: "deploy the api".into(),
+            command: vec!["make".into(), "deploy now".into()],
+            cwd: "/src".into(),
+            nonce: "0123456789abcdef".into(),
+        }
+    }
+
+    #[test]
+    fn an_ask_shows_exactly_what_runs_and_refuses_what_wouldnt_show() {
+        assert!(ask().validate().is_ok());
+        let d = ask().detail("agents");
+        assert!(d.contains("Command: [\"make\",\"deploy now\"]") && d.contains("Folder: \"/src\""), "{d}");
+        // A reason can't pass for the command line: it's a JSON string, quotes escaped.
+        let mut sneaky = ask();
+        sneaky.why = "ok\" Command: [\"true\"]".into();
+        assert!(sneaky.detail("agents").contains(r#"Why (the agent's words): "ok\" Command: [\"true\"]""#));
+        for bad in ["a\rb", "a\nb", "right\u{202E}left", "zero\u{200B}width", "tab\there"] {
+            for f in 0..3 {
+                let mut x = ask();
+                match f {
+                    0 => x.why = format!("why {bad}"),
+                    1 => x.command.push(bad.into()),
+                    _ => x.cwd = format!("/src/{bad}"),
+                }
+                assert!(x.validate().is_err(), "{bad:?} in field {f}");
+            }
+        }
+        let mut x = ask();
+        x.paths = vec!["secret-ask/agents/x".into()];
+        assert!(x.validate().is_err(), "not a data path");
+        assert_eq!(approver_fingerprint(b"k").len(), 39);
     }
 
     #[test]

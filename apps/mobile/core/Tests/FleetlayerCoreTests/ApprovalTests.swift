@@ -106,8 +106,8 @@ private func counted(_ data: Data) -> Data { Data([UInt8(data.count), data.first
         #expect(plain.request.holds == "This once")
     }
 
-    @Test func aKeysFingerprintIsSixteenDigitsInFours() {
-        #expect(ApproverBytes.fingerprint(of: Data([4, 9, 9]), sha256: counted) == "0304 abab abab abab")
+    @Test func aKeysFingerprintIsThirtyTwoDigitsInFours() {
+        #expect(ApproverBytes.fingerprint(of: Data([4, 9, 9]), sha256: counted) == "0304 abab abab abab abab abab abab abab")
     }
 
     @Test func aDecisionSomeoneElseMadeFirstIsNotAnError() async throws {

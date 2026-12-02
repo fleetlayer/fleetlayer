@@ -110,6 +110,10 @@ pub(crate) struct Pending {
     authenticating: HashMap<String, (DiscoverableAuthentication, i64)>,
     /// Passkey step-ups under way (`/stepup`).
     pub(crate) stepping: HashMap<String, crate::stepup::Stepping>,
+    /// What a step-up page showed, by a random ID the page carries to `/stepup/start` (`stepup::Shown`).
+    pub(crate) shown: HashMap<String, crate::stepup::Shown>,
+    /// The approver key a "Do these match" page showed the fingerprints of, by a random ID its form carries.
+    pub(crate) matching: HashMap<String, crate::stepup::Matching>,
     codes: HashMap<String, Code>,
     access: HashMap<String, Access>,
 }
@@ -120,6 +124,8 @@ impl Pending {
         self.registering.retain(|_, r| r.expires > now);
         self.authenticating.retain(|_, (_, e)| *e > now);
         self.stepping.retain(|_, st| st.expires > now);
+        self.shown.retain(|_, s| s.expires > now);
+        self.matching.retain(|_, m| m.expires > now);
         self.codes.retain(|_, c| c.expires > now);
         self.access.retain(|_, a| a.expires > now);
     }

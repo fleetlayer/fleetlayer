@@ -20,8 +20,8 @@ pub const STEPUP_MS: i64 = 5 * 60_000;
 /// One approval as the sign-in page shows it, or None when there's none by that ID in the tenant.
 pub async fn view(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<serde_json::Value>> {
     let row = sqlx::query(
-        "SELECT id, subject, verb, target, status, hold_ms, created_at, detail, strong, detail_by, decision_key, decision_sig
-         FROM approvals WHERE tenant = ? AND id = ?",
+        "SELECT id, subject, verb, target, status, hold_ms, created_at, detail, strong, detail_by, decision_key, decision_sig,
+         decided_at FROM approvals WHERE tenant = ? AND id = ?",
     )
     .bind(tenant)
     .bind(id)
@@ -32,7 +32,7 @@ pub async fn view(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<serd
             "to": r.get::<String, _>(3), "status": r.get::<String, _>(4), "holdMs": r.get::<i64, _>(5),
             "createdAt": r.get::<i64, _>(6), "detail": r.get::<Option<String>, _>(7), "strong": r.get::<i64, _>(8) != 0,
             "detailBy": r.get::<Option<String>, _>(9), "decisionKey": r.get::<Option<String>, _>(10),
-            "decisionSig": r.get::<Option<String>, _>(11)})
+            "decisionSig": r.get::<Option<String>, _>(11), "decidedAt": r.get::<Option<i64>, _>(12)})
     }))
 }
 

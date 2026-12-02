@@ -22,40 +22,7 @@ fn internal(e: impl std::fmt::Display) -> RpcError {
 
 /// `link/secret_ask`.
 pub async fn file(app: &App, tenant: &str, node: &str, ask: Ask) -> Result<Value, RpcError> {
-    let bad = |m: &str| Err(RpcError::invalid_params(m));
-    if ask.paths.is_empty() || ask.paths.len() > 20 {
-        return bad("one to twenty paths");
-    }
-    let path_ok = |p: &str| {
-        p.len() <= 512
-            && p.contains("/data/")
-            && p.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
-            && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
-    };
-    if !ask.paths.iter().all(|p| path_ok(p)) {
-        return bad("each path is an OpenBao KV v2 data path (<mount>/data/<path>)");
-    }
-    let why = ask.why.trim();
-    if why.chars().count() < 4 || why.chars().count() > 500 || why.chars().any(|c| c.is_control()) {
-        return bad("why: one line of 4 to 500 characters");
-    }
-    if why.chars().any(fleetlayer_protocol::plain::is_hidden)
-        || ask.command.iter().any(|a| a.chars().any(fleetlayer_protocol::plain::is_hidden))
-    {
-        return bad("characters that don't show aren't allowed in what the person reads");
-    }
-    if ask.command.len() > 64 || ask.command.iter().map(String::len).sum::<usize>() > 2000 || ask.cwd.len() > 1000 {
-        return bad("the command or folder is too long to show");
-    }
-    if ask.nonce.len() < 16
-        || ask.nonce.len() > 64
-        || !ask.nonce.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return bad("nonce: 16 to 64 letters, digits, '-' or '_'");
-    }
-    if [&ask.cwd].iter().any(|s| s.contains('\n')) || ask.command.iter().any(|a| a.contains('\n')) {
-        return bad("no line breaks in the command or folder");
-    }
+    ask.validate().map_err(RpcError::invalid_params)?;
     let who = format!("-@{node}");
     let waiting: i64 = sqlx::query(
         "SELECT COUNT(*) FROM approvals WHERE tenant = ? AND subject = ? AND status = 'pending' AND target LIKE 'secret:bao@%'",

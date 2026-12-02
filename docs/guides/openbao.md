@@ -159,17 +159,25 @@ STRIPE_KEY=bao://secret-ask/agents/stripe#token fleetlayer secrets run --why "re
 
 1. The node files a request for the run with the control plane: the paths, the reason, the command and the folder,
    with a fresh nonce. It's strong (Touch ID or Face ID on an approver device, or the person's passkey; never a token
-   or the operator CLI), held once, and its text is Fleetlayer's, built from those fields.
+   or the operator CLI), held once, and its text is Fleetlayer's, built from those fields: the reason and the folder
+   as quoted strings and the command as a list of its arguments, so the person sees exactly what runs. A run whose
+   reason, command or folder holds a line break, a control character or a character that doesn't show (a
+   right-to-left override, a zero-width space) is refused before anything is filed.
 2. The person approves it on their phone, their Mac or the dashboard; the run waits (`--wait`, ten minutes by
    default).
 3. The node asks the sign-in service for a token naming the approved paths. The sign-in service checks the person's
    yes itself, never on the control plane's word:
    - it rebuilds the request's text from what the node signed and compares it with the request the control plane
      holds;
-   - the yes must be a device signature over exactly that request, by a key whose person confirmed it on the sign-in
-     service when the device was enrolled, or the person's passkey on the sign-in service's own confirmation page for
-     that same text;
-   - each approval makes one token, which lasts 30 seconds and names only those paths (`fleetlayer_approved`).
+   - the yes must be a device signature over exactly that request, by a key the sign-in service pinned when its
+     person compared the device's fingerprints on the sign-in service's own page, or the person's passkey on the
+     sign-in service's confirmation page, which recorded what it showed them (a passkey confirms that and only that:
+     if the request reads differently by the time the passkey is in, nothing is confirmed);
+   - the person who said yes is an admin of the fleet;
+   - the yes is recent: a passkey within five minutes; a device's decision within five minutes of the control plane's
+     record of it, on a request made within the last fifteen;
+   - each approval makes one token, ever (the sign-in service keeps the used ones on disk), which lasts 30 seconds and
+     names only those paths (`fleetlayer_approved`).
 4. With it, the node logs in to each item's own role (`<node>-ask-<path>`), which binds `fleetlayer_approved` to the
    item, and reads it once. Its token lasts a minute, reads once, and only the current version (`denied_parameters`
    on `version`, so a `?version=` reference to an ask item is refused).
@@ -178,6 +186,10 @@ What an approval allows: this node may read those paths for 30 seconds, not exac
 token's `jti`, so the approved token can log in again until it expires, and each login reads once. Approver devices
 enrolled before the sign-in service had `workload:` set aren't pinned there: approve with your passkey, or enrol the
 device again.
+
+The reason, the command and the folder are kept with the approval, where the fleet's admins and its audit see them.
+Never put a secret on the command line of a run that reads ask-each-time items: pass it in the environment, as a
+`bao://` reference.
 
 ## Reading
 

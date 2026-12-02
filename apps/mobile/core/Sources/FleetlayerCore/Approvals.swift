@@ -139,7 +139,7 @@ public struct EnrolDetail: Equatable, Sendable {
     public init?(_ detail: String?) {
         guard let detail,
             let who = detail.firstMatch(of: #/named "((?:[^"\\]|\\.)*)", from (.+?), for person:[^ ]+\. /#),
-            let prints = detail.firstMatch(of: #/fingerprints: sign ([0-9a-f]{4}(?: [0-9a-f]{4}){3}), read ([0-9a-f]{4}(?: [0-9a-f]{4}){3})\./#)
+            let prints = detail.firstMatch(of: #/fingerprints: sign ([0-9a-f]{4}(?: [0-9a-f]{4}){7}), read ([0-9a-f]{4}(?: [0-9a-f]{4}){7})\./#)
         else { return nil }
         name = String(who.1).replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
         node = String(who.2)
@@ -231,9 +231,9 @@ public enum ApproverBytes {
         return Data(("fleetlayer approval decision v1\n" + lines.map { "\($0) \($1.utf8.count):\($1)\n" }.joined()).utf8)
     }
 
-    /// A public key's fingerprint as the person compares it: the first 16 hex digits of its SHA-256, in fours.
+    /// A public key's fingerprint as the person compares it: the first 32 hex digits (128 bits) of its SHA-256, in fours.
     public static func fingerprint(of publicKey: Data, sha256: (Data) -> Data) -> String {
-        let digits = sha256(publicKey).prefix(8).map { hex($0) }.joined()
+        let digits = sha256(publicKey).prefix(16).map { hex($0) }.joined()
         return stride(from: 0, to: digits.count, by: 4).map { at in
             String(digits[digits.index(digits.startIndex, offsetBy: at)..<digits.index(digits.startIndex, offsetBy: min(at + 4, digits.count))])
         }.joined(separator: " ")

@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use url::Url;
 use webauthn_rs::prelude::*;
 
+use fleetlayer_secrets::workload as wl;
+
 use crate::store::now_ms;
 use crate::web::{App, KEY_ICON, Mark, PASSKEY_JS, bad, esc, page, page_with, random};
 
@@ -23,14 +25,50 @@ const CEREMONY_MS: i64 = 5 * 60_000;
 /// Where the Fleetlayer phone app's sign-in sheet comes back to after a step-up (enrolling its approver key).
 pub(crate) const APP_RETURN: &str = "ai.fleetlayer.mobile:/stepup";
 
-/// A step-up under way: whose, for which approval, and where to go after.
+/// A step-up under way: whose, for which approval, what its page showed, and where to go after.
 pub(crate) struct Stepping {
     state: DiscoverableAuthentication,
     person: String,
     tenant: String,
     approval: String,
+    /// `view_sha` of the request as the page showed it: the passkey confirms that, and only that.
+    shown_sha: String,
     ret: Option<String>,
     pub(crate) expires: i64,
+}
+
+/// What a step-up page showed the person, kept here (never trusted from the browser or the control plane later).
+pub(crate) struct Shown {
+    person: String,
+    tenant: String,
+    approval: String,
+    sha: String,
+    pub(crate) expires: i64,
+}
+
+/// The approver key a "Do these match" page showed the fingerprints of: the one key "These match" pins.
+pub(crate) struct Matching {
+    person: String,
+    tenant: String,
+    approval: String,
+    key_id: String,
+    sign_key: String,
+    pub(crate) expires: i64,
+}
+
+/// At most this many pages' records wait at once.
+const SHOWN_MAX: usize = 10_000;
+
+/// What a request shows the person, hashed (`fleetlayer_secrets::workload::shown_sha`).
+pub(crate) fn view_sha(v: &Value) -> String {
+    let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    wl::shown_sha(&s("from"), &s("verb"), &s("to"), v["detail"].as_str())
+}
+
+/// An approver key's fingerprint, worked out here from the key the control plane sent (never its own fingerprint).
+fn key_print(key: &Value, field: &str) -> Option<String> {
+    let b = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key[field].as_str()?).ok()?;
+    Some(wl::approver_fingerprint(&b))
 }
 
 /// The `stepup_return_origins` setting, checked: each an `https://` origin (or `http://localhost`), nothing more.
@@ -144,17 +182,19 @@ fn describe(v: &Value) -> String {
         .as_str()
         .map(|d| if d.trim_end().contains('\n') { detail_block(d) } else { format!("<p class=\"why\">{}</p>", esc(d)) })
         .unwrap_or_default();
-    // An enrolment: the device's key, to compare with what the device itself shows.
+    // An enrolment: the device's key, to compare with what the device itself shows. The fingerprints are worked out
+    // here from the keys themselves.
     let key = &v["approverKey"];
     let detail = if key.is_object() {
         let k = |f: &str| key[f].as_str().map(esc).unwrap_or_default();
+        let print = |f: &str| key_print(key, f).unwrap_or_else(|| "(the request doesn't name this key)".into());
         format!(
             "<table class=\"kv\"><tr><th>Device</th><td>{}</td></tr><tr><th>From</th><td>{}</td></tr>\
              <tr><th>Approves</th><td><code>{}</code></td></tr><tr><th>Reads</th><td><code>{}</code></td></tr></table>",
             k("name"),
             k("node"),
-            k("signFingerprint"),
-            k("readFingerprint")
+            esc(&print("signKey")),
+            esc(&print("readKey"))
         )
     } else {
         detail
@@ -176,13 +216,13 @@ pub async fn page_for(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
             "<p>This link doesn't say which request it's for.</p>",
         );
     };
-    if app.signed_in(&headers).await.is_none() {
+    let Some(person) = app.signed_in(&headers).await else {
         let mut here = format!("/stepup?tenant={}&approval={}", enc(tenant), enc(approval));
         if let Some(r) = &q.ret {
             here.push_str(&format!("&return={}", enc(r)));
         }
         return Redirect::to(&format!("/login?return={}", enc(&here))).into_response();
-    }
+    };
     let view = match app.control.approval_view(tenant, approval).await {
         Ok(Some(v)) => v,
         Ok(None) => {
@@ -206,7 +246,26 @@ pub async fn page_for(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
         );
     }
     let ret = q.ret.as_deref().and_then(|r| allowed_return(&app, Some(r))).unwrap_or_default();
-    let extra = json!({"tenant": tenant, "approval": approval, "return": ret});
+    // What this page shows, kept here: the passkey confirms this, and finishing refuses if the request has changed.
+    let shown = random(16);
+    {
+        let mut p = app.pending.lock().await;
+        p.sweep();
+        if p.shown.len() >= SHOWN_MAX {
+            return page(StatusCode::SERVICE_UNAVAILABLE, "Try again soon", "<p>Too many confirmations are open.</p>");
+        }
+        p.shown.insert(
+            shown.clone(),
+            Shown {
+                person,
+                tenant: tenant.to_string(),
+                approval: approval.to_string(),
+                sha: view_sha(&view),
+                expires: now_ms() + CEREMONY_MS,
+            },
+        );
+    }
+    let extra = json!({"tenant": tenant, "approval": approval, "return": ret, "shown": shown});
     page_with(
         StatusCode::OK,
         Some(Mark::Key),
@@ -228,6 +287,9 @@ pub async fn page_for(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
 pub struct StartBody {
     tenant: String,
     approval: String,
+    /// The page's record of what it showed (`Shown`).
+    #[serde(default)]
+    shown: String,
     #[serde(rename = "return")]
     ret: Option<String>,
 }
@@ -242,6 +304,14 @@ pub async fn start(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Jso
             let id = random(16);
             let mut p = app.pending.lock().await;
             p.sweep();
+            let Some(shown_sha) = p
+                .shown
+                .get(&b.shown)
+                .filter(|s| s.person == person && s.tenant == b.tenant && s.approval == b.approval)
+                .map(|s| s.sha.clone())
+            else {
+                return bad(StatusCode::BAD_REQUEST, "this page is too old: reload it and try again");
+            };
             p.stepping.insert(
                 id.clone(),
                 Stepping {
@@ -249,6 +319,7 @@ pub async fn start(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Jso
                     person,
                     tenant: b.tenant,
                     approval: b.approval,
+                    shown_sha,
                     ret: b.ret.filter(|r| !r.is_empty()),
                     expires: now_ms() + CEREMONY_MS,
                 },
@@ -299,18 +370,27 @@ pub async fn finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Js
             tracing::error!("saving people.json: {e}");
         }
     }
+    // The passkey confirms what the page showed: if the request reads differently now, nothing is confirmed.
+    match app.control.approval_view(&st.tenant, &st.approval).await {
+        Ok(Some(v)) if view_sha(&v) == st.shown_sha => {}
+        Ok(_) => {
+            return bad(
+                StatusCode::CONFLICT,
+                "this request changed since the page showed it, so nothing was confirmed: reload the page to see it now",
+            );
+        }
+        Err(_) => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now"),
+    }
     match app.control.stepup(&st.tenant, &st.person, &st.approval).await {
         Ok(v) => {
             app.control.event(&st.tenant, &st.person, "stepup", None, &format!("approval {}", st.approval)).await;
-            // Kept here, with what was approved: workload tokens for OpenBao's ask-each-time items check it.
-            if let Some(w) = &app.workload
-                && let Ok(Some(view)) = app.control.approval_view(&st.tenant, &st.approval).await
-            {
+            // Kept here, with what the page showed: workload tokens for OpenBao's ask-each-time items check it.
+            if let Some(w) = &app.workload {
                 w.record_stepup(
                     &st.approval,
                     &tenant_id(&app, &st.person, &st.tenant).await,
                     &st.person,
-                    view["detail"].as_str(),
+                    &st.shown_sha,
                 )
                 .await;
             }
@@ -348,9 +428,9 @@ pub async fn match_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
             "<p>This link doesn't say which request it's for.</p>",
         );
     };
-    if app.signed_in(&headers).await.is_none() {
+    let Some(person) = app.signed_in(&headers).await else {
         return Redirect::to("/login").into_response();
-    }
+    };
     let view = match app.control.approval_view(tenant, approval).await {
         Ok(Some(v)) if v["approverKey"].is_object() && v["status"] == "pending" => v,
         Ok(_) => return page(StatusCode::NOT_FOUND, "Nothing to confirm", "<p>There's no enrolment waiting here.</p>"),
@@ -363,8 +443,38 @@ pub async fn match_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
             );
         }
     };
+    let key = &view["approverKey"];
+    let (Some(key_id), Some(sign_key), Some(_), Some(_)) =
+        (key["id"].as_str(), key["signKey"].as_str(), key_print(key, "signKey"), key_print(key, "readKey"))
+    else {
+        return page(
+            StatusCode::BAD_GATEWAY,
+            "Can't check this device",
+            "<p>The request doesn't name the device's keys, so there's nothing to compare. Don't enrol it.</p>",
+        );
+    };
+    // The key whose fingerprints this page shows is the one "These match" pins: kept here, never asked for again.
+    let ticket = random(16);
+    {
+        let mut p = app.pending.lock().await;
+        p.sweep();
+        if p.matching.len() >= SHOWN_MAX {
+            return page(StatusCode::SERVICE_UNAVAILABLE, "Try again soon", "<p>Too many confirmations are open.</p>");
+        }
+        p.matching.insert(
+            ticket.clone(),
+            Matching {
+                person,
+                tenant: tenant.to_string(),
+                approval: approval.to_string(),
+                key_id: key_id.to_string(),
+                sign_key: sign_key.to_string(),
+                expires: now_ms() + CEREMONY_MS,
+            },
+        );
+    }
     let ret = q.ret.as_deref().and_then(|r| allowed_return(&app, Some(r))).unwrap_or_default();
-    let body = json!({"tenant": tenant, "approval": approval, "return": ret});
+    let body = json!({"tenant": tenant, "approval": approval, "return": ret, "ticket": ticket});
     page_with(
         StatusCode::OK,
         Some(Mark::Key),
@@ -395,6 +505,9 @@ pub struct MatchBody {
     tenant: String,
     approval: String,
     matches: bool,
+    /// The page's record of which key it showed (`Matching`).
+    #[serde(default)]
+    ticket: String,
     #[serde(rename = "return")]
     ret: Option<String>,
 }
@@ -404,16 +517,27 @@ pub async fn match_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b)
     let Some(person) = app.signed_in(&headers).await else {
         return bad(StatusCode::UNAUTHORIZED, "sign in first");
     };
+    let shown = app.pending.lock().await.matching.remove(&b.ticket);
+    let Some(m) = shown.filter(|m| m.person == person && m.tenant == b.tenant && m.approval == b.approval) else {
+        return bad(StatusCode::BAD_REQUEST, "this page is too old: reload it and compare the fingerprints again");
+    };
+    let tenant = tenant_id(&app, &person, &b.tenant).await;
+    // A key ID this service pinned already stays pinned to its key: the control plane can't swap it.
+    if b.matches
+        && let Some(w) = &app.workload
+        && let Err(why) = w.can_pin_approver(&m.key_id, &tenant, &m.sign_key).await
+    {
+        return bad(StatusCode::CONFLICT, why);
+    }
     match app.control.enrol_confirm(&b.tenant, &person, &b.approval, b.matches).await {
         Ok(_) if b.matches => {
             app.control.event(&b.tenant, &person, "approver_enrolled", None, &format!("approval {}", b.approval)).await;
-            // The key the person just confirmed, pinned here: what this device's signatures are checked with later.
+            // The key whose fingerprints the person just compared, pinned here: what this device's signatures are
+            // checked with later.
             if let Some(w) = &app.workload
-                && let Ok(Some(view)) = app.control.approval_view(&b.tenant, &b.approval).await
-                && let (Some(id), Some(key)) =
-                    (view["approverKey"]["id"].as_str(), view["approverKey"]["signKey"].as_str())
+                && let Err(why) = w.pin_approver(&m.key_id, &tenant, &person, &m.sign_key).await
             {
-                w.pin_approver(id, &tenant_id(&app, &person, &b.tenant).await, &person, key).await;
+                tracing::error!(key = %m.key_id, "pinning an approver key: {why}");
             }
             let to = allowed_return(&app, b.ret.as_deref()).unwrap_or_else(|| "/stepup/enrolled".into());
             Json(json!({"redirect": to})).into_response()
