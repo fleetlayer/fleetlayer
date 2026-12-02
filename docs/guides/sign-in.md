@@ -91,6 +91,19 @@ and a service that only checked at sign-in keeps its own session until its limit
 When access must end now, also sign them out everywhere (step 6). `fleetlayer-control acl explain` says why someone can or can't reach a service, the same as for
 agents ([Access control](../access-control.md)).
 
+### A passkey left behind by a sign-up that failed
+
+The browser saves a passkey (in iCloud Keychain, 1Password) the moment the person approves it, before the server has
+registered it. If the server then fails (the invite was revoked meanwhile, or the control plane didn't answer), the
+passkey stays in their password manager, registered nowhere, and they won't know which one to delete. So the sign-in
+service checks everything that can fail before it asks the browser for a passkey: that the invite can still be used,
+and that the control plane answers. Its own half is all or nothing, so a request cut off half-way leaves no account
+behind, and it retries only requests that never reached the control plane. If someone still ends up with a passkey
+that doesn't work (from before this, or another service), they can delete the one named after your sign-in service and
+use their invite again.
+
+The same rule holds for any sign-up you build: check before asking for the passkey, never after.
+
 ## 4. A service that speaks OpenID Connect
 
 Look in the service's settings for "OpenID Connect", "OIDC", "generic OAuth" or "SSO". Your agent:
@@ -127,6 +140,22 @@ Look in the service's settings for "OpenID Connect", "OIDC", "generic OAuth" or 
 The ID token names the person (`sub`, which never changes and is never reused, `name`, `preferred_username`) and their
 teams (`groups`). A service that maps a claim to its own roles can use `groups`. Who may do what inside a service is
 still the service's own business, unless it asks Fleetlayer ([For a service](../plugins/signin.md#for-a-service)).
+
+### An app that wants a verified email
+
+Many self-hosted apps sign someone in only when the ID token has an email with `email_verified: true`, often at a domain
+you allow. With passkeys, nobody ever verified an address, and mailing everyone a code would add a mail service and a
+step for each person. Instead, the sign-in service gives the `email` scope only an address someone vouched for:
+
+- **You, for each person:** `fleetlayer-control person email <person ID> <address>` (`fleetlayer-control person list`
+  shows the IDs). It's trusted as verified, so set only an address you know is theirs. This is what a passkey-only
+  account needs.
+- **Their company's sign-in**, when they signed in through it ([step 7](#7-your-companys-sign-in-and-its-groups)) and
+  it said the address was verified.
+
+Ask for the scopes `openid profile email` in such an app. Someone with neither gets no email at all, and the app
+refuses them with its own message: set their address and they sign in again. The sign-in service never uses an
+email to tell accounts apart or link them, since an address can change hands.
 
 ## 5. A service that can't sign people in itself: forward-auth
 

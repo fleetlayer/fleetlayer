@@ -26,6 +26,7 @@ managers, machines that sleep.
   ("Reconnecting to server…"). Solved by the Claude hub's Codex section, opt-in per machine (`codex: true`). Where it
   lives: `plugins/claude-auth-manager/src/codex.rs`, `docs/plugins/claude-auth-manager.md` (Codex sign-ins), the
   harness plugin's `watch_codex_signin`.
+  Written: `docs/plugins/claude-auth-manager.md`.
 - **Codex keeps a thread's MCP servers only while its daemon runs.** A thread made with `thread/start` and
   `config.mcp_servers` loses the server once the daemon restarts (the config isn't in the rollout), and `codex
   resume <id>` can't add one (any `-c` other than `features.*` takes the TUI off the daemon). `thread/resume` with
@@ -561,6 +562,7 @@ managers, machines that sleep.
   `tail1234.ts.net`) and sign-in can move between machines and addresses under it; made on `localhost` or one
   machine's name, they stop working after a move and everyone registers again. The move guide says this up front, in
   the same words as the sign-in page's warning. Where it lives: `docs/sso.md` ("Moving it").
+  Written: `docs/sso.md`.
 - **An agent no tenant admitted can't do anything.** Since decisions moved to the tenants that own what's touched,
   every request is decided in the tenants either agent is a member of, and an agent no tenant admitted is refused
   ("neither … is a member of any tenant"). Upgrading keeps working: on upgrading, every node no tenant admits (and
@@ -568,6 +570,7 @@ managers, machines that sleep.
   admits a new node's agents to the tenant it's run for (the first, unless `--tenant`) unless `--no-admit`. A node added with `--no-admit`, or a
   person's node after they leave every tenant, needs `fleetlayer-control agent admit "*@<node>"` in some tenant first.
   `acl explain --tenant <slug>` says which. Where it lives: `docs/sso.md` ("On the control plane").
+  Written: `docs/guides/household-and-company.md`.
 - **A shared tool has two gates: the node's `allow` list and the control plane's policy.** The sharing node's
   `tools: allow:` decides who it will serve at all; the policy decides per caller on top. A list written for remote
   callers only (`['*@agents']`) refused the sharing machine's own sessions, which looked like a policy denial. Prefer
@@ -661,11 +664,13 @@ managers, machines that sleep.
   the Claude Code plugin marks the folder (`_fleetlayer.dev/harness/prepare`) and the node refuses the home folder.
   Where it lives: `docs/guides/day-to-day.md` ("Start or resume a session anywhere"), `docs/protocol.md` ("Starting
   sessions").
+  Written: `docs/guides/day-to-day.md`.
 - **An agent started for someone must never take a flag from the caller.** A session another machine starts gets its
   permission mode and other flags only from the node it runs on (`harnesses:` in `node.yaml`); the caller sends no
   arguments, and a session ID that looks like a flag is refused. Otherwise anyone allowed to start a session could
   start one with `--dangerously-skip-permissions`. Where it lives: `crates/fleetlayer-node/src/start.rs`,
   `docs/guides/day-to-day.md`.
+  Written: `docs/guides/day-to-day.md`.
 - **Per-machine instructions for agents.** One shared global instructions file for every machine, plus one file per
   machine (`CLAUDE.this-machine.md`, left out of the sync and pulled in from the global one) for what holds only there:
   no browser, no Touch ID, how to reach the other machines. From Quietdeck's list, 27 Nov 2026.
@@ -780,6 +785,7 @@ managers, machines that sleep.
   (`fleetlayer-control person email`, trusted as verified) or an upstream provider that verified it. It never uses an
   email to link accounts. Where it lives: `docs/plugins/signin.md` ("For a service"). To write: a section of
   `docs/guides/sign-in.md`, with the Executor guide from the session that sets it up.
+  Written: `docs/guides/sign-in.md`.
 - **Confirming a sensitive approval with a passkey, not a signed-in browser.** A browser left signed in shouldn't be
   enough to approve something risky, such as giving an agent admin rights for a while. A session's age doesn't
   prove the person is there either. A step-up runs a fresh WebAuthn check (a new challenge, user verification
@@ -788,6 +794,7 @@ managers, machines that sleep.
   the person confirms blind; and `return` must be allowlisted, or the page becomes an open redirect. Where it lives:
   `docs/plugins/signin.md` ("Confirming a request with a passkey"), `plugins/signin/src/stepup.rs`. To write: part
   of `docs/guides/admin-window.md`.
+  Written: `docs/guides/admin-window.md`.
 - **A passkey made for a sign-up that then fails.** The browser saves a passkey (to iCloud Keychain, 1Password) as
   soon as the person approves it, before the server has registered it. If the server then fails (the invite was
   revoked, a back end didn't answer), the passkey stays in their password manager, registered nowhere, and they won't
@@ -796,6 +803,7 @@ managers, machines that sleep.
   leaves no account behind. Retry only requests that never reached the server. Where it lives:
   `plugins/signin/src/web.rs` (`register_start`), `crates/fleetlayer-control/src/people.rs` (`invite_peek`,
   `invite_redeem`). To write: a section of `docs/guides/sign-in.md`.
+  Written: `docs/guides/sign-in.md`.
 - **Groups from an identity provider as permissions.** Mapping a provider's groups (Google Workspace, Okta) to an
   app's teams has three traps. Groups are only seen when someone signs in, so a person removed from a group, or
   suspended, keeps the access until they next sign in, which may be never: read the directory again on a schedule
@@ -961,6 +969,7 @@ managers, machines that sleep.
   the time of the last summary. Summaries also retry a waiting session by themselves now. The guide on monitoring a
   fleet should show a check on that reading. Where it lives: `docs/protocol.md` (section 10),
   `docs/plugins/summaries.md` ("Watching it").
+  Written: `docs/protocol.md`.
 - **Answering Claude Code's prompts from somewhere else.** Learn that a session is blocked from Claude Code's hooks
   (`PreToolUse` for `AskUserQuestion` and `ExitPlanMode`; for permission prompts `Notification` with
   `permission_prompt` plus the unfinished `PreToolUse` call, and the screen; never `PermissionRequest`, see below); run them `async` with
@@ -996,6 +1005,7 @@ managers, machines that sleep.
   on a machine that's always on; a message to a session on the same node skips the access policy (every message on
   one node does), so it's only as trusted as that node's user; a bare `<tab>` in `to` looks on its own node first, so
   after moving it, write `<tab>@<node>`. Where it lives: `docs/plugins/scheduler.md`, `plugins/scheduler/`.
+  Written: `docs/plugins/scheduler.md`.
 - **Agents on a Mac inside a Linux VM.** A stray `rm -rf ~` or `pkill -f` from an agent hits only the VM, while the
   agents keep doing their work: worktrees and databases on the VM's own disk, dev servers opened in the Mac's browser
   through forwarded ports, and the Mac's files, browser and notes through Fleetlayer's plugins instead of mounts. Lima
@@ -1871,18 +1881,21 @@ managers, machines that sleep.
   across them by a control plane that minted a matching request. Adding the tenant to the signed bytes isn't enough if
   the device copies it from the request: it must come from what the device saved when it paired, with the request's
   claim only compared. Keys paired before that save it once on first use. Lives in docs/approvals.md.
+  Written: `docs/approvals.md`.
 - **Letting a remote agent edit a person's own instructions file without trusting the server in between.** A VM agent
   can't reach the laptop's global CLAUDE.md; routing changes through the control plane would let a compromised one
   write it. The node that holds the file applies a change only when the person's own device signed exactly that diff
   (checked against keys pinned at their sign-in service, fetched by the node itself) against the file as it is on
   disk; per-file opt-in in node.yaml, backups before every write, and the per-machine file never touched. Lives in
   docs/guides/agent-instructions.md ("Your own file").
+  Written: `docs/guides/agent-instructions.md`.
 - **Trust on first use isn't enough when the network chooses who's first.** The Claude hub's machines pinned its bundle
   signing key on first sight; a control plane that's been taken over (it names each bundle's sender) or any node that
   reached a fresh machine first could pin its own key for good. Now a machine trusts only the key its own config names,
   printed by the hub; a routine key change is a statement signed by the old key, which machines follow for 30 days,
   and a stolen key is replaced by config, since a thief could sign a statement too. Lives in
   docs/plugins/claude-auth-manager.md and docs/guides/claude-accounts.md.
+  Written: `docs/guides/claude-accounts.md`.
 - **A browser code editor under a strict content security policy.** CodeMirror 6 adds its styles as a `<style>`
   element in a document, which `style-src 'self'` refuses, so the editor shows unstyled (line numbers stacked above the
   text). Mounted in a shadow root, it uses constructed style sheets instead, which the policy allows, and the page's
@@ -1894,6 +1907,7 @@ managers, machines that sleep.
   versions are kept by the pages service in its own state folder (content-addressed and compressed, files read without
   following links), never as `.history` folders or a git repository in the vault. Lives in docs/plugins/pages.md
   ("History").
+  Written: `docs/plugins/pages.md`.
 - **A service that keeps per-caller processes for reuse must key each one by its own identity.** The node keeps a
   tool's server for its caller to come back to, under one entry per tool and caller. When two of a caller's
   connections ended together, the second replaced the first's entry; the first's deadline then removed the second's
