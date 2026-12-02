@@ -56,7 +56,9 @@ the agent checks `fleetlayer me` first.
 
 The node installs them itself. Each release carries them, and when the node starts it copies every skill
 into Claude Code's folder (`~/.claude/skills/<name>/`, if you use Claude Code) and Codex's (`~/.agents/skills/<name>/`,
-if you use Codex), on every machine. A self-update restarts the node, so the new release's skills arrive with it.
+if you use Codex), on every machine. A self-update restarts the node, so the new release's skills arrive with it. A
+skill is rewritten whenever its text changed, even between builds of the same version (a machine that runs every
+commit of main).
 
 - **Your own skills are safe.** The node marks each folder it writes with a `.fleetlayer` file and only ever replaces
   or removes folders with that file. If you already have a skill of the same name (a `pages` skill you installed by

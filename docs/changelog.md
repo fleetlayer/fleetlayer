@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Skills update with every build that changes them,** not only when the version number changes. A machine running
+  builds of main kept the first build's skills until the next release. The `.fleetlayer` marker now holds a digest
+  of the skill's files too, so existing installs are rewritten once.
 - **Fleetlayer as a secretspec provider.** A project's `secretspec.toml` can route secrets to `fleetlayer://`
   (secretspec 0.21+): `fleetlayer secrets secretspec-install` registers it, and secretspec then reads the secrets
   delivered to the machine's role, and asks the person for "ask each time" ones with secretspec's `--reason` as the
