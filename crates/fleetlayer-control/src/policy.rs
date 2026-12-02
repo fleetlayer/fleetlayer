@@ -23,6 +23,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::directory::Fleet;
 
+/// The channel of mentions and shares, whose events carry people's addresses (`mentions.rs`): see
+/// `Compiled::people_refusal`.
+pub const PEOPLE_CHANNEL: &str = "channel:people";
+
 /// What a subject may do.
 pub const VERBS: &[&str] = &[
     "message",
@@ -904,6 +908,27 @@ impl Compiled {
         })
     }
 
+    /// Why `who` may not `verb` `target` although `d` (the rules' decision) allows it. Subscribing to
+    /// `channel:people` takes a plugin that an `allow` rule names exactly: a default, a pattern or a group doesn't count,
+    /// since its events carry people's addresses and what was said to them. The live check
+    /// (`mentions::may_subscribe`) and `acl test` and `acl explain` all decide with this, so a preview never says allow
+    /// where the control plane refuses.
+    pub fn people_refusal(&self, d: &Decided, who: &str, verb: &str, target: &str) -> Option<String> {
+        if verb != "subscribe" || target != PEOPLE_CHANNEL || !d.allowed {
+            return None;
+        }
+        let named = who.starts_with("plugin:")
+            && !who.contains('*')
+            && d.because.iter().any(|b| b.starts_with("allow["))
+            && self.names_exactly(who, verb, target);
+        (!named).then(|| {
+            format!(
+                "only a plugin an allow rule names exactly may subscribe to {PEOPLE_CHANNEL} (who: plugin:<name>@<node>; \
+                 a default, a pattern or a group doesn't count)"
+            )
+        })
+    }
+
     /// The roles with `activation: window` that `name` is one of the agents of.
     pub fn window_roles(&self, name: &str) -> Vec<&str> {
         if name.starts_with("person:") {
@@ -1245,15 +1270,17 @@ pub fn run_cases(policy: &Compiled, cases: &[Case]) -> anyhow::Result<Vec<String
         let child = c.started_by.as_deref() == Some(c.from.as_str());
         let scope = tenant.as_ref().map(|tenant| Scope { child, ..Scope::new(&fleet, tenant) });
         let d = policy.decide_in(scope, &c.from, &c.can, &c.to, c.reply)?;
-        if d.allowed != want {
+        let refusal = policy.people_refusal(&d, &c.from, &c.can, &c.to);
+        let allowed = d.allowed && refusal.is_none();
+        if allowed != want {
             failures.push(format!(
                 "{} {} {}: expected {}, got {} because {}",
                 c.from,
                 c.can,
                 c.to,
                 c.expect,
-                if d.allowed { "allow" } else { "deny" },
-                d.because.join(", ")
+                if allowed { "allow" } else { "deny" },
+                refusal.unwrap_or_else(|| d.because.join(", "))
             ));
         }
     }
@@ -1705,6 +1732,26 @@ owners:
         .unwrap();
         let failures = run_cases(&p, &cases).unwrap();
         assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn people_channel_cases_decide_as_the_control_plane_does() {
+        // Under default: allow, only the plugin a rule names may hear channel:people: not an agent, not a plugin
+        // allowed by the default or a pattern. No deny rule is needed for the test to agree with the live check.
+        let p = Compiled::parse(
+            "version: 2\ndefault: allow\nallow:\n  - {who: plugin:slack@hub, can: subscribe, to: channel:people}\n  - {who: \"plugin:*@hub\", can: subscribe, to: channel:alerts}\n",
+        )
+        .unwrap();
+        let cases: Vec<Case> = yaml_serde::from_str(
+            "- { from: plugin:slack@hub, can: subscribe, to: channel:people, expect: allow }\n- { from: ci@node, can: subscribe, to: channel:people, expect: deny }\n- { from: plugin:matrix@hub, can: subscribe, to: channel:people, expect: deny }\n- { from: ci@node, can: subscribe, to: channel:alerts, expect: allow }\n",
+        )
+        .unwrap();
+        assert_eq!(run_cases(&p, &cases).unwrap(), Vec::<String>::new());
+        let wrong: Vec<Case> =
+            yaml_serde::from_str("- { from: ci@node, can: subscribe, to: channel:people, expect: allow }\n").unwrap();
+        let failures = run_cases(&p, &wrong).unwrap();
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("got deny because only a plugin an allow rule names exactly"), "{failures:?}");
     }
 
     #[test]

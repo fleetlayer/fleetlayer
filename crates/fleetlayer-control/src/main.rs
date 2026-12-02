@@ -1787,6 +1787,12 @@ async fn main() -> anyhow::Result<()> {
                     let tenant = fleet.tenant(&pt).ok_or_else(|| anyhow::anyhow!("no tenant {pt}"))?;
                     let scope = Some(policy::Scope::new(&fleet, tenant));
                     let d = p.decide_in(scope, &from, &can, &to, reply)?;
+                    if let Some(why) = p.people_refusal(&d, &from, &can, &to) {
+                        println!("DENY: {from} {can} {to}");
+                        println!("  because {why}");
+                        println!("  (the rules alone would allow it: {})", d.because.join(", "));
+                        return Ok(());
+                    }
                     // A role with a window that isn't open refuses before any rule.
                     let mut off = vec![];
                     for name in [&from, &to] {
@@ -1809,6 +1815,9 @@ async fn main() -> anyhow::Result<()> {
                     println!("{}: {from} {can} {to}", if d.allowed { "ALLOW" } else { "DENY" });
                     for b in &d.because {
                         println!("  because {b}");
+                    }
+                    if d.allowed && can == "subscribe" && to == policy::PEOPLE_CHANNEL {
+                        println!("  and the plugin needs the grant event.subscribe.people on its node");
                     }
                     for a in &d.audit_would_deny {
                         println!("  an audit rule would refuse it: {a}");

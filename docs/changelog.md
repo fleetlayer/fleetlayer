@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`acl test` and `acl explain` decide `subscribe` on `channel:people` as the control plane does**: only a plugin an
+  `allow` rule names exactly may hear it, so a case expecting an agent to be refused passes without an extra `deny`
+  rule, and the refusal says why (sc-8626).
 - **Slack: replies in a thread reach the session without mentioning the bot again**, in a channel with
   `follow_threads: true`: once a mention starts a thread with the session, later replies there from the people `from`
   admits go to the same session, under the same hourly limit, for a day after the last one.

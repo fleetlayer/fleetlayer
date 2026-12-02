@@ -163,7 +163,8 @@ publishes `people.delivered` on the `notices` channel (`{to, kind, where, route,
 plugin the operator names may subscribe, since its events carry people's email addresses and what was said to them:
 the plugin needs the grant `event.subscribe.people` on its node, and the policy a rule naming it exactly (`allow:
 [{who: plugin:<name>@<node>, can: subscribe, to: channel:people}]`; a default, a pattern or a group doesn't count). An
-agent asking is refused.
+agent asking is refused. `acl test` and `acl explain` decide it the same way, so a test case expecting an agent to be refused
+passes without a `deny` rule of its own.
 
 The `link` is the page's address at the pages service, never one a caller chose: for a mention, the page the pages
 service relays; for a share, the address the pages service last told the control plane (`base` on

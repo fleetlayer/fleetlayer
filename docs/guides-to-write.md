@@ -1848,9 +1848,10 @@ managers, machines that sleep.
 - **How it was solved:** on DocSpring's plane, a `deny` for everyone except the named notifier
   (`who: "*", except: plugin:slack@<node>, can: subscribe, to: channel:people`), which makes the policy itself say what
   the control plane enforces, so `acl test` agrees. Harmless either way, and clearer to read.
-- **Where the knowledge lives now:** `docs/events.md` (People: mentions and shares) on the exact-name rule. To do:
-  `acl test` could apply the people channel's rule itself, or say a case on `channel:people` is decided by more than the
-  policy.
+- **Where the knowledge lives now:** `docs/events.md` (People: mentions and shares) on the exact-name rule. Since
+  sc-8626, `acl test` and `acl explain` apply that rule themselves (`Compiled::people_refusal`, shared with the live
+  check), so the extra `deny` is no longer needed for the test to agree.
+- **Written:** `docs/events.md`.
 - **Rollouts and the shared browser.** Restarting the control plane or an agent's node used to end every agent's
   browser connection, and the laptop then closed their tabs, losing a form an agent was filling in. Solved: the laptop
   keeps a session's Playwright server for `reattach_secs` (10 minutes) after its connection ends and hands it back to
