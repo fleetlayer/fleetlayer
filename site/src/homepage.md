@@ -28,7 +28,7 @@ your browser or your files. Fleetlayer connects everything together and gives yo
 One account on one laptop? Claude Code or Codex's own features may be all you need for now:
 https://fleetlayer.ai/docs/claude-code/
 
-## Know when your agents will run out of Claude
+## Know when your agents will run out of usage
 
 With several accounts and a dozen agents, the week can run out a day before it resets, and you find out when an agent
 stops halfway through a task. Fleetlayer shows how fast your agents are using each account, when they'll all run out
