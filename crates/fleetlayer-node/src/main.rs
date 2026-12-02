@@ -6,6 +6,7 @@ mod act;
 mod browser_bridge;
 mod browser_guard;
 mod capabilities;
+mod ci_check;
 mod commands;
 mod config;
 mod deliver;

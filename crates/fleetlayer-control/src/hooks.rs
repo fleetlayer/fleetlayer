@@ -506,7 +506,7 @@ fn deadline_text(channel: &str, repo: &str, sha: &str, pending: &[String], withi
     };
     format!(
         "No {channel} result for {repo}@{short} within {mins} minutes ({what}). A result can be lost (GitHub doesn't \
-         retry a delivery that failed), so check it yourself: gh run list --repo {repo} --commit {sha}. This \
+         retry a delivery that failed), so check it yourself: gh api \"repos/{repo}/actions/runs?head_sha={sha}\". This \
          subscription has ended; subscribe again (fleetlayer subscribe {channel} --commit {short}) to keep waiting."
     )
 }
@@ -1619,7 +1619,7 @@ mod tests {
                 t.contains("No ci result for fleetlayer/fleetlayer@1a2b3c4 within 17 minutes (CI still pending"),
                 "{t}"
             );
-            assert!(t.contains(&format!("gh run list --repo fleetlayer/fleetlayer --commit {SHA}")), "{t}");
+            assert!(t.contains(&format!("gh api \"repos/fleetlayer/fleetlayer/actions/runs?head_sha={SHA}\"")), "{t}");
             assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
             // The lost result, if it comes after all, goes to the fallback as before.
             hook(&app, &ep, "d4", run("CI", 1, "completed", Some("success"))).await;

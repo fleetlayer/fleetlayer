@@ -421,7 +421,16 @@ impl Handler for FromControl {
                 let session = crate::deliver::resolve(&self.node, &r.name).await?;
                 // This node builds the texts for its routes: the line naming a message's sender is added here.
                 let w = ext::Warnings { outside_data: r.outside_data, untrusted_sender: r.untrusted_sender };
-                let body = ext::message_body(&r.text, w);
+                let mut text = r.text.clone();
+                // A CI subscription that heard nothing by its deadline: what GitHub itself says of the commit's runs,
+                // asked once from here (the control plane holds no credentials).
+                if r.subkind.as_deref() == Some("subscription.expired")
+                    && let Some((repo, sha)) = r.repeat_key.as_deref().and_then(crate::ci_check::commit_of)
+                {
+                    text.push_str("\n\n");
+                    text.push_str(&crate::ci_check::summary(&repo, &sha).await);
+                }
+                let body = ext::message_body(&text, w);
                 // Only the control plane's own usage notices pass a usage hold: they come over this link, never from
                 // anything on this node.
                 let hold = crate::deliver::Hold {

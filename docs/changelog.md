@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A CI subscription that hears nothing by its deadline says what GitHub itself records.** When the results'
+  webhooks were lost, the session's node asks GitHub once for the commit's runs (anonymously for a public
+  repository, or with the machine's own `gh` sign-in) and adds each workflow's state to the message, so the session
+  gets a real answer instead of "check it yourself".
 - **Fixed: the Claude hub's page stayed down when its port was briefly in use** (a restart or a move starting before
   the old process let go): it tries again for 30 seconds, and if the port stays taken, the plugin's status says so
   instead of a move waiting 90 seconds for a page that never announced itself.

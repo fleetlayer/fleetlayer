@@ -90,10 +90,16 @@ usual time, and longer for a pipeline that runs past 45 minutes), the agent is t
 
 ```
 No ci result for your-org/your-repo@1a2b3c4 within 20 minutes (CI still pending as far as Fleetlayer heard). A result
-can be lost (GitHub doesn't retry a delivery that failed), so check it yourself: gh run list --repo your-org/your-repo
---commit 1a2b3c4…. This subscription has ended; subscribe again (fleetlayer subscribe ci --commit 1a2b3c4) to keep
-waiting.
+can be lost (GitHub doesn't retry a delivery that failed), so check it yourself: gh api
+"repos/your-org/your-repo/actions/runs?head_sha=1a2b3c4…". This subscription has ended; subscribe again (fleetlayer
+subscribe ci --commit 1a2b3c4) to keep waiting.
+
+GitHub's own record, checked just now: CI: success, Site: success, macOS: in progress.
 ```
+
+The last line is the agent's node asking GitHub once, just before the message reaches the agent: anonymously for a
+public repository, or with that machine's own `gh` sign-in for a private one (the control plane holds no credentials,
+so it can't). Without either, it says GitHub couldn't be asked. It's one request per subscription, never a loop.
 
 That covers every way a result goes missing: a delivery GitHub sent while the control plane was restarting (GitHub
 gets an error and never retries), a webhook that was switched off, a workflow that never reports.

@@ -163,7 +163,8 @@ subscribed to them, as outside data:
 fleetlayer subscribe infrastructure-alerts                  # every event on the channel
 fleetlayer subscribe infrastructure-alerts --subject backup  # only those about one subject (a service you own)
 fleetlayer subscribe ci --commit                             # your own commit's CI results (ends by itself)
-fleetlayer subscribe ci --commit --within 20m                # ...and tells you if none has come in 20 minutes
+fleetlayer subscribe ci --commit --within 20m                # ...and tells you if none has come in 20 minutes,
+                                                             # with GitHub's own record of the commit's runs
 fleetlayer subscriptions
 fleetlayer unsubscribe infrastructure-alerts
 ```
