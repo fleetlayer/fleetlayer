@@ -576,6 +576,7 @@ managers, machines that sleep.
   callers only (`['*@agents']`) refused the sharing machine's own sessions, which looked like a policy denial. Prefer
   `allow: ['*']` on the node and let the policy be the one place that says who (deny untrusted-input agents there).
   The error names the node's list ("may not use browser on <node>") when it's the node refusing.
+  Written: `docs/guides/shared-folders.md`.
 - **CLIs that read the browser's cookies only work on the laptop.** Tools such as an X client (`auth_token`, `ct0`),
   `yt-dlp` or a script against a dashboard read Chrome's cookie store directly, so an agent on a server can't use them.
   Solved by `plugins/cookies` (v0.3.12): the laptop reads the domains its own config lists and sends them sealed to
@@ -720,6 +721,7 @@ managers, machines that sleep.
   lasting an hour fails the heartbeat. Also: a skills folder full of symlinks into a repo syncs nothing for those
   skills, since links that point outside the folder are never followed (the `file-sync.set` reading lists them). Where it
   lives: `docs/protocol.md` section 8, `plugins/file-sync/src/main.rs`. To write into: `docs/guides/sync.md`.
+  Written: `docs/guides/sync.md`.
 - **A plugin is only as trusted as the agents on its node.** Anything running as the node's Unix user can read its
   token and act as any of its sessions or plugins, so a rule letting `plugin:runner@<untrusted node>` start sessions
   elsewhere lets a prompt injection in that agent's input do it too. Run anything trusted more than its node's agents
@@ -727,6 +729,7 @@ managers, machines that sleep.
   session-start release. Where it lives: AGENTS.md, docs/access-control.md.
   sessions in a project or scratch folder, never the home folder. Where it lives: Quietdeck's session start
   (control.rs `trust_in`); Fleetlayer's `fleetlayer session start` (planned).
+  Written: `docs/access-control.md`.
 - **One sign-in for self-hosted services, with passkeys.** Point a service's OpenID Connect settings at the sign-in
   plugin, register it as a client with its exact return address, and give people `sign_in` on `service:<name>` in
   the policy; without that rule a person reaches nothing, by design. A service that keeps no secret (a browser app)
@@ -878,6 +881,7 @@ managers, machines that sleep.
   is, so the control plane marks it); the start waits in the subscription's row, so a restart doesn't lose it; a resume only of a session that worked in the subscription's folder, since tab names get reused. Footguns:
   closing the session doesn't stop it (close says so); a `--start` subscription without a subject on a busy channel
   brings the session back every ten minutes; Fleetlayer's default approvals ask before each start.
+  Written: `docs/events.md`.
 - **A webhook sender nobody wrote a reader for.** Every new sender used to need a Fleetlayer release. Solved with
   agent-written parsers (`docs/guides/webhook-parsers.md`, `docs/protocol.md` "Webhook parsers",
   `crates/fleetlayer-node/src/parsers.rs`). Design reasons: the parser runs on a node, never in the control plane (it's
@@ -890,6 +894,7 @@ managers, machines that sleep.
   payloads and can drop them; `/healthz` reports a parser failing or dropping everything for a day. Footguns: a repeat
   key like `<name>:down` drops the next outage for 30 days (keys are remembered as long as events are kept); a
   parser that prints nothing silences alerts; Fleetlayer's default approvals ask before an agent's first `write`.
+  Written: `docs/guides/webhook-parsers.md`.
 - **Signing secrets are the one secret the control plane keeps.** Checking a webhook's HMAC needs the secret in clear,
   so the control plane keeps each endpoint's signing secret (Nathan, 1 Dec 2026, for every sender that signs: GitHub,
   Sentry, CircleCI). Each can only forge a delivery to its own endpoint. They're read from a file at `endpoint add` or
@@ -927,6 +932,7 @@ managers, machines that sleep.
   "You've hit your 5-hour limit". Skip an account whose 5-hour window is full until it resets, and remember a usage
   limit answer so the next call goes elsewhere. Any program that picks accounts for headless calls needs both. Where it
   lives: `plugins/summaries/src/summaries/accounts.rs`, `docs/plugins/summaries.md`.
+  Written: `docs/plugins/summaries.md`.
 - **Renaming a plugin that syncs or is shared as a tool.** `files` became `file-sync` and `folders` became
   `shared-folders` before v0.3.9 (no backwards compatibility: all beta). What changes with the name: the binary, the
   node.yaml plugin or tool name, bundle names (`file-sync/<set>`) and so every `sync:` rule and approval (each source
@@ -1144,6 +1150,7 @@ managers, machines that sleep.
   approvals but can't decide them (give it an admin token to approve from the dashboard); nodes older than 0.4 don't
   publish `node.status`, so their plugins show as unknown; restarting it signs everyone out. Where it lives:
   `docs/dashboard.md`, `plugins/dashboard/`. To write: a guide that adds it to a running fleet, with the screenshot.
+  Written: `docs/dashboard.md`.
 - **Alerts in a chat room your agents act on.** Monitors (Alertmanager, Gatus) usually post to a chat room people
   read; agents should hear the alerts for the services they own and answer in the room. Solved with the Matrix plugin:
   a bot reads the room, each message becomes an event on the room's channel (routes give matching ones a subject, so an

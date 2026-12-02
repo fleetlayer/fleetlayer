@@ -77,6 +77,12 @@ The node's `allow:` list is one half; the control plane's access policy is the o
 with no policy of its own asks you before each session's first use of a shared tool
 (`fleetlayer-control approvals list`, then `approvals approve <id>`), and the approval holds for 30 days.
 
+Keep the node's list broad and let the policy be the one place that says who. A list written only for other machines
+(`["*@server"]`) also refuses this machine's own sessions, and that looks like a policy denial until you notice the
+message names the node's list ("may not use screenshots on laptop"). So `allow: ["*"]` on the node, with the policy
+deciding each caller, is usually simpler to reason about; narrow the node's list only for a tool no rule should ever
+open further (the examples below keep the downloads to one session that way).
+
 To give your screenshots to more agents than your downloads, share them as two tools instead of one:
 
 ```yaml

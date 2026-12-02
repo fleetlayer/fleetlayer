@@ -9,6 +9,8 @@ It shows only what the control plane's API gives it, with a token of its own, an
 everything on it can also be done with the `fleetlayer` command, the API, or an agent: the dashboard is for having a
 look around, not the only way in. The same dashboard works with a control plane you run yourself and with a hosted one.
 
+![The dashboard's overview: what needs you, every machine with its sessions, and the newest events](https://app.visualci.com/g/docspring/fleetlayer/overview-light-1440.png)
+
 ## The pages
 
 The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
