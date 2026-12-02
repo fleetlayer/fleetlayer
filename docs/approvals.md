@@ -45,6 +45,8 @@ refused, and the agent is told to ask for less.
 `once` means the approval covers exactly that request, one time. A policy can let an approval hold for a while
 (`for: 10m`). It then covers the same session doing the same thing to the same target until it ends. For calls that
 always ask (a 1Password reveal), it covers exactly the same call: the same references, command, folder and reason.
+Only doing the thing spends a `once` approval: a plugin that first checks whether it may (a peek) leaves it in place,
+so looking before acting never asks you twice.
 
 ## Approving with Touch ID or Face ID
 

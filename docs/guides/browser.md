@@ -339,6 +339,13 @@ tools:
 `allow_fleet_pages: true` turns the guard off for that tool. No default does, and an agent can't: it's in the sharing
 node's own settings.
 
+**Previewing a site on one of the fleet's machines.** The guard matches the fleet's hosts by address, on any port. So
+a dev server or a site build an agent serves on the machine that also runs the dashboard, the control plane or the
+sign-in service (`http://<that machine>:4399/`) counts as one of Fleetlayer's pages, and the shared browser refuses
+it. For screenshots, use a headless browser on that machine against `localhost` (Playwright's Chromium, at each width
+and in light and dark; [Agents that build software](agents-building-software.md#screenshots-of-a-web-ui-from-a-small-headless-vm)
+has the setup), or serve the preview under a name that isn't one of the fleet's hosts.
+
 ## Leftover tabs
 
 Each session's tabs live in a tab group named after it, and close when the session calls `browser_close`, ten minutes

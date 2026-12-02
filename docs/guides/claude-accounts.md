@@ -325,8 +325,9 @@ sync:claude-auth-manager/tokens@laptop` shows the decision.
   says who holds the lock. Sessions need rotator 0.7.6 or later to leave the plugin's coordinator alone.
 - **"User interaction is not allowed"** on a Mac: the node runs as a LaunchDaemon or over SSH with the keychain locked.
   Run it as a LaunchAgent (`fleetlayer-node install` as that user, logged in).
-- **"No such file or directory"** from the token checks on a Mac: the LaunchAgent can't find `claude`. Set `claude:`
-  in the plugin's config.
+- **"claude not found"** in `fleetlayer status`: the node's service can't find `claude` (a LaunchAgent or systemd
+  unit has a shorter PATH than your shell, or `claude` was removed). It's one problem on that machine, not a failure
+  of every account. Set `claude:` in the plugin's config to its full path, or reinstall it.
 - **"That doesn't look like the full code"** when signing in: the copy lost the part after the `#`. Copy the whole
   code again.
 - **"Wrong account"** on an account: its setup token was made while claude.ai was signed in as another account. Sign

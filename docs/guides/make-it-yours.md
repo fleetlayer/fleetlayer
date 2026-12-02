@@ -26,6 +26,13 @@ harness, an event source or a service of your own all fit there.
 Change the core when a plugin can't do it: a new kind of request the node or the control plane has to understand, a
 bug, a missing option.
 
+**Renaming a plugin later reaches further than its binary.** Its name is in the node's settings (`plugins:` and
+`tools:`), in every policy rule that names it (`tool:<name>@<node>`), in its bundle names (`<name>/<set>`) and so in
+every `sync:` rule and approval (each machine asks again), in its reading kinds, in MCP commands (`fleetlayer mcp
+<name>@<node>`), and on macOS in its signing identifier, so a privacy permission is asked for again. Files it left on
+disk to recognise its own work keep their old name unless it reads the old one once and moves it. Pick the name
+before others use the plugin.
+
 When your plugin works, list it in the [plugin directory](https://fleetlayer.ai/docs/directory/) so others can find it: a pull request
 that adds one file, `plugins-directory/<name>.yaml` (the fields are in that folder's README).
 

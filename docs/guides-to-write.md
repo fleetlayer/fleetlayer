@@ -181,6 +181,7 @@ managers, machines that sleep.
   set `PLAYWRIGHT_MCP_EXECUTABLE_PATH` to Chrome's binary and pass `--profile-dir-name Default`. Six sessions at once
   each got their own tab group with no cross-talk; navigation over an SSH tunnel takes 0.5-1 s. Found by the
   homeserver session, 26 Nov 2026. Fleetlayer's node will hit the same thing when it starts the server.
+  Written: `docs/guides/browser.md`.
 - **Stopping test processes with `pkill -f` can kill your own shell**: the pattern matches the shell's own command
   line. Use a bracket (`pkill -f 'bin/[f]leetlayer-node'`), and never `pkill -x fleetlayer-node` on a machine where the
   node runs as a service. Written: `docs/guides/node-services.md`, `docs/guides/agents-building-software.md`.
@@ -228,6 +229,8 @@ managers, machines that sleep.
   macOS TCC stops a launchd process reading Chrome's profile (set `PLAYWRIGHT_MCP_EXECUTABLE_PATH`); each connection
   opens with a `name<TAB>token` line. Sources: the homeserver repo's `ansible/roles/agents_vm/tasks/browser_tunnel.yml`,
   `scripts/browser-mcp/`, and `docs/services/agents-vm.md` ("Browser tunnel").
+  Written: `docs/guides/browser.md` (the bridge it describes was replaced by Fleetlayer's shared tools; the macOS
+  profile part is there).
 - **After upgrading by hand, rerun `fleetlayer-node install` if the service runs a versioned path.** Since 26 Nov the
   installer writes the `PATH` symlink (`~/.local/bin/fleetlayer-node`) when it points at the running binary, so
   swapping symlinks reaches the service; older installs wrote the versioned path and kept running the old binary.
@@ -540,6 +543,7 @@ managers, machines that sleep.
   asleep, or its node restarting)", with later calls still working. Found 27 Nov 2026. Where it lives:
   `crates/fleetlayer-cli/src/mcp_bridge.rs`, `IDLE` in `crates/fleetlayer-node/src/tools.rs` and
   `crates/fleetlayer-control/src/streams.rs`.
+  Written: `docs/guides/browser.md`.
 - **A user service's PATH isn't your shell's.** A PATH copied from the shell into a launchd plist or systemd unit can
   hold `~/.local/bin`, `$HOME/...` or `./node_modules/.bin`: the shell expands and resolves those, launchd, systemd
   and execvp don't, and the service runs in another folder. So a tool the shell found (herdr in `~/.local/bin`) was
@@ -615,6 +619,7 @@ managers, machines that sleep.
   through the call that also spends one-use approvals, so a plugin that looked before acting used up the person's
   approval and was asked again. Fixed in the control plane (peeks never spend). Where it lives:
   `crates/fleetlayer-control/src/authz.rs`.
+  Written: `docs/approvals.md`.
 - **macOS 27 blocks reading another app's data folder without asking, and blames the responsible process.** Reading
   Chrome's cookie file is refused (TCC's "data from other apps", a "Data Access Blocked" notification, no prompt), and
   the grant that fixes it, Full Disk Access, is checked against the *responsible process*: for a plugin, the node that
@@ -928,6 +933,7 @@ managers, machines that sleep.
   plugin as `failing` with the reason, turns the node's health red until a list works again (retried every 30
   seconds), and herdr's error says to give the plugin `config: { program: <full path> }`. Where it lives:
   `crates/fleetlayer-node/src/plugins.rs`, `plugins/herdr/src/herdr.rs`.
+  Written: `docs/guides/node-services.md`.
 - **herdr can't start an agent with a multi-line first prompt.** `herdr tab create --agent claude -- … "<prompt>"`
   breaks when the prompt has newlines. Start the agent with no prompt, wait for it to take input (`--agent` waits),
   then type the prompt with `herdr agent prompt <pane> "<text>"`, which keeps newlines in one turn. Fleetlayer's herdr
@@ -948,6 +954,7 @@ managers, machines that sleep.
   (`fleetlayer mcp shared-folders@laptop`), and the macOS signing identifier (`dev.fleetlayer.shared-folders`, so a
   privacy permission is asked for again). What must not change silently: files a plugin left on disk to recognise its
   own work (the sync record now `.fleetlayer-file-sync.json`, reading the old `.fleetlayer-files.json` once).
+  Written: `docs/guides/make-it-yours.md`.
 - **Fleetlayer with Rex.** Rex (Superlogical) is a terminal and session manager with a self-describing server API, so
   it gets a session-manager plugin like herdr's. What took finding out, all from Rex's public docs and a real server:
   the Linux server installs without a beta login (`curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh`, or
@@ -975,6 +982,7 @@ managers, machines that sleep.
   `plugins/rex/e2e/run`, `plugins/claude-auth-manager/src/coordinator/deps.rs` (`with_home`, `clean_env`). Still to
   write: the guide, and a note in the Claude accounts guide that a missing `claude` now shows as one local problem in
   `fleetlayer status` instead of every account failing.
+  Written: `docs/guides/agents-building-software.md`, and `docs/guides/claude-accounts.md` ("claude not found").
 - **Watch what a background plugin does, not only that it runs: `plugin.status`.** The summaries plugin waited
   forever after a usage limit (nothing retried it, and status stayed healthy), so an idle session's last stretch was
   never summarised. A plugin now reports whether it does its job (`_fleetlayer.dev/plugin/status`): its problem turns
@@ -1012,6 +1020,7 @@ managers, machines that sleep.
   `crates/fleetlayer-cli/src/main.rs`, shadowing `println!` and `print!` for the whole crate), and keep SIGPIPE
   ignored, so a socket that closes (a node restarting under `fleetlayer mcp`) is an error to handle, not a death.
   Test: `crates/fleetlayer-cli/tests/stdout.rs`.
+  Written: `docs/guides/agents-building-software.md`.
 - **Sending an agent a prompt on a schedule.** The usual way is a cron line that types into the agent's terminal,
   which goes wrong quietly: it types into whatever runs there (a shell, a permission prompt), fires a burst after the
   machine was asleep, and nobody hears when it stops working. The scheduler plugin sends through the node instead, so
@@ -1327,6 +1336,7 @@ managers, machines that sleep.
   for a build slot (Ctrl-C, or an agent's tool stopping it) left its lease waiting, holding a place in line that nobody
   would use until its TTL. Solved by hand: `fleetlayer lease release <id>`. Where it lives: the leases plugin (a wait
   whose holder's process is gone should end, as a held lease does) and `scripts/on-dev`.
+  Written: `docs/plugins/leases.md`.
 - **Putting agents in Slack without a public URL or a hosted app.** Teams want the Shopify River shape (mention the
   bot, an agent answers in the thread), but a hosted Slack app has to be on the Marketplace to get usable rate limits,
   and Marketplace apps can't use Socket Mode, so the vendor would receive every message in plaintext. Solved with the
@@ -1684,6 +1694,7 @@ managers, machines that sleep.
   another process can follow or withdraw it by ID.
 - **Where it lives:** `plugins/leases/src/engine.rs` (`request_key`, `WAIT_GRACE`), `crates/fleetlayer-cli/src/lease.rs`,
   `docs/plugins/leases.md`.
+- **Written:** `docs/plugins/leases.md`.
 
 ## Moving a session to another agent without losing its place
 
@@ -1696,6 +1707,7 @@ managers, machines that sleep.
   sidebar working; the control plane carries the usage tier and the parent across.
 - **Where it lives:** `crates/fleetlayer-node/src/switch.rs`, `crates/fleetlayer-control/src/handoffs.rs` (`switch`),
   `docs/usage.md` (Switching a session to another agent).
+- **Written:** `docs/usage.md`.
 
 ## Keeping optional agents from spending the last of a subscription
 
@@ -1712,6 +1724,7 @@ managers, machines that sleep.
   copies. The check's last run is on `/healthz`: a check that died would leave sessions paused for good.
 - **Where it lives:** `crates/fleetlayer-control/src/pausing.rs`, `crates/fleetlayer-node/src/hold.rs`,
   `docs/usage.md` (Pausing optional sessions).
+- **Written:** `docs/usage.md`.
 
 ## A second control plane for a company, beside your own
 
@@ -1823,6 +1836,7 @@ managers, machines that sleep.
   Per-port matching in the guard is the change to make if this keeps coming up.
 - **Where the knowledge lives now:** the browser guard (`crates/fleetlayer-node/src/browser_guard.rs`) and its refusal
   message; the homepage QA for sc-8333 used the headless route.
+- **Written:** `docs/guides/browser.md`.
 
 ## `acl test` says "allow" for a subscriber the people channel will refuse
 
@@ -1943,9 +1957,11 @@ managers, machines that sleep.
   element in a document, which `style-src 'self'` refuses, so the editor shows unstyled (line numbers stacked above the
   text). Mounted in a shadow root, it uses constructed style sheets instead, which the policy allows, and the page's
   CSS custom properties still reach it; no `unsafe-inline` needed (sc-8878). Lives in plugins/pages/editor/src/editor.js.
+  Written: `docs/guides/agents-building-software.md`.
 - **A same-site check that wants an Origin header must be a POST.** Browsers send no Origin with a same-origin GET,
   so an editor request checked like the chat's (token header plus Origin) was refused as "didn't come from the page"
   only when it was a GET. Every editor request is a POST. Lives in plugins/pages/src/edit.rs.
+  Written: `docs/guides/agents-building-software.md`.
 - **Keeping a page's history out of the synced vault.** Pages live in a vault agents write and phones sync, so its
   versions are kept by the pages service in its own state folder (content-addressed and compressed, files read without
   following links), never as `.history` folders or a git repository in the vault. Lives in docs/plugins/pages.md
@@ -1959,3 +1975,4 @@ managers, machines that sleep.
   ID; being replaced closes the channel, and a server only ever removes its own entry. The node counts its own open
   files in its health check, since a node handling secrets is non-dumpable and its user can't list them from outside.
   Lives in crates/fleetlayer-node/src/tools.rs and fds.rs.
+  Written: `docs/guides/agents-building-software.md`.

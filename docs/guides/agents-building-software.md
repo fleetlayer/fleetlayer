@@ -214,3 +214,82 @@ mean.
 Don't reach for `pkill -x fleetlayer-node` instead. It matches the process name exactly, so on a machine where the
 node also runs as a service it stops that one too, and with it every session's link to the fleet. Match the path of
 the copy your tests started.
+
+## A test with its own HOME can break the real one
+
+The trap: a test points `HOME` at a folder in `/tmp` and runs a real program there. Something leaks between the two
+homes, and a reboot later the machine is broken. In one case, the sandbox moved `HOME` and every `XDG_*` folder, then
+started a real Claude Code through a wrapper that set `HOME` back and left `XDG_DATA_HOME` in the sandbox. Claude
+Code updated itself: it installed the new version under `XDG_DATA_HOME` (the sandbox) and pointed `~/.local/bin/claude`
+(from `HOME`, the real one) at it. The next reboot emptied `/tmp`, and the machine had no `claude` at all.
+
+The rules:
+
+- **Move `HOME` and every `XDG_*` folder together, or none of them.** A program finds some files from one and some
+  from the other.
+- **Start children with a cleared environment** (`env -i`, then set what they need), so nothing like
+  `CLAUDE_CONFIG_DIR` leaks in from yours.
+- **Never run a real installer or a self-updating program inside the sandbox.** Put fakes first on `PATH`, or switch
+  updates off (`DISABLE_AUTOUPDATER=1` for Claude Code).
+- **Where Linux allows it, make the real home read-only for the test**, with user namespaces: `unshare --user
+  --map-root-user --mount`, then `mount --rbind` the home onto itself and `mount -o remount,bind,ro` it, then `unshare
+  --user --map-user=<your uid>` to drop back to your own user.
+- **Check afterwards** that nothing in the real home links into the sandbox (`find ~ -lname '/tmp/*'`).
+
+Better still, run such tests as a Unix user of their own, whose home is theirs to break.
+
+## A Rust command line that panics when its output is cut off
+
+The trap: `fleetlayer sessions | head -3` prints three lines and then "failed printing to stdout: Broken pipe", with a
+panic. Rust ignores `SIGPIPE`, so a program whose reader has gone gets an error from every write, and `println!`
+panics on it.
+
+The fix is to print through a function that exits quietly on a broken pipe, and shadow `println!` and `print!` with it
+for the whole crate:
+
+```rust
+pub(crate) fn to_stdout(args: std::fmt::Arguments) {
+    use std::io::Write;
+    if let Err(e) = std::io::stdout().lock().write_fmt(args) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        let _ = writeln!(std::io::stderr(), "error writing to stdout: {e}");
+        std::process::exit(1);
+    }
+}
+
+macro_rules! println {
+    () => { $crate::to_stdout(format_args!("\n")) };
+    ($($arg:tt)*) => { $crate::to_stdout(format_args!("{}\n", format_args!($($arg)*))) };
+}
+```
+
+Don't restore `SIGPIPE`'s default instead. It would also kill the program when a socket closes under it (a node
+restarting while `fleetlayer mcp` talks to it), where an error the program can handle is what you want.
+
+## Web pages under a strict content security policy
+
+Fleetlayer's pages service sends a `Content-Security-Policy` with `style-src 'self'`, and scripts only from files. Two things trip over
+that, or over the checks that go with it:
+
+- **A library that adds its own `<style>` element is refused**, and shows unstyled. CodeMirror 6 does this (its line
+  numbers end up stacked above the text). Mounted in a shadow root, it uses constructed style sheets instead
+  (`adoptedStyleSheets`), which the policy allows, and the page's CSS custom properties still reach it. No
+  `'unsafe-inline'` needed.
+- **A check that wants an `Origin` header only works on a POST.** Browsers send no `Origin` with a same-origin GET, so
+  a request checked like a form post (a token header plus `Origin`) is refused when it's a GET. Make every request that
+  needs the check a POST.
+
+## A service that keeps a process for each caller
+
+The trap: a service keeps a process alive for a caller to come back to (Fleetlayer's node keeps a shared tool's
+server for a few minutes after a session disconnects), filed under one entry per caller. When two of a caller's
+connections end together, the second replaces the first's entry; the first's deadline then removes the second's, and
+the second, finding its entry gone, thinks it was handed over and waits for good. On Fleetlayer's node, that kept
+about a thousand files open in four hours.
+
+The fix: give each kept process its own ID and channel. Being replaced closes the channel, so the old one ends; and a
+process only ever removes its own entry. Count the service's open files in its health check too, so a leak like this
+shows long before it hits the limit.
+
