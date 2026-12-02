@@ -229,12 +229,14 @@ fn a_dead_waiter_leaves_the_line_and_a_waiter_keeps_its_place_through_a_restart(
     let waiter = run(&f.hub, "dies", &["true"]);
     wait_until("the waiter to wait", 30, || line(&f.hub).is_some_and(|(_, w)| w == ["dies"]));
 
-    // Killed outright: its request leaves the line within seconds (its keeper withdraws it), not after a grace.
+    // Killed outright: its request leaves the line soon (its keeper withdraws it), well before the authority's
+    // 60-second grace for a waiter whose connection dropped. Usually a second or two; a loaded
+    // build machine has taken over 15 (sc-8908), so the test allows 40, which still proves it didn't wait out the grace.
     let started = Instant::now();
     kill9(&waiter);
     f.children.push(waiter);
-    wait_until("the dead waiter to leave the line", 15, || line(&f.hub).is_some_and(|(_, w)| w.is_empty()));
-    assert!(started.elapsed() < Duration::from_secs(15));
+    wait_until("the dead waiter to leave the line", 40, || line(&f.hub).is_some_and(|(_, w)| w.is_empty()));
+    assert!(started.elapsed() < Duration::from_secs(40));
 
     // A waiter keeps its place while the authority's node restarts.
     let mut keeps = run(&f.hub, "keeps", &["true"]);
