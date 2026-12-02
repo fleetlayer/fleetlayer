@@ -7,6 +7,11 @@
 
 export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
 
+/** A shot's stable URL in the gallery (`overview-light-1440`): it shows the latest approved version on main. */
+export function visualci(shot: string): string {
+  return `https://app.visualci.com/g/docspring/fleetlayer/${shot}.png`;
+}
+
 export type Theme = "light" | "dark";
 export type Size = "desktop" | "phone";
 

@@ -2,6 +2,9 @@
 // A real product screenshot, light or dark to match the reader's setting: /img/<name>-light.webp and
 // /img/<name>-dark.webp. `device` puts a phone screenshot in an iPhone-shaped frame (iPhone 17 Pro proportions:
 // screen corners 12.5% of the width, a thin bezel, the Dynamic Island and the side buttons).
+// `light` and `dark` take the images from elsewhere instead (VisualCI's gallery: `visualci()` below gives a shot's
+// stable URL, which follows each approved change on main). `crop` shows only the top of a taller image, at the
+// width:height given.
 interface Props {
   name: string;
   alt: string;
@@ -10,11 +13,17 @@ interface Props {
   eager?: boolean;
   device?: boolean;
   class?: string;
+  light?: string;
+  dark?: string;
+  crop?: boolean;
 }
-const { name, alt, width, height, eager, device, class: className } = Astro.props;
+const { name, alt, width, height, eager, device, class: className, crop } = Astro.props;
+const light = Astro.props.light ?? `/img/${name}-light.webp`;
+const dark = Astro.props.dark ?? `/img/${name}-dark.webp`;
+const ratio = crop ? `aspect-ratio: ${width} / ${height}` : undefined;
 ---
 
-<figure class:list={["shot", device && "device", className]}>
+<figure class:list={["shot", device && "device", crop && "shot--crop", className]}>
   {device ? (
     <>
       <span class="device__btn device__btn--action" aria-hidden="true" />
@@ -23,16 +32,16 @@ const { name, alt, width, height, eager, device, class: className } = Astro.prop
       <span class="device__btn device__btn--power" aria-hidden="true" />
       <span class="device__screen">
         <picture>
-          <source media="(prefers-color-scheme: dark)" srcset={`/img/${name}-dark.webp`} width={width} height={height} />
-          <img src={`/img/${name}-light.webp`} {alt} {width} {height} loading={eager ? "eager" : "lazy"} decoding="async" />
+          <source media="(prefers-color-scheme: dark)" srcset={dark} width={width} height={height} />
+          <img src={light} {alt} {width} {height} style={ratio} loading={eager ? "eager" : "lazy"} decoding="async" />
         </picture>
         <span class="device__island" aria-hidden="true" />
       </span>
     </>
   ) : (
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset={`/img/${name}-dark.webp`} width={width} height={height} />
-      <img src={`/img/${name}-light.webp`} {alt} {width} {height} loading={eager ? "eager" : "lazy"} decoding="async" />
+      <source media="(prefers-color-scheme: dark)" srcset={dark} width={width} height={height} />
+      <img src={light} {alt} {width} {height} style={ratio} loading={eager ? "eager" : "lazy"} decoding="async" />
     </picture>
   )}
 </figure>

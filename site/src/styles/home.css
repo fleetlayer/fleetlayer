@@ -311,6 +311,11 @@ main > section {
   width: 100%;
   height: auto;
 }
+/* Only the top of a taller screenshot, at the ratio the component sets inline. */
+.shot--crop img {
+  object-fit: cover;
+  object-position: top;
+}
 .stage {
   position: relative;
   min-width: 0;
