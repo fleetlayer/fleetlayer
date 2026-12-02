@@ -64,6 +64,9 @@ Most releases need only the installer or a node's own update. These need more, o
   first contact and pins its key, so no long-lived token goes in cloud-init or an image. `node rotate-token <name>`
   gives a node a new token over its link, and drops the old one only once the node has kept it (`--print` replaces it
   at once). A join resets the node's OpenBao confirmation; a rotation keeps it. ([guide](guides/recreated-machines.md))
+
+## v0.4.26 (2 December 2026)
+
 - **Approvals per person.** Only the fleet's admins decide requests, as before. Everyone else now sees their own,
   read-only, on the dashboard's Access page, in the phone app and on the `access` channel: requests from the agents
   and machines they may read, the role windows that name them, and their own approving devices. Until now these
