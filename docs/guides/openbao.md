@@ -24,7 +24,9 @@ GITHUB_TOKEN=bao://secret/agents/github#token fleetlayer secrets run -- gh api u
    - lasting five minutes by default.
 3. **OpenBao checks it.** The JWT auth method trusts only those keys. The node's role binds that exact subject,
    audience and `token_use`, and its policy says what the node may read.
-4. **The values** come back to `fleetlayer secrets run` over the node's own socket. They're scrubbed from the command's
+4. **The values** come back to `fleetlayer secrets run` over the node's own socket. The node wipes the tokens and
+   the answers' text from its memory when it's done with them; that's best effort, since the HTTP client's own
+   buffers are out of its reach. They're scrubbed from the command's
    output, and redacted from everything the node sends for a day. That redaction list is kept in memory only, so a node
    restart forgets it. Nothing is cached: the next run logs in again.
 
@@ -131,10 +133,12 @@ EOF
   clear.
 
 `scripts/test-openbao-config` in Fleetlayer's repository applies these commands to a throwaway `bao server -dev` and
-checks what they allow:
+checks what they allow, with OpenBao fetching keys from a JWKS as it would the sign-in service's (Fleetlayer's CI
+runs it on every push):
 - the node's token reads its own secrets;
 - it can't read or list ask-each-time items;
-- a people ID token, another audience, another node and another tenant are all refused.
+- a login fails when any one binding is off: a people ID token, the audience, `token_use`, the tenant or node claim
+  with the right subject, the subject, or an address outside `--cidr`.
 
 ## Reading
 

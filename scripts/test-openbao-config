@@ -3,18 +3,23 @@
 #
 # - a node's workload token reads its plain secrets, even with `--read '*'`;
 # - the same token can't read or list ask-each-time items (their own mount, which no plain policy names);
-# - a people ID token (audience `openbao`, no `token_use`) and another node's workload token can't log in at all.
+# - a token fails to log in when any one binding is off: the audience, `token_use`, the tenant or node claim (with the
+#   right subject), the subject itself, or the address it comes from (`token_bound_cidrs`).
+#
+# OpenBao fetches the signing keys from a JWKS served here (its `jwks_url`), as it would the sign-in service's
+# `/workload/jwks`; the JWTs are signed with a throwaway RSA key. Each refusal must be OpenBao's own for that reason,
+# not any error.
 #
 # Usage: scripts/test-openbao-config [path/to/fleetlayer] [path/to/bao]. Needs openssl and python3. Exits 1 on any
-# difference. The JWTs are made here with a throwaway RSA key that the auth method trusts in place of the sign-in
-# service's JWKS (`jwt_validation_pubkeys`).
+# difference.
 set -euo pipefail
 fleetlayer=${1:-fleetlayer}
 bao=$(command -v "${2:-bao}" || realpath "${2:-bao}")
 export PATH="$(dirname "$bao"):$PATH"   # the printed commands call `bao`
 work=$(mktemp -d)
 port=18200
-trap 'kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
+jwks_port=18250   # not 18201: the dev server's cluster listener takes the port after its own
+trap 'kill "$server" "$jwks" 2>/dev/null || true; rm -rf "$work"' EXIT
 export BAO_ADDR=http://127.0.0.1:$port BAO_TOKEN=root
 "$bao" server -dev -dev-root-token-id=root -dev-listen-address=127.0.0.1:$port > "$work/server.log" 2>&1 &
 server=$!
@@ -25,14 +30,26 @@ for _ in $(seq 50); do "$bao" status > /dev/null 2>&1 && break; sleep 0.2; done
 "$bao" kv put -mount=secret other/x token=other-value > /dev/null
 "$bao" kv put -mount=secret-ask agents/hetzner token=ask-value > /dev/null
 
+# The keys, as a JWKS on this machine.
 issuer=https://signin.example.com
 openssl genrsa -out "$work/key.pem" 2048 2> /dev/null
-openssl rsa -in "$work/key.pem" -pubout -out "$work/pub.pem" 2> /dev/null
+modulus=$(openssl rsa -in "$work/key.pem" -modulus -noout | cut -d= -f2)
+mkdir -p "$work/www/workload"
+python3 - "$modulus" > "$work/www/workload/jwks" <<'PY'
+import base64, json, sys
+b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+n = bytes.fromhex(sys.argv[1])
+print(json.dumps({"keys": [{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k1", "n": b64(n), "e": b64((65537).to_bytes(3, "big"))}]}))
+PY
+python3 -m http.server $jwks_port --bind 127.0.0.1 --directory "$work/www" > /dev/null 2>&1 &
+jwks=$!
+for _ in $(seq 50); do curl -fs "http://127.0.0.1:$jwks_port/workload/jwks" > /dev/null && break; sleep 0.1; done
+
 jwt() { # claims JSON
   python3 - "$work/key.pem" "$1" <<'PY'
 import base64, json, subprocess, sys
 b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
-head = b64(json.dumps({"alg": "RS256", "typ": "workload+jwt"}).encode())
+head = b64(json.dumps({"alg": "RS256", "typ": "workload+jwt", "kid": "k1"}).encode())
 body = b64(sys.argv[2].encode())
 sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", sys.argv[1]], input=f"{head}.{body}".encode(),
                      capture_output=True, check=True).stdout
@@ -40,32 +57,51 @@ print(f"{head}.{body}.{b64(sig)}")
 PY
 }
 now=$(date +%s)
-claims() { # sub aud token_use node
-  printf '{"iss":"%s","sub":"%s","aud":"%s","iat":%s,"nbf":%s,"exp":%s,"token_use":"%s","fleetlayer_tenant":"t_1","fleetlayer_node":"%s"}' \
-    "$issuer" "$1" "$2" "$now" "$now" "$((now + 300))" "$3" "$4"
+claims() { # sub aud token_use tenant node
+  printf '{"iss":"%s","sub":"%s","aud":"%s","iat":%s,"nbf":%s,"exp":%s,"token_use":"%s","fleetlayer_tenant":"%s","fleetlayer_node":"%s"}' \
+    "$issuer" "$1" "$2" "$now" "$now" "$((now + 300))" "$3" "$4" "$5"
 }
 
-# The commands as printed, with the throwaway key in place of the JWKS.
-"$fleetlayer" secrets openbao-config --node agents --tenant-id t_1 --issuer "$issuer" --read '*' --cidr 127.0.0.1/32 \
-  2> /dev/null | sed "s|jwks_url='[^']*'|jwt_validation_pubkeys=@$work/pub.pem|" > "$work/config.sh"
-bash "$work/config.sh" > /dev/null
+# The commands as printed, with the issuer's JWKS served here; a second node whose tokens only work from 10.9.9.9.
+config() { # node cidr
+  "$fleetlayer" secrets openbao-config --node "$1" --tenant-id t_1 --issuer "$issuer" --read '*' --cidr "$2" 2> /dev/null |
+    sed "s|jwks_url='$issuer/workload/jwks'|jwks_url='http://127.0.0.1:$jwks_port/workload/jwks'|"
+}
+config agents 127.0.0.1/32 > "$work/agents.sh"
+config faraway 10.9.9.9/32 | grep -v '^bao write auth/fleetlayer/config' > "$work/faraway.sh"
+config nearby 127.0.0.1/32 | grep -v '^bao write auth/fleetlayer/config' > "$work/nearby.sh"
+grep -q "jwks_url='http://127.0.0.1:$jwks_port" "$work/agents.sh" || { echo "WRONG: the printed jwks_url isn't the issuer's"; exit 1; }
+bash "$work/agents.sh" > /dev/null
+bash "$work/faraway.sh" > /dev/null
+bash "$work/nearby.sh" > /dev/null
 
 fail=0
-expect() { # what, wanted (ok|refused), command...
-  local what=$1 want=$2; shift 2
-  if "$@" > /dev/null 2>&1; then got=ok; else got=refused; fi
-  if [ "$got" = "$want" ]; then echo "ok: $what ($got)"; else echo "WRONG: $what: $got, wanted $want"; fail=1; fi
+ok() { # what, command...
+  local what=$1; shift
+  if "$@" > /dev/null 2> "$work/err"; then echo "ok: $what"; else echo "WRONG: $what failed: $(head -c 300 "$work/err")"; fail=1; fi
 }
-login() { "$bao" write -field=token auth/fleetlayer/login role=agents jwt="$1"; }
+refused() { # what, the refusal's own words (a regex), command...
+  local what=$1 why=$2; shift 2
+  if "$@" > /dev/null 2> "$work/err"; then echo "WRONG: $what was allowed"; fail=1
+  elif grep -Eqi "$why" "$work/err"; then echo "ok: $what refused ($why)"
+  else echo "WRONG: $what refused for another reason: $(tr '\n' ' ' < "$work/err" | head -c 300)"; fail=1; fi
+}
+login() { "$bao" write -field=token "auth/fleetlayer/login" role="$1" jwt="$2"; }
 
-token=$(login "$(jwt "$(claims t_1/node/agents openbao-workload workload agents)")")
+token=$(login agents "$(jwt "$(claims t_1/node/agents openbao-workload workload t_1 agents)")")
 read_as() { BAO_TOKEN=$token "$bao" kv get "$@"; }
-expect "the node reads its plain secret" ok read_as -mount=secret agents/plain
-expect "with --read '*', another path on the plain mount" ok read_as -mount=secret other/x
-expect "an ask-each-time item with a plain token" refused read_as -mount=secret-ask agents/hetzner
-expect "listing ask-each-time items" refused env BAO_TOKEN="$token" "$bao" kv list -mount=secret-ask agents
-expect "a people ID token (aud openbao, no token_use)" refused login "$(jwt "$(claims t_1/node/agents openbao '' agents)")"
-expect "a workload token with the wrong audience" refused login "$(jwt "$(claims t_1/node/agents openbao workload agents)")"
-expect "another node's workload token" refused login "$(jwt "$(claims t_1/node/other openbao-workload workload other)")"
-expect "the node's name in another tenant" refused login "$(jwt "$(claims t_2/node/agents openbao-workload workload agents)")"
+ok "the node reads its plain secret" read_as -mount=secret agents/plain
+ok "with --read '*', another path on the plain mount" read_as -mount=secret other/x
+refused "an ask-each-time item with a plain token" "permission denied" env BAO_TOKEN="$token" "$bao" read secret-ask/data/agents/hetzner
+refused "listing ask-each-time items" "permission denied" env BAO_TOKEN="$token" "$bao" list secret-ask/metadata/agents
+refused "a people ID token (aud openbao, no token_use)" "aud|audience" login agents "$(jwt "$(claims t_1/node/agents openbao '' t_1 agents)")"
+refused "the right audience without token_use" "token_use|claim" login agents "$(jwt "$(claims t_1/node/agents openbao-workload '' t_1 agents)")"
+refused "the right audience with token_use: id" "token_use|claim" login agents "$(jwt "$(claims t_1/node/agents openbao-workload id t_1 agents)")"
+refused "another tenant's claim with the right subject" "fleetlayer_tenant|claim" login agents "$(jwt "$(claims t_1/node/agents openbao-workload workload t_2 agents)")"
+refused "another node's claim with the right subject" "fleetlayer_node|claim" login agents "$(jwt "$(claims t_1/node/agents openbao-workload workload t_1 other)")"
+refused "another node's subject" "sub|subject" login agents "$(jwt "$(claims t_1/node/other openbao-workload workload t_1 agents)")"
+# Two roles alike but for their addresses: the one that allows this machine logs in, so the other's refusal is its
+# addresses (OpenBao says only "permission denied" there).
+ok "a role whose addresses include this machine" login nearby "$(jwt "$(claims t_1/node/nearby openbao-workload workload t_1 nearby)")"
+refused "a token from outside the role's addresses" "permission denied" login faraway "$(jwt "$(claims t_1/node/faraway openbao-workload workload t_1 faraway)")"
 exit $fail

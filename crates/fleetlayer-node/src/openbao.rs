@@ -199,28 +199,32 @@ pub async fn resolve(node: &Node, refs: &[String]) -> Result<BTreeMap<String, St
     let address = cfg.address.trim_end_matches('/');
     let mount = cfg.mount.as_deref().unwrap_or(DEFAULT_MOUNT);
     let role = cfg.role.clone().unwrap_or_else(|| node.name.clone());
-    let jwt = workload_token(node, cfg.audience.as_deref().unwrap_or(DEFAULT_AUDIENCE)).await?;
+    // Wiped when dropped, on every path out (best effort: the HTTP client's own buffers aren't reachable).
+    let jwt = zeroize::Zeroizing::new(workload_token(node, cfg.audience.as_deref().unwrap_or(DEFAULT_AUDIENCE)).await?);
     let http = client()?;
     let login = http
         .post(format!("{address}/v1/auth/{mount}/login"))
-        .json(&json!({"role": role, "jwt": jwt}))
+        .json(&json!({"role": role, "jwt": jwt.as_str()}))
         .send()
         .await
         .map_err(|e| format!("OpenBao at {address} didn't answer: {}", e.without_url()))?;
     drop(jwt);
     let status = login.status();
     let mut v = json_of(login).await;
-    let Some(token) = v["auth"]["client_token"].as_str().map(str::to_string) else {
-        return Err(format!(
-            "OpenBao refused the login as role {role} ({status}): {}. Its role must bind this node's token (bound \
-             subject <tenant ID>/node/{}, audience, token_use: workload); `fleetlayer secrets openbao-config` prints it",
-            errors(&v),
-            node.name
-        ));
+    let token = match v["auth"]["client_token"].take() {
+        Value::String(t) => zeroize::Zeroizing::new(t),
+        _ => {
+            let e = errors(&v);
+            wipe(&mut v);
+            return Err(format!(
+                "OpenBao refused the login as role {role} ({status}): {e}. Its role must bind this node's token \
+                 (bound subject <tenant ID>/node/{}, audience, token_use: workload); `fleetlayer secrets \
+                 openbao-config` prints it",
+                node.name
+            ));
+        }
     };
-    v = Value::Null;
-    drop(v);
-    let mut token = token;
+    wipe(&mut v);
     let mut out = BTreeMap::new();
     for (r, b) in parsed {
         let mut url = format!("{address}/v1/{}/data/{}", b.mount, b.path);
@@ -229,29 +233,40 @@ pub async fn resolve(node: &Node, refs: &[String]) -> Result<BTreeMap<String, St
         }
         let resp = http
             .get(&url)
-            .header("X-Vault-Token", &token)
+            .header("X-Vault-Token", token.as_str())
             .send()
             .await
             .map_err(|e| format!("OpenBao didn't answer reading {r}: {}", e.without_url()))?;
         let status = resp.status();
-        let v = json_of(resp).await;
+        let mut v = json_of(resp).await;
         if !status.is_success() {
-            zeroize::Zeroize::zeroize(&mut token);
+            let e = errors(&v);
+            wipe(&mut v);
             return Err(format!(
-                "OpenBao refused {r} ({status}): {}. The role's policy decides what this node may read",
-                errors(&v)
+                "OpenBao refused {r} ({status}): {e}. The role's policy decides what this node may read"
             ));
         }
-        let data = &v["data"]["data"];
-        let value = data[b.field.as_str()].as_str().map(str::to_string).ok_or_else(|| {
-            let fields: Vec<&str> =
-                data.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
-            format!("{r}: no field {} (it has {})", b.field, fields.join(", "))
-        })?;
+        let pointer = format!("/data/data/{}", b.field.replace('~', "~0").replace('/', "~1"));
+        let found = v.pointer_mut(&pointer).map(Value::take).unwrap_or_default();
+        let fields: Vec<String> =
+            v["data"]["data"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        wipe(&mut v);
+        let Value::String(value) = found else {
+            return Err(format!("{r}: no field {} (it has {})", b.field, fields.join(", ")));
+        };
         out.insert(r, value);
     }
-    zeroize::Zeroize::zeroize(&mut token);
     Ok(out)
+}
+
+/// Overwrite every string in a parsed answer before it's dropped (best effort).
+fn wipe(v: &mut Value) {
+    match v {
+        Value::String(s) => zeroize::Zeroize::zeroize(s),
+        Value::Array(a) => a.iter_mut().for_each(wipe),
+        Value::Object(o) => o.values_mut().for_each(wipe),
+        _ => {}
+    }
 }
 
 /// OpenBao's error list, as words (never a value: OpenBao's errors carry none).

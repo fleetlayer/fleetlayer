@@ -1944,8 +1944,11 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
 
     // Who may confirm: not a session from an upstream provider, not a member, not an admin of another tenant.
     // (Another node's name: this key is trusted for agents already, which answers "pinned" with no link.)
+    let names = std::sync::atomic::AtomicU8::new(0);
     let enrol_code = |app: Arc<web::App>| {
-        let body = signed("enrol", "agents-two", "", true);
+        // A name each: at most three enrolments wait for one node name.
+        let name = format!("agents-{}", names.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        let body = signed("enrol", &name, "", true);
         async move {
             let r = form(&app, "/workload/enrol", body).await;
             r.body["confirmUrl"].as_str().unwrap().split("code=").nth(1).unwrap().to_string()
@@ -1983,4 +1986,59 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
     assert!(r.text.contains("enrolled again"));
     assert!(app.workload.as_ref().unwrap().pinned().await.is_empty(), "the pin went");
     ENROLMENT.store(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Enrolments need no sign-in, so their limits count only requests a key signed: junk can't use them up, one node
+/// name can't fill the waiting list, and one address can't enrol without end.
+#[tokio::test]
+async fn enrolment_limits_count_only_signed_requests() {
+    use fleetlayer_secrets::workload as wl;
+    let dir = tempfile::tempdir().unwrap();
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let mut app = app(dir.path(), &control);
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    Arc::get_mut(&mut app).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
+    let enrol = |node: &str, key: &wl::NodeKey, forged: bool| {
+        let req = wl::Request {
+            purpose: "enrol".into(),
+            node: node.into(),
+            kid: key.fingerprint(),
+            aud: String::new(),
+            iat: crate::store::now_ms() / 1000,
+            nonce: wl::nonce(),
+            public_key: Some(key.public()),
+        };
+        let (r, mut sig) = key.sign(&req);
+        if forged {
+            sig = sig.chars().rev().collect();
+        }
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                "/workload/enrol",
+                None,
+                Some(Body::from(format!("request={r}&signature={sig}"))),
+                "application/x-www-form-urlencoded",
+            )
+            .await
+            .status
+        }
+    };
+    let keys: Vec<wl::NodeKey> =
+        (0..12).map(|i| wl::NodeKey::load_or_create(&dir.path().join(format!("k{i}"))).unwrap()).collect();
+    for _ in 0..50 {
+        assert_eq!(enrol("agents", &keys[0], true).await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(enrol("agents", &keys[0], false).await, StatusCode::OK, "forged requests used up nothing");
+    // At most three waiting for one node name.
+    assert_eq!(enrol("agents", &keys[1], false).await, StatusCode::OK);
+    assert_eq!(enrol("agents", &keys[2], false).await, StatusCode::OK);
+    assert_eq!(enrol("agents", &keys[3], false).await, StatusCode::TOO_MANY_REQUESTS);
+    // Ten a minute from one address: four so far, six more, then no.
+    for (i, k) in keys[4..10].iter().enumerate() {
+        assert_eq!(enrol(&format!("n{i}"), k, false).await, StatusCode::OK, "{i}");
+    }
+    assert_eq!(enrol("n-last", &keys[10], false).await, StatusCode::TOO_MANY_REQUESTS);
 }

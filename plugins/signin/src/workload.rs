@@ -38,10 +38,16 @@ const ENROL_MS: i64 = 15 * 60_000;
 const CONFIRM_FRESH_MS: i64 = 10 * 60_000;
 /// At most this many enrolments wait at once.
 const PENDING_MAX: usize = 200;
-/// At most this many enrolments a minute, from anywhere (it needs no sign-in).
-const ENROL_PER_MINUTE: usize = 30;
-/// At most this many nonces are remembered (two minutes' worth of requests).
-const NONCES_MAX: usize = 50_000;
+/// Signed enrolments a minute: from one address, for one node name, and from anywhere (a backstop). Only requests
+/// whose signature checks out count, so junk can't use them up.
+const ENROL_PER_SOURCE: usize = 10;
+const ENROL_PER_NODE: usize = 5;
+const ENROL_PER_MINUTE: usize = 600;
+/// At most this many enrolments wait for one node name.
+const PENDING_PER_NODE: usize = 3;
+/// At most this many nonces are remembered per key (two minutes' worth of its requests): one node can't crowd out
+/// another.
+const NONCES_PER_KID: usize = 1_000;
 /// The longest a token may be asked to live.
 pub const MAX_LIFETIME_SECS: i64 = 900;
 
@@ -90,10 +96,42 @@ pub struct Workload {
     pins_file: PathBuf,
     pins: Mutex<Pins>,
     enrolling: Mutex<HashMap<String, Enrolling>>,
-    /// Nonces seen, with when they can be forgotten.
-    nonces: Mutex<HashMap<String, i64>>,
-    /// When the last enrolments came (the rate limit).
-    enrolments: Mutex<std::collections::VecDeque<i64>>,
+    /// Nonces seen, per key, with when they can be forgotten.
+    nonces: Mutex<HashMap<String, HashMap<String, i64>>>,
+    /// When the last signed enrolments came: overall, per source address, per node name (the rate limits).
+    enrolments: Mutex<Windows>,
+}
+
+/// Times of recent events, by key, for limits per minute.
+#[derive(Default)]
+struct Windows {
+    all: std::collections::VecDeque<i64>,
+    by: HashMap<String, std::collections::VecDeque<i64>>,
+}
+
+impl Windows {
+    /// Count one event for each of `keys` (with its limit) and overall, if none is over; false (counting nothing) if
+    /// one is.
+    fn allow(&mut self, now: i64, keys: &[(String, usize)], overall: usize) -> bool {
+        let fresh = |q: &mut std::collections::VecDeque<i64>| {
+            while q.front().is_some_and(|t| *t <= now - 60_000) {
+                q.pop_front();
+            }
+        };
+        fresh(&mut self.all);
+        self.by.retain(|_, q| {
+            fresh(q);
+            !q.is_empty()
+        });
+        if self.all.len() >= overall || keys.iter().any(|(k, max)| self.by.get(k).is_some_and(|q| q.len() >= *max)) {
+            return false;
+        }
+        self.all.push_back(now);
+        for (k, _) in keys {
+            self.by.entry(k.clone()).or_default().push_back(now);
+        }
+        true
+    }
 }
 
 impl Workload {
@@ -124,17 +162,25 @@ impl Workload {
 
     /// Remember a nonce for as long as its request could be fresh; false if it was seen, or too many are.
     async fn fresh_nonce(&self, kid: &str, nonce: &str, now: i64) -> bool {
-        let mut n = self.nonces.lock().await;
-        n.retain(|_, until| *until > now);
-        if n.len() >= NONCES_MAX {
+        let mut all = self.nonces.lock().await;
+        all.retain(|_, n| {
+            n.retain(|_, until| *until > now);
+            !n.is_empty()
+        });
+        let n = all.entry(kid.to_string()).or_default();
+        if n.len() >= NONCES_PER_KID {
             return false;
         }
-        n.insert(format!("{kid}:{nonce}"), now + 2 * wl::FRESH_SECS * 1000 + 1000).is_none()
+        n.insert(nonce.to_string(), now + 2 * wl::FRESH_SECS * 1000 + 1000).is_none()
     }
 
-    /// Drop a node's pin (it was removed, or enrolled again).
-    async fn unpin(&self, kid: &str, why: &str) {
+    /// Drop a node's pin (it was removed, or enrolled again), but only the one checked: a pin confirmed again since
+    /// (another enrolment) stays.
+    async fn unpin(&self, kid: &str, enrolment: Option<&str>, why: &str) {
         let mut pins = self.pins.lock().await;
+        if enrolment.is_some_and(|e| pins.keys.get(kid).is_some_and(|p| p.enrolment != e)) {
+            return;
+        }
         if let Some(p) = pins.keys.remove(kid) {
             tracing::info!(node = %p.node, kid, "dropped a node's workload key: {why}");
             if let Err(e) = self.save(&pins) {
@@ -148,6 +194,18 @@ impl Workload {
     pub async fn pinned(&self) -> Vec<Pinned> {
         self.pins.lock().await.keys.values().cloned().collect()
     }
+}
+
+/// Where a request came from, for the per-address limit: the first address the proxy in front names, else
+/// `direct`.
+fn source(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|s| s.trim().chars().take(64).collect())
+        .filter(|s: &String| !s.is_empty())
+        .unwrap_or_else(|| "direct".into())
 }
 
 /// A node's name as nodes have them: lower-case letters, digits, `-`, `_`, `.`.
@@ -177,19 +235,9 @@ pub struct Signed {
 
 /// `POST /workload/enrol` (form `request`, `signature`): a node asks for its key to be pinned. The request carries the
 /// key and is signed by it (it holds the key); a person confirms it on the page the answer names.
-pub async fn enrol(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Response {
+pub async fn enrol(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): Form<Signed>) -> Response {
     let Some(w) = &app.workload else { return off() };
     let now = now_ms();
-    {
-        let mut recent = w.enrolments.lock().await;
-        while recent.front().is_some_and(|t| *t <= now - 60_000) {
-            recent.pop_front();
-        }
-        if recent.len() >= ENROL_PER_MINUTE {
-            return bad(StatusCode::TOO_MANY_REQUESTS, "too many enrolments this minute: try again shortly");
-        }
-        recent.push_back(now);
-    }
     let req = match wl::read(&f.request) {
         Ok(r) => r,
         Err(e) => return bad(StatusCode::BAD_REQUEST, e),
@@ -207,6 +255,12 @@ pub async fn enrol(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
     if let Err(e) = wl::verify(&f.request, &f.signature, &raw, now / 1000) {
         return bad(StatusCode::UNAUTHORIZED, e);
     }
+    // Only signed requests count against the limits.
+    let limits =
+        [(format!("source:{}", source(&headers)), ENROL_PER_SOURCE), (format!("node:{}", req.node), ENROL_PER_NODE)];
+    if !w.enrolments.lock().await.allow(now, &limits, ENROL_PER_MINUTE) {
+        return bad(StatusCode::TOO_MANY_REQUESTS, "too many enrolments this minute: try again shortly");
+    }
     if !w.fresh_nonce(&req.kid, &req.nonce, now).await {
         return bad(StatusCode::UNAUTHORIZED, "this request was used already");
     }
@@ -219,7 +273,7 @@ pub async fn enrol(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
     {
         let mut e = w.enrolling.lock().await;
         e.retain(|_, x| x.expires > now);
-        if e.len() >= PENDING_MAX {
+        if e.len() >= PENDING_MAX || e.values().filter(|x| x.node == req.node).count() >= PENDING_PER_NODE {
             return bad(StatusCode::TOO_MANY_REQUESTS, "too many enrolments are waiting: try again later");
         }
         e.insert(
@@ -379,7 +433,10 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
     };
     // The node must be one of the tenant's: the control plane can only say no here.
     let enrolment = match app.control.workload_check(&m.tenant, &e.node, None).await {
-        Ok(crate::control::WorkloadCheck::Allowed { enrolment, .. }) => enrolment,
+        Ok(crate::control::WorkloadCheck::Allowed { enrolment, .. }) if !enrolment.is_empty() => enrolment,
+        Ok(crate::control::WorkloadCheck::Allowed { .. }) => {
+            return bad(StatusCode::FORBIDDEN, "the control plane named no enrolment for the node: it may be older");
+        }
         Ok(crate::control::WorkloadCheck::NotEnrolled(why) | crate::control::WorkloadCheck::Refused(why)) => {
             return bad(StatusCode::FORBIDDEN, why);
         }
@@ -446,9 +503,16 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
         return bad(StatusCode::UNAUTHORIZED, "this request was used already");
     }
     let slug = match app.control.workload_check(&pin.tenant, &pin.node, Some(&aud.name)).await {
-        Ok(crate::control::WorkloadCheck::Allowed { slug, enrolment }) if enrolment == pin.enrolment => slug,
+        Ok(crate::control::WorkloadCheck::Allowed { slug, enrolment })
+            if !enrolment.is_empty() && enrolment == pin.enrolment =>
+        {
+            slug
+        }
+        Ok(crate::control::WorkloadCheck::Allowed { enrolment, .. }) if enrolment.is_empty() => {
+            return bad(StatusCode::FORBIDDEN, "the control plane named no enrolment for the node: it may be older");
+        }
         Ok(crate::control::WorkloadCheck::Allowed { .. }) => {
-            w.unpin(&req.kid, "the node was enrolled again").await;
+            w.unpin(&req.kid, Some(&pin.enrolment), "the node was enrolled again").await;
             return bad(
                 StatusCode::UNAUTHORIZED,
                 "this node was enrolled again since its key was confirmed: run `fleetlayer identity enrol` and have an \
@@ -456,7 +520,7 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
             );
         }
         Ok(crate::control::WorkloadCheck::NotEnrolled(why)) => {
-            w.unpin(&req.kid, &why).await;
+            w.unpin(&req.kid, Some(&pin.enrolment), &why).await;
             return bad(StatusCode::FORBIDDEN, why);
         }
         Ok(crate::control::WorkloadCheck::Refused(why)) => return bad(StatusCode::FORBIDDEN, why),
@@ -548,7 +612,7 @@ pub async fn revoke(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
     if !person.tenants.iter().any(|m| m.tenant == pin.tenant && m.role == "admin") {
         return bad(StatusCode::FORBIDDEN, "only an admin of that node's fleet can stop trusting its key");
     }
-    w.unpin(&b.kid, "an admin stopped trusting it").await;
+    w.unpin(&b.kid, None, "an admin stopped trusting it").await;
     let detail = format!("node {} key {}", pin.node, b.kid);
     app.control.event(&pin.tenant, &person.id, "workload_key_revoked", None, &detail).await;
     Json(json!({"revoked": true})).into_response()
