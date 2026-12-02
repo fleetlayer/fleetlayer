@@ -80,8 +80,22 @@ pub async fn resolve(node: &Node, name: &str) -> Result<Session, RpcError> {
     match found.len() {
         0 => {
             let all = node.registry.all().await;
-            if all.iter().any(|s| s.tab() == Some(name)) {
-                return Err(RpcError::not_here(format!("{name} on {} has stopped", node.name)));
+            if let Some(last) =
+                all.iter().filter(|s| s.tab() == Some(name)).max_by_key(|s| s.ended.as_ref().map(|e| e.at))
+            {
+                // Ended moments ago: a session closed and resumed in its tab, or restarted, is back within seconds
+                // (sc-8584: a send by tab name landed between a close and the resume). Wait for it a little.
+                let ended = last.ended.clone();
+                if ended.as_ref().is_some_and(|e| jiff::Timestamp::now().duration_since(e.at) < RESTART_WINDOW)
+                    && let Some(back) = back_in(node, name).await
+                {
+                    return Ok(back);
+                }
+                return Err(RpcError::not_here(format!(
+                    "{name} on {} has stopped{}",
+                    node.name,
+                    how_ended(ended.as_ref())
+                )));
             }
             Err(RpcError::no_such(
                 &format!("no session named '{name}' on {}", node.name),
@@ -102,6 +116,38 @@ pub async fn resolve(node: &Node, name: &str) -> Result<Session, RpcError> {
             )))
         }
     }
+}
+
+/// How long after a session ended a send by its tab name waits for one to be running in that tab again.
+const RESTART_WINDOW: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
+/// How long it waits at most.
+const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A session running in tab `name` again within [`RESTART_WAIT`], or None.
+async fn back_in(node: &Node, name: &str) -> Option<Session> {
+    let until = tokio::time::Instant::now() + RESTART_WAIT;
+    while tokio::time::Instant::now() < until {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let mut found = node.registry.find(name).await;
+        if found.len() == 1 && found[0].running() {
+            return Some(found.remove(0));
+        }
+    }
+    None
+}
+
+/// When and how a session ended, for the sender: ` (its tab closed at 08:00:05Z)`.
+fn how_ended(e: Option<&crate::sessions::Ended>) -> String {
+    let Some(e) = e else { return String::new() };
+    let at = e.at.strftime("%Y-%m-%d %H:%M:%SZ");
+    let how = match &e.how {
+        ext::How::TabClosed => format!("its tab closed at {at}"),
+        ext::How::AgentExited { terminal_closed: true, .. } => {
+            format!("its agent exited and its terminal closed at {at}")
+        }
+        ext::How::AgentExited { .. } => format!("its agent exited at {at}"),
+    };
+    format!(" ({how}, and nothing runs in that tab now: send again once it's resumed, or start a session there)")
 }
 
 /// A message as a prompt (a started session's first prompt, a handoff): with the line naming its sender, since a
@@ -429,6 +475,46 @@ async fn try_plugin(node: &Node, plugin: &str, d: &Deliver) -> Result<Delivered,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A send by tab name to a session that ended moments ago waits for one running in that tab again (a close and a
+    /// resume, sc-8584), and one that ended a while ago is refused at once, saying how and when (sc-8584).
+    #[tokio::test]
+    async fn a_send_by_tab_waits_for_a_resume_and_says_how_a_session_stopped() {
+        crate::test_watchdog::watch();
+        use crate::sessions::Role;
+        use fleetlayer_protocol::acp::SessionInfo;
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        let info = |id: &str| -> SessionInfo {
+            serde_json::from_value(
+                serde_json::json!({"sessionId": id, "title": "infra", "_meta": {"fleetlayer.dev/session":
+                {"harness": "claude", "address": "p-1", "tab": "infra", "status": "idle", "running": true}}}),
+            )
+            .unwrap()
+        };
+        let r = &node.registry;
+        r.replace("herdr", Role::Manager, vec![info("s1")]).await;
+        let exited = || ext::How::AgentExited { final_status: None, terminal_closed: false };
+        r.ended(&ext::SessionEnded { session_id: "s1".into(), at: jiff::Timestamp::now(), how: exited() }).await;
+        // Resumed in the same tab a moment later: the send waits for it and goes through.
+        let back = {
+            let node = node.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                node.registry.replace("herdr", Role::Manager, vec![info("s1")]).await;
+            })
+        };
+        let s = resolve(&node, "infra").await.expect("waits for the resume");
+        assert_eq!(s.session_id, "s1");
+        back.await.unwrap();
+        // Ended a while ago: refused at once, with how and when.
+        let at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(120);
+        r.ended(&ext::SessionEnded { session_id: "s1".into(), at, how: exited() }).await;
+        let started = std::time::Instant::now();
+        let e = resolve(&node, "infra").await.unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "no wait for an old end");
+        assert!(e.message.contains("has stopped (its agent exited at"), "{}", e.message);
+    }
 
     /// A message to a session waiting on its person is refused, saying what it waits on and the ways on, and counted
     /// on its meta; `--queue`, or a node set to queue, lets it through; the count goes when it's no longer blocked.

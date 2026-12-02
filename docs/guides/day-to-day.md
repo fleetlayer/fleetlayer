@@ -137,8 +137,8 @@ Message from a shell on laptop via Fleetlayer:
 the migration is done, rebase on main
 ```
 
-Nothing is queued. If the session isn't running, the command fails at once and says so, and you can try later or do
-the work another way.
+Nothing is queued. If the session isn't running, the command fails at once and says so (how and when it stopped),
+and you can try later or do the work another way.
 
 **From inside an agent session**, the same command names the sender, `<tab> (<node>)`, which is the address to
 answer (`fleetlayer msg send --to 'infra@server' "…"`, as the Fleetlayer skill tells every agent):

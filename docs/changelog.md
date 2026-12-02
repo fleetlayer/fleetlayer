@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A message to a session that was just resumed goes through.** A send by tab name to a session that ended in the
+  last half minute waits up to 15 seconds for one to be running in that tab again, so a close and resume, or a restart,
+  no longer reads as "has stopped". A refusal now says how and when the session stopped.
 - **Agents can propose changes to your own CLAUDE.md, where you allow it.** With an `own_instructions` grant in a
   machine's node.yaml (off unless you add it), an agent anywhere proposes your global `~/.claude/CLAUDE.md`'s new text;
   you see the diff and approve with Touch ID or Face ID, and that machine writes it only after checking your device's
