@@ -30,6 +30,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.26 (2 December 2026)
+
 - **Approvals per person.** Only the fleet's admins decide requests, as before. Everyone else now sees their own,
   read-only, on the dashboard's Access page, in the phone app and on the `access` channel: requests from the agents
   and machines they may read, the role windows that name them, and their own approving devices. Until now these
