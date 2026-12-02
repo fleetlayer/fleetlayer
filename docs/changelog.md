@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Docs: one plugin page per harness.** pi, Codex, OpenCode, Gemini CLI and Cursor each have their own page (and plugin
+  directory entry) with its configuration, what it installs, how it reaches the agent, transcripts, starting sessions
+  and limits, in place of one combined page.
 - **Secrets from OpenBao, with no OpenBao token on any agent's machine.** `bao://<mount>/<path>#<field>` in
   `fleetlayer secrets run` is read by the node for that run. The node proves who it is to the sign-in service with a
   key of its own, which an admin confirms once with their passkey (`fleetlayer identity enrol`). It gets a token about

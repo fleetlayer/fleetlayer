@@ -1211,7 +1211,7 @@ managers, machines that sleep.
   may hold comments (such a file is left alone and reported); Gemini CLI refuses to run in a folder it doesn't trust
   (`trustedFolders.json`), and Cursor checks for `~/.cursor/projects/<slug>/.workspace-trusted`; ACP reaches only the
   sessions the ACP client starts, never a person's terminal session, so it's for headless sessions only. Where it
-  lives: `docs/harnesses.md`, `docs/plugins/harness.md`, `plugins/harness/`. Still to write: a guide per harness
+  lives: `docs/harnesses.md`, `docs/plugins/{pi,codex,opencode,gemini,cursor}.md`, `plugins/harness/`. Still to write: a guide per harness
   (installing it, signing in, the node.yaml entry, what to expect).
 - **Testing an agent harness without an account.** pi and OpenCode take an OpenAI-compatible provider in their config
   (`~/.pi/agent/models.json`, `provider` in `opencode.json`), and Gemini CLI follows `GOOGLE_GEMINI_BASE_URL` with
@@ -1706,7 +1706,7 @@ managers, machines that sleep.
   root (`[projects."<repo root>"]`). An entry for the exact folder works too, even inside a repository, which is what
   Fleetlayer's harness plugin writes before a start (refusing `/`, the home folder and shared folders). Codex itself
   writes more settings into the same file (`[tui]`, notices), so an edit must keep the file as it is. Written:
-  `docs/plugins/harness.md`; to write: the starting-sessions guide.
+  `docs/plugins/{pi,codex,opencode,gemini,cursor}.md`; to write: the starting-sessions guide.
 - **A service that shows one person their events needs a token scoped to them.** A plain read token reads every
   event body on every channel (access requests, Matrix rooms, prompts), and a shared dashboard model shows every
   viewer all of it. Give a deck or a bridge `token add --scope read --owner <person> --channel …`; note that people

@@ -1,0 +1,32 @@
+name: codex
+summary: Codex sessions in your fleet through its app-server daemon - approvals from anywhere, messages as turns, queue, subagents, usage.
+kind: plugin
+roles: [harness]
+ships_with_fleetlayer: true
+status: experimental
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/harness
+install: bundled
+command: fleetlayer-harness
+platforms: [linux, macos]
+min_fleetlayer: 0.4.2
+protocol: 1
+needs: [Codex 0.172]
+grants: [reading.publish]
+config: |
+  plugins:
+    - name: codex
+      command: fleetlayer-harness
+      args: [codex]
+      grants: [reading.publish]
+security: >-
+  Attaches to Codex's app-server daemon of the same Unix user (its socket is the user's own); installs nothing. Writes
+  transcript copies under ~/.local/state/fleetlayer/harness/codex/, and trusts the folder a session is started in (a
+  table in ~/.codex/config.toml).
+docs: plugins/codex
+description: |
+  Reached through Codex's own app-server daemon: each thread's status, its approvals and questions answered from
+  anywhere, messages as new or steered turns, the daemon's queue with send now, subagents read from the rollouts,
+  starts on a thread made for them with Fleetlayer's MCP server, and the accounts' usage. Restarts the daemon when the
+  Claude hub changes Codex's sign-in. Use it beside a session manager such as herdr.

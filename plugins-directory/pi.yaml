@@ -1,0 +1,33 @@
+name: pi
+summary: pi sessions in your fleet - messages straight in, dialogs answered from anywhere, the person's own messages, usage, transcripts.
+kind: plugin
+roles: [harness]
+ships_with_fleetlayer: true
+status: experimental
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/harness
+install: bundled
+command: fleetlayer-harness
+platforms: [linux, macos]
+min_fleetlayer: 0.4.2
+protocol: 1
+needs: [pi]
+grants: [reading.publish]
+config: |
+  plugins:
+    - name: pi
+      command: fleetlayer-harness
+      args: [pi]
+      grants: [reading.publish]
+security: >-
+  Installs a pi extension that opens a Unix socket (0600) inside each pi process; anything the node's Unix user runs
+  can deliver a message through it, as it could type into pi's terminal. Writes transcript copies under
+  ~/.local/state/fleetlayer/harness/pi/, and trusts the folder a session is started in (pi's trust.json).
+docs: plugins/pi
+description: |
+  Delivers messages through pi's own extension API, so a message shows in the person's tab without anything typed into
+  it, and reports what each session waits on and has queued. It takes a person's message from the phone or a page
+  (with pictures), has pi's dialogs answered from anywhere, and publishes the accounts' usage. Transcripts in
+  Fleetlayer's shape, folder trust before a start, resume by session ID. Use it beside a session manager such as
+  herdr.

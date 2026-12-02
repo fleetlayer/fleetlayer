@@ -1,0 +1,30 @@
+name: cursor
+summary: Cursor CLI sessions in your fleet through its hooks - status and transcripts; messages typed in by herdr.
+kind: plugin
+roles: [harness]
+ships_with_fleetlayer: true
+status: experimental
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/harness
+install: bundled
+command: fleetlayer-harness
+platforms: [linux, macos]
+min_fleetlayer: 0.4.2
+protocol: 1
+needs: [Cursor's CLI]
+grants: []
+config: |
+  plugins:
+    - name: cursor
+      command: fleetlayer-harness
+      args: [cursor]
+security: >-
+  Adds hooks to Cursor's hooks.json that pass events to the plugin's Unix socket. Writes transcript copies under
+  ~/.local/state/fleetlayer/harness/cursor/, and trusts the folder a session is started in (a .workspace-trusted
+  file).
+docs: plugins/cursor
+description: |
+  Cursor's command-line agent reports through its hooks: each session's status. Messages are typed into its pane by
+  the session manager. Transcripts in Fleetlayer's shape, folder trust before a start, resume by session ID. Use it
+  beside a session manager such as herdr.

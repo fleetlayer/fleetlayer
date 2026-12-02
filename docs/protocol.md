@@ -1046,7 +1046,7 @@ Two more help start sessions, each announced in the harness role (`"prepare": tr
   something, and only then does the node ask again with `undo: true` when the open fails, so the plugin takes back what
   it added (never trust that was there already: the person's own, or a running session's). Claude Code's plugin marks that exact folder trusted (`projects.<path>.hasTrustDialogAccepted` in
   `~/.claude.json`, replaced in one rename with every other key kept), since Claude Code asks about each folder, even
-  inside a trusted one. The harness plugin does the same for pi, Gemini CLI, Cursor and Codex (`docs/plugins/harness.md`).
+  inside a trusted one. The harness plugin does the same for pi, Gemini CLI, Cursor and Codex (`docs/plugins/pi.md`, `codex.md`, `gemini.md`, `cursor.md`).
   A failure stops the start.
 - `_fleetlayer.dev/harness/locate` `{sessionId}` → `{cwd, harness}`: where a stored session worked, for resuming it
   by its ID alone; `-32002` when the plugin doesn't know it.

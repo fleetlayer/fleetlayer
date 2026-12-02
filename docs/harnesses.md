@@ -116,7 +116,8 @@ plugins:
 ```
 
 Each is its own plugin process; add only the harnesses you use. What each one installs, and how to take it out
-again, is in [the harness plugins](plugins/harness.md). Start a session with one:
+again, is on each one's page: [pi](plugins/pi.md), [Codex](plugins/codex.md), [OpenCode](plugins/opencode.md),
+[Gemini CLI](plugins/gemini.md) and [Cursor](plugins/cursor.md). Start a session with one:
 
 ```sh
 fleetlayer session start --tab review --cwd ~/src/app --harness opencode --model anthropic/claude-sonnet-5-5 --prompt "…"
