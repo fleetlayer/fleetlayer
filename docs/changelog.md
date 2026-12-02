@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The shared browser no longer loses a tab after a password manager's menu.** Chrome could let the bridge attach a
+  tab again while 1Password's frame was still in it, then fail the guard's look at the page; the guard then refused
+  every command in that tab until its page moved, so the agent lost it. Now such a tab counts as still taken and is
+  attached again a second later, and a tab whose page the guard couldn't learn is looked at again when a command
+  comes for it, instead of being refused for good.
 - **The dashboard has a page for each session** (sc-8029): its summary, folder and ID, the handoffs into and out of it,
   and its conversation a page at a time, read as the signed-in person with the same `read` check as `fleetlayer
   transcript` and the phone app. The login key's holder sees no conversation. The control plane's session reads

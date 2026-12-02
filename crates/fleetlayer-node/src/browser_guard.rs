@@ -213,6 +213,9 @@ pub struct Guard {
     origins: Vec<String>,
     /// Tabs whose page is on a refused origin now.
     blocked_tabs: BTreeSet<i64>,
+    /// Of those, the tabs refused only because where they are couldn't be learned: looked at again when a command
+    /// comes for them ([`Guard::unknown_tab`]).
+    unknown_tabs: BTreeSet<i64>,
     /// Debuggees where Playwright enabled `Fetch` itself, with its patterns.
     playwright_fetch: HashMap<Debuggee, Value>,
 }
@@ -320,10 +323,18 @@ impl Guard {
             return None;
         }
         self.blocked_tabs.insert(tab);
-        Some(format!("couldn't tell where tab {tab} is: refused until its page moves"))
+        self.unknown_tabs.insert(tab);
+        Some(format!("couldn't tell where tab {tab} is: refused until it's known"))
+    }
+
+    /// The tab is refused only because where it is couldn't be learned (not because it's on one of the fleet's own
+    /// pages): worth looking at again.
+    pub fn unknown_tab(&self, tab: i64) -> bool {
+        self.unknown_tabs.contains(&tab)
     }
 
     fn page_at(&mut self, tab: i64, url: &str) -> Option<String> {
+        self.unknown_tabs.remove(&tab);
         if self.refuses(url) {
             self.blocked_tabs.insert(tab).then(|| format!("tab {tab} is on one of the fleet's own pages: refused"))
         } else {
@@ -334,6 +345,7 @@ impl Guard {
     /// A tab closed or the connection lost it.
     pub fn forget(&mut self, tab: i64) {
         self.blocked_tabs.remove(&tab);
+        self.unknown_tabs.remove(&tab);
         self.playwright_fetch.retain(|(t, _), _| *t != tab);
     }
 

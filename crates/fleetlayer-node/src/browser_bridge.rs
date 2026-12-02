@@ -291,6 +291,12 @@ enum Own {
     },
     /// Letting go of a tab whose probe failed, before trying again.
     Release,
+    /// Where a tab the guard couldn't place is now, asked again for a command that came for it: the command is held
+    /// until the answer, then goes through the guard again.
+    Relook {
+        tab: i64,
+        held: String,
+    },
     /// One of Playwright's setup commands sent again after a re-attach; for an init script, Playwright's identifier.
     Replay {
         tab: i64,
@@ -503,6 +509,17 @@ impl Bridge {
             match self.guard.on_relay(&v, text) {
                 crate::browser_guard::FromRelay::Pass(t) => t,
                 crate::browser_guard::FromRelay::Refuse(answer) => {
+                    // A tab refused only because where it is couldn't be learned (Chrome failing commands for a
+                    // moment, a password manager's frame in it): asked again, and the command goes on if it may.
+                    if let Some(tab) = v["params"][0]["tabId"].as_i64()
+                        && self.guard.unknown_tab(tab)
+                        && !self.own.values().any(|o| matches!(o, Own::Relook { tab: t, .. } if *t == tab))
+                    {
+                        let ask =
+                            self.own(Own::Relook { tab, held: v.to_string() }, tab, "Target.getTargetInfo", json!({}));
+                        out.extension.push(ask);
+                        return out;
+                    }
                     self.events.push("refused a command for one of the fleet's own pages".into());
                     out.relay.push(answer);
                     return out;
@@ -548,6 +565,20 @@ impl Bridge {
             _ => out.extension.push(text),
         }
         out
+    }
+
+    /// A held command after its tab was looked at again: through the guard once more, refused if the tab is still
+    /// unknown (no second look for the same command).
+    fn on_relay_after_look(&mut self, held: String) -> Out {
+        let v = serde_json::from_str::<Value>(&held).unwrap_or_default();
+        let tab = v["params"][0]["tabId"].as_i64();
+        if tab.is_some_and(|t| self.guard.unknown_tab(t))
+            && let crate::browser_guard::FromRelay::Refuse(answer) = self.guard.on_relay(&v, held.clone())
+        {
+            self.events.push("refused a command for one of the fleet's own pages".into());
+            return Out { relay: vec![answer], ..Default::default() };
+        }
+        self.on_relay(held)
     }
 
     /// Keeps Playwright's setup commands for the tab ([`Tab::setup`]). Some(the command rewritten) when it removes an
@@ -832,6 +863,41 @@ impl Bridge {
                     self.events.push(format!("couldn't keep password managers' menus out of tab {tab}"))
                 }
                 Own::QuietAutofill { .. } => {}
+                Own::Inspect { tab, held: None }
+                    if (failed
+                        || serde_json::from_str::<Value>(&text).unwrap_or_default()["result"]["targetInfo"]["url"]
+                            .as_str()
+                            .is_none())
+                        && self.tabs.get(&tab).is_some_and(|t| t.back.is_some()) =>
+                {
+                    // A tab got back that fails its first commands is still taken (Chrome let the attach and the
+                    // probe through with the other extension's frame still there): let go and try again, with its
+                    // commands still waiting, rather than calling its page unknown and refusing it for good.
+                    self.events.push(format!("tab {tab} doesn't answer yet after being got back: trying again"));
+                    if let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut()) {
+                        back.attached = false;
+                        back.next = Some(Instant::now() + REATTACH_EVERY);
+                    }
+                    self.next += 1;
+                    self.own.insert(self.next, Own::Release);
+                    out.extension.push(
+                        json!({"id": self.next, "method": "chrome.debugger.detach", "params": [{"tabId": tab}]})
+                            .to_string(),
+                    );
+                }
+                Own::Relook { tab, held } => {
+                    let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
+                    if !failed
+                        && answer["result"]["targetInfo"]["url"].as_str().is_some()
+                        && let Some(l) = self.guard.inspected(tab, &answer)
+                    {
+                        self.events.push(l);
+                    }
+                    // Still unknown: refused as before (the next command asks again).
+                    let o = self.on_relay_after_look(held);
+                    out.extension.extend(o.extension);
+                    out.relay.extend(o.relay);
+                }
                 Own::Inspect { tab, held } => {
                     let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
                     let said = if failed || answer["result"]["targetInfo"]["url"].as_str().is_none() {
@@ -1613,6 +1679,93 @@ mod tests {
         let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
         let methods: Vec<String> = sent(&out).iter().map(|m| m["params"][1].to_string()).collect();
         assert_eq!(methods.iter().filter(|m| m.contains("addScriptToEvaluateOnNewDocument")).count(), 0, "{methods:?}");
+    }
+
+    /// A bridge with the guard on that has attached tab 7, on an ordinary page.
+    fn guarded_7() -> Bridge {
+        let mut b = Bridge::new(None);
+        b.guard = crate::browser_guard::Guard::from_env_value("https://dash.example");
+        b.on_relay(attach(1, 7));
+        let out = b.on_extension(json!({"id": 1, "result": {}}).to_string());
+        let look = sent(&out).into_iter().find(|m| m["params"][1] == "Target.getTargetInfo").unwrap()["id"].clone();
+        let out = b.on_extension(answer(&look, json!({"targetInfo": {"url": "https://example.com/"}})));
+        assert_eq!(out.relay.len(), 1, "the attach goes on");
+        b
+    }
+
+    /// Seen on Nathan's Mac (2 Dec 2026, 21:05 and 21:57 UTC): Chrome let the bridge attach the tab again and answered
+    /// the probe, then failed everything after it (focus emulation, interception, the guard's look at the page) with
+    /// 1Password's frame still in the tab. The guard called the page unknown and refused every command "for one of the
+    /// fleet's own pages" until the page moved, which it never did: the agent lost the tab. Now a tab got back that
+    /// fails the guard's look is still taken: the bridge lets go, tries again, and the waiting commands go on once it
+    /// answers.
+    #[test]
+    fn a_tab_got_back_that_fails_its_first_commands_is_tried_again_not_refused() {
+        let mut b = guarded_7();
+        let out = b.on_extension(detach(7, "target_closed"));
+        let try1 = sent(&out)[0]["id"].clone();
+        let waiting = command(20, 7, "Runtime.callFunctionOn", json!({"functionDeclaration": "() => 1"}));
+        assert_eq!(b.on_relay(waiting.clone()), Out::default(), "the command waits");
+        let out = b.on_extension(answer(&try1, json!({})));
+        let probe = sent(&out)[0]["id"].clone();
+        let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
+        // Got back: its own commands and the guard's look at the page; then the look fails.
+        let look = sent(&out).into_iter().find(|m| m["params"][1] == "Target.getTargetInfo").unwrap()["id"].clone();
+        let failed = json!({"id": look, "error": "Debugger is not attached to the tab with id: 7."}).to_string();
+        let out = b.on_extension(failed);
+        assert!(out.relay.is_empty(), "nothing refused: {out:?}");
+        assert_eq!(sent(&out)[0]["method"], "chrome.debugger.detach", "let go");
+        assert!(!b.guard.unknown_tab(7), "not called unknown");
+        assert!(!b.events.iter().any(|e| e.contains("couldn't tell where")), "{:?}", b.events);
+        // A second later: attached again, and this time it answers.
+        let out = b.expire(Instant::now() + REATTACH_EVERY);
+        let try2 = sent(&out)[0].clone();
+        assert_eq!(try2["method"], "chrome.debugger.attach");
+        let out = b.on_extension(answer(&try2["id"], json!({})));
+        let probe = sent(&out)[0]["id"].clone();
+        let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
+        let look = sent(&out).into_iter().find(|m| m["params"][1] == "Target.getTargetInfo").unwrap()["id"].clone();
+        let out = b.on_extension(answer(&look, json!({"targetInfo": {"url": "https://example.com/"}})));
+        assert_eq!(out.extension, vec![waiting], "the waiting command goes on");
+        assert!(out.relay.is_empty());
+    }
+
+    /// A tab the guard couldn't place (its look failed when it was first attached) isn't refused for good: the next
+    /// command for it makes the bridge look again, and goes on once the page is known to be an ordinary one. A tab
+    /// that really is on one of the fleet's own pages stays refused.
+    #[test]
+    fn a_tab_the_guard_couldnt_place_is_looked_at_again_when_a_command_comes() {
+        let mut b = Bridge::new(None);
+        b.guard = crate::browser_guard::Guard::from_env_value("https://dash.example");
+        b.on_relay(attach(1, 7));
+        let out = b.on_extension(json!({"id": 1, "result": {}}).to_string());
+        let look = sent(&out).into_iter().find(|m| m["params"][1] == "Target.getTargetInfo").unwrap()["id"].clone();
+        let out = b.on_extension(json!({"id": look, "error": "Cannot access contents of url"}).to_string());
+        assert_eq!(out.relay.len(), 1, "the attach goes on, the tab refused for now");
+        assert!(b.guard.unknown_tab(7));
+        let c = command(2, 7, "Runtime.callFunctionOn", json!({}));
+        let out = b.on_relay(c.clone());
+        assert!(out.relay.is_empty(), "held, not refused: {out:?}");
+        let ask = sent(&out)[0].clone();
+        assert_eq!(ask["params"][1], "Target.getTargetInfo");
+        // A second command meanwhile is refused, not asked about twice.
+        assert_eq!(b.on_relay(command(3, 7, "Runtime.callFunctionOn", json!({}))).relay.len(), 1);
+        let out = b.on_extension(answer(&ask["id"], json!({"targetInfo": {"url": "https://example.com/"}})));
+        assert_eq!(out.extension, vec![c], "known now: it goes on");
+        assert!(!b.guard.unknown_tab(7));
+
+        // On the dashboard, looked at again: still refused, as the fleet's own page.
+        let mut b = Bridge::new(None);
+        b.guard = crate::browser_guard::Guard::from_env_value("https://dash.example");
+        b.on_relay(attach(1, 7));
+        let out = b.on_extension(json!({"id": 1, "result": {}}).to_string());
+        let look = sent(&out).into_iter().find(|m| m["params"][1] == "Target.getTargetInfo").unwrap()["id"].clone();
+        b.on_extension(json!({"id": look, "error": "x"}).to_string());
+        let out = b.on_relay(command(2, 7, "Runtime.callFunctionOn", json!({})));
+        let ask = sent(&out)[0]["id"].clone();
+        let out = b.on_extension(answer(&ask, json!({"targetInfo": {"url": "https://dash.example/access"}})));
+        assert!(out.extension.is_empty(), "{out:?}");
+        assert!(out.relay[0].contains("Fleetlayer refused this"), "{out:?}");
     }
 
     /// Chrome can accept the attach while the other extension's frame is still in the tab, and then fail every
