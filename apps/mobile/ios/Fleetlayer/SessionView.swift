@@ -83,7 +83,7 @@ struct SessionView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 // Only while some are at work, or while one's conversation is open: the finished ones are in the menu.
-                if agents.contains(where: { $0.running(now: .now) }) || agent != nil { agentBar(agents) }
+                if agents.contains(where: { $0.running(now: DisplayClock.now) }) || agent != nil { agentBar(agents) }
                 // A subagent's conversation is only read.
                 if agent == nil { Composer(session: session) { jump += 1 }.id(session.address) }
             }
@@ -104,7 +104,7 @@ struct SessionView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 7) {
-                    MarkView(mark: statusMark(session, now: .now, justFinished: nil), size: 9)
+                    MarkView(mark: statusMark(session, now: DisplayClock.now, justFinished: nil), size: 9)
                     Text(session.name).font(.headline).lineLimit(1)
                 }
             }
@@ -157,7 +157,7 @@ struct SessionView: View {
 
     /// Which conversation is shown and how many subagents there are; opens the list of them.
     private func agentBar(_ agents: [Subagent]) -> some View {
-        let running = agents.count { $0.running(now: .now) }
+        let running = agents.count { $0.running(now: DisplayClock.now) }
         let shown = agent.flatMap { id in agents.first { $0.agentId == id } }
         return HStack(spacing: 10) {
             Button {
@@ -230,7 +230,7 @@ private struct AgentList: View {
     @State private var search = ""
 
     var body: some View {
-        let now = Date.now
+        let now = DisplayClock.now
         let found = subagentOrder(agents, now: now).filter {
             search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || ($0.kind ?? "").localizedCaseInsensitiveContains(search)
         }

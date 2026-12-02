@@ -92,6 +92,10 @@ final class AppModel {
 
     init() {
         settings = Files.load(ViewSettings.self, "settings") ?? ViewSettings()
+        // The pictures of the app take each screen light and dark (`-demoTheme dark`).
+        if Demo.on, let theme = UserDefaults.standard.string(forKey: "demoTheme").flatMap(Theme.init(rawValue:)) {
+            settings.theme = theme
+        }
         // Leaving the app mid-word: saved at once, not after the pause.
         NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
@@ -228,7 +232,7 @@ final class AppModel {
                     do throws(APIError) {
                         if let next = try await client.fleet(after: held) {
                             held = next
-                            let count = next.sessions.count { statusMark($0, now: .now, justFinished: nil) == .needsYou }
+                            let count = next.sessions.count { statusMark($0, now: DisplayClock.now, justFinished: nil) == .needsYou }
                             guard !Task.isCancelled, let self else { return }
                             if self.waiting[account.id] != count { self.waiting[account.id] = count }
                         }

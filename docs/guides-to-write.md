@@ -1752,6 +1752,16 @@ managers, machines that sleep.
   in `apps/mobile/ios/Fleetlayer/Demo.swift` and `SessionView.swift`. Also: App Store Connect now asks for iPhone
   screenshots at 1206 × 2622 (6.3") rather than the 6.9" size; take them on that simulator.
   Written: `docs/guides/phone-app.md`.
+- **iPhone screenshots that stay current, from CI.** Hand-taken App Store pictures went stale within days (the Usage
+  screen changed twice). Solved with one XCUITest that walks the demo fleet light and dark on a CI simulator and sends
+  the pictures to VisualCI as their own suite (`--name ios`); approved ones are published at stable URLs that
+  fleetlayer.ai/screenshots and the listing use. Footguns on the way: relative-time formatting in SwiftUI and
+  Foundation always counts from the real clock (so a fixed demo moment needs a formatter given the moment), a pulsing
+  status dot made two runs differ, `XCUIDevice.shared.appearance` didn't make the app dark (its theme setting at launch
+  did), time zone and locale must be set in the launch, and a job skipped when the app didn't change must still send an
+  empty `--subset` build so the check arrives. Lives in `.github/workflows/ios-screenshots.yml`,
+  `apps/mobile/ios/UITests/ChatTests.swift` and `Demo.swift`.
+  Written: `docs/guides/phone-app.md`.
 - **A new app's first App Store review comes back "Information Needed" (Guideline 2.1), demo mode or not.** Two hours
   after submitting, Apple asked for six things in the review notes: a screen recording made on a real iPhone (from
   launch through the usual flow, sign-in included), the app's purpose and audience, how to get in, the outside

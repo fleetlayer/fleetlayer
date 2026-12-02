@@ -1,3 +1,4 @@
+import FleetlayerCore
 import Foundation
 
 /// A made-up fleet served inside the app, for anyone without a fleet of their own yet (the sign-in screen offers it)
@@ -21,6 +22,28 @@ nonisolated enum Demo {
     /// The tests find their place in the long conversation by a number on each message. Someone looking around the
     /// demo fleet, and the pictures of the app (`-plain`), get the conversation without them.
     static let numbered: Bool = on && !ProcessInfo.processInfo.arguments.contains("-plain")
+    /// The pictures of the app (`-frozen`) are taken at one fixed moment, so every run draws the same times and a
+    /// changed picture means changed code. Otherwise the made-up fleet's times are counted back from its launch.
+    /// (Tuesday 1 December 2026, 9:41 in the morning in California, where the tests set the clock's time zone.)
+    static let frozen: Bool = on && ProcessInfo.processInfo.arguments.contains("-frozen")
+    static let launched: Date = frozen ? Date(timeIntervalSince1970: 1_796_146_860) : Date()
+}
+
+/// A time in words against the moment the app shows times against ("in 2 hours", "yesterday"), so the made-up fleet's
+/// fixed moment holds for these too.
+nonisolated func inWords(_ date: Date) -> String {
+    let words = RelativeDateTimeFormatter()
+    words.dateTimeStyle = .named
+    return words.localizedString(for: date, relativeTo: DisplayClock.now)
+}
+
+/// The same, as short as it goes ("4 min. ago", "2d ago"), for the sessions list. Under a minute either way is "now":
+/// a server's clock a few seconds ahead of the phone's would otherwise read "in 3 sec.".
+nonisolated func shortly(_ date: Date) -> String {
+    if abs(date.timeIntervalSince(DisplayClock.now)) < 60 { return "now" }
+    let words = RelativeDateTimeFormatter()
+    words.unitsStyle = .abbreviated
+    return words.localizedString(for: date, relativeTo: DisplayClock.now)
 }
 
 #if DEBUG
@@ -262,45 +285,45 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
             }
         case ("GET", "/v1/sessions/subagents"):
             guard query["to"]?.hasPrefix("docs@") == true else { return (200, ["subagents": [Any]()]) }
-            let now = Self.time(Date())
+            let now = Self.time(DisplayClock.now)
             return (200, ["subagents": [["agentId": "a1", "description": "Check the links", "kind": "general-purpose", "startedAt": now, "updatedAt": now]]])
         case ("POST", "/v1/search"):
             return (200, Self.locked { Self.search(body["q"] as? String ?? "") })
         case ("GET", "/v1/usage/trend"):
-            let week = Self.time(Date().addingTimeInterval(4 * 86400))
+            let week = Self.time(DisplayClock.now.addingTimeInterval(4 * 86400))
             let series = (0..<48).map { i -> [String: Any] in
                 // Two days of steady use, with one account's reset a day ago.
                 let hoursAgo = Double(47 - i)
                 let left = 96 - Double(i) * 1.2 + (i > 24 ? 22 : 0)
-                return ["at": Self.time(Date().addingTimeInterval(-hoursAgo * 3600)), "left": left]
+                return ["at": Self.time(DisplayClock.now.addingTimeInterval(-hoursAgo * 3600)), "left": left]
             }
             return (
                 200,
                 [
-                    "now": Self.time(Date()),
+                    "now": Self.time(DisplayClock.now),
                     "accounts": [
-                        ["kind": "claude", "key": "a", "windows": ["sevenDay": ["pct": 63, "resetsAt": week], "fiveHour": ["pct": 41], "models": ["Fable": ["pct": 92, "resetsAt": week, "runsOutAt": Self.time(Date().addingTimeInterval(9 * 3600)), "beforeReset": true]]]],
+                        ["kind": "claude", "key": "a", "windows": ["sevenDay": ["pct": 63, "resetsAt": week], "fiveHour": ["pct": 41], "models": ["Fable": ["pct": 92, "resetsAt": week, "runsOutAt": Self.time(DisplayClock.now.addingTimeInterval(9 * 3600)), "beforeReset": true]]]],
                         ["kind": "claude", "key": "b", "windows": ["sevenDay": ["pct": 8, "resetsAt": week]]],
                     ],
                     "fleets": [
                         "claude": [
                             "accounts": 2, "capacity": 200, "left": 61.6, "ratePerHour": 3.1, "avgPerHour": 2.2,
-                            "atRate": ["dryAt": Self.time(Date().addingTimeInterval(20 * 3600)), "backAt": week, "gapHours": 76, "apiCost": 2371],
+                            "atRate": ["dryAt": Self.time(DisplayClock.now.addingTimeInterval(20 * 3600)), "backAt": week, "gapHours": 76, "apiCost": 2371],
                             "costPerHour": 31.2, "avgCostPerHour": 26.0, "series": series,
                         ] as [String: Any]
                     ],
                 ]
             )
         case ("GET", "/v1/readings"):
-            let week = Self.time(Date().addingTimeInterval(4 * 86400))
+            let week = Self.time(DisplayClock.now.addingTimeInterval(4 * 86400))
             return (
                 200,
                 [
                     "readings": [
-                        ["kind": "claude.usage", "key": "a", "node": "server", "at": Self.time(Date()), "data": ["fiveHour": ["pct": 41, "resetsAt": Self.time(Date().addingTimeInterval(7200))], "sevenDay": ["pct": 63, "resetsAt": week], "models": ["Fable": ["pct": 92, "resetsAt": week]]]],
-                        ["kind": "claude.usage", "key": "b", "node": "server", "at": Self.time(Date()), "data": ["sevenDay": ["pct": 8, "resetsAt": week]]],
-                        ["kind": "claude.signin_age", "key": "a", "node": "server", "at": Self.time(Date()), "data": ["email": "sam@example.com", "number": 1]],
-                        ["kind": "claude.signin_age", "key": "b", "node": "server", "at": Self.time(Date()), "data": ["email": "sam.work@example.com", "number": 2]],
+                        ["kind": "claude.usage", "key": "a", "node": "server", "at": Self.time(DisplayClock.now), "data": ["fiveHour": ["pct": 41, "resetsAt": Self.time(DisplayClock.now.addingTimeInterval(7200))], "sevenDay": ["pct": 63, "resetsAt": week], "models": ["Fable": ["pct": 92, "resetsAt": week]]]],
+                        ["kind": "claude.usage", "key": "b", "node": "server", "at": Self.time(DisplayClock.now), "data": ["sevenDay": ["pct": 8, "resetsAt": week]]],
+                        ["kind": "claude.signin_age", "key": "a", "node": "server", "at": Self.time(DisplayClock.now), "data": ["email": "sam@example.com", "number": 1]],
+                        ["kind": "claude.signin_age", "key": "b", "node": "server", "at": Self.time(DisplayClock.now), "data": ["email": "sam.work@example.com", "number": 2]],
                     ]
                 ]
             )
@@ -421,7 +444,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
                 "node": node, "sessionId": "\(tab)-1", "cwd": "/home/sam/\(tab)", "title": tab,
                 "meta": [
                     "harness": "claude", "tab": tab, "order": order, "status": status, "running": true, "queued": queued,
-                    "statusChangedAt": time(Date(timeIntervalSince1970: 1_795_946_400 - ago)),
+                    "statusChangedAt": time(Demo.launched.addingTimeInterval(-ago)),
                 ],
                 "mark": ["unread": unread, "muted": false],
             ]
@@ -429,12 +452,12 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
         var sessions = [session("server", "planning", working ? "working" : "idle", 1, 60)]
         let names = ["billing", "search", "docs", "release", "onboarding", "api", "mobile", "infra", "support", "design"]
         for (i, name) in names.enumerated() {
-            sessions.append(session(i % 2 == 0 ? "server" : "studio", name, ["done", "idle", "working"][i % 3], i + 2, Double(i) * 900, unread: i % 4 == 0))
+            sessions.append(session(i % 2 == 0 ? "server" : "studio", name, ["done", "idle", "working"][i % 3], i + 2, Double(i) * 900 + 240, unread: i % 4 == 0))
         }
         // One the fleet paused while usage is low.
         if let at = sessions.firstIndex(where: { ($0["title"] as? String) == "support" }) {
             sessions[at]["usageTier"] = 1
-            sessions[at]["pausedForUsage"] = ["since": time(Date().addingTimeInterval(-1800)), "until": time(Date().addingTimeInterval(4 * 86400)), "why": "30% of the week is left"]
+            sessions[at]["pausedForUsage"] = ["since": time(DisplayClock.now.addingTimeInterval(-1800)), "until": time(DisplayClock.now.addingTimeInterval(4 * 86400)), "why": "30% of the week is left"]
         }
         // One that stopped to ask whether it may run a command.
         var deploy = session("server", "deploy", asking ? "blocked" : "working", names.count + 2, 30)
@@ -484,7 +507,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
             "I looked at four places this could come from and ruled out three. The remaining one is the retry loop: when the first request times out it starts a second while the first is still open, and both answers are applied. That explains the doubled rows you saw.\n\nI've made the second request wait for the first to end. A test now covers it.",
         ]
         var out: [[String: Any]] = []
-        let start = Date(timeIntervalSince1970: 1_795_946_400 - 600 * 240)
+        let start = Demo.launched.addingTimeInterval(-600 * 240)
         for i in 0..<600 {
             let at = time(start.addingTimeInterval(Double(i) * 240))
             let id = "\(UInt64(i) * step).0"

@@ -9,7 +9,7 @@ final class ChatTests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
-        guard !name.contains("Working") else { return }
+        guard !name.contains("Working"), !name.contains("TakesPictures") else { return }
         open("planning")
         XCTAssertTrue(text("Answer 150.").waitForExistence(timeout: 10), "the conversation didn't open at its end")
     }
@@ -266,18 +266,27 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(text("Why do some rows show twice?").waitForExistence(timeout: 10), "its conversation didn't open")
     }
 
-    /// Pictures of the app for its listing and the website, from the made-up fleet. Runs only when told where to put
-    /// them (`TEST_RUNNER_SHOTS=<folder>`).
+    /// Pictures of the app, light and dark, from the made-up fleet at its fixed moment (`-frozen`), for VisualCI and
+    /// from there the website and the App Store listing (.github/workflows/ios-screenshots.yml). Runs only when told
+    /// where to put them (`TEST_RUNNER_SHOTS=<folder>`). Each is `<screen>-<light|dark>.png`.
     func testTakesPicturesOfTheApp() throws {
         guard let folder = ProcessInfo.processInfo.environment["SHOTS"] else { throw XCTSkip("no folder for pictures") }
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        for theme in ["light", "dark"] { try takePictures(into: folder, theme: theme) }
+    }
+
+    private func takePictures(into folder: String, theme: String) throws {
         func shot(_ name: String) throws {
             // A beat for scrolling and transitions to settle.
             Thread.sleep(forTimeInterval: 1.2)
-            try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
+            let file = URL(fileURLWithPath: folder).appendingPathComponent("\(name)-\(theme).png")
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: file)
         }
-        // The conversation as someone looking around sees it, without the numbers the tests find their place by.
+        // The conversation as someone looking around sees it, without the numbers the tests find their place by, in
+        // one language and time zone so the times read the same on every Mac.
         app.terminate()
-        app.launchArguments = ["-demo", "-plain"]
+        app.launchArguments = ["-demo", "-plain", "-frozen", "-demoTheme", theme, "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["TZ"] = "America/Los_Angeles"
         app.launch()
         open("planning")
         XCTAssertTrue(text("Why do some rows show twice?").waitForExistence(timeout: 10))
@@ -296,6 +305,7 @@ final class ChatTests: XCTestCase {
         app.tabBars.buttons["Usage"].tap()
         try shot("usage")
         app.tabBars.buttons["Settings"].tap()
+        try shot("settings")
         app.staticTexts["Approve from this phone"].tap()
         app.buttons["Set up"].tap()
         XCTAssertTrue(app.buttons["Remove from this phone"].waitForExistence(timeout: 8))

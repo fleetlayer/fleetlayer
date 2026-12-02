@@ -63,6 +63,27 @@ running on a laptop add up: four of them, each with its SpringBoard busy, once f
 place by numbers in the made-up messages ("Answer 150."), which reviewers would have read too. So the numbers appear
 only under the tests' own launch argument, and the demo stays something a stranger can read.
 
+**Screenshots that keep themselves up to date.** One UI test walks the made-up fleet and saves every screen, light
+and dark: sessions, a conversation, search, machines, usage, settings and the approvals. CI runs it on a simulator of
+its own for every change to the app (`.github/workflows/ios-screenshots.yml`) and sends the pictures to
+[VisualCI](https://visualci.com) as a suite of their own. A changed screen waits there for review; once approved on
+main it's published at a stable address, and the website's [screenshots page](https://fleetlayer.ai/screenshots/)
+and the App Store listing take them from there. It doubles as an end-to-end run of the app. The workflow runs on every
+push, so the check always arrives, but a quick job decides first: when the app didn't change, it sends VisualCI an
+empty build (`visualci build create --name ios --subset`, then `finalize --allow-empty`) that carries the last
+pictures forward, and the macOS runner isn't asked for. A workflow skipped with `paths:` would leave no check at all.
+To get the same pixels on every run:
+- the demo has a fixed moment (`-frozen`): every time it hands out and every time the app shows ("4 min ago", "runs
+  out in 9 hours", "Runs dry Wed 5:41 AM") is counted from it. SwiftUI's `Text(date, format: .relative(…))` and
+  `Date.formatted(.relative(…))` always count from the real clock, so the app writes those through a formatter
+  given the moment instead;
+- the time zone, language and region are set in the test's launch (`TZ`, `-AppleLanguages`, `-AppleLocale`), and the
+  status bar is set to 9:41 with `xcrun simctl status_bar … override`;
+- anything that moves stops: a working session's dot breathes, and two runs caught it at different points;
+- dark is chosen by the app's own theme setting at launch: `XCUIDevice.shared.appearance` left the app light;
+- the iOS version is part of VisualCI's platform (`ios-26.2/iphone-17-pro`), since a new simulator draws a little
+  differently and starts its own baselines.
+
 ## Screens
 
 **A message box that grows, then scrolls.** A `UITextView` in a `UIViewRepresentable` spilled its text out of its grey

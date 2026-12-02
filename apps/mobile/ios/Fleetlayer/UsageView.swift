@@ -37,8 +37,8 @@ struct UsageView: View {
                             .textCase(nil)
                     } footer: {
                         // Only when it's old enough to matter: a hub that's asleep stops reporting.
-                        if account.at.timeIntervalSinceNow < -3600 {
-                            Text("Read \(account.at.formatted(.relative(presentation: .named)))")
+                        if account.at.timeIntervalSince(DisplayClock.now) < -3600 {
+                            Text("Read \(inWords(account.at))")
                         }
                     }
                 }
@@ -92,7 +92,7 @@ private struct PoolSection: View {
                     .accessibilityHidden(true)
                 }
                 if let outlook = pool.outlook {
-                    let soon = outlook.dry.timeIntervalSinceNow < 6 * 3600
+                    let soon = outlook.dry.timeIntervalSince(DisplayClock.now) < 6 * 3600
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(soon ? .red : .orange)
                         VStack(alignment: .leading, spacing: 2) {
@@ -145,10 +145,10 @@ private struct UsageBar: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(name)
                 Spacer()
-                if let runsOut, runsOut > Date() {
-                    Text("runs out \(runsOut.formatted(.relative(presentation: .named)))").font(.footnote).foregroundStyle(.orange)
+                if let runsOut, runsOut > DisplayClock.now {
+                    Text("runs out \(inWords(runsOut))").font(.footnote).foregroundStyle(.orange)
                 } else if let resets = window.resets {
-                    Text("resets \(resets.formatted(.relative(presentation: .named)))").font(.footnote).foregroundStyle(.secondary)
+                    Text("resets \(inWords(resets))").font(.footnote).foregroundStyle(.secondary)
                 }
                 Text("\(Int(window.percent.rounded()))%").monospacedDigit().foregroundStyle(window.percent >= 90 ? .red : .primary)
             }

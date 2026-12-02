@@ -345,7 +345,7 @@ struct ApproverSettings: View {
                         } else {
                             Text("On the sign-in page, confirm with your passkey, then check it shows these two fingerprints and tap These match.")
                         }
-                    } else if let from = model.approvals?.listed?.approvesFrom() {
+                    } else if let from = model.approvals?.listed?.approvesFrom(now: DisplayClock.now) {
                         Text("Approves from \(from.formatted(date: .omitted, time: .shortened)). It can refuse now.")
                     }
                 }
@@ -406,9 +406,9 @@ struct ApproverSettings: View {
     /// One line about another device: whether it approves yet, and when it last did.
     private func note(_ device: ApproverKey) -> String {
         if !device.isActive { return "Waiting to be confirmed" }
-        if let from = device.approvesFrom() { return "Approves from \(from.formatted(date: .omitted, time: .shortened))" }
+        if let from = device.approvesFrom(now: DisplayClock.now) { return "Approves from \(from.formatted(date: .omitted, time: .shortened))" }
         guard let used = device.lastUsedAt else { return "Not used yet" }
-        return "Used \(Date(timeIntervalSince1970: Double(used) / 1000).formatted(.relative(presentation: .named)))"
+        return "Used \(inWords(Date(timeIntervalSince1970: Double(used) / 1000)))"
     }
 
     private func enrol() async {

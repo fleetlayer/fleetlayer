@@ -25,6 +25,8 @@ export interface Screen {
   key: string;
   title: string;
   caption?: string;
+  /** Where it goes in the group: its name with the group's folder (`ios/usage`). */
+  rank: string;
   /** shots[size][theme]; a screen may lack some. */
   shots: Partial<Record<Size, Partial<Record<Theme, Image>>>>;
 }
@@ -62,7 +64,18 @@ const KNOWN: Record<string, [string, string]> = {
   "pages-edit-changed": ["A change while you edit", "The page's agent changed it while you edit: see the change and merge it."],
   "pages-history": ["History", "Every version of the page, who made it and what changed."],
   "pages-version": ["A version", "What changed in one version, and Restore to go back to it."],
+  // The iPhone app's, under ios/.
+  "ios/sessions": ["Sessions", "Every session on every machine: who needs you, what's working, what's finished."],
+  "ios/conversation": ["A conversation", "Read what an agent is doing as it happens, and answer it."],
+  "ios/search": ["Search", "Find a session by name, or by anything said in it."],
+  "ios/machines": ["Machines", "Each machine in your fleet, its version and how many sessions it runs."],
+  "ios/usage": ["Usage", "How much of each subscription is left, and when it runs dry."],
+  "ios/settings": ["Settings", "Themes, icons, sizes, and approving from the phone."],
+  "ios/approval": ["An approval", "What an agent asks to do, approved with Face ID."],
+  "ios/proposal": ["A proposal", "An agent proposes a change to its rules: read it in its own words before you decide."],
 };
+// The groups in the order the page shows them; a group VisualCI adds later comes after these.
+const GROUPS = ["Web", "iPhone", "Pages"];
 const ORDER = Object.keys(KNOWN);
 
 const SHOT = /^(?<screen>.+?)-(?<theme>light|dark)(?:-(?<width>\d+))?$/;
@@ -76,20 +89,23 @@ export function group(manifest: Manifest): Group[] {
     .map((g) => {
       const screens = new Map<string, Screen>();
       for (const item of g.items) {
-        const base = item.name.replace(/\.(png|jpe?g|webp)$/, "").split("/").pop()!;
+        const path = item.name.replace(/\.(png|jpe?g|webp)$/, "").split("/");
+        const base = path.pop()!;
+        const folder = path.length ? path.join("/") + "/" : "";
         const m = SHOT.exec(base);
         if (!m?.groups) continue; // not a pair we can show
         const { screen, theme, width } = m.groups;
         // A phone's screen is under 1000 points wide; a shot with no width is the group's only size (iOS).
         const size: Size = width && Number(width) >= 1000 ? "desktop" : "phone";
-        const known = KNOWN[screen];
+        const known = KNOWN[folder + screen] ?? KNOWN[screen];
         const entry =
-          screens.get(screen) ?? { key: screen, title: known?.[0] ?? titled(screen), caption: known?.[1], shots: {} };
+          screens.get(screen) ??
+          { key: screen, title: known?.[0] ?? titled(screen), caption: known?.[1], shots: {}, rank: folder + screen };
         (entry.shots[size] ??= {})[theme as Theme] = { url: item.url, width: item.width, height: item.height };
         screens.set(screen, entry);
       }
       const rank = (k: string) => (ORDER.includes(k) ? ORDER.indexOf(k) : ORDER.length);
-      const list = [...screens.values()].sort((a, b) => rank(a.key) - rank(b.key) || a.key.localeCompare(b.key));
+      const list = [...screens.values()].sort((a, b) => rank(a.rank) - rank(b.rank) || a.key.localeCompare(b.key));
       const sizes = (["desktop", "phone"] as Size[]).filter((s) => list.some((sc) => sc.shots[s]));
       return {
         name: g.name,
@@ -99,7 +115,12 @@ export function group(manifest: Manifest): Group[] {
         screens: list,
       };
     })
-    .filter((g) => g.screens.length > 0);
+    .filter((g) => g.screens.length > 0)
+    .sort((a, b) => groupRank(a.name) - groupRank(b.name));
+}
+
+function groupRank(name: string): number {
+  return GROUPS.includes(name) ? GROUPS.indexOf(name) : GROUPS.length;
 }
 
 export async function load(): Promise<Group[]> {

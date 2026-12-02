@@ -7,7 +7,7 @@ struct SessionsView: View {
     @AppStorage(Place.sessions) private var open = ""
     @State private var choosingView = false
     @State private var iconFor: Session?
-    @State private var now = Date.now
+    @State private var now = DisplayClock.now
     @State private var search = ""
     /// The search box has the keyboard.
     @FocusState private var searchOn: Bool
@@ -381,7 +381,7 @@ struct SessionsView: View {
             .task {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(10))
-                    now = .now
+                    now = DisplayClock.now
                 }
             }
         }
@@ -424,7 +424,7 @@ private struct HitRow: View {
                     .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 6)
                 if let at = hit.timestamp {
-                    Text(at, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                    Text(shortly(at))
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
                 if !gone { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
@@ -510,7 +510,7 @@ struct SessionRow: View {
                     }
                     Spacer(minLength: 8)
                     if let changed = session.changedAt {
-                        Text(changed, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                        Text(shortly(changed))
                             .font(.caption).foregroundStyle(.tertiary).monospacedDigit()
                     }
                 }
@@ -535,7 +535,7 @@ struct SessionRow: View {
 }
 
 /// A paused session's line: that usage ran low, and when it carries on if the fleet can tell.
-func paused(_ pause: Session.UsagePause, now: Date = Date()) -> String {
+func paused(_ pause: Session.UsagePause, now: Date = DisplayClock.now) -> String {
     guard let resumes = pause.resumes, resumes > now else { return "Paused: usage is low" }
     let sameDay = Calendar.current.isDate(resumes, inSameDayAs: now)
     let when = resumes.formatted(sameDay ? .dateTime.hour().minute() : .dateTime.weekday(.abbreviated).hour().minute())

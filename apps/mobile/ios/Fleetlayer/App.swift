@@ -13,6 +13,7 @@ struct FleetlayerApp: App {
         #if DEBUG
             // `-fresh`: as just installed, for the UI test of the sign-in screen.
             if Demo.on || ProcessInfo.processInfo.arguments.contains("-fresh") { Demo.reset() }
+            if Demo.frozen { DisplayClock.fixed = Demo.launched }
         #endif
         _model = State(initialValue: AppModel())
         Place.launch()
@@ -240,7 +241,8 @@ private struct Pulse: View {
     @State private var out = false
 
     var body: some View {
-        if model.settings.still { Circle().fill(colour) } else { breathing }
+        // The pictures of the app (`-frozen`) catch every dot at the same point.
+        if model.settings.still || Demo.frozen { Circle().fill(colour) } else { breathing }
     }
 
     private var breathing: some View {

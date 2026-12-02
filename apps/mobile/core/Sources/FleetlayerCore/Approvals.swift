@@ -213,7 +213,7 @@ public struct ApproverKey: Decodable, Equatable, Sendable, Identifiable {
     public var isActive: Bool { status == "active" }
 
     /// When it starts approving, while that's still ahead of `now`.
-    public func approvesFrom(now: Date = Date()) -> Date? {
+    public func approvesFrom(now: Date = DisplayClock.now) -> Date? {
         guard isActive, let usableAt else { return nil }
         let at = Date(timeIntervalSince1970: Double(usableAt) / 1000)
         return at > now ? at : nil

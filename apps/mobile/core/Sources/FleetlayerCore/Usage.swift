@@ -61,7 +61,7 @@ public struct ReadingsAnswer: Decodable, Sendable {
 /// Each account's usage from a fleet's readings (`claude.usage`, named by `claude.signin_age`). Nodes report the same
 /// account at different times and not every reading carries every figure, so each figure comes from the newest
 /// reading that has it. An allowance whose reset time has passed is shown as started again.
-public func claudeUsage(from readings: [UsageReading], now: Date = Date()) -> [AccountUsage] {
+public func claudeUsage(from readings: [UsageReading], now: Date = DisplayClock.now) -> [AccountUsage] {
     var accounts: [String: AccountUsage] = [:]
     /// When each figure in hand was read.
     var read: [String: Date] = [:]

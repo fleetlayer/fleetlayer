@@ -2,7 +2,7 @@
 // at build time, so a new doc isn't forgotten.
 export const repo = "https://github.com/fleetlayer/fleetlayer";
 // The iPhone app's public TestFlight link (the homepage and /phone/ link to it).
-export const testflight = "mailto:hello@fleetlayer.ai?subject=TestFlight%20invite%20for%20the%20Fleetlayer%20app";
+export const testflight = "https://testflight.apple.com/join/jPK8GZss";
 
 // Every docs page is published under /docs/ (fleetlayer.ai's root is for the product). The repo's docs/ folder and its
 // relative links don't change: docs/guides/laptop.md is /docs/guides/laptop/ and /docs/guides/laptop.md.

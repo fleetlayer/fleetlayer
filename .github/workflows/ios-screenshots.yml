@@ -1,0 +1,121 @@
+name: iPhone screenshots
+
+# The iPhone app's screens, light and dark, from its made-up fleet at a fixed moment (`-demo -frozen`), taken by the
+# app's UI test on a simulator and sent to VisualCI as their own suite (`--name ios`, check "VisualCI: ios"). It's an
+# end-to-end run of the app too: the test opens a conversation, searches, and sets the phone up to approve. A changed
+# screen never fails this; it waits for review on VisualCI. Approved shots on main are published in the gallery
+# (visualci.yml, group "iPhone") for fleetlayer.ai/screenshots/ and the App Store listing.
+#
+# It runs on every push and pull request, so the check always arrives, but takes pictures only when the app changed:
+# GitHub's hosted macOS runners are often short. Otherwise a quick job sends an empty build (`--subset`,
+# `--allow-empty`) that carries the last pictures forward, and the check passes as unchanged.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-screenshots-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            app:
+              - "apps/mobile/ios/**"
+              - "apps/mobile/core/**"
+              - "apps/approve/ApproverKeys/**"
+              - "visualci.yml"
+              - ".github/workflows/ios-screenshots.yml"
+
+  unchanged:
+    needs: changes
+    if: needs.changes.outputs.app != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Carry the last pictures forward
+        if: env.VISUALCI_TOKEN != ''
+        run: |
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.12 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          export VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name ios --subset)
+          "$RUNNER_TEMP/visualci" build finalize --allow-empty
+
+  iphone:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0 # VisualCI finds the baseline through the commit's ancestors
+      # The runner's newest Xcode. Its simulator draws a little differently from another's, so the iOS version is
+      # part of VisualCI's platform below: a new one starts its own baselines.
+      - run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: The project
+        working-directory: apps/mobile/ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      # A simulator of its own, on the newest iOS, with the status bar the App Store's pictures show.
+      - name: The simulator
+        run: |
+          udid=$(xcrun simctl create shots "iPhone 17 Pro")
+          os=$(xcrun simctl list devices -j | jq -r --arg u "$udid" '.devices | to_entries[] | select(any(.value[]; .udid == $u)) | .key' | sed -E 's/.*iOS-//; s/-/./g')
+          echo "SIM=$udid" >> "$GITHUB_ENV"
+          echo "PLATFORM=ios-$os/iphone-17-pro" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+      - name: Install VisualCI
+        if: env.VISUALCI_TOKEN != ''
+        run: |
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.12 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Start a VisualCI build
+        if: env.VISUALCI_TOKEN != ''
+        run: echo "VISUALCI_BUILD_ID=$(visualci build create --name ios)" >> "$GITHUB_ENV"
+      - name: Take the pictures
+        working-directory: apps/mobile/ios
+        run: |
+          TEST_RUNNER_SHOTS="$GITHUB_WORKSPACE/screenshots/ios" xcodebuild test -project Fleetlayer.xcodeproj \
+            -scheme Fleetlayer -destination "id=$SIM" -derivedDataPath "$RUNNER_TEMP/build" \
+            -only-testing:FleetlayerUITests/ChatTests/testTakesPicturesOfTheApp
+          ls "$GITHUB_WORKSPACE/screenshots/ios"
+      - name: Send them to VisualCI
+        if: always() && env.VISUALCI_BUILD_ID != ''
+        run: |
+          visualci upload --platform "$PLATFORM" --prefix ios/ screenshots/ios
+          visualci build finalize
+      - name: Keep them with the run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-screenshots
+          path: screenshots/ios
+          if-no-files-found: ignore

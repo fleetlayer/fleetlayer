@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The iPhone app's beta is open to anyone**, through TestFlight: the homepage and fleetlayer.ai/phone link to it
+  (https://testflight.apple.com/join/jPK8GZss), with no invite to ask for.
+- **The iPhone app's screens on fleetlayer.ai/screenshots, kept current by CI**: a UI test takes every screen light
+  and dark from the demo fleet on a simulator, VisualCI checks them as their own suite, and approved ones are
+  published. The demo fleet's times now count back from when it opened, so someone looking around sees "4 min ago"
+  rather than days-old sessions.
 - **The shared browser survives the laptop's node restarting** (sc-8944): its server runs in the tool keeper
   (`fleetlayer-node keeper`), a small user service the node sets up for tools with `reattach_secs`, so an update no
   longer ends every agent's browser connection and tab group. The restarted node takes each server back for the
