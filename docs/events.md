@@ -226,6 +226,24 @@ of a harness dry before the first one resets, and `usage.ok` when that's no long
 subject is the harness (`claude`). Only the control plane publishes on `usage`, as on `session.status` and `access`.
 [Usage](usage.md) has the figures in its body.
 
+## Capacity signals: `capacity`
+
+Signals that a machine or a lease kind has room to spare, or too little, for the session that owns it to act on
+(pause a rented build box, bring it back, add a slot). Each comes once when it starts and once when it ends, never
+repeated in between:
+
+| Kind | From | Subject | When |
+|---|---|---|---|
+| `capacity.watch` | the [capacity plugin](plugins/capacity.md#watches-an-event-when-a-figure-stays-past-a-threshold) | `<machine>/<watch>` | a figure stayed past a watch's threshold for its `for` (`state: tripped`), or came back for its `clear_after` (`cleared`) |
+| `lease.queue` | the [leases authority](plugins/leases.md#signals-for-the-session-that-owns-a-kinds-machine) | the kind | someone has waited `alert_wait_after` for a slot (`tripped`), and then no one has (`cleared`) |
+| `lease.idle` | the leases authority | the kind | nobody has held, waited for or asked for a slot for `idle_after` (`tripped`), and then someone does (`cleared`) |
+| `lease.slow`, `lease.ok` | the leases authority | the kind | [real waits pass a kind's `alert`](plugins/leases.md#queue-figures-and-what-more-room-would-cost), and come back under it |
+
+A session that owns a machine subscribes to its subjects, with `--start` if it should be brought back for them:
+`fleetlayer subscribe capacity --subject build-1 --start --cwd ~/infra` (a lease kind) and `--subject
+build-1/idle` (a watch). Each plugin publishes as itself (`plugin:capacity@<node>`, `plugin:leases@<node>`), which
+needs `publish` on the channel.
+
 ## Reading events from a service
 
 A program that isn't a session (a deck, a dashboard, a bridge to another chat) reads the event log over HTTP with a

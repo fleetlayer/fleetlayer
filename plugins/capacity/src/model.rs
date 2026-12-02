@@ -114,6 +114,9 @@ pub struct Host {
     /// From the plugin's own history (`history.rs`); None from `fleetlayer-capacity sample`, which keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forecast: Option<Forecast>,
+    /// The machine's threshold watches (`watches.rs`): `{name, state: tripped|clear, since, value}`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watches: Vec<serde_json::Value>,
 }
 
 /// What the last week says is coming.

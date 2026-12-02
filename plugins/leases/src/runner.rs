@@ -500,6 +500,118 @@ impl Authority {
         }
     }
 
+    /// Each kind with `alert_wait_after` or `idle_after`: `lease.queue` when someone has waited that long for a slot
+    /// and again when no one has, `lease.idle` when it has had nobody that long and again when someone comes. One event
+    /// each way, never repeated; the state is saved with the leases.
+    async fn signals(self: &Arc<Self>, engine: &mut Engine, settings: &Settings) {
+        let now = Timestamp::now();
+        let mut queued = false;
+        for k in settings.kinds.values() {
+            let of = |p: Phase| engine.state.leases.values().filter(move |l| l.kind == k.name && l.phase == p);
+            let waiting = of(Phase::Waiting).count();
+            let oldest = of(Phase::Waiting).map(|l| l.requested_at).min();
+            let busy = of(Phase::Held).count() + waiting + of(Phase::Asking).count() > 0;
+            let mut out = vec![];
+            match k.alert_wait_after {
+                None => drop(engine.state.queue_alerted.remove(&k.name)),
+                Some(after) => {
+                    let waited = oldest.map(|o| now.duration_since(o)).unwrap_or(SignedDuration::ZERO);
+                    let tripped = waited >= after;
+                    if tripped != engine.state.queue_alerted.contains(&k.name) {
+                        let summary = if tripped {
+                            engine.state.queue_alerted.insert(k.name.clone());
+                            format!(
+                                "{}: {waiting} waiting for a slot, the first for {} min",
+                                k.name,
+                                waited.as_secs() / 60
+                            )
+                        } else {
+                            engine.state.queue_alerted.remove(&k.name);
+                            format!("{}: no one has waited {} for a slot now", k.name, crate::engine::words(after))
+                        };
+                        out.push((
+                            "lease.queue",
+                            tripped,
+                            summary,
+                            json!({
+                                "waiting": waiting,
+                                "oldestWaitSecs": waited.as_secs(),
+                                "since": oldest,
+                                "alertWaitAfterSecs": after.as_secs(),
+                            }),
+                        ));
+                    }
+                }
+            }
+            match k.idle_after {
+                None => {
+                    engine.state.idled.remove(&k.name);
+                    engine.state.busy_at.remove(&k.name);
+                }
+                Some(after) => {
+                    // A kind seen for the first time counts from now: idle time starts when the authority does.
+                    let last = *engine.state.busy_at.entry(k.name.clone()).or_insert(now);
+                    let last = if busy { now } else { last };
+                    engine.state.busy_at.insert(k.name.clone(), last);
+                    let idle_for = now.duration_since(last);
+                    let tripped = !busy && idle_for >= after;
+                    if tripped != engine.state.idled.contains(&k.name) {
+                        let summary = if tripped {
+                            engine.state.idled.insert(k.name.clone());
+                            format!(
+                                "{}: no one has held or waited for a slot for {} min",
+                                k.name,
+                                idle_for.as_secs() / 60
+                            )
+                        } else {
+                            engine.state.idled.remove(&k.name);
+                            format!("{}: in use again ({waiting} waiting)", k.name)
+                        };
+                        out.push((
+                            "lease.idle",
+                            tripped,
+                            summary,
+                            json!({
+                                "since": if tripped { Some(last) } else { None },
+                                "idleSecs": if tripped { idle_for.as_secs() } else { 0 },
+                                "waiting": waiting,
+                                "idleAfterSecs": after.as_secs(),
+                            }),
+                        ));
+                    }
+                }
+            }
+            for (kind, tripped, summary, extra) in out {
+                let state = if tripped { "tripped" } else { "cleared" };
+                let mut body = json!({"kind": k.name, "state": state, "slots": k.slots, "authority": self.me});
+                if let (Some(b), Some(x)) = (body.as_object_mut(), extra.as_object()) {
+                    b.extend(x.clone());
+                }
+                engine.state.outbox.push_back(Event {
+                    channel: k.signals.clone(),
+                    kind: kind.into(),
+                    subject: Some(k.name.clone()),
+                    at: now,
+                    dedupe_key: Some(format!(
+                        "lease:{}:{}:{}:{kind}:{state}:{}",
+                        self.me,
+                        engine.state.epoch,
+                        k.name,
+                        now.as_second()
+                    )),
+                    summary,
+                    body,
+                });
+                queued = true;
+            }
+        }
+        if queued {
+            self.save(engine).await;
+            let me = self.clone();
+            tokio::spawn(async move { me.flush().await });
+        }
+    }
+
     /// One reading per kind: how many hold, wait and ask, and since when.
     fn readings_now(&self, engine: &Engine, settings: &Settings) -> Vec<Reading> {
         let now = Timestamp::now();
@@ -541,6 +653,13 @@ impl Authority {
                             "daySecs": engine.held_idle_secs(&k.name, now - SignedDuration::from_hours(24), now),
                         },
                         "alerting": engine.state.alerted.contains(&k.name),
+                        "queueAlert": k.alert_wait_after.map(|_| engine.state.queue_alerted.contains(&k.name)),
+                        // Since when nobody has held, waited for or asked for a slot (kinds with idle_after).
+                        "idleSince": k.idle_after.and_then(|_| {
+                            let busy = engine.state.leases.values().any(|l| l.kind == k.name);
+                            if busy { None } else { engine.state.busy_at.get(&k.name) }
+                        }),
+                        "idle": k.idle_after.map(|_| engine.state.idled.contains(&k.name)),
                         "extraCapacity": k.extra_capacity,
                         "machine": k.admit.as_ref().map(|a| a.machine.clone()),
                     }),
@@ -581,6 +700,7 @@ impl Authority {
             let changes = engine.tick(&settings, fleet.as_ref(), Timestamp::now());
             self.changed(&mut engine, changes).await;
             self.alerts(&mut engine, &settings).await;
+            self.signals(&mut engine, &settings).await;
             let readings = self.readings_now(&engine, &settings);
             self.node.readings(readings);
             (tell, engine.state.leases.values().filter(|l| l.phase == Phase::Asking).map(|l| l.id).collect())

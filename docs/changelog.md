@@ -30,6 +30,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Watches and lease signals: an event when a machine or a build slot sits idle, or when builds queue.** The
+  capacity plugin's `watches:` publish `capacity.watch` once when a figure (CPU, load, memory, swap, pressure, disk,
+  state) has been past a threshold for a while (`below: 5`, `for: 1h`), and once when it's back; `unless_lease` keeps
+  an idle watch quiet while a lease kind is in use. A lease kind's `idle_after` publishes `lease.idle` when nobody has
+  used its slots for that long, and `alert_wait_after` publishes `lease.queue` when someone has waited that long. All
+  on the `capacity` channel, each once each way, so the session that runs a rented build box pauses it and brings it
+  back on events instead of its own alert rules. ([capacity](plugins/capacity.md#watches-an-event-when-a-figure-stays-past-a-threshold),
+  [leases](plugins/leases.md#signals-for-the-session-that-owns-a-kinds-machine))
 - **Your password manager fills in the shared browser's agent tabs again, and the agent keeps its tab.** Since the
   release after v0.4.9 the bridge marked every field in agents' tabs so 1Password, LastPass and Bitwarden ignored it,
   which also stopped you filling the sign-in pages agents open for you. That's now off by default: 1Password works

@@ -312,6 +312,56 @@ kinds:
     extra_capacity: { per_hour: 0.45, currency: EUR, what: a second build VM }
 ```
 
+## Signals for the session that owns a kind's machine
+
+Two signals tell the session that runs a build box when it can be paused and when it's needed again:
+
+```yaml
+kinds:
+  build-1:
+    slots: 1
+    alert_wait_after: 5m     # lease.queue: someone has waited 5 minutes for a slot
+    idle_after: 30m          # lease.idle: nobody has held, waited for or asked for a slot for 30 minutes
+    signals: capacity        # the channel (default capacity, where lease.slow goes too)
+```
+
+- **`lease.queue`** trips once someone has waited `alert_wait_after` for a slot, and clears once no one has (a slot
+  started for them, or they gave up). Body `{kind, state: tripped|cleared, waiting, oldestWaitSecs, since,
+  alertWaitAfterSecs, slots}`.
+- **`lease.idle`** trips once the kind has had no holder and nobody waiting or asking for `idle_after`, and clears
+  the moment someone takes or asks for a slot: that is the earliest sign the box is wanted. Body `{kind, state,
+  since, idleSecs, waiting, idleAfterSecs, slots}`. Idle time counts from when the authority started, the first
+  time, and is kept across its restarts.
+- One event each way, never repeated, with the kind as the subject, through the same outbox as `lease.started`: a
+  node that was unlinked delays one but never loses it. The `lease.kind` reading shows `queueAlert`, `idle` and
+  `idleSince`.
+
+**Worked example: a rented build box that's paused when idle.** `build-1` is a rented server that takes builds as a
+second slot of `docspring-dev`, deleted (after a snapshot) when idle and recreated when builds queue. The session that
+owns it (its Terraform) needs to hear both, and no lease may start while the box is gone:
+
+1. Run a node on the box with the capacity plugin, and give its kind `admit` on that machine. A deleted box sends no
+   reading, so its room is unknown and nothing starts there (it fails closed): callers wait in line instead of being
+   sent to a box that isn't there.
+
+   ```yaml
+   kinds:
+     build-1:
+       slots: 1
+       admit: { machine: build-1, node: build-1 }
+       alert_wait_after: 5m
+       idle_after: 30m
+   ```
+2. The owning session subscribes, with `--start` so an event brings it back:
+   `fleetlayer subscribe capacity --subject build-1 --start --cwd ~/infra`.
+3. `lease.idle` (tripped): the session snapshots and deletes the box. `lease.queue` (tripped), or `lease.idle`
+   (cleared) for a faster start: it recreates the box. Its node comes up, its reading arrives, `admit` lets the
+   first caller in line start, and `lease.queue` clears.
+
+A capacity [watch](capacity.md#watches-an-event-when-a-figure-stays-past-a-threshold) with `unless_lease` adds a
+second opinion from the box itself ("CPU under 5% for an hour, and no lease of build-1 in use") for a box that also
+runs work outside leases.
+
 ## Admitting by headroom: idle machines take builds safely
 
 A kind can start its leases only while a machine has room, so a laptop or a home server takes builds when it can

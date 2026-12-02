@@ -180,6 +180,11 @@ fleetlayer unsubscribe infrastructure-alerts
 - **Usage running low** is a channel: `usage` has `usage.forecast` when the last day's rate would run every Claude
   account (subject `claude`) dry before the first one resets, with when and for how long, and `usage.ok` when that's
   no longer so. A session that runs optional work can subscribe and wind down on it.
+- **Room on machines and build slots** is a channel: `capacity` has `capacity.watch` when a machine's figure stays
+  past a watch's threshold (subject `<machine>/<watch>`, `body.state` `tripped` or `cleared`), `lease.idle` when
+  nobody has used a lease kind's slots for a while and `lease.queue` when someone has waited too long for one
+  (subject the kind). A session that owns a machine (pauses a rented build box when it's idle, brings it back when
+  builds queue) subscribes to its subjects, with `--start`, instead of polling metrics or running its own alert rule.
 
 ## Webhook endpoints: what a sender's deliveries become
 

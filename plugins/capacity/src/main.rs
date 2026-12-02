@@ -7,7 +7,9 @@
 //! Run it on one node per machine. Its config section in `node.yaml` (all optional): `machine` (the name its readings
 //! go by: default the node's machine name, or, on a Mac whose node.yaml names none, its LocalHostName, which doesn't
 //! follow DHCP as its hostname does), `interval` (seconds between samples, default 15), `publish_every` (seconds between readings when nothing
-//! changes, default 60), `boundaries` (default true) and `thresholds`. Grant: `reading.publish`.
+//! changes, default 60), `boundaries` (default true), `thresholds` and `watches` (`watches.rs`: an event when a figure
+//! stays past a threshold, and when it's back). Grants: `reading.publish`; with watches, `event.publish`, and
+//! `reading.subscribe` for a watch with `unless_lease`.
 //!
 //! `fleetlayer-capacity sample [--json]` takes one look here and prints it, without a node.
 
@@ -18,6 +20,7 @@ mod macos;
 mod model;
 mod sampler;
 mod state;
+mod watches;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -42,6 +45,8 @@ pub const KIND: &str = "capacity.host";
 const FAILS_BEFORE_PROBLEM: u32 = 6;
 /// It reports its status at least this often.
 const STATUS_EVERY: Duration = Duration::from_secs(60);
+/// How long a call to the node (an event, the newest readings) may take.
+const NODE_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Parser, Debug)]
 #[command(name = "fleetlayer-capacity", version = fleetlayer_protocol::build::VERSION_LINE, about = "How much room a machine has, as Fleetlayer readings")]
@@ -71,6 +76,8 @@ struct Config {
     state_dir: Option<std::path::PathBuf>,
     #[serde(default)]
     thresholds: Thresholds,
+    #[serde(default)]
+    watches: Vec<watches::RawWatch>,
 }
 
 impl Config {
@@ -121,11 +128,12 @@ impl Handler for CapacityHandler {
                     Value::Null => Config::default(),
                     c => serde_json::from_value(c.clone()).map_err(|e| {
                         RpcError::invalid_params(format!(
-                            "capacity's config takes machine, interval, publish_every, boundaries, state_dir and \
-                             thresholds ({e})"
+                            "capacity's config takes machine, interval, publish_every, boundaries, state_dir, \
+                             thresholds and watches ({e})"
                         ))
                     })?,
                 };
+                let watches = watches::parse(config.watches.clone()).map_err(RpcError::invalid_params)?;
                 let mut started = self.0.started.lock().await;
                 if !*started {
                     *started = true;
@@ -143,7 +151,8 @@ impl Handler for CapacityHandler {
                         &hostname_default(),
                         mac_local_hostname(),
                     );
-                    tokio::spawn(run(peer.clone(), machine, config, state_dir));
+                    let watches = watches::Watches::open(watches, machine.clone(), node.node.clone(), Some(&state_dir));
+                    tokio::spawn(run(peer.clone(), machine, config, state_dir, watches));
                 }
                 let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
                 answer(&InitializeResponse {
@@ -202,7 +211,13 @@ fn mac_local_hostname() -> Option<String> {
     (out.status.success() && !name.is_empty() && name.len() <= 63).then_some(name)
 }
 
-async fn run(peer: Peer, machine: String, config: Config, state_dir: std::path::PathBuf) {
+async fn run(
+    peer: Peer,
+    machine: String,
+    config: Config,
+    state_dir: std::path::PathBuf,
+    mut watches: watches::Watches,
+) {
     // Let the node have our answer first.
     tokio::time::sleep(Duration::from_millis(200)).await;
     let every = config.interval();
@@ -228,6 +243,12 @@ async fn run(peer: Peer, machine: String, config: Config, state_dir: std::path::
         let look = s.sample().await;
         match record(&health, look) {
             Ok(mut h) => {
+                if !watches.watches.is_empty() {
+                    let leases = if watches.need_leases() { lease_readings(&peer).await } else { vec![] };
+                    watches.look(&h, &leases, Timestamp::now());
+                    h.watches = watches.summary();
+                    send_events(&peer, &mut watches).await;
+                }
                 if publisher.due(Instant::now(), &h.state, publish_every) {
                     h.publish_every = publish_every.as_secs();
                     let data = serde_json::to_value(&h).unwrap_or(Value::Null);
@@ -242,6 +263,32 @@ async fn run(peer: Peer, machine: String, config: Config, state_dir: std::path::
             }
         }
         tokio::time::sleep(every).await;
+    }
+}
+
+/// The leases authorities' newest `lease.kind` readings, for watches with `unless_lease`. None reachable: none, which
+/// those watches take as "in use".
+async fn lease_readings(peer: &Peer) -> Vec<Value> {
+    let asked = json!({"kinds": [watches::LEASE_KIND]});
+    match peer.request_within::<_, Value>(ext::method::READING_SUBSCRIBE, &asked, NODE_TIMEOUT).await {
+        Ok(r) => r["readings"].as_array().cloned().unwrap_or_default(),
+        Err(e) => {
+            tracing::info!("can't read the leases' readings, so watches waiting on a lease don't trip: {}", e.message);
+            vec![]
+        }
+    }
+}
+
+/// The watches' events the node hasn't taken, in order; what fails is tried again at the next look.
+async fn send_events(peer: &Peer, watches: &mut watches::Watches) {
+    for e in watches.pending() {
+        match peer.request_within::<_, Value>(ext::method::EVENT_PUBLISH, &e, NODE_TIMEOUT).await {
+            Ok(_) => watches.sent(e.dedupe_key.as_deref()),
+            Err(err) => {
+                tracing::warn!(watch = ?e.subject, "publishing a watch's event: {} (trying again at the next look)", err.message);
+                break;
+            }
+        }
     }
 }
 

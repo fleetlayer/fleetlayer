@@ -83,6 +83,9 @@ struct RawKind {
     admit: Option<crate::admit::RawAdmit>,
     extra_capacity: Option<ExtraCapacity>,
     alert: Option<RawAlert>,
+    alert_wait_after: Option<String>,
+    idle_after: Option<String>,
+    signals: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,6 +163,14 @@ pub struct Kind {
     pub admit: Option<crate::admit::Admit>,
     pub extra_capacity: Option<ExtraCapacity>,
     pub alert: Option<Alert>,
+    /// `lease.queue`: someone has waited this long for a slot (tripped), and then no one has (cleared). The signal to
+    /// bring a paused build box back.
+    pub alert_wait_after: Option<SignedDuration>,
+    /// `lease.idle`: this long with no holder and no one waiting or asking (tripped), and then someone takes or asks
+    /// for a slot (cleared). The signal that a build box can be paused.
+    pub idle_after: Option<SignedDuration>,
+    /// The channel `lease.queue` and `lease.idle` go to (default `capacity`, where `lease.slow` goes).
+    pub signals: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -356,6 +367,18 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
             Some(Alert { wait, count: a.count, within })
         }
     };
+    let after = |field: &str, v: Option<String>| -> Result<Option<SignedDuration>, String> {
+        v.map(|v| parse_duration(&v).map_err(|e| format!("{field}: {e}"))).transpose()
+    };
+    let alert_wait_after = after("alert_wait_after", raw.alert_wait_after)?;
+    let idle_after = after("idle_after", raw.idle_after)?;
+    let signals = raw.signals.unwrap_or_else(|| "capacity".into());
+    if signals.is_empty()
+        || signals.len() > 64
+        || !signals.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err(format!("signals: a channel name (letters, digits, '.', '-', '_'), not '{signals}'"));
+    }
     if admit.is_some() && raw.slots.is_none() {
         return Err("admit decides when a slot may start, so it needs slots".into());
     }
@@ -375,6 +398,9 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
         admit,
         extra_capacity: raw.extra_capacity,
         alert,
+        alert_wait_after,
+        idle_after,
+        signals,
     })
 }
 

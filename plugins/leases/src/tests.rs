@@ -1390,3 +1390,71 @@ async fn real_waits_past_a_kinds_alert_publish_once_and_clear() {
     a.round().await;
     eventually(|| fake.events.lock().unwrap().iter().any(|e| e.kind == "lease.ok")).await;
 }
+
+/// A kind with `alert_wait_after` and `idle_after`: `lease.idle` once nobody has held or waited for a slot that long,
+/// cleared the moment someone does; `lease.queue` once someone has waited that long, cleared when no one has. Each
+/// once, on the kind's signals channel (`capacity` by default), with the kind as the subject.
+#[tokio::test]
+async fn a_kinds_queue_and_idle_signals_trip_once_and_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let a = authority(dir.path(), fake.clone()).await;
+    let with = SETTINGS.replace("    idle: 30m\n", "    idle: 30m\n    alert_wait_after: 5m\n    idle_after: 30m\n");
+    std::fs::write(dir.path().join("leases.yaml"), with).unwrap();
+    a.round().await;
+    let of = |f: &Fake, kind: &str| -> Vec<fleetlayer_protocol::ext::Event> {
+        f.events.lock().unwrap().iter().filter(|e| e.kind == kind).cloned().collect()
+    };
+    assert!(of(&fake, "lease.idle").is_empty(), "idle time starts when the authority does");
+    let now = Timestamp::now();
+    a.engine.lock().await.state.busy_at.insert("build-server".into(), now - mins(31));
+    a.round().await;
+    eventually(|| of(&fake, "lease.idle").len() == 1).await;
+    let e = &of(&fake, "lease.idle")[0];
+    assert_eq!((e.channel.as_str(), e.subject.as_deref()), ("capacity", Some("build-server")));
+    assert_eq!(e.body["state"], "tripped");
+    assert!(e.body["idleSecs"].as_u64().unwrap() >= 31 * 60);
+    a.round().await;
+    assert_eq!(of(&fake, "lease.idle").len(), 1, "once while it stays idle");
+
+    // Both slots taken and one waiting: in use again at once, and after five minutes of waiting, the queue signal.
+    let s = a.settings.lock().await.clone();
+    {
+        let mut e = a.engine.lock().await;
+        for h in ["a@laptop", "b@laptop", "c@laptop"] {
+            e.acquire(&s, build(h, true), now).unwrap();
+        }
+    }
+    a.round().await;
+    eventually(|| of(&fake, "lease.idle").len() == 2).await;
+    assert_eq!(of(&fake, "lease.idle")[1].body["state"], "cleared");
+    assert!(of(&fake, "lease.queue").is_empty(), "nobody has waited five minutes yet");
+    {
+        let mut e = a.engine.lock().await;
+        for l in e.state.leases.values_mut().filter(|l| l.phase == Phase::Waiting) {
+            l.requested_at = now - mins(6);
+        }
+    }
+    a.round().await;
+    eventually(|| of(&fake, "lease.queue").len() == 1).await;
+    let q = &of(&fake, "lease.queue")[0];
+    assert_eq!((q.body["state"].as_str(), q.body["waiting"].as_u64()), (Some("tripped"), Some(1)));
+    assert!(q.body["oldestWaitSecs"].as_u64().unwrap() >= 6 * 60);
+    let reading = fake.readings.lock().unwrap().iter().rev().find(|r| r.key == "build-server").cloned().unwrap();
+    assert_eq!(reading.data["queueAlert"], true);
+    // The waiter gives up: cleared.
+    a.engine.lock().await.state.leases.retain(|_, l| l.phase != Phase::Waiting);
+    a.round().await;
+    eventually(|| of(&fake, "lease.queue").len() == 2).await;
+    assert_eq!(of(&fake, "lease.queue")[1].body["state"], "cleared");
+}
+
+#[test]
+fn signals_settings_are_checked() {
+    let k = settings::parse("kinds:\n  b:\n    slots: 1\n    alert_wait_after: 5m\n    idle_after: 2h\n").unwrap();
+    let b = &k.kinds["b"];
+    assert_eq!((b.alert_wait_after, b.idle_after), (Some(mins(5)), Some(mins(120))));
+    assert_eq!(b.signals, "capacity");
+    assert!(settings::parse("kinds:\n  b:\n    idle_after: soon\n").unwrap_err().contains("idle_after"));
+    assert!(settings::parse("kinds:\n  b:\n    signals: 'a b'\n").unwrap_err().contains("signals"));
+}

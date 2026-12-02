@@ -259,6 +259,16 @@ pub struct State {
     /// The kinds whose `alert` has fired and not yet cleared (a `lease.slow` went out; `lease.ok` will).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub alerted: std::collections::BTreeSet<String>,
+    /// The kinds whose `lease.queue` has tripped and not yet cleared.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub queue_alerted: std::collections::BTreeSet<String>,
+    /// The kinds whose `lease.idle` has tripped and not yet cleared.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub idled: std::collections::BTreeSet<String>,
+    /// Per kind with `idle_after`: when it last had a holder, or anyone waiting or asking. Saved, so a restart doesn't
+    /// start the idle time again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub busy_at: BTreeMap<String, Timestamp>,
 }
 
 /// What a caller asks for.

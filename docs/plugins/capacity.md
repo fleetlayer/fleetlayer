@@ -104,6 +104,54 @@ memory: 5.0 GB of 64.0 GB free (host), swap 3.0 GB of 8.0 GB used
 
 `--json` prints the reading's data.
 
+## Watches: an event when a figure stays past a threshold
+
+A watch tells the session that owns a machine when one of its figures has been too high or too low for long enough,
+including "too low for too long": a rented build box idle for an hour, a disk filling, memory short all afternoon. It
+publishes one `capacity.watch` event when it trips and one when it clears, never more in between, so a session can
+act on it (pause the box, clean the disk) without polling or an alert rule of its own:
+
+```yaml
+plugins:
+  - name: capacity
+    command: fleetlayer-capacity
+    grants: [reading.publish, event.publish, reading.subscribe]   # reading.subscribe only for unless_lease
+    config:
+      watches:
+        - name: idle
+          metric: cpu
+          below: 5              # or above:
+          for: 1h               # past it on every look for this long: tripped
+          clear_after: 2m       # back on the other side this long: cleared (default 2m)
+          unless_lease: { kind: build-1, node: agents }   # optional: never while a lease of this kind is in use
+        - name: data-filling
+          metric: disk_free
+          mount: /data          # default: the fullest file system
+          below: 10
+          for: 30m
+```
+
+- **Metrics** (percent unless said): `cpu` (busy), `load` (the one-minute load per CPU), `memory_available`,
+  `swap_used`, `cpu_pressure`, `memory_pressure` and `io_pressure` (pressure stall, some, the 60-second figure;
+  Linux), `disk_free`, and `state` (`above: busy` trips while the machine is strained or critical). A figure the
+  machine doesn't report (pressure on a Mac, a mount that's gone) changes nothing.
+- **`for` and `clear_after`** take minutes, hours or days (`30m`, `1h`, `1d`). A watch trips once its figure has been
+  past the threshold on every look for `for`; one look on the other side starts that time again.
+- **`unless_lease`** keeps a watch from tripping while a lease of that kind is held, waited for or asked for, by the
+  [leases authority](leases.md)'s `lease.kind` reading. It's trusted only from the node named (the authority's
+  node), and a reading that's missing or more than two minutes old (`fresh:`) counts as in use: an idle watch errs
+  towards "busy", since pausing a box someone's about to build on is the costly mistake. A lease starting clears a
+  tripped watch.
+- **The event:** `capacity.watch` on the `capacity` channel (`channel:` for another), subject `<machine>/<watch>`,
+  body `{watch, machine, node, metric, op, threshold, state: tripped|cleared, value, since, unlessLease}`. The node
+  needs `event.publish` in the plugin's grants, and the policy must let `plugin:capacity@<node>` `publish` on the
+  channel. A session hears it by subscribing (`fleetlayer subscribe capacity --subject build-1/idle --start`) or as
+  the channel's fallback session ([Events](../events.md#capacity-signals-capacity)).
+- **Restarts:** what has tripped, and any event the node hasn't taken yet, is kept in `watches.json` in `state_dir`,
+  so a restart neither trips a watch again nor loses an event (the next look sends it). How long a figure has been
+  past its threshold starts again after a restart: an idle watch trips an hour after the plugin is back, not sooner.
+- The reading lists each watch's state (`watches: [{name, state: tripped|clear, since, value}]`).
+
 ## What a reading holds
 
 `capacity.host`, keyed by the machine's name. Bytes are integers, percentages are numbers from 0 to 100:
@@ -137,7 +185,7 @@ entry carries `spanHours` (the history it's fitted to) and `fit` (R², how well 
 
 ## Moving it
 
-Its state is the history in `state_dir`; `fleetlayer move` carries it. Without it, forecasts start again from
+Its state is the history and the watches' state in `state_dir`; `fleetlayer move` carries it. Without it, forecasts start again from
 nothing, which costs a few hours of figures and nothing else.
 
 ## Monitoring

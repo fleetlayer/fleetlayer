@@ -1772,3 +1772,13 @@ managers, machines that sleep.
   plugin keys a Mac by its LocalHostName (Sharing settings), and leases' node-name match ignores stale readings.
   Advice: set the Mac's name in Sharing settings, and name nodes explicitly in node.yaml (`name:`) rather than by
   hostname. Written: `docs/plugins/capacity.md`, `docs/plugins/leases.md`; to write: a line in the laptop guide.
+- **A rented build box that pauses itself when idle.** A second build server rented by the hour costs money while
+  nobody builds, so its owner deletes it (after a snapshot) when idle and recreates it when builds queue. Two traps:
+  a paused box's slot looks free, so a lease would start and the build would fail to reach the box; and an idle
+  signal from a metric alone can fire while someone holds the slot between steps. Solved: the lease kind's `admit`
+  on the box's machine fails closed while the box has no node (no fresh reading: nothing starts, callers queue),
+  `lease.queue` and `lease.idle` say when to bring it back and when it can go, and a capacity watch with
+  `unless_lease` never calls the box idle while its lease is in use (a missing lease reading counts as in use).
+  Written: `docs/plugins/leases.md` (the worked example), `docs/plugins/capacity.md` (watches), `docs/events.md`;
+  to write: a guide to renting overflow build capacity end to end (the Terraform for the box, its node, the owning
+  session's subscription).
