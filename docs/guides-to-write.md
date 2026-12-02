@@ -1765,7 +1765,9 @@ managers, machines that sleep.
 - **Crash reports from an iPhone app without collecting more than crashes.** Sentry's Cocoa SDK sends a lot by default:
   breadcrumbs, network and HTTP-failure capture, app hangs, sessions, performance traces, and on every event a user ID
   (its install ID) and an `app.device_app_hash` that tells one phone's reports apart. Solved by switching each off,
-  stripping the user, request and hash in `beforeSend`, a Settings switch (on by default), and the DSN given only on
+  stripping the user, request, hash, Objective-C exception reasons and install paths in `beforeSend`, turning on the
+  project's "Prevent Storing of IP Addresses" (Sentry still guessed the sender's town from the connection with
+  `sendDefaultPii` off), a Settings switch (on by default), and the DSN given only on
   the command line so a fork's builds report nowhere. The App Store's privacy answers and the app's privacy manifest
   must both declare Crash Data, not linked, before the build is submitted; the debug symbols go up with
   `sentry-cli debug-files upload`. Lives in `apps/mobile/ios/Fleetlayer/CrashReports.swift` and

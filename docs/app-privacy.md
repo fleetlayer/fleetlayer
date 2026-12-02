@@ -7,8 +7,9 @@ The only thing it sends us is a report when it crashes, and you can turn that of
 
 Crash reports, unless you turn them off under Settings, "Send crash reports". When the app crashes, it sends DocSpring,
 Inc., which publishes the app, a report through [Sentry](https://sentry.io): where in the app's code it crashed, the
-app's version, the iPhone model and the iOS version. A report never carries your fleet's address, session names, what
-your sessions say, the messages you send, your name or email, or anything that identifies you or your phone. We use
+app's version, the iPhone model, its iOS version and language setting, and how much memory it had. A report never
+carries your fleet's address, session names, what your sessions say, the messages you send, your name or email, or
+anything that identifies you or your phone, and Sentry is set not to keep the IP address a report came from. We use
 the reports only to find and fix crashes, and Sentry keeps them for up to 90 days.
 
 Nothing else: the app has no analytics, no advertising, no tracking and no account with us. DocSpring runs no server the

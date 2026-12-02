@@ -16,6 +16,9 @@ struct FleetlayerApp: App {
             if Demo.frozen { DisplayClock.fixed = Demo.launched }
         #endif
         CrashReports.start()
+        #if DEBUG
+            CrashReports.crashIfAsked()
+        #endif
         _model = State(initialValue: AppModel())
         Place.launch()
         Perf.watch()

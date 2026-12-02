@@ -199,8 +199,11 @@ export options file whose `destination` is `upload`. `apps/mobile/ios/scripts/pu
 from a build given a DSN: `SENTRY_DSN=… scripts/publish`. The repository holds none, so nobody else's build reports to
 the publisher's Sentry, and the demo fleet never reports. With `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT`
 set too, the script uploads the archive's debug symbols, so a report names functions and lines. Reports carry only the
-crash: no breadcrumbs, screenshots, view trees, network capture, hang or performance tracking, user, or the per-install
-hash Sentry adds. Settings has "Send crash reports" to turn them off. When a build starts sending them, App Store
+crash: no breadcrumbs, screenshots, view trees, network capture, hang or performance tracking, user, Objective-C
+exception reasons (they can quote a string's text), or the per-install hash and folder paths Sentry adds. Sentry also
+works out the sender's town from the connection's IP address on its side, whatever the app sends: turn on the
+project's "Prevent Storing of IP Addresses" (Security & Privacy). A debug build launched with `-crashReportTest`
+crashes once on purpose, so you can read in Sentry exactly what a report carries. Settings has "Send crash reports" to turn them off. When a build starts sending them, App Store
 Connect's App Privacy answers must say "Crash Data, not linked to you" before it's submitted, and the privacy manifest
 declares the same.
 
