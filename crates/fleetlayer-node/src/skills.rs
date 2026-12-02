@@ -254,7 +254,10 @@ mod tests {
         assert_eq!(r.written, [format!("{}/fleetlayer", target.display())]);
         assert_eq!(r.skipped, [target.join("pages")]);
         let marker = std::fs::read_to_string(target.join("fleetlayer/.fleetlayer")).unwrap();
-        assert!(marker.starts_with("0.3.9 ") && marker.ends_with('\n') && marker.len() == "0.3.9 ".len() + 64 + 1, "{marker}");
+        assert!(
+            marker.starts_with("0.3.9 ") && marker.ends_with('\n') && marker.len() == "0.3.9 ".len() + 64 + 1,
+            "{marker}"
+        );
         assert_eq!(std::fs::read_to_string(target.join("pages/SKILL.md")).unwrap(), "mine");
 
         // Same version, same text: nothing written.
