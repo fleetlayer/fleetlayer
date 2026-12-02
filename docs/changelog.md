@@ -43,6 +43,8 @@ Most releases need only the installer or a node's own update. These need more, o
   (`bao://secret-ask/…`): a run that needs one waits for the person's Touch ID, Face ID or passkey, which the sign-in
   service checks itself before it makes a 30-second token naming only those paths, and OpenBao's per-item roles (`openbao-config
   --ask`) let only such a token read them, once. ([guide](guides/openbao.md))
+- **Approver devices' fingerprints are 128 bits** (32 hex digits), and the sign-in page works them out from the keys
+  themselves: update the Fleetlayer app before enrolling a device, or its fingerprints won't match the page.
 - **Skills update with every build that changes them,** not only when the version number changes. A machine running
   builds of main kept the first build's skills until the next release. The `.fleetlayer` marker now holds a digest
   of the skill's files too, so existing installs are rewritten once.

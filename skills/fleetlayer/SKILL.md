@@ -560,7 +560,9 @@ granted "ask each time" isn't on your machine: run `fleetlayer secrets run --why
 way in `fleetlayer secrets run`, read for that run with a short-lived token about your node; "isn't confirmed" means
 your node's key needs an admin's confirmation (`fleetlayer identity enrol` prints the link for them), and "refused" or
 "permission denied" means OpenBao's policy for your node doesn't cover it: tell your person which path you need.
-`bao://secret-ask/…` items are ask-each-time: give `--why`, and the run waits for your person's approval. A
+`bao://secret-ask/…` items are ask-each-time: give `--why`, and the run waits for your person's approval. Your
+person sees the reason, the command and the folder exactly, and they're kept with the approval: never put a secret on
+that command line, and no line breaks or invisible characters in any of them (the run is refused). A
 project with a `secretspec.toml` that routes secrets to
 `fleetlayer://` takes them through secretspec instead: `secretspec run --reason "<why>" -- <command>` (the reason is
 the why the person sees for an ask-each-time item), and `fleetlayer secrets check` says which declared secrets your

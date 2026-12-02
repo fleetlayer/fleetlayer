@@ -1809,6 +1809,13 @@ managers, machines that sleep.
     policy names. A JWT role's maps (`bound_claims`) can't be given as `key='{json}'` on `bao write`: write the role as
     a JSON body. Both were found by testing the printed commands against `bao server -dev`
     (`scripts/test-openbao-config`).
+  - When a service checks a person's yes so that a compromised control plane can't forge it, everything the person
+    compares must come from that service, not be relayed from the control plane. A "these fingerprints match" page
+    works out the fingerprints from the keys itself and pins the key it showed (kept server-side under an ID the
+    form carries), never one it reads again afterwards. A passkey confirmation records what its page showed (kept
+    server-side, carried to the passkey ceremony) and refuses if the request reads differently when the passkey is
+    in. Fields a person reads go into the text unambiguously (JSON strings, the command as a list), with line breaks
+    and characters that don't show refused. Found by an independent review of the ask-each-time approvals.
   - OpenBao doesn't check `jti`, so a JWT can log in again until it expires: keep lifetimes short.
   - Keep `jwt` out of `audit_non_hmac_request_keys`.
 

@@ -8,6 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# Which characters don't show (`plain::is_hidden`): refused in what an approval shows the person.
+fleetlayer-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 jiff.workspace = true

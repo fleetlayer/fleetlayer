@@ -53,8 +53,14 @@ pub const MAX_LIFETIME_SECS: i64 = 900;
 /// How long a token for approved ask-each-time items lives: OpenBao doesn't check `jti`, so it can log in again until
 /// it expires, and an approval lets the node read those paths for this long.
 pub const APPROVED_SECS: i64 = 30;
-/// How long this service's record of a person's passkey on an approval is kept.
+/// How long this service's record of a person's passkey on an approval, and of the approvals used, is kept.
 const STEPUP_KEPT_MS: i64 = 86_400_000;
+/// An approval makes a token only this soon after the person's yes: their passkey here, or (for a device's
+/// signature, whose time the device doesn't sign) the control plane's record of the decision.
+const APPROVAL_FRESH_MS: i64 = 5 * 60_000;
+/// A device's signature covers when the request was made: a request waits at most ten minutes for the person
+/// (`fleetlayer secrets run --wait`), and its approval holds five more.
+const DEVICE_REQUEST_FRESH_MS: i64 = 15 * 60_000;
 
 /// One audience tokens may be made for, and how long they live.
 #[derive(Debug, Clone, PartialEq)]
@@ -114,8 +120,9 @@ pub struct Workload {
     /// Approvals a person confirmed with their passkey here (`/stepup`), with the SHA-256 of the detail they saw.
     stepups: Mutex<BTreeMap<String, StepupRecord>>,
     stepups_file: PathBuf,
-    /// Approvals a token was made for already: each makes one.
-    used: Mutex<HashMap<String, i64>>,
+    /// Approvals a token was made for already, kept across restarts: each makes one.
+    used: Mutex<BTreeMap<String, i64>>,
+    used_file: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,7 +140,8 @@ pub struct ApproverPin {
 pub struct StepupRecord {
     pub tenant: String,
     pub person: String,
-    pub detail_sha: String,
+    /// What the step-up page showed (`stepup::view_sha`): who asked, to do what, on what, and the detail.
+    pub shown_sha: String,
     pub at: i64,
 }
 
@@ -189,12 +197,17 @@ impl Workload {
         };
         let approvers_file = wdir.join("approvers.json");
         let stepups_file = wdir.join("stepups.json");
+        let used_file = wdir.join("used-approvals.json");
         let approvers = match read(&approvers_file)? {
             Some(b) => serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", approvers_file.display()))?,
             None => BTreeMap::new(),
         };
         let stepups = match read(&stepups_file)? {
             Some(b) => serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", stepups_file.display()))?,
+            None => BTreeMap::new(),
+        };
+        let used = match read(&used_file)? {
+            Some(b) => serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", used_file.display()))?,
             None => BTreeMap::new(),
         };
         Ok(Workload {
@@ -204,7 +217,8 @@ impl Workload {
             approvers_file,
             stepups: Mutex::new(stepups),
             stepups_file,
-            used: Mutex::new(HashMap::new()),
+            used: Mutex::new(used),
+            used_file,
             trusted_proxies: 1,
             pins_file,
             pins: Mutex::new(pins),
@@ -214,9 +228,25 @@ impl Workload {
         })
     }
 
-    /// Pin an approver device's key, as its person confirmed it here.
-    pub async fn pin_approver(&self, id: &str, tenant: &str, person: &str, sign_key: &str) {
+    /// Whether an approver key may be pinned: an ID pinned already keeps its key and tenant.
+    pub async fn can_pin_approver(&self, id: &str, tenant: &str, sign_key: &str) -> Result<(), String> {
+        match self.approvers.lock().await.get(id) {
+            Some(p) if p.sign_key != sign_key || p.tenant != tenant => Err(format!(
+                "approver key {id} was confirmed here already with another key: remove the device and enrol it again"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Pin an approver device's key, as its person confirmed it here; never over another key with the same ID.
+    pub async fn pin_approver(&self, id: &str, tenant: &str, person: &str, sign_key: &str) -> Result<(), String> {
         let mut a = self.approvers.lock().await;
+        if let Some(p) = a.get(id) {
+            if p.sign_key == sign_key && p.tenant == tenant {
+                return Ok(());
+            }
+            return Err(format!("approver key {id} is pinned here already with another key"));
+        }
         a.insert(
             id.to_string(),
             ApproverPin {
@@ -231,22 +261,19 @@ impl Workload {
             .and_then(|b| crate::store::write_private(&self.approvers_file, &b))
         {
             tracing::error!("saving the approver keys: {e:#}");
+            return Err("the approver key couldn't be saved".into());
         }
+        Ok(())
     }
 
-    /// Record that a person confirmed an approval with their passkey here, and the detail they saw.
-    pub async fn record_stepup(&self, approval: &str, tenant: &str, person: &str, detail: Option<&str>) {
+    /// Record that a person confirmed an approval with their passkey here, and what the page showed them.
+    pub async fn record_stepup(&self, approval: &str, tenant: &str, person: &str, shown_sha: &str) {
         let mut s = self.stepups.lock().await;
         let now = now_ms();
         s.retain(|_, r| r.at > now - STEPUP_KEPT_MS);
         s.insert(
             approval.to_string(),
-            StepupRecord {
-                tenant: tenant.into(),
-                person: person.into(),
-                detail_sha: wl::sha256_hex(detail.unwrap_or("")),
-                at: now,
-            },
+            StepupRecord { tenant: tenant.into(), person: person.into(), shown_sha: shown_sha.into(), at: now },
         );
         if let Err(e) = serde_json::to_vec_pretty(&*s)
             .map_err(anyhow::Error::from)
@@ -254,6 +281,32 @@ impl Workload {
         {
             tracing::error!("saving the step-ups: {e:#}");
         }
+    }
+
+    /// Take an approval for a token: false if one was made for it already. Kept on disk before the token is made, so a
+    /// restart can't make a second.
+    async fn take(&self, id: &str) -> Result<bool, String> {
+        let mut used = self.used.lock().await;
+        let now = now_ms();
+        used.retain(|_, at| *at > now - STEPUP_KEPT_MS);
+        if used.contains_key(id) {
+            return Ok(false);
+        }
+        used.insert(id.to_string(), now);
+        serde_json::to_vec(&*used)
+            .map_err(anyhow::Error::from)
+            .and_then(|b| crate::store::write_private(&self.used_file, &b))
+            .map_err(|e| {
+                tracing::error!("saving the used approvals: {e:#}");
+                used.remove(id);
+                "the approval couldn't be recorded as used".to_string()
+            })?;
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub async fn take_for_test(&self, id: &str) -> bool {
+        self.take(id).await.unwrap_or(false)
     }
 
     fn save(&self, pins: &Pins) -> anyhow::Result<()> {
@@ -668,8 +721,9 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
         claims["fleetlayer_approved"] = json!(paths);
         claims["exp"] = json!(iat + APPROVED_SECS.min(aud.lifetime_secs));
     }
+    let expires_in = claims["exp"].as_i64().unwrap_or(iat) - iat;
     match w.keys.sign_typed("workload+jwt", &claims) {
-        Ok(t) => Json(json!({"token": t, "expiresIn": aud.lifetime_secs, "tokenType": "workload+jwt"})).into_response(),
+        Ok(t) => Json(json!({"token": t, "expiresIn": expires_in, "tokenType": "workload+jwt"})).into_response(),
         Err(e) => {
             tracing::error!("signing a workload token: {e:#}");
             bad(StatusCode::INTERNAL_SERVER_ERROR, "the token couldn't be signed")
@@ -757,79 +811,89 @@ pub async fn revoke(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
     Json(json!({"revoked": true})).into_response()
 }
 
-/// Whether a person approved this run's ask-each-time items, checked here, not on the control plane's word: the request
-/// the control plane holds must be this node's, for exactly this run's detail (rebuilt here from what the node signed),
-/// approved, not used for a token before, and either signed by an approver device whose key its person confirmed here,
-/// or confirmed with a passkey on this service's own step-up page with that same detail.
+/// Whether a person approved this run's ask-each-time items, checked here, not on the control plane's word:
+/// - the run's request is one a person can read as it is (`Ask::validate`), and the request the control plane holds is
+///   this node's, for exactly that run's detail (rebuilt here from what the node signed), and approved;
+/// - the person's yes is either a signature over exactly that request by an approver device whose key its person
+///   confirmed here, or their passkey on this service's own step-up page, which showed exactly that request;
+/// - it's recent (`APPROVAL_FRESH_MS`), its approver is one of the tenant's admins, and no token was made for it before.
 async fn check_approval(app: &App, w: &Workload, pin: &Pinned, a: &wl::Approved) -> Result<(), String> {
+    a.ask.validate().map_err(|e| format!("this run can't be approved as it is: {e}"))?;
     let view = match app.control.approval_view(&pin.tenant, &a.id).await {
         Ok(Some(v)) => v,
         Ok(None) => return Err(format!("no approval {}", a.id)),
         Err(_) => return Err("sign-in can't reach Fleetlayer to read the approval".into()),
     };
     let detail = a.ask.detail(&pin.node);
+    let (from, target) = (format!("-@{}", pin.node), a.ask.target(&pin.node));
     let s = |k: &str| view[k].as_str().unwrap_or_default().to_string();
     if s("status") != "approved" {
         return Err(format!("approval {} isn't approved ({})", a.id, s("status")));
     }
-    if s("from") != format!("-@{}", pin.node) || s("verb") != "read" || s("to") != a.ask.target(&pin.node) {
+    if s("from") != from || s("verb") != "read" || s("to") != target {
         return Err(format!("approval {} is for something else", a.id));
     }
-    let shown = view["detail"].as_str().unwrap_or_default();
-    if wl::sha256_hex(shown) != wl::sha256_hex(&detail) {
+    if view["detail"].as_str() != Some(detail.as_str()) {
         return Err(format!("approval {} was for other paths, reason or command", a.id));
     }
-    {
-        let mut used = w.used.lock().await;
-        let now = now_ms();
-        used.retain(|_, at| *at > now - STEPUP_KEPT_MS);
-        if used.contains_key(&a.id) {
-            return Err(format!("approval {} was used for a token already: ask again", a.id));
-        }
-        // Taken now, so two requests can't both use it; given back if the person's yes doesn't check out.
-        used.insert(a.id.clone(), now);
-    }
-    let by_device = match (view["decisionKey"].as_str(), view["decisionSig"].as_str()) {
+    let now = now_ms();
+    let created = view["createdAt"].as_i64().unwrap_or(0);
+    // A device's signature over exactly this request, by a key pinned here.
+    let device = match (view["decisionKey"].as_str(), view["decisionSig"].as_str()) {
         (Some(key), Some(sig)) if !key.is_empty() => {
             let pinned = w.approvers.lock().await.get(key).cloned();
-            match pinned {
-                Some(p) if p.tenant == pin.tenant => {
-                    let msg = wl::decision_bytes(
-                        &a.id,
-                        true,
-                        &s("from"),
-                        "read",
-                        &s("to"),
-                        Some(shown),
-                        view["holdMs"].as_i64().unwrap_or(0),
-                        view["createdAt"].as_i64().unwrap_or(0),
-                    );
-                    let b64 = |x: &str| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, x).ok();
-                    match (msg, b64(&p.sign_key), b64(sig)) {
-                        (Some(m), Some(k), Some(sg)) => p256_verify(&k, &m, &sg),
-                        _ => false,
-                    }
+            pinned.filter(|p| p.tenant == pin.tenant).filter(|p| {
+                let msg = wl::decision_bytes(
+                    &a.id,
+                    true,
+                    &from,
+                    "read",
+                    &target,
+                    Some(&detail),
+                    view["holdMs"].as_i64().unwrap_or(0),
+                    created,
+                );
+                let b64 = |x: &str| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, x).ok();
+                match (msg, b64(&p.sign_key), b64(sig)) {
+                    (Some(m), Some(k), Some(sg)) => p256_verify(&k, &m, &sg),
+                    _ => false,
                 }
-                _ => false,
+            })
+        }
+        _ => None,
+    };
+    let approver = if let Some(p) = device {
+        // The device signs when the request was made, not when it was decided: both must be recent.
+        let decided = view["decidedAt"].as_i64().unwrap_or(0);
+        if created < now - DEVICE_REQUEST_FRESH_MS || decided < now - APPROVAL_FRESH_MS {
+            return Err(format!("approval {} is too old: ask again", a.id));
+        }
+        p.person
+    } else {
+        let shown = wl::shown_sha(&from, "read", &target, Some(&detail));
+        let record = w.stepups.lock().await.get(&a.id).cloned();
+        match record.filter(|r| r.tenant == pin.tenant && r.shown_sha == shown) {
+            Some(r) if r.at >= now - APPROVAL_FRESH_MS => r.person,
+            Some(_) => return Err(format!("approval {} is too old: ask again", a.id)),
+            None => {
+                return Err(format!(
+                    "approval {} isn't one this service can check: approve it with Touch ID or Face ID on a device \
+                     whose enrolment was confirmed here, or with your passkey",
+                    a.id
+                ));
             }
         }
-        _ => false,
     };
-    let by_passkey = !by_device
-        && w.stepups
-            .lock()
-            .await
-            .get(&a.id)
-            .is_some_and(|r| r.tenant == pin.tenant && r.detail_sha == wl::sha256_hex(shown));
-    if by_device || by_passkey {
-        return Ok(());
+    // Only an admin of the node's tenant approves reading its ask-each-time items.
+    match app.control.person(&approver).await {
+        Ok(Some(p)) if p.tenants.iter().any(|m| m.tenant == pin.tenant && m.role == "admin") => {}
+        Ok(_) => return Err(format!("approval {} was given by someone who isn't an admin of the fleet", a.id)),
+        Err(_) => return Err("sign-in can't reach Fleetlayer to check who approved".into()),
     }
-    w.used.lock().await.remove(&a.id);
-    Err(format!(
-        "approval {} isn't one this service can check: approve it with Touch ID or Face ID on a device whose \
-         enrolment was confirmed here, or with your passkey",
-        a.id
-    ))
+    if !w.take(&a.id).await? {
+        return Err(format!("approval {} was used for a token already: ask again", a.id));
+    }
+    Ok(())
 }
 
 /// Whether `sig` (ASN.1 DER) is the P-256 key `key` (an uncompressed point)'s ECDSA SHA-256 signature over `msg`.

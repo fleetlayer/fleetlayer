@@ -20,7 +20,6 @@
 //! 15 minutes lapses.
 
 use base64::Engine;
-use sha2::Digest;
 use sqlx::Row;
 
 use crate::App;
@@ -78,10 +77,10 @@ pub fn parse_public(b64: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// A key's fingerprint for people to compare: the first 16 hex digits of its SHA-256, in groups of four.
+/// A key's fingerprint for people to compare (`fleetlayer_secrets::workload::approver_fingerprint`, which the sign-in
+/// service uses too): the first 32 hex digits (128 bits) of its SHA-256, in groups of four.
 pub fn fingerprint(key: &[u8]) -> String {
-    let h = hex::encode(sha2::Sha256::digest(key));
-    h.as_bytes()[..16].chunks(4).map(|c| std::str::from_utf8(c).unwrap_or("")).collect::<Vec<_>>().join(" ")
+    fleetlayer_secrets::workload::approver_fingerprint(key)
 }
 
 /// Whether `sig` (ASN.1 DER) is `key`'s ECDSA P-256 SHA-256 signature over `msg`.
@@ -414,6 +413,7 @@ pub async fn enrolment_view(
         // The public key itself, which the sign-in service pins when the person confirms the fingerprints match, to
         // check this device's decisions itself.
         "signKey": base64::engine::general_purpose::STANDARD.encode(&k.sign_key),
+        "readKey": base64::engine::general_purpose::STANDARD.encode(&k.read_key),
         "lapsed": k.status == "pending" && created <= now_ms() - PENDING_MS})))
 }
 
@@ -560,6 +560,7 @@ pub async fn check_decision(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest;
 
     fn req() -> Request {
         Request {
@@ -647,7 +648,7 @@ mod tests {
         let sig = pair.sign(&rng, &msg).unwrap();
         assert!(verify(&public, &msg, sig.as_ref()));
         assert!(!verify(&public, &decision_bytes(&req(), false).unwrap(), sig.as_ref()));
-        assert_eq!(fingerprint(&public).len(), 19);
+        assert_eq!(fingerprint(&public).len(), 39);
     }
 
     #[test]

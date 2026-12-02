@@ -125,7 +125,8 @@ phone never approves anything. Refuse needs no Face ID.
 **Why it's done this way.** A key that approves as you mustn't be addable by anything running as you, so:
 - each device enrols its own key, over HTTPS with its own device sign-in, never through a Fleetlayer node or the
   command line;
-- only you approve it, with your passkey and your own check of the fingerprints;
+- only you approve it, with your passkey and your own check of the fingerprints (32 hex digits each, worked out by
+  the sign-in service from the keys themselves);
 - an enrolment you don't confirm within 15 minutes lapses.
 If the fingerprints on the page don't match your device, tap **They don't match**: the key is removed, and something
 else asked to act as you.

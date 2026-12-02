@@ -453,11 +453,15 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
 - A token for OpenBao's ask-each-time items carries the person's approval, which the sign-in service checks itself.
   - It rebuilds the request's text from what the node signed and compares it with the approval the control plane
     holds.
-  - It accepts a device's signature only with a key its person confirmed here on the device's enrolment page (kept in
-    `workload/approvers.json`).
-  - It accepts a passkey yes only if the person gave it on this service's own confirmation page for that same text
-    (`workload/stepups.json`, kept a day).
-  - One token per approval, 30 seconds.
+  - It accepts a device's signature only with a key it pinned when the person said "These match" on its
+    `/stepup/match` page (kept in `workload/approvers.json`). That page works out the fingerprints from the keys
+    themselves, and pins the key it showed, never one the control plane names afterwards; a key ID pinned once keeps
+    its key.
+  - It accepts a passkey yes only if the person gave it on this service's own confirmation page, which recorded what
+    it showed them (`workload/stepups.json`, kept a day). If the request reads differently by the time the passkey is
+    in, nothing is confirmed.
+  - The person must be an admin of the fleet, and their yes recent (five minutes).
+  - One token per approval, ever (`workload/used-approvals.json`), lasting 30 seconds.
 - `POST /workload/token`: a form (`request`, `signature`; never a query string) signed by a confirmed key, fresh for
   a minute and never reused. It gets a `workload+jwt` for a configured audience, after the control plane has said it
   doesn't refuse the node (`read` on `service:workload/<audience>` as `-@<node>`, and the node still enrolled). It

@@ -243,6 +243,7 @@ pub async fn resolve(node: &Node, refs: &[String], run: &Run) -> Result<BTreeMap
             cwd: run.cwd.clone(),
             nonce: wl::nonce(),
         };
+        request.validate().map_err(|e| format!("this run can't be shown to your person for approval: {e}"))?;
         let approval = approved(node, &request, run.wait).await?;
         let jwt = zeroize::Zeroizing::new(
             workload_token(node, &aud, Some(wl::Approved { id: approval, ask: request })).await?,

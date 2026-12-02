@@ -156,13 +156,32 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                     && id.starts_with("ap_ask")
                 {
                     let ask = test_ask();
+                    // ap_ask_old was asked for and decided long ago.
+                    let (created, decided) = if id == "ap_ask_old" { (7, 8) } else { (ask_created(), crate::store::now_ms()) };
                     let mut v = json!({"id": id, "from": "-@agents", "verb": "read", "to": ask.target("agents"),
-                        "detail": ask.detail("agents"), "status": "approved", "holdMs": 0, "createdAt": 7});
-                    if id == "ap_ask_dev" && let Some((key, sig)) = DEVICE.get() {
+                        "detail": ask.detail("agents"), "status": "approved", "holdMs": 0, "createdAt": created,
+                        "decidedAt": decided});
+                    if (id == "ap_ask_dev" || id == "ap_ask_old") && let Some((key, dev, old)) = DEVICE.get() {
                         v["decisionKey"] = json!(key);
-                        v["decisionSig"] = json!(sig);
+                        v["decisionSig"] = json!(if id == "ap_ask_dev" { dev } else { old });
                     }
                     return (StatusCode::OK, Json(v));
+                }
+                // An approver key's enrolment: its keys, and fingerprints the control plane made up (never shown).
+                if let (Some("acme"), Some(id @ ("ap_enrol" | "ap_enrol_again"))) = (b["tenant"].as_str(), b["approval"].as_str()) {
+                    let (sign, read) = if id == "ap_enrol" { ENROL_KEYS[0] } else { ENROL_KEYS[1] };
+                    return (StatusCode::OK, Json(json!({"id": id, "from": "person:a", "verb": "enroll",
+                        "to": "approver:a/apk_9", "detail": "Enrol", "status": "pending", "holdMs": 0, "createdAt": 1,
+                        "approverKey": {"id": "apk_9", "name": "Sam's iPhone", "node": "phone", "signKey": sign,
+                        "readKey": read, "signFingerprint": "0000 made up", "readFingerprint": "0000 made up"}})));
+                }
+                // A request that reads one way on its page and another way by the time the passkey is in.
+                if let (Some("acme"), Some("ap_shift")) = (b["tenant"].as_str(), b["approval"].as_str()) {
+                    let n = SHIFT_VIEWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let detail = if n == 0 { "look at the logs" } else { "rotate every key" };
+                    return (StatusCode::OK, Json(json!({"id": "ap_shift", "from": "admin-window@laptop",
+                        "verb": "activate", "to": "window:infra", "detail": detail, "status": "pending",
+                        "holdMs": 60_000, "createdAt": 1})));
                 }
                 let status = match (b["tenant"].as_str(), b["approval"].as_str()) {
                     (Some("acme"), Some("ap_1" | "ap_refused")) => "pending",
@@ -172,6 +191,10 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 (StatusCode::OK, Json(json!({"id": b["approval"], "from": "admin-window@laptop", "verb": "activate",
                     "to": "window:infra", "detail": "rotate <the> keys", "status": status, "holdMs": 5_400_000, "createdAt": 1})))
             }),
+        )
+        .route(
+            "/v1/signin/enrol_confirm",
+            post(|Json(b): Json<Value>| async move { Json(json!({"approval": b["approval"], "matches": b["matches"]})) }),
         )
         .route(
             "/v1/signin/stepup",
@@ -1691,7 +1714,9 @@ async fn step_up(a: &Arc<web::App>, cookie: &str, key: &mut SoftPasskey, approva
         let k = &people.people["p_a"].passkeys[0];
         (k.user_id, k.passkey.cred_id().clone())
     };
-    let body = json!({"tenant": "acme", "approval": approval, "return": ret}).to_string();
+    let page = call(a, "GET", &format!("/stepup?tenant=acme&approval={approval}"), Some(cookie), None, "").await;
+    let shown = page.text.split("\"shown\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap_or_default();
+    let body = json!({"tenant": "acme", "approval": approval, "return": ret, "shown": shown}).to_string();
     let start = call(a, "POST", "/stepup/start", Some(cookie), Some(Body::from(body)), "application/json").await;
     assert_eq!(start.status, StatusCode::OK, "{}", start.text);
     let mut options = start.body["options"].clone();
@@ -1754,6 +1779,64 @@ async fn a_step_up_shows_the_request_checks_a_fresh_passkey_and_tells_the_contro
     let body = json!({"tenant": "acme", "approval": "ap_1"}).to_string();
     let r = call(&a, "POST", "/stepup/start", None, Some(Body::from(body)), "application/json").await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    // Without a page's record of what it showed: refused.
+    let body = json!({"tenant": "acme", "approval": "ap_1", "shown": "made-up"}).to_string();
+    let r = call(&a, "POST", "/stepup/start", Some(&cookie), Some(Body::from(body)), "application/json").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    // The request reads differently by the time the passkey is in: nothing is confirmed, and the control plane isn't
+    // told.
+    let r = step_up(&a, &cookie, &mut key, "ap_shift", "").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
+    let events = seen.lock().unwrap().events.clone();
+    assert!(!events.iter().any(|e| e.contains("ap_shift")), "{events:?}");
+}
+
+/// "Do these match your device?" shows fingerprints worked out here from the keys, and "These match" pins the key
+/// that page showed; a key ID pinned once keeps its key.
+#[tokio::test]
+async fn the_match_page_pins_the_key_it_showed() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path(), &control);
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    Arc::get_mut(&mut a).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
+    let mut key = SoftPasskey::new(true);
+    let cookie = register(&a, &mut key).await;
+    let print = |k: &str| {
+        fleetlayer_secrets::workload::approver_fingerprint(
+            &base64::engine::general_purpose::STANDARD.decode(k).unwrap(),
+        )
+    };
+    let r = call(&a, "GET", "/stepup/match?tenant=acme&approval=ap_enrol", Some(&cookie), None, "").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(r.text.contains(&print(ENROL_KEYS[0].0)) && r.text.contains(&print(ENROL_KEYS[0].1)), "{}", r.text);
+    assert!(!r.text.contains("made up"), "never the control plane's fingerprints: {}", r.text);
+    assert_eq!(print(ENROL_KEYS[0].0).len(), 39, "128 bits, in fours");
+    let ticket = r.text.split("\"ticket\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
+    let post = |ticket: String, approval: &'static str| {
+        let a = a.clone();
+        let cookie = cookie.clone();
+        async move {
+            let body = json!({"tenant": "acme", "approval": approval, "matches": true, "ticket": ticket}).to_string();
+            call(&a, "POST", "/stepup/match", Some(&cookie), Some(Body::from(body)), "application/json").await
+        }
+    };
+    // Without the page's ticket, or with another approval's: refused.
+    assert_eq!(post("made-up".into(), "ap_enrol").await.status, StatusCode::BAD_REQUEST);
+    let r = post(ticket.clone(), "ap_enrol").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let w = a.workload.as_ref().unwrap();
+    assert!(w.can_pin_approver("apk_9", "t_acme", ENROL_KEYS[0].0).await.is_ok());
+    assert!(w.can_pin_approver("apk_9", "t_acme", ENROL_KEYS[1].0).await.is_err(), "pinned to the key shown");
+    // The ticket is used up.
+    assert_eq!(post(ticket, "ap_enrol").await.status, StatusCode::BAD_REQUEST);
+    // The same key ID with another key: refused before the control plane hears "these match".
+    let r = call(&a, "GET", "/stepup/match?tenant=acme&approval=ap_enrol_again", Some(&cookie), None, "").await;
+    let ticket = r.text.split("\"ticket\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
+    let r = post(ticket, "ap_enrol_again").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
 }
 
 #[test]
@@ -2079,8 +2162,30 @@ fn the_source_is_what_the_trusted_proxy_appended() {
     assert_eq!(s(&HeaderMap::new(), None, 1), "unknown");
 }
 
-/// The device approving `ap_ask_dev` in the stand-in control plane: its key ID and its signature.
-static DEVICE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+/// The device approving `ap_ask_dev` in the stand-in control plane: its key ID and its signature
+/// (and of `ap_ask_old`, asked for and decided long ago).
+static DEVICE: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();
+
+/// When the stand-in control plane's OpenBao asks were made: the test's start.
+fn ask_created() -> i64 {
+    static AT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *AT.get_or_init(crate::store::now_ms)
+}
+
+/// How often `ap_shift` was read.
+static SHIFT_VIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Two enrolments' keys (sign, read), base64: any bytes do, since a fingerprint is their SHA-256.
+const ENROL_KEYS: [(&str, &str); 2] = [
+    (
+        "BAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        "BAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+    ),
+    (
+        "BAMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+        "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+    ),
+];
 
 fn test_ask() -> fleetlayer_secrets::workload::Ask {
     fleetlayer_secrets::workload::Ask {
@@ -2124,22 +2229,25 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     let mut ctx = openssl::bn::BigNumContext::new().unwrap();
     let public = device.public_key().to_bytes(&group, ec::PointConversionForm::UNCOMPRESSED, &mut ctx).unwrap();
     let ask = test_ask();
-    let msg = wl::decision_bytes(
-        "ap_ask_dev",
-        true,
-        "-@agents",
-        "read",
-        &ask.target("agents"),
-        Some(&ask.detail("agents")),
-        0,
-        7,
-    )
-    .unwrap();
     let pkey = PKey::from_ec_key(device).unwrap();
-    let mut signer = Signer::new(MessageDigest::sha256(), &pkey).unwrap();
-    signer.update(&msg).unwrap();
     let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
-    DEVICE.set(("key1".into(), b64(&signer.sign_to_vec().unwrap()))).ok();
+    let sign = |id: &str, created: i64| {
+        let msg = wl::decision_bytes(
+            id,
+            true,
+            "-@agents",
+            "read",
+            &ask.target("agents"),
+            Some(&ask.detail("agents")),
+            0,
+            created,
+        )
+        .unwrap();
+        let mut signer = Signer::new(MessageDigest::sha256(), &pkey).unwrap();
+        signer.update(&msg).unwrap();
+        b64(&signer.sign_to_vec().unwrap())
+    };
+    DEVICE.set(("key1".into(), sign("ap_ask_dev", ask_created()), sign("ap_ask_old", 7))).ok();
     let token = |id: &str, ask: wl::Ask| {
         let req = wl::Request {
             purpose: "token".into(),
@@ -2169,7 +2277,11 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     let r = token("ap_ask_dev", test_ask()).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
     assert!(r.text.contains("isn't one this service can check"));
-    w.pin_approver("key1", "t_acme", "p_a", &b64(&public)).await;
+    w.pin_approver("key1", "t_acme", "p_a", &b64(&public)).await.unwrap();
+    // A pinned key ID keeps its key.
+    assert!(w.pin_approver("key1", "t_acme", "p_a", "AAAA").await.is_err());
+    assert!(w.can_pin_approver("key1", "t_acme", "AAAA").await.is_err());
+    assert!(w.can_pin_approver("key1", "t_acme", &b64(&public)).await.is_ok());
     let r = token("ap_ask_dev", test_ask()).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let claims: Value = serde_json::from_slice(
@@ -2180,8 +2292,14 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     .unwrap();
     assert_eq!(claims["fleetlayer_approved"], json!(["secret-ask/data/agents/hetzner"]));
     assert_eq!(claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap(), 30);
-    // One token per approval.
+    assert_eq!(r.body["expiresIn"], 30);
+    // One token per approval, even after a restart.
     assert_eq!(token("ap_ask_dev", test_ask()).await.status, StatusCode::FORBIDDEN);
+    let reopened = crate::workload::Workload::open(dir.path(), vec![]).unwrap();
+    assert!(!reopened.take_for_test("ap_ask_dev").await, "the used approvals are kept on disk");
+    // An approval decided long ago: refused.
+    let r = token("ap_ask_old", test_ask()).await;
+    assert!(r.status == StatusCode::FORBIDDEN && r.text.contains("too old"), "{}", r.text);
     // Another run's reason, under the same approval: the detail doesn't match.
     let mut other = test_ask();
     other.why = "something else".into();
@@ -2194,8 +2312,19 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     );
     // By passkey: only once this service has its own record of the person's yes to this very detail.
     assert_eq!(token("ap_ask_pk", test_ask()).await.status, StatusCode::FORBIDDEN);
-    w.record_stepup("ap_ask_pk2", "t_acme", "p_a", Some(&test_ask().detail("agents"))).await;
+    let shown = wl::shown_sha("-@agents", "read", &test_ask().target("agents"), Some(&test_ask().detail("agents")));
+    w.record_stepup("ap_ask_pk2", "t_acme", "p_a", &shown).await;
     assert_eq!(token("ap_ask_pk2", test_ask()).await.status, StatusCode::OK);
-    w.record_stepup("ap_ask_pk3", "t_acme", "p_a", Some("another detail")).await;
+    let elsewhere = wl::shown_sha("-@agents", "read", &test_ask().target("agents"), Some("another detail"));
+    w.record_stepup("ap_ask_pk3", "t_acme", "p_a", &elsewhere).await;
     assert_eq!(token("ap_ask_pk3", test_ask()).await.status, StatusCode::FORBIDDEN, "a step-up on another detail");
+    // A passkey yes from someone who isn't an admin of the fleet.
+    w.record_stepup("ap_ask_pk4", "t_acme", "p_member", &shown).await;
+    let r = token("ap_ask_pk4", test_ask()).await;
+    assert!(r.status == StatusCode::FORBIDDEN && r.text.contains("isn't an admin"), "{}", r.text);
+    // A run the person couldn't read as it is: refused before anything else.
+    let mut hidden = test_ask();
+    hidden.why = "deploy\u{202E}ipa eht".into();
+    let r = token("ap_ask_pk2", hidden).await;
+    assert!(r.status == StatusCode::FORBIDDEN && r.text.contains("can't be approved"), "{}", r.text);
 }
