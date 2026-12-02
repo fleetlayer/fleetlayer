@@ -80,8 +80,11 @@ node leaves that alone.
 - **A key that may be stolen.** Whoever holds a copy can sign bundles, and can make a rotation statement of their own
   before you do. Recover with `--revoke`: the new key is vouched for by nothing, so set each node's `key:` to it. A
   node that's told the new key moves to it at once and refuses the old one for good, its bundles and its statements
-  alike, and forgets any version the old key sent far ahead (a node refuses versions dated more than ten minutes past
-  its own clock anyway).
+  alike. A node refuses versions dated more than ten minutes past its own clock, so the most a stolen key can do is
+  hold the hub's bundles back that long. A key a node moved away from is never trusted there again: a `key:` still naming it is
+  ignored (the node's log says so), and going back to it means removing the node's
+  `~/.local/state/fleetlayer/claude-auth-manager/sources.json` by hand.
+- **Always signed.** The hub signs every bundle, so a node refuses an unsigned one, with `from:` set or not.
 - Each token is also listed in the node's secrets registry as `claude://account/<slot>`, so the node redacts it from
   everything it sends the control plane ([scrubbing](../credentials.md#scrubbing-what-leaves-a-node)).
   `_fleetlayer.dev/sync/forget` (`fleetlayer secrets forget`, a role's window ending) removes every managed slot, as

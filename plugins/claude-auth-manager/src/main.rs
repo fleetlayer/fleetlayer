@@ -507,18 +507,24 @@ impl Handler for Shared {
                 }
                 let layout = self.0.layout.lock().await.clone().ok_or_else(|| RpcError::refused("not a node"))?;
                 let store = self.0.store.lock().await.clone().ok_or_else(|| RpcError::refused("not a node"))?;
-                let mut pin_change = None;
-                if let Some(home) = self.0.home.lock().await.clone() {
-                    let pins = home.join(".local/state/fleetlayer/claude-auth-manager/sources.json");
-                    let from = self.0.from.lock().await.clone();
-                    let key = self.0.key.lock().await.clone();
-                    match check_source(&pins, &a, from.as_deref(), key.as_deref()) {
-                        Ok(c) => pin_change = c,
-                        Err(e) => {
-                            tracing::error!("{e}");
-                            return Ok(json!({"applied": false, "error": e}));
-                        }
+                let pins = match pins_file(self.0.home.lock().await.clone()) {
+                    Ok(p) => p,
+                    Err(e) => return Ok(json!({"applied": false, "error": e})),
+                };
+                let from = self.0.from.lock().await.clone();
+                let key = self.0.key.lock().await.clone();
+                let pin_change = match check_tokens_source(&pins, &a, from.as_deref(), key.as_deref()) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::error!("{e}");
+                        return Ok(json!({"applied": false, "error": e}));
                     }
+                };
+                // A `key:` naming a key this machine moved away from is ignored: said, so the config gets fixed.
+                if let Some(k) = key.as_deref()
+                    && let Ok(Some(w)) = fleetlayer_secrets::pin::retired_key(&pins, BUNDLE, k)
+                {
+                    tracing::warn!("{w}");
                 }
                 let item = a
                     .items
@@ -680,6 +686,32 @@ impl Shared {
 /// bundle. It's never pinned on first sight on its own: any node can run a plugin of this name and publish a bundle of
 /// the same name, and a Codex sign-in from the wrong source would run this machine's Codex on someone else's account.
 /// Then the usual check, for its version (a stale copy sent again is refused).
+/// Where this machine's bundle pins are kept. Never applied unchecked: without its home, the plugin can't read them,
+/// so a bundle is refused.
+fn pins_file(home: Option<PathBuf>) -> Result<PathBuf, String> {
+    home.map(|h| h.join(".local/state/fleetlayer/claude-auth-manager/sources.json"))
+        .ok_or_else(|| "this plugin isn't set up yet (no home): refused".to_string())
+}
+
+/// Whether a tokens bundle may be applied: always signed (the hub always signs, so an unsigned one serves no real
+/// setup and could only be forged: with `from:` and no key pinned, a control plane naming the hub as sender could
+/// otherwise write its own accounts into every slot, or empty them), then the usual check.
+fn check_tokens_source(
+    pins: &std::path::Path,
+    a: &SyncApply,
+    configured: Option<&str>,
+    key: Option<&str>,
+) -> Result<Option<fleetlayer_secrets::pin::PinChange>, String> {
+    if signer_of(a)?.is_none() {
+        return Err(format!(
+            "{BUNDLE} arrived unsigned: refused (the hub signs every one). If this machine has no key for its hub yet, \
+             set `key:` in this plugin's config to the key `fleetlayer secrets keys <the hub's folder>/signing-key` \
+             prints on the hub's machine"
+        ));
+    }
+    check_source(pins, a, configured, key)
+}
+
 fn check_codex_source(
     pins: &std::path::Path,
     a: &SyncApply,
@@ -1226,6 +1258,13 @@ mod signing_tests {
         };
         // A hub this machine hasn't been told to trust: refused, never pinned on sight (sc-7968). With its key
         // configured (`key:`), pinned.
+        // Unsigned tokens, even from the `from:` node with nothing pinned: refused (review: a forged bundle could
+        // otherwise write or empty every slot). No home: refused too.
+        let mut unsigned_tokens = tokens.clone();
+        unsigned_tokens.items.retain(|i| i.name != fleetlayer_secrets::sign::SIGNATURE_ITEM);
+        let e = check_tokens_source(&pins, &unsigned_tokens, Some("server"), None).unwrap_err();
+        assert!(e.contains("arrived unsigned") && e.contains("key:"), "{e}");
+        assert!(pins_file(None).is_err());
         let e = check_source(&pins, &tokens, None, None).unwrap_err();
         assert!(e.contains("hasn't been told to trust") && e.contains(&hub.id()), "{e}");
         check_source(&pins, &tokens, None, Some(&hub.id())).unwrap();

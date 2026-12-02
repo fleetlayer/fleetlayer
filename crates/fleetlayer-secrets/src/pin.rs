@@ -179,8 +179,13 @@ pub fn check(
     {
         retire(&mut entry);
         entry.source = Some(t.to_string());
-        // A fresh start for the version: a stolen key may have sent one far ahead.
-        entry.version = 0;
+        // The mark stays (the new key's real bundles are newer than the old one's last, and older copies mustn't
+        // replay), unless it's impossibly far ahead of this machine's clock: then a stolen key put it there (before
+        // such versions were refused), and it starts again.
+        let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+        if entry.version > now + MAX_AHEAD_MS {
+            entry.version = 0;
+        }
     }
     if let Some(k) = signer.filter(|k| entry.retired.iter().any(|r| r == *k)) {
         return Err(format!(
@@ -219,7 +224,8 @@ pub fn check(
         ));
     }
     let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
-    if version > now + MAX_AHEAD_MS && version > 1_000_000_000_000 {
+    // Signed sources date their versions (milliseconds since 1970); an unsigned source's may be a counter.
+    if version > now + MAX_AHEAD_MS && (signer.is_some() || version > 1_000_000_000_000) {
         return Err(format!(
             "{bundle} version {version} is dated more than ten minutes ahead of this machine's clock: refused (a \
              version that far ahead would hold back every real one)"
@@ -292,6 +298,22 @@ pub fn check(
         write(pin_file, &pins)?;
     }
     Ok(change)
+}
+
+/// Why `key` (a plugin's `key:`) isn't the one deciding `bundle` here, or None: it names a key this machine moved away
+/// from (after a rotation, or another `key:`). Such a `key:` is ignored; going back to that key means removing the
+/// pin file by hand, since `unpin` keeps the keys a pin moved away from.
+pub fn retired_key(pin_file: &Path, bundle: &str, key: &str) -> Result<Option<String>, String> {
+    let _held = lock(pin_file)?;
+    let pins = read(pin_file)?;
+    let Some(e) = pins.get(bundle) else { return Ok(None) };
+    Ok(e.retired.iter().any(|r| r == key).then(|| {
+        format!(
+            "`key:` names {key}, which {bundle} moved away from on this machine, so it's ignored: the pin is {}. Set \
+             `key:` to that, or remove it",
+            e.source.as_deref().unwrap_or("none")
+        )
+    }))
 }
 
 /// The source `bundle` is pinned to in `pin_file` (a node, or `ed25519:<key>`), if any. Read only: for a bundle that
@@ -449,9 +471,33 @@ mod tests {
         let t = BundleKey::load_or_create(&d.path().join("thief-next")).unwrap().id();
         let replay = Rules { key: Some(&k3), rotation: Some((&k, &t)), ..Default::default() };
         assert!(c(&pin, "t", "thief", Some(&t), now + 6 * 60_000, replay).is_err(), "a thief's statement after revoke");
-        // The new key's bundle, at the real clock, goes through: the mark was reset when the config moved the pin.
-        assert!(c(&pin, "t", "hub", Some(&k3), now, after).is_ok());
+        // The new key's bundle goes through once past what the thief sent (at most ten minutes ahead).
+        assert!(c(&pin, "t", "hub", Some(&k3), now + 6 * 60_000, after).is_ok());
         assert_eq!(pinned(&pin, "t").unwrap().as_deref(), Some(k3.as_str()));
+    }
+
+    /// Moving the pin by config keeps the version mark (an old copy of the new key's bundle can't replay), and
+    /// resets one impossibly far ahead (a stolen key's, from before such versions were refused); a signed version far ahead of the clock is refused whatever its
+    /// size; a `key:` naming a retired key is ignored, and said.
+    #[test]
+    fn versions_and_a_retired_key_after_config_moves_the_pin() {
+        let d = tempfile::tempdir().unwrap();
+        let pin = d.path().join("sources.json");
+        let now = jiff::Timestamp::now().as_millisecond() as u64;
+        let (k, k3) = ("ed25519:AAAA", "ed25519:CCCC");
+        assert!(c(&pin, "t", "hub", Some(k), now - 10_000, key(k)).is_ok());
+        assert!(c(&pin, "t", "hub", Some(k3), now - 20_000, key(k3)).unwrap_err().contains("older than"), "no replay");
+        assert!(c(&pin, "t", "hub", Some(k3), now - 5_000, key(k3)).is_ok());
+        assert!(c(&pin, "t", "hub", Some(k3), now + 3_600_000, key(k3)).unwrap_err().contains("ahead of this machine"));
+        assert!(c(&pin, "u", "hub", None, 7, none()).is_ok(), "an unsigned source's counter");
+        // `key:` still naming the key moved away from: ignored, and said.
+        assert!(c(&pin, "t", "hub", Some(k3), now, key(k)).is_ok());
+        let w = retired_key(&pin, "t", k).unwrap().unwrap();
+        assert!(w.contains("ignored") && w.contains(k3), "{w}");
+        assert_eq!(retired_key(&pin, "t", k3).unwrap(), None);
+        // A mark a stolen key put far ahead (a pin file from before the clock check) starts again when `key:` moves.
+        std::fs::write(&pin, format!(r#"{{"p": {{"source": "{k}", "version": {}}}}}"#, u64::MAX - 1)).unwrap();
+        assert!(c(&pin, "p", "hub", Some(k3), now, key(k3)).is_ok());
     }
 
     /// The pin file fails closed (review M2): one that can't be parsed refuses, and isn't overwritten.
