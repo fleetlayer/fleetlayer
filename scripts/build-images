@@ -1,19 +1,28 @@
 #!/usr/bin/env bash
-# Builds and pushes a commit's images on the build host, in the background there:
-#   <registry>/fleetlayer/control:<sha>   (deploy/Dockerfile)
+# Builds and pushes a commit's images on the build host:
+#   <registry>/fleetlayer/control:<sha>   (deploy/Dockerfile.prebuilt around the fleetlayer-control binary)
 #   <registry>/fleetlayer/node-bin:<sha>  (the Linux fleetlayer, fleetlayer-node and plugin binaries, and the release's
 #                                          skills in /skills: put that folder beside the binaries, FROM scratch)
 # Progress: /opt/code/fleetlayer/images/<sha>.log on the build host; <sha>.status there says "done 0" when both are
-# pushed (anything else is a failure).
+# pushed (anything else is a failure, and <sha>.why says why: the compiler's error lines, or the signal that killed it).
 #
 #   scripts/build-images [--wait] [<commit>]    defaults to HEAD; the commit must be committed
+#
+# Every Rust build runs in one container with a memory cap (12G, -j 4), never inside BuildKit, which has none.
 #
 # The build host comes from .dev-host or $FLEETLAYER_DEV_HOST, the registry from .registry or $FLEETLAYER_REGISTRY, and
 # the Docker config holding the registry login (on the build host) from .docker-config or $FLEETLAYER_DOCKER_CONFIG
 # (default: Docker's own).
+#
+# The build slot (as scripts/on-dev takes one) is held by a waiter: `fleetlayer-dev-slot run` starts it once the slot
+# is granted and releases the slot when it ends, however it ends. The waiter starts the build and returns as soon as the
+# status file appears (success or failure), or after two hours. A waiter that dies frees the slot within seconds. Without
+# --wait the waiter runs in the background and this returns at once.
 set -euo pipefail
 dir=$(git rev-parse --show-toplevel)
-host=${FLEETLAYER_DEV_HOST:-$(grep -v '^[[:space:]]*\(#\|$\)' "$dir/.dev-host" 2>/dev/null | head -1 || true)}
+self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+# The first host line (a `pool <name>` line names the lease pool scripts/on-dev uses, not a host).
+host=${FLEETLAYER_DEV_HOST:-$(grep -v '^[[:space:]]*\(#\|$\|pool[[:space:]]\)' "$dir/.dev-host" 2>/dev/null | head -1 || true)}
 read -r host slot_name _ <<<"$host"
 # Its build-slot name (the second word of its .dev-host line), as on-dev passes it: the helper takes that kind of slot.
 export FLEETLAYER_DEV_SLOT_RESOURCE=${FLEETLAYER_DEV_SLOT_RESOURCE:-${slot_name:-}}
@@ -21,58 +30,81 @@ registry=${FLEETLAYER_REGISTRY:-$(cat "$dir/.registry" 2>/dev/null || true)}
 docker_config=${FLEETLAYER_DOCKER_CONFIG:-$(cat "$dir/.docker-config" 2>/dev/null || true)}
 push_env=${docker_config:+DOCKER_CONFIG=$docker_config }
 [ -n "$host" ] && [ -n "$registry" ] || { echo "scripts/build-images: set the build host and the registry (see the top of this file)" >&2; exit 2; }
+root=/opt/code/fleetlayer/images
+# SSH that never waits on a prompt or a dead connection.
+ssh_q() { ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$@"; }
+
+# The waiter, run inside the slot: start the build, then wait for its status file and say how it ended.
+if [ "${1:-}" = --in-slot ]; then
+  sha=$2 full=$3
+  src="$root/src-$sha-$$"
+  # A source folder of the build's own (two builds at once never overwrite each other's source), removed when it ends.
+  # Cargo's target folder is shared, so builds keep their compile cache; cargo locks it, so two builds take turns.
+  git -C "$dir" archive "$sha" | ssh_q "$host" "if [ -d $root/src/target ] && [ ! -e $root/target ]; then mv $root/src/target $root/target; fi; mkdir -p $root/target $src && tar -x -m -C $src" 2>&1 | grep -v setlocale || true
+  bins="fleetlayer-control fleetlayer fleetlayer-node fleetlayer-herdr fleetlayer-rex fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-summaries fleetlayer-file-sync fleetlayer-claude-auth-manager fleetlayer-claude-accounts fleetlayer-pages fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-presence fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-gateway fleetlayer-slack fleetlayer-approve-mac"
+  pkgs="-p fleetlayer-control -p fleetlayer-cli -p fleetlayer-node -p fleetlayer-herdr -p fleetlayer-rex -p fleetlayer-tmux -p fleetlayer-claude-code -p fleetlayer-harness -p fleetlayer-summaries -p fleetlayer-file-sync -p fleetlayer-claude-auth-manager -p fleetlayer-accounts -p fleetlayer-pages -p fleetlayer-signin -p fleetlayer-shared-folders -p fleetlayer-scheduler -p fleetlayer-leases -p fleetlayer-presence -p fleetlayer-capacity -p fleetlayer-spend -p fleetlayer-cookies -p fleetlayer-1password -p fleetlayer-egress -p fleetlayer-herdr-fleet -p fleetlayer-dashboard -p fleetlayer-gateway -p fleetlayer-slack -p fleetlayer-approve-mac"
+  ssh_q "$host" "SHA=$sha FULL=$full SRC=$src R=$registry/fleetlayer ROOT=$root PUSH='$push_env' BINS='$bins' PKGS='$pkgs' bash -s" > /dev/null 2>&1 <<'REMOTE'
+cd $SRC
+rm -f $ROOT/$SHA.status $ROOT/$SHA.why
+nohup sh -c "
+docker run --rm --memory 12g --memory-swap 12g -e FLEETLAYER_COMMIT=$FULL -v $SRC:/src -v $ROOT/target:/src/target -v fleetlayer-cargo-registry:/usr/local/cargo/registry -w /src rust:1.99.1-bookworm sh -c 'cargo build --release --locked -j 4 $PKGS && cargo build --release --locked -j 4 --manifest-path plugins/matrix/Cargo.toml --target-dir target && rm -rf dist && mkdir dist && cd target/release && cp fleetlayer-matrix $BINS ../../dist/ && cd ../.. && bash scripts/collect-skills dist/skills' > $ROOT/$SHA.log 2>&1 &&
+mkdir -p dist/control && cp dist/fleetlayer-control dist/control/ &&
+DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile.prebuilt -t $R/control:$SHA dist/control >> $ROOT/$SHA.log 2>&1 &&
+docker run --rm $R/control:$SHA --help > /dev/null 2>&1 &&
+$PUSH docker push $R/control:$SHA >> $ROOT/$SHA.log 2>&1 &&
+rm dist/fleetlayer-control && rm -rf dist/control &&
+cd dist && printf 'FROM scratch\nCOPY fleetlayer-matrix $BINS /\nCOPY skills /skills\n' | sed 's/fleetlayer-control //' > Dockerfile.node-bin &&
+DOCKER_BUILDKIT=1 docker build --platform linux/amd64 -f Dockerfile.node-bin -t $R/node-bin:$SHA . >> $ROOT/$SHA.log 2>&1 &&
+$PUSH docker push $R/node-bin:$SHA >> $ROOT/$SHA.log 2>&1
+rc=\$?
+# Why it failed, said plainly: the compiler's own error lines, or the signal that stopped it (the out-of-memory killer).
+if [ \$rc -ne 0 ]; then
+  { grep -m 8 -E '^error(\[E[0-9]+\])?:|^ *--> ' $ROOT/$SHA.log;
+    grep -m 3 -E 'signal: [0-9]+|SIGKILL|exit (code|status): 137|Killed|out of memory|OOMKilled' $ROOT/$SHA.log;
+    [ \$rc -ge 128 ] && echo \"stopped by signal \$((rc - 128))\"; } > $ROOT/$SHA.why 2>/dev/null
+  [ -s $ROOT/$SHA.why ] || tail -n 5 $ROOT/$SHA.log > $ROOT/$SHA.why
+fi
+echo done \$rc > $ROOT/$SHA.status; cd $ROOT && rm -rf $SRC" < /dev/null > /dev/null 2>&1 &
+REMOTE
+  echo "Building $sha on $host: $root/$sha.status says done 0 when control and node-bin are pushed."
+  # Two hours at most; every check has its own timeouts, so a dead connection can't hold the slot.
+  for _ in $(seq 1 360); do
+    status=$(ssh_q "$host" "cat $root/$sha.status 2>/dev/null" 2>/dev/null | grep -v setlocale || true)
+    if [ -n "$status" ]; then
+      echo "$status"
+      [ "$status" = "done 0" ] && exit 0
+      echo "build-images $sha failed. Why (from $root/$sha.log on $host):" >&2
+      ssh_q "$host" "cat $root/$sha.why 2>/dev/null" 2>/dev/null | grep -v setlocale >&2 || true
+      exit 1
+    fi
+    sleep 20
+  done
+  echo "build-images $sha: no status after two hours; the slot is released, check $root/$sha.log on $host" >&2
+  exit 1
+fi
+
 wait=
 if [ "${1:-}" = --wait ]; then wait=1; shift; fi
 sha=$(git rev-parse --short=7 "${1:-HEAD}")
 # The whole commit, built into every binary (`--version`, the node's hello, /version).
 full=$(git rev-parse "${1:-HEAD}")
-root=/opt/code/fleetlayer/images
-# A build slot, as scripts/on-dev takes (its helper from $FLEETLAYER_DEV_SLOT, .dev-slot or fleetlayer-dev-slot on
-# PATH). The build runs in the background on the host, so the slot is tied to a stand-in process that a watcher stops
-# once the host writes the status file (or after two hours), which releases it.
+# A build slot, as scripts/on-dev takes (its helper from $FLEETLAYER_DEV_SLOT, .dev-slot or fleetlayer-dev-slot on PATH).
 slot=${FLEETLAYER_DEV_SLOT:-}
 [ -z "$slot" ] && [ -f "$dir/.dev-slot" ] && slot=$(cat "$dir/.dev-slot")
 [ -z "$slot" ] && slot=$(command -v fleetlayer-dev-slot || true)
 case $slot in "" | /*) ;; none) slot= ;; *) [ -x "$dir/$slot" ] && slot="$dir/$slot" ;; esac
-slot_id= anchor=
-if [ -n "$slot" ]; then
-  sleep 7200 < /dev/null > /dev/null 2>&1 &
-  anchor=$!
-  slot_id=$(FLEETLAYER_LEASE_PID=$anchor "$slot" acquire "fleetlayer build-images $sha") || {
-    echo "build-images: couldn't take a build slot (the helper's error is above), so not building. Run it again once the helper works, or set FLEETLAYER_DEV_SLOT=none to build without a slot on purpose." >&2
-    kill "$anchor" 2> /dev/null || true
-    exit 75
-  }
+if [ -n "$slot" ] && ! "$slot" can-run; then
+  echo "build-images: the build-slot helper ($slot) can't hold a slot for a command here (it needs \`fleetlayer lease run\`), so not building. Update Fleetlayer, or set FLEETLAYER_DEV_SLOT=none to build without a slot on purpose." >&2
+  exit 75
 fi
-# A source folder of the build's own (two builds at once, the deployer's and a release, never overwrite each other's
-# source), removed when it ends. Cargo's target folder is shared, so builds keep their compile cache: cargo locks it,
-# so two builds at once take turns rather than mix. (The target that used to live in src/ moves there once.)
-src="$root/src-$sha-$$"
-git archive "$sha" | ssh "$host" "if [ -d $root/src/target ] && [ ! -e $root/target ]; then mv $root/src/target $root/target; fi; mkdir -p $root/target $src && tar -x -m -C $src" 2>&1 | grep -v setlocale || true
-ssh "$host" "SHA=$sha FULL=$full SRC=$src R=$registry/fleetlayer ROOT=$root PUSH='$push_env' bash -s" > /dev/null 2>&1 <<'REMOTE' &
-cd $SRC
-rm -f $ROOT/$SHA.status
-nohup sh -c "
-DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile --build-arg FLEETLAYER_COMMIT=$FULL -t $R/control:$SHA . > $ROOT/$SHA.log 2>&1 &&
-docker run --rm $R/control:$SHA --help > /dev/null 2>&1 &&
-$PUSH docker push $R/control:$SHA >> $ROOT/$SHA.log 2>&1 &&
-docker run --rm --memory 12g --memory-swap 12g -e FLEETLAYER_COMMIT=$FULL -v $SRC:/src -v $ROOT/target:/src/target -v fleetlayer-cargo-registry:/usr/local/cargo/registry -w /src rust:1.99.1-bookworm sh -c 'cargo build --release --locked -j 4 -p fleetlayer-cli -p fleetlayer-node -p fleetlayer-herdr -p fleetlayer-rex -p fleetlayer-tmux -p fleetlayer-claude-code -p fleetlayer-harness -p fleetlayer-summaries -p fleetlayer-file-sync -p fleetlayer-claude-auth-manager -p fleetlayer-accounts -p fleetlayer-pages -p fleetlayer-signin -p fleetlayer-shared-folders -p fleetlayer-scheduler -p fleetlayer-leases -p fleetlayer-presence -p fleetlayer-capacity -p fleetlayer-spend -p fleetlayer-cookies -p fleetlayer-1password -p fleetlayer-egress -p fleetlayer-herdr-fleet -p fleetlayer-dashboard -p fleetlayer-gateway -p fleetlayer-slack -p fleetlayer-approve-mac && cargo build --release --locked -j 4 --manifest-path plugins/matrix/Cargo.toml --target-dir target && rm -rf dist && mkdir dist && cp target/release/fleetlayer-matrix target/release/fleetlayer target/release/fleetlayer-node target/release/fleetlayer-herdr target/release/fleetlayer-rex target/release/fleetlayer-tmux target/release/fleetlayer-claude-code target/release/fleetlayer-harness target/release/fleetlayer-summaries target/release/fleetlayer-file-sync target/release/fleetlayer-claude-auth-manager target/release/fleetlayer-claude-accounts target/release/fleetlayer-pages target/release/fleetlayer-signin target/release/fleetlayer-shared-folders target/release/fleetlayer-scheduler target/release/fleetlayer-leases target/release/fleetlayer-presence target/release/fleetlayer-capacity target/release/fleetlayer-spend target/release/fleetlayer-cookies target/release/fleetlayer-1password target/release/fleetlayer-egress target/release/fleetlayer-herdr-fleet target/release/fleetlayer-dashboard target/release/fleetlayer-gateway target/release/fleetlayer-slack target/release/fleetlayer-approve-mac dist/ && bash scripts/collect-skills dist/skills' >> $ROOT/$SHA.log 2>&1 &&
-cd dist && printf 'FROM scratch\nCOPY fleetlayer fleetlayer-matrix fleetlayer-node fleetlayer-herdr fleetlayer-rex fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-summaries fleetlayer-file-sync fleetlayer-claude-auth-manager fleetlayer-claude-accounts fleetlayer-pages fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-presence fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-gateway fleetlayer-slack fleetlayer-approve-mac /\nCOPY skills /skills\n' > Dockerfile.node-bin &&
-DOCKER_BUILDKIT=1 docker build --platform linux/amd64 -f Dockerfile.node-bin -t $R/node-bin:$SHA . >> $ROOT/$SHA.log 2>&1 &&
-$PUSH docker push $R/node-bin:$SHA >> $ROOT/$SHA.log 2>&1
-echo done \$? > $ROOT/$SHA.status; cd $ROOT && rm -rf $SRC" < /dev/null > /dev/null 2>&1 &
-REMOTE
-sleep 5
-if [ -n "$slot_id" ]; then
-  nohup sh -c "i=0; while [ \$i -lt 360 ] && ! ssh '$host' 'test -s $root/$sha.status' > /dev/null 2>&1; do i=\$((i+1)); sleep 20; done; '$slot' release '$slot_id' > /dev/null 2>&1; kill $anchor 2> /dev/null" < /dev/null > /dev/null 2>&1 &
-  echo "Holding build slot $slot_id until the build finishes."
+waiter=("$self" --in-slot "$sha" "$full")
+[ -n "$slot" ] && waiter=("$slot" run "fleetlayer build-images $sha" -- "${waiter[@]}")
+if [ -n "$wait" ]; then
+  exec "${waiter[@]}"
 fi
-echo "Building $sha on $host: $root/$sha.status says done 0 when control and node-bin are pushed."
-[ -n "$wait" ] || exit 0
-for _ in $(seq 1 90); do
-  status=$(ssh "$host" "cat $root/$sha.status 2>/dev/null" 2>/dev/null | grep -v setlocale || true)
-  if [ -n "$status" ]; then echo "$status"; [ "$status" = "done 0" ] && exit 0; exit 1; fi
-  sleep 20
-done
-echo "still building after 30 minutes" >&2
-exit 1
+# In the background, out of this shell's session: it outlives this command and holds the slot until the build ends.
+log="${TMPDIR:-/tmp}/build-images-$sha.log"
+detach=(nohup)
+command -v setsid > /dev/null && detach=(nohup setsid)
+"${detach[@]}" "${waiter[@]}" < /dev/null > "$log" 2>&1 &
+echo "Building $sha in the background (waiting for a slot first if they're taken): $log, and $root/$sha.status on $host."

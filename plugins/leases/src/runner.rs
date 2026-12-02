@@ -553,12 +553,14 @@ impl Authority {
                 }
                 Some(after) => {
                     // A kind seen for the first time counts from now: idle time starts when the authority does.
+                    // A kind marked down isn't idle (nobody can use it, so there's nothing to pause): its clock
+                    // starts again when it's marked up, and nothing trips or clears while it's down.
                     let last = *engine.state.busy_at.entry(k.name.clone()).or_insert(now);
-                    let last = if busy { now } else { last };
+                    let last = if busy || down { now } else { last };
                     engine.state.busy_at.insert(k.name.clone(), last);
                     let idle_for = now.duration_since(last);
                     let tripped = !busy && idle_for >= after;
-                    if tripped != engine.state.idled.contains(&k.name) {
+                    if !down && tripped != engine.state.idled.contains(&k.name) {
                         let summary = if tripped {
                             engine.state.idled.insert(k.name.clone());
                             format!(
@@ -1102,7 +1104,13 @@ impl Authority {
 
     /// Mark a kind down (it starts nothing: its machine is paused) or up again, if the access policy lets the caller
     /// write `service:leases/kind/<kind>`. Held leases run on either way.
-    async fn set_down(self: &Arc<Self>, caller: &str, kind: &str, down: bool, reason: &str) -> Result<Value, String> {
+    pub(crate) async fn set_down(
+        self: &Arc<Self>,
+        caller: &str,
+        kind: &str,
+        down: bool,
+        reason: &str,
+    ) -> Result<Value, String> {
         let settings = self.settings.lock().await.clone();
         if !settings.kinds.contains_key(kind) {
             return Err(format!("no kind of lease is called '{kind}'"));
@@ -1113,8 +1121,21 @@ impl Authority {
         }
         let target = format!("service:leases/kind/{kind}");
         let why = if down { format!("mark {kind} down: {reason}") } else { format!("mark {kind} up") };
-        match self.node.access(caller, &target, &why, false).await {
+        // A caller on another node is only looked up (peek): the control plane files approval requests only for its
+        // own node's agents, and refuses this node's asking about another's otherwise. An allow is enough; a rule that
+        // needs the person's approval can't be asked from here.
+        let node_of = |who: &str| who.rsplit_once('@').map(|(_, n)| n.to_string());
+        let remote = node_of(caller) != node_of(&self.me);
+        match self.node.access(caller, &target, &why, remote).await {
             Ok(d) if d.allowed => {}
+            Ok(d) if remote && !matches!(decided(&d), Decided::Refused) => {
+                return Err(format!(
+                    "refused: write on {target} needs the person's approval, and this authority can't ask for it for \
+                     a caller on another node: ask the person to allow it in the access policy, or mark it from a \
+                     session on {}",
+                    node_of(&self.me).unwrap_or_default()
+                ));
+            }
             Ok(d) => {
                 return Err(match decided(&d) {
                     Decided::Pending(request) => format!(
@@ -1143,8 +1164,28 @@ impl Authority {
                 return Ok(json!({"kind": kind, "down": false, "changed": false}));
             }
             tracing::info!(kind, down, by = caller, "{why}");
+            // Every mark is an event on the kind's signals channel, so the control plane records it whichever node
+            // made it (a look at the policy leaves no audit entry of its own) and the owner can subscribe.
+            let event = if down { "lease.kind_down" } else { "lease.kind_up" };
+            let epoch = engine.state.epoch.clone();
+            engine.state.outbox.push_back(Event {
+                channel: settings.kinds[kind].signals.clone(),
+                kind: event.into(),
+                subject: Some(kind.to_string()),
+                at: now,
+                dedupe_key: Some(format!("lease:{}:{}:{kind}:{event}:{}", self.me, epoch, now.as_millisecond())),
+                summary: if down {
+                    format!("{kind} marked down by {caller}: {reason}")
+                } else {
+                    format!("{kind} marked up by {caller}")
+                },
+                body: json!({"kind": kind, "down": down, "by": caller, "reason": if down { Some(reason) } else { None },
+                             "peek": remote, "authority": self.me}),
+            });
             self.save(&mut engine).await;
         }
+        let me = self.clone();
+        tokio::spawn(async move { me.flush().await });
         // Up again: waiting leases may start now, not at the next round.
         let me = self.clone();
         tokio::spawn(async move { me.round().await });

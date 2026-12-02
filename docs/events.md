@@ -246,7 +246,8 @@ repeated in between:
 |---|---|---|---|
 | `capacity.watch` | the [capacity plugin](plugins/capacity.md#watches-an-event-when-a-figure-stays-past-a-threshold) | `<machine>/<watch>` | a figure stayed past a watch's threshold for its `for` (`state: tripped`), or came back for its `clear_after` (`cleared`) |
 | `lease.queue` | the [leases authority](plugins/leases.md#signals-for-the-session-that-owns-a-kinds-machine) | the kind | someone has waited `alert_wait_after` for a slot (`tripped`; a pool's wait counts from when the kind could take it, and `down: true` when the kind is marked down), and then no one has (`cleared`) |
-| `lease.idle` | the leases authority | the kind | nobody has held, waited for or asked for a slot for `idle_after` (`tripped`), and then someone does (`cleared`) |
+| `lease.idle` | the leases authority | the kind | nobody has held, waited for or asked for a slot for `idle_after` (`tripped`), and then someone does (`cleared`); never while the kind is marked down, whose idle time starts when it's marked up |
+| `lease.kind_down`, `lease.kind_up` | the leases authority | the kind | someone marked the kind down or up (`fleetlayer lease kind`): `{kind, down, by, reason, peek, authority}`, where `peek` says the policy was only looked at (a caller on another node) |
 | `lease.slow`, `lease.ok` | the leases authority | the kind | [real waits pass a kind's `alert`](plugins/leases.md#queue-figures-and-what-more-room-would-cost), and come back under it |
 
 A session that owns a machine subscribes to its subjects, with `--start` if it should be brought back for them:

@@ -15,6 +15,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp target/release/fleetlayer-control /fleetlayer-control \
     && /fleetlayer-control --version
 
+# The image itself: keep it alike with deploy/Dockerfile.prebuilt (scripts/build-images builds the binary first).
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /fleetlayer-control /usr/local/bin/fleetlayer-control
 USER 65532:65532

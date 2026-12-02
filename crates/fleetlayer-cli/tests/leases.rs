@@ -1,0 +1,245 @@
+//! Leases end to end (sc-8800): a real control plane and a node running the leases authority, as background processes.
+//! A waiter killed outright leaves the line within seconds; a waiter keeps its place while the authority's node
+//! restarts; a holder killed outright releases its lease, and the waiter gets it.
+//!
+//! The other programs come from the same build: `cargo build --workspace --bins` before the tests (CI does).
+
+#![cfg(unix)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+fn bin_dir() -> PathBuf {
+    common::bin_dir(&["fleetlayer-control", "fleetlayer-node", "fleetlayer-leases"])
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < until {
+        if f() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+struct Machine {
+    home: PathBuf,
+    instance: String,
+}
+
+impl Machine {
+    fn new(root: &Path, name: &str) -> Machine {
+        let home = root.join(name);
+        std::fs::create_dir_all(&home).unwrap();
+        Machine { home, instance: format!("leases-{name}") }
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let dir = bin_dir();
+        let mut c = Command::new(dir.join(program));
+        c.env("HOME", &self.home)
+            .env("FLEETLAYER_INSTANCE", &self.instance)
+            .env("FLEETLAYER_MOVE_SERVICES", "process")
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("FLEETLAYER_CONFIG")
+            .env_remove("FLEETLAYER_SOCKET")
+            .env_remove("FLEETLAYER_WHY")
+            .env_remove("FLEETLAYER_PERSON")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("FLEETLAYER_SESSION_ADDRESS")
+            .env_remove("HERDR_PANE_ID")
+            .current_dir(&self.home);
+        c
+    }
+
+    fn fleetlayer(&self, args: &[&str]) -> Output {
+        self.command("fleetlayer").args(args).output().unwrap()
+    }
+
+    fn control_cli(&self, args: &[&str]) -> Output {
+        self.command("fleetlayer-control")
+            .arg("--config")
+            .arg(self.home.join(".config/fleetlayer/control.yaml"))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let p = self.home.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// Start or stop a service. A stop never panics: it runs in `Drop`, where a panic while the test is already
+    /// failing aborts the whole run ("panic in a destructor during cleanup") and hides the test's own message.
+    fn service(&self, verb: &str, component: &str) {
+        let out = self.command("fleetlayer").args(["move-receive", "service", verb, component]).output();
+        if verb == "start" {
+            let out = out.unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
+    fn linked(&self) -> bool {
+        let out = self.fleetlayer(&["--json", "status"]);
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok_and(|s| s["control"]["connected"] == true)
+    }
+
+    fn control(&self, port: u16) {
+        let h = self.home.display();
+        self.write(".local/state/fleetlayer/control/admin-token", &"a".repeat(64));
+        self.write(".local/state/fleetlayer/control/audit-key", &"k".repeat(64));
+        self.write(
+            ".config/fleetlayer/control.yaml",
+            &format!(
+                "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
+                free_port()
+            ),
+        );
+    }
+
+    fn node(&self, name: &str, port: u16, token: &str, rest: &str) {
+        let h = self.home.display();
+        self.write(".config/fleetlayer/node-token", token);
+        self.write(
+            ".config/fleetlayer/node.yaml",
+            &format!(
+                "name: {name}\nskills: false\ncontrol:\n  url: \"ws://127.0.0.1:{port}/v1/link\"\n  token_file: {h}/.config/fleetlayer/node-token\n{rest}"
+            ),
+        );
+    }
+}
+
+const NODE: &str = r#"plugins:
+  - name: leases
+    command: fleetlayer-leases
+    grants: [fleet.query, message.send, reading.publish]
+tools:
+  - name: leases
+    command: fleetlayer-leases
+    args: [serve, --caller, "{caller}"]
+    allow: ["*"]
+    check_calls: true
+"#;
+
+struct Fleet {
+    _root: tempfile::TempDir,
+    hub: Machine,
+    children: Vec<std::process::Child>,
+}
+
+impl Drop for Fleet {
+    fn drop(&mut self) {
+        for c in &mut self.children {
+            let _ = c.kill();
+        }
+        self.hub.service("stop", "node");
+        self.hub.service("stop", "control");
+    }
+}
+
+/// The kind's holders and waiters, by reason.
+fn line(m: &Machine) -> Option<(Vec<String>, Vec<String>)> {
+    let o = m.fleetlayer(&["--json", "lease", "list", "--at", "leases@hub"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
+    let k = v["kinds"].as_array()?.iter().find(|k| k["name"] == "build")?.clone();
+    let reasons = |f: &str| -> Vec<String> {
+        k[f].as_array().into_iter().flatten().filter_map(|l| l["reason"].as_str().map(str::to_string)).collect()
+    };
+    Some((reasons("held"), reasons("waiting")))
+}
+
+fn kill9(c: &std::process::Child) {
+    let _ = Command::new("kill").args(["-9", &c.id().to_string()]).status();
+}
+
+#[test]
+fn a_dead_waiter_leaves_the_line_and_a_waiter_keeps_its_place_through_a_restart() {
+    let root = tempfile::Builder::new().prefix("flleases").tempdir().unwrap();
+    let mut f = Fleet { hub: Machine::new(root.path(), "hub"), children: vec![], _root: root };
+    let port = free_port();
+    f.hub.control(port);
+    let o = f.hub.control_cli(&["node", "add", "hub", "--no-owner"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let token = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    f.hub.node("hub", port, &token, NODE);
+    f.hub.write(".config/fleetlayer/leases.yaml", "kinds:\n  build:\n    slots: 1\n    ttl: 1h\n");
+    f.hub.write("policy.yaml", "version: 2\ndefault: allow\nask: []\n");
+    let o = f.hub.control_cli(&["acl", "apply", f.hub.home.join("policy.yaml").to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    f.hub.service("start", "control");
+    f.hub.service("start", "node");
+    wait_until("the node to link", 30, || f.hub.linked());
+    wait_until("the authority to answer", 60, || line(&f.hub).is_some());
+    let run = |m: &Machine, reason: &str, cmd: &[&str]| {
+        let mut args = vec!["lease", "run", "build", "--reason", reason, "--at", "leases@hub", "--"];
+        args.extend_from_slice(cmd);
+        m.command("fleetlayer")
+            .args(&args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+
+    // A holder, and a waiter behind it.
+    // The holder's work says its pid, so the test stops exactly that process at the end.
+    let work_pid = f.hub.home.join("work.pid");
+    let script = format!("echo $$ > {}; exec sleep 300", work_pid.display());
+    let holder = run(&f.hub, "holder", &["sh", "-c", &script]);
+    wait_until("the holder to hold", 30, || line(&f.hub).is_some_and(|(h, _)| h == ["holder"]));
+    let waiter = run(&f.hub, "dies", &["true"]);
+    wait_until("the waiter to wait", 30, || line(&f.hub).is_some_and(|(_, w)| w == ["dies"]));
+
+    // Killed outright: its request leaves the line within seconds (its keeper withdraws it), not after a grace.
+    let started = Instant::now();
+    kill9(&waiter);
+    f.children.push(waiter);
+    wait_until("the dead waiter to leave the line", 15, || line(&f.hub).is_some_and(|(_, w)| w.is_empty()));
+    assert!(started.elapsed() < Duration::from_secs(15));
+
+    // A waiter keeps its place while the authority's node restarts.
+    let mut keeps = run(&f.hub, "keeps", &["true"]);
+    wait_until("the second waiter to wait", 30, || line(&f.hub).is_some_and(|(_, w)| w == ["keeps"]));
+    f.hub.service("stop", "node");
+    f.hub.service("start", "node");
+    wait_until("the node to link again", 60, || f.hub.linked());
+    wait_until("the authority to answer again", 60, || line(&f.hub).is_some());
+    assert_eq!(line(&f.hub).map(|(_, w)| w), Some(vec!["keeps".to_string()]), "still in line");
+
+    // The holder killed outright: its keeper releases the lease, and the waiter gets it and runs.
+    kill9(&holder);
+    f.children.push(holder);
+    let until = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(s) = keeps.try_wait().unwrap() {
+            break Some(s);
+        }
+        if Instant::now() > until {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let status = status.unwrap_or_else(|| {
+        let _ = keeps.kill();
+        panic!("the waiter didn't get the lease: {:?}", line(&f.hub))
+    });
+    assert!(status.success(), "{status:?}");
+    if let Ok(pid) = std::fs::read_to_string(&work_pid) {
+        let _ = Command::new("kill").arg(pid.trim()).status();
+    }
+}

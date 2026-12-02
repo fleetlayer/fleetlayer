@@ -1,0 +1,15 @@
+# The control plane's image around a fleetlayer-control binary built beforehand (scripts/build-images builds it in a
+# container with a memory cap, beside the node's binaries, instead of inside BuildKit, which has none). The same image
+# as deploy/Dockerfile's last stage: keep the two alike. Build from a folder holding the binary:
+#   docker build -f deploy/Dockerfile.prebuilt -t fleetlayer-control <folder with fleetlayer-control>
+FROM gcr.io/distroless/cc-debian12:nonroot
+COPY fleetlayer-control /usr/local/bin/fleetlayer-control
+USER 65532:65532
+ENV FLEETLAYER_CONTROL_DB=/data/control.db \
+    FLEETLAYER_CONTROL_LISTEN=0.0.0.0:7600 \
+    FLEETLAYER_CONTROL_HOOKS_LISTEN=0.0.0.0:7601
+VOLUME /data
+# The API and node links (private), and webhooks (the only port to expose publicly).
+EXPOSE 7600 7601
+ENTRYPOINT ["/usr/local/bin/fleetlayer-control"]
+CMD ["serve"]

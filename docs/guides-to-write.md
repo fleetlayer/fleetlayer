@@ -1836,3 +1836,9 @@ managers, machines that sleep.
   filled by the operator on the sign-in machine and then by listed admins with a passkey. Seeding it from earlier
   confirmations would have kept the trust the control plane granted, so it starts empty, and `/healthz` says how to
   add the first admin. Lives in docs/guides/openbao.md and docs/plugins/signin.md.
+- **A build that runs in the background must not hold its slot with a stand-in process.** `scripts/build-images` tied
+  its lease to a `sleep 7200` that a watcher killed when the build's status file appeared; when the watcher didn't
+  (an SSH check with no timeouts), the slot stayed held for an hour after the build failed. Now a waiter holds it
+  through `fleetlayer lease run` and ends when the status appears, so its exit, however it happens, frees the slot.
+  The same failure came from a Rust compile inside `docker build` (BuildKit), which has no memory cap: build in a
+  capped `docker run` container and wrap the binary in the image afterwards. Lives in the shared build machines guide.

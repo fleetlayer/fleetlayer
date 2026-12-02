@@ -109,7 +109,8 @@ fleetlayer lease kind up rented-build
 ```
 
 The access policy decides (write on `service:leases/kind/<kind>`); a refusal names the rule, and waiting for the
-person's approval says so: run it again once they've approved. Its `lease.queue` and `lease.idle` events on the
+person's approval says so: run it again once they've approved. From a node other than the authority's it needs an
+allow rule (the refusal says so): ask the person for one. Its `lease.queue` and `lease.idle` events on the
 `capacity` channel (subject the kind) tell you when to bring it back and when it's idle.
 
 Only your own node may release your lease. If the authority can't be found automatically (several nodes share one),

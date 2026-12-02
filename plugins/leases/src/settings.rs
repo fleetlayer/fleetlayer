@@ -206,7 +206,8 @@ pub struct Kind {
     /// bring a paused build box back.
     pub alert_wait_after: Option<SignedDuration>,
     /// `lease.idle`: this long with no holder and no one waiting or asking (tripped), and then someone takes or asks
-    /// for a slot (cleared). The signal that a build box can be paused.
+    /// for a slot (cleared). The signal that a build box can be paused. Never while the kind is marked down: its idle
+    /// time starts when it's marked up.
     pub idle_after: Option<SignedDuration>,
     /// The channel `lease.queue` and `lease.idle` go to (default `capacity`, where `lease.slow` goes).
     pub signals: String,

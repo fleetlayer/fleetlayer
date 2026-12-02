@@ -108,9 +108,19 @@ fn tools() -> Value {
 
 /// Serve MCP on stdio until the caller closes it.
 pub async fn run(socket: PathBuf, caller: String) -> anyhow::Result<()> {
+    serve_on(socket, caller, tokio::io::stdin(), tokio::io::stdout()).await;
+    // The caller is gone: every open call's socket closes with this process, which ends what it kept.
+    std::process::exit(0)
+}
+
+/// Serve MCP on `input` and `output` until the input ends.
+pub async fn serve_on<R, W>(socket: PathBuf, caller: String, input: R, mut out: W)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
-        let mut out = tokio::io::stdout();
         while let Some(line) = rx.recv().await {
             if out.write_all((line + "\n").as_bytes()).await.is_err() || out.flush().await.is_err() {
                 break;
@@ -119,9 +129,19 @@ pub async fn run(socket: PathBuf, caller: String) -> anyhow::Result<()> {
     });
     let socket = Arc::new(socket);
     let caller = Arc::new(caller);
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    // The calls under way, by request ID: a cancellation (the caller's connection ended while the node keeps this
+    // server for it to come back) stops one, which closes its socket and ends what it kept (a wait, a hold).
+    let running: Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::task::AbortHandle>>> = Arc::default();
+    let mut lines = BufReader::new(input).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        if msg["method"] == "notifications/cancelled" {
+            let key = msg["params"]["requestId"].to_string();
+            if let Some(h) = running.lock().unwrap_or_else(|e| e.into_inner()).remove(&key) {
+                h.abort();
+            }
+            continue;
+        }
         let id = msg.get("id").cloned();
         let method = msg["method"].as_str().unwrap_or("").to_string();
         let Some(id) = id.filter(|_| !method.is_empty()) else { continue }; // a notification or a response
@@ -143,7 +163,9 @@ pub async fn run(socket: PathBuf, caller: String) -> anyhow::Result<()> {
             }
             "tools/call" => {
                 let (tx, socket, caller) = (tx.clone(), socket.clone(), caller.clone());
-                tokio::spawn(async move {
+                let key = id.to_string();
+                let (done_key, done_running) = (key.clone(), running.clone());
+                let task = tokio::spawn(async move {
                     let name = msg["params"]["name"].as_str().unwrap_or("").to_string();
                     let args = msg["params"]["arguments"].clone();
                     let token = msg["params"]["_meta"]["progressToken"].clone();
@@ -170,7 +192,9 @@ pub async fn run(socket: PathBuf, caller: String) -> anyhow::Result<()> {
                         Err(e) => json!({"content": [{"type": "text", "text": e.to_string()}], "isError": true}),
                     };
                     let _ = tx.send(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string());
+                    done_running.lock().unwrap_or_else(|e| e.into_inner()).remove(&done_key);
                 });
+                running.lock().unwrap_or_else(|e| e.into_inner()).insert(key, task.abort_handle());
             }
             other => {
                 let err = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("unknown method {other}")}});
@@ -179,7 +203,64 @@ pub async fn run(socket: PathBuf, caller: String) -> anyhow::Result<()> {
         }
     }
     drop(tx);
-    // The caller is gone: every open call's socket closes with this process, which ends what it kept.
+    for (_, h) in running.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        h.abort();
+    }
     writer.abort();
-    std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call the caller cancels (its connection ended while the node keeps this server) stops: its connection to the
+    /// authority closes, which ends what it kept (a wait in line, a hold). Other calls carry on (sc-8800).
+    #[tokio::test]
+    async fn a_cancelled_call_lets_go_of_the_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("authority.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        // The authority: takes each call and never answers; says when a caller's connection closes.
+        let (closed_tx, mut closed_rx) = mpsc::unbounded_channel::<String>();
+        tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = listener.accept().await else { return };
+                let closed_tx = closed_tx.clone();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(s).lines();
+                    let first = lines.next_line().await.ok().flatten().unwrap_or_default();
+                    let op = serde_json::from_str::<Value>(&first)
+                        .map(|v| v["args"]["kind"].to_string())
+                        .unwrap_or_default();
+                    while let Ok(Some(_)) = lines.next_line().await {}
+                    let _ = closed_tx.send(op);
+                });
+            }
+        });
+        let (mut caller_side, server_side) = tokio::io::duplex(1 << 16);
+        let (r, w) = tokio::io::split(server_side);
+        tokio::spawn(serve_on(socket, "ci@agents".into(), r, w));
+        let call = |id: u32, kind: &str| {
+            format!(
+                "{}\n",
+                json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": {"name": "acquire", "arguments": {"kind": kind, "reason": "x", "wait": true}}})
+            )
+        };
+        caller_side.write_all(call(1, "first").as_bytes()).await.unwrap();
+        caller_side.write_all(call(2, "second").as_bytes()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}});
+        caller_side.write_all(format!("{cancel}\n").as_bytes()).await.unwrap();
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(5), closed_rx.recv()).await.unwrap().unwrap();
+        assert_eq!(gone, "\"first\"", "the cancelled call let go");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), closed_rx.recv()).await.is_err(),
+            "the other call still waits"
+        );
+        // The caller leaving ends the rest.
+        drop(caller_side);
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(5), closed_rx.recv()).await.unwrap().unwrap();
+        assert_eq!(gone, "\"second\"");
+    }
 }

@@ -175,10 +175,11 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             let pid = pid.unwrap_or_else(std::os::unix::process::parent_id);
             let args = json!({"kind": kind, "reason": reason, "payload": payload, "wait": wait, "ttl": ttl,
                 "idle": idle, "tie": tie, "pid": pid, "or": or, "requestKey": request_key(), "priority": priority});
-            let v = take(socket, &target, args, wait, as_json).await?;
+            let keeper = (tie == "process").then_some(pid);
+            let (v, kept) = take(socket, &target, args, wait, as_json, keeper).await?;
             let lease = &v["lease"];
             let id = lease["id"].as_u64().ok_or_else(|| anyhow::anyhow!("the authority's answer has no lease: {v}"))?;
-            if lease["tie"]["kind"] == "process" {
+            if lease["tie"]["kind"] == "process" && kept != Some(id) {
                 if tie == "session" {
                     eprintln!(
                         "Note: this node doesn't know your session, so lease #{id} follows this command's parent \
@@ -202,13 +203,15 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             let args = json!({"kind": kind, "reason": reason, "payload": Value::Null, "wait": true, "ttl": ttl,
                 "idle": Value::Null, "tie": "process", "pid": me, "or": or, "requestKey": request_key(),
                 "priority": priority});
-            let v = take(socket, &target, args, true, as_json).await?;
+            let (v, kept) = take(socket, &target, args, true, as_json, Some(me)).await?;
             let lease = &v["lease"];
             let id = lease["id"].as_u64().ok_or_else(|| anyhow::anyhow!("the authority's answer has no lease: {v}"))?;
             if lease["phase"] != "held" {
                 anyhow::bail!("lease #{id} isn't held ({}): nothing was run", lease["phase"].as_str().unwrap_or("?"));
             }
-            keep_in_background(id, me, &target)?;
+            if kept != Some(id) {
+                keep_in_background(id, me, &target)?;
+            }
             // Which lease it holds, so the command knows which member of a pool it got (and so which host).
             let mut env = vec![("FLEETLAYER_LEASE_ID", id.to_string())];
             env.extend(lease["kind"].as_str().map(|k| ("FLEETLAYER_LEASE_KIND", k.to_string())));
@@ -291,13 +294,20 @@ fn request_key() -> String {
 
 /// Ask the authority for a lease (`args` as `acquire` takes them), waiting in line when `wait` says so, and asking
 /// again through restarts. Stopped while in line (Ctrl-C, a kill), it withdraws the request and exits.
+///
+/// With `keeper` (a process-tied request: the process it's tied to), a keeper starts as soon as the request is in
+/// line, in a process group of its own: it withdraws the request within seconds if that process dies while it waits
+/// (a SIGKILL, a crash, a service stopped), and keeps the lease once held. The answer, and the ID it keeps.
 async fn take(
     socket: &Path,
     target: &(String, String),
     args: Value,
     wait: bool,
     as_json: bool,
-) -> anyhow::Result<Value> {
+    keeper: Option<u32>,
+) -> anyhow::Result<(Value, Option<u64>)> {
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
+    let kept_by = kept.clone();
     // One key for this request, kept across the retries below: the authority answers a retry with the same
     // request (in its place in line, or held if it started meanwhile) instead of queueing another.
     let mut in_line = InLine { as_json, said: None };
@@ -314,6 +324,13 @@ async fn take(
             let r = call_following(socket, target, "acquire", args.clone(), |leases| {
                 if let Some(id) = in_line.heard(leases) {
                     *w.lock().unwrap() = Some(id);
+                    let mut k = kept_by.lock().unwrap();
+                    if let Some(pid) = keeper
+                        && *k != Some(id)
+                        && keep_in_background(id, pid, target).is_ok()
+                    {
+                        *k = Some(id);
+                    }
                 }
             })
             .await;
@@ -342,7 +359,8 @@ async fn take(
             std::process::exit(code);
         }
     };
-    Ok(v)
+    let kept = *kept.lock().unwrap();
+    Ok((v, kept))
 }
 
 /// Run `command` to its end and give its exit code: the shell's convention, 128 + the signal, when a signal ended it.
@@ -715,6 +733,8 @@ fn transient(e: &anyhow::Error) -> bool {
     let m = e.to_string();
     [
         "went away",
+        // The authority's plugin restarting mid-wait (its node redeployed): it drops the call before answering.
+        "closed the connection without an answer",
         "can't reach",
         "didn't answer",
         "isn't linked",
@@ -734,11 +754,22 @@ fn transient(e: &anyhow::Error) -> bool {
 }
 
 pub fn alive(pid: u32) -> bool {
-    let Ok(pid) = i32::try_from(pid) else { return false };
-    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) {
+    let Ok(raw) = i32::try_from(pid) else { return false };
+    let exists = match nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), None) {
         Ok(()) => true,
         Err(e) => e == nix::errno::Errno::EPERM,
-    }
+    };
+    exists && !zombie(pid)
+}
+
+/// An exited process its parent hasn't reaped yet: signals still reach it, but it does nothing more, so a lease tied
+/// to it is let go at once rather than when the parent gets round to it. (Linux only: elsewhere, never.)
+fn zombie(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        // The state follows the command name, which is in parentheses and may itself contain them.
+        .and_then(|s| s.rsplit_once(')').map(|(_, rest)| rest.trim_start().starts_with('Z')))
+        .unwrap_or(false)
 }
 
 /// Keep a process-tied lease while `pid` lives: hold it over one connection, reconnecting when that drops; release
@@ -913,6 +944,21 @@ mod tests {
     use super::*;
 
     /// `lease run`'s command: its exit code passes through, a signal's as 128 + the signal, a missing program as 127.
+    /// An exited child nobody has reaped is a zombie: still signalable, but not alive for a lease.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_zombie_isnt_alive() {
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        let pid = c.id();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !zombie(pid) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid), "exited, not yet reaped");
+        c.wait().unwrap();
+        assert!(alive(std::process::id()));
+    }
+
     #[tokio::test]
     async fn a_run_passes_its_commands_exit_code_through() {
         let args = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -948,6 +994,8 @@ mod tests {
         assert!(t("plugin leases isn't running"));
         assert!(t("Connection reset by peer (os error 104)"));
         assert!(t("Broken pipe (os error 32)"));
+        // The authority's plugin dropping a wait as it restarts (sc-8800, seen 2 Dec 2026).
+        assert!(t("leases@agents: the leases authority closed the connection without an answer"));
         assert!(!t("leases@agents: refused by the access policy"));
         assert!(!t("leases@agents: HTTP error: 404 Not Found"));
     }

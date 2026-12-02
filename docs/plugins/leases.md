@@ -184,11 +184,12 @@ of its sessions). On the authority's machine, `fleetlayer-leases release <id>` e
 | Holder | Tied to | Ends when |
 |---|---|---|
 | A session (`acquire` run by an agent) | The session, by its `<tab>@<node>` | The session stops running (after 2 minutes unseen), its node goes offline (after 5 minutes), or a held lease's session stays idle or waits on the person for the idle limit |
-| A script, or `--pid` | A process on the caller's machine | The process exits: a keeper (`fleetlayer lease keep`, started in the background by `acquire`) watches it, holds a connection to the authority while it lives, and releases the lease when it exits. If the keeper itself goes away, the lease ends 2 minutes later |
+| A script, or `--pid` | A process on the caller's machine | The process exits: a keeper (`fleetlayer lease keep`, started in the background by `acquire` as soon as the request is in line) watches it, holds a connection to the authority while it lives, and releases the lease (or withdraws the request from the line) within seconds of it exiting, a `kill -9` included. If the keeper itself goes away, the lease ends 2 minutes later |
 
 If the connection drops while a caller waits with `--wait` (the authority, its node or the control plane
 restarting), `fleetlayer lease acquire --wait` and `lease run` ask again by itself for up to ten minutes, the
-authority's own node restarting included (its plugin not up yet, the connection cut mid-read). Each `acquire` carries a
+authority's own node restarting included (its plugin not up yet, the connection cut mid-read, or the plugin dropping
+the call as it stops). Each `acquire` carries a
 request key it keeps across those tries, and the authority answers a try with the same key (from the same holder, for
 the same kind) with the same request: still in its place in line, or held if it started meanwhile. A request in line
 with nobody waiting on it leaves the line after a minute (a caller that was killed doesn't hold the line up), and it
@@ -196,6 +197,11 @@ survives a restart of the authority for that minute too. Meanwhile, once its cal
 that frees goes to the next caller who's there: the one away keeps its place and is next again when it's back. A request without a key (another client) from a session
 leaves the line as soon as its caller stops waiting, and one from a script after the minute. A keeper cut off from the
 authority longer than its grace takes a new lease for the same process when it can reach it again.
+
+A caller's connection ending is noticed even though the authority's node keeps the tool's server for the caller to
+come back: the node cancels the calls the caller left running (MCP's `notifications/cancelled`), and the server stops
+them, so a wait nobody follows any more doesn't stay attached to its request. (Before, a request whose caller died could
+stay in line until someone released it by hand.)
 
 Every lease also ends at its TTL. A session-tied lease suits work done in the agent's own turns. For a long build in
 the background, tie the lease to the build's process (`--pid`), or keep waiting for it in the foreground: an agent
@@ -331,7 +337,8 @@ kinds:
 - **`lease.idle`** trips once the kind has had no holder and nobody waiting or asking for `idle_after`, and clears
   the moment someone takes or asks for a slot: that is the earliest sign the box is wanted. Body `{kind, state,
   since, idleSecs, waiting, idleAfterSecs, slots}`. Idle time counts from when the authority started, the first
-  time, and is kept across its restarts.
+  time, and is kept across its restarts. A kind marked down is never idle (it's already paused): nothing trips
+  or clears while it's down, and its idle time starts again when it's marked up.
 - One event each way, never repeated, with the kind as the subject, through the same outbox as `lease.started`: a
   node that was unlinked delays one but never loses it. The `lease.kind` reading shows `queueAlert`, `idle` and
   `idleSince`.
@@ -408,10 +415,13 @@ pools:
 ### Down: a kind whose machine is paused
 
 `fleetlayer lease kind down <kind> --reason "paused: idle"` makes a kind start nothing until `fleetlayer lease kind
-up <kind>`; leases it holds run on. Its waiting line stays, so `lease.queue` still tells its owner when someone
+up <kind>`; leases it holds run on. Each mark is published as `lease.kind_down` or `lease.kind_up` on the kind's
+signals channel (`capacity` by default), saying who did it and why. Its waiting line stays, so `lease.queue` still tells its owner when someone
 wants it. `lease list`, the `lease.kind` reading (`down: {since, by, reason}`) and the Capacity page show it. The
 access policy decides who may, as `write` on `service:leases/kind/<kind>`; with Fleetlayer's default rules the person
-is asked once, for 30 days. Let the session that owns the machine do it without asking:
+is asked once, for 30 days. A session on another node than the authority's can't be asked for (the control plane
+files approval requests only through the session's own node), so it needs an allow rule, like this one that lets the
+session that owns the machine do it without asking:
 
 ```yaml
 allow:

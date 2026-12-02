@@ -1449,6 +1449,101 @@ async fn a_kinds_queue_and_idle_signals_trip_once_and_clear() {
     assert_eq!(of(&fake, "lease.queue")[1].body["state"], "cleared");
 }
 
+/// A kind marked down isn't idle: `lease.idle` never trips while it's down (however long nobody has used it), a
+/// tripped one isn't cleared by going down, and its idle clock starts when it's marked up again.
+#[tokio::test]
+async fn a_kind_marked_down_never_trips_idle_and_its_clock_starts_when_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let a = authority(dir.path(), fake.clone()).await;
+    let with = SETTINGS.replace("    idle: 30m\n", "    idle: 30m\n    idle_after: 30m\n");
+    std::fs::write(dir.path().join("leases.yaml"), with).unwrap();
+    a.round().await;
+    let idle = |f: &Fake| -> Vec<fleetlayer_protocol::ext::Event> {
+        f.events.lock().unwrap().iter().filter(|e| e.kind == "lease.idle").cloned().collect()
+    };
+    async fn down(a: &Authority) {
+        let d = crate::engine::Down {
+            since: Timestamp::now() - mins(60),
+            by: "infra@laptop".into(),
+            reason: "gone".into(),
+        };
+        a.engine.lock().await.state.down.insert("build-server".into(), d);
+    }
+    down(&a).await;
+    let now = Timestamp::now();
+    a.engine.lock().await.state.busy_at.insert("build-server".into(), now - mins(55));
+    a.round().await;
+    a.round().await;
+    assert!(idle(&fake).is_empty(), "down for an hour, unused for 55 minutes: not idle");
+
+    // Marked up: the clock starts then, not from the last use before it went down.
+    a.engine.lock().await.state.down.remove("build-server");
+    a.round().await;
+    let since = a.engine.lock().await.state.busy_at["build-server"];
+    assert!(since >= now, "the idle clock restarted while it was down");
+    assert!(idle(&fake).is_empty());
+    a.engine.lock().await.state.busy_at.insert("build-server".into(), Timestamp::now() - mins(31));
+    a.round().await;
+    eventually(|| idle(&fake).len() == 1).await;
+    assert_eq!(idle(&fake)[0].body["state"], "tripped");
+
+    // Idle and then marked down: going down doesn't clear it (nobody came back to use it).
+    down(&a).await;
+    a.round().await;
+    a.round().await;
+    assert_eq!(idle(&fake).len(), 1, "no event while it's down");
+    assert!(a.engine.lock().await.state.idled.contains("build-server"));
+}
+
+/// `lease kind up|down` from a session on another node: the control plane answers this node only a look (peek) about
+/// another node's agent, so that's how it asks. An allow marks it; a rule that would need the person's approval
+/// refuses and says how to get it, without filing anything. A caller on this node still asks for real (and so files).
+#[tokio::test]
+async fn a_caller_on_another_node_marks_a_kind_with_a_look_at_the_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let a = authority(dir.path(), fake.clone()).await;
+    *fake.decisions.lock().unwrap() = vec![decision(true, "allowed by allow[2]")];
+    a.set_down("infra@laptop", "build-server", true, "paused: idle").await.unwrap();
+    assert_eq!(
+        fake.asked.lock().unwrap().last().unwrap(),
+        &("infra@laptop".into(), "service:leases/kind/build-server".into(), true)
+    );
+    assert!(a.engine.lock().await.state.down.contains_key("build-server"));
+    a.set_down("infra@laptop", "build-server", false, "").await.unwrap();
+    assert!(!a.engine.lock().await.state.down.contains_key("build-server"));
+    // Each mark is published on the kind's signals channel, saying who and that a look decided it.
+    let marks = || -> Vec<fleetlayer_protocol::ext::Event> {
+        fake.events.lock().unwrap().iter().filter(|e| e.kind.starts_with("lease.kind_")).cloned().collect()
+    };
+    eventually(|| marks().len() == 2).await;
+    let m = marks();
+    assert_eq!(
+        (m[0].kind.as_str(), m[0].channel.as_str(), m[0].subject.as_deref()),
+        ("lease.kind_down", "capacity", Some("build-server"))
+    );
+    assert_eq!(
+        (m[0].body["by"].as_str(), m[0].body["reason"].as_str(), m[0].body["peek"].as_bool()),
+        (Some("infra@laptop"), Some("paused: idle"), Some(true))
+    );
+    assert_eq!((m[1].kind.as_str(), m[1].body["down"].as_bool()), ("lease.kind_up", Some(false)));
+
+    // Needs approval: refused with the way in, and it stays up.
+    *fake.decisions.lock().unwrap() =
+        vec![AccessDecision { allowed: false, reason: "needs approval".into(), not_asked: true, ..Default::default() }];
+    let e = a.set_down("infra@laptop", "build-server", true, "paused: idle").await.unwrap_err();
+    assert!(e.contains("allow it in the access policy") && e.contains("session on server"), "{e}");
+    assert!(!a.engine.lock().await.state.down.contains_key("build-server"));
+
+    // On this node: a real ask, which may file a request.
+    *fake.decisions.lock().unwrap() = vec![decision(true, "allowed")];
+    a.set_down("ops@server", "build-server", true, "maintenance").await.unwrap();
+    assert!(!fake.asked.lock().unwrap().last().unwrap().2, "not a peek");
+    eventually(|| marks().len() == 3).await;
+    assert_eq!(marks()[2].body["peek"], false);
+}
+
 #[test]
 fn signals_settings_are_checked() {
     let k = settings::parse("kinds:\n  b:\n    slots: 1\n    alert_wait_after: 5m\n    idle_after: 2h\n").unwrap();

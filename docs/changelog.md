@@ -30,6 +30,15 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A waiter that dies leaves the line; a build that fails releases its slot.** A request in line whose process is
+  killed outright is withdrawn within seconds by its keeper (which now starts as soon as it's in line), and a caller's
+  connection ending cancels what it left running in the tool server the node keeps for it, so a request can't be left
+  in line by a dead caller. A wait cut off by the authority's plugin restarting asks again. `scripts/build-images`
+  holds its build slot with a waiter that ends when the build does (success or failure), says why a build failed (the
+  compiler's errors, or the signal that stopped it), and builds every Rust binary in one memory-capped container.
+  A kind marked down no longer trips `lease.idle`; its idle time starts when it's marked up. `lease kind down|up`
+  works from a session on another node that the policy allows (it was refused for asking about another node's agent),
+  and every mark is published as `lease.kind_down` or `lease.kind_up` on the kind's signals channel. ([Leases](plugins/leases.md))
 - **The sign-in service keeps its own list of who vouches for machines.** Confirming a node's workload key, stopping
   trusting one, and approving an OpenBao ask-each-time read need someone on the sign-in service's own list who's also
   an admin of the fleet, so a control plane that's been taken over can't make an attacker one. The operator adds the

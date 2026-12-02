@@ -122,11 +122,14 @@ Agents shouldn't take slots by hand around a build. The build scripts take their
 - [`scripts/on-dev`](../../scripts/on-dev) takes a light slot for `fmt`, `check` and `clippy` and a heavy one for
   `build` and `test`, tied to its own process. It releases the slot when it returns, and a killed `on-dev` releases it
   within seconds.
-- [`scripts/build-images`](../../scripts/build-images) builds in the background on the host, so it ties its slot to a
-  stand-in process that ends when the build writes its status file (or after two hours). Each build unpacks its
-  commit into a source folder of its own (`src-<commit>-<n>`, removed when it ends) and shares one cargo target
-  folder, so two builds at once (a deployer's and a release) never build each other's source, and cargo's lock on the
-  target makes them take turns.
+- [`scripts/build-images`](../../scripts/build-images) holds its slot with a waiter (`fleetlayer-dev-slot run`): the
+  waiter starts the build on the host and ends as soon as the build writes its status file, success or failure (or
+  after two hours), which releases the slot; a waiter that dies releases it within seconds. Every check it makes over
+  SSH has its own timeouts, so a dead connection can't hold the slot. A failed build says why: the compiler's error
+  lines, or the signal that stopped it (`<commit>.why` on the host). All its Rust builds run in one container with a
+  memory cap, never inside BuildKit, which has none. Each build unpacks its commit into a source folder of its own
+  (`src-<commit>-<n>`, removed when it ends) and shares one cargo target folder, so two builds at once (a deployer's
+  and a release) never build each other's source, and cargo's lock on the target makes them take turns.
 
 Both call one **slot helper**, so the leases plugin's details live in one place.
 [`scripts/fleetlayer-dev-slot`](../../scripts/fleetlayer-dev-slot) is that helper: `acquire <reason>` prints a lease

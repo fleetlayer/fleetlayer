@@ -1659,11 +1659,21 @@ async fn run_hold<R, W>(
         let (cr, mut cw) = tokio::io::split(conn);
         let mut conn_lines = BufReader::new(cr).lines();
         let mut init_id: Option<Value> = None;
+        // This connection's requests the server hasn't answered yet: cancelled when the connection ends, so a call
+        // nobody waits for any more (a wait in line, a hold) doesn't run on in the server kept for the caller.
+        let mut unanswered: Vec<Value> = vec![];
         // Both ways, while the connection lasts. True when the server ended.
         let server_ended = loop {
             tokio::select! {
                 l = out.next_line() => match l {
                     Ok(Some(line)) => {
+                        if !unanswered.is_empty()
+                            && let Ok(v) = serde_json::from_str::<Value>(&line)
+                            && v.get("method").is_none()
+                            && let Some(id) = v.get("id")
+                        {
+                            unanswered.retain(|u| u != id);
+                        }
                         if init_answer.is_none()
                             && let Some(id) = &init_id
                             && let Ok(v) = serde_json::from_str::<Value>(&line)
@@ -1691,6 +1701,9 @@ async fn run_hold<R, W>(
                             Some("initialize") => init_id = Some(v["id"].clone()),
                             _ => {}
                         }
+                        if v.get("method").is_some() && let Some(id) = v.get("id").filter(|i| !i.is_null()) {
+                            unanswered.push(id.clone());
+                        }
                         if proc_in.write_all(format!("{line}\n").as_bytes()).await.is_err() || proc_in.flush().await.is_err() {
                             break true;
                         }
@@ -1704,6 +1717,15 @@ async fn run_hold<R, W>(
         if server_ended {
             break;
         }
+        // The caller is gone: what it was still waiting for is cancelled (MCP's notifications/cancelled).
+        for id in unanswered.drain(..) {
+            let note = serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": id, "reason": "the caller's connection ended"}});
+            if proc_in.write_all(format!("{note}\n").as_bytes()).await.is_err() {
+                break;
+            }
+        }
+        let _ = proc_in.flush().await;
         let resumed = match tokio::time::timeout(Duration::from_secs(60), done).await {
             Ok(Ok(Parting::Park(r))) => r,
             _ => break,
@@ -2463,9 +2485,22 @@ mod liveness_tests {
         assert_eq!(reply(&mut client).await["result"]["serverInfo"]["name"], "fake");
         send(&mut client, NAVIGATE).await;
         assert_eq!(reply(&mut client).await["id"], 2);
+        // A call the server hasn't answered when the link drops (a wait in line): cancelled, so it doesn't run on in
+        // the kept server for a caller that's gone (sc-8800). The answered one isn't.
+        send(&mut client, r#"{"jsonrpc":"2.0","id":3,"method":"slow/wait"}"#).await;
         client.send(Message::Binary(Vec::new().into())).await.unwrap();
         tokio::time::timeout(Duration::from_secs(20), first).await.unwrap().unwrap();
         assert!(!std::fs::read_to_string(&log).unwrap().contains("fleetlayer-close-"), "kept, not cleaned up");
+        let mut seen = String::new();
+        for _ in 0..50 {
+            seen = std::fs::read_to_string(&log).unwrap();
+            if seen.contains("notifications/cancelled") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(seen.matches("notifications/cancelled").count(), 1, "{seen}");
+        assert!(seen.contains(r#""requestId":3"#), "{seen}");
 
         // It comes back: the same server, its initialize answered by the hold.
         let kept = node.tool_connections.take_parked("browser", &caller).expect("kept for the caller");
