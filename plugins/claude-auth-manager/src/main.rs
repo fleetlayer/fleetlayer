@@ -40,6 +40,9 @@ use tokio::sync::Mutex;
 
 pub const BUNDLE: &str = "claude-auth-manager/tokens";
 
+/// Why the hub's web page isn't running, when it couldn't start: part of every status this plugin reports.
+static HUB_PROBLEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 enum Role {
@@ -418,6 +421,7 @@ impl Handler for Shared {
                     {
                         let hub = hub.clone();
                         let (peer, name) = (peer.clone(), h.service.clone().unwrap_or_else(|| "claude-hub".into()));
+                        let status_peer = peer.clone();
                         tokio::spawn(async move {
                             let announce = move |bound: std::net::SocketAddr| {
                                 peer.notify(
@@ -432,6 +436,14 @@ impl Handler for Shared {
                             };
                             if let Err(e) = hub::serve(hub, announce).await {
                                 tracing::error!("the hub's web page: {e}");
+                                // Said in the plugin's status at once, and with every status after: "hasn't
+                                // announced its web service" alone doesn't say why.
+                                let problem = format!("the hub's web page can't start: {e}");
+                                *HUB_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(problem.clone());
+                                status_peer.notify(
+                                    ext::method::PLUGIN_STATUS,
+                                    &ext::PluginStatusReport { problem: Some(problem), detail: json!({}) },
+                                );
                             }
                         });
                     }
@@ -985,10 +997,11 @@ async fn health_loop(
         if let Some(p) = &round.problem {
             tracing::warn!("token checks can't run: {p}");
         }
+        let hub_problem = HUB_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone();
         peer.notify(
             ext::method::PLUGIN_STATUS,
             &ext::PluginStatusReport {
-                problem: round.problem,
+                problem: hub_problem.or(round.problem),
                 detail: json!({"claude": claude.bin, "accounts": managed.len(), "checked": history.len()}),
             },
         );

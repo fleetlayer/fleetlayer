@@ -1427,12 +1427,35 @@ async fn security_headers(mut res: Response) -> Response {
 
 /// Serve the web page; `listening` is called with the bound address (the real port when `listen` asked for port 0).
 pub async fn serve(hub: Arc<Hub>, listening: impl FnOnce(SocketAddr)) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(hub.cfg.listen).await?;
+    let listener = bind(hub.cfg.listen, BIND_WAIT).await?;
     let bound = listener.local_addr()?;
     tracing::info!(listen = %bound, "hub web UI listening");
     listening(bound);
     axum::serve(listener, router(hub).into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
+}
+
+/// How long the hub waits for its address to be free: a hub restarted or moved here may start before the process that
+/// had the port has let go of it (sc-8923: a move gave up after 90 s with the hub never announcing its page).
+const BIND_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Listen on `addr`, trying again while it's in use, for up to `wait`.
+pub async fn bind(addr: SocketAddr, wait: std::time::Duration) -> std::io::Result<tokio::net::TcpListener> {
+    let until = tokio::time::Instant::now() + wait;
+    let mut said = false;
+    loop {
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => return Ok(l),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tokio::time::Instant::now() < until => {
+                if !said {
+                    tracing::warn!(%addr, "the hub's address is in use: trying again for {}s", wait.as_secs());
+                    said = true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 async fn healthz(State(hub): Ctx) -> impl IntoResponse {
@@ -1786,6 +1809,23 @@ const PAGE_HTML: &str = include_str!("../web/app.html");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_hub_waits_for_its_address_to_be_free() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = held.local_addr().unwrap();
+        let freed = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            drop(held);
+        });
+        let l = bind(addr, std::time::Duration::from_secs(10)).await.expect("bound once it was free");
+        assert_eq!(l.local_addr().unwrap(), addr);
+        freed.await.unwrap();
+        // Still taken at the end of the wait: the error, not a hang.
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let e = bind(held.local_addr().unwrap(), std::time::Duration::from_millis(600)).await.unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse);
+    }
 
     /// A plan changed since sign-in (an upgrade) replaces the stored tier; nothing changed, or nothing known, leaves
     /// it.

@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fixed: the Claude hub's page stayed down when its port was briefly in use** (a restart or a move starting before
+  the old process let go): it tries again for 30 seconds, and if the port stays taken, the plugin's status says so
+  instead of a move waiting 90 seconds for a page that never announced itself.
 - **Fixed: a node ran out of open files when a session made overlapping calls to a shared tool (leases).** The
   node keeps a tool's server for ten minutes after its caller leaves, for the caller to come back; when two of a
   caller's connections ended close together, one server was kept for good, with three pipes and a process handle
