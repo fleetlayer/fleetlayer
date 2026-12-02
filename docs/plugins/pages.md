@@ -124,6 +124,32 @@ the file's size and modification time), and a mock-up's frame one from its whole
 URL and the browser fetches it instead of showing the copy it already has. Keep writing the files you link as they
 are: the version is added when the page is shown.
 
+## Editing
+
+A Markdown page can be changed from the browser: **Edit** in its bar opens its `index.md` beside a live preview of the
+page (drag the line between them to resize). On a phone, **Source** and **Preview** switch between the two, and Save
+stays at the top. Click a paragraph, picture or table in the preview to jump to it in the source. Paste or drop a
+picture (PNG, JPEG, GIF or WebP, up to 10 MB) and it's saved in the page's `img/` folder, never over a file already
+there, with its link put in where you are. **Save** (or Ctrl-S, ⌘S) writes the page and keeps the version before it in
+its [history](#history); **Cancel** leaves it as it was. Mock-ups (`index.html`) and apps aren't edited here.
+
+**The page's agent stays in the loop.** When you start editing, the agent the page names is told, in the page's chat
+and as you, that you're editing and that it shouldn't change the page meanwhile. When you save, it's told what
+changed (the diff, or for a long one, that it should read the page again); when you leave without saving (Cancel, or
+closing the tab: after two minutes without the editor it counts as left), it's told nothing changed. This needs [chat](#chat)
+set up and you allowed to ask the agent; editing works without it.
+
+**Nothing is lost when two change it at once.** If the page changes on disk while you edit (its agent wrote it,
+another machine synced), a banner says so: **See the change** shows it, and **Merge into my draft** brings it into
+yours. A line you both changed is marked `<<<<<<< yours` … `>>>>>>> the page's`; choose what to keep before saving.
+Saving a page that changed since you started is refused until you merge.
+
+**Who may edit:** the space's owner, and anyone the policy lets `write` on `page:<space>/<folder>`, asked of the control
+plane (and so audited) when they start and each time they save. A share can grant it for one page: tick **Can change
+the page themselves** when [sharing it with someone](#sharing-a-page-with-people). Editing needs a person signed in,
+never the login key. Requests carry a token from the sign-in's cookie and must come from the page itself, as the
+chat's and the Share pane's do.
+
 ## History
 
 Every version of every page is kept, whoever changed it: an agent writing the folder, a sync from another machine, a
@@ -232,7 +258,7 @@ plugins:
       control:
         url: https://control.example
         token_file: /etc/fleetlayer-pages/speak-token    # 0600, readable by this service's user only
-      state_dir: ~/.local/state/fleetlayer/pages             # the default: page chats' history
+      state_dir: ~/.local/state/fleetlayer/pages             # the default: pages' history and chats
 ```
 
 > [!IMPORTANT]
@@ -255,6 +281,8 @@ it with them: they can open that page, its files and its live updates, and nothi
   The pane also shows the page's address to copy and send them: it's the page's own address, and it opens once they
   sign in. Each
   person it's shared with is listed with who shared it and until when, and **Remove** ends it.
+- **Can change the page themselves** lets them [edit](#editing) it too (`write` on that one page), only while the share
+  lasts and while you may change it yourself. Sharing again without it takes it away.
 - **They find it** on the front page, under **Shared with you**. A share opens one page, never the space's list:
   following the space's name at the top of the page shows them "Not here".
 - **The control plane keeps the shares, and decides them.** Sharing is the `share` verb on `page:<space>/<folder>`,

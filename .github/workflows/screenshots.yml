@@ -1,6 +1,7 @@
 name: Screenshots
 
-# The dashboard's main pages, light and dark, wide and phone-sized, sent to VisualCI (visualci.yml). A changed screen
+# The dashboard's main pages and the pages site's (a page, its history, the editor), light and dark, wide and
+# phone-sized, sent to VisualCI (visualci.yml). A changed screen
 # never fails this: the pull request's VisualCI check waits until an agent or a person reviews the change. Runs only
 # when something the dashboard shows can have changed.
 on:
@@ -8,6 +9,7 @@ on:
     branches: [main]
     paths:
       - "plugins/dashboard/**"
+      - "plugins/pages/**"
       - "web/**"
       - "scripts/screenshots/**"
       - "visualci.yml"
@@ -15,6 +17,7 @@ on:
   pull_request:
     paths:
       - "plugins/dashboard/**"
+      - "plugins/pages/**"
       - "web/**"
       - "scripts/screenshots/**"
       - "visualci.yml"
@@ -44,7 +47,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: screenshots
-      - run: cargo build --locked -p fleetlayer-dashboard
+      - run: cargo build --locked -p fleetlayer-dashboard -p fleetlayer-pages
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -65,6 +68,10 @@ jobs:
           target/debug/fleetlayer-dashboard demo --frozen --listen 127.0.0.1:7690 &
           for i in $(seq 1 50); do curl -sf http://127.0.0.1:7690/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/take.mjs http://127.0.0.1:7690 screenshots
+          target/debug/fleetlayer-pages demo --listen 127.0.0.1:7695 2> "$RUNNER_TEMP/pages-demo.log" &
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:7695/healthz >/dev/null && break; sleep 0.2; done
+          vault=$(sed -n 's/.*made-up pages in \(.*\)): .*/\1/p' "$RUNNER_TEMP/pages-demo.log")/vault
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/pages.mjs http://127.0.0.1:7695 screenshots "$vault"
       - name: Send them to VisualCI
         if: always() && env.VISUALCI_TOKEN != ''
         run: |

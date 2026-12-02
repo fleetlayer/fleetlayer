@@ -112,6 +112,11 @@
   };
 
   async function refresh() {
+    // While the page is being edited, a change on disk is the editor's to show (a banner to merge), not a reload.
+    if (document.body.classList.contains("editing")) {
+      document.dispatchEvent(new Event("pages:changed"));
+      return;
+    }
     const res = await fetch(`${location.pathname}?fragment=1`, { credentials: "same-origin", cache: "no-store" });
     if (res.status === 404) {
       setState("off", "This page was removed");
@@ -650,6 +655,7 @@
           </select>
           <button class="btn btn-primary person-share" type="submit">Share</button>
           <label class="check person-chat-row"><input type="checkbox" class="person-chat"> Can ask this page's agent for changes: it acts with your agent's access</label>
+          <label class="check person-edit-row"><input type="checkbox" class="person-edit"> Can change the page themselves</label>
         </form>
         <datalist id="share-people-list"></datalist>
         <ul class="person-list"></ul>
@@ -735,7 +741,7 @@
     }
     function renderPeople() {
       if (!withPeople) return;
-      handle.disabled = personDays.disabled = personShare.disabled = q(".person-chat").disabled = peopleBusy || !people.mayShare;
+      handle.disabled = personDays.disabled = personShare.disabled = q(".person-chat").disabled = q(".person-edit").disabled = peopleBusy || !people.mayShare;
       personDenied.hidden = people.mayShare || !!people.error || people.shares.length > 0;
       personList.replaceChildren(...people.shares.map((s) => {
         const li = el("li", "person-item");
@@ -748,6 +754,7 @@
         if (s.by) bits.push(`by ${s.by}`);
         if (s.until) bits.push(`until ${day(s.until)}`);
         if (s.chat) bits.push("can ask its agent");
+        if (s.edit) bits.push("can change it");
         meta.textContent = bits.join(" · ");
         who.append(name, meta);
         li.append(who);
@@ -865,7 +872,7 @@
       const who = handle.value.trim();
       if (!who) { handle.focus(); return; }
       sent.hidden = true;
-      const body = { with: who, chat: q(".person-chat").checked };
+      const body = { with: who, chat: q(".person-chat").checked, edit: q(".person-edit").checked };
       if (personDays.value) body.days = Number(personDays.value);
       const data = await peopleCall("/people", body);
       if (!data) return;
@@ -925,5 +932,296 @@
         restoreButton.disabled = false;
       }
     });
+  }
+  // ---------------------------------------------------------------- editing a page (sc-8878)
+
+  const editPage = document.body.dataset.edit;
+  if (editPage) startEditing(editPage);
+
+  function startEditing(page) {
+    const token = document.body.dataset.editToken;
+    const api = `/_/edit/${page.split("/").map(encodeURIComponent).join("/")}`;
+    const end = document.querySelector(".appbar-end");
+    const button = el("button", "btn btn-ghost btn-sm edit-toggle");
+    button.type = "button";
+    button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></svg><span class="live-label">Edit</span>';
+    button.setAttribute("aria-label", "Edit this page");
+    end?.insertBefore(button, end.querySelector(".history-link") || end.querySelector("form"));
+
+    const call = async (path, body) => {
+      const res = await fetch(api + path, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json", "x-pages-edit": token },
+        body: JSON.stringify(body || {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, status: res.status, data };
+    };
+
+    let ed = null; // the CodeMirror editor
+    let base = "";
+    let saved = "";
+    let beatTimer = 0;
+    let previewTimer = 0;
+    let root = null;
+
+    const loadEditor = () => window.PagesEditor ? Promise.resolve() : new Promise((ok, fail) => {
+      const s = document.createElement("script");
+      s.src = "/_/assets/editor.js";
+      s.onload = ok;
+      s.onerror = () => fail(new Error("The editor didn't load: check your connection and try again."));
+      document.head.append(s);
+    });
+
+    const phone = () => window.matchMedia("(max-width: 48rem)").matches;
+    const dirty = () => ed && ed.getText() !== saved;
+
+    function say(text, kind) {
+      const s = root?.querySelector(".editor-status");
+      if (!s) return;
+      s.textContent = text;
+      s.dataset.kind = kind || "";
+    }
+
+    async function open() {
+      button.disabled = true;
+      try {
+        const [started] = await Promise.all([call("/start"), loadEditor()]);
+        if (!started.ok) throw new Error(started.data.error || `The service answered ${started.status}.`);
+        build(started.data);
+      } catch (e) {
+        alertBox(e.message);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    function alertBox(text) {
+      const c = content();
+      c?.querySelector(".edit-refused")?.remove();
+      const n = el("p", "edit-refused", text);
+      n.setAttribute("role", "alert");
+      c?.prepend(n);
+      setTimeout(() => n.remove(), 8000);
+    }
+
+    function build({ text, base: b, others, lapse }) {
+      base = b;
+      saved = text;
+      document.body.classList.add("editing");
+      button.hidden = true;
+      const main = document.querySelector("main.wrap");
+      main.hidden = true;
+      root = el("div", "editor");
+      root.dataset.view = "source";
+      let split = 50;
+      try { split = Number(localStorage.getItem("pages-editor-split")) || 50; } catch (_) { /* no storage */ }
+      root.style.setProperty("--split", `${split}%`);
+      root.innerHTML = `
+        <div class="editor-bar">
+          <div class="editor-views" role="tablist" aria-label="Show">
+            <button type="button" role="tab" class="btn btn-sm" data-view="source" aria-selected="true">Source</button>
+            <button type="button" role="tab" class="btn btn-sm" data-view="preview" aria-selected="false">Preview</button>
+          </div>
+          <span class="editor-status" aria-live="polite"></span>
+          <div class="editor-actions">
+            <button type="button" class="btn btn-ghost btn-sm editor-cancel">Cancel</button>
+            <button type="button" class="btn btn-primary btn-sm editor-save">Save</button>
+          </div>
+        </div>
+        <div class="editor-banner" role="status" hidden>
+          <p class="editor-banner-text"></p>
+          <div class="editor-banner-actions">
+            <button type="button" class="btn btn-sm editor-theirs">See the change</button>
+            <button type="button" class="btn btn-primary btn-sm editor-merge">Merge into my draft</button>
+          </div>
+          <div class="editor-theirs-diff" hidden></div>
+        </div>
+        <div class="editor-panes">
+          <section class="editor-source" aria-label="Markdown"></section>
+          <div class="editor-handle" role="separator" aria-orientation="vertical" aria-label="Resize" tabindex="0" aria-valuemin="20" aria-valuemax="80" aria-valuenow="${split}"></div>
+          <section class="editor-preview" aria-label="Preview"><div class="wrap editor-preview-page"></div></section>
+        </div>`;
+      main.after(root);
+      const q = (sel) => root.querySelector(sel);
+      ed = window.PagesEditor.create(q(".editor-source"), {
+        doc: text,
+        onChange: () => { schedulePreview(); say(dirty() ? "Not saved yet" : ""); },
+        onSave: () => save(),
+      });
+      if (others?.length) say(`${others.join(", ")} ${others.length === 1 ? "is" : "are"} editing this page too.`, "warn");
+      renderPreview();
+      // Views (the phone's toggle).
+      for (const b of root.querySelectorAll("[data-view]")) {
+        b.addEventListener("click", () => {
+          root.dataset.view = b.dataset.view;
+          for (const o of root.querySelectorAll("[data-view]")) o.setAttribute("aria-selected", String(o === b));
+          if (b.dataset.view === "source") ed.focus();
+        });
+      }
+      // Resizing the split.
+      const handle = q(".editor-handle");
+      const setSplit = (v) => {
+        split = Math.max(20, Math.min(80, v));
+        root.style.setProperty("--split", `${split}%`);
+        handle.setAttribute("aria-valuenow", String(Math.round(split)));
+        try { localStorage.setItem("pages-editor-split", String(Math.round(split))); } catch (_) { /* no storage */ }
+      };
+      handle.addEventListener("pointerdown", (e) => {
+        handle.setPointerCapture(e.pointerId);
+        const panes = q(".editor-panes").getBoundingClientRect();
+        const move = (m) => setSplit(((m.clientX - panes.left) / panes.width) * 100);
+        const up = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", up); };
+        handle.addEventListener("pointermove", move);
+        handle.addEventListener("pointerup", up);
+      });
+      handle.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowLeft") { setSplit(split - 5); e.preventDefault(); }
+        if (e.key === "ArrowRight") { setSplit(split + 5); e.preventDefault(); }
+      });
+      // A block in the preview jumps to its source.
+      q(".editor-preview").addEventListener("click", (e) => {
+        if (e.target.closest("a")) return;
+        const block = e.target.closest("[data-src]");
+        if (!block) return;
+        const start = Number(block.dataset.src.split("-")[0]);
+        if (Number.isFinite(start)) {
+          if (phone()) root.querySelector('[data-view="source"]').click();
+          ed.revealByte(start);
+        }
+      });
+      // Pictures pasted or dropped.
+      const source = q(".editor-source");
+      source.addEventListener("paste", (e) => {
+        const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+        if (files.length) { e.preventDefault(); files.forEach(upload); }
+      }, true);
+      source.addEventListener("dragover", (e) => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); });
+      source.addEventListener("drop", (e) => {
+        const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith("image/"));
+        if (files.length) { e.preventDefault(); files.forEach(upload); }
+      }, true);
+      q(".editor-save").addEventListener("click", save);
+      q(".editor-cancel").addEventListener("click", cancel);
+      q(".editor-theirs").addEventListener("click", showTheirs);
+      q(".editor-merge").addEventListener("click", mergeTheirs);
+      document.addEventListener("pages:changed", beat);
+      window.addEventListener("beforeunload", warnUnsaved);
+      beatTimer = setInterval(beat, Math.min(20, (lapse || 120) / 4) * 1000);
+      ed.focus();
+    }
+
+    function warnUnsaved(e) {
+      if (dirty()) { e.preventDefault(); e.returnValue = ""; }
+    }
+
+    function schedulePreview() {
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(renderPreview, 250);
+    }
+
+    async function renderPreview() {
+      if (!ed) return;
+      const r = await call("/preview", { text: ed.getText() }).catch(() => null);
+      const target = root?.querySelector(".editor-preview-page");
+      if (!r?.ok || !target) return;
+      // The service's own renderer, as reading shows the page: safe links, no scripts.
+      target.innerHTML = r.data.html;
+      markTall(target);
+    }
+
+    async function upload(file) {
+      if (file.size > 10 * 1024 * 1024) { say("A picture may be at most 10 MB.", "bad"); return; }
+      say(`Adding ${file.name || "the picture"}…`);
+      const res = await fetch(`${api}/upload?name=${encodeURIComponent(file.name || "picture")}`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "x-pages-edit": token, "content-type": "application/octet-stream" },
+        body: file,
+      }).catch(() => null);
+      const data = await res?.json().catch(() => ({}));
+      if (!res?.ok) { say(data?.error || "The picture couldn't be added.", "bad"); return; }
+      const alt = (file.name || "Picture").replace(/\.[a-z]+$/i, "");
+      ed.insert(`![${alt}](${data.path})\n`);
+      say(`Added ${data.path}.`);
+    }
+
+    async function beat() {
+      if (!ed) return;
+      const r = await call("/beat", { base }).catch(() => null);
+      if (!r?.ok) return;
+      if (r.data.changed) {
+        const t = root.querySelector(".editor-banner-text");
+        t.textContent = "This page was changed while you edit (by its agent, or another machine). See the change, then merge it into your draft before saving.";
+        root.querySelector(".editor-banner").hidden = false;
+      }
+    }
+
+    async function showTheirs() {
+      const box = root.querySelector(".editor-theirs-diff");
+      const r = await call("/theirs", { base });
+      if (!r.ok) { say(r.data.error || "The change couldn't be read.", "bad"); return; }
+      if (r.data.by) root.querySelector(".editor-banner-text").textContent = `${r.data.by} changed this page while you edit. Merge it into your draft before saving.`;
+      box.innerHTML = r.data.diff; // the service's escaped diff
+      box.hidden = false;
+    }
+
+    async function mergeTheirs() {
+      const r = await call("/merge", { base, text: ed.getText() });
+      if (!r.ok) { say(r.data.error || "The change couldn't be merged.", "bad"); return; }
+      ed.setText(r.data.text);
+      base = r.data.base;
+      root.querySelector(".editor-banner").hidden = true;
+      root.querySelector(".editor-theirs-diff").hidden = true;
+      say(r.data.conflicts
+        ? `Merged, with ${r.data.conflicts === 1 ? "1 conflict" : `${r.data.conflicts} conflicts`} marked “<<<<<<< yours”: choose what to keep, then save.`
+        : "Merged: your draft now has the page's change too.", r.data.conflicts ? "warn" : "");
+      schedulePreview();
+    }
+
+    async function save() {
+      if (!ed) return;
+      const text = ed.getText();
+      if (/^<{7} yours$/m.test(text)) { say("Your draft still has a conflict marked “<<<<<<< yours”: choose what to keep first.", "bad"); return; }
+      const b = root.querySelector(".editor-save");
+      b.disabled = true;
+      say("Saving…");
+      const r = await call("/save", { base, text }).catch(() => ({ ok: false, data: {} }));
+      b.disabled = false;
+      if (r.status === 409) {
+        root.querySelector(".editor-banner-text").textContent = "This page was changed while you edit. Merge the change into your draft, then save again.";
+        root.querySelector(".editor-banner").hidden = false;
+        say("Not saved: the page changed.", "bad");
+        return;
+      }
+      if (!r.ok) { say(r.data.error || "It couldn't be saved.", "bad"); return; }
+      saved = text;
+      close();
+    }
+
+    async function cancel() {
+      if (dirty() && !window.confirm("Discard your changes?")) return;
+      await call("/cancel").catch(() => null);
+      close();
+    }
+
+    function close() {
+      clearInterval(beatTimer);
+      clearTimeout(previewTimer);
+      document.removeEventListener("pages:changed", beat);
+      window.removeEventListener("beforeunload", warnUnsaved);
+      ed?.destroy();
+      ed = null;
+      root?.remove();
+      root = null;
+      document.body.classList.remove("editing");
+      document.querySelector("main.wrap").hidden = false;
+      button.hidden = false;
+      refresh().catch(() => {});
+    }
+
+    button.addEventListener("click", open);
+    if (new URLSearchParams(location.search).get("edit") === "1") open();
   }
 })();

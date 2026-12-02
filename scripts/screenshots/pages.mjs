@@ -1,0 +1,89 @@
+// Screenshots of the pages site for VisualCI: `fleetlayer-pages demo` serves a made-up space with fixed pages and
+// history, one made-up person signed in, so two runs of the same commit are identical and a changed pixel means
+// changed code. The editor is shown side by side on a wide screen and as Source and Preview on a phone, and once with
+// the banner a change on disk brings while someone edits.
+//
+//   node scripts/screenshots/pages.mjs [base URL] [out dir] [the demo's vault folder]
+//
+// Writes <out>/pages-<screen>-<theme>-<width>.png. The vault folder (the demo prints it) is where the banner's change
+// is written; without it that screen is skipped. PLAYWRIGHT_MODULE and CHROMIUM_PATH as in take.mjs.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+
+const base = process.argv[2] ?? "http://127.0.0.1:7695";
+const out = process.argv[3] ?? "screenshots";
+const vault = process.argv[4];
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+
+const page = "/demo/2026-11-28-signing-qa/";
+const widths = [
+  [1440, 900],
+  [390, 844],
+];
+
+mkdirSync(out, { recursive: true });
+const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+const host = new URL(base).hostname;
+
+async function shot(p, name, theme, width, full = true) {
+  await p.evaluate(() => document.fonts.ready);
+  await p.screenshot({ path: `${out}/pages-${name}-${theme}-${width}.png`, fullPage: full, animations: "disabled", caret: "hide" });
+}
+
+// The editor without its cursor or the cursor's line highlighted, so a shot doesn't depend on timing. (The page's
+// policy refuses an added style sheet; style attributes are allowed.)
+async function steady(p) {
+  await p.evaluate(() => {
+    document.activeElement?.blur();
+    for (const e of document.querySelectorAll(".cm-activeLine, .cm-activeLineGutter")) e.style.background = "transparent";
+  });
+}
+
+try {
+  for (const theme of ["light", "dark"]) {
+    for (const [width, height] of widths) {
+      const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
+      await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
+      const p = await context.newPage();
+      await p.goto(base + page, { waitUntil: "networkidle" });
+      await shot(p, "page", theme, width);
+      await p.goto(`${base}/_/history${page}`, { waitUntil: "networkidle" });
+      await shot(p, "history", theme, width);
+      await p.goto(`${base}/_/history${page}3/`, { waitUntil: "networkidle" });
+      await shot(p, "version", theme, width);
+      // The editor: the cursor's line highlight and the caret hidden, so the shot doesn't depend on timing.
+      await p.goto(`${base}${page}?edit=1`, { waitUntil: "networkidle" });
+      await p.waitForSelector(".editor .cm-content");
+      await p.waitForSelector(".editor-preview h1", { state: "attached" });
+      await steady(p);
+      await shot(p, "edit", theme, width, false);
+      if (width < 600) {
+        await p.click('[data-view="preview"]');
+        await shot(p, "edit-preview", theme, width, false);
+        await p.click('[data-view="source"]');
+      }
+      await p.click(".editor-cancel");
+      await context.close();
+    }
+  }
+  // A change on disk while someone edits: the banner, and the change it shows (light, wide only).
+  if (vault) {
+    const file = `${vault}/demo/2026-11-28-signing-qa/index.md`;
+    const before = readFileSync(file, "utf8");
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light", deviceScaleFactor: 1 });
+    await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
+    const p = await context.newPage();
+    await p.goto(`${base}${page}?edit=1`, { waitUntil: "networkidle" });
+    await p.waitForSelector(".editor-preview h1", { state: "attached" });
+    writeFileSync(file, before.replace("Ready for review.", "Ready for review: two fixes left."));
+    await p.waitForSelector(".editor-banner:not([hidden])", { timeout: 15000 });
+    await p.click(".editor-theirs");
+    await p.waitForSelector(".editor-theirs-diff:not([hidden]) .diff");
+    await steady(p);
+    await shot(p, "edit-changed", "light", 1440, false);
+    await p.click(".editor-cancel");
+    writeFileSync(file, before);
+    await context.close();
+  }
+} finally {
+  await browser.close();
+}

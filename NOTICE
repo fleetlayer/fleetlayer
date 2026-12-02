@@ -158,3 +158,35 @@ apps/mobile/android-core/versions.env. Each one's licence text is in apps/mobile
 
 Its Kotlin side (apps/mobile/android-core/kotlin) depends on kotlinx.serialization and kotlinx.coroutines
 (https://github.com/Kotlin, Apache License 2.0), used unmodified as libraries.
+
+The pages service's editor (plugins/pages/web/editor.js, built from plugins/pages/editor/ by its build.mjs with the
+versions in its package-lock.json) bundles, unmodified: @codemirror/commands, @codemirror/language,
+@codemirror/search, @codemirror/state and @codemirror/view (https://codemirror.net, Copyright (C) 2018-2021 by Marijn
+Haverbeke <marijn@haverbeke.berlin> and others); @lezer/common, @lezer/highlight, @lezer/lr (Copyright (C) 2018 by
+Marijn Haverbeke and others) and @lezer/markdown (Copyright (C) 2020 by Marijn Haverbeke and others)
+(https://lezer.codemirror.net); style-mod (Copyright (C) 2018 by Marijn Haverbeke and others), crelt (Copyright (C)
+2020 by Marijn Haverbeke), w3c-keyname (Copyright (C) 2016 by Marijn Haverbeke and others) and
+@marijn/find-cluster-break (Copyright (C) 2024 by Marijn Haverbeke). It's built with esbuild (Copyright (c) 2020 Evan
+Wallace), which isn't part of the bundle. All are under the MIT License:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The pages service's history and editor (plugins/pages) use flate2 (https://github.com/rust-lang/flate2-rs, MIT or
+Apache-2.0), similar (https://github.com/mitsuhiko/similar, Apache-2.0) and diffy (https://github.com/bmwill/diffy,
+MIT or Apache-2.0) as libraries.

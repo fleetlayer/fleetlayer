@@ -182,7 +182,7 @@ code, pre, kbd, .mono { font-family: var(--font-mono); }
 .brand img { border-radius: 6px; }
 .crumb-sep { color: var(--color-off); flex: none; }
 .crumb { color: var(--color-ink-2); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-a.crumb { flex: none; max-width: 12rem; }
+a.crumb { flex: 0 1 auto; max-width: 12rem; }
 a.crumb:hover { color: var(--color-ink); }
 .crumb-here { color: var(--color-ink); font-weight: 550; }
 .appbar-end { display: flex; align-items: center; gap: var(--space-2xs); flex: none; }
@@ -652,9 +652,9 @@ mark.q { background: color-mix(in oklch, var(--color-accent) 22%, transparent); 
 body.shared main.wrap { padding-top: var(--space-lg); padding-bottom: var(--space-xl); }
 
 /* The Share pane's "can ask this page's agent" tick, on a line of its own under the form. */
-.person-add .person-chat-row { flex-basis: 100%; display: flex; gap: 8px; align-items: flex-start; font-size: 13px;
+.person-add .person-chat-row, .person-add .person-edit-row { flex-basis: 100%; display: flex; gap: 8px; align-items: flex-start; font-size: 13px;
   color: var(--color-ink-2); line-height: 1.4; }
-.person-add .person-chat-row input { margin-top: 2px; }
+.person-add .person-chat-row input, .person-add .person-edit-row input { margin-top: 2px; }
 
 /* Under a chat message that mentions people: who was told, and "Share it with …". */
 .msg-told { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
@@ -687,3 +687,42 @@ body.shared main.wrap { padding-top: var(--space-lg); padding-bottom: var(--spac
 .diff-add { background: var(--color-ok-soft); }
 .diff-del { background: var(--color-bad-soft); }
 .diff-gap { color: var(--color-ink-3); text-align: center; }
+
+/* ---------------------------------------------------------------- editing (sc-8878) */
+
+.edit-toggle { gap: 0.375rem; }
+.edit-toggle svg { width: 1rem; height: 1rem; }
+.edit-refused { margin: 0 0 var(--space-sm); padding: var(--space-2xs) var(--space-xs); border-radius: 6px; background: var(--color-bad-soft); color: var(--color-bad); font-size: var(--text-sm); }
+body.editing .live { display: none; }
+.editor { --split: 50%; display: flex; flex-direction: column; height: calc(100dvh - 3.5rem); }
+.editor-bar { display: flex; align-items: center; gap: var(--space-xs); padding: var(--space-2xs) var(--space-sm); border-bottom: 1px solid var(--color-rule); background: var(--color-surface); }
+.editor-views { display: none; gap: 0.25rem; }
+.editor-views [aria-selected="true"] { background: var(--color-accent-soft); color: var(--color-accent); }
+.editor-status { flex: 1; min-width: 0; color: var(--color-ink-2); font-size: var(--text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.editor-status[data-kind="warn"] { color: var(--color-warn-ink); }
+.editor-status[data-kind="bad"] { color: var(--color-bad); }
+.editor-actions { display: flex; gap: var(--space-2xs); }
+.editor-banner { padding: var(--space-2xs) var(--space-sm); background: var(--color-warn-soft); border-bottom: 1px solid var(--color-rule); }
+.editor-banner-text { margin: 0 0 var(--space-2xs); font-size: var(--text-sm); }
+.editor-banner-actions { display: flex; gap: var(--space-2xs); flex-wrap: wrap; }
+.editor-theirs-diff { margin-top: var(--space-2xs); max-height: 40vh; overflow: auto; }
+.editor-panes { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, var(--split)) 0.5rem minmax(0, 1fr); }
+.editor-source { min-height: 0; overflow: hidden; border-right: 1px solid var(--color-rule); }
+.editor-handle { cursor: col-resize; background: var(--color-surface-2); touch-action: none; }
+.editor-handle:hover, .editor-handle:focus-visible { background: var(--color-accent-soft); outline: none; }
+.editor-preview { min-height: 0; overflow: auto; background: var(--color-paper); }
+.editor-preview-page { padding-block: var(--space-md); }
+.editor-preview [data-src] { cursor: pointer; border-radius: 4px; }
+.editor-preview [data-src]:hover { box-shadow: -0.5rem 0 0 var(--color-accent-soft); }
+@media (max-width: 48rem) {
+  .editor { height: auto; min-height: calc(100dvh - 3.5rem); }
+  .editor-views { display: flex; }
+  .editor-bar { position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
+  .editor-status { order: 3; flex-basis: 100%; }
+  .editor-panes { display: block; }
+  .editor-handle { display: none; }
+  .editor-source { border-right: 0; }
+  .editor-source { min-height: calc(100dvh - 7rem); }
+  .editor[data-view="source"] .editor-preview, .editor[data-view="preview"] .editor-source { display: none; }
+  .editor-actions { margin-left: auto; }
+}

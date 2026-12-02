@@ -82,6 +82,9 @@ pub fn text(kind: &str, body: &Value) -> String {
         if body["chat"] == true {
             t.push_str(". You can ask its agent for changes in the page's chat");
         }
+        if body["edit"] == true {
+            t.push_str(". You can change it yourself: open it and press Edit");
+        }
         t
     } else {
         let place = escape(body["where"].as_str().unwrap_or_default().trim_start_matches("page:"));
@@ -186,6 +189,11 @@ mod tests {
         assert_eq!(
             text("person.shared", &b),
             "Nathan shared nathan/2026-12-01-qa with you, through their agent review@laptop"
+        );
+        let b = json!({"fromName": "Nathan", "what": "page:nathan/2026-12-01-qa", "edit": true});
+        assert_eq!(
+            text("person.shared", &b),
+            "Nathan shared nathan/2026-12-01-qa with you. You can change it yourself: open it and press Edit"
         );
     }
 

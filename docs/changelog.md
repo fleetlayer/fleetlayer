@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Edit a page from the browser.** A Markdown page's Edit button opens its source beside a live preview (Source and
+  Preview on a phone); click the preview to jump to the source, paste or drop pictures, save with Ctrl-S. The page's
+  agent is told when you start, what you changed when you save, and when you stop; a change it makes meanwhile shows
+  as a banner to merge into your draft, with conflicts marked, and a save never overwrites a change you haven't seen.
+  The space's owner may edit, and anyone the policy lets `write` the page; a share can let someone edit one page
+  ("Can change the page themselves").
 - **Every version of every page is kept.** A page's History lists its versions with when, who and what changed, shows
   each one's changes, and restores one as a new version. Kept by the pages service in its state folder, never the
   vault; nothing is removed by itself, and the service's health check fails when that disk runs low.

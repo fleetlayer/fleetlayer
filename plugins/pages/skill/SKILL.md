@@ -153,6 +153,20 @@ From a page: [personal/2026-11-27-signing-flow-qa, index.md line 13, under "Desk
   told directly (a Slack message, say). Messages between people in the chat show to you as "(a message between
   people)": they aren't for you.
 
+## When the person edits your page
+
+People can change a Markdown page from the browser. You're told in the page's chat, as their own words:
+
+- **"I've started editing this page in the browser…"**: don't write `index.md` until they save or stop. If you must
+  (they asked you for something), go ahead: they're shown your change and merge it into their draft.
+- **"I saved my edits to this page (version N in its history). What changed in index.md, as a unified diff in a JSON
+  string: "…""**: their edit is now the page. Read the diff (decode the JSON string) or `index.md` itself before you
+  change the page again, and keep their wording unless they ask otherwise. A long edit says only how many lines
+  changed: read `index.md` again.
+- **"I stopped editing this page in the browser…"**: nothing changed; carry on.
+
+Nothing needs an answer in the chat unless their edit raises a question.
+
 ## Keep the record
 
 The page is how someone looks at the work. The record (the plan, review notes, what was decided) still goes where it

@@ -3,7 +3,7 @@
 // page itself needs nothing from VisualCI but the images. https://visualci.com/docs/gallery/
 //
 // A shot's name says how it pairs: `<screen>-<light|dark>[-<width>]`, under a group's folder (`ios/`) or at the top
-// (the dashboard's, from scripts/screenshots/take.mjs). Light and dark, desktop and phone, are separate shots.
+// (the dashboard's, from scripts/screenshots/take.mjs, and the pages site's, `pages-…`, from pages.mjs). Light and dark, desktop and phone, are separate shots.
 
 export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
 
@@ -56,6 +56,12 @@ const KNOWN: Record<string, [string, string]> = {
   access: ["Access", "Requests waiting for your approval, and the admin windows that are open."],
   capacity: ["Capacity", "How much room each machine has, and the queues for shared build servers."],
   usage: ["Usage", "How fast your agents use each subscription, and when it runs out."],
+  "pages-page": ["A page", "What an agent wrote for you: screenshots, results and what it needs you to decide."],
+  "pages-edit": ["Editing a page", "The page's Markdown beside a live preview; on a phone, Source and Preview."],
+  "pages-edit-preview": ["The preview", "On a phone, what the page will look like before you save."],
+  "pages-edit-changed": ["A change while you edit", "The page's agent changed it while you edit: see the change and merge it."],
+  "pages-history": ["History", "Every version of the page, who made it and what changed."],
+  "pages-version": ["A version", "What changed in one version, and Restore to go back to it."],
 };
 const ORDER = Object.keys(KNOWN);
 

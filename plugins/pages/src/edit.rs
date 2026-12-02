@@ -355,11 +355,11 @@ pub async fn history_page(
         t = esc(&title),
         size = esc(&history::human_size(size)),
     );
-    let crumbs = crumbs(cfg, &name, &folder, &title, Some("History"));
+    let crumbs = crumbs(cfg, &name, &folder, &title, None);
     web::html_page(StatusCode::OK, web::layout(&format!("History of {title} · Pages"), &crumbs, &body, None, true))
 }
 
-fn crumbs(cfg: &SpaceConfig, name: &str, folder: &str, title: &str, last: Option<&str>) -> Vec<Crumb> {
+fn crumbs(cfg: &SpaceConfig, name: &str, folder: &str, title: &str, version: Option<u64>) -> Vec<Crumb> {
     let mut c = vec![
         Crumb {
             label: cfg.title.clone().unwrap_or_else(|| name.to_string()),
@@ -367,11 +367,14 @@ fn crumbs(cfg: &SpaceConfig, name: &str, folder: &str, title: &str, last: Option
         },
         Crumb { label: title.to_string(), href: Some(format!("/{}/{}/", url_seg(name), url_seg(folder))) },
     ];
-    if let Some(l) = last {
-        c.push(Crumb {
-            label: l.to_string(),
-            href: Some(format!("/_/history/{}/{}/", url_seg(name), url_seg(folder))),
-        });
+    match version {
+        // The list's own crumb is where you are; a version's links back to it.
+        None => c.push(Crumb { label: "History".into(), href: None }),
+        Some(n) => {
+            let history = format!("/_/history/{}/{}/", url_seg(name), url_seg(folder));
+            c.push(Crumb { label: "History".into(), href: Some(history) });
+            c.push(Crumb { label: format!("Version {n}"), href: None });
+        }
     }
     c
 }
@@ -436,7 +439,7 @@ pub async fn version_page(
         who = esc(&by(ver)),
         what = esc(&changes(before, ver)),
     );
-    let crumbs = crumbs(cfg, &name, &folder, &title, Some("History"));
+    let crumbs = crumbs(cfg, &name, &folder, &title, Some(n));
     web::html_page(StatusCode::OK, web::layout(&format!("Version {n} of {title} · Pages"), &crumbs, &body, None, true))
 }
 
@@ -464,6 +467,465 @@ pub async fn restore(
     match done {
         Ok(Ok(v)) => axum::Json(json!({"version": v})).into_response(),
         Ok(Err(e)) => json_error(StatusCode::CONFLICT, &e),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+// ------------------------------------------------------------ editing
+
+/// An editor stopped beating this long ago is taken as closed (the tab shut, the phone asleep): its page's agent is
+/// told the person stopped editing.
+pub const LAPSE: std::time::Duration = std::time::Duration::from_secs(120);
+/// The longest text a save or preview takes.
+const MAX_TEXT: usize = render::MAX_SOURCE as usize;
+/// The biggest picture a person may paste or drop.
+pub const MAX_PICTURE: usize = 10 << 20;
+/// A save's diff goes to the page's agent in the message up to this long; past it, the agent is told to read the page.
+const DIFF_IN_MESSAGE: usize = 4000;
+
+/// One person editing one page.
+struct Editor {
+    person: auth::Person,
+    beat: std::time::Instant,
+}
+
+/// Who is editing which page, by (space, folder, person's ID).
+#[derive(Default)]
+pub struct Editing(std::sync::Mutex<std::collections::HashMap<(String, String, String), Editor>>);
+
+impl Editing {
+    /// Notes `p` editing the page (or beating); true when they just started.
+    fn beat(&self, space: &str, folder: &str, p: &auth::Person) -> bool {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (space.to_string(), folder.to_string(), p.sub.clone());
+        let new = !m.contains_key(&key);
+        m.insert(key, Editor { person: p.clone(), beat: std::time::Instant::now() });
+        new
+    }
+
+    /// Ends `p`'s editing of the page: whether they were.
+    fn end(&self, space: &str, folder: &str, p: &auth::Person) -> bool {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.remove(&(space.to_string(), folder.to_string(), p.sub.clone())).is_some()
+    }
+
+    /// Others editing the page now: their names.
+    fn others(&self, space: &str, folder: &str, p: &auth::Person) -> Vec<String> {
+        let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.iter()
+            .filter(|((s, f, sub), _)| s == space && f == folder && *sub != p.sub)
+            .map(|(_, e)| name(&e.person))
+            .collect()
+    }
+
+    /// The editors that stopped beating, removed: (space, folder, person).
+    fn lapsed(&self) -> Vec<(String, String, auth::Person)> {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let gone: Vec<_> = m.iter().filter(|(_, e)| e.beat.elapsed() >= LAPSE).map(|(k, _)| k.clone()).collect();
+        gone.into_iter().filter_map(|k| m.remove(&k).map(|e| (k.0, k.1, e.person))).collect()
+    }
+}
+
+/// Run every 30 seconds: tells the agents of pages whose editor went away that the person stopped editing.
+pub async fn sweep_lapsed(app: &App) {
+    for (space, folder, person) in app.editing.lapsed() {
+        tell_agent(
+            app,
+            &person,
+            &space,
+            &folder,
+            "I stopped editing this page in the browser, without saving: nothing changed.",
+        )
+        .await;
+    }
+}
+
+/// A person's name as others read it.
+fn name(p: &auth::Person) -> String {
+    p.name.clone().or_else(|| p.handle.clone()).unwrap_or_else(|| "Someone".into())
+}
+
+/// Says `text` to the page's agent as the person, through the page's chat (it shows there too), when the page names
+/// an agent the chat believes and the person may ask it. Nothing otherwise: editing never depends on it.
+async fn tell_agent(app: &App, person: &auth::Person, space: &str, folder: &str, text: &str) {
+    let (Some(chat), Some(cfg)) = (app.chat.clone(), app.spaces.get(space)) else { return };
+    let page = render::page(&cfg.dir, Path::new(folder));
+    if page.front.chat_off {
+        return;
+    }
+    let Some(session) = chat.claimed(space, folder, &page.front) else { return };
+    if !chat.believed(&app.auth, cfg, space, folder, &session).await.unwrap_or(false) {
+        return;
+    }
+    let may = match chat.may_attach(&app.auth, person, &session.address).await {
+        Ok(true) => true,
+        Ok(false) => chat.chat_shared(person, space, folder, &session.address).await,
+        Err(_) => false,
+    };
+    if !may {
+        return;
+    }
+    let from = person.handle.as_ref().map_or_else(|| person.sub.clone(), |h| format!("person:{h}"));
+    let untrusted = cfg.untrusted || session.pusher_untrusted;
+    if let Err(e) = chat
+        .send(
+            space,
+            folder,
+            from,
+            person.sub.clone(),
+            person.tenant.clone(),
+            &session,
+            text.to_string(),
+            None,
+            untrusted,
+        )
+        .await
+    {
+        tracing::warn!("telling {}'s agent about an edit: {e}", format!("{space}/{folder}"));
+    }
+}
+
+/// What a save tells the page's agent: the change as a unified diff in a JSON string (one line, so it can't pass for
+/// lines of its own), or, when long, how much changed.
+pub fn saved_message(old: &str, new: &str, version: Option<u64>) -> String {
+    let v = version.map(|n| format!(" (version {n} in its history)")).unwrap_or_default();
+    let diff = similar::TextDiff::from_lines(old, new)
+        .unified_diff()
+        .context_radius(2)
+        .header("index.md", "index.md")
+        .to_string();
+    if diff.len() <= DIFF_IN_MESSAGE {
+        format!(
+            "I saved my edits to this page{v}. What changed in index.md, as a unified diff in a JSON string: {}",
+            serde_json::to_string(&diff).unwrap_or_default()
+        )
+    } else {
+        let n = diff
+            .lines()
+            .filter(|l| (l.starts_with('+') || l.starts_with('-')) && !l.starts_with("+++") && !l.starts_with("---"))
+            .count();
+        format!(
+            "I saved my edits to this page{v}: {n} lines of index.md changed, too many to show here. Read index.md again before changing it."
+        )
+    }
+}
+
+/// The page's Markdown now, and its hash.
+fn current(cfg: &SpaceConfig, folder: &str) -> Option<(String, String)> {
+    let text = space::read_beneath(&cfg.dir, &format!("{folder}/index.md"), render::MAX_SOURCE)?;
+    let h = history::hash(text.as_bytes());
+    Some((text, h))
+}
+
+/// A lighter check for the editor's frequent requests (preview, beat, the agent's change): a person, the page's
+/// token, and reading the page. Changing it ([`gate`]) is asked when they start and when they save.
+#[allow(clippy::result_large_err)]
+async fn reader<'a>(
+    app: &'a App,
+    headers: &HeaderMap,
+    space: &str,
+    folder: &str,
+) -> Result<(auth::Person, &'a SpaceConfig, Arc<History>), Response> {
+    let Some(v) = app.auth.viewer(headers).await else {
+        return Err(json_error(StatusCode::UNAUTHORIZED, "sign in again"));
+    };
+    let Some(person) = v.person.clone() else {
+        return Err(json_error(StatusCode::FORBIDDEN, "changing a page needs you signed in as yourself"));
+    };
+    if !web::same_site_with(app, headers, "x-pages-edit", edit_token) {
+        return Err(json_error(StatusCode::FORBIDDEN, "this request didn't come from the page"));
+    }
+    let Some(history) = app.history.clone() else {
+        return Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "this service can't keep pages' history"));
+    };
+    let Some(cfg) = app.spaces.get(space).filter(|_| space::valid_folder(folder)) else {
+        return Err(json_error(StatusCode::NOT_FOUND, "no such page"));
+    };
+    match app.auth.may(&v, &format!("page:{space}/{folder}")).await {
+        auth::Access::Yes => Ok((person, cfg, history)),
+        auth::Access::No => Err(json_error(StatusCode::NOT_FOUND, "no such page")),
+        auth::Access::CantTell(_) => {
+            Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "your access can't be checked right now"))
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct Draft {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    base: String,
+}
+
+/// `POST /_/edit/<space>/<folder>/start`: may they change it, and the text to start from. The page's agent is told.
+pub async fn start(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+) -> Response {
+    let (person, cfg, history) = match gate(&app, &headers, &space, &folder).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    let Some((text, base)) = current(cfg, &folder) else {
+        return json_error(StatusCode::NOT_FOUND, "only a page with an index.md can be changed here");
+    };
+    // The version they start from is kept, so a merge can find it.
+    let (root, s2, f2) = (cfg.dir.clone(), space.clone(), folder.clone());
+    if let Ok(Err(e)) = tokio::task::spawn_blocking(move || history.catch_up(&s2, &f2, &root.join(&f2))).await {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("keeping the page's history: {e}"));
+    }
+    let others = app.editing.others(&space, &folder, &person);
+    if app.editing.beat(&space, &folder, &person) {
+        tell_agent(&app, &person, &space, &folder, "I've started editing this page in the browser. Please don't change it until I save or stop; if you must, I'll be shown your change to merge.").await;
+    }
+    axum::Json(json!({"text": text, "base": base, "others": others, "lapse": LAPSE.as_secs()})).into_response()
+}
+
+/// `POST /_/edit/<space>/<folder>/preview` `{text}`: the draft as the page would show it, each block with its byte
+/// range in the draft (`data-src`).
+pub async fn preview(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+    axum::Json(d): axum::Json<Draft>,
+) -> Response {
+    let (_, cfg, _) = match reader(&app, &headers, &space, &folder).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    if d.text.len() > MAX_TEXT {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "that's longer than a page may be");
+    }
+    let r = render::markdown(&d.text, &cfg.dir, Path::new(&folder));
+    let html = web::page_content(&space, &folder, &r, space::folder_date(&folder).unwrap_or_default(), "");
+    axum::Json(json!({"html": html})).into_response()
+}
+
+/// `POST /_/edit/<space>/<folder>/beat` `{base}`: they're still editing; whether the page changed under them.
+pub async fn beat(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+    axum::Json(d): axum::Json<Draft>,
+) -> Response {
+    let (person, cfg, _) = match reader(&app, &headers, &space, &folder).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    app.editing.beat(&space, &folder, &person);
+    let now = current(cfg, &folder).map(|(_, h)| h).unwrap_or_default();
+    axum::Json(json!({"base": now, "changed": now != d.base, "others": app.editing.others(&space, &folder, &person)}))
+        .into_response()
+}
+
+/// `POST /_/edit/<space>/<folder>/theirs` `{base}`: what changed on disk since `base` (the agent's edit), as a diff.
+/// A POST, as every editor request is: a browser sends no Origin with a same-origin GET.
+pub async fn theirs(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+    axum::Json(q): axum::Json<Draft>,
+) -> Response {
+    let (_, cfg, history) = match reader(&app, &headers, &space, &folder).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    let Some((now, h)) = current(cfg, &folder) else {
+        return json_error(StatusCode::NOT_FOUND, "the page has no index.md now");
+    };
+    let Some(old) = history.get(&q.base) else {
+        return json_error(StatusCode::CONFLICT, "the version you started from isn't kept");
+    };
+    let by = app.likely_writer(&space, &folder);
+    axum::Json(json!({"base": h, "diff": diff_html(&String::from_utf8_lossy(&old), &now), "by": by})).into_response()
+}
+
+/// `POST /_/edit/<space>/<folder>/merge` `{base, text}`: the person's draft merged with what changed on disk since
+/// `base`; conflicts marked in the text.
+pub async fn merge(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+    axum::Json(d): axum::Json<Draft>,
+) -> Response {
+    let (_, cfg, history) = match reader(&app, &headers, &space, &folder).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    if d.text.len() > MAX_TEXT {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "that's longer than a page may be");
+    }
+    let Some((now, h)) = current(cfg, &folder) else {
+        return json_error(StatusCode::NOT_FOUND, "the page has no index.md now");
+    };
+    let Some(old) = history.get(&d.base) else {
+        return json_error(StatusCode::CONFLICT, "the version you started from isn't kept");
+    };
+    let (text, conflicts) = merge3(&String::from_utf8_lossy(&old), &d.text, &now);
+    axum::Json(json!({"text": text, "base": h, "conflicts": conflicts})).into_response()
+}
+
+/// A three-way merge: the person's draft and the file now, from the text both started at. The merged text and how many
+/// conflicts it marks (`<<<<<<< yours` … `>>>>>>> the page's`).
+pub fn merge3(base: &str, mine: &str, theirs: &str) -> (String, usize) {
+    match diffy::merge(base, mine, theirs) {
+        Ok(t) => (t, 0),
+        Err(t) => {
+            let t = t.replace("<<<<<<< ours", "<<<<<<< yours").replace(">>>>>>> theirs", ">>>>>>> the page's");
+            let n = t.lines().filter(|l| l.starts_with("<<<<<<< ")).count();
+            (t, n)
+        }
+    }
+}
+
+/// `POST /_/edit/<space>/<folder>/save` `{base, text}`: writes the page, refused (409, with the page's hash now)
+/// when it changed since `base`. A version in its history as the person; the page's agent is told what changed.
+pub async fn save(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+    axum::Json(d): axum::Json<Draft>,
+) -> Response {
+    let (person, cfg, history) = match gate(&app, &headers, &space, &folder).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    if d.text.len() > MAX_TEXT {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "that's longer than a page may be");
+    }
+    let Some((old, now)) = current(cfg, &folder) else {
+        return json_error(StatusCode::NOT_FOUND, "the page has no index.md now");
+    };
+    if now != d.base {
+        return (
+            StatusCode::CONFLICT,
+            axum::Json(json!({"error": "the page changed since you started: merge the change first", "base": now})),
+        )
+            .into_response();
+    }
+    let (root, s2, f2, text, who) = (cfg.dir.clone(), space.clone(), folder.clone(), d.text.clone(), who(&person));
+    let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<u64>> {
+        let dir = root.join(&f2);
+        history.catch_up(&s2, &f2, &dir)?;
+        write_beneath(&root, &format!("{f2}/index.md"), text.as_bytes(), true)?;
+        history.record(&s2, &f2, &dir, &who)
+    })
+    .await;
+    let version = match done {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("saving: {e}")),
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    app.editing.end(&space, &folder, &person);
+    if old != d.text {
+        tell_agent(&app, &person, &space, &folder, &saved_message(&old, &d.text, version)).await;
+    } else {
+        tell_agent(&app, &person, &space, &folder, "I stopped editing this page in the browser, without changes.")
+            .await;
+    }
+    axum::Json(json!({"base": history::hash(d.text.as_bytes()), "version": version})).into_response()
+}
+
+/// `POST /_/edit/<space>/<folder>/cancel`: they left without saving; the page's agent is told.
+pub async fn cancel(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+) -> Response {
+    let (person, _, _) = match reader(&app, &headers, &space, &folder).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    if app.editing.end(&space, &folder, &person) {
+        tell_agent(
+            &app,
+            &person,
+            &space,
+            &folder,
+            "I stopped editing this page in the browser, without saving: nothing changed.",
+        )
+        .await;
+    }
+    axum::Json(json!({})).into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub struct UploadQuery {
+    #[serde(default)]
+    name: String,
+}
+
+/// A picture's type from its first bytes: its file extension. Only these; never SVG (it can hold scripts) or HTML.
+pub fn picture_ext(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("jpg")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// A picture's file name from what the browser called it: lower case letters, digits and hyphens.
+pub fn picture_stem(name: &str) -> String {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let mut out = String::new();
+    for c in stem.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let out: String = out.trim_matches('-').chars().take(60).collect();
+    if out.is_empty() { "picture".into() } else { out }
+}
+
+/// `POST /_/edit/<space>/<folder>/upload?name=…` (the picture's bytes): saved as `img/<name>.<type>` in the page's
+/// folder, never over a file that's there (`-2`, `-3`… instead). Answers its path, for the link.
+pub async fn upload(
+    State(app): Ctx,
+    headers: HeaderMap,
+    UrlPath((space, folder)): UrlPath<(String, String)>,
+    axum::extract::Query(q): axum::extract::Query<UploadQuery>,
+    body: axum::body::Bytes,
+) -> Response {
+    let (_, cfg, _) = match gate(&app, &headers, &space, &folder).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    if body.len() > MAX_PICTURE {
+        return json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &format!("a picture may be at most {} MB", MAX_PICTURE >> 20),
+        );
+    }
+    let Some(ext) = picture_ext(&body) else {
+        return json_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "only PNG, JPEG, GIF and WebP pictures");
+    };
+    let (root, stem) = (cfg.dir.clone(), picture_stem(&q.name));
+    let done = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+        for i in 1..100 {
+            let name = if i == 1 { format!("img/{stem}.{ext}") } else { format!("img/{stem}-{i}.{ext}") };
+            match write_beneath(&root, &format!("{folder}/{name}"), &body, false) {
+                Ok(()) => return Ok(name),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("too many pictures by that name"))
+    })
+    .await;
+    match done {
+        Ok(Ok(path)) => axum::Json(json!({"path": path})).into_response(),
+        Ok(Err(e)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("saving the picture: {e}")),
         Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
@@ -526,5 +988,37 @@ mod tests {
             "{html}"
         );
         assert!(diff_html("<x>\n", "<y>\n").contains("&lt;y&gt;"));
+    }
+    #[test]
+    fn a_draft_merges_with_the_agents_change_and_conflicts_are_marked() {
+        let base = "# Page\n\nOne.\n\nTwo.\n\nThree.\n";
+        let mine = "# Page\n\nOne, edited.\n\nTwo.\n\nThree.\n";
+        let theirs = "# Page\n\nOne.\n\nTwo.\n\nThree, by the agent.\n";
+        assert_eq!(merge3(base, mine, theirs), ("# Page\n\nOne, edited.\n\nTwo.\n\nThree, by the agent.\n".into(), 0));
+        let (t, n) = merge3(base, "# Page\n\nMine.\n\nTwo.\n\nThree.\n", "# Page\n\nTheirs.\n\nTwo.\n\nThree.\n");
+        assert_eq!(n, 1);
+        assert!(t.contains("<<<<<<< yours") && t.contains(">>>>>>> the page's"), "{t}");
+    }
+
+    #[test]
+    fn a_save_tells_the_agent_its_diff_on_one_line() {
+        let m = saved_message("a\nb\n", "a\nc\n", Some(4));
+        assert!(m.starts_with("I saved my edits to this page (version 4 in its history)."), "{m}");
+        assert!(!m.contains('\n') && m.contains(r#"-b\n+c\n"#), "{m}");
+        let long: String = (0..2000).map(|i| format!("line {i}\n")).collect();
+        let m = saved_message("", &long, None);
+        assert!(m.contains("2000 lines of index.md changed") && !m.contains('\n'), "{m}");
+    }
+
+    #[test]
+    fn only_pictures_are_taken_and_named_safely() {
+        assert_eq!(picture_ext(b"\x89PNG\r\n\x1a\nrest"), Some("png"));
+        assert_eq!(picture_ext(&[0xff, 0xd8, 0xff, 0xe0]), Some("jpg"));
+        assert_eq!(picture_ext(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+        assert_eq!(picture_ext(b"<svg onload=alert(1)>"), None);
+        assert_eq!(picture_ext(b"<html><script>"), None);
+        assert_eq!(picture_stem("Screen Shot 2026-12-02 at 10.04.png"), "screen-shot-2026-12-02-at-10-04");
+        assert_eq!(picture_stem("../../etc/passwd"), "passwd");
+        assert_eq!(picture_stem(".png"), "picture");
     }
 }

@@ -755,6 +755,7 @@ mod tests {
         let untrusted = Arc::new(App {
             history: None,
             state: std::path::PathBuf::new(),
+            editing: Default::default(),
             spaces,
             auth: crate::auth::Auth::new(
                 Some(crate::auth::LoginKey::new("0123456789abcdef0123456789abcdef-key".into()).unwrap()),

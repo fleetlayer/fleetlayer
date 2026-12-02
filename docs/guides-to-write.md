@@ -1859,3 +1859,14 @@ managers, machines that sleep.
   printed by the hub; a routine key change is a statement signed by the old key, which machines follow for 30 days,
   and a stolen key is replaced by config, since a thief could sign a statement too. Lives in
   docs/plugins/claude-auth-manager.md and docs/guides/claude-accounts.md.
+- **A browser code editor under a strict content security policy.** CodeMirror 6 adds its styles as a `<style>`
+  element in a document, which `style-src 'self'` refuses, so the editor shows unstyled (line numbers stacked above the
+  text). Mounted in a shadow root, it uses constructed style sheets instead, which the policy allows, and the page's
+  CSS custom properties still reach it; no `unsafe-inline` needed (sc-8878). Lives in plugins/pages/editor/src/editor.js.
+- **A same-site check that wants an Origin header must be a POST.** Browsers send no Origin with a same-origin GET,
+  so an editor request checked like the chat's (token header plus Origin) was refused as "didn't come from the page"
+  only when it was a GET. Every editor request is a POST. Lives in plugins/pages/src/edit.rs.
+- **Keeping a page's history out of the synced vault.** Pages live in a vault agents write and phones sync, so its
+  versions are kept by the pages service in its own state folder (content-addressed and compressed, files read without
+  following links), never as `.history` folders or a git repository in the vault. Lives in docs/plugins/pages.md
+  ("History").

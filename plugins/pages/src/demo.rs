@@ -1,0 +1,192 @@
+//! `fleetlayer-pages demo`: the pages site with a made-up space, one made-up person signed in and every access
+//! question answered yes, for screenshots (VisualCI, `scripts/screenshots/pages.mjs`) and for trying the editor. Its
+//! pages, history and clock are fixed, so two runs look the same. It listens on loopback unless told otherwise, and
+//! nothing in it is real.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::space::{self, Cache, SpaceConfig};
+use crate::{apps, auth, history, web};
+
+/// The session the demo signs its person in with: a browser sends `pages_session=<this>`.
+pub const SESSION: &str = "demo-session";
+
+const QA_V1: &str = "---
+session: qa@build-server
+---
+# Signing flow: QA on the new editor
+
+What passed and what didn't on the staging build, desktop and phone.
+
+## Desktop
+
+- [x] Fields keep their place when the PDF zooms
+- [ ] The signature box clips at 125%
+
+![The editor at full width](img/desktop.svg)
+";
+
+const QA_V2: &str = "---
+session: qa@build-server
+---
+# Signing flow: QA on the new editor
+
+What passed and what didn't on the staging build, desktop and phone.
+
+## Desktop
+
+- [x] Fields keep their place when the PDF zooms
+- [x] The signature box fits at 125%
+
+![The editor at full width](img/desktop.svg)
+
+## Phone
+
+![The editor on a phone](img/phone.svg)
+";
+
+const QA_V3: &str = "---
+session: qa@build-server
+---
+# Signing flow: QA on the new editor
+
+What passed and what didn't on the staging build, desktop and phone. Ready for review.
+
+## Desktop
+
+- [x] Fields keep their place when the PDF zooms
+- [x] The signature box fits at 125%
+
+![The editor at full width](img/desktop.svg)
+
+## Phone
+
+> [!NOTE]
+> Checked on a 390-pixel screen in light and dark.
+
+![The editor on a phone](img/phone.svg)
+";
+
+const NOTES: &str = "# Release notes, December
+
+What's in this month's release, in plain words.
+
+| Change | Who it's for |
+| --- | --- |
+| Faster sign-in | Everyone |
+| Exports in bulk | Admins |
+";
+
+fn picture(w: u32, h: u32, label: &str) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#e8ecf4"/><rect x="16" y="16" width="{a}" height="24" rx="4" fill="#c5cde0"/><rect x="16" y="56" width="{b}" height="{c}" rx="6" fill="#d6dcea"/><text x="{x}" y="{y}" font-family="sans-serif" font-size="16" fill="#5a6378" text-anchor="middle">{label}</text></svg>"##,
+        a = w / 3,
+        b = w - 32,
+        c = h - 72,
+        x = w / 2,
+        y = h / 2 + 20,
+    )
+}
+
+/// Writes the demo's space under `root` and its history under `state`, as of fixed dates.
+pub fn make(root: &Path, state: &Path) -> anyhow::Result<history::History> {
+    let space = root.join("demo");
+    std::fs::create_dir_all(&space)?;
+    std::fs::write(space.join(space::MARKER), "")?;
+    let qa = space.join("2026-11-28-signing-qa");
+    std::fs::create_dir_all(qa.join("img"))?;
+    std::fs::write(qa.join("img/desktop.svg"), picture(960, 540, "Desktop"))?;
+    let h = history::History::new(state)?;
+    let rec = |dir: &Path, folder: &str, who: &str, at: &str| h.record_at("demo", folder, dir, who, at);
+    std::fs::write(qa.join("index.md"), QA_V1)?;
+    rec(&qa, "2026-11-28-signing-qa", "disk", "2026-11-28T09:12:00Z")?;
+    std::fs::write(qa.join("img/phone.svg"), picture(390, 844, "Phone"))?;
+    std::fs::write(qa.join("index.md"), QA_V2)?;
+    rec(&qa, "2026-11-28-signing-qa", "disk", "2026-11-28T15:40:00Z")?;
+    std::fs::write(qa.join("index.md"), QA_V3)?;
+    rec(&qa, "2026-11-28-signing-qa", "person:sam", "2026-11-29T10:05:00Z")?;
+    let notes = space.join("2026-11-27-release-notes");
+    std::fs::create_dir_all(&notes)?;
+    std::fs::write(notes.join("index.md"), NOTES)?;
+    rec(&notes, "2026-11-27-release-notes", "disk", "2026-11-27T08:00:00Z")?;
+    Ok(h)
+}
+
+/// `fleetlayer-pages demo [--listen <address>]`.
+pub async fn run(args: &[String]) -> anyhow::Result<()> {
+    let mut listen: SocketAddr = "127.0.0.1:7695".parse()?;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--listen" => listen = it.next().ok_or_else(|| anyhow::anyhow!("--listen needs an address"))?.parse()?,
+            other => anyhow::bail!("unknown argument {other:?} (demo takes --listen <address>)"),
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("fleetlayer-pages-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let h = make(&dir.join("vault"), &dir.join("state"))?;
+    let mut spaces = BTreeMap::new();
+    spaces.insert(
+        "demo".to_string(),
+        SpaceConfig {
+            dir: dir.join("vault/demo"),
+            title: Some("Demo".into()),
+            owner: Some("person:sam".into()),
+            tenant: None,
+            apps: None,
+            untrusted: false,
+            sessions: vec![],
+        },
+    );
+    let person = auth::Person {
+        sub: "demo-person".into(),
+        tenant: "demo".into(),
+        handle: Some("sam".into()),
+        name: Some("Sam".into()),
+        sid: None,
+    };
+    let app = web::App {
+        history: Some(Arc::new(h)),
+        state: dir.join("state"),
+        editing: Default::default(),
+        spaces,
+        auth: auth::Auth::demo(SESSION, person).await,
+        trusted_proxies: vec![],
+        login_hint: None,
+        cache: Cache::default(),
+        base_url: None,
+        apps_domain: None,
+        broker: apps::Broker::default(),
+        chat: None,
+        shares: None,
+        private_behind_cloudflare: false,
+    };
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    eprintln!(
+        "fleetlayer-pages demo on http://{}/demo/ (made-up pages in {}): send the cookie {}={SESSION}",
+        listener.local_addr()?,
+        dir.display(),
+        auth::COOKIE
+    );
+    web::serve(Arc::new(app), listener).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_is_the_same_every_time() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let ha = make(&a.path().join("v"), &a.path().join("s")).unwrap();
+        let hb = make(&b.path().join("v"), &b.path().join("s")).unwrap();
+        let va = ha.versions("demo", "2026-11-28-signing-qa");
+        assert_eq!(va, hb.versions("demo", "2026-11-28-signing-qa"));
+        assert_eq!(va.len(), 3);
+        assert_eq!(va[2].who, "person:sam");
+    }
+}

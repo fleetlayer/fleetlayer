@@ -300,6 +300,18 @@ impl History {
     /// Records the page as it is now, as `who` (a save in the editor, a restore), at once: the next look sees no
     /// change. The version's number, or none when nothing changed.
     pub fn record(&self, space: &str, folder: &str, dir: &Path, who: &str) -> std::io::Result<Option<u64>> {
+        self.record_at(space, folder, dir, who, &now())
+    }
+
+    /// [`History::record`], dated `at` (the demo's fixed clock).
+    pub fn record_at(
+        &self,
+        space: &str,
+        folder: &str,
+        dir: &Path,
+        who: &str,
+        at: &str,
+    ) -> std::io::Result<Option<u64>> {
         let key = (space.to_string(), folder.to_string());
         let before = self.pages.lock().unwrap_or_else(|e| e.into_inner()).get(&key).map(|p| p.seen.clone());
         let seen = self.read_page(dir, &before.unwrap_or_default());
@@ -317,7 +329,7 @@ impl History {
         let n = last.map_or(0, |l| l.n) + 1;
         let v = Version {
             n,
-            at: now(),
+            at: at.to_string(),
             who: who.to_string(),
             agent: None,
             files: hashes.clone(),

@@ -32,6 +32,8 @@ pub struct App {
     pub history: Option<Arc<crate::history::History>>,
     /// The service's state folder.
     pub state: std::path::PathBuf,
+    /// Who is editing which page now (`edit.rs`).
+    pub editing: crate::edit::Editing,
     pub auth: Auth,
     pub trusted_proxies: Vec<IpAddr>,
     pub login_hint: Option<String>,
@@ -74,6 +76,17 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/history/{space}/{folder}/", get(crate::edit::history_page))
         .route("/_/history/{space}/{folder}/{n}/", get(crate::edit::version_page))
         .route("/_/history/{space}/{folder}/{n}/restore", post(crate::edit::restore))
+        .route("/_/edit/{space}/{folder}/start", post(crate::edit::start))
+        .route("/_/edit/{space}/{folder}/preview", post(crate::edit::preview))
+        .route("/_/edit/{space}/{folder}/beat", post(crate::edit::beat))
+        .route("/_/edit/{space}/{folder}/theirs", post(crate::edit::theirs))
+        .route("/_/edit/{space}/{folder}/merge", post(crate::edit::merge))
+        .route("/_/edit/{space}/{folder}/save", post(crate::edit::save))
+        .route("/_/edit/{space}/{folder}/cancel", post(crate::edit::cancel))
+        .route(
+            "/_/edit/{space}/{folder}/upload",
+            post(crate::edit::upload).layer(axum::extract::DefaultBodyLimit::max(crate::edit::MAX_PICTURE + 1024)),
+        )
         .route("/_/share/{space}/{folder}", get(share_get).post(share_post))
         .route("/_/share/{space}/{folder}/unshare", post(share_unshare))
         .route("/_/share/{space}/{folder}/people", post(people_add))
@@ -193,6 +206,8 @@ const ASSETS: &[(&str, &str, &str)] = &[
     ("pages.css", "text/css; charset=utf-8", include_str!("../web/pages.css")),
     ("pages.js", "text/javascript; charset=utf-8", include_str!("../web/pages.js")),
     ("icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
+    // CodeMirror, bundled by plugins/pages/editor (sc-8878): loaded only when someone starts editing.
+    ("editor.js", "text/javascript; charset=utf-8", include_str!("../web/editor.js")),
 ];
 
 pub(crate) async fn asset(UrlPath(name): UrlPath<String>) -> Response {
@@ -1808,6 +1823,7 @@ fn person_share_json(s: &serde_json::Value) -> serde_json::Value {
         "at": s["at"],
         "until": s["until"],
         "chat": s["chat"].as_bool().unwrap_or(false),
+        "edit": s["edit"].as_bool().unwrap_or(false),
     })
 }
 
@@ -1855,6 +1871,9 @@ struct PersonShareIn {
     /// They may also ask the page's agent for changes through its chat.
     #[serde(default)]
     chat: bool,
+    /// They may also change the page themselves, from the browser (`write` on it, sc-8878).
+    #[serde(default)]
+    edit: bool,
 }
 
 /// The control plane, when sharing with people is set up (`control:`).
@@ -1894,6 +1913,7 @@ async fn people_add(
         "with": with,
         "why": format!("Share {space}/{folder} with {with}"),
         "chat": m.chat,
+        "edit": m.edit,
         // For what the person is told: "Nathan shared “QA results” with you".
         "title": page.as_ref().and_then(|p| p.title.clone()),
     });
@@ -2339,6 +2359,7 @@ pub(crate) mod tests {
         let app = App {
             history: Some(Arc::new(crate::history::History::new(&d.path().join(".state")).unwrap())),
             state: std::path::PathBuf::new(),
+            editing: Default::default(),
             spaces,
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, None).unwrap(),
             trusted_proxies: vec![],
@@ -2566,6 +2587,7 @@ pub(crate) mod tests {
         let app = App {
             history: None,
             state: std::path::PathBuf::new(),
+            editing: Default::default(),
             spaces,
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, None).unwrap(),
             trusted_proxies: vec![],
@@ -2827,6 +2849,7 @@ pub(crate) mod tests {
         let app = App {
             history: None,
             state: std::path::PathBuf::new(),
+            editing: Default::default(),
             spaces,
             auth: auth::Auth::new(None, Some(oidc), Some(checker)).unwrap(),
             trusted_proxies: vec![],
@@ -3061,6 +3084,7 @@ pub(crate) mod tests {
         let app = App {
             history: None,
             state: std::path::PathBuf::new(),
+            editing: Default::default(),
             spaces,
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, Some(checker)).unwrap(),
             trusted_proxies: vec![],
@@ -3412,6 +3436,7 @@ pub(crate) mod tests {
         let app = App {
             history: None,
             state: std::path::PathBuf::new(),
+            editing: Default::default(),
             spaces: base.spaces.clone(),
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, Some(checker)).unwrap(),
             trusted_proxies: vec![],
@@ -3586,6 +3611,7 @@ pub(crate) mod tests {
         let app = Arc::new(App {
             history: None,
             state: std::path::PathBuf::new(),
+            editing: Default::default(),
             spaces: base.spaces.clone(),
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, Some(checker)).unwrap(),
             trusted_proxies: vec![],
@@ -3783,6 +3809,7 @@ pub(crate) mod tests {
         let app = App {
             history: None,
             state: std::path::PathBuf::new(),
+            editing: Default::default(),
             spaces: base.spaces.clone(),
             auth: auth::Auth::new(Some(auth::LoginKey::new(KEY.into()).unwrap()), None, Some(checker)).unwrap(),
             trusted_proxies: vec![],

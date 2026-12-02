@@ -72,6 +72,8 @@ pub type DecideFull = Box<dyn Fn(&AccessCheck) -> Result<AccessDecision, String>
 pub enum Checker {
     /// The node this plugin runs under (`_fleetlayer.dev/access/check`, grant `access.check`).
     Node(Peer),
+    /// `fleetlayer-pages demo` only: everything is allowed (a made-up space on loopback, for screenshots).
+    Demo,
     /// For tests: decides from the target alone.
     #[cfg(test)]
     Fixed(Decide),
@@ -98,6 +100,7 @@ impl Checker {
                 .request_within::<_, AccessDecision>(ext::method::ACCESS_CHECK, ask, Duration::from_secs(10))
                 .await
                 .map_err(|e| e.message),
+            Checker::Demo => Ok(AccessDecision { allowed: true, ..Default::default() }),
             #[cfg(test)]
             Checker::Fixed(f) => {
                 let q = if ask.can == "read" { ask.to.clone() } else { format!("{} {} {}", ask.who, ask.can, ask.to) };
@@ -158,6 +161,20 @@ impl Auth {
             "signin needs a Fleetlayer node to ask about access: run pages under a node, or use login_file only"
         );
         Ok(Auth { key, oidc, checker, sessions: Mutex::default(), decisions: Mutex::default() })
+    }
+
+    /// `fleetlayer-pages demo`'s: one made-up person, signed in with a session ID the demo names, and every access
+    /// question answered yes ([`Checker::Demo`]).
+    pub async fn demo(sid: &str, person: Person) -> Auth {
+        let auth = Auth {
+            key: None,
+            oidc: None,
+            checker: Some(Checker::Demo),
+            sessions: Mutex::default(),
+            decisions: Mutex::default(),
+        };
+        auth.sessions.lock().await.insert(sid.to_string(), (Viewer { person: Some(person) }, Instant::now()));
+        auth
     }
 
     pub async fn start(&self, viewer: Viewer) -> String {

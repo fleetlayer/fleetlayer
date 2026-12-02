@@ -17,6 +17,7 @@
 mod apps;
 mod auth;
 mod chat;
+mod demo;
 mod edit;
 mod history;
 mod public;
@@ -207,6 +208,7 @@ fn build(mut cfg: Config, home: &Path, peer: Option<&Peer>) -> anyhow::Result<Bu
     let app = web::App {
         history,
         state: state.clone(),
+        editing: Default::default(),
         spaces: cfg.spaces,
         auth: auth::Auth::new(key, oidc, checker)?,
         trusted_proxies: cfg.trusted_proxies,
@@ -379,6 +381,15 @@ async fn run(built: Built, peer: Option<Peer>) -> anyhow::Result<()> {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 web::sweep_gone_shares(&a).await;
+            }
+        });
+    }
+    {
+        let a = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                edit::sweep_lapsed(&a).await;
             }
         });
     }
@@ -614,10 +625,16 @@ async fn main() {
             }
         }
         Some("receive") => std::process::exit(receive_main(&args[1..])),
+        Some("demo") => {
+            if let Err(e) = demo::run(&args[1..]).await {
+                eprintln!("fleetlayer-pages demo: {e}");
+                std::process::exit(1);
+            }
+        }
         Some("--version") => println!("fleetlayer-pages {}", env!("CARGO_PKG_VERSION")),
         Some(other) => {
             eprintln!(
-                "fleetlayer-pages: unknown command {other:?} (run by a Fleetlayer node, `serve <config.json>` or `receive`)"
+                "fleetlayer-pages: unknown command {other:?} (run by a Fleetlayer node, `serve <config.json>`, `receive` or `demo`)"
             );
             std::process::exit(2);
         }

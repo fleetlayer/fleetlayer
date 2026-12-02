@@ -1,14 +1,18 @@
 # yaml-language-server: $schema=https://visualci.com/visualci.schema.json
-# The dashboard's main pages, from `fleetlayer-dashboard demo --frozen` (.github/workflows/screenshots.yml).
+# The dashboard's main pages, from `fleetlayer-dashboard demo --frozen`, and the pages site's (pages-*), from
+# `fleetlayer-pages demo` (.github/workflows/screenshots.yml).
 project: docspring/fleetlayer
 threshold:
   "**": 0.1 # browser anti-aliasing
 uploads:
   - path: screenshots
 # Published at https://app.visualci.com/g/docspring/fleetlayer.json for fleetlayer.ai/screenshots/: only the approved
-# shots on main. The iPhone app's go under ios/ (its own group, first); everything at the top is the dashboard's.
+# shots on main. The iPhone app's go under ios/ (its own group, first); the pages site's start pages-.
 gallery:
   groups:
     - name: Web
       title: The dashboard
-      include: ["*"]
+      include: ["overview-*", "sessions-*", "machines-*", "events-*", "access-*", "capacity-*", "usage-*"]
+    - name: Pages
+      title: Pages
+      include: ["pages-*"]
