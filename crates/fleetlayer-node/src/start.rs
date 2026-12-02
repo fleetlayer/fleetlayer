@@ -268,12 +268,16 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
         return Err(RpcError::refused(format!("{why}. The tab {} is left open for it", plan.tab)));
     }
     let mut prompt_error = opened.prompt_error.clone();
+    let mut prompt_delivered = None;
     if through_harness && let Some(prompt) = spec.prompt.clone() {
         match session_id.clone() {
             Some(id) => {
                 match first_prompt_through_harness(node, &id, &prompt).await {
                     // The turn is the starter's (detail start), not a message's.
-                    Ok(()) => node.registry.note_turn(&id, start_turn(from, opened_at)).await,
+                    Ok(()) => {
+                        node.registry.note_turn(&id, start_turn(from, opened_at)).await;
+                        prompt_delivered = Some(true);
+                    }
                     Err(e) => {
                         tracing::warn!(tab = %plan.tab, "the session started but its first prompt didn't go in: {e}");
                         prompt_error = Some(e);
@@ -291,9 +295,20 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
         // The first prompt is the starter's: a message from the session that started it, a person's when a person
         // did (or their shell). The harness's "typed" for it, when Claude Code takes it, doesn't replace that.
         node.registry.note_turn(&id, start_turn(from, opened_at)).await;
-        tokio::spawn(make_sure_submitted(node.clone(), id, opened_at, prompt));
+        // The answer says whether the turn started (sc-8854): waited for here, a few seconds in the usual case.
+        prompt_delivered = Some(make_sure_submitted(node.clone(), id, opened_at, prompt).await);
     }
-    Ok(SessionStarted { node: node.name.clone(), tab: plan.tab, address: opened.address, session_id, prompt_error })
+    if prompt_error.is_some() {
+        prompt_delivered = Some(false);
+    }
+    Ok(SessionStarted {
+        node: node.name.clone(),
+        tab: plan.tab,
+        address: opened.address,
+        session_id,
+        prompt_error,
+        prompt_delivered,
+    })
 }
 
 /// How long a start waits for a harness to take its first prompt (the session listed, its harness's channel ready).
@@ -906,28 +921,18 @@ async fn ready_for_enter(node: &Node, id: &str, prompt: &str) -> Option<(Session
 /// The first prompt was typed in: if the session shows no sign of its turn starting soon after, the key that submits
 /// it may have been lost (seen under heavy load: the text left in the agent's input box). Enter is pressed once, and
 /// only when [`may_press_enter`] holds, checked twice, the second time right before the key.
-async fn make_sure_submitted(node: Arc<Node>, id: String, since: jiff::Timestamp, prompt: String) {
-    let mut changes = node.registry.subscribe();
-    let started = async {
-        loop {
-            if node.registry.get(&id).await.as_ref().is_some_and(|s| turn_started(s, since)) {
-                return;
-            }
-            if let Err(tokio::sync::broadcast::error::RecvError::Closed) = changes.recv().await {
-                return;
-            }
-        }
-    };
-    let begun = tokio::time::timeout(SUBMITTED_WITHIN, started).await.is_ok();
+/// Whether the turn started.
+async fn make_sure_submitted(node: Arc<Node>, id: String, since: jiff::Timestamp, prompt: String) -> bool {
+    let begun = turn_starts_within(&node, &id, since, SUBMITTED_WITHIN).await;
     node.registry.started(&id);
     if begun {
-        return;
+        return true;
     }
     if ready_for_enter(&node, &id, &prompt).await.is_none() {
         tracing::info!(session = %id, "the first prompt's turn didn't start, and its input line isn't safe to submit");
-        return;
+        return false;
     }
-    let Some((s, peer)) = ready_for_enter(&node, &id, &prompt).await else { return };
+    let Some((s, peer)) = ready_for_enter(&node, &id, &prompt).await else { return false };
     tracing::warn!(session = %id, "the first prompt sits unsent in the input line; pressing Enter once");
     let keys = ext::SessionKeys {
         session_id: s.manager_session_id().to_string(),
@@ -935,12 +940,138 @@ async fn make_sure_submitted(node: Arc<Node>, id: String, since: jiff::Timestamp
     };
     if let Err(e) = peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &keys, secs(10)).await {
         tracing::warn!(session = %id, "pressing Enter for the first prompt: {}", e.message);
+        return false;
     }
+    turn_starts_within(&node, &id, since, Duration::from_secs(5)).await
+}
+
+/// The most a start waits for its first reply (`--wait`).
+pub const REPLY_WAIT_MAX: Duration = Duration::from_secs(600);
+/// How long a start waits for its first reply when `wait` gives no time.
+pub const REPLY_WAIT: Duration = Duration::from_secs(300);
+/// The lines of the reply a start's answer shows.
+const REPLY_LINES: usize = 20;
+
+/// After a start whose first prompt went in (sc-8854): waits up to `within` for session `id` on node `on` to finish
+/// that turn (or stop on a prompt for a person), then reads the first lines of its last reply. `{reply, replyStatus}`:
+/// the session's status when the wait ended (`working` when the time ran out), and its reply so far; `replyError`
+/// when its transcript couldn't be read.
+pub async fn await_reply(node: &Node, id: &str, on: &str, within: Duration, caller: String) -> Value {
+    let begun = tokio::time::Instant::now();
+    let deadline = begun + within.min(REPLY_WAIT_MAX);
+    let mut seen_working = false;
+    let mut status = "unknown".to_string();
+    loop {
+        if let Some((running, now)) = status_of(node, id, on).await {
+            status = if running { now } else { "ended".into() };
+            seen_working |= status == "working";
+            // An idle session right after the prompt may not have reported its turn yet: give it a moment.
+            let settled = seen_working || begun.elapsed() > Duration::from_secs(15);
+            match status.as_str() {
+                "ended" | "blocked" | "done" => break,
+                "idle" if settled => break,
+                _ => {}
+            }
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        // Here the registry is at hand; another node's status comes from the control plane, asked less often.
+        let every = if on == node.name { Duration::from_secs(1) } else { Duration::from_secs(5) };
+        tokio::time::sleep(every.min(deadline - now)).await;
+    }
+    match last_reply(node, id, on, caller).await {
+        Ok(reply) => json!({"reply": reply, "replyStatus": status}),
+        // A transcript the caller may not read (the access rules), or one not there to read.
+        Err(e) => json!({"reply": null, "replyStatus": status, "replyError": e.message}),
+    }
+}
+
+/// Whether session `id` on `on` runs, and its status (`idle`, `working`...).
+async fn status_of(node: &Node, id: &str, on: &str) -> Option<(bool, String)> {
+    let name = |s: ext::Status| serde_json::to_value(s).ok()?.as_str().map(str::to_string);
+    if on == node.name {
+        return match node.registry.get(id).await {
+            Some(s) => Some((s.running(), name(s.status())?)),
+            None => Some((false, "ended".into())),
+        };
+    }
+    let peer = node.link.peer().await?;
+    let v: Value = peer.request_within(l::method::FLEET, &json!({"summaries": false}), secs(20)).await.ok()?;
+    let s = v["sessions"].as_array()?.iter().find(|s| s["sessionId"] == id && s["node"] == on)?;
+    let r = fleetlayer_protocol::session_list::flat(s, on);
+    Some((r["running"].as_bool() == Some(true), r["status"].as_str()?.to_string()))
+}
+
+/// The first [`REPLY_LINES`] lines of the last thing session `id` said, read as the caller.
+async fn last_reply(node: &Node, id: &str, on: &str, caller: String) -> Result<Option<String>, RpcError> {
+    use base64::Engine as _;
+    let range = l::TranscriptRange {
+        tail: Some(512 * 1024),
+        max: Some(l::TRANSCRIPT_CHUNK_MAX),
+        timeline: Some(true),
+        kinds: Some(vec!["assistant".into()]),
+        ..Default::default()
+    };
+    let why = Some("its first reply, for the session that started it".to_string());
+    let chunk = crate::transcripts::read(node, &format!("{id}@{on}"), range, caller, why).await?;
+    let data = base64::engine::general_purpose::STANDARD.decode(chunk.data).map_err(RpcError::internal)?;
+    Ok(reply_lines(&String::from_utf8_lossy(&data)))
+}
+
+/// The last assistant item's text in timeline lines, cut to [`REPLY_LINES`] lines.
+fn reply_lines(timeline: &str) -> Option<String> {
+    let text = timeline
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|i| i["kind"] == "assistant")
+        .filter_map(|i| i["text"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string))
+        .next_back()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = lines.iter().take(REPLY_LINES).copied().collect::<Vec<_>>().join("\n");
+    if lines.len() > REPLY_LINES {
+        out.push_str(&format!("\n… ({} more lines: read its transcript)", lines.len() - REPLY_LINES));
+    }
+    Some(out)
+}
+
+/// Whether session `id` shows a turn started since `since` within `within`.
+async fn turn_starts_within(node: &Node, id: &str, since: jiff::Timestamp, within: Duration) -> bool {
+    let mut changes = node.registry.subscribe();
+    let started = async {
+        loop {
+            if node.registry.get(id).await.as_ref().is_some_and(|s| turn_started(s, since)) {
+                return true;
+            }
+            if let Err(tokio::sync::broadcast::error::RecvError::Closed) = changes.recv().await {
+                return false;
+            }
+        }
+    };
+    tokio::time::timeout(within, started).await.unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_starts_reply_is_the_last_thing_said_cut_to_its_first_lines() {
+        let long: Vec<String> = (1..=25).map(|n| format!("line {n}")).collect();
+        let items = [
+            json!({"id": "0.0", "kind": "user", "text": "go"}),
+            json!({"id": "1.0", "kind": "assistant", "text": "Looking."}),
+            json!({"id": "2.0", "kind": "assistant", "text": "  "}),
+            json!({"id": "3.0", "kind": "assistant", "text": long.join("\n")}),
+        ];
+        let timeline = items.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        let reply = reply_lines(&timeline).unwrap();
+        assert!(reply.starts_with("line 1\nline 2\n") && reply.contains("line 20\n"), "{reply}");
+        assert!(!reply.contains("line 21") && reply.ends_with("(5 more lines: read its transcript)"), "{reply}");
+        assert_eq!(reply_lines(&items[1].to_string()).as_deref(), Some("Looking."));
+        assert_eq!(reply_lines(&items[0].to_string()), None);
+    }
 
     #[test]
     fn a_pi_session_gets_fleetlayers_tools_from_an_extension_the_node_writes() {

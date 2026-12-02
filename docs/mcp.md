@@ -18,7 +18,7 @@ the CLI. The CLI stays for scripts and for everything that isn't a tool.
 | `me` | What this session may use: sessions to message, shared tools, pages spaces, nodes to start sessions on | `fleetlayer me` |
 | `transcript` | Read part of another session's transcript, 40 KB at a time | `fleetlayer transcript` |
 | `watch` | Be told once when something happens: another session stops working, a CI result, an alert | `fleetlayer watch` |
-| `session_start` | Start a session in a new tab, here or on another node | `fleetlayer session start` |
+| `session_start` | Start a session in a new tab, here or on another node; `wait` returns the first lines of its reply | `fleetlayer session start` |
 | `session_resume` | Resume a stored session in a new tab, by its ID or by `tab` (that tab's most recent session, found anywhere) | `fleetlayer session resume` |
 | `lease_acquire` | Take a lease (a build server's slot) that follows this session | `fleetlayer lease acquire` |
 | `lease_release` | End a lease | `fleetlayer lease release` |

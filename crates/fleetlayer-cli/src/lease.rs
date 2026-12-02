@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use clap::Subcommand;
+use fleetlayer_protocol::session_list::glob as glob_match;
 use serde_json::{Value, json};
 use tokio::io::Lines;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -749,26 +750,6 @@ fn only_holder(v: &mut Value, pattern: &str) {
         }
     }
     filter(&mut v["ended"]);
-}
-
-/// Whether `text` matches `pattern`, where `*` matches any run of characters and everything else itself.
-pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return pattern == text;
-    }
-    let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if !text.starts_with(first) || text.len() < first.len() + last.len() || !text.ends_with(last) {
-        return false;
-    }
-    let mut rest = &text[first.len()..text.len() - last.len()];
-    for p in &parts[1..parts.len() - 1] {
-        match rest.find(p) {
-            Some(i) => rest = &rest[i + p.len()..],
-            None => return false,
-        }
-    }
-    true
 }
 
 /// The authority couldn't be reached or went away mid-call: worth asking again.

@@ -757,7 +757,9 @@ and audited as them; nothing is typed in, nobody is told when it's done, and the
 ### Starting sessions
 
 `fleetlayer session start|resume` asks its node on the local socket: `node/session_open` `{tab?, cwd?, harness?,
-prompt?, resume?, model?, effort?, notify?, on?, why?, caller?}` → `{node, tab, address, sessionId, promptError}`. For another node it goes
+prompt?, resume?, model?, effort?, notify?, on?, why?, wait?, caller?}` → `{node, tab, address, sessionId, promptError,
+promptDelivered}`, plus `{reply, replyStatus}` with `wait` (`true` or seconds): the caller's node waits for the turn
+to finish, from its registry or the control plane's fleet view, then reads the reply as a transcript read. For another node it goes
 through the control plane (`link/session_start` → `link/session_serve`, [link.md](link.md)), checked as `start` on
 `<tab>@<node>`. The node that runs the session then:
 

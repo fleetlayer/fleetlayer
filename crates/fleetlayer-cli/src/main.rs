@@ -405,8 +405,9 @@ enum RoleCommand {
 #[derive(Subcommand)]
 enum SessionCommand {
     /// Start a session in a new tab, without taking focus from anyone: `fleetlayer session start --on server --tab
-    /// review --cwd /srv/app --prompt "…"`. Answers once the agent takes input. With --json:
-    /// `{node, tab, address, sessionId, promptError, tier, tierError}`.
+    /// review --cwd /srv/app --prompt "…"`. Answers once the agent takes input (and with a prompt, once its turn
+    /// starts). With --json: `{node, tab, address, sessionId, promptError, promptDelivered, tier, tierError}`, plus
+    /// `reply` and `replyStatus` with --wait.
     Start {
         /// The new tab's name; refused if a session is already running in a tab of that name.
         #[arg(long)]
@@ -434,6 +435,10 @@ enum SessionCommand {
         /// Mark it optional: paused when your accounts run low, tier 1 first (`fleetlayer session tier`).
         #[arg(long)]
         tier: Option<u8>,
+        /// With a prompt: wait for its reply (up to five minutes, or this many seconds, at most 600) and print its first
+        /// lines. Without: answer as soon as the prompt went in.
+        #[arg(long, num_args = 0..=1, default_missing_value = "300", value_name = "SECONDS")]
+        wait: Option<u64>,
         /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
@@ -612,6 +617,10 @@ enum SessionCommand {
         effort: Option<String>,
         #[command(flatten)]
         notify: NotifyArgs,
+        /// With a prompt: wait for its reply (up to five minutes, or this many seconds, at most 600) and print its first
+        /// lines. Without: answer as soon as the prompt went in.
+        #[arg(long, num_args = 0..=1, default_missing_value = "300", value_name = "SECONDS")]
+        wait: Option<u64>,
         /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
@@ -2993,18 +3002,24 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 | SessionCommand::Handoff { .. }
                 | SessionCommand::Switch { .. }
                 | SessionCommand::HandoffNote { .. } => unreachable!("handled above"),
-                SessionCommand::Start { tab, cwd, on, harness, prompt, model, effort, notify, tier, why } => json!({
-                    "tab": tab, "cwd": absolute(&cwd, on.is_some()), "on": on, "harness": harness, "prompt": prompt,
-                    "model": model, "effort": effort, "notify": notify.value(), "tier": tier, "why": why,
-                    "caller": caller(),
-                }),
-                SessionCommand::Resume { session_id, on, tab, cwd, prompt, model, effort, notify, why } => json!({
-                    "resumeTab": session_id.is_none(), "resume": session_id, "tab": tab, "cwd": cwd.map(|c| absolute(&c, on.is_some())), "on": on,
-                    "notify": notify.value(),
-                    "prompt": prompt, "model": model, "effort": effort, "why": why, "caller": caller(),
-                }),
+                SessionCommand::Start { tab, cwd, on, harness, prompt, model, effort, notify, tier, wait, why } => {
+                    json!({
+                        "tab": tab, "cwd": absolute(&cwd, on.is_some()), "on": on, "harness": harness, "prompt": prompt,
+                        "model": model, "effort": effort, "notify": notify.value(), "tier": tier, "wait": wait, "why": why,
+                        "caller": caller(),
+                    })
+                }
+                SessionCommand::Resume { session_id, on, tab, cwd, prompt, model, effort, notify, wait, why } => {
+                    json!({
+                        "resumeTab": session_id.is_none(), "resume": session_id, "tab": tab, "cwd": cwd.map(|c| absolute(&c, on.is_some())), "on": on,
+                        "notify": notify.value(), "wait": wait,
+                        "prompt": prompt, "model": model, "effort": effort, "why": why, "caller": caller(),
+                    })
+                }
             };
-            let v: Value = peer.request_within("node/session_open", &req, std::time::Duration::from_secs(180)).await?;
+            let waits = req["wait"].as_u64().unwrap_or(0).min(600);
+            let v: Value =
+                peer.request_within("node/session_open", &req, std::time::Duration::from_secs(180 + waits)).await?;
             if cli.json {
                 println!("{v}");
             } else {
@@ -3012,6 +3027,30 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("Started {}@{}{id}.", v["tab"].as_str().unwrap_or("?"), v["node"].as_str().unwrap_or("?"));
                 if let Some(e) = v["promptError"].as_str() {
                     println!("  The first prompt didn't go in: {e}");
+                } else if v["promptDelivered"] == json!(false) {
+                    println!(
+                        "  The first prompt was typed in, but no turn started: it may sit unsent in its input line."
+                    );
+                }
+                match (v["replyStatus"].as_str(), v["reply"].as_str()) {
+                    (None, _) => {}
+                    (Some(status), reply) => {
+                        let state = match status {
+                            "working" => "still working when the wait ran out",
+                            "blocked" => "waiting on a person (a permission prompt or a question)",
+                            "ended" => "ended",
+                            _ => "finished its turn",
+                        };
+                        println!("  It's {state}. Its reply{}:", if status == "working" { " so far" } else { "" });
+                        match v["replyError"].as_str() {
+                            Some(e) => println!("  │ (its transcript couldn't be read: {e})"),
+                            None => {
+                                for line in reply.unwrap_or("(nothing yet)").lines() {
+                                    println!("  │ {line}");
+                                }
+                            }
+                        }
+                    }
                 }
                 if let Some(t) = v["tier"].as_u64() {
                     println!("  Tier {t}: paused when your accounts run low.");

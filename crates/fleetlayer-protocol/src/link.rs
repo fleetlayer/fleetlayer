@@ -1053,6 +1053,10 @@ pub struct SessionStarted {
     pub session_id: Option<String>,
     /// The session started, but its first prompt couldn't be typed in: why.
     pub prompt_error: Option<String>,
+    /// With a first prompt: whether its turn was seen to start (sc-8854). False with `prompt_error`, or when the text
+    /// went in but no turn started in time (it may sit unsent in the input line).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_delivered: Option<bool>,
 }
 
 /// `link/transcript_search`

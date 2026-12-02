@@ -59,8 +59,9 @@ pub(crate) const MARKED: &[Mark] = &[
     Mark {
         skip: &["no_notify"],
         about: Some(
-            "Start a session in a new tab, without taking focus from anyone. Answers once the agent takes input, \
-             with {node, tab, address, sessionId, promptError}.",
+            "Start a session in a new tab, without taking focus from anyone. Answers once the agent takes input \
+             (with a prompt, once its turn starts), with {node, tab, address, sessionId, promptError, \
+             promptDelivered}; with wait, also {reply, replyStatus}: the first lines of its reply.",
         ),
         ..mark("session_start", &["session", "start"])
     },
@@ -97,6 +98,9 @@ fn property(a: &Arg, object: bool) -> Value {
         json!({"type": "boolean"})
     } else if object {
         json!({"type": "object"})
+    } else if integer && a.get_num_args().is_some_and(|n| n.min_values() == 0) {
+        // A flag with an optional number (`--wait` or `--wait 90`): true, or the number.
+        json!({"type": ["boolean", "integer"]})
     } else if integer {
         json!({"type": "integer"})
     } else {

@@ -111,6 +111,19 @@ struct SessionOpen {
     /// Mark it optional for usage once it's running (`session tier`).
     #[serde(default)]
     tier: Option<u8>,
+    /// Once its first prompt went in, wait for the reply: `true` for up to five minutes, or a number of seconds (at
+    /// most ten minutes). The answer adds `reply` and `replyStatus` (sc-8854).
+    #[serde(default)]
+    wait: Option<Value>,
+}
+
+/// How long `wait` asks for: none for `false` or nothing.
+fn wait_for(w: Option<&Value>) -> Option<std::time::Duration> {
+    match w? {
+        Value::Bool(true) => Some(crate::start::REPLY_WAIT),
+        Value::Number(n) => n.as_u64().filter(|n| *n > 0).map(std::time::Duration::from_secs),
+        _ => None,
+    }
 }
 
 /// The most recent session that went by tab `tab` (on `on`, when given), anywhere in the fleet: its ID and node. Never
@@ -503,8 +516,21 @@ impl Local {
                     o.on = Some(on);
                 }
                 let caller = self.caller(o.caller.as_ref()).await;
+                let wait = wait_for(o.wait.as_ref());
                 let started = crate::start::open(node, o.spec, o.on.as_deref(), o.why.clone(), caller.as_ref()).await?;
                 let mut v = serde_json::to_value(&started).map_err(RpcError::internal)?;
+                if let (Some(within), Some(id), Some(true)) =
+                    (wait, started.session_id.as_deref(), started.prompt_delivered)
+                {
+                    let name =
+                        caller.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                    let r = crate::start::await_reply(node, id, &started.node, within, name).await;
+                    v["reply"] = r["reply"].clone();
+                    v["replyStatus"] = r["replyStatus"].clone();
+                    if !r["replyError"].is_null() {
+                        v["replyError"] = r["replyError"].clone();
+                    }
+                }
                 // Its tier, once it's running: kept by the control plane. A start that worked isn't undone by a
                 // tier that couldn't be set; the answer says so.
                 if let Some(tier) = o.tier {
@@ -731,6 +757,16 @@ fn not_a_plugin(target: String) -> Result<String, RpcError> {
 #[cfg(test)]
 mod resolve_tab_tests {
     use super::*;
+
+    #[test]
+    fn wait_is_true_or_a_number_of_seconds() {
+        use std::time::Duration;
+        assert_eq!(wait_for(Some(&json!(true))), Some(crate::start::REPLY_WAIT));
+        assert_eq!(wait_for(Some(&json!(90))), Some(Duration::from_secs(90)));
+        assert_eq!(wait_for(Some(&json!(false))), None);
+        assert_eq!(wait_for(Some(&json!(0))), None);
+        assert_eq!(wait_for(None), None);
+    }
 
     #[test]
     fn a_tabs_most_recent_session_is_chosen_and_an_ambiguous_name_refused() {

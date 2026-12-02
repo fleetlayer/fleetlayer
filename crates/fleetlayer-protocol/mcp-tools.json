@@ -227,7 +227,7 @@
     "name": "pages_reply"
   },
   {
-    "description": "Start a session in a new tab, without taking focus from anyone. Answers once the agent takes input, with {node, tab, address, sessionId, promptError}.",
+    "description": "Start a session in a new tab, without taking focus from anyone. Answers once the agent takes input (with a prompt, once its turn starts), with {node, tab, address, sessionId, promptError, promptDelivered}; with wait, also {reply, replyStatus}: the first lines of its reply.",
     "inputSchema": {
       "properties": {
         "cwd": {
@@ -270,6 +270,13 @@
         "tier": {
           "description": "Mark it optional: paused when your accounts run low, tier 1 first (`fleetlayer session tier`)",
           "type": "string"
+        },
+        "wait": {
+          "description": "With a prompt: wait for its reply (up to five minutes, or this many seconds, at most 600) and print its first lines. Without: answer as soon as the prompt went in",
+          "type": [
+            "boolean",
+            "integer"
+          ]
         },
         "why": {
           "description": "Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY",
@@ -324,6 +331,13 @@
         "tab": {
           "description": "The tab's name. Default: the session's old tab, else \"resumed <id>\". With no session ID: the tab whose most recent session to resume (it opens under the same name)",
           "type": "string"
+        },
+        "wait": {
+          "description": "With a prompt: wait for its reply (up to five minutes, or this many seconds, at most 600) and print its first lines. Without: answer as soon as the prompt went in",
+          "type": [
+            "boolean",
+            "integer"
+          ]
         },
         "why": {
           "description": "Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY",

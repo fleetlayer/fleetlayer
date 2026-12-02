@@ -238,8 +238,11 @@ shows the session ID in place of the tab, so write rules on `*@<node>`). The tab
 so it may not hold `@`, `:`, line breaks or invisible characters; that rules out emoji built with zero-width joiners or
 variation selectors (✔️, 👩‍💻), while single-character ones (✅) are fine. By default an agent asks you first, and your
 approval lasts 10 minutes; `fleetlayer-control approvals approve <id>` approves, and a policy with `ask: []` turns
-asking off. `--json` prints `{node, tab, address, sessionId, promptError}` for other programs: `sessionId` is null
-until the agent reports one, and `promptError` says why when the session started but its prompt didn't go in.
+asking off. `--json` prints `{node, tab, address, sessionId, promptError, promptDelivered}` for other programs:
+`sessionId` is null until the agent reports one, `promptError` says why when the session started but its prompt
+didn't go in, and `promptDelivered` is false when the prompt was typed in but no turn started. With a prompt, the
+answer comes once its turn has started. `--wait` waits for the turn to finish too (five minutes, or `--wait <seconds>`
+up to ten) and prints the first lines of the reply, adding `reply` and `replyStatus` to `--json`.
 
 ## 5. Search what your agents did
 

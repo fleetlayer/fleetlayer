@@ -360,7 +360,7 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
             }
             let mut params = json!({"tab": a.s("tab"), "cwd": cwd, "on": a.s("on"), "prompt": a.s("prompt"),
                 "model": a.s("model"), "effort": a.s("effort"), "notify": a.s("notify"), "why": a.s("why"),
-                "caller": caller});
+                "wait": a.get("wait"), "caller": caller});
             if name == "session_start" {
                 params["tab"] = json!(a.need("tab")?);
                 params["cwd"] = json!(cwd.ok_or("cwd is required")?);
@@ -398,7 +398,8 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
             })
         }
         "lease_list" => {
-            let args = json!({"kind": a.s("kind"), "all": a.b("all")});
+            // `holder` is this side's filter (as the CLI's `--holder`), never sent to the authority.
+            let args = json!({"kind": a.s("kind"), "all": a.b("all"), "holder": a.s("holder")});
             Ok(Plan::Lease { at: a.s("at"), why: "list the leases".into(), method: "list", args })
         }
         other => Err(format!("Fleetlayer has no tool named {other:?}")),
@@ -456,6 +457,20 @@ fn shaped(shape: Shape, v: Value) -> Answer {
                 format!("Started {}@{}.", v["tab"].as_str().unwrap_or("?"), v["node"].as_str().unwrap_or("?"));
             if let Some(e) = v["promptError"].as_str() {
                 text.push_str(&format!(" The first prompt didn't go in: {e}"));
+            } else if v["promptDelivered"] == json!(false) {
+                text.push_str(
+                    " The first prompt was typed in, but no turn started: it may sit unsent in its input line.",
+                );
+            }
+            if let Some(status) = v["replyStatus"].as_str() {
+                text.push_str(&format!(
+                    " Its status: {status}. Its reply{}:\n{}\n",
+                    if status == "working" { " so far" } else { "" },
+                    v["replyError"]
+                        .as_str()
+                        .map(|e| format!("(its transcript couldn't be read: {e})"))
+                        .unwrap_or_else(|| v["reply"].as_str().unwrap_or("(nothing yet)").to_string())
+                ));
             }
             Answer { text: format!("{text} {v}"), data: v }
         }
@@ -506,7 +521,9 @@ async fn lease(
 ) -> Result<Answer, String> {
     let (tool, at) = leases_authority(node, caller, at).await?;
     let id = args["id"].clone();
-    let v = shared_tool_call(node, caller, &tool, &at, why, method, args).await.map_err(|e| {
+    let mut args = args;
+    let holder = args.as_object_mut().and_then(|a| a.remove("holder")).and_then(|h| h.as_str().map(str::to_string));
+    let mut v = shared_tool_call(node, caller, &tool, &at, why, method, args).await.map_err(|e| {
         if e.contains(NOT_A_SESSION) {
             "this node doesn't know your session yet, so a lease can't follow it: run `fleetlayer lease acquire` in \
              a shell with --pid <the process doing the work>"
@@ -515,6 +532,9 @@ async fn lease(
             e
         }
     })?;
+    if let Some(pattern) = &holder {
+        only_holder(&mut v, pattern);
+    }
     let text = match method {
         "release" => format!("Released lease #{id}."),
         "acquire" => {
@@ -541,6 +561,22 @@ async fn lease(
 
 /// The leases authority's `(tool, node)`: the one `at` names (`<node>` or `<tool>@<node>`), else the one `leases`
 /// tool this caller may use.
+/// Only the leases whose holder matches `pattern` (`*` any run of characters), in a `list` answer.
+fn only_holder(v: &mut Value, pattern: &str) {
+    let keep = |l: &Value| l["holder"].as_str().is_some_and(|h| fleetlayer_protocol::session_list::glob(pattern, h));
+    let filter = |a: &mut Value| {
+        if let Some(list) = a.as_array_mut() {
+            list.retain(keep);
+        }
+    };
+    for k in v["kinds"].as_array_mut().into_iter().flatten() {
+        for part in ["held", "waiting", "asking"] {
+            filter(&mut k[part]);
+        }
+    }
+    filter(&mut v["ended"]);
+}
+
 async fn leases_authority(node: &Arc<Node>, caller: &Value, at: Option<&str>) -> Result<(String, String), String> {
     if let Some(a) = at {
         return Ok(match a.rsplit_once('@') {
@@ -656,6 +692,8 @@ mod tests {
             ("session", _) => json!("ci@laptop"),
             ("status", _) => json!(["idle"]),
             ("duration", _) => json!("2h"),
+            ("since", _) => json!("2h"),
+            ("wait", _) => json!(true),
             ("notify", _) => json!("done"),
             ("tier", _) => json!("2"),
             (_, Some("boolean")) => json!(true),
@@ -698,6 +736,18 @@ mod tests {
         assert_eq!(p("lease_release", json!({"id": "twelve"})).as_deref(), Some("id is a whole number"));
         assert!(p("session_start", json!({"tab": "t", "cwd": "rel/dir"})).unwrap().contains("absolute"));
         assert!(p("lease_acquire", json!({"kind": "k", "reason": "r", "payload": "{not json"})).is_some());
+        let mut v = json!({"kinds": [{"held": [{"holder": "fleetlayer ci@agents"}, {"holder": "talira@agents"}]}],
+                           "ended": [{"holder": "fleetlayer docs@laptop"}]});
+        only_holder(&mut v, "fleetlayer *");
+        assert_eq!((v["kinds"][0]["held"].as_array().unwrap().len(), v["ended"].as_array().unwrap().len()), (1, 1));
+        // wait: true or seconds, passed on as given (the node reads either).
+        for wait in [json!(true), json!(90)] {
+            let args = json!({"tab": "t", "cwd": "/w", "prompt": "hi", "wait": wait});
+            let Ok(Plan::Local { params, .. }) = plan("session_start", &Args::new(&args), &json!({})) else {
+                panic!("no plan")
+            };
+            assert_eq!(params["wait"], wait);
+        }
     }
 
     #[test]

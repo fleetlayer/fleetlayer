@@ -262,7 +262,14 @@ fleetlayer session start --tab review --cwd /srv/app --harness codex --prompt "â
 fleetlayer session start --on server --tab review --cwd ~/src/app --model opus --effort high --prompt "â€¦"
 fleetlayer session resume <session-id> --tab <tab> --notify off                                # reopen it for the person
 fleetlayer session resume --tab "<tab>" [--on <node>] --notify off      # that tab's most recent session, found anywhere
+fleetlayer session start --tab check --cwd ~/src/app --prompt "Which version is deployed?" --wait   # and its reply
 ```
+
+With `--prompt`, the answer comes once the prompt's turn has started, and says so when it didn't (the text may sit
+unsent in its input line: read the tab's screen before typing anything more). `--wait` (`--wait 120` for seconds, at
+most 600; `wait: true` on the MCP tools) then waits for the turn to finish and prints the first 20 lines of the reply
+and the session's status: `working` means the time ran out (read its transcript later), `blocked` that it waits on a
+person. Use it for a short question; for long work, start it without `--wait` and let its done notice tell you.
 
 **When the person asks you to reopen or resume a session, open it idle: no `--prompt`.** They type its first message
 themselves. Add `--prompt` only when they say what it should do. A prompt starts work they didn't ask for, and it can

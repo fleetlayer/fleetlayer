@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The Claude hub's setup in the docs lacked a grant.** A hub that signs machines in to Codex hears their Codex
+  readings, which needs `reading.subscribe`; without it, the hub's log warns every minute and its page doesn't show
+  which machine uses which Codex account. Add it to the hub's `grants:`.
 - **Find any session, ended ones too.** `fleetlayer find <words>` (and the MCP `fleet` tool's `find`) searches every
   node's sessions by their tab names, folders and summaries, ended ones included for a year, each with its session ID,
   node, folder, status and when it was last active. `fleetlayer session resume --tab "<name>" [--on <node>]` reopens
@@ -38,6 +41,11 @@ Most releases need only the installer or a node's own update. These need more, o
   one flat record per session (`sessionId`, `node`, `tab`, `cwd`, `status`, `lastActiveAt`, `running`); `--raw`
   gives the old view, with `meta`. `--format '{tab}\t{status}'` prints a line each. `lease list --holder <pattern>`
   filters by holder, and the MCP `msg_send` takes `message` as well as `text`.
+- **A start says whether its prompt went in, and can wait for the reply.** `fleetlayer session start|resume --prompt`
+  answers once the prompt's turn has started, and says so when it didn't (`promptDelivered` in `--json` and the MCP
+  tools). `--wait` (or `wait: true` on the MCP tools) waits up to five minutes, or the seconds given (at most ten), for
+  the turn to finish and prints the first 20 lines of the reply, with the session's status (`working` when the time
+  ran out, `blocked` when it waits on a person).
 - **Machines trust the Claude hub's key only when you name it.** A node takes the hub's signed bundles only from the key in
   its claude-auth-manager config (`key:`), never the first one it sees, so neither another machine nor a control plane
   that's been taken over can pin its own key. Nodes set up before keep the key they have. `fleetlayer secrets keys
