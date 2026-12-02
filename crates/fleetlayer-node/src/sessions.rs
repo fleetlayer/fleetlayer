@@ -542,6 +542,13 @@ impl Registry {
                             entry.meta.status_changed_at = Some(Timestamp::now());
                         }
                         entry.title = info.title.or(entry.title.take());
+                        // A session its plugin runs with no terminal (an ACP agent's) is named by the plugin, and
+                        // the plugin says it runs: a resumed one runs again, under its old ID.
+                        entry.meta.tab = meta.tab.or(entry.meta.tab.take());
+                        if meta.running == Some(true) {
+                            entry.meta.running = Some(true);
+                            entry.ended = None;
+                        }
                     }
                 }
             }

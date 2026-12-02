@@ -16,6 +16,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Prompts sent to a session on a schedule](plugins/scheduler.md)
 - [Presence: agents know whether you're at your desk, away or asleep](plugins/presence.md)
 - [Watches: your session hears once when something happens](events.md)
+- [Any ACP agent (Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, as you choose](plugins/acp.md)
 
 ## Events from outside
 

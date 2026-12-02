@@ -222,6 +222,11 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
     let _starting = claim_tab(&plan.tab)?;
     // Where the harness plugin creates sessions, the tab then opens on this one by its ID.
     let created = create(node, &spec, &mut plan).await?;
+    // A session its harness plugin runs itself (an ACP agent in its host) has no terminal: no tab opens.
+    if let Some(plugin) = host_of(node, &plan.harness).await {
+        let (id, name) = created.ok_or_else(|| RpcError::internal(format!("{plugin} made no session")))?;
+        return started_hosted(node, &spec, plan, &plugin, id, name, from).await;
+    }
     let manager = manager(node).await?;
     let peer = manager.peer().await.ok_or_else(|| RpcError::refused(format!("{} isn't running", manager.name())))?;
     // Trusting the folder comes last before opening (the agent reads it as it starts), and is taken back if the
@@ -306,6 +311,60 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
         tab: plan.tab,
         address: opened.address,
         session_id,
+        prompt_error,
+        prompt_delivered,
+    })
+}
+
+/// The harness plugin that runs sessions of `harness` itself, with no terminal, if one does: its name.
+async fn host_of(node: &Node, harness: &str) -> Option<String> {
+    for p in &node.plugins {
+        let role = p.roles().await.harness;
+        if role.is_some_and(|r| r.hosts && r.create && r.harnesses.iter().any(|h| h == harness)) {
+            return Some(p.name().to_string());
+        }
+    }
+    None
+}
+
+/// A session its harness plugin made and runs itself: once the node lists it, it gets its start's name, and its first
+/// prompt goes in through the plugin, as a message to it would.
+async fn started_hosted(
+    node: &Arc<Node>,
+    spec: &StartSpec,
+    plan: Plan,
+    plugin: &str,
+    id: String,
+    name: String,
+    from: Option<&str>,
+) -> Result<SessionStarted, RpcError> {
+    let opened_at = jiff::Timestamp::now();
+    let deadline = std::time::Instant::now() + secs(30);
+    while node.registry.get(&id).await.is_none() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    node.registry.alias(&name, &id, &format!("start:{plugin}"));
+    let mut prompt_error = None;
+    let mut prompt_delivered = None;
+    if let Some(prompt) = spec.prompt.clone() {
+        match first_prompt_through_harness(node, &id, &prompt).await {
+            Ok(()) => {
+                node.registry.note_turn(&id, start_turn(from, opened_at)).await;
+                prompt_delivered = Some(true);
+            }
+            Err(e) => {
+                tracing::warn!(tab = %plan.tab, "the session started but its first prompt didn't go in: {e}");
+                prompt_error = Some(e);
+                prompt_delivered = Some(false);
+            }
+        }
+    }
+    tracing::info!(session = %id, tab = %plan.tab, harness = %plan.harness, "started a session with no terminal");
+    Ok(SessionStarted {
+        node: node.name.clone(),
+        tab: plan.tab,
+        address: String::new(),
+        session_id: Some(id),
         prompt_error,
         prompt_delivered,
     })
@@ -426,7 +485,18 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
     // A harness plugin that creates sessions (Codex) gives the session Fleetlayer's tools itself: a flag would make
     // Codex leave its daemon, where nothing outside can reach it.
     let creates = creator(node, &harness).await.is_some();
-    let args = build_args(node, &harness, &tab, spec.resume.as_deref(), spec, !creates)?;
+    // A session its plugin runs itself has no command line: the agent's program and arguments are the plugin's config.
+    let args = if let Some(plugin) = host_of(node, &harness).await {
+        if spec.model.is_some() || spec.effort.is_some() {
+            return Err(RpcError::invalid_params(format!(
+                "{harness} runs in {plugin}, which takes no --model or --effort: set them in the agent's arguments in \
+                 node.yaml"
+            )));
+        }
+        vec![]
+    } else {
+        build_args(node, &harness, &tab, spec.resume.as_deref(), spec, !creates)?
+    };
     Ok(Plan { tab, cwd, harness, args })
 }
 
@@ -473,7 +543,8 @@ async fn creator(node: &Node, harness: &str) -> Option<fleetlayer_plugin::Peer> 
 /// Fleetlayer's tools.
 async fn create(node: &Node, spec: &StartSpec, plan: &mut Plan) -> Result<Option<(String, String)>, RpcError> {
     let Some(peer) = creator(node, &plan.harness).await else { return Ok(None) };
-    if spec.resume.is_some() && !node.mcp_server {
+    // A resume of a session its plugin runs itself always goes through the plugin: there's no tab to resume it in.
+    if spec.resume.is_some() && !node.mcp_server && host_of(node, &plan.harness).await.is_none() {
         return Ok(None);
     }
     let name = format!("@start-{}-{}", std::process::id(), jiff::Timestamp::now().as_nanosecond());
@@ -513,7 +584,9 @@ async fn create(node: &Node, spec: &StartSpec, plan: &mut Plan) -> Result<Option
             created.session_id
         )));
     }
-    plan.args = build_args(node, &plan.harness, &plan.tab, Some(&created.session_id), spec, false)?;
+    if host_of(node, &plan.harness).await.is_none() {
+        plan.args = build_args(node, &plan.harness, &plan.tab, Some(&created.session_id), spec, false)?;
+    }
     Ok(Some((created.session_id, name)))
 }
 

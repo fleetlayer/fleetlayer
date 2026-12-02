@@ -1483,6 +1483,8 @@ impl Handler for Shared {
                             interrupt: kind == Kind::Codex,
                             // Codex: what waits in its daemon's queue is steered into the turn (send now).
                             send_now: kind == Kind::Codex,
+                            hosts: false,
+                            withdraw: false,
                             capabilities: Some(kind.capabilities()),
                         }),
                         ..Default::default()

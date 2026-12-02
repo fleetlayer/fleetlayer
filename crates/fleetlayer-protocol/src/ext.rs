@@ -67,6 +67,11 @@ pub mod method {
     /// queue, steered into the running turn). `{sessionId, address?}` → `{}`: what was queued is in the agent's turn,
     /// or in the next one when the turn ended meanwhile.
     pub const HARNESS_SEND_NOW: &str = "_fleetlayer.dev/harness/send_now";
+    /// Node → harness plugin: take a person's queued message back out of the queue the plugin keeps itself.
+    /// `{sessionId, messageId}` → `{done, text?}`: `withdrawn` with its text, or `nothing` when it isn't queued (it was
+    /// sent meanwhile).
+    /// Asked only of a plugin whose harness role says `withdraw`.
+    pub const HARNESS_WITHDRAW: &str = "_fleetlayer.dev/harness/withdraw";
     /// Node → session manager: the command that streams one of its sessions' terminals in the terminal stream format
     /// (`docs/protocol.md`, "Terminals"). `TerminalCommandRequest` → `TerminalCommand`.
     pub const TERMINAL_COMMAND: &str = "_fleetlayer.dev/terminal/command";
@@ -314,6 +319,14 @@ pub struct HarnessRole {
     /// It answers `_fleetlayer.dev/harness/send_now`: the agent's queue is sent now through its API, not with a key.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub send_now: bool,
+    /// It runs its sessions itself, with no terminal (`fleetlayer-acp`'s host): a start creates the session through it
+    /// (`create`) and opens no tab, and a close goes to it (`session/close`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hosts: bool,
+    /// It answers `_fleetlayer.dev/harness/withdraw`: a person's queued message is taken back out of the queue it
+    /// keeps itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdraw: bool,
     /// What its agent supports, for every harness it speaks for: the node publishes each session's
     /// [`SessionCapabilities`] from this, less what its session manager or the node itself can't do. Absent: the node
     /// uses what it knows of the harness by name (Claude Code's terminal; the interrupt key for the others).

@@ -92,6 +92,7 @@ export const pages = [
   { file: "plugins/claude-auth-manager", group: "Plugins", label: "Claude accounts", description: "How the Claude accounts plugin works: the hub that holds your sign-ins, setup tokens delivered sealed, usage readings and the rotator." },
   { file: "plugins/signin", group: "Plugins", label: "Sign-in", description: "Set up and configure the sign-in service: clients, Google Workspace and other providers, groups as teams, forward-auth, signing out and keys." },
   { file: "plugins/shared-folders", group: "Plugins", label: "Folders", description: "Configure the shared folders tool: which folders, read or write, and what macOS asks for." },
+  { file: "plugins/acp", group: "Plugins", label: "ACP agents with no terminal", description: "Run any agent that speaks the Agent Client Protocol as a session with no terminal, driven from the dashboard, the phone and other sessions." },
   { file: "plugins/scheduler", group: "Plugins", label: "Scheduler", description: "Send a message to an agent session on a schedule: every few hours, on a cron expression, or once at a set time." },
   { file: "plugins/matrix", group: "Plugins", label: "Matrix rooms", description: "Turn Matrix rooms (an alerts room, a team room) into channels agents hear, and let them answer as the room's bot." },
   { file: "plugins/slack", group: "Plugins", label: "Slack", description: "Add a bot to your Slack: agents hear the channels you choose and answer people who mention it, in the thread." },

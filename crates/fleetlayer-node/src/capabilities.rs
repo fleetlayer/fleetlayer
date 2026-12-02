@@ -28,6 +28,10 @@ pub fn compute(
     // What goes through the agent's own API needs no keys.
     let (api_say, api_answer, api_stop) = plugin.map_or((false, false, false), |p| (p.say, p.answer, p.interrupt));
     let api_send_now = plugin.is_some_and(|p| p.send_now);
+    // A plugin that keeps the queue itself (an ACP agent's host) takes a message back out of it.
+    let api_withdraw = plugin.is_some_and(|p| p.withdraw);
+    // A plugin that runs its sessions itself gives each Fleetlayer's tools as it starts it.
+    let hosted = plugin.is_some_and(|p| p.hosts);
     SessionCapabilities {
         // Typed in through the session manager or said through the agent's API, the pictures within the link's limits.
         say: agent
@@ -36,7 +40,7 @@ pub fn compute(
             .filter(|_| keys || api_say)
             .map(|s| SayCapabilities { pictures: s.pictures.map(|_| PictureLimits::say()), ..s }),
         queue: agent.queue.clone().map(|mut q| {
-            q.edit &= keys;
+            q.edit &= keys || api_withdraw;
             q.send_now &= keys || api_send_now;
             q
         }),
@@ -48,7 +52,7 @@ pub fn compute(
         commands: agent.commands && keys && commands_allowed,
         subagents: agent.subagents,
         transcript: agent.transcript,
-        mcp: mcp_server && harness.is_some_and(crate::start::takes_mcp),
+        mcp: mcp_server && (hosted || harness.is_some_and(crate::start::takes_mcp)),
     }
 }
 

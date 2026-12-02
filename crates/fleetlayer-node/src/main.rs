@@ -2,6 +2,7 @@
 //! enables, keeps a registry of the sessions they report, delivers messages into sessions, and serves the `fleetlayer`
 //! CLI on a local socket. Linking to the control plane comes next.
 
+mod acp_host;
 mod act;
 mod browser_bridge;
 mod browser_guard;
@@ -301,6 +302,9 @@ async fn main() -> anyhow::Result<()> {
             if !no_start && let Err(e) = keeper::reconcile(&config::home(), &cfg) {
                 println!("Couldn't set up the tool keeper's service: {e}");
             }
+            if !no_start && let Err(e) = acp_host::reconcile(&config::home(), &cfg) {
+                println!("Couldn't set up the agent host's service: {e}");
+            }
             Ok(())
         }
         Command::Uninstall => service::uninstall(&config::home()),
@@ -318,6 +322,10 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         tokio::task::spawn_blocking(move || {
             if let Err(e) = keeper::reconcile(&config::home(), &cfg) {
                 tracing::warn!("the tool keeper's service: {e}");
+            }
+            // The agent host as a service, likewise (set up for the acp plugin, removed without it).
+            if let Err(e) = acp_host::reconcile(&config::home(), &cfg) {
+                tracing::warn!("the agent host's service: {e}");
             }
         });
     }

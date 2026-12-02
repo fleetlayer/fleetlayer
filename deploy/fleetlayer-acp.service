@@ -1,0 +1,16 @@
+# Fleetlayer's agent host as a systemd user service: it runs the ACP agents of sessions with no terminal and outlives
+# the node. The node writes this to ~/.config/systemd/user/fleetlayer-acp.service and enables it when its config has
+# the acp plugin, and removes it when it hasn't. To keep it running while you're logged out:
+# loginctl enable-linger "$USER".
+[Unit]
+Description=Fleetlayer agent host (ACP agents with no terminal)
+
+[Service]
+ExecStart={{BIN}} serve
+# The agents it starts are found on the PATH the node had.
+Environment=PATH={{PATH}}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

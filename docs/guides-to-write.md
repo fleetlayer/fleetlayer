@@ -1998,3 +1998,23 @@ managers, machines that sleep.
   files in its health check, since a node handling secrets is non-dumpable and its user can't list them from outside.
   Lives in crates/fleetlayer-node/src/tools.rs and fds.rs.
   Written: `docs/guides/agents-building-software.md`.
+
+- **An ACP client must handle an agent's notifications in order, and end a turn after them.** An ACP agent streams its
+  answer as `session/update` notifications, then answers `session/prompt`. A JSON-RPC library that handles each
+  notification in a task of its own (Fleetlayer's did) can reorder the chunks, and a turn's end handled apart from them
+  is written before its last words: the transcript lost "pong: hello" in the first test. Handle notifications one at a
+  time in the read loop (`Handler::notifications_in_order`) and send the turn's end through the same channel as the
+  updates. Where it lives: `crates/fleetlayer-plugin/src/lib.rs`, `plugins/acp/src/agent.rs`, `plugins/acp/src/host.rs`.
+- **Something that runs agents has to outlive what restarts often.** A fleet that follows main restarts its nodes about
+  every half hour; anything a node starts as its child (a plugin's agents, a shared tool's server, the browser bridge)
+  ends with it, cutting turns and losing tabs. Fleetlayer's answer is a small per-user service for each (the ACP agent
+  host, the tool keeper): a dumb pipe holding the processes, set up by the node only when it's installed as a service,
+  moving to a new binary only when idle, and reporting in the node's health. Where it lives: `plugins/acp/src/host.rs`,
+  `crates/fleetlayer-node/src/keeper.rs`, `docs/plugins/acp.md`, `docs/guides/browser.md` (The tool keeper).
+- **A process-wide flag in a test binary is shared by every test.** The keeper's "the node is leaving" was a static;
+  another test's shutdown set it, and the adoption test's server was never stopped (CI red on main). State that
+  belongs to a node belongs on the node. Where it lives: `crates/fleetlayer-node/src/tools.rs` (`Connections::leaving`).
+- **A session with no session manager is named by its harness.** The registry took a session's tab only from its
+  session manager, so a session an ACP plugin runs had no name and `fleetlayer transcript <tab>` couldn't find it; and an
+  ended session resumed under its old ID stayed marked ended until a session manager listed it. A harness plugin that
+  says `running: true` now names and revives it. Where it lives: `crates/fleetlayer-node/src/sessions.rs`.

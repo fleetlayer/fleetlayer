@@ -94,6 +94,36 @@ pub(crate) async fn here(
         _ => Some(hold_keys(node, &session.session_id, name).await?),
     };
     let session = node.registry.get(&session.session_id).await.unwrap_or(session);
+    // A session its harness plugin runs itself (an ACP agent's host) has no terminal: closing it and taking a message
+    // back out of its queue go to the plugin.
+    if let Some((peer, role)) = harness_of(node, &session).await.filter(|(_, r)| r.hosts) {
+        match &action {
+            SessionAction::Close => {
+                let r = json!({"sessionId": session.session_id});
+                peer.request_within::<_, Value>(
+                    fleetlayer_protocol::acp::method::SESSION_CLOSE,
+                    &r,
+                    Duration::from_secs(15),
+                )
+                .await?;
+                tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, "closed a session");
+                return Ok(acted(node, &session, "closed"));
+            }
+            SessionAction::Withdraw { id } if role.withdraw => {
+                let r = json!({"sessionId": session.session_id, "messageId": id});
+                let v: Value = peer.request_within(ext::method::HARNESS_WITHDRAW, &r, Duration::from_secs(15)).await?;
+                let text = v["text"].as_str().filter(|_| v["done"] == "withdrawn").map(str::to_string);
+                tracing::info!(
+                    session = %session.session_id, tab = ?session.tab(), %caller, withdrawn = text.is_some(),
+                    "took a say back out of the queue"
+                );
+                let mut done = acted(node, &session, if text.is_some() { "unqueued" } else { "nothing" });
+                done.text = text;
+                return Ok(done);
+            }
+            _ => {}
+        }
+    }
     // A say or an answer the agent's own API takes (pi's shim) goes there, not into the terminal.
     if let Some(done) = through_harness(node, &session, &action, caller).await? {
         return Ok(acted(node, &session, done));

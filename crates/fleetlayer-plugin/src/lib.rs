@@ -26,6 +26,13 @@ pub trait Handler: Send + Sync + 'static {
 
     /// Notifications have no answer. The default ignores them, as the protocol says unknown ones must be.
     async fn notification(&self, _peer: &Peer, _method: &str, _params: Value) {}
+
+    /// Handle notifications one at a time, in the order they arrive, before the next message is read (an ACP agent's
+    /// streamed `session/update`s, whose order is the conversation's). Its `notification` must then return quickly.
+    /// By default each is handled in a task of its own.
+    fn notifications_in_order(&self) -> bool {
+        false
+    }
 }
 
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>>;
@@ -172,6 +179,10 @@ async fn dispatch<H: Handler>(peer: &Peer, handler: &Arc<H>, line: &str) {
         Kind::Notification { method } => {
             let method = method.to_string();
             let params = msg.params.unwrap_or(Value::Null);
+            if handler.notifications_in_order() {
+                handler.notification(peer, &method, params).await;
+                return;
+            }
             let (peer, handler) = (peer.clone(), handler.clone());
             tokio::spawn(async move { handler.notification(&peer, &method, params).await });
         }

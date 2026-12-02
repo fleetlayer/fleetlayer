@@ -48,6 +48,7 @@ pub const BINARIES: &[&str] = &[
     "fleetlayer-tmux",
     "fleetlayer-claude-code",
     "fleetlayer-harness",
+    "fleetlayer-acp",
     "fleetlayer-summaries",
     "fleetlayer-file-sync",
     "fleetlayer-claude-auth-manager",

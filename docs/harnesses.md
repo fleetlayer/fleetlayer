@@ -204,9 +204,11 @@ documented hooks and the files it documents.
 Fleetlayer's plugin protocol is built on the [Agent Client Protocol](https://agentclientprotocol.com), and OpenCode
 (`opencode acp`), Gemini CLI (`gemini --acp`), Cursor's CLI (`agent acp`) and oh-my-pi (`omp acp`) all speak it as
 agents. ACP gives a session to the program that started it, over that program's stdin: it can't reach a session a
-person runs in their terminal. So ACP fits sessions with no terminal at all, started and driven by the node itself, and
-that's coming as one generic ACP harness plugin. Sessions stored that way stay the harness's own: Gemini CLI and
-OpenCode resume them in their TUI.
+person runs in their terminal. So ACP fits sessions with no terminal at all, started and driven by the node itself:
+that's the [ACP plugin](plugins/acp.md), which runs any such agent as a session (`--harness gemini-acp`), in a host
+that outlives the node, with messages, a queue, Stop, Send now, permission prompts and a transcript. It's a choice per
+start or per machine; the agents' terminal sessions keep working through their own plugins. Sessions stored that way
+stay the harness's own: Gemini CLI and OpenCode resume them in their TUI.
 
 ### Aider
 

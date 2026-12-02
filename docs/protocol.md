@@ -144,6 +144,11 @@ the agent's own API, so neither needs a session manager that types:
 | `_fleetlayer.dev/harness/create` | `{harness, cwd, name?, mcp?: {command, args, env}, resume?}` | `{sessionId}`: the session a start then opens by its ID (for a resume, the same one) |
 | `_fleetlayer.dev/harness/interrupt` | `{sessionId}` | `{}`; `-32012` when no turn is running |
 | `_fleetlayer.dev/harness/send_now` | `{sessionId, address?}` | `{}`: what was queued is in the running turn, or starts the next one when it ended meanwhile |
+| `_fleetlayer.dev/harness/withdraw` | `{sessionId, messageId}` | `{done: "withdrawn", text}` with the message taken back out of the queue the plugin keeps itself, or `{done: "nothing"}` when it isn't queued |
+
+`hosts: true` in the role means the plugin runs its sessions itself, with no terminal (the [ACP plugin](plugins/acp.md)):
+a start goes to its `create` and opens no tab, and closing one sends it `session/close`. `withdraw: true` means it keeps
+a session's queue itself, so a person's queued message is taken back out through it.
 
 `interrupt: true` means the plugin stops a running turn through the agent's API (Codex: `turn/interrupt`): the node
 asks it instead of pressing a key, with the same checks (working, no prompt) and the same answers (`stopped` once it

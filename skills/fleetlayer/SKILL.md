@@ -260,6 +260,7 @@ fleetlayer unwatch w_3f9c…
 fleetlayer session start --tab review --cwd /srv/app --prompt "Review the open PR on branch x"   # this node
 fleetlayer session start --on server --tab review --cwd /srv/app --prompt "…"                   # another node
 fleetlayer session start --tab review --cwd /srv/app --harness codex --prompt "…"
+fleetlayer session start --tab review --cwd /srv/app --harness gemini-acp --prompt "…"   # an ACP agent, no terminal
 fleetlayer session start --on server --tab review --cwd ~/src/app --model opus --effort high --prompt "…"
 fleetlayer session resume <session-id> --tab <tab> --notify off                                # reopen it for the person
 fleetlayer session resume --tab "<tab>" [--on <node>] --notify off      # that tab's most recent session, found anywhere

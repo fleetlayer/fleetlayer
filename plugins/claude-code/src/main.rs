@@ -115,6 +115,8 @@ impl Handler for Shared {
                             create: false,
                             interrupt: false,
                             send_now: false,
+                            hosts: false,
+                            withdraw: false,
                             capabilities: Some(capabilities(want_hooks)),
                         }),
                         ..Default::default()

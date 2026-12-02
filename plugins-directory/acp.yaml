@@ -1,0 +1,33 @@
+name: acp
+summary: Runs any ACP agent (Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, driven from the dashboard, the phone and other sessions.
+kind: plugin
+roles: [harness]
+ships_with_fleetlayer: true
+status: beta
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/acp
+install: bundled
+command: fleetlayer-acp
+platforms: [linux, macos]
+min_fleetlayer: 0.4.27
+protocol: 1
+needs: [an agent that speaks the Agent Client Protocol over stdio, signed in once in a terminal]
+grants: []
+config: |
+  plugins:
+    - name: acp
+      command: fleetlayer-acp
+      config:
+        agents:
+          gemini-acp: { program: gemini, args: [--experimental-acp] }
+security: >-
+  The agents run in a host service as the node's own Unix user, reachable only on a 0600 socket in a 0700 folder.
+  Everything (who may start, say, answer or stop) is decided by the node before it reaches the host, and nothing is
+  approved automatically: permission prompts wait for someone the access policy lets answer.
+docs: plugins/acp
+description: |
+  A choice per start (--harness gemini-acp) or per machine; sessions in a terminal stay as they are. Messages, Stop,
+  Send now, a queue you can edit, permission prompts with the agent's own choices, and a transcript built from what the
+  agent streams. The agent host outlives the node, so an update cuts no turn, and loads sessions again after its own
+  restart where the agent supports it.
