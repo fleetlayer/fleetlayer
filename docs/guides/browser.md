@@ -211,10 +211,14 @@ and passes their messages through unchanged, adding a few of its own:
   `tools: deny:`; if you list the tools agents may use (`tools: allow:`), add it there to offer it. On a tool with
   `check_calls: true` it's checked with the access policy like every other call.
 
-- **Your password manager works in the session's tabs.** Signing in to a page an agent opened for you is what the
-  shared browser is most often for, so 1Password, LastPass and Bitwarden fill there as in any tab. The catch: Chrome
-  takes the debugger away from a tab the moment another extension puts a frame in it, and a password manager's menu
-  is one. So the bridge gets the tab back: it hides that detach from Playwright, attaches the tab again as soon as
+- **Password managers stay out of agents' tabs, except where you sign in.** Chrome takes the debugger away from a tab
+  the moment another extension puts a frame in it, and a password manager's menu is one: 1Password offers to fill a
+  name, an email, even a year field, and the agent loses the tab. So every form field in a session's tabs gets the
+  attributes 1Password, LastPass and Bitwarden read as "don't offer to fill here" (below). When an agent opens a
+  sign-in or credential form for you, it calls `browser_focus` with `password_manager: true`: that tab, and only it,
+  lets your password manager fill, on that page and the pages it goes on to, until the agent types or clicks in it
+  again. Clicking or typing in a tab yourself does the same. If a frame takes a tab away all the same, the bridge
+  gets the tab back: it hides that detach from Playwright, attaches the tab again as soon as
   Chrome lets it (once the menu's frame has gone), and sends the commands Playwright had set the tab up with again,
   so the agent carries on in the same tab without noticing. A command the agent sends meanwhile waits, for up to 20
   seconds, and is then answered with "Chrome took this tab away from you for a moment" and to try the same step again.
@@ -222,17 +226,14 @@ and passes their messages through unchanged, adding a few of its own:
   counts the tab as still taken, lets go and tries again a second later. Only a tab that can't be got back within ten
   minutes, or that you moved out of the session's group, is reported gone (see below).
 
-  If your agents fill forms on their own, your password manager's menu also opens under their typing, and they wait
-  for it to close. To keep it out of their way, hide the menus in their tabs: set
-  `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS: "1"` in the browser tool's `env:`. With it on, the bridge has Chrome run
-  a small script in every page of a session's tabs, in a world of its own that the page's scripts can't see, which
+  How the menus are kept out: the bridge has Chrome run a small script in every page of a session's tabs, in a world of its own that the page's scripts can't see, which
   gives each form field the attributes 1Password, LastPass and Bitwarden read as "don't offer to fill here"
   (`data-1p-ignore`, `data-lpignore`, `data-bwignore`), on the fields there at the start and on each one added
   later. Windows and tabs a session's page opens (a popup, an OAuth window) get it too, since the session attaches
   them the same way. Only the session's tabs get it; your own tabs keep their menus.
 
-  With the menus hidden you can still fill a session's tab yourself: when a session shows you its tab
-  (`browser_focus`), or you click or type in it, the attributes come off that tab and the page's own are back, on
+  You can still fill a session's tab yourself: when a session shows you a sign-in form (`browser_focus` with
+  `password_manager: true`), or you click or type in its tab, the attributes come off that tab and the page's own are back, on
   that page and the pages it goes on to. The script tells your input from the agent's because the bridge tells it
   just before each of the agent's clicks, keys and fills, and the attributes go back on then. A tab of yours that a
   session used (one you picked on the connect page, or dragged into its group) keeps them until it reloads or you
@@ -241,7 +242,9 @@ and passes their messages through unchanged, adding a few of its own:
   Two limits: fields inside a frame from another site, or inside a page's shadow DOM, aren't marked; and the
   attributes stop only the menu in a field, not a password manager's other frames (a "save this login?" prompt after
   a form is sent, a passkey dialog), which take the tab away the same way. Pages can see the attributes, so a site
-  can tell that a Fleetlayer agent's tab is filling in its form.
+  can tell that a Fleetlayer agent's tab is filling in its form. To let password managers fill every agent's tab
+  (and accept that tabs get taken away), set `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS: "0"` in the browser tool's
+  `env:`.
 
 The connect page that starts each connection opens in the background too (the opener passes Chrome's
 `--open-in-background` on), and becomes the session's first tab.
@@ -405,7 +408,7 @@ If you only ever run one Claude account on one machine, Claude in Chrome is the 
   after v0.4.25 the bridge gets such a tab back once the frame goes, and the agent carries on; only one whose frame
   stays (an extension that keeps a panel in the page) is lost. For such an extension, turn it off on that site, or
   set its site access to "On click".
-- **Your password manager offers nothing in an agent's tab,** with `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS` on:
-  click in the page once (or have the agent call `browser_focus`), then fill.
+- **Your password manager offers nothing in an agent's tab:** that's the default. Click in the page once (or have
+  the agent call `browser_focus` with `password_manager: true`), then fill.
 - **Refused, with a reason:** the laptop is asleep, off the networks you listed, or the session isn't allowed. The
   refusal says which.

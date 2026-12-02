@@ -440,7 +440,12 @@ impl Focus {
             "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"window": {"type": "boolean",
                 "description": "Also bring the browser in front of the app the person is using (a Mac only), and its \
                     window in front of their other windows. It takes their keyboard away from what they're doing: \
-                    only when they asked to see the tab right now. Default false."}}},
+                    only when they asked to see the tab right now. Default false."},
+                "password_manager": {"type": "boolean",
+                "description": "Let the person's password manager (1Password and the like) fill this tab: only when \
+                    the tab shows a sign-in or credential form for the person to fill. In every other tab, and in this \
+                    one once you type or click in it again, password managers are kept out, because their menu makes \
+                    Chrome take the tab away from you. Default false."}}},
             "annotations": {"title": "Show your tab to the person", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         })
     }
@@ -491,13 +496,19 @@ impl Focus {
     /// Bring the caller's current tab to the front: Playwright evaluates a marker in that tab, the bridge sees which
     /// tab the evaluation goes to, brings it forward and rewrites the marker to say so. One at a time.
     /// Ok(true) when the browser's app was also brought in front of the other apps.
-    async fn show<W: AsyncWrite + Unpin>(&self, stdin: &tokio::sync::Mutex<W>, window: bool) -> Result<bool, String> {
-        use crate::browser_bridge::{FOCUSED, PENDING, RAISED, REFUSED, WINDOW, marker};
+    async fn show<W: AsyncWrite + Unpin>(
+        &self,
+        stdin: &tokio::sync::Mutex<W>,
+        window: bool,
+        pm: bool,
+    ) -> Result<bool, String> {
+        use crate::browser_bridge::{FOCUSED, PENDING, RAISED, REFUSED, WINDOW, WITH_PASSWORD_MANAGER, marker};
         let mut replies = self.replies.lock().await;
         let n = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let id = format!("fleetlayer-focus-{n}");
         let call = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "browser_evaluate",
-            "arguments": {"function": format!("() => '{}'", marker(&self.key, n, if window { WINDOW } else { PENDING }))}}});
+            "arguments": {"function": format!("() => '{}'", marker(&self.key, n, &format!("{}{}",
+                if window { WINDOW } else { PENDING }, if pm { WITH_PASSWORD_MANAGER } else { "" })))}}});
         {
             let mut w = stdin.lock().await;
             if w.write_all(format!("{call}\n").as_bytes()).await.is_err() || w.flush().await.is_err() {
@@ -558,13 +569,20 @@ impl Focus {
         let call = serde_json::from_str::<Value>(call).unwrap_or_default();
         let id = call["id"].clone();
         let window = call["params"]["arguments"]["window"] == true;
-        let reply = match self.show(stdin, window).await {
+        let pm = call["params"]["arguments"]["password_manager"] == true;
+        let reply = match self.show(stdin, window, pm).await {
             Ok(raised) => {
-                tracing::info!(tool = %tool, caller = %caller, "brought the caller's tab to the front");
+                tracing::info!(tool = %tool, caller = %caller, password_manager = pm, "brought the caller's tab to the front");
+                let pm_words = if pm {
+                    " Their password manager can fill this tab now (only this one, until you type or click in it \
+                        again): let them sign in, and wait for them."
+                } else {
+                    ""
+                };
                 serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text",
                     "text": format!("Your current tab is now the one showing in its window of the person's browser on \
                         {node}{}. It stays there until they switch away; your other tabs, and tabs you open from now \
-                        on, still open in the background.",
+                        on, still open in the background.{pm_words}",
                         if raised { ", and the browser was asked to come in front of their other apps" }
                         else if window { ". The browser can't be brought in front of their other apps on that machine \
                             (only on a Mac, with Chrome as an app), so it stayed where it was" }
@@ -727,10 +745,19 @@ impl Connections {
         Conn { conns: self.clone(), id, closing: self.closing.subscribe(), used }
     }
 
+    /// The node is stopping: its connections are closing.
+    pub fn leaving(&self) -> bool {
+        *self.closing.borrow()
+    }
+
+    /// A watch on [`Connections::leaving`], for what outlives a connection (a server's lazy start).
+    pub fn leaving_watch(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.closing.subscribe()
+    }
+
     /// Tell every connection to clean up and close, and wait up to `within` for them; answers how many were left.
     pub async fn close_all(&self, within: Duration) -> usize {
         // The servers the keeper runs stay for the next node: nothing cleans up after their callers now.
-        crate::keeper::set_leaving();
         self.closing.send_replace(true);
         let deadline = tokio::time::Instant::now() + within;
         loop {
@@ -1640,9 +1667,11 @@ struct Attach {
 /// The tool keeper's ID for a server it runs, once it has started (a lazy start waits for the first tool call).
 type KeptBy = Arc<std::sync::Mutex<Option<u64>>>;
 
-/// The node is leaving and the keeper runs this server: it stays as it is for the next node, uncleaned.
-fn left_to_keeper(kept: &Option<KeptBy>) -> bool {
-    crate::keeper::leaving() && kept.as_ref().is_some_and(|k| k.lock().unwrap_or_else(|e| e.into_inner()).is_some())
+/// The node is leaving (this node's: its connections are closing) and the keeper runs this server: it stays as it is
+/// for the next node, uncleaned.
+fn left_to_keeper(node: &Node, kept: &Option<KeptBy>) -> bool {
+    node.tool_connections.leaving()
+        && kept.as_ref().is_some_and(|k| k.lock().unwrap_or_else(|e| e.into_inner()).is_some())
 }
 
 /// A kept server's ID, for [`Connections::unpark`].
@@ -1813,7 +1842,7 @@ async fn run_hold<R, W>(
                     taken = true;
                 }
                 () = keep.stopping(), if !taken => {
-                    if left_to_keeper(&kept) {
+                    if left_to_keeper(&node, &kept) {
                         node.tool_connections.unpark(&tool, &caller, id);
                         tracing::info!(tool = %tool, caller = %caller, "the node is stopping: the keeper keeps the server");
                         return;
@@ -1832,7 +1861,7 @@ async fn run_hold<R, W>(
             continue;
         }
         // Nobody came back: clean up after the caller, reading the replies from the server.
-        if used && !config.on_close.is_empty() && !left_to_keeper(&kept) {
+        if used && !config.on_close.is_empty() && !left_to_keeper(&node, &kept) {
             let (close_tx, mut close_rx) = tokio::sync::mpsc::channel::<Value>(8);
             let mut seq = seq;
             let pump = async {
@@ -1859,7 +1888,7 @@ async fn run_hold<R, W>(
         drop(keep);
         break;
     }
-    if left_to_keeper(&kept) {
+    if left_to_keeper(&node, &kept) {
         return;
     }
     if let Some(b) = bridged {
@@ -2043,6 +2072,7 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
         keep_secs: tool.reattach_secs,
         meta: serde_json::json!({"focusKey": focus.as_ref().map(|b| b.key.clone())}),
         id: id.clone(),
+        leaving: node.tool_connections.leaving_watch(),
     });
     let spawn = crate::lazy::Spawn { tool: tool.name.clone(), command: tool.command.clone(), args, env, cwd, kept };
     let started = cache.is_none();
@@ -2923,12 +2953,24 @@ mod liveness_tests {
         assert_eq!(r["id"], 6);
         // This bridge had no way to bring the app forward (not a Mac): the answer says so.
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("can't be brought in front"), "{r}");
+        // A sign-in form for the person: the marker asks the bridge to let their password manager fill that tab.
+        f.send(r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"browser_focus","arguments":{"password_manager":true}}}"#).await;
+        let r = f.reply().await;
+        assert!(
+            r["result"]["content"][0]["text"].as_str().unwrap().contains("password manager can fill this tab"),
+            "{r}"
+        );
         // It reached the tab through the server (an evaluation carrying the marker), so there's a tab to clean up.
         let log = f.leave().await;
-        let sent = crate::browser_bridge::marker("k9", 1, crate::browser_bridge::PENDING);
+        // Markers are numbered from the clock: the first one's number, from what the server got.
+        let first: u64 =
+            log.split("fleetlayer-focus:").nth(1).and_then(|r| r.split('-').next()).unwrap().parse().unwrap();
+        let sent = crate::browser_bridge::marker("k9", first, crate::browser_bridge::PENDING);
         assert!(log.contains("browser_evaluate") && log.contains(&format!("{sent}'")), "{log}");
-        let window = crate::browser_bridge::marker("k9", 2, crate::browser_bridge::WINDOW);
+        let window = crate::browser_bridge::marker("k9", first + 1, crate::browser_bridge::WINDOW);
         assert!(log.contains(&window), "{log}");
+        let pm = format!("{}{}", crate::browser_bridge::PENDING, crate::browser_bridge::WITH_PASSWORD_MANAGER);
+        assert!(log.contains(&crate::browser_bridge::marker("k9", first + 2, &pm)), "{log}");
         assert_eq!(tool["inputSchema"]["properties"]["window"]["type"], "boolean");
         assert!(!log.contains("k9"), "the key itself isn't in what the page is given: {log}");
         assert!(!log.contains("browser_focus"), "the server never hears of the tool: {log}");

@@ -14,12 +14,12 @@
 //! the connect page's in place of the relay's, opens the page in the browser, and then passes every message between
 //! the extension and the relay unchanged, adding two commands of its own to the extension:
 //!
-//! - after each `chrome.debugger.attach` that succeeded, `Emulation.setFocusEmulationEnabled` for that tab, and, only
-//!   when the tool's settings ask for it ([`HIDE_PASSWORD_MANAGERS_ENV`]), a script ([`QUIET_AUTOFILL`]) that keeps
-//!   password managers' menus out of the tab's form fields: Chrome takes the debugger away from a tab the moment
-//!   another extension puts a frame in it (1Password's menu on a name or email field), and Playwright then reports
-//!   the tab closed although it's still open. It's off by default: people sign in in the tabs agents open, and their
-//!   password manager must work there;
+//! - after each `chrome.debugger.attach` that succeeded, `Emulation.setFocusEmulationEnabled` for that tab, and
+//!   (unless the tool's settings turn it off, [`HIDE_PASSWORD_MANAGERS_ENV`]) a script ([`QUIET_AUTOFILL`]) that
+//!   keeps password managers' menus out of the tab's form fields: Chrome takes the debugger away from a tab the moment
+//!   another extension puts a frame in it (1Password's menu on a name, email or even a year field), and Playwright then
+//!   reports the tab closed although it's still open. The person's password manager fills a tab only where the agent
+//!   opened a sign-in form for them (`browser_focus` with `password_manager: true`), or where they click or type;
 //! - `Page.bringToFront` for the tab that receives a command carrying a focus marker ([`marker`]): the node's
 //!   `browser_focus` tool makes Playwright evaluate a string with the marker in the session's current tab, which is
 //!   how the bridge learns which tab that is. A marker is a number and a proof made from it with a key only the node
@@ -65,9 +65,9 @@ pub const EVENTS_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_EVENTS";
 /// The browser to open the connect page in: an app bundle (`…/Google Chrome Beta.app`) or a program. Default on
 /// macOS: Google Chrome. Needed everywhere else.
 pub const CHROME_ENV: &str = "FLEETLAYER_CHROME";
-/// `1` (or `true`) in the browser tool's `env:` hides password managers' menus in agents' tabs ([`QUIET_AUTOFILL`]),
-/// so an agent filling a form never loses its tab to one. Off by default: the person can't fill from their password
-/// manager in those tabs while it's on.
+/// Password managers' menus are kept out of agents' tabs ([`QUIET_AUTOFILL`]) so an agent never loses its tab to one;
+/// `0` (or `false`) in the browser tool's `env:` turns that off for the whole browser. On by default since 3 Dec 2026
+/// (Nathan: tabs that stop answering are worse than a password manager that waits for `password_manager: true`).
 pub const HIDE_PASSWORD_MANAGERS_ENV: &str = "FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS";
 
 /// How long the extension has to connect after the page is opened, when it connects by itself (with a token).
@@ -94,7 +94,8 @@ const MARK: &str = "fleetlayer-focus:";
 /// The marks are for the agent's input only: the person must be able to fill from their password manager in the same
 /// tab. So a click or key press that isn't the agent's (none came through the bridge in the last [`AGENT_QUIET_MS`])
 /// takes the marks off, putting back what the page had, and tells the bridge ([`PERSON_BINDING`]). The bridge turns
-/// them off itself when `browser_focus` shows the tab, and on again just before the agent's next input to it
+/// them off itself when `browser_focus` shows the tab with `password_manager: true` (a sign-in form for the person),
+/// and on again just before the agent's next input to it
 /// (`__fleetlayerQuiet.agent`). A detach while the person fills is then undone by the bridge ([`Bridge`] re-attaches).
 pub const QUIET_AUTOFILL: &str = r#"(() => {
   if (globalThis.__fleetlayerQuiet) return;
@@ -241,6 +242,9 @@ fn proof(key: &str, n: u64) -> String {
 pub const PENDING: &str = "pending";
 /// Like [`PENDING`], and the browser's app comes in front of the other apps too.
 pub const WINDOW: &str = "pending-window";
+/// Added to [`PENDING`] or [`WINDOW`]: the person fills a sign-in form there, so their password manager may fill this
+/// tab (`browser_focus` with `password_manager: true`).
+pub const WITH_PASSWORD_MANAGER: &str = "-pm";
 /// The tab was brought to the front.
 pub const FOCUSED: &str = "focused";
 /// Like [`FOCUSED`] (it begins with it), and the browser's app was asked to come in front of the other apps.
@@ -314,6 +318,8 @@ enum Own {
         n: u64,
         /// Bring the browser's app in front of the others as well.
         window: bool,
+        /// The person fills a sign-in form in the tab: the marks come off there.
+        pm: bool,
         since: Instant,
     },
 }
@@ -340,7 +346,7 @@ pub struct Bridge {
     pub can_raise: bool,
     /// The fleet's own pages, out of the agents' reach (`browser_guard.rs`).
     pub guard: crate::browser_guard::Guard,
-    /// Whether attached tabs get [`QUIET_AUTOFILL`] ([`HIDE_PASSWORD_MANAGERS_ENV`]). Off by default.
+    /// Whether attached tabs get [`QUIET_AUTOFILL`] ([`HIDE_PASSWORD_MANAGERS_ENV`]). On unless the settings say off.
     pub hide_password_managers: bool,
     /// What the bridge keeps per attached tab.
     tabs: HashMap<i64, Tab>,
@@ -472,7 +478,9 @@ impl Bridge {
 
     /// The number of a pending marker in `text` that this connection's key made and that hasn't counted yet.
     /// The number of a marker not acted on yet, and whether it asks for the browser's window too.
-    fn marked(&self, text: &str) -> Option<(u64, bool)> {
+    /// A marker in the relay's command: its number, whether the app comes forward too, and whether the person's
+    /// password manager may fill the tab.
+    fn marked(&self, text: &str) -> Option<(u64, bool, bool)> {
         let key = self.key.as_deref()?;
         let mut rest = text;
         while let Some(at) = rest.find(MARK) {
@@ -484,7 +492,8 @@ impl Bridge {
                     rest[digits..].strip_prefix('-').and_then(|r| r.strip_prefix(proof(key, n).as_str()))
                 && state.starts_with(&format!(":{PENDING}"))
             {
-                return Some((n, state.starts_with(&format!(":{WINDOW}"))));
+                let word: String = state[1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+                return Some((n, word.starts_with(WINDOW), word.ends_with(WITH_PASSWORD_MANAGER)));
             }
         }
         None
@@ -544,10 +553,10 @@ impl Bridge {
                 self.attaching.insert(id, tab);
                 out.extension.push(text);
             }
-            (Some("chrome.debugger.sendCommand"), _, Some(tab), Some((n, window))) => {
+            (Some("chrome.debugger.sendCommand"), _, Some(tab), Some((n, window, pm))) => {
                 self.last = n;
                 self.events.push(format!("asked to bring tab {tab} to the front"));
-                let what = Own::Focus { tab, held: text, n, window, since: Instant::now() };
+                let what = Own::Focus { tab, held: text, n, window, pm, since: Instant::now() };
                 let own = self.own(what, tab, "Page.bringToFront", json!({}));
                 out.extension.push(own);
             }
@@ -964,11 +973,11 @@ impl Bridge {
                     self.events.push(format!("the guard's {method} failed for tab {tab}"))
                 }
                 Own::Guard { .. } => {}
-                Own::Focus { tab, held, n, window, .. } => {
+                Own::Focus { tab, held, n, window, pm, .. } => {
                     let settled = self.settle(held, n, window, !failed);
                     out.extension.push(settled);
-                    // The person is shown the tab: their password manager may fill it.
-                    if !failed {
+                    // The person fills a sign-in form there: their password manager may fill this tab, and only it.
+                    if !failed && pm {
                         let off = self.person(tab);
                         out.extension.extend(off);
                     }
@@ -1085,8 +1094,12 @@ impl Bridge {
                         REFUSED
                     },
                 );
-                // The longer one first: the other is its beginning.
-                held.replace(&marker(k, n, WINDOW), &now).replace(&marker(k, n, PENDING), &now)
+                // The longer ones first: the others are their beginnings.
+                let pm = |s: &str| format!("{s}{WITH_PASSWORD_MANAGER}");
+                held.replace(&marker(k, n, &pm(WINDOW)), &now)
+                    .replace(&marker(k, n, &pm(PENDING)), &now)
+                    .replace(&marker(k, n, WINDOW), &now)
+                    .replace(&marker(k, n, PENDING), &now)
             }
             None => held,
         }
@@ -1185,8 +1198,10 @@ impl Settings {
             ready: var(READY_ENV).map(Into::into),
             notes: var(EVENTS_ENV).map(Into::into),
             refused: var(crate::browser_guard::ORIGINS_ENV),
-            hide_password_managers: var(HIDE_PASSWORD_MANAGERS_ENV)
-                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
+            // On unless the tool's settings turn it off for the whole browser: an agent's tab keeps password managers'
+            // menus out, so Chrome doesn't take the tab away (Nathan, 3 Dec 2026).
+            hide_password_managers: !var(HIDE_PASSWORD_MANAGERS_ENV)
+                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")),
         }
     }
 }
@@ -1866,8 +1881,12 @@ mod tests {
         // The script's world in the tab's document (the page's own world and a frame's session don't count).
         b.on_extension(world_created(7, 30, "fleetlayer"));
         b.on_extension(world_created(7, 31, ""));
-        // browser_focus shows the tab: the marks come off once it's in front.
-        let own = sent(&b.on_relay(eval(40, &marker("secret", 1, PENDING))));
+        // browser_focus shows the tab: the marks stay on (the person only looks at it)...
+        let own = sent(&b.on_relay(eval(39, &marker("secret", 1, PENDING))));
+        let out = b.on_extension(answer(&own[0]["id"], json!({})));
+        assert!(calls(&out).is_empty(), "{out:?}");
+        // ...and come off only when the agent says the person signs in there (password_manager: true).
+        let own = sent(&b.on_relay(eval(40, &marker("secret", 2, &format!("{PENDING}{WITH_PASSWORD_MANAGER}")))));
         let out = b.on_extension(answer(&own[0]["id"], json!({})));
         assert_eq!(calls(&out), [(30, "globalThis.__fleetlayerQuiet?.set(false)".to_string())]);
         // A snapshot or a read doesn't put them back.
@@ -1962,6 +1981,12 @@ mod tests {
   const e = document.createElement("input");
   e.setAttribute("data-lpignore", "false");
   document.body.append(e);
+  // An inline editor that opens later with a year and a date field (where 1Password offered to fill a year, and the
+  // tab was taken away): marked before anything can focus them, in the same task.
+  const editor = document.createElement("div");
+  editor.innerHTML = '<span><input id="y" inputmode="numeric" placeholder="Year" autocomplete="bday-year"><input id="dt" type="date"></span>';
+  document.body.append(editor);
+  queueMicrotask(() => out.push("editor " + marked(document.getElementById("y")) + " " + marked(document.getElementById("dt"))));
   setTimeout(() => {{
     out.push("added " + marked(document.getElementById("c")) + " " + marked(document.getElementById("d")) + " " + marked(e));
     document.getElementById("a").setAttribute("data-lpignore", "false");
@@ -1999,7 +2024,7 @@ mod tests {
         let result = dom.split("RESULT[").nth(1).and_then(|r| r.split(']').next()).unwrap_or_default();
         assert_eq!(
             result,
-            "start true true|added true true true|changed true|off false false false|added false|on true true true",
+            "start true true|editor true true|added true true true|changed true|off false false false|added false|on true true true",
             "{dom}"
         );
     }

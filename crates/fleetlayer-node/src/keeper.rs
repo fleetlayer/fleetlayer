@@ -386,17 +386,7 @@ pub async fn run(home: &Path) -> anyhow::Result<()> {
 
 // ---------------------------------------------------------------- the node's side
 
-static LEAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
-
-/// The node is stopping: the servers the keeper runs stay for the next node.
-pub fn set_leaving() {
-    LEAVING.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-pub fn leaving() -> bool {
-    LEAVING.load(std::sync::atomic::Ordering::SeqCst)
-}
 
 /// Kept servers go to the keeper unless `FLEETLAYER_KEEPER=off` (the node then runs them itself, and a restart ends
 /// them, as before).

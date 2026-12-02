@@ -36,6 +36,11 @@ Most releases need only the installer or a node's own update. These need more, o
   and dark from the demo fleet on a simulator, VisualCI checks them as their own suite, and approved ones are
   published. The demo fleet's times now count back from when it opened, so someone looking around sees "4 min ago"
   rather than days-old sessions.
+- **Password managers are kept out of agents' tabs again, except where the person signs in.** Every form field in a
+  session's tabs is marked so 1Password, LastPass and Bitwarden don't offer to fill it (their menu, even on a year
+  field, made Chrome take the tab away). An agent that opens a sign-in or credential form for the person calls
+  `browser_focus` with `password_manager: true`, and that tab alone lets the password manager fill.
+  `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS: "0"` turns the marks off for the whole browser.
 - **The shared browser survives the laptop's node restarting** (sc-8944): its server runs in the tool keeper
   (`fleetlayer-node keeper`), a small user service the node sets up for tools with `reattach_secs`, so an update no
   longer ends every agent's browser connection and tab group. The restarted node takes each server back for the

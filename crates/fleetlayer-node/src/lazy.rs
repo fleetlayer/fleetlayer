@@ -44,6 +44,8 @@ pub struct KeepSpec {
     pub keep_secs: u64,
     pub meta: Value,
     pub id: Arc<Mutex<Option<u64>>>,
+    /// The node is leaving: the server then stays in the keeper for the next node.
+    pub leaving: tokio::sync::watch::Receiver<bool>,
 }
 
 /// A started server: its pipes, and how to stop it.
@@ -55,7 +57,7 @@ pub struct Proc {
 
 enum Stop {
     Child(tokio::process::Child),
-    Keeper(PathBuf, u64),
+    Keeper(PathBuf, u64, tokio::sync::watch::Receiver<bool>),
 }
 
 impl Stop {
@@ -66,8 +68,8 @@ impl Stop {
             Stop::Child(mut c) => {
                 let _ = c.kill().await;
             }
-            Stop::Keeper(home, id) => {
-                if !crate::keeper::leaving()
+            Stop::Keeper(home, id, leaving) => {
+                if !*leaving.borrow()
                     && let Err(e) = crate::keeper::stop(&home, id).await
                 {
                     tracing::warn!(id, "stopping a server the keeper runs: {e}");
@@ -94,7 +96,11 @@ impl Spawn {
                 Ok(p) => {
                     *k.id.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.id);
                     tracing::info!(tool = %self.tool, id = p.id, pid = p.pid, "the tool keeper started the server");
-                    return Ok(Proc { stdin: p.input, stdout: p.out, stop: Stop::Keeper(k.home.clone(), p.id) });
+                    return Ok(Proc {
+                        stdin: p.input,
+                        stdout: p.out,
+                        stop: Stop::Keeper(k.home.clone(), p.id, k.leaving.clone()),
+                    });
                 }
                 // Started here instead: it works, but a node restart ends it.
                 Err(e) => {
