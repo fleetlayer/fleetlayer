@@ -4,9 +4,13 @@
 //! this service's own list (`workload/admins.json`) and being an admin according to the control plane. The control
 //! plane can take it away, never give it.
 //!
-//! The list starts empty. The operator adds the first admin on this machine (`fleetlayer-signin admins add`); after
-//! that, a listed admin adds others on `/workload/admins` with their passkey. Nothing seeds it from what the control
-//! plane said before. The file is read on every check, so a change from the command line applies at once.
+//! The list starts empty. The operator adds the first admin on this machine, either in the sign-in config
+//! (`workload: admins: [{tenant, person}]`, for configuration management) or with `fleetlayer-signin admins add`;
+//! after that, a listed admin adds others on `/workload/admins` with their passkey. Nothing seeds it from what the
+//! control plane said before. The file is read on every check, so a change from the command line applies at once.
+//!
+//! Config entries are the operator's, as the command line is: always on the list while they're in the config, never
+//! taken off on the page, gone when they leave the config. The others sit beside them in `admins.json`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -67,7 +71,25 @@ fn save(dir: &Path, a: &Admins) -> anyhow::Result<()> {
     crate::store::write_private(&f, &serde_json::to_vec_pretty(a)?)
 }
 
-/// Whether `person` is on `tenant`'s list. A list that can't be read counts as empty: nobody is trusted.
+/// Who added an entry that comes from the sign-in config (`workload: admins:`).
+pub const FROM_CONFIG: &str = "config";
+
+/// The whole list: `admins.json` with the config's entries (`(tenant, person)`) beside it, marked `added_by: config`.
+pub fn effective(dir: &Path, config: &[(String, String)]) -> anyhow::Result<Admins> {
+    let mut a = load(dir)?;
+    for (t, p) in config {
+        a.tenants.entry(t.clone()).or_default().insert(p.clone(), Entry { added_at: 0, added_by: FROM_CONFIG.into() });
+    }
+    Ok(a)
+}
+
+/// Whether `person` is on `tenant`'s list (config or file). A file that can't be read counts as empty.
+pub fn listed_with(dir: &Path, config: &[(String, String)], tenant: &str, person: &str) -> bool {
+    config.iter().any(|(t, p)| t == tenant && p == person) || listed(dir, tenant, person)
+}
+
+/// Whether `person` is on `tenant`'s list in `admins.json`. A list that can't be read counts as empty: nobody is
+/// trusted.
 pub fn listed(dir: &Path, tenant: &str, person: &str) -> bool {
     match load(dir) {
         Ok(a) => a.listed(tenant, person),
@@ -91,31 +113,35 @@ pub fn add(dir: &Path, tenant: &str, person: &str, by: &str) -> anyhow::Result<b
     Ok(true)
 }
 
-/// Take `person` off `tenant`'s list. Refused for the last one: someone must be able to add others.
-pub fn remove(dir: &Path, tenant: &str, person: &str) -> anyhow::Result<()> {
+/// Take `person` off `tenant`'s list in `admins.json`. Refused for one the config lists (take them out of the config),
+/// and when nobody would be left on the list, config included: someone must be able to add others.
+pub fn remove(dir: &Path, config: &[(String, String)], tenant: &str, person: &str) -> anyhow::Result<()> {
+    let in_config = |p: &str| config.iter().any(|(ct, cp)| ct == tenant && cp == p);
+    anyhow::ensure!(!in_config(person), "{person} is listed in the sign-in config: take them out there");
     let mut a = load(dir)?;
     let Some(t) = a.tenants.get_mut(tenant) else { anyhow::bail!("{person} isn't on {tenant}'s list") };
     anyhow::ensure!(t.contains_key(person), "{person} isn't on {tenant}'s list");
-    anyhow::ensure!(t.len() > 1, "{person} is {tenant}'s last admin here: add another before taking them off");
+    let others = t.keys().filter(|p| *p != person).count() + config.iter().filter(|(ct, _)| ct == tenant).count();
+    anyhow::ensure!(others > 0, "{person} is {tenant}'s last admin here: add another before taking them off");
     t.remove(person);
     save(dir, &a)
 }
 
-fn valid_id(s: &str) -> bool {
+pub fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-pub const USAGE: &str =
-    "usage: fleetlayer-signin admins list|add|remove --dir <folder> [--tenant <tenant ID> --person <person ID>]";
+pub const USAGE: &str = "usage: fleetlayer-signin admins list [--json]|add|remove --dir <folder> [--tenant <tenant ID> --person <person ID>]";
 
 /// `fleetlayer-signin admins list|add|remove --dir <folder> --tenant <id> --person <id>`: the operator's way to add
 /// the first admin (and to recover when nobody listed can sign in).
 pub fn command(args: &[&str]) -> anyhow::Result<()> {
     let mut it = args.iter();
     let verb = it.next().copied().unwrap_or_default();
-    let (mut dir, mut tenant, mut person) = (None, None, None);
+    let (mut dir, mut tenant, mut person, mut json) = (None, None, None, false);
     while let Some(a) = it.next() {
         match *a {
+            "--json" => json = true,
             "--dir" => dir = it.next().map(PathBuf::from),
             "--tenant" => tenant = it.next().map(|s| s.to_string()),
             "--person" => person = it.next().map(|s| s.to_string()),
@@ -129,6 +155,11 @@ pub fn command(args: &[&str]) -> anyhow::Result<()> {
     match verb {
         "list" => {
             let a = load(&dir)?;
+            if json {
+                // The command line's and the page's entries (the config's are in the config).
+                println!("{}", serde_json::to_string_pretty(&a)?);
+                return Ok(());
+            }
             if a.is_empty() {
                 println!(
                     "Nobody is listed: no node key can be confirmed and no ask-each-time read approved. Add the first \
@@ -152,10 +183,11 @@ pub fn command(args: &[&str]) -> anyhow::Result<()> {
                          confirm node keys and approve ask-each-time reads (at once, no restart)."
                     );
                 } else {
-                    println!("{p} was on {t}'s list already.");
+                    // Nothing changed (exit 0): safe to run every time, as configuration management does.
+                    println!("{p} is already listed for {t}: nothing changed.");
                 }
             } else {
-                remove(&dir, &t, &p)?;
+                remove(&dir, &[], &t, &p)?;
                 println!("{p} is off {t}'s list.");
             }
             Ok(())
@@ -176,13 +208,21 @@ mod tests {
         assert!(add(dir.path(), "t_1", "p_a", "operator").unwrap());
         assert!(!add(dir.path(), "t_1", "p_a", "operator").unwrap(), "once");
         assert!(listed(dir.path(), "t_1", "p_a") && !listed(dir.path(), "t_2", "p_a"));
-        assert!(remove(dir.path(), "t_1", "p_a").is_err(), "the last one stays");
+        assert!(remove(dir.path(), &[], "t_1", "p_a").is_err(), "the last one stays");
         add(dir.path(), "t_1", "p_b", "p_a").unwrap();
-        remove(dir.path(), "t_1", "p_a").unwrap();
+        remove(dir.path(), &[], "t_1", "p_a").unwrap();
         assert_eq!(load(dir.path()).unwrap().of("t_1"), ["p_b"]);
         assert!(add(dir.path(), "t 1", "p", "x").is_err());
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(file(dir.path())).unwrap().permissions().mode() & 0o777, 0o600);
+        // Config entries: listed while they're in the config, never taken off here, and they count as someone left.
+        let config = [("t_1".to_string(), "p_cfg".to_string())];
+        assert!(listed_with(dir.path(), &config, "t_1", "p_cfg") && !listed(dir.path(), "t_1", "p_cfg"));
+        assert!(remove(dir.path(), &config, "t_1", "p_cfg").unwrap_err().to_string().contains("sign-in config"));
+        assert_eq!(effective(dir.path(), &config).unwrap().tenants["t_1"]["p_cfg"].added_by, FROM_CONFIG);
+        remove(dir.path(), &config, "t_1", "p_b").unwrap();
+        assert!(load(dir.path()).unwrap().of("t_1").is_empty(), "the config's admin is still there");
+        assert!(!listed_with(dir.path(), &[], "t_1", "p_cfg"), "gone once it leaves the config");
         // A list that can't be read trusts nobody.
         std::fs::write(file(dir.path()), "not json").unwrap();
         assert!(!listed(dir.path(), "t_1", "p_b"));

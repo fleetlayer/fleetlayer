@@ -453,10 +453,12 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
 - **Who may.** Confirming a key, stopping trusting one, and approving an ask-each-time read need someone on this
   service's own list of the fleet's workload admins (`workload/admins.json`, read on every check) whom the control
   plane also calls an admin of the fleet. The control plane can take the right away, never give it. The operator adds
-  the first admin on this machine (`fleetlayer-signin admins add --dir <folder> --tenant <id> --person <id>`, also
-  `list` and `remove`); `/healthz` reports a problem while `workload:` is set and nobody is listed. A listed admin adds
-  others (admins of the fleet in Fleetlayer) or takes them off on `/workload/admins` with this service's own passkey
-  (`workload_admin_added`, `workload_admin_removed`); the last one stays.
+  the first admin on this machine (`fleetlayer-signin admins add --dir <folder> --tenant <id> --person <id>`, which
+  changes nothing and exits 0 for someone already listed; also `list [--json]` and `remove`), or lists them in the
+  config (`workload: admins: [{tenant, person}]`), where they stay for as long as they're in the file. `/healthz`
+  reports a problem while `workload:` is set and nobody is listed. A listed admin adds others (admins of the fleet in
+  Fleetlayer) or takes them off on `/workload/admins` with this service's own passkey (`workload_admin_added`,
+  `workload_admin_removed`), except the config's; someone always stays.
 - A token for OpenBao's ask-each-time items carries the person's approval, which the sign-in service checks itself.
   - It rebuilds the request's text from what the node signed and compares it with the approval the control plane
     holds.

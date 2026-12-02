@@ -55,8 +55,21 @@ service's machine:
 fleetlayer-signin admins add --dir <its folder> --tenant <tenant ID> --person <your person ID>
 ```
 
+Running it again for someone already listed changes nothing and exits 0. If you manage the machine with configuration
+management, list them in the sign-in config instead; they're on the list for as long as they're in the file, and
+taking them out of it takes them off:
+
+```yaml
+workload:
+  audiences: [...]
+  admins:
+    - {tenant: <tenant ID>, person: <your person ID>}
+```
+
 After that, a listed admin adds others on the sign-in service's `/workload/admins` page with their passkey (each must
-be an admin of the fleet too). `fleetlayer-signin admins list` shows the list. The last admin can't be taken off.
+be an admin of the fleet too). `fleetlayer-signin admins list` (`--json` for scripts) shows the ones added there and on
+the command line; the page shows the config's too, which only the config removes. Someone must always be left: the
+last admin can't be taken off.
 
 ### 2. Each node
 

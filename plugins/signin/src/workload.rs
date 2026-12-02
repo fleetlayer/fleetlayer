@@ -108,6 +108,8 @@ pub struct Workload {
     pub audiences: Vec<Audience>,
     /// Proxies in front that append to X-Forwarded-For (`source`).
     pub trusted_proxies: usize,
+    /// Workload admins from the config (`workload: admins:`), `(tenant, person)`: beside `admins.json` (`admins.rs`).
+    pub admins: Vec<(String, String)>,
     pins_file: PathBuf,
     pins: Mutex<Pins>,
     enrolling: Mutex<HashMap<String, Enrolling>>,
@@ -222,6 +224,7 @@ impl Workload {
             used: Mutex::new(used),
             used_file,
             trusted_proxies: 1,
+            admins: vec![],
             pins_file,
             pins: Mutex::new(pins),
             enrolling: Mutex::new(HashMap::new()),
@@ -742,6 +745,11 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
 
 /// Whether `person` (as the control plane describes them) administers `tenant`'s workload identity here: an admin of
 /// it according to the control plane, and on this service's own list (`admins`). Err says why not, and the way in.
+/// The workload admins the config lists (`workload: admins:`).
+fn config_admins(app: &App) -> &[(String, String)] {
+    app.workload.as_ref().map_or(&[], |w| w.admins.as_slice())
+}
+
 pub(crate) fn administers(app: &App, person: &crate::control::Person, tenant: &str) -> Result<(), String> {
     let Some(m) = person.tenants.iter().find(|m| m.tenant == tenant || m.slug == tenant) else {
         return Err("you're not in that fleet".into());
@@ -749,10 +757,11 @@ pub(crate) fn administers(app: &App, person: &crate::control::Person, tenant: &s
     if m.role != "admin" {
         return Err(format!("only an admin of {} can do this", m.name));
     }
-    if crate::admins::listed(&app.store.dir, &m.tenant, &person.id) {
+    if crate::admins::listed_with(&app.store.dir, config_admins(app), &m.tenant, &person.id) {
         return Ok(());
     }
-    let listed = crate::admins::load(&app.store.dir).map(|a| a.of(&m.tenant)).unwrap_or_default();
+    let listed =
+        crate::admins::effective(&app.store.dir, config_admins(app)).map(|a| a.of(&m.tenant)).unwrap_or_default();
     let ask = if listed.is_empty() {
         format!(
             "nobody is listed for it yet: the operator adds the first admin on the sign-in service's machine with \
@@ -1039,7 +1048,7 @@ pub async fn admins_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Res
             .unwrap_or_else(|| "only a fleet's listed admins see this page".into());
         return page(StatusCode::FORBIDDEN, "Not for you", &format!("<p>{}</p>", esc(&why)));
     }
-    let list = crate::admins::load(&app.store.dir).unwrap_or_default();
+    let list = crate::admins::effective(&app.store.dir, config_admins(&app)).unwrap_or_default();
     let mut body = String::from(
         "<p>These people may confirm a node's key, stop trusting one, and approve OpenBao's ask-each-time reads. Each \
          must also be an admin of the fleet in Fleetlayer.</p>",
@@ -1052,7 +1061,10 @@ pub async fn admins_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Res
                 Ok(Some(p)) => p.display_name,
                 _ => id.clone(),
             };
-            let remove = if ids.len() > 1 {
+            let from_config = list.tenants[&m.tenant][id].added_by == crate::admins::FROM_CONFIG;
+            let remove = if from_config {
+                "<span class=\"hint\">set in the sign-in config</span>".to_string()
+            } else if ids.len() > 1 {
                 format!(
                     "<button class=\"btn\" data-tenant=\"{}\" data-person=\"{}\" data-action=\"remove\">Take off</button>",
                     esc(&m.tenant),
@@ -1123,7 +1135,9 @@ pub async fn admins_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b
             }
             ("workload_admin_added", crate::admins::add(&app.store.dir, &b.tenant, &b.person, &me.id).map(|_| ()))
         }
-        "remove" => ("workload_admin_removed", crate::admins::remove(&app.store.dir, &b.tenant, &b.person)),
+        "remove" => {
+            ("workload_admin_removed", crate::admins::remove(&app.store.dir, config_admins(&app), &b.tenant, &b.person))
+        }
         _ => return bad(StatusCode::BAD_REQUEST, "action is add or remove"),
     };
     if let Err(e) = done {
@@ -1206,7 +1220,7 @@ pub async fn admins_done_page(State(app): State<Arc<App>>, headers: HeaderMap, Q
     if app.workload.is_none() {
         return off();
     }
-    let listed = crate::admins::listed(&app.store.dir, &q.tenant, &q.person);
+    let listed = crate::admins::listed_with(&app.store.dir, config_admins(&app), &q.tenant, &q.person);
     let text = match (q.action.as_str(), listed) {
         ("add", true) => format!(
             "<p><code>{}</code> may confirm node keys and approve ask-each-time reads now, while they're an admin of \

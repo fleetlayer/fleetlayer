@@ -2396,6 +2396,45 @@ fn no_action_left(page: &str) -> bool {
     !page.contains("<form") && !page.contains("<button") && !page.contains("<input") && !page.contains("id=\"msg\"")
 }
 
+/// Admins the sign-in config lists (`workload: admins:`, for configuration management) are on the list with nothing in
+/// `admins.json`: the first admin confirms and adds others; the page shows them as set in the config and can't take
+/// them off; others they add can be taken off even though they're the only ones in the file.
+#[tokio::test]
+async fn admins_from_the_config_are_listed_and_only_the_config_removes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let mut app = app(dir.path(), &control);
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    let mut w = crate::workload::Workload::open(dir.path(), vec![aud]).unwrap();
+    w.admins.push(("t_acme".into(), "p_a".into()));
+    Arc::get_mut(&mut app).unwrap().workload = Some(w);
+    let mut passkey = SoftPasskey::new(true);
+    let cookie = register(&app, &mut passkey).await;
+    let post = |person: &str, action: &str| {
+        let (app, cookie) = (app.clone(), cookie.clone());
+        let body = json!({"tenant": "t_acme", "person": person, "action": action}).to_string();
+        async move {
+            call(&app, "POST", "/workload/admins", Some(&cookie), Some(Body::from(body)), "application/json").await
+        }
+    };
+    let page = call(&app, "GET", "/workload/admins", Some(&cookie), None, "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text);
+    assert!(
+        page.text.contains("set in the sign-in config") && !page.text.contains("data-action=\"remove\""),
+        "{}",
+        page.text
+    );
+    let r = post("p_a", "remove").await;
+    assert!(r.status == StatusCode::CONFLICT && r.text.contains("sign-in config"), "{}", r.text);
+    let r = post("p_two", "add").await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let r = post("p_two", "remove").await;
+    assert!(r.status.is_success(), "{}", r.text);
+    assert!(crate::admins::load(dir.path()).unwrap().is_empty(), "the file was never needed");
+    let health = call(&app, "GET", "/healthz", None, None, "").await;
+    assert!(!health.text.contains("no admin is listed"), "{}", health.text);
+}
+
 /// The list of a fleet's workload admins on `/workload/admins`: only a listed admin with a fresh passkey changes it;
 /// someone added must be an admin of the fleet in Fleetlayer too; the last one stays (sc-8741).
 #[tokio::test]

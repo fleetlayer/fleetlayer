@@ -314,7 +314,10 @@ impl App {
         }
         out.extend(self.teams_problems().await);
         // Workload identity with nobody trusted to confirm a node's key: say how to add the first admin.
-        if self.workload.is_some() && crate::admins::load(&self.store.dir).map(|a| a.is_empty()).unwrap_or(true) {
+        let config = self.workload.as_ref().map_or(&[][..], |w| w.admins.as_slice());
+        if self.workload.is_some()
+            && crate::admins::effective(&self.store.dir, config).map(|a| a.is_empty()).unwrap_or(true)
+        {
             out.push(format!(
                 "workload identity is on, but no admin is listed to confirm node keys: on this machine, run \
                  `fleetlayer-signin admins add --dir {} --tenant <tenant ID> --person <person ID>`",

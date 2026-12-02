@@ -141,8 +141,9 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
 - **Machine identity's admins** (with `workload:` set): only people on the service's own list, who are also admins of
   the fleet, confirm node keys and approve ask-each-time reads. When `/healthz` says no admin is listed, ask your
   person for their person ID and tenant ID and run `fleetlayer-signin admins add --dir <its dir> --tenant <tenant ID>
-  --person <person ID>` on the sign-in service's machine; `admins list` shows the list. Never add someone your person
-  didn't name.
+  --person <person ID>` on the sign-in service's machine (running it again changes nothing), or, where the machine's
+  config is managed, add `{tenant, person}` under `workload: admins:` in the sign-in config; `admins list [--json]`
+  shows the list. Never add someone your person didn't name.
 - **Changing its address:** put the old one in `previous_issuers` and repoint every client before the old address
   goes. See "Change its address" in the reference. Passkeys keep working only under the same domain.
 

@@ -217,6 +217,17 @@ struct WorkloadConfig {
     /// the one that many from the right. 0 when nothing is in front: each connection's own address.
     #[serde(default)]
     trusted_proxies: Option<usize>,
+    /// Workload admins the operator sets here (configuration management), beside those in `workload/admins.json`
+    /// (`admins.rs`): on the list while they're in this file.
+    #[serde(default)]
+    admins: Vec<AdminConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminConfig {
+    tenant: String,
+    person: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -480,6 +491,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
         None => None,
         Some(w) => {
             let w_trusted = w.trusted_proxies;
+            let w_admins = w.admins;
             anyhow::ensure!(w_trusted.unwrap_or(1) <= 5, "workload.trusted_proxies: 0 to 5");
             let mut audiences = vec![];
             for a in w.audiences {
@@ -506,6 +518,15 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
             }
             let mut w = workload::Workload::open(&dir, audiences)?;
             w.trusted_proxies = w_trusted.unwrap_or(1);
+            for a in w_admins {
+                anyhow::ensure!(
+                    admins::valid_id(&a.tenant) && admins::valid_id(&a.person),
+                    "workload.admins: a tenant or person ID is letters, digits, '_' and '-' ({:?}, {:?})",
+                    a.tenant,
+                    a.person
+                );
+                w.admins.push((a.tenant, a.person));
+            }
             Some(w)
         }
     };
