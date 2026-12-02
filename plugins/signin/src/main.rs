@@ -31,6 +31,7 @@ mod store;
 mod teams;
 mod upstream;
 mod web;
+mod workload;
 
 #[cfg(test)]
 mod tests;
@@ -202,6 +203,24 @@ struct Config {
     upstreams: Vec<UpstreamConfig>,
     #[serde(default)]
     heartbeat: Option<Heartbeat>,
+    /// Short-lived tokens about a node, for OpenBao's JWT login (`docs/guides/openbao.md`). Off when absent.
+    #[serde(default)]
+    workload: Option<WorkloadConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkloadConfig {
+    audiences: Vec<AudienceConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudienceConfig {
+    name: String,
+    /// How long its tokens live, in seconds (default 300, at most 900).
+    #[serde(default)]
+    lifetime: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -452,7 +471,37 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
             teams,
         });
     }
-    let app = web::App::with_upstreams(settings, store, keys, control, upstreams)?;
+    let workload = match cfg.workload {
+        None => None,
+        Some(w) => {
+            let mut audiences = vec![];
+            for a in w.audiences {
+                anyhow::ensure!(
+                    valid_client_name(&a.name),
+                    "workload audience {:?}: lower-case letters, digits and hyphens",
+                    a.name
+                );
+                // A people client's ID tokens carry its name as their audience: a workload audience of the same name
+                // would let one pass where only a node's token should.
+                anyhow::ensure!(
+                    !settings.clients.iter().any(|c| c.name == a.name),
+                    "workload audience {:?} is also a client's name: give it its own (openbao-workload)",
+                    a.name
+                );
+                let lifetime = a.lifetime.unwrap_or(300);
+                anyhow::ensure!(
+                    (30..=workload::MAX_LIFETIME_SECS).contains(&lifetime),
+                    "workload audience {}: lifetime is 30 to {} seconds",
+                    a.name,
+                    workload::MAX_LIFETIME_SECS
+                );
+                audiences.push(workload::Audience { name: a.name, lifetime_secs: lifetime });
+            }
+            Some(workload::Workload::open(&dir, audiences)?)
+        }
+    };
+    let mut app = web::App::with_upstreams(settings, store, keys, control, upstreams)?;
+    app.workload = workload;
     let heartbeat = cfg.heartbeat.map(|h| Heartbeat { token_file: expand(home, &h.token_file), ..h });
     Ok((Arc::new(app), cfg.listen, heartbeat))
 }

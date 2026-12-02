@@ -183,6 +183,7 @@ For Google, the service account, once:
 | `stepup_return_origins` | Origins, such as `https://deck.example.com`, that a passkey confirmation may send the browser back to, besides the sign-in service's own and its clients' (below). |
 | `dashboard` | The [dashboard](../dashboard.md)'s address (`https://dashboard.example.com`): the signed-in page sends admins there to manage people, invites and teams. |
 | `heartbeat` | Pushed every five minutes; it fails when `/healthz` would. |
+| `workload` | `audiences`, each a `name` and a `lifetime` in seconds (30 to 900, default 300): short-lived tokens about a node, for OpenBao's JWT login ([OpenBao with Fleetlayer](../guides/openbao.md)). Off when absent. An audience may not be a client's name. |
 
 ## For a service
 
@@ -436,6 +437,24 @@ fleetlayer-signin keys rotate --dir ~/.local/state/fleetlayer/signin --drop-prev
 The running service uses the new key within a minute. Every token the old key signed stops verifying, so services
 whose sessions check the token again send people to sign in; sessions they already hold carry on until they end
 (sign everyone out with `signout` too, if that matters). Without `--drop-previous` it's an ordinary early rotation.
+
+## Tokens for nodes
+
+With `workload:` set, the sign-in service also vouches for nodes, so they can log in to OpenBao (or anything that
+trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides/openbao.md)):
+
+- `POST /workload/enrol`: a node asks for its Ed25519 key to be trusted. An admin confirms it on
+  `/workload/confirm`, signed in with their passkey within the last ten minutes, seeing the node's name and the key's
+  fingerprint. The confirmation is recorded in the tenant's audit log (`workload_key_confirmed`). Confirmed keys are
+  kept in `workload/nodes.json`.
+- `POST /workload/token`: a form (`request`, `signature`; never a query string) signed by a confirmed key, fresh for
+  a minute and never reused. It gets a `workload+jwt` for a configured audience, after the control plane has said it
+  doesn't refuse the node (`read` on `service:workload/<audience>` as `-@<node>`, and the node still enrolled). It
+  fails closed when the control plane can't be asked.
+- `GET /workload/jwks`: the keys those tokens are signed with, kept apart from the ID-token keys in `workload/keys/`
+  and rotated the same way. Discovery names it as `fleetlayer_workload_jwks_uri`.
+
+Tokens are never written to its log.
 
 ## Keep it running
 

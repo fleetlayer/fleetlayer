@@ -166,6 +166,15 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
             }),
         )
         .route(
+            "/v1/signin/workload_check",
+            post(|Json(b): Json<Value>| async move {
+                // agents is enrolled in Acme and may have openbao-workload tokens; gone was removed.
+                let ok = b["tenant"] == "t_acme" && b["node"] == "agents" && (b["aud"].is_null() || b["aud"] == "openbao-workload");
+                let reason = if b["node"] == "gone" { "node gone isn't enrolled in acme" } else { "deny[0]" };
+                Json(json!({"allowed": ok, "reason": reason, "tenantSlug": "acme"}))
+            }),
+        )
+        .route(
             "/v1/signin/check",
             post(|Json(b): Json<Value>| async move {
                 let ok = (b["tenant"] == "t_acme" || b["tenant"] == "t_home")
@@ -1771,4 +1780,120 @@ async fn the_clients_reading_names_each_service_and_where_people_open_it_but_no_
     assert_eq!(reading["data"]["issuer"], ORIGIN);
     assert_eq!(reading["data"]["clients"][0], json!({"name": "hub", "address": "https://hub.example.com"}));
     assert!(!r.to_string().contains("s3cret"), "{r}");
+}
+
+/// A node asks for workload tokens: refused until an admin confirms its key with a fresh passkey; then each signed,
+/// fresh, never-replayed request for a configured audience gets a `workload+jwt` signed with the workload keys (not
+/// the ID tokens'), naming the tenant's ID and the node. A node the control plane says was removed can't be pinned.
+#[tokio::test]
+async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
+    use fleetlayer_secrets::workload as wl;
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let mut app = app(dir.path(), &control);
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    Arc::get_mut(&mut app).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
+    let key = wl::NodeKey::load_or_create(&dir.path().join("node-sign-key")).unwrap();
+    let now = || crate::store::now_ms() / 1000;
+    let signed = |purpose: &str, node: &str, aud: &str, with_key: bool| {
+        let req = wl::Request {
+            purpose: purpose.into(),
+            node: node.into(),
+            kid: key.fingerprint(),
+            aud: aud.into(),
+            iat: now(),
+            nonce: wl::nonce(),
+            public_key: with_key.then(|| key.public()),
+        };
+        let (r, s) = key.sign(&req);
+        format!("request={r}&signature={s}")
+    };
+    let form = |app: &Arc<web::App>, uri: &'static str, body: String| {
+        let app = app.clone();
+        async move { call(&app, "POST", uri, None, Some(Body::from(body)), "application/x-www-form-urlencoded").await }
+    };
+    // Not confirmed yet.
+    let r = form(&app, "/workload/token", signed("token", "agents", "openbao-workload", false)).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+    assert!(r.text.contains("fleetlayer identity enrol"));
+    // Enrol: a page for a person.
+    let r = form(&app, "/workload/enrol", signed("enrol", "agents", "", true)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let url = r.body["confirmUrl"].as_str().unwrap().to_string();
+    assert_eq!(r.body["fingerprint"], key.fingerprint());
+    let path = url.strip_prefix(ORIGIN).unwrap().to_string();
+    let code = path.split("code=").nth(1).unwrap().to_string();
+    // Without a passkey just now, it asks for one.
+    let page = call(&app, "GET", &path, None, None, "").await;
+    assert!(page.text.contains("Sign in to confirm"), "{}", page.text);
+    let mut passkey = SoftPasskey::new(true);
+    let cookie = register(&app, &mut passkey).await;
+    let page = call(&app, "GET", &path, Some(&cookie), None, "").await;
+    assert!(page.text.contains("agents") && page.text.contains(&key.fingerprint()), "{}", page.text);
+    assert!(page.text.contains("Confirm for Acme"));
+    let confirm = |code: String| {
+        let (app, cookie) = (app.clone(), cookie.clone());
+        async move {
+            call(
+                &app,
+                "POST",
+                "/workload/confirm",
+                Some(&cookie),
+                Some(Body::from(json!({"code": code, "tenant": "t_acme"}).to_string())),
+                "application/json",
+            )
+            .await
+        }
+    };
+    let r = confirm(code.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(
+        seen.lock().unwrap().events.iter().any(|e| e.starts_with("workload_key_confirmed")),
+        "{:?}",
+        seen.lock().unwrap().events
+    );
+    assert_eq!(confirm(code).await.status, StatusCode::NOT_FOUND, "a code confirms once");
+    // Now a token, signed with the workload keys.
+    let body = signed("token", "agents", "openbao-workload", false);
+    let r = form(&app, "/workload/token", body.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let jwt = r.body["token"].as_str().unwrap().to_string();
+    let part = |i: usize| -> Value {
+        let b = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(jwt.split('.').nth(i).unwrap()).unwrap();
+        serde_json::from_slice(&b).unwrap()
+    };
+    let (header, claims) = (part(0), part(1));
+    assert_eq!(header["typ"], "workload+jwt");
+    assert_eq!(claims["sub"], "t_acme/node/agents");
+    assert_eq!((claims["aud"].as_str(), claims["token_use"].as_str()), (Some("openbao-workload"), Some("workload")));
+    assert_eq!(claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap(), 300);
+    let workload_jwks = call(&app, "GET", "/workload/jwks", None, None, "").await.body;
+    let people_jwks = call(&app, "GET", "/jwks", None, None, "").await.body;
+    let kids = |j: &Value| -> Vec<String> {
+        j["keys"].as_array().unwrap().iter().map(|k| k["kid"].as_str().unwrap().to_string()).collect()
+    };
+    assert!(kids(&workload_jwks).contains(&header["kid"].as_str().unwrap().to_string()));
+    assert!(!kids(&people_jwks).contains(&header["kid"].as_str().unwrap().to_string()), "never the ID tokens' key");
+    // The same request again, another audience, or a key confirmed for another node name: no.
+    assert_eq!(form(&app, "/workload/token", body).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        form(&app, "/workload/token", signed("token", "agents", "aws", false)).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        form(&app, "/workload/token", signed("token", "other", "openbao-workload", false)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(
+        !r.text.is_empty() && !format!("{:?}", seen.lock().unwrap().events).contains(&jwt),
+        "no token in what's recorded"
+    );
+    // A node the control plane doesn't have can't be pinned.
+    let r = form(&app, "/workload/enrol", signed("enrol", "gone", "", true)).await;
+    let code = r.body["confirmUrl"].as_str().unwrap().split("code=").nth(1).unwrap().to_string();
+    let r = confirm(code).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    assert!(r.text.contains("isn't enrolled"));
+    assert_eq!(app.workload.as_ref().unwrap().pinned().await.len(), 1);
 }

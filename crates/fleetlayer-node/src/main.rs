@@ -23,6 +23,7 @@ mod local;
 mod mcp_http;
 mod mcp_server;
 mod me;
+mod openbao;
 mod pages;
 mod parsers;
 mod plugins;
@@ -145,6 +146,9 @@ pub struct Node {
     pub transcript_index: Arc<index::TranscriptIndex>,
     /// `instructions:` in node.yaml: write the fleet's instructions here (`instructions.rs`).
     pub instructions: bool,
+    /// `identity:` and `openbao:` in node.yaml (`openbao.rs`).
+    pub workload_identity: Option<config::IdentityConfig>,
+    pub openbao: Option<config::OpenBaoConfig>,
 }
 
 #[cfg(test)]
@@ -197,6 +201,8 @@ impl Node {
                 index::IndexConfig { enabled: false, ..Default::default() },
             )),
             instructions: true,
+            workload_identity: None,
+            openbao: None,
         })
     }
 }
@@ -328,6 +334,13 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
             cfg.transcript_index.clone(),
         )),
         instructions: cfg.instructions,
+        workload_identity: cfg.identity.clone(),
+        openbao: {
+            if cfg.openbao.is_some() {
+                openbao::harden();
+            }
+            cfg.openbao.clone()
+        },
     });
     tracing::info!(node = %node.name, machine = %node.machine, plugins = node.plugins.len(), "fleetlayer-node starting");
     for p in &node.plugins {

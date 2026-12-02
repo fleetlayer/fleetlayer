@@ -140,6 +140,8 @@ pub struct App {
     pub control: Control,
     pub(crate) webauthn: Webauthn,
     pub(crate) pending: Mutex<Pending>,
+    /// Workload tokens for nodes (`workload.rs`), when set up.
+    pub workload: Option<crate::workload::Workload>,
 }
 
 pub(crate) fn random(n: usize) -> String {
@@ -177,6 +179,7 @@ impl App {
             control,
             webauthn,
             pending: Mutex::new(Pending::default()),
+            workload: None,
         })
     }
 
@@ -276,7 +279,12 @@ impl App {
     /// Rotate the signing key when it's due, and pick up a rotation made by the `keys rotate` command (every minute,
     /// from a blocking task: making a key is slow).
     pub fn refresh_keys(&self) {
-        let result = self.keys.refresh(now_ms()).map_err(|e| format!("{e:#}"));
+        let mut result = self.keys.refresh(now_ms()).map_err(|e| format!("{e:#}"));
+        if let Some(w) = &self.workload
+            && let Err(e) = w.keys.refresh(now_ms())
+        {
+            result = Err(format!("the workload keys: {e:#}"));
+        }
         if let Err(e) = &result {
             tracing::warn!("rotating the token-signing key: {e}");
         }
@@ -403,6 +411,10 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/passkey/register/start", post(register_start))
         .route("/passkey/register/finish", post(register_finish))
         .route("/api/check", post(api_check))
+        .route("/workload/jwks", get(crate::workload::jwks))
+        .route("/workload/enrol", post(crate::workload::enrol))
+        .route("/workload/confirm", get(crate::workload::confirm_page).post(crate::workload::confirm))
+        .route("/workload/token", post(crate::workload::token))
         .route("/healthz", get(healthz))
         .route("/_/fonts/{name}", get(font))
         .route("/upstream/{name}/start", get(crate::upstream::start))
@@ -423,7 +435,7 @@ async fn previous_issuer(
 ) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).map(str::to_ascii_lowercase);
     let old = host.is_some_and(|h| app.settings.previous_issuers.contains(&h));
-    if !old || req.uri().path() == "/jwks" {
+    if !old || req.uri().path() == "/jwks" || req.uri().path() == "/workload/jwks" {
         return next.run(req).await;
     }
     let path = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
@@ -451,6 +463,9 @@ async fn discovery(State(app): State<Arc<App>>) -> Json<Value> {
         "scopes_supported": ["openid", "profile", "email"],
         "claims_supported": ["sub", "name", "preferred_username", "email", "email_verified", "groups", "fleetlayer.dev/tenant",
             "fleetlayer.dev/principal", "fleetlayer.dev/role", "fleetlayer.dev/teams"],
+        // Fleetlayer's own: workload tokens for nodes, with keys of their own (never the ID tokens' keys).
+        "fleetlayer_workload_jwks_uri": app.workload.as_ref().map(|_| format!("{i}/workload/jwks")),
+        "fleetlayer_workload_token_endpoint": app.workload.as_ref().map(|_| format!("{i}/workload/token")),
     }))
 }
 

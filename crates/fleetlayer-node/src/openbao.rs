@@ -1,0 +1,334 @@
+//! OpenBao for this node's runs, with no long-lived OpenBao token on the machine (`docs/guides/openbao.md`):
+//!
+//! - **Identity.** The node's Ed25519 key (`~/.config/fleetlayer/node-sign-key`, `fleetlayer_secrets::workload`) signs
+//!   each request to the sign-in service (`identity: {issuer}` in node.yaml). `fleetlayer identity enrol` asks for the
+//!   key to be pinned, and a person confirms it there with their passkey; `fleetlayer move` carries the key, so a move
+//!   needs no new confirmation, and a new key does.
+//! - **Reads.** For `bao://<mount>/<path>[?version=N]#<field>` in a run (`openbao:` in node.yaml), the node gets a
+//!   workload token from the sign-in service (a few minutes), logs in to OpenBao's JWT method with it as its role, and
+//!   reads each KV v2 path. Nothing is cached: the next run logs in again. The token and OpenBao's are dropped as soon
+//!   as the reads are done, and never logged; the values go to the caller over the node's own socket.
+//!
+//! The node process refuses core dumps and debugger attachment by other processes of its user once OpenBao is set up
+//! (`PR_SET_DUMPABLE` off, Linux).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use fleetlayer_secrets::workload as wl;
+use serde_json::{Value, json};
+
+use crate::Node;
+
+pub const DEFAULT_MOUNT: &str = "fleetlayer";
+pub const DEFAULT_AUDIENCE: &str = "openbao-workload";
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Where the node's workload key is kept.
+pub fn key_path(node: &Node) -> PathBuf {
+    node.home.join(".config/fleetlayer/node-sign-key")
+}
+
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder().timeout(TIMEOUT).build().map_err(|e| e.to_string())
+}
+
+/// Only https, or http to this machine (tests, a local OpenBao).
+fn safe_address(a: &str) -> bool {
+    a.starts_with("https://")
+        || a.starts_with("http://127.0.0.1")
+        || a.starts_with("http://localhost")
+        || a.starts_with("http://[::1]")
+}
+
+fn issuer(node: &Node) -> Result<String, String> {
+    let i = node.workload_identity.as_ref().map(|i| i.issuer.trim_end_matches('/').to_string()).ok_or_else(|| {
+        "this node has no identity issuer: add `identity: {issuer: https://<your sign-in service>}` to node.yaml"
+            .to_string()
+    })?;
+    if !safe_address(&i) {
+        return Err(format!("identity.issuer {i} isn't an https:// address"));
+    }
+    Ok(i)
+}
+
+/// `node/identity_status`: the key's fingerprint, to compare with the sign-in service's confirmation page.
+pub fn status(node: &Node) -> Result<Value, String> {
+    let key = wl::NodeKey::load_or_create(&key_path(node))?;
+    Ok(json!({"node": node.name, "fingerprint": key.fingerprint(),
+              "issuer": node.workload_identity.as_ref().map(|i| &i.issuer), "openbao": node.openbao.as_ref().map(|o| &o.address)}))
+}
+
+/// `node/identity_enrol`: ask the sign-in service to pin this node's key; a person confirms it on the page it names.
+pub async fn enrol(node: &Node) -> Result<Value, String> {
+    let issuer = issuer(node)?;
+    let key = wl::NodeKey::load_or_create(&key_path(node))?;
+    let req = wl::Request {
+        purpose: "enrol".into(),
+        node: node.name.clone(),
+        kid: key.fingerprint(),
+        aud: String::new(),
+        iat: jiff::Timestamp::now().as_second(),
+        nonce: wl::nonce(),
+        public_key: Some(key.public()),
+    };
+    let answer = post(&format!("{issuer}/workload/enrol"), &key, &req).await?;
+    Ok(json!({"node": node.name, "fingerprint": key.fingerprint(), "confirmUrl": answer["confirmUrl"],
+              "pinned": answer["pinned"] == true}))
+}
+
+/// A signed form to the sign-in service; its JSON answer, or its error in words.
+async fn post(url: &str, key: &wl::NodeKey, req: &wl::Request) -> Result<Value, String> {
+    let (body, sig) = key.sign(req);
+    let resp = client()?
+        .post(url)
+        .form(&[("request", body.as_str()), ("signature", sig.as_str())])
+        .send()
+        .await
+        .map_err(|e| format!("the sign-in service at {url} didn't answer: {}", e.without_url()))?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "the sign-in service refused ({status}): {}",
+            v["error"].as_str().unwrap_or("no reason given")
+        ));
+    }
+    Ok(v)
+}
+
+/// A workload token for `aud`. Never logged, never returned in an error.
+async fn workload_token(node: &Node, aud: &str) -> Result<String, String> {
+    let issuer = issuer(node)?;
+    let key = wl::NodeKey::load_or_create(&key_path(node))?;
+    let req = wl::Request {
+        purpose: "token".into(),
+        node: node.name.clone(),
+        kid: key.fingerprint(),
+        aud: aud.into(),
+        iat: jiff::Timestamp::now().as_second(),
+        nonce: wl::nonce(),
+        public_key: None,
+    };
+    let v = post(&format!("{issuer}/workload/token"), &key, &req).await?;
+    v["token"].as_str().map(str::to_string).ok_or_else(|| "the sign-in service sent no token".to_string())
+}
+
+/// A `bao://` reference, read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BaoRef {
+    /// The KV v2 mount (`secret`).
+    pub mount: String,
+    /// The secret's path under it.
+    pub path: String,
+    pub field: String,
+    pub version: Option<u64>,
+}
+
+/// `bao://<mount>/<path>[?version=N]#<field>`.
+pub fn parse(r: &str) -> Result<BaoRef, String> {
+    let bad = || format!("{r} isn't bao://<mount>/<path>#<field> (with ?version=N before # for an older version)");
+    let rest = r.strip_prefix("bao://").ok_or_else(bad)?;
+    let (location, field) = rest.split_once('#').ok_or_else(bad)?;
+    let (location, version) = match location.split_once('?') {
+        Some((l, q)) => (l, Some(q.strip_prefix("version=").and_then(|v| v.parse().ok()).ok_or_else(bad)?)),
+        None => (location, None),
+    };
+    let (mount, path) = location.split_once('/').ok_or_else(bad)?;
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+    };
+    if !ok(mount) || mount.contains('/') || !ok(path) || field.is_empty() || field.chars().any(char::is_control) {
+        return Err(bad());
+    }
+    Ok(BaoRef { mount: mount.into(), path: path.into(), field: field.into(), version })
+}
+
+/// Refuse core dumps and ptrace by other processes of this user while values pass through (Linux).
+pub fn harden() {
+    #[cfg(target_os = "linux")]
+    if let Err(e) = nix::sys::prctl::set_dumpable(false) {
+        tracing::warn!("couldn't turn off core dumps for the node: {e}");
+    }
+}
+
+/// `node/secrets_resolve {refs}`: the values of `bao://` references, read for this run.
+pub async fn resolve(node: &Node, refs: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let cfg = node.openbao.as_ref().ok_or_else(|| {
+        "bao:// references need OpenBao set up for this node: `openbao: {address: …}` in node.yaml".to_string()
+    })?;
+    if !safe_address(&cfg.address) {
+        return Err(format!("openbao.address {} isn't an https:// address", cfg.address));
+    }
+    let parsed: Vec<(String, BaoRef)> =
+        refs.iter().map(|r| parse(r).map(|p| (r.clone(), p))).collect::<Result<_, _>>()?;
+    let address = cfg.address.trim_end_matches('/');
+    let mount = cfg.mount.as_deref().unwrap_or(DEFAULT_MOUNT);
+    let role = cfg.role.clone().unwrap_or_else(|| node.name.clone());
+    let jwt = workload_token(node, cfg.audience.as_deref().unwrap_or(DEFAULT_AUDIENCE)).await?;
+    let http = client()?;
+    let login = http
+        .post(format!("{address}/v1/auth/{mount}/login"))
+        .json(&json!({"role": role, "jwt": jwt}))
+        .send()
+        .await
+        .map_err(|e| format!("OpenBao at {address} didn't answer: {}", e.without_url()))?;
+    drop(jwt);
+    let status = login.status();
+    let v: Value = login.json().await.unwrap_or_default();
+    let Some(token) = v["auth"]["client_token"].as_str().map(str::to_string) else {
+        return Err(format!(
+            "OpenBao refused the login as role {role} ({status}): {}. Its role must bind this node's token (bound \
+             subject <tenant ID>/node/{}, audience, token_use: workload); `fleetlayer secrets openbao-config` prints it",
+            errors(&v),
+            node.name
+        ));
+    };
+    let mut out = BTreeMap::new();
+    for (r, b) in parsed {
+        let mut url = format!("{address}/v1/{}/data/{}", b.mount, b.path);
+        if let Some(n) = b.version {
+            url.push_str(&format!("?version={n}"));
+        }
+        let resp = http
+            .get(&url)
+            .header("X-Vault-Token", &token)
+            .send()
+            .await
+            .map_err(|e| format!("OpenBao didn't answer reading {r}: {}", e.without_url()))?;
+        let status = resp.status();
+        let v: Value = resp.json().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!(
+                "OpenBao refused {r} ({status}): {}. The role's policy decides what this node may read",
+                errors(&v)
+            ));
+        }
+        let data = &v["data"]["data"];
+        let value = data[b.field.as_str()].as_str().map(str::to_string).ok_or_else(|| {
+            let fields: Vec<&str> =
+                data.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+            format!("{r}: no field {} (it has {})", b.field, fields.join(", "))
+        })?;
+        out.insert(r, value);
+    }
+    Ok(out)
+}
+
+/// OpenBao's error list, as words (never a value: OpenBao's errors carry none).
+fn errors(v: &Value) -> String {
+    let e: Vec<&str> = v["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if e.is_empty() { "no reason given".into() } else { e.join("; ") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn references_read_as_mount_path_field_and_version() {
+        assert_eq!(
+            parse("bao://secret/agents/hetzner#token").unwrap(),
+            BaoRef { mount: "secret".into(), path: "agents/hetzner".into(), field: "token".into(), version: None }
+        );
+        assert_eq!(parse("bao://kv/a/b?version=3#f").unwrap().version, Some(3));
+        for bad in [
+            "bao://secret#f",
+            "bao://secret/x",
+            "bao://secret/../x#f",
+            "bao://secret/x?v=1#f",
+            "op://a/b/c",
+            "bao:///x#f",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// A run's bao:// reference: the node signs a token request the sign-in service can check with its key, logs in to
+    /// OpenBao as its role with the token, and reads the field; a wrong field or a refused login says what to fix.
+    #[tokio::test]
+    async fn a_bao_reference_is_read_with_a_workload_token() {
+        use axum::extract::{Form, Path as AxPath, Query};
+        use axum::http::HeaderMap;
+        use axum::routing::{get, post};
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = crate::Node::for_test(dir.path());
+        let key = wl::NodeKey::load_or_create(&key_path(&node)).unwrap();
+        let public = wl::public_key(&key.public()).unwrap();
+        let name = node.name.clone();
+        let router = axum::Router::new()
+            .route(
+                "/workload/token",
+                post(move |Form(f): Form<std::collections::HashMap<String, String>>| async move {
+                    let r = wl::verify(&f["request"], &f["signature"], &public, jiff::Timestamp::now().as_second())
+                        .unwrap();
+                    assert_eq!((r.purpose.as_str(), r.aud.as_str()), ("token", "openbao-workload"));
+                    axum::Json(json!({"token": "jwt-for-the-node", "expiresIn": 300}))
+                }),
+            )
+            .route(
+                "/v1/auth/fleetlayer/login",
+                post(move |axum::Json(b): axum::Json<Value>| {
+                    let name = name.clone();
+                    async move {
+                        if b["jwt"] == "jwt-for-the-node" && b["role"] == name {
+                            (axum::http::StatusCode::OK, axum::Json(json!({"auth": {"client_token": "s.batch"}})))
+                        } else {
+                            (
+                                axum::http::StatusCode::BAD_REQUEST,
+                                axum::Json(json!({"errors": ["role could not be found"]})),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/secret/data/{*path}",
+                get(
+                    |AxPath(path): AxPath<String>,
+                     Query(q): Query<std::collections::HashMap<String, String>>,
+                     h: HeaderMap| async move {
+                        assert_eq!(h["x-vault-token"], "s.batch");
+                        let value = if q.get("version").map(String::as_str) == Some("2") {
+                            "older"
+                        } else {
+                            "hetzner-secret-value"
+                        };
+                        if path == "agents/hetzner" {
+                            (
+                                axum::http::StatusCode::OK,
+                                axum::Json(json!({"data": {"data": {"token": value, "user": "x"}}})),
+                            )
+                        } else {
+                            (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({"errors": ["permission denied"]})))
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        {
+            let n = std::sync::Arc::get_mut(&mut node).unwrap();
+            n.workload_identity = Some(crate::config::IdentityConfig { issuer: addr.clone() });
+            n.openbao =
+                Some(crate::config::OpenBaoConfig { address: addr.clone(), mount: None, role: None, audience: None });
+        }
+        let r = "bao://secret/agents/hetzner#token".to_string();
+        let v = resolve(&node, std::slice::from_ref(&r)).await.unwrap();
+        assert_eq!(v[&r], "hetzner-secret-value");
+        let old = "bao://secret/agents/hetzner?version=2#token".to_string();
+        assert_eq!(resolve(&node, std::slice::from_ref(&old)).await.unwrap()[&old], "older");
+        let e = resolve(&node, &["bao://secret/agents/hetzner#password".into()]).await.unwrap_err();
+        assert!(e.contains("no field password (it has token, user)"), "{e}");
+        let e = resolve(&node, &["bao://secret/other/x#f".into()]).await.unwrap_err();
+        assert!(e.contains("permission denied") && e.contains("policy"), "{e}");
+        assert!(!e.contains("jwt-for-the-node") && !e.contains("s.batch"), "no token in an error: {e}");
+        std::sync::Arc::get_mut(&mut node).unwrap().openbao.as_mut().unwrap().role = Some("someone-else".into());
+        let e = resolve(&node, &[r]).await.unwrap_err();
+        assert!(e.contains("refused the login") && e.contains("openbao-config"), "{e}");
+    }
+}

@@ -30,6 +30,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Secrets from OpenBao, with no OpenBao token on any agent's machine.** `bao://<mount>/<path>#<field>` in
+  `fleetlayer secrets run` is read by the node for that run. The node proves who it is to the sign-in service with a
+  key of its own, which an admin confirms once with their passkey (`fleetlayer identity enrol`). It gets a token about
+  itself that lasts a few minutes (`workload+jwt`, signed with keys of its own at `/workload/jwks`), logs in to OpenBao's
+  JWT method as its role, and reads. The control plane can refuse a token but never make one. `fleetlayer secrets
+  openbao-config` prints the OpenBao commands for a node's role and policy. Off unless the sign-in service has
+  `workload:` and the node has `identity:` and `openbao:`. ([guide](guides/openbao.md))
 - **Skills update with every build that changes them,** not only when the version number changes. A machine running
   builds of main kept the first build's skills until the next release. The `.fleetlayer` marker now holds a digest
   of the skill's files too, so existing installs are rewritten once.

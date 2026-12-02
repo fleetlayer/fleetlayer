@@ -1796,3 +1796,17 @@ managers, machines that sleep.
   (found testing with secretspec 0.21.1: a umask of 002 makes both). Solved by `fleetlayer provider` and `fleetlayer
   secrets secretspec-install`, which writes the claim 0644 and names unsafe folders. Written:
   `docs/guides/secretspec.md`; to write: a guide for moving a repo from `op run` scripts to secretspec.
+- **Machine identity for a secrets store without a stored token.** Agents reading OpenBao (or Vault) usually hold a
+  long-lived token per agent. Instead, each Fleetlayer node gets a short-lived JWT about itself from the sign-in
+  service, and OpenBao's JWT auth method trusts that issuer. Traps found designing it, each now handled:
+  - The issuer's people client called `openbao` gives ID tokens `aud: openbao`, so the workload audience must differ,
+    and roles bind `token_use` too.
+  - A control plane that vouched for nodes could have minted identities for any of them. Instead, the node signs with
+    its own key, pinned by the sign-in service after a person confirms it.
+  - Roles must bind the tenant's ID, never its name.
+  - A broad policy must still deny every node's ask-each-time items (`+/ask/*`).
+  - OpenBao doesn't check `jti`, so a JWT can log in again until it expires: keep lifetimes short.
+  - Keep `jwt` out of `audit_non_hmac_request_keys`.
+
+  Written: `docs/guides/openbao.md`, `docs/plugins/signin.md` (Tokens for nodes). To write: the same token for AWS,
+  GCP and Azure workload federation.

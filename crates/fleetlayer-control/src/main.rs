@@ -2037,6 +2037,7 @@ async fn serve(
         .route("/v1/signin/invite_check", axum::routing::post(signin::post_invite_check))
         .route("/v1/signin/invite_redeem", axum::routing::post(signin::post_invite_redeem))
         .route("/v1/signin/check", axum::routing::post(signin::post_check))
+        .route("/v1/signin/workload_check", axum::routing::post(signin::post_workload_check))
         .route("/v1/signin/event", axum::routing::post(signin::post_event))
         .route("/v1/signin/device", axum::routing::post(signin::post_device))
         .route("/v1/signin/passkey", axum::routing::post(signin::post_passkey))

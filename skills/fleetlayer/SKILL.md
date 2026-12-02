@@ -556,7 +556,11 @@ send a secret's value, and never decode a redacted one. "not delivered to this n
 it: tell your person which reference you need and why (`fleetlayer secrets grants` shows who has what). An item
 granted "ask each time" isn't on your machine: run `fleetlayer secrets run --why "<what this run does and why>" --
 <command>`, which asks your person once for everything the run needs and waits for their answer (the
-`fleetlayer-1password` skill has the details). A project with a `secretspec.toml` that routes secrets to
+`fleetlayer-1password` skill has the details). References to OpenBao (`bao://secret/<path>#<field>`) work the same
+way in `fleetlayer secrets run`, read for that run with a short-lived token about your node; "isn't confirmed" means
+your node's key needs an admin's confirmation (`fleetlayer identity enrol` prints the link for them), and "refused" or
+"permission denied" means OpenBao's policy for your node doesn't cover it: tell your person which path you need. A
+project with a `secretspec.toml` that routes secrets to
 `fleetlayer://` takes them through secretspec instead: `secretspec run --reason "<why>" -- <command>` (the reason is
 the why the person sees for an ask-each-time item), and `fleetlayer secrets check` says which declared secrets your
 role can't get and who has them. The node also

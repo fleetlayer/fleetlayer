@@ -2062,6 +2062,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "yaml_serde",
+ "zeroize",
 ]
 
 [[package]]
@@ -2231,6 +2232,7 @@ dependencies = [
  "fleetlayer-oidc",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
+ "fleetlayer-secrets",
  "form_urlencoded",
  "hex",
  "jiff 1.0.3",
@@ -4704,6 +4706,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",

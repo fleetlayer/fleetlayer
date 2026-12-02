@@ -212,8 +212,66 @@ pub async fn post_check(
     Ok(Json(serde_json::to_value(d).map_err(internal)?))
 }
 
-/// What the sign-in service records: a sign-in, a sign-out, a refusal, a passkey added or removed.
-const EVENTS: &[&str] = &["signed_in", "signed_out", "refused", "passkey_added", "passkey_removed", "upstream_linked"];
+/// What the sign-in service records: a sign-in, a sign-out, a refusal, a passkey added or removed, a node's workload
+/// key confirmed.
+const EVENTS: &[&str] = &[
+    "signed_in",
+    "signed_out",
+    "refused",
+    "passkey_added",
+    "passkey_removed",
+    "upstream_linked",
+    "workload_key_confirmed",
+];
+
+#[derive(Deserialize)]
+pub struct WorkloadCheck {
+    tenant: String,
+    node: String,
+    /// The audience a token is asked for; none when a person confirms the node's key.
+    #[serde(default)]
+    aud: Option<String>,
+}
+
+/// `POST /v1/signin/workload_check {tenant, node, aud?}`: may the sign-in service give this node a workload token for
+/// `aud` (or pin its key)? The sign-in service has already checked the node's own signature with the key a person
+/// confirmed; this only says no: the node isn't enrolled in the tenant (removed since), or the policy refuses it `read`
+/// on `service:workload/<aud>` (as `-@<node>`, looked at only, never asked). It can't make the sign-in service give a
+/// token to anyone it wouldn't have.
+pub async fn post_workload_check(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(r): Json<WorkloadCheck>,
+) -> ApiResult {
+    guard(&app, &headers).await?;
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    let Some(tenant) = fleet.tenant(&r.tenant) else {
+        return Ok(Json(json!({"allowed": false, "reason": "no such tenant"})));
+    };
+    let known = sqlx::query("SELECT 1 FROM nodes WHERE tenant = ? AND name = ?")
+        .bind(&tenant.id)
+        .bind(&r.node)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?
+        .is_some();
+    if !known {
+        return Ok(Json(
+            json!({"allowed": false, "reason": format!("node {} isn't enrolled in {}", r.node, tenant.slug)}),
+        ));
+    }
+    let Some(aud) = r.aud else { return Ok(Json(json!({"allowed": true, "tenantSlug": tenant.slug}))) };
+    let req = fleetlayer_protocol::link::AccessCheck {
+        tenant: tenant.id.clone(),
+        who: format!("-@{}", r.node),
+        can: "read".into(),
+        to: format!("service:workload/{aud}"),
+        why: None,
+        peek: true,
+    };
+    let d = crate::authz::check_as(&app, &fleet, tenant, &req).await.map_err(|e| bad(e.message))?;
+    Ok(Json(json!({"allowed": d.allowed, "reason": d.reason, "tenantSlug": tenant.slug})))
+}
 
 #[derive(Deserialize)]
 pub struct EventRequest {

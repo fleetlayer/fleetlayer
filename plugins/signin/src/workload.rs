@@ -1,0 +1,423 @@
+//! Workload tokens: short-lived JWTs about a node, for OpenBao's JWT login (or a cloud's workload federation), so no
+//! long-lived token for those sits on an agent's machine (`docs/guides/openbao.md`). Off unless `workload:` is set.
+//!
+//! - **The node's key.** A node signs every request with its own Ed25519 key (`fleetlayer_secrets::workload`). The
+//!   key is pinned here only after a person confirms it with their passkey on `/workload/confirm`, seeing the node's
+//!   name and the key's fingerprint, as an admin of the tenant it's pinned in (the token's subject names that tenant's
+//!   ID). A new key for a node, or the same node name again, needs that confirmation again; the old pin goes.
+//! - **A token.** `POST /workload/token` (a form: `request`, `signature`) with a request signed by a pinned key,
+//!   fresh for a minute and never seen before (its nonce), for one of the configured audiences. The control plane is
+//!   asked only whether it says no (the node was removed, or the policy refuses `read` on `service:workload/<aud>`);
+//!   it can't make this sign anything it wouldn't.
+//! - **Keys.** Workload tokens are signed with keys of their own (`workload/keys/`, rotated like the ID-token keys),
+//!   published at `/workload/jwks`, with `typ: workload+jwt`, so the key behind people's ID tokens can't make one, nor
+//!   an ID token pass for one. An audience may not be a people client's name.
+//!
+//! Tokens never appear in logs or errors.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Form, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use fleetlayer_secrets::workload as wl;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use crate::keys::Keys;
+use crate::store::now_ms;
+use crate::web::{App, Mark, bad, esc, page, page_with, random};
+
+/// A pending enrolment waits this long for a person.
+const ENROL_MS: i64 = 15 * 60_000;
+/// Confirming needs a passkey used this recently.
+const CONFIRM_FRESH_MS: i64 = 10 * 60_000;
+/// At most this many enrolments wait at once.
+const PENDING_MAX: usize = 200;
+/// The longest a token may be asked to live.
+pub const MAX_LIFETIME_SECS: i64 = 900;
+
+/// One audience tokens may be made for, and how long they live.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Audience {
+    pub name: String,
+    pub lifetime_secs: i64,
+}
+
+/// A node's key a person confirmed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Pinned {
+    pub node: String,
+    pub public_key: String,
+    /// The tenant's ID (what tokens name: a slug can change).
+    pub tenant: String,
+    pub confirmed_by: String,
+    pub confirmed_at: i64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Pins {
+    /// By the key's fingerprint.
+    #[serde(default)]
+    keys: BTreeMap<String, Pinned>,
+}
+
+struct Enrolling {
+    node: String,
+    public_key: String,
+    kid: String,
+    expires: i64,
+}
+
+pub struct Workload {
+    pub keys: Keys,
+    pub audiences: Vec<Audience>,
+    pins_file: PathBuf,
+    pins: Mutex<Pins>,
+    enrolling: Mutex<HashMap<String, Enrolling>>,
+    /// Nonces seen, with when they can be forgotten.
+    nonces: Mutex<HashMap<String, i64>>,
+}
+
+impl Workload {
+    /// The workload keys and pins under `<dir>/workload/`.
+    pub fn open(dir: &std::path::Path, audiences: Vec<Audience>) -> anyhow::Result<Workload> {
+        let wdir = dir.join("workload");
+        let keys = Keys::load_or_make(&wdir)?;
+        let pins_file = wdir.join("nodes.json");
+        let pins = match std::fs::read(&pins_file) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", pins_file.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Pins::default(),
+            Err(e) => anyhow::bail!("{}: {e}", pins_file.display()),
+        };
+        Ok(Workload {
+            keys,
+            audiences,
+            pins_file,
+            pins: Mutex::new(pins),
+            enrolling: Mutex::new(HashMap::new()),
+            nonces: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn save(&self, pins: &Pins) -> anyhow::Result<()> {
+        crate::store::write_private(&self.pins_file, &serde_json::to_vec_pretty(pins)?)
+    }
+
+    /// Remember a nonce for as long as its request could be fresh; false if it was seen.
+    async fn fresh_nonce(&self, kid: &str, nonce: &str, now: i64) -> bool {
+        let mut n = self.nonces.lock().await;
+        n.retain(|_, until| *until > now);
+        n.insert(format!("{kid}:{nonce}"), now + 2 * wl::FRESH_SECS * 1000 + 1000).is_none()
+    }
+
+    /// The pinned keys.
+    #[cfg(test)]
+    pub async fn pinned(&self) -> Vec<Pinned> {
+        self.pins.lock().await.keys.values().cloned().collect()
+    }
+}
+
+/// A node's name as nodes have them: lower-case letters, digits, `-`, `_`, `.`.
+fn valid_node(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 64
+        && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
+}
+
+fn off() -> Response {
+    bad(StatusCode::NOT_FOUND, "workload tokens aren't set up on this sign-in service")
+}
+
+/// `GET /workload/jwks`: the keys workload tokens are signed with (none of the ID-token keys).
+pub async fn jwks(State(app): State<Arc<App>>) -> Response {
+    match &app.workload {
+        Some(w) => Json(w.keys.jwks()).into_response(),
+        None => off(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Signed {
+    request: String,
+    signature: String,
+}
+
+/// `POST /workload/enrol` (form `request`, `signature`): a node asks for its key to be pinned. The request carries the
+/// key and is signed by it (it holds the key); a person confirms it on the page the answer names.
+pub async fn enrol(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    let now = now_ms();
+    let req = match wl::read(&f.request) {
+        Ok(r) => r,
+        Err(e) => return bad(StatusCode::BAD_REQUEST, e),
+    };
+    let Some(public) = req.public_key.clone() else {
+        return bad(StatusCode::BAD_REQUEST, "an enrolment carries its key");
+    };
+    let raw = match wl::public_key(&public) {
+        Ok(k) => k,
+        Err(e) => return bad(StatusCode::BAD_REQUEST, e),
+    };
+    if req.purpose != "enrol" || req.kid != wl::fingerprint(&raw) || !valid_node(&req.node) {
+        return bad(StatusCode::BAD_REQUEST, "not an enrolment for this key, or not a node's name");
+    }
+    if let Err(e) = wl::verify(&f.request, &f.signature, &raw, now / 1000) {
+        return bad(StatusCode::UNAUTHORIZED, e);
+    }
+    if !w.fresh_nonce(&req.kid, &req.nonce, now).await {
+        return bad(StatusCode::UNAUTHORIZED, "this request was used already");
+    }
+    if let Some(p) = w.pins.lock().await.keys.get(&req.kid)
+        && p.node == req.node
+    {
+        return Json(json!({"pinned": true, "tenant": p.tenant, "fingerprint": req.kid})).into_response();
+    }
+    let code = random(24);
+    {
+        let mut e = w.enrolling.lock().await;
+        e.retain(|_, x| x.expires > now);
+        if e.len() >= PENDING_MAX {
+            return bad(StatusCode::TOO_MANY_REQUESTS, "too many enrolments are waiting: try again later");
+        }
+        e.insert(
+            code.clone(),
+            Enrolling { node: req.node.clone(), public_key: public, kid: req.kid.clone(), expires: now + ENROL_MS },
+        );
+    }
+    let url = format!("{}/workload/confirm?code={}", app.settings.issuer, code);
+    Json(json!({"confirmUrl": url, "fingerprint": req.kid, "expiresIn": ENROL_MS / 1000})).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ConfirmQuery {
+    code: Option<String>,
+}
+
+/// `GET /workload/confirm?code=…`: the person sees the node and the key's fingerprint, and confirms it for a tenant
+/// they're an admin of.
+pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<ConfirmQuery>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    let Some(code) = q.code else { return page(StatusCode::BAD_REQUEST, "No node", "<p>This link names no node.</p>") };
+    let (node, kid) = {
+        let e = w.enrolling.lock().await;
+        match e.get(&code).filter(|x| x.expires > now_ms()) {
+            Some(x) => (x.node.clone(), x.kid.clone()),
+            None => {
+                return page(
+                    StatusCode::NOT_FOUND,
+                    "Nothing to confirm",
+                    "<p>There's no node waiting here: the link is older than 15 minutes, or was used. Run \
+                     <code>fleetlayer identity enrol</code> on the node again.</p>",
+                );
+            }
+        }
+    };
+    let here = format!("/workload/confirm?code={code}");
+    let fresh = app.session(&headers).await.filter(|(s, _)| now_ms() - s.verified_at < CONFIRM_FRESH_MS);
+    let Some((session, _)) = fresh else {
+        let login = format!("/login?return={}", form_urlencoded::byte_serialize(here.as_bytes()).collect::<String>());
+        return page(
+            StatusCode::OK,
+            "Sign in to confirm",
+            &format!(
+                "<p>Confirming a node's key needs your passkey, used now.</p>\
+                 <a class=\"btn btn-primary btn-block\" href=\"{}\">Sign in with your passkey</a>",
+                esc(&login)
+            ),
+        );
+    };
+    let person = match app.control.person(&session.person).await {
+        Ok(Some(p)) => p,
+        _ => {
+            return page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Try again soon",
+                "<p>Sign-in can't reach Fleetlayer now.</p>",
+            );
+        }
+    };
+    let admin_of: Vec<_> = person.tenants.iter().filter(|m| m.role == "admin").collect();
+    if admin_of.is_empty() {
+        return page(
+            StatusCode::FORBIDDEN,
+            "Not yours to confirm",
+            "<p>Only an admin of the fleet the node belongs to can confirm its key.</p>",
+        );
+    }
+    let replaced: Vec<String> = {
+        let pins = w.pins.lock().await;
+        pins.keys.iter().filter(|(k, p)| p.node == node && **k != kid).map(|(k, _)| k.clone()).collect()
+    };
+    let warning = if replaced.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<p><strong>This replaces the key {node} had</strong> ({}). If the node wasn't set up again or given a new \
+             key on purpose, don't confirm: something else is asking to act as it.</p>",
+            esc(&replaced.join(", ")),
+            node = esc(&node)
+        )
+    };
+    let buttons: String = admin_of
+        .iter()
+        .map(|m| {
+            format!(
+                "<button class=\"btn btn-primary btn-block\" data-tenant=\"{}\">Confirm for {}</button>",
+                esc(&m.tenant),
+                esc(&m.name)
+            )
+        })
+        .collect();
+    let body = json!({"code": code});
+    page_with(
+        StatusCode::OK,
+        Some(Mark::Key),
+        "Confirm this node's key?",
+        &format!(
+            "<p>The node <strong>{}</strong> asks to prove who it is with this key, for short-lived tokens that \
+             services such as OpenBao trust:</p><p><code>{}</code></p>\
+             <p>Check the node shows the same fingerprint (<code>fleetlayer identity status</code> on it).</p>{warning}\
+             {buttons}<p id=\"msg\" role=\"alert\"></p>\
+             <script>const body = {};\
+             document.querySelectorAll('[data-tenant]').forEach(b => b.addEventListener('click', async () => {{\
+               const r = await fetch('/workload/confirm', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
+                 body: JSON.stringify({{...body, tenant: b.dataset.tenant}})}});\
+               const j = await r.json().catch(() => ({{}}));\
+               document.getElementById('msg').textContent = r.ok ? 'Confirmed: the node can ask for tokens now.' \
+                 : (j.error || 'That didn\\'t work: reload and try again.');\
+             }}));</script>",
+            esc(&node),
+            esc(&kid),
+            serde_json::to_string(&body).unwrap_or_default().replace('<', "\\u003c")
+        ),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct ConfirmBody {
+    code: String,
+    tenant: String,
+}
+
+/// `POST /workload/confirm` (JSON, from the page above).
+pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<ConfirmBody>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    let now = now_ms();
+    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| now - s.verified_at < CONFIRM_FRESH_MS) else {
+        return bad(StatusCode::UNAUTHORIZED, "sign in with your passkey again first");
+    };
+    let person = match app.control.person(&session.person).await {
+        Ok(Some(p)) => p,
+        _ => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now"),
+    };
+    let Some(m) = person.tenants.iter().find(|m| m.tenant == b.tenant && m.role == "admin") else {
+        return bad(StatusCode::FORBIDDEN, "only an admin of that fleet can confirm a node's key");
+    };
+    let Some(e) = w.enrolling.lock().await.remove(&b.code).filter(|e| e.expires > now) else {
+        return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
+    };
+    // The node must be one of the tenant's: the control plane can only say no here.
+    match app.control.workload_check(&m.tenant, &e.node, None).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(why)) => return bad(StatusCode::FORBIDDEN, why),
+        Err(_) => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now"),
+    }
+    {
+        let mut pins = w.pins.lock().await;
+        // One key per node name in a tenant: the old one stops working.
+        pins.keys.retain(|_, p| !(p.node == e.node && p.tenant == m.tenant));
+        pins.keys.insert(
+            e.kid.clone(),
+            Pinned {
+                node: e.node.clone(),
+                public_key: e.public_key.clone(),
+                tenant: m.tenant.clone(),
+                confirmed_by: person.id.clone(),
+                confirmed_at: now,
+            },
+        );
+        if let Err(err) = w.save(&pins) {
+            tracing::error!("saving the pinned node keys: {err:#}");
+            return bad(StatusCode::INTERNAL_SERVER_ERROR, "the key couldn't be saved");
+        }
+    }
+    let detail = format!("node {} key {}", e.node, e.kid);
+    app.control.event(&m.tenant, &person.id, "workload_key_confirmed", None, &detail).await;
+    tracing::info!(node = %e.node, kid = %e.kid, tenant = %m.tenant, "a node's workload key was confirmed");
+    Json(json!({"confirmed": true})).into_response()
+}
+
+/// `POST /workload/token` (form `request`, `signature`; never a query string): a token for a node whose key a person
+/// confirmed, for one of the configured audiences.
+pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    let now = now_ms();
+    let req = match wl::read(&f.request) {
+        Ok(r) => r,
+        Err(e) => return bad(StatusCode::BAD_REQUEST, e),
+    };
+    if req.purpose != "token" {
+        return bad(StatusCode::BAD_REQUEST, "not a token request");
+    }
+    let Some(pin) = w.pins.lock().await.keys.get(&req.kid).cloned() else {
+        return bad(
+            StatusCode::UNAUTHORIZED,
+            "this node's key isn't confirmed here: run `fleetlayer identity enrol` and have an admin confirm it",
+        );
+    };
+    let raw = match wl::public_key(&pin.public_key) {
+        Ok(k) => k,
+        Err(e) => return bad(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if let Err(e) = wl::verify(&f.request, &f.signature, &raw, now / 1000) {
+        return bad(StatusCode::UNAUTHORIZED, e);
+    }
+    if req.node != pin.node {
+        return bad(StatusCode::UNAUTHORIZED, "this key was confirmed for another node");
+    }
+    let Some(aud) = w.audiences.iter().find(|a| a.name == req.aud) else {
+        return bad(StatusCode::BAD_REQUEST, format!("no workload audience {:?} is set up here", req.aud));
+    };
+    if !w.fresh_nonce(&req.kid, &req.nonce, now).await {
+        return bad(StatusCode::UNAUTHORIZED, "this request was used already");
+    }
+    let slug = match app.control.workload_check(&pin.tenant, &pin.node, Some(&aud.name)).await {
+        Ok(Ok(slug)) => slug,
+        Ok(Err(why)) => return bad(StatusCode::FORBIDDEN, why),
+        // Fail closed: without the control plane's answer, a removed node can't be told from a present one.
+        Err(_) => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer to check the node"),
+    };
+    let iat = now / 1000;
+    let claims = claims(&app.settings.issuer, &pin, &slug, &aud.name, iat, aud.lifetime_secs);
+    match w.keys.sign_typed("workload+jwt", &claims) {
+        Ok(t) => Json(json!({"token": t, "expiresIn": aud.lifetime_secs, "tokenType": "workload+jwt"})).into_response(),
+        Err(e) => {
+            tracing::error!("signing a workload token: {e:#}");
+            bad(StatusCode::INTERNAL_SERVER_ERROR, "the token couldn't be signed")
+        }
+    }
+}
+
+/// A workload token's claims.
+pub fn claims(issuer: &str, pin: &Pinned, slug: &str, aud: &str, iat: i64, lifetime: i64) -> Value {
+    json!({
+        "iss": issuer,
+        "sub": format!("{}/node/{}", pin.tenant, pin.node),
+        "aud": aud,
+        "iat": iat,
+        "nbf": iat,
+        "exp": iat + lifetime,
+        "jti": random(18),
+        "token_use": "workload",
+        "fleetlayer_tenant": pin.tenant,
+        "fleetlayer_tenant_slug": slug,
+        "fleetlayer_node": pin.node,
+        "groups": [format!("{}/node:{}", pin.tenant, pin.node)],
+    })
+}

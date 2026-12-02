@@ -112,6 +112,12 @@ command's output comes back with every delivered secret redacted (`--no-masking`
 references) as a reading. `fleetlayer secrets forget` removes everything delivered to this node; the next delivery
 puts it back.
 
+Secrets kept in [OpenBao](https://openbao.org) are read the same way, as `bao://<mount>/<path>#<field>`, with no
+OpenBao token on the machine: each run, the node gets a token about itself, lasting a few minutes, from the sign-in
+service (which trusts the node's own key once an admin confirms it with their passkey) and logs in to OpenBao with it.
+OpenBao's policy for the node decides what it reads, and its audit log names the node ([OpenBao with
+Fleetlayer](guides/openbao.md)).
+
 A project that declares its secrets in a [secretspec](https://github.com/cachix/secretspec) `secretspec.toml` can
 take them from Fleetlayer too: `fleetlayer://` is a secretspec provider answering from the same grants, ask-each-time
 items included ([secretspec with Fleetlayer](guides/secretspec.md)).

@@ -96,6 +96,35 @@ pub struct NodeConfig {
     /// on by default; `false` removes what Fleetlayer wrote and writes nothing.
     #[serde(default = "yes")]
     pub instructions: bool,
+    /// Where this node proves who it is for workload tokens (`crate::openbao`): the sign-in service's address.
+    #[serde(default)]
+    pub identity: Option<IdentityConfig>,
+    /// OpenBao, for `bao://` references in `fleetlayer secrets run` (`crate::openbao`). Needs `identity`.
+    #[serde(default)]
+    pub openbao: Option<OpenBaoConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityConfig {
+    /// The sign-in service (`https://signin.example.com`).
+    pub issuer: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenBaoConfig {
+    /// OpenBao's address (`https://openbao.example.com`).
+    pub address: String,
+    /// The JWT auth method's mount (default `fleetlayer`).
+    #[serde(default)]
+    pub mount: Option<String>,
+    /// The role to log in as (default: this node's name).
+    #[serde(default)]
+    pub role: Option<String>,
+    /// The audience of the tokens it trusts (default `openbao-workload`).
+    #[serde(default)]
+    pub audience: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

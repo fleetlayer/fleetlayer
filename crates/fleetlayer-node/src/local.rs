@@ -358,6 +358,31 @@ impl Local {
                 node.secrets.remember(secrets);
                 answer(&json!({"remembered": n, "forSecs": crate::secrets::ASKED_FOR.as_secs()}))
             }
+            "node/identity_status" => answer(&crate::openbao::status(node).map_err(RpcError::refused)?),
+            "node/identity_enrol" => answer(&crate::openbao::enrol(node).await.map_err(RpcError::refused)?),
+            // bao:// references for one run, read with a workload token for this node (`openbao.rs`): values only
+            // to this Unix user's processes, over this socket, and kept redacted from what the node sends for a day.
+            "node/secrets_resolve" => {
+                let refs: Vec<String> = p
+                    .get("refs")
+                    .and_then(|r| serde_json::from_value(r.clone()).ok())
+                    .ok_or_else(|| RpcError::invalid_params("refs: [bao://…]"))?;
+                if refs.is_empty() || refs.len() > 50 {
+                    return Err(RpcError::invalid_params("one to fifty references"));
+                }
+                let mut values = crate::openbao::resolve(node, &refs).await.map_err(RpcError::refused)?;
+                node.secrets.remember(
+                    values
+                        .iter()
+                        .map(|(r, v)| fleetlayer_secrets::Secret { reference: r.clone(), value: v.clone() })
+                        .collect(),
+                );
+                let out = answer(&json!({"values": &values}));
+                for v in values.values_mut() {
+                    zeroize::Zeroize::zeroize(v);
+                }
+                out
+            }
             "node/secrets_forget" => match crate::sync::forget_all(node).await {
                 Ok(n) => answer(&json!({"forgotten": n})),
                 Err(e) => Err(RpcError::refused(e.to_string())),

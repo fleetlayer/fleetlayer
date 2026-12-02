@@ -87,6 +87,12 @@ enum Command {
         #[command(subcommand)]
         command: secrets::SecretsCommand,
     },
+    /// This node's workload identity: the key it proves who it is with to the sign-in service, for short-lived tokens
+    /// that OpenBao trusts (`bao://` references in `fleetlayer secrets run`).
+    Identity {
+        #[command(subcommand)]
+        command: IdentityCommand,
+    },
     /// Every session on this node.
     Sessions {
         /// Include sessions that ended.
@@ -307,6 +313,15 @@ enum Command {
         #[command(subcommand)]
         command: InstructionsCommand,
     },
+}
+
+#[derive(Subcommand)]
+enum IdentityCommand {
+    /// Ask the sign-in service to trust this node's key: it prints a page for an admin to confirm with their passkey,
+    /// comparing the fingerprint with `fleetlayer identity status`.
+    Enrol,
+    /// The key's fingerprint, the sign-in service and OpenBao this node uses.
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -1938,6 +1953,31 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!(
                     "  skill skipped: {d} is someone's own, so Fleetlayer's isn't installed there. To use Fleetlayer's, \
                      move it away and restart the node"
+                );
+            }
+        }
+        Command::Identity { command } => {
+            let v: Value = match command {
+                IdentityCommand::Enrol => peer.request("node/identity_enrol", &json!({})).await?,
+                IdentityCommand::Status => peer.request("node/identity_status", &json!({})).await?,
+            };
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            println!("node {}: key {}", v["node"].as_str().unwrap_or("?"), v["fingerprint"].as_str().unwrap_or("?"));
+            if v["pinned"] == true {
+                println!("The sign-in service trusts this key already.");
+            } else if let Some(url) = v["confirmUrl"].as_str() {
+                println!(
+                    "An admin confirms it within 15 minutes, signed in with their passkey, checking the fingerprint \
+                     matches:\n  {url}"
+                );
+            } else {
+                println!(
+                    "sign-in service: {}\nOpenBao: {}",
+                    v["issuer"].as_str().unwrap_or("none (identity: in node.yaml)"),
+                    v["openbao"].as_str().unwrap_or("none (openbao: in node.yaml)")
                 );
             }
         }

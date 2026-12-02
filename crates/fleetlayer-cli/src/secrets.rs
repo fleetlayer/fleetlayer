@@ -70,6 +70,33 @@ pub enum SecretsCommand {
     /// Register Fleetlayer as secretspec's `fleetlayer://` provider for this user: a claim in secretspec's
     /// providers.d naming this `fleetlayer` binary.
     SecretspecInstall,
+    /// Print the `bao` commands that let a node read from OpenBao with its workload tokens: the JWT auth method
+    /// trusting the sign-in service, and the node's policy and role. Run them as an OpenBao admin.
+    OpenbaoConfig {
+        /// The node (its role is named after it).
+        #[arg(long)]
+        node: String,
+        /// The tenant's ID (`fleetlayer identity status` shows it once the node's key is confirmed): roles bind it,
+        /// never the tenant's name, which can change.
+        #[arg(long)]
+        tenant_id: String,
+        /// The sign-in service's address.
+        #[arg(long)]
+        issuer: String,
+        /// What the node may read, as OpenBao paths under the KV v2 mount (repeat; default `<node>/*`). `*` alone
+        /// means everything but other nodes' ask-each-time items.
+        #[arg(long = "read")]
+        read: Vec<String>,
+        /// The KV v2 mount (default `secret`).
+        #[arg(long, default_value = "secret")]
+        kv: String,
+        /// The JWT auth mount (default `fleetlayer`).
+        #[arg(long, default_value = "fleetlayer")]
+        mount: String,
+        /// Restrict logins to these addresses (repeat; OpenBao's token_bound_cidrs), such as the node's.
+        #[arg(long = "cidr")]
+        cidrs: Vec<String>,
+    },
     /// Who may read what: every secrets source's grants (role, nodes, references, read or read-write), from the
     /// readings of every node this one may read.
     Grants,
@@ -137,7 +164,7 @@ fn delivered() -> anyhow::Result<BTreeMap<String, String>> {
 /// Whether `v` looks like a reference to a secret (so one that isn't delivered is an error, not passed through).
 fn looks_like_reference(v: &str) -> bool {
     let v = v.trim();
-    ["op://", "cookie://", "claude://"].iter().any(|p| v.starts_with(p)) && !v.contains(char::is_whitespace)
+    ["op://", "cookie://", "claude://", "bao://"].iter().any(|p| v.starts_with(p)) && !v.contains(char::is_whitespace)
 }
 
 /// `NAME=value` lines: `#` comments and blank lines skipped, `export ` allowed, one layer of matching quotes removed.
@@ -236,6 +263,10 @@ pub async fn run(cmd: SecretsCommand, socket: &Path) -> anyhow::Result<i32> {
         }
         SecretsCommand::Unpin { bundle } => unpin(&home(), bundle.as_deref()),
         SecretsCommand::SecretspecInstall => crate::secretspec::install(),
+        SecretsCommand::OpenbaoConfig { node, tenant_id, issuer, read, kv, mount, cidrs } => {
+            print!("{}", openbao_config(&node, &tenant_id, &issuer, &read, &kv, &mount, &cidrs)?);
+            Ok(0)
+        }
         SecretsCommand::Check { file, profile } => crate::secretspec::check(socket, file, profile).await,
         SecretsCommand::Grants | SecretsCommand::Forget => unreachable!("asks the node"),
     }
@@ -504,7 +535,21 @@ async fn run_command(
     // 'Ask each time' references: one request for all of them, before anything runs.
     let mut all = base.clone();
     all.extend(file_vars.iter().cloned());
-    let wanted = undelivered(&all, &values);
+    let (bao, wanted): (Vec<String>, Vec<String>) =
+        undelivered(&all, &values).into_iter().partition(|r| r.starts_with("bao://"));
+    // OpenBao: read by the node for this run, with a workload token for it.
+    if !bao.is_empty() {
+        let (peer, _task) = node_peer(ask.socket, "bao:// references").await?;
+        let v: serde_json::Value = peer
+            .request("node/secrets_resolve", &serde_json::json!({"refs": bao}))
+            .await
+            .map_err(|e| anyhow::anyhow!("reading from OpenBao: {e}"))?;
+        for (r, val) in v["values"].as_object().into_iter().flatten() {
+            if let Some(val) = val.as_str() {
+                values.insert(r.clone(), val.to_string());
+            }
+        }
+    }
     if !wanted.is_empty() {
         values.extend(ask_values(&ask, &wanted, &command).await?);
     }
@@ -696,6 +741,57 @@ fn replace_keeping_mode(path: &Path, content: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The `bao` commands for one node: the auth method (idempotent to run again), its policy and its role. Every plain
+/// policy denies every node's ask-each-time items (`<kv>/data/+/ask/*`), whatever else it grants.
+#[allow(clippy::too_many_arguments)]
+pub fn openbao_config(
+    node: &str,
+    tenant_id: &str,
+    issuer: &str,
+    read: &[String],
+    kv: &str,
+    mount: &str,
+    cidrs: &[String],
+) -> anyhow::Result<String> {
+    let safe = |s: &str| {
+        !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '*' | '+'))
+    };
+    for (what, v) in [("--node", node), ("--tenant-id", tenant_id), ("--kv", kv), ("--mount", mount)] {
+        anyhow::ensure!(safe(v) && !v.contains(['*', '+']), "{what} {v:?}: letters, digits, '-', '_', '.', '/'");
+    }
+    let issuer = issuer.trim_end_matches('/');
+    anyhow::ensure!(issuer.starts_with("https://"), "--issuer: the sign-in service's https:// address");
+    let read: Vec<String> = if read.is_empty() { vec![format!("{node}/*")] } else { read.to_vec() };
+    for r in &read {
+        anyhow::ensure!(safe(r) && !r.contains(".."), "--read {r:?}: an OpenBao path such as {node}/* or *");
+    }
+    for c in cidrs {
+        anyhow::ensure!(c.chars().all(|ch| ch.is_ascii_hexdigit() || matches!(ch, '.' | ':' | '/')), "--cidr {c:?}");
+    }
+    let mut paths = String::new();
+    for r in &read {
+        paths.push_str(&format!("path \"{kv}/data/{r}\" {{ capabilities = [\"read\"] }}\n"));
+        paths.push_str(&format!("path \"{kv}/metadata/{r}\" {{ capabilities = [\"read\", \"list\"] }}\n"));
+    }
+    // Always: ask-each-time items open only through their own roles, for every node.
+    paths.push_str(&format!("path \"{kv}/data/+/ask/*\" {{ capabilities = [\"deny\"] }}\n"));
+    let cidr = if cidrs.is_empty() { String::new() } else { format!(" \\\n  token_bound_cidrs={}", cidrs.join(",")) };
+    Ok(format!(
+        "# The JWT auth method, trusting only Fleetlayer's workload tokens (their own keys and audience).\n\
+         bao auth enable -path={mount} jwt 2>/dev/null || true\n\
+         bao write auth/{mount}/config jwks_url={issuer}/workload/jwks bound_issuer={issuer}\n\n\
+         # What {node} may read.\n\
+         bao policy write fleetlayer-{node} - <<'EOF'\n{paths}EOF\n\n\
+         # Its role: only a workload token for this node, in this tenant (its ID).\n\
+         bao write auth/{mount}/role/{node} \\\n  role_type=jwt user_claim=sub \\\n  \
+         bound_subject={tenant_id}/node/{node} \\\n  bound_audiences=openbao-workload \\\n  \
+         bound_claims='{{\"token_use\":\"workload\",\"fleetlayer_tenant\":\"{tenant_id}\",\"fleetlayer_node\":\"{node}\"}}' \\\n  \
+         claim_mappings='{{\"fleetlayer_node\":\"node\",\"fleetlayer_tenant\":\"tenant\"}}' \\\n  \
+         token_policies=fleetlayer-{node} token_no_default_policy=true \\\n  \
+         token_type=batch token_ttl=5m token_max_ttl=5m{cidr}\n"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,5 +857,32 @@ mod tests {
         assert_eq!(unpin(home.path(), Some("claude-auth-manager/tokens")).unwrap(), 0);
         assert!(fleetlayer_secrets::pin::list(&file).is_empty());
         assert_eq!(unpin(home.path(), None).unwrap(), 0, "listing");
+    }
+
+    #[test]
+    fn openbao_config_binds_the_node_and_always_denies_ask_items() {
+        let out = super::openbao_config(
+            "agents",
+            "t_123",
+            "https://signin.example.com/",
+            &["*".into()],
+            "secret",
+            "fleetlayer",
+            &["10.0.0.5/32".into()],
+        )
+        .unwrap();
+        assert!(out.contains("jwks_url=https://signin.example.com/workload/jwks"), "{out}");
+        assert!(out.contains("bound_subject=t_123/node/agents"));
+        assert!(out.contains("bound_audiences=openbao-workload"));
+        assert!(out.contains(r#""token_use":"workload""#));
+        assert!(out.contains(r#"path "secret/data/*" { capabilities = ["read"] }"#));
+        assert!(
+            out.contains(r#"path "secret/data/+/ask/*" { capabilities = ["deny"] }"#),
+            "even a broad policy denies every node's ask items"
+        );
+        assert!(out.contains("token_bound_cidrs=10.0.0.5/32"));
+        assert!(super::openbao_config("a b", "t", "https://x", &[], "secret", "fleetlayer", &[]).is_err());
+        assert!(super::openbao_config("a", "t", "http://x", &[], "secret", "fleetlayer", &[]).is_err());
+        assert!(super::openbao_config("a", "t", "https://x", &["../x".into()], "secret", "fleetlayer", &[]).is_err());
     }
 }

@@ -181,6 +181,26 @@ impl Control {
         Ok(serde_json::from_value(v)?)
     }
 
+    /// Whether the control plane says no to a workload token for `node` (or to pinning its key, with no `aud`): the
+    /// node isn't enrolled, or the policy refuses it. `Ok(Err(reason))` is its no; an error (it can't be asked) is
+    /// treated as no by the caller, too.
+    pub async fn workload_check(
+        &self,
+        tenant: &str,
+        node: &str,
+        aud: Option<&str>,
+    ) -> anyhow::Result<Result<String, String>> {
+        let v = self
+            .post("/v1/signin/workload_check", json!({"tenant": tenant, "node": node, "aud": aud}))
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("this control plane doesn't answer workload checks (it's older)"))?;
+        Ok(if v["allowed"] == true {
+            Ok(v["tenantSlug"].as_str().unwrap_or_default().to_string())
+        } else {
+            Err(v["reason"].as_str().unwrap_or("refused").to_string())
+        })
+    }
+
     /// Record a sign-in event in the tenant's audit log. Best effort: a sign-in doesn't fail for want of its record.
     pub async fn event(&self, tenant: &str, person: &str, kind: &str, client: Option<&str>, detail: &str) {
         let body = json!({"tenant": tenant, "person": person, "kind": kind, "client": client, "detail": detail});
