@@ -93,6 +93,8 @@ struct Enrolling {
 pub struct Workload {
     pub keys: Keys,
     pub audiences: Vec<Audience>,
+    /// Proxies in front that append to X-Forwarded-For (`source`).
+    pub trusted_proxies: usize,
     pins_file: PathBuf,
     pins: Mutex<Pins>,
     enrolling: Mutex<HashMap<String, Enrolling>>,
@@ -148,6 +150,7 @@ impl Workload {
         Ok(Workload {
             keys,
             audiences,
+            trusted_proxies: 1,
             pins_file,
             pins: Mutex::new(pins),
             enrolling: Mutex::new(HashMap::new()),
@@ -196,16 +199,36 @@ impl Workload {
     }
 }
 
-/// Where a request came from, for the per-address limit: the first address the proxy in front names, else
-/// `direct`.
-fn source(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|s| s.trim().chars().take(64).collect())
-        .filter(|s: &String| !s.is_empty())
-        .unwrap_or_else(|| "direct".into())
+/// Where a request came from, for the per-address limit: the address the trusted proxy appended to
+/// X-Forwarded-For (`trusted` from the right; whatever is left of it the client wrote, so it's ignored), or the
+/// connection's own address with no proxy in front (`trusted` 0), else `unknown`.
+pub fn source(headers: &HeaderMap, peer: Option<std::net::SocketAddr>, trusted: usize) -> String {
+    if trusted == 0 {
+        return peer.map(|p| p.ip().to_string()).unwrap_or_else(|| "unknown".into());
+    }
+    let hops: Vec<String> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|s| s.trim().chars().take(64).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .collect();
+    hops.len()
+        .checked_sub(trusted)
+        .and_then(|i| hops.get(i).cloned())
+        .or_else(|| peer.map(|p| p.ip().to_string()))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// The connection's address, when the server keeps it (`into_make_service_with_connect_info`).
+pub struct Peer(pub Option<std::net::SocketAddr>);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Peer {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Peer(parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0)))
+    }
 }
 
 /// A node's name as nodes have them: lower-case letters, digits, `-`, `_`, `.`.
@@ -235,7 +258,7 @@ pub struct Signed {
 
 /// `POST /workload/enrol` (form `request`, `signature`): a node asks for its key to be pinned. The request carries the
 /// key and is signed by it (it holds the key); a person confirms it on the page the answer names.
-pub async fn enrol(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): Form<Signed>) -> Response {
+pub async fn enrol(State(app): State<Arc<App>>, peer: Peer, headers: HeaderMap, Form(f): Form<Signed>) -> Response {
     let Some(w) = &app.workload else { return off() };
     let now = now_ms();
     let req = match wl::read(&f.request) {
@@ -257,7 +280,7 @@ pub async fn enrol(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): For
     }
     // Only signed requests count against the limits.
     let limits =
-        [(format!("source:{}", source(&headers)), ENROL_PER_SOURCE), (format!("node:{}", req.node), ENROL_PER_NODE)];
+        [(format!("source:{}", source(&headers, peer.0, w.trusted_proxies)), ENROL_PER_SOURCE), (format!("node:{}", req.node), ENROL_PER_NODE)];
     if !w.enrolments.lock().await.allow(now, &limits, ENROL_PER_MINUTE) {
         return bad(StatusCode::TOO_MANY_REQUESTS, "too many enrolments this minute: try again shortly");
     }

@@ -2042,3 +2042,23 @@ async fn enrolment_limits_count_only_signed_requests() {
     }
     assert_eq!(enrol("n-last", &keys[10], false).await, StatusCode::TOO_MANY_REQUESTS);
 }
+
+/// The per-address limit takes the address the trusted proxy appended, never one the client wrote: rotating the
+/// leftmost X-Forwarded-For entry gets no new budget.
+#[test]
+fn the_source_is_what_the_trusted_proxy_appended() {
+    use axum::http::HeaderMap;
+    let peer: Option<std::net::SocketAddr> = Some("10.0.0.9:5000".parse().unwrap());
+    let h = |xff: &str| {
+        let mut m = HeaderMap::new();
+        m.insert("x-forwarded-for", xff.parse().unwrap());
+        m
+    };
+    let s = crate::workload::source;
+    assert_eq!(s(&h("1.1.1.1, 203.0.113.7"), peer, 1), "203.0.113.7");
+    assert_eq!(s(&h("9.9.9.9, 203.0.113.7"), peer, 1), "203.0.113.7", "a rotated leftmost entry is the same source");
+    assert_eq!(s(&h("1.1.1.1, 203.0.113.7, 10.1.1.1"), peer, 2), "203.0.113.7", "two proxies");
+    assert_eq!(s(&h("203.0.113.7"), peer, 2), "10.0.0.9", "fewer hops than proxies: the connection");
+    assert_eq!(s(&h("1.1.1.1"), peer, 0), "10.0.0.9", "no proxy: the connection, whatever the header says");
+    assert_eq!(s(&HeaderMap::new(), None, 1), "unknown");
+}

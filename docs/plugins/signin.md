@@ -183,7 +183,7 @@ For Google, the service account, once:
 | `stepup_return_origins` | Origins, such as `https://deck.example.com`, that a passkey confirmation may send the browser back to, besides the sign-in service's own and its clients' (below). |
 | `dashboard` | The [dashboard](../dashboard.md)'s address (`https://dashboard.example.com`): the signed-in page sends admins there to manage people, invites and teams. |
 | `heartbeat` | Pushed every five minutes; it fails when `/healthz` would. |
-| `workload` | `audiences`, each a `name` and a `lifetime` in seconds (30 to 900, default 300): short-lived tokens about a node, for OpenBao's JWT login ([OpenBao with Fleetlayer](../guides/openbao.md)). Off when absent. An audience may not be a client's name. |
+| `workload` | `trusted_proxies`: how many proxies in front append to X-Forwarded-For (default 1; 0 when nothing is in front), for the per-address limit on enrolments. `audiences`, each a `name` and a `lifetime` in seconds (30 to 900, default 300): short-lived tokens about a node, for OpenBao's JWT login ([OpenBao with Fleetlayer](../guides/openbao.md)). Off when absent. An audience may not be a client's name. |
 
 ## For a service
 

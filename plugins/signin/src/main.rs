@@ -212,6 +212,10 @@ struct Config {
 #[serde(deny_unknown_fields)]
 struct WorkloadConfig {
     audiences: Vec<AudienceConfig>,
+    /// How many proxies in front of the sign-in service add to X-Forwarded-For (default 1): the client's address is
+    /// the one that many from the right. 0 when nothing is in front: each connection's own address.
+    #[serde(default)]
+    trusted_proxies: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -474,6 +478,8 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
     let workload = match cfg.workload {
         None => None,
         Some(w) => {
+            let w_trusted = w.trusted_proxies;
+            anyhow::ensure!(w_trusted.unwrap_or(1) <= 5, "workload.trusted_proxies: 0 to 5");
             let mut audiences = vec![];
             for a in w.audiences {
                 anyhow::ensure!(
@@ -497,7 +503,9 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
                 );
                 audiences.push(workload::Audience { name: a.name, lifetime_secs: lifetime });
             }
-            Some(workload::Workload::open(&dir, audiences)?)
+            let mut w = workload::Workload::open(&dir, audiences)?;
+            w.trusted_proxies = w_trusted.unwrap_or(1);
+            Some(w)
         }
     };
     let mut app = web::App::with_upstreams(settings, store, keys, control, upstreams)?;
@@ -623,7 +631,8 @@ async fn run(
             tokio::time::sleep(Duration::from_secs(300)).await;
         }
     });
-    axum::serve(listener, web::router(app)).await?;
+    // With each connection's address, for limits on requests that need no sign-in (`workload::source`).
+    axum::serve(listener, web::router(app).into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
 
