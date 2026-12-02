@@ -209,7 +209,7 @@ managers, machines that sleep.
   already running on <socket> (pid N): stop it first, or use FLEETLAYER_INSTANCE for a second one"), replaces only a
   stale socket nothing answers on, and on exit removes a socket file only if it's still the one it created. A test
   copy uses `FLEETLAYER_INSTANCE` (`docs/guides/laptop.md`, Advanced; `docs/guides/node-services.md`). Where it lives:
-  `crates/fleetlayer-node/src/socket.rs`.
+  `crates/fleetlayer-node/src/socket.rs`. Written: `docs/guides/laptop.md`.
 - **The browser over an SSH bridge (the interim before Fleetlayer's shared tools).** From the homeserver session's
   build, 26 Nov 2026: OpenSSH's `AllowTcpForwarding no` also refuses Unix-socket remote forwards, so use
   `AllowTcpForwarding remote` with `PermitListen none`; a socket created in a setgid directory inherits its group;
@@ -380,6 +380,7 @@ managers, machines that sleep.
     database directly, both worse than a file in git. It may move towards agent access (an API, MCP), so the guide
     shouldn't rule it out; it's a fine choice for someone who wants a UI first. Where it lives now: the author's
     home-server setup (Gatus external endpoints for heartbeats, alerts to a chat room an agent listens to).
+  Written: `docs/guides/recommended-tools.md`.
 - **Showing every account's usage in a menu bar app (CodexBar) without signing each machine in.** CodexBar reads
   several Claude accounts from an external program that prints claude-swap's account list (`--list --json`, schema
   v1); `fleetlayer-claude-accounts` prints the hub's accounts and usage that way, from readings. Footguns: CodexBar
@@ -497,6 +498,7 @@ managers, machines that sleep.
   HTTP. Programs outside the browser ask the system resolver, which differs: Debian 13 answers, Ubuntu 22.04 (and its
   curl 7.81) doesn't. So services talk to each other by backend address, and tests use
   `curl --connect-to ::127.0.0.1:7680`. Where it lives: `docs/guides/laptop.md` (Advanced).
+  Written: `docs/guides/laptop.md`.
 - **A plugin announces its address after binding, so nobody picks ports.** Laptop configs say `listen: 127.0.0.1:0`;
   the plugin sends `_fleetlayer.dev/service/listening` with the port it got, the node forgets it when the plugin exits,
   and the gateway follows. On a server whose proxy runs elsewhere, use fixed ports instead. Where it lives:
@@ -538,12 +540,13 @@ managers, machines that sleep.
   with `FLEETLAYER_INSTANCE`: its own labels and unit names, `HOME` written into the unit, `systemctl --user link`
   for the file, its own node socket under `$XDG_RUNTIME_DIR`, and its own ports by default (7690, 7700). It also means testing
   `fleetlayer up` on a Mac needs no throwaway macOS user. Where it lives: `crates/fleetlayer-protocol/src/local.rs`,
-  `docs/guides/laptop.md` (Advanced).
+  `docs/guides/laptop.md` (Advanced). Written: `docs/guides/laptop.md`.
 - **`fleetlayer-control` admin commands used `./fleetlayer-control.db` unless told otherwise** (fixed in v0.3.8). Run
   from the wrong folder, `node add` or `acl apply` quietly made a new, empty database. Since v0.3.8, with no `--db` it
   uses `./fleetlayer-control.db` if that exists, else the one `fleetlayer up` makes
   (`~/.local/state/fleetlayer/control/control.db`), and admin commands refuse to create a database at a path nobody
   named. Where it lives: `crates/fleetlayer-control/src/main.rs`; the guides leave out `--db` on a laptop.
+  Written: `docs/guides/control-plane-container.md`.
 - **Moving sign-in without breaking passkeys.** A passkey belongs to the domain it was made for (the relying party
   ID), not to the machine. Make passkeys for a registrable domain you keep (`example.com`, or a tailnet's
   `tail1234.ts.net`) and sign-in can move between machines and addresses under it; made on `localhost` or one
@@ -673,7 +676,8 @@ managers, machines that sleep.
 - **Continuous deployment without races.** CI builds the image and commits its digest to the infra repo with a deploy
   key; production only moves forward (an ancestry check before each push); main's runs queue; migrations may only add
   during a rolling deploy; Argo CD backs up before and checks after. Why not an image updater (build order isn't commit
-  order). Where it lives: Quietdeck's `deploy/README.md` ("Continuous deployment"). Written: `docs/guides/continuous-deployment.md`.
+  order). Where it lives: Quietdeck's `deploy/README.md` ("Continuous deployment").
+  Written: `docs/guides/continuous-deployment.md`.
 - **A server VM for agents.** A login user without sudo, lingering, Tailscale SSH, herdr, the node. Plus dev servers on
   a remote machine: Vite refuses host names it doesn't know (403), and `crypto.randomUUID` exists only on HTTPS pages
   or localhost; use the tailnet's full name and allow it. Written: `docs/guides/agents-vm.md`.
@@ -752,7 +756,8 @@ managers, machines that sleep.
   be anyone. Strip them on every route. Two traps: in Caddy, `request_header` runs after `forward_auth` in the
   default directive order, so it deletes the headers forward-auth just set unless both sit in a `route` block in the
   right order; and nginx's `auth_request` can't pass a redirect to sign in, so the auth service answers 401 with a
-  `Location` the config turns into the redirect. Where it lives: `docs/plugins/signin.md` ("forward-auth"). Written: `docs/guides/sign-in.md`.
+  `Location` the config turns into the redirect. Where it lives: `docs/plugins/signin.md` ("forward-auth").
+  Written: `docs/guides/sign-in.md`.
 - **Apps that require a verified email from the sign-in provider.** Many self-hosted apps (Executor among them)
   accept an OpenID Connect sign-in only with `email_verified: true`, often at an allowed domain. With passkey-only
   accounts nobody has verified an address. Mailing a code to confirm one adds a mail service and a step for every
@@ -788,7 +793,8 @@ managers, machines that sleep.
 - **Rotating a token-signing key.** Publish the new key and keep the old one in the JWKS for as long as tokens it
   signed live (two weeks here, for safety), so nothing breaks; apps must look the JWKS up again when a token names an
   unknown key. A key that may have leaked is the exception: take it out at once and accept that everyone signs in to
-  apps again. Where it lives: `docs/plugins/signin.md` ("Keys"), `plugins/signin/src/keys.rs`. Written: `docs/guides/sign-in.md`.
+  apps again. Where it lives: `docs/plugins/signin.md` ("Keys"), `plugins/signin/src/keys.rs`.
+  Written: `docs/guides/sign-in.md`.
 - **Many agents share one GitHub API limit.** 5,000 requests an hour per user, shared by every session using that
   user's token; `gh run watch` polls every 3 s by default (about 1,200 an hour per watcher), so a few agents watching
   CI exhaust it. Use `--interval 60`, no loops over `gh run list`, `gh api rate_limit` to check, webhooks instead of
@@ -798,6 +804,7 @@ managers, machines that sleep.
   `serve --policy-file` (`FLEETLAYER_CONTROL_POLICY_FILE`) applies the mounted file at start and every 10 s by content
   (a ConfigMap update swaps a symlink, which inotify misses); a broken file keeps the old policy and shows in
   `/healthz`. Where it lives: `deploy/README.md` ("The access policy", with the move from an init container).
+  Written: `docs/guides/control-plane-container.md`.
 - **SQLite shared by a server and admin commands.** A second process opening the control plane's database read-write
   (a CronJob running `audit verify`, `kubectl exec … acl explain`) ran migrations and set the journal mode, which take
   the write lock, and the server's audit writes timed out with "database is locked": access decisions were refused
@@ -805,14 +812,14 @@ managers, machines that sleep.
   isn't theirs; the server waits 15 s for the lock and retries an audit write three times; a failed audit write shows
   in `/healthz` (`?strict` for uptime checks); `GET /v1/audit/verify` lets the scheduled check run in the server. A
   read-only mount doesn't help: WAL readers need the `-shm` file writable. Where it lives: `deploy/README.md`,
-  `crates/fleetlayer-control/tests/read_only.rs`.
+  `crates/fleetlayer-control/tests/read_only.rs`. Written: `docs/guides/control-plane-container.md`.
 - **A server in a container that ignores SIGTERM.** A process running as PID 1 gets no default action for SIGTERM,
   so without its own handler it keeps running until Kubernetes kills it when the grace period ends (30 s by default),
   and every node sees 503s while the new pod waits. The control plane now handles SIGTERM and SIGINT: it stops taking
   requests, closes node links and tool streams with close code 1012 ("service restart") so nodes reconnect at once,
   closes the database (SQLite checkpoints its write-ahead log), and exits within a few seconds. The same applies to any
   service someone writes for their fleet. Tested by `crates/fleetlayer-control/tests/shutdown.rs`. To write: a
-  section in the guide on running the control plane on Kubernetes.
+  section in the guide on running the control plane on Kubernetes. Written: `docs/guides/control-plane-container.md`.
 - **CI results for a shared branch reach every session on it.** When agents all push to main, a webhook subscription
   to `<repo>@main` hands each agent everyone's results. Solved with commit subscriptions (`fleetlayer subscribe ci
   --commit` after pushing): GitHub's workflow runs match `<repo>@<sha>` too, the control plane tracks each commit's runs
@@ -1080,7 +1087,7 @@ managers, machines that sleep.
   shared `~/Downloads` would be deleted): move only its declared folder, report the rest. Keep a journal, so an
   interrupted move can be resumed or rolled back, and never restart the old copy until the new one is confirmed
   stopped. Where it lives:
-  `docs/guides/moving.md`, `crates/fleetlayer-cli/src/relocate/`.
+  `docs/guides/moving.md`, `crates/fleetlayer-cli/src/relocate/`. Written: `docs/guides/moving.md`.
 - **Approving agents' requests from a phone, without handing it the keys.** A deck or phone app that approves requests
   shouldn't hold the control plane's admin token. Fleetlayer's `approve` tokens read and decide approvals and close
   role windows, nothing else, as a named owner who must still be an admin; opening an admin window also needs that
@@ -1678,7 +1685,7 @@ managers, machines that sleep.
   with `fleetlayer lease run <kind> -- <command>` (held only while the command runs), holder-only release, waiting
   lines without other leases' IDs, a short `idle:` on light kinds, held-but-idle time counted apart from real waits,
   and a kind's `alert` for when builds really wait. Where it lives: `docs/plugins/leases.md`, the leases skill,
-  `docs/guides/shared-build-machines.md`.
+  `docs/guides/shared-build-machines.md`. Written: `docs/guides/shared-build-machines.md`.
 - **A new agent in a new folder stops at Claude Code's folder trust screen.** Starting Claude Code in a folder it
   hasn't been told to trust (a scratch folder, a fresh worktree outside a trusted parent) shows "Is this a project you
   created or one you trust?" before anything else: no hooks run, so the agent can't report anything, and the session
@@ -1829,19 +1836,20 @@ managers, machines that sleep.
     rotation, so enrolment needs its own ID: new for a new machine, kept across rotations;
   - a rotation whose answer is lost can leave the node holding a token the control plane doesn't know, so both tokens
     must work until the node links with one of them.
-  Lives in docs/guides/recreated-machines.md.
+  Lives in docs/guides/recreated-machines.md. Written: `docs/guides/recreated-machines.md`.
 - **A service that vouches for machines must not take its admins from the system it guards against.** The sign-in
   service confirmed node keys for anyone the control plane called an admin, so a compromised control plane could
   make one (sc-8741, from an independent review). It now keeps its own list, which the control plane can only narrow,
   filled by the operator on the sign-in machine and then by listed admins with a passkey. Seeding it from earlier
   confirmations would have kept the trust the control plane granted, so it starts empty, and `/healthz` says how to
-  add the first admin. Lives in docs/guides/openbao.md and docs/plugins/signin.md.
+  add the first admin. Lives in docs/guides/openbao.md and docs/plugins/signin.md. Written: `docs/guides/openbao.md`.
 - **A build that runs in the background must not hold its slot with a stand-in process.** `scripts/build-images` tied
   its lease to a `sleep 7200` that a watcher killed when the build's status file appeared; when the watcher didn't
   (an SSH check with no timeouts), the slot stayed held for an hour after the build failed. Now a waiter holds it
   through `fleetlayer lease run` and ends when the status appears, so its exit, however it happens, frees the slot.
   The same failure came from a Rust compile inside `docker build` (BuildKit), which has no memory cap: build in a
   capped `docker run` container and wrap the binary in the image afterwards. Lives in the shared build machines guide.
+  Written: `docs/guides/shared-build-machines.md`.
 - **A signature should say which fleet it's for, from the signer's own record.** Approver devices signed a request's
   ID, asker, target and detail, but not the fleet, so one key enrolled in two fleets could have its signature replayed
   across them by a control plane that minted a matching request. Adding the tenant to the signed bytes isn't enough if
