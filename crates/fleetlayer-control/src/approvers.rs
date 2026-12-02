@@ -112,25 +112,17 @@ pub struct Request {
 /// can pass for another field; the detail by its SHA-256 (the app hashes the very text it showed). None when a field
 /// has a line break, which a stored request never has (targets and subjects are checked on the way in).
 pub fn decision_bytes(r: &Request, approve: bool) -> Option<Vec<u8>> {
-    let detail = r.detail.as_deref().map(|d| hex::encode(sha2::Sha256::digest(d.as_bytes()))).unwrap_or("-".into());
-    let fields = [
-        ("id", r.id.clone()),
-        ("decision", if approve { "approve" } else { "refuse" }.to_string()),
-        ("from", r.from.clone()),
-        ("verb", r.verb.clone()),
-        ("to", r.to.clone()),
-        ("detail-sha256", detail),
-        ("hold-ms", r.hold_ms.to_string()),
-        ("created-at", r.created_at.to_string()),
-    ];
-    let mut out = String::from("fleetlayer approval decision v1\n");
-    for (k, v) in fields {
-        if v.contains('\n') || v.contains('\r') {
-            return None;
-        }
-        out.push_str(&format!("{k} {}:{v}\n", v.len()));
-    }
-    Some(out.into_bytes())
+    // One definition, shared with the sign-in service, which checks these signatures itself (OpenBao approvals).
+    fleetlayer_secrets::workload::decision_bytes(
+        &r.id,
+        approve,
+        &r.from,
+        &r.verb,
+        &r.to,
+        r.detail.as_deref(),
+        r.hold_ms,
+        r.created_at,
+    )
 }
 
 /// The bytes a device signs to read request `id` at `at` (milliseconds).
@@ -419,6 +411,9 @@ pub async fn enrolment_view(
     let created: i64 = row.map(|r| r.get(0)).unwrap_or(0);
     Ok(Some(serde_json::json!({"id": k.id, "handle": k.handle, "name": k.name, "node": k.node, "status": k.status,
         "signFingerprint": fingerprint(&k.sign_key), "readFingerprint": fingerprint(&k.read_key),
+        // The public key itself, which the sign-in service pins when the person confirms the fingerprints match, to
+        // check this device's decisions itself.
+        "signKey": base64::engine::general_purpose::STANDARD.encode(&k.sign_key),
         "lapsed": k.status == "pending" && created <= now_ms() - PENDING_MS})))
 }
 

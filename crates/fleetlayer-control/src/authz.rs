@@ -66,6 +66,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // Decided in `proposals::propose`: a session of the asking node, for `everyone` or its own node's part, and one
     // whose messages are outside data only when a person allowed it; then it's only a request the person approves.
     (m::INSTRUCTIONS_PROPOSE, None),
+    (m::SECRET_ASK, None),
+    (m::SECRET_ASK_STATUS, None),
     (m::SYNC_PUBLISH, Some("sync")),
     // Only drops what the node itself owes: nothing to authorise beyond its own link.
     (m::SYNC_DROPPED, None),
@@ -2378,6 +2380,8 @@ mod tests {
             m::TRANSCRIPT_SEARCH_ALL,
             m::INSTRUCTIONS_SHOW,
             m::INSTRUCTIONS_PROPOSE,
+            m::SECRET_ASK,
+            m::SECRET_ASK_STATUS,
             m::SYNC_PUBLISH,
             m::SYNC_DROPPED,
             m::READINGS,

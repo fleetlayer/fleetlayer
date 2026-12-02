@@ -151,6 +151,19 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
         .route(
             "/v1/signin/approval_view",
             post(|Json(b): Json<Value>| async move {
+                // An approved OpenBao ask of the node agents (the test's run), by device or by passkey.
+                if let (Some("t_acme"), Some(id)) = (b["tenant"].as_str(), b["approval"].as_str())
+                    && id.starts_with("ap_ask")
+                {
+                    let ask = test_ask();
+                    let mut v = json!({"id": id, "from": "-@agents", "verb": "read", "to": ask.target("agents"),
+                        "detail": ask.detail("agents"), "status": "approved", "holdMs": 0, "createdAt": 7});
+                    if id == "ap_ask_dev" && let Some((key, sig)) = DEVICE.get() {
+                        v["decisionKey"] = json!(key);
+                        v["decisionSig"] = json!(sig);
+                    }
+                    return (StatusCode::OK, Json(v));
+                }
                 let status = match (b["tenant"].as_str(), b["approval"].as_str()) {
                     (Some("acme"), Some("ap_1" | "ap_refused")) => "pending",
                     (Some("acme"), Some("ap_done")) => "approved",
@@ -1816,6 +1829,7 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
             iat: now(),
             nonce: wl::nonce(),
             public_key: with_key.then(|| key.public()),
+            approval: None,
         };
         let (r, s) = key.sign(&req);
         format!("request={r}&signature={s}")
@@ -1934,6 +1948,7 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
             iat: now() - 120,
             nonce: wl::nonce(),
             public_key: None,
+            approval: None,
         };
         let (r, sig) = key.sign(&req);
         format!("request={r}&signature={sig}")
@@ -2007,6 +2022,7 @@ async fn enrolment_limits_count_only_signed_requests() {
             iat: crate::store::now_ms() / 1000,
             nonce: wl::nonce(),
             public_key: Some(key.public()),
+            approval: None,
         };
         let (r, mut sig) = key.sign(&req);
         if forged {
@@ -2061,4 +2077,125 @@ fn the_source_is_what_the_trusted_proxy_appended() {
     assert_eq!(s(&h("203.0.113.7"), peer, 2), "10.0.0.9", "fewer hops than proxies: the connection");
     assert_eq!(s(&h("1.1.1.1"), peer, 0), "10.0.0.9", "no proxy: the connection, whatever the header says");
     assert_eq!(s(&HeaderMap::new(), None, 1), "unknown");
+}
+
+/// The device approving `ap_ask_dev` in the stand-in control plane: its key ID and its signature.
+static DEVICE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+fn test_ask() -> fleetlayer_secrets::workload::Ask {
+    fleetlayer_secrets::workload::Ask {
+        paths: vec!["secret-ask/data/agents/hetzner".into()],
+        why: "deploy the api".into(),
+        command: vec!["make".into(), "deploy".into()],
+        cwd: "/src".into(),
+        nonce: "0123456789abcdef0123".into(),
+    }
+}
+
+/// A token for ask-each-time items needs the person's yes, checked by the sign-in service itself: a device signature
+/// over exactly this run's request, with a key the person confirmed here, or this service's own passkey record of it.
+/// Each approval makes one token, which names the paths and lasts 30 seconds; anything else is refused.
+#[tokio::test]
+async fn an_approved_token_needs_the_persons_yes_checked_here() {
+    use fleetlayer_secrets::workload as wl;
+    use openssl::{ec, hash::MessageDigest, nid::Nid, pkey::PKey, sign::Signer};
+    let dir = tempfile::tempdir().unwrap();
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let mut app = app(dir.path(), &control);
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    Arc::get_mut(&mut app).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
+    let w = app.workload.as_ref().unwrap();
+    let key = wl::NodeKey::load_or_create(&dir.path().join("node-sign-key")).unwrap();
+    w.pin_for_test(
+        &key.fingerprint(),
+        crate::workload::Pinned {
+            node: "agents".into(),
+            public_key: key.public(),
+            tenant: "t_acme".into(),
+            confirmed_by: "p_a".into(),
+            confirmed_at: 1,
+            enrolment: "e1".into(),
+        },
+    )
+    .await;
+    // The device: a P-256 key, its signature over this approval's decision bytes.
+    let group = ec::EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    let device = ec::EcKey::generate(&group).unwrap();
+    let mut ctx = openssl::bn::BigNumContext::new().unwrap();
+    let public = device.public_key().to_bytes(&group, ec::PointConversionForm::UNCOMPRESSED, &mut ctx).unwrap();
+    let ask = test_ask();
+    let msg = wl::decision_bytes(
+        "ap_ask_dev",
+        true,
+        "-@agents",
+        "read",
+        &ask.target("agents"),
+        Some(&ask.detail("agents")),
+        0,
+        7,
+    )
+    .unwrap();
+    let pkey = PKey::from_ec_key(device).unwrap();
+    let mut signer = Signer::new(MessageDigest::sha256(), &pkey).unwrap();
+    signer.update(&msg).unwrap();
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    DEVICE.set(("key1".into(), b64(&signer.sign_to_vec().unwrap()))).ok();
+    let token = |id: &str, ask: wl::Ask| {
+        let req = wl::Request {
+            purpose: "token".into(),
+            node: "agents".into(),
+            kid: key.fingerprint(),
+            aud: "openbao-workload".into(),
+            iat: crate::store::now_ms() / 1000,
+            nonce: wl::nonce(),
+            public_key: None,
+            approval: Some(wl::Approved { id: id.into(), ask }),
+        };
+        let (r, sig) = key.sign(&req);
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                "/workload/token",
+                None,
+                Some(Body::from(format!("request={r}&signature={sig}"))),
+                "application/x-www-form-urlencoded",
+            )
+            .await
+        }
+    };
+    // The device's key isn't one a person confirmed here yet: refused.
+    let r = token("ap_ask_dev", test_ask()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    assert!(r.text.contains("isn't one this service can check"));
+    w.pin_approver("key1", "t_acme", "p_a", &b64(&public)).await;
+    let r = token("ap_ask_dev", test_ask()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let claims: Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(r.body["token"].as_str().unwrap().split('.').nth(1).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claims["fleetlayer_approved"], json!(["secret-ask/data/agents/hetzner"]));
+    assert_eq!(claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap(), 30);
+    // One token per approval.
+    assert_eq!(token("ap_ask_dev", test_ask()).await.status, StatusCode::FORBIDDEN);
+    // Another run's reason, under the same approval: the detail doesn't match.
+    let mut other = test_ask();
+    other.why = "something else".into();
+    let r = token("ap_ask_pk", other).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(
+        r.text.contains("something else") || r.text.contains("for something else") || r.text.contains("other paths"),
+        "{}",
+        r.text
+    );
+    // By passkey: only once this service has its own record of the person's yes to this very detail.
+    assert_eq!(token("ap_ask_pk", test_ask()).await.status, StatusCode::FORBIDDEN);
+    w.record_stepup("ap_ask_pk2", "t_acme", "p_a", Some(&test_ask().detail("agents"))).await;
+    assert_eq!(token("ap_ask_pk2", test_ask()).await.status, StatusCode::OK);
+    w.record_stepup("ap_ask_pk3", "t_acme", "p_a", Some("another detail")).await;
+    assert_eq!(token("ap_ask_pk3", test_ask()).await.status, StatusCode::FORBIDDEN, "a step-up on another detail");
 }

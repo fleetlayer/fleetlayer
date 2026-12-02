@@ -36,7 +36,10 @@ Most releases need only the installer or a node's own update. These need more, o
   itself that lasts a few minutes (`workload+jwt`, signed with keys of its own at `/workload/jwks`), logs in to OpenBao's
   JWT method as its role, and reads. The control plane can refuse a token but never make one. `fleetlayer secrets
   openbao-config` prints the OpenBao commands for a node's role and policy. Off unless the sign-in service has
-  `workload:` and the node has `identity:` and `openbao:`. ([guide](guides/openbao.md))
+  `workload:` and the node has `identity:` and `openbao:`. Ask-each-time items live on their own mount
+  (`bao://secret-ask/…`): a run that needs one waits for the person's Touch ID, Face ID or passkey, which the sign-in
+  service checks itself before it makes a 30-second token naming only those paths, and OpenBao's per-item roles (`openbao-config
+  --ask`) let only such a token read them, once. ([guide](guides/openbao.md))
 - **Skills update with every build that changes them,** not only when the version number changes. A machine running
   builds of main kept the first build's skills until the next release. The `.fleetlayer` marker now holds a digest
   of the skill's files too, so existing installs are rewritten once.

@@ -96,6 +96,7 @@ pub async fn enrol(node: &Node) -> Result<Value, String> {
         iat: jiff::Timestamp::now().as_second(),
         nonce: wl::nonce(),
         public_key: Some(key.public()),
+        approval: None,
     };
     let answer = post(&format!("{issuer}/workload/enrol"), &key, &req).await?;
     Ok(json!({"node": node.name, "fingerprint": key.fingerprint(), "confirmUrl": answer["confirmUrl"],
@@ -123,7 +124,7 @@ async fn post(url: &str, key: &wl::NodeKey, req: &wl::Request) -> Result<Value, 
 }
 
 /// A workload token for `aud`. Never logged, never returned in an error.
-async fn workload_token(node: &Node, aud: &str) -> Result<String, String> {
+async fn workload_token(node: &Node, aud: &str, approval: Option<wl::Approved>) -> Result<String, String> {
     let issuer = issuer(node)?;
     let key = wl::NodeKey::load_or_create(&key_path(node))?;
     let req = wl::Request {
@@ -134,6 +135,7 @@ async fn workload_token(node: &Node, aud: &str) -> Result<String, String> {
         iat: jiff::Timestamp::now().as_second(),
         nonce: wl::nonce(),
         public_key: None,
+        approval,
     };
     let v = post(&format!("{issuer}/workload/token"), &key, &req).await?;
     v["token"].as_str().map(str::to_string).ok_or_else(|| "the sign-in service sent no token".to_string())
@@ -179,8 +181,27 @@ pub fn harden() {
     }
 }
 
-/// `node/secrets_resolve {refs}`: the values of `bao://` references, read for this run.
-pub async fn resolve(node: &Node, refs: &[String]) -> Result<BTreeMap<String, String>, String> {
+/// What a run says about itself, for ask-each-time items: the person reads it when they approve.
+#[derive(Debug, Clone, Default)]
+pub struct Run {
+    pub why: Option<String>,
+    pub command: Vec<String>,
+    pub cwd: String,
+    /// How long to wait for the person.
+    pub wait: Duration,
+}
+
+/// The OpenBao role an ask-each-time item is read with: `<role>-ask-<its path, '/' as '-'>`, as `fleetlayer secrets
+/// openbao-config --ask` prints it.
+pub fn ask_role(role: &str, path: &str) -> String {
+    format!("{role}-ask-{}", path.replace('/', "-"))
+}
+
+/// `node/secrets_resolve {refs, why?, command, cwd, wait}`: the values of `bao://` references, read for this run.
+/// Plain ones with the node's own role; ask-each-time ones (on the ask mount) only after the person approves this
+/// run, each with its own role, which only a token naming its path (made after the sign-in service checked the
+/// person's yes) can use.
+pub async fn resolve(node: &Node, refs: &[String], run: &Run) -> Result<BTreeMap<String, String>, String> {
     let cfg = node.openbao.as_ref().ok_or_else(|| {
         "bao:// references need OpenBao set up for this node: `openbao: {address: …}` in node.yaml".to_string()
     })?;
@@ -190,73 +211,131 @@ pub async fn resolve(node: &Node, refs: &[String]) -> Result<BTreeMap<String, St
     let parsed: Vec<(String, BaoRef)> =
         refs.iter().map(|r| parse(r).map(|p| (r.clone(), p))).collect::<Result<_, _>>()?;
     let ask_mount = cfg.ask_mount.as_deref().unwrap_or(DEFAULT_ASK_MOUNT);
-    if let Some((r, _)) = parsed.iter().find(|(_, b)| b.mount == ask_mount) {
-        return Err(format!(
-            "{r} is an ask-each-time item ({ask_mount}/): this node's version reads those only with the person's \
-             approval, which it can't ask for yet"
-        ));
-    }
-    let address = cfg.address.trim_end_matches('/');
-    let mount = cfg.mount.as_deref().unwrap_or(DEFAULT_MOUNT);
+    let (ask, plain): (Vec<_>, Vec<_>) = parsed.into_iter().partition(|(_, b)| b.mount == ask_mount);
+    let address = cfg.address.trim_end_matches('/').to_string();
+    let mount = cfg.mount.as_deref().unwrap_or(DEFAULT_MOUNT).to_string();
     let role = cfg.role.clone().unwrap_or_else(|| node.name.clone());
-    // Wiped when dropped, on every path out (best effort: the HTTP client's own buffers aren't reachable).
-    let jwt = zeroize::Zeroizing::new(workload_token(node, cfg.audience.as_deref().unwrap_or(DEFAULT_AUDIENCE)).await?);
+    let aud = cfg.audience.as_deref().unwrap_or(DEFAULT_AUDIENCE).to_string();
     let http = client()?;
-    let login = http
+    let mut out = BTreeMap::new();
+    if !plain.is_empty() {
+        let jwt = zeroize::Zeroizing::new(workload_token(node, &aud, None).await?);
+        let token = login(&http, &address, &mount, &role, &jwt, &node.name).await?;
+        drop(jwt);
+        for (r, b) in plain {
+            let v = read(&http, &address, &token, &r, &b).await?;
+            out.insert(r, v);
+        }
+    }
+    if !ask.is_empty() {
+        let why = run.why.as_deref().map(str::trim).filter(|w| !w.is_empty()).ok_or_else(|| {
+            let refs: Vec<&str> = ask.iter().map(|(r, _)| r.as_str()).collect();
+            format!(
+                "{} {} ask-each-time: the person approves each run, so say why with --why \"<one line>\"",
+                refs.join(", "),
+                if refs.len() == 1 { "is" } else { "are" }
+            )
+        })?;
+        let request = wl::Ask {
+            paths: ask.iter().map(|(_, b)| format!("{}/data/{}", b.mount, b.path)).collect(),
+            why: why.to_string(),
+            command: run.command.clone(),
+            cwd: run.cwd.clone(),
+            nonce: wl::nonce(),
+        };
+        let approval = approved(node, &request, run.wait).await?;
+        let jwt = zeroize::Zeroizing::new(
+            workload_token(node, &aud, Some(wl::Approved { id: approval, ask: request })).await?,
+        );
+        for (r, b) in ask {
+            let token = login(&http, &address, &mount, &ask_role(&role, &b.path), &jwt, &node.name).await?;
+            let v = read(&http, &address, &token, &r, &b).await?;
+            out.insert(r, v);
+        }
+    }
+    Ok(out)
+}
+
+/// File the run's ask with the control plane (a strong request: the person's Touch ID, Face ID or passkey) and wait
+/// for their answer; the approval's ID once they've approved.
+async fn approved(node: &Node, ask: &wl::Ask, wait: Duration) -> Result<String, String> {
+    use fleetlayer_protocol::link as l;
+    let peer = node.link.peer().await.ok_or("asking the person needs the control plane, which isn't linked now")?;
+    let filed: Value = peer.request(l::method::SECRET_ASK, ask).await.map_err(|e| e.message)?;
+    let id = filed["approval"].as_str().ok_or("the control plane filed no approval")?.to_string();
+    tracing::info!(approval = %id, "asked the person to approve OpenBao ask-each-time items for a run");
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        let v: Value =
+            peer.request(l::method::SECRET_ASK_STATUS, &json!({"approval": id})).await.map_err(|e| e.message)?;
+        match v["status"].as_str().unwrap_or_default() {
+            "approved" => return Ok(id),
+            "pending" if tokio::time::Instant::now() < until => tokio::time::sleep(Duration::from_secs(3)).await,
+            "pending" => {
+                return Err(format!("your person hasn't answered request {id} yet: run it again once they have"));
+            }
+            other => return Err(format!("request {id} was {other}: nothing was read")),
+        }
+    }
+}
+
+/// Log in to OpenBao's JWT method as `role`; its token, wiped when dropped.
+async fn login(
+    http: &reqwest::Client,
+    address: &str,
+    mount: &str,
+    role: &str,
+    jwt: &str,
+    node: &str,
+) -> Result<zeroize::Zeroizing<String>, String> {
+    let resp = http
         .post(format!("{address}/v1/auth/{mount}/login"))
-        .json(&json!({"role": role, "jwt": jwt.as_str()}))
+        .json(&json!({"role": role, "jwt": jwt}))
         .send()
         .await
         .map_err(|e| format!("OpenBao at {address} didn't answer: {}", e.without_url()))?;
-    drop(jwt);
-    let status = login.status();
-    let mut v = json_of(login).await;
-    let token = match v["auth"]["client_token"].take() {
-        Value::String(t) => zeroize::Zeroizing::new(t),
-        _ => {
-            let e = errors(&v);
-            wipe(&mut v);
-            return Err(format!(
-                "OpenBao refused the login as role {role} ({status}): {e}. Its role must bind this node's token \
-                 (bound subject <tenant ID>/node/{}, audience, token_use: workload); `fleetlayer secrets \
-                 openbao-config` prints it",
-                node.name
-            ));
-        }
-    };
+    let status = resp.status();
+    let mut v = json_of(resp).await;
+    let token = v["auth"]["client_token"].take();
+    let e = errors(&v);
     wipe(&mut v);
-    let mut out = BTreeMap::new();
-    for (r, b) in parsed {
-        let mut url = format!("{address}/v1/{}/data/{}", b.mount, b.path);
-        if let Some(n) = b.version {
-            url.push_str(&format!("?version={n}"));
-        }
-        let resp = http
-            .get(&url)
-            .header("X-Vault-Token", token.as_str())
-            .send()
-            .await
-            .map_err(|e| format!("OpenBao didn't answer reading {r}: {}", e.without_url()))?;
-        let status = resp.status();
-        let mut v = json_of(resp).await;
-        if !status.is_success() {
-            let e = errors(&v);
-            wipe(&mut v);
-            return Err(format!(
-                "OpenBao refused {r} ({status}): {e}. The role's policy decides what this node may read"
-            ));
-        }
-        let pointer = format!("/data/data/{}", b.field.replace('~', "~0").replace('/', "~1"));
-        let found = v.pointer_mut(&pointer).map(Value::take).unwrap_or_default();
-        let fields: Vec<String> =
-            v["data"]["data"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
-        wipe(&mut v);
-        let Value::String(value) = found else {
-            return Err(format!("{r}: no field {} (it has {})", b.field, fields.join(", ")));
-        };
-        out.insert(r, value);
+    match token {
+        Value::String(t) => Ok(zeroize::Zeroizing::new(t)),
+        _ => Err(format!(
+            "OpenBao refused the login as role {role} ({status}): {e}. Its role must bind this node's token (bound \
+             subject <tenant ID>/node/{node}, audience, token_use: workload); `fleetlayer secrets openbao-config` \
+             prints it"
+        )),
     }
-    Ok(out)
+}
+
+/// One field of one KV v2 secret.
+async fn read(http: &reqwest::Client, address: &str, token: &str, r: &str, b: &BaoRef) -> Result<String, String> {
+    let mut url = format!("{address}/v1/{}/data/{}", b.mount, b.path);
+    if let Some(n) = b.version {
+        url.push_str(&format!("?version={n}"));
+    }
+    let resp = http
+        .get(&url)
+        .header("X-Vault-Token", token)
+        .send()
+        .await
+        .map_err(|e| format!("OpenBao didn't answer reading {r}: {}", e.without_url()))?;
+    let status = resp.status();
+    let mut v = json_of(resp).await;
+    if !status.is_success() {
+        let e = errors(&v);
+        wipe(&mut v);
+        return Err(format!("OpenBao refused {r} ({status}): {e}. The role's policy decides what this node may read"));
+    }
+    let pointer = format!("/data/data/{}", b.field.replace('~', "~0").replace('/', "~1"));
+    let found = v.pointer_mut(&pointer).map(Value::take).unwrap_or_default();
+    let fields: Vec<String> = v["data"]["data"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+    wipe(&mut v);
+    match found {
+        Value::String(value) => Ok(value),
+        _ => Err(format!("{r}: no field {} (it has {})", b.field, fields.join(", "))),
+    }
 }
 
 /// Overwrite every string in a parsed answer before it's dropped (best effort).
@@ -391,17 +470,17 @@ mod tests {
             });
         }
         let r = "bao://secret/agents/hetzner#token".to_string();
-        let v = resolve(&node, std::slice::from_ref(&r)).await.unwrap();
+        let v = resolve(&node, std::slice::from_ref(&r), &Run::default()).await.unwrap();
         assert_eq!(v[&r], "hetzner-secret-value");
         let old = "bao://secret/agents/hetzner?version=2#token".to_string();
-        assert_eq!(resolve(&node, std::slice::from_ref(&old)).await.unwrap()[&old], "older");
-        let e = resolve(&node, &["bao://secret/agents/hetzner#password".into()]).await.unwrap_err();
+        assert_eq!(resolve(&node, std::slice::from_ref(&old), &Run::default()).await.unwrap()[&old], "older");
+        let e = resolve(&node, &["bao://secret/agents/hetzner#password".into()], &Run::default()).await.unwrap_err();
         assert!(e.contains("no field password (it has token, user)"), "{e}");
-        let e = resolve(&node, &["bao://secret/other/x#f".into()]).await.unwrap_err();
+        let e = resolve(&node, &["bao://secret/other/x#f".into()], &Run::default()).await.unwrap_err();
         assert!(e.contains("permission denied") && e.contains("policy"), "{e}");
         assert!(!e.contains("jwt-for-the-node") && !e.contains("s.batch"), "no token in an error: {e}");
         std::sync::Arc::get_mut(&mut node).unwrap().openbao.as_mut().unwrap().role = Some("someone-else".into());
-        let e = resolve(&node, &[r]).await.unwrap_err();
+        let e = resolve(&node, &[r], &Run::default()).await.unwrap_err();
         assert!(e.contains("refused the login") && e.contains("openbao-config"), "{e}");
     }
 }

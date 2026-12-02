@@ -644,6 +644,14 @@ impl Handler for FromNode {
                 let r: l::InstructionsPropose = params(p)?;
                 crate::proposals::propose(app, tenant, &self.node, r).await
             }
+            l::method::SECRET_ASK => {
+                let r: fleetlayer_secrets::workload::Ask = params(p)?;
+                crate::secret_asks::file(app, tenant, &self.node, r).await
+            }
+            l::method::SECRET_ASK_STATUS => {
+                let id = p["approval"].as_str().ok_or_else(|| RpcError::invalid_params("approval"))?;
+                crate::secret_asks::status(app, tenant, &self.node, id).await
+            }
             l::method::SEND => {
                 let s: SendRequest = params(p)?;
                 let delivered = crate::route::send(app, tenant, &self.node, s).await?;

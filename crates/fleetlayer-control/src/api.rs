@@ -1077,7 +1077,21 @@ pub async fn post_approval(
             ));
         }
         match crate::approvers::check_decision(&app, DEFAULT_TENANT, &headers, &r, body.approve).await {
-            Ok(k) => Some(k),
+            Ok(k) => {
+                // Kept with the request: the sign-in service checks a device's approval itself (OpenBao).
+                if body.approve {
+                    let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                    sqlx::query("UPDATE approvals SET decision_key = ?, decision_sig = ? WHERE tenant = ? AND id = ?")
+                        .bind(h(crate::approvers::KEY_HEADER))
+                        .bind(h(crate::approvers::SIGNATURE_HEADER))
+                        .bind(DEFAULT_TENANT)
+                        .bind(&id)
+                        .execute(&app.db)
+                        .await
+                        .map_err(|e| internal(e.into()))?;
+                }
+                Some(k)
+            }
             Err(e) => {
                 let key =
                     headers.get(crate::approvers::KEY_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("?").to_string();

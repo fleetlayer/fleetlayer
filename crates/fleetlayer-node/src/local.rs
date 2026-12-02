@@ -370,7 +370,15 @@ impl Local {
                 if refs.is_empty() || refs.len() > 50 {
                     return Err(RpcError::invalid_params("one to fifty references"));
                 }
-                let mut values = crate::openbao::resolve(node, &refs).await.map_err(RpcError::refused)?;
+                let run = crate::openbao::Run {
+                    why: p.get("why").and_then(Value::as_str).map(str::to_string),
+                    command: p.get("command").and_then(|c| serde_json::from_value(c.clone()).ok()).unwrap_or_default(),
+                    cwd: p.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    wait: std::time::Duration::from_secs(
+                        p.get("waitSecs").and_then(Value::as_u64).unwrap_or(600).min(3600),
+                    ),
+                };
+                let mut values = crate::openbao::resolve(node, &refs, &run).await.map_err(RpcError::refused)?;
                 node.secrets.remember(
                     values
                         .iter()

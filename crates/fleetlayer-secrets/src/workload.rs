@@ -40,6 +40,18 @@ pub struct Request {
     /// For an enrolment: the public key itself (base64url, 32 bytes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_key: Option<String>,
+    /// For a token that reads ask-each-time items: the person's approval of this run (`Ask`), which the sign-in service
+    /// checks itself before it names the paths in the token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approved>,
+}
+
+/// An approval a token request rests on: the request's ID at the control plane, and the run it was for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Approved {
+    pub id: String,
+    pub ask: Ask,
 }
 
 /// A node's workload key.
@@ -153,6 +165,82 @@ pub fn nonce() -> String {
     B64.encode(b)
 }
 
+/// What a node asks the person to approve for reading OpenBao's ask-each-time items in one run: the text the person is
+/// shown, built the same way by the control plane (which files the request) and by the sign-in service (which rebuilds
+/// it from the node's signed token request and checks the person approved exactly this).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    /// OpenBao paths (`secret/data/agents/ask/hetzner`), sorted.
+    pub paths: Vec<String>,
+    pub why: String,
+    pub command: Vec<String>,
+    pub cwd: String,
+    /// Fresh for each run, so an approval is for that run only.
+    pub nonce: String,
+}
+
+impl Ask {
+    /// The request's detail: the node, the paths, the reason, the command and the folder, as the person reads it.
+    pub fn detail(&self, node: &str) -> String {
+        let mut paths = self.paths.clone();
+        paths.sort();
+        paths.dedup();
+        format!(
+            "{node} asks to read from OpenBao, for one run:\n{}\n\nWhy (the agent's words): {}\nCommand: {}\nFolder: {}\nRun: {}",
+            paths.iter().map(|p| format!("  {p}")).collect::<Vec<_>>().join("\n"),
+            self.why,
+            self.command.join(" "),
+            self.cwd,
+            self.nonce
+        )
+    }
+
+    /// The request's target: the node and the SHA-256 of the detail, so the approval names exactly this run.
+    pub fn target(&self, node: &str) -> String {
+        format!("secret:bao@{node}#{}", &sha256_hex(&self.detail(node))[..32])
+    }
+}
+
+pub fn sha256_hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The bytes an approver device signs to decide a request (the control plane's `approvers::decision_bytes`): every
+/// field on a line of its own, each a length and the value, the detail by its SHA-256. None when a field has a line
+/// break.
+#[allow(clippy::too_many_arguments)]
+pub fn decision_bytes(
+    id: &str,
+    approve: bool,
+    from: &str,
+    verb: &str,
+    to: &str,
+    detail: Option<&str>,
+    hold_ms: i64,
+    created_at: i64,
+) -> Option<Vec<u8>> {
+    let detail = detail.map(sha256_hex).unwrap_or("-".into());
+    let fields = [
+        ("id", id.to_string()),
+        ("decision", if approve { "approve" } else { "refuse" }.to_string()),
+        ("from", from.to_string()),
+        ("verb", verb.to_string()),
+        ("to", to.to_string()),
+        ("detail-sha256", detail),
+        ("hold-ms", hold_ms.to_string()),
+        ("created-at", created_at.to_string()),
+    ];
+    let mut out = String::from("fleetlayer approval decision v1\n");
+    for (k, v) in fields {
+        if v.contains('\n') || v.contains('\r') {
+            return None;
+        }
+        out.push_str(&format!("{k} {}:{v}\n", v.len()));
+    }
+    Some(out.into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +254,7 @@ mod tests {
             iat,
             nonce: "0123456789abcdef0".into(),
             public_key: None,
+            approval: None,
         }
     }
 

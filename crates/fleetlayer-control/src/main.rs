@@ -32,6 +32,7 @@ mod proposals;
 mod readers;
 mod readings;
 mod route;
+mod secret_asks;
 mod sends;
 mod settings;
 mod shares;

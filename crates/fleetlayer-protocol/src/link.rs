@@ -163,6 +163,11 @@ pub mod method {
     /// Node → control plane: a session proposes the whole new text of one part; an admin approves it with Touch ID,
     /// Face ID or their passkey. `InstructionsPropose` → `{proposal, approval, part, base}`.
     pub const INSTRUCTIONS_PROPOSE: &str = "link/instructions_propose";
+    /// Node → control plane: ask the person to approve reading OpenBao's ask-each-time items for one run
+    /// (`fleetlayer_secrets::workload::Ask`). A strong request (Touch ID, Face ID or passkey), held once → `{approval}`.
+    pub const SECRET_ASK: &str = "link/secret_ask";
+    /// Node → control plane: where one of its own secret asks stands. `{approval}` → `{status}`.
+    pub const SECRET_ASK_STATUS: &str = "link/secret_ask_status";
     /// Control plane → node: search its transcripts for a caller. `TranscriptSearchServe` → `TranscriptHits`.
     pub const TRANSCRIPT_SEARCH_SERVE: &str = "link/transcript_search_serve";
     /// Node → control plane: search every node's transcripts at once for a caller, counted as one search: the nodes

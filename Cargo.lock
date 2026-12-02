@@ -1815,6 +1815,7 @@ dependencies = [
  "clap",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
+ "fleetlayer-secrets",
  "futures",
  "hex",
  "hmac 0.13.0",

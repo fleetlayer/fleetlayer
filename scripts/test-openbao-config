@@ -28,7 +28,8 @@ for _ in $(seq 50); do "$bao" status > /dev/null 2>&1 && break; sleep 0.2; done
 "$bao" secrets enable -path=secret-ask -version=2 kv > /dev/null
 "$bao" kv put -mount=secret agents/plain token=plain-value > /dev/null
 "$bao" kv put -mount=secret other/x token=other-value > /dev/null
-"$bao" kv put -mount=secret-ask agents/hetzner token=ask-value > /dev/null
+"$bao" kv put -mount=secret-ask agents/hetzner token=ask-value-1 > /dev/null
+"$bao" kv put -mount=secret-ask agents/hetzner token=ask-value > /dev/null   # version 2, the current one
 
 # The keys, as a JWKS on this machine.
 issuer=https://signin.example.com
@@ -57,17 +58,17 @@ print(f"{head}.{body}.{b64(sig)}")
 PY
 }
 now=$(date +%s)
-claims() { # sub aud token_use tenant node
-  printf '{"iss":"%s","sub":"%s","aud":"%s","iat":%s,"nbf":%s,"exp":%s,"token_use":"%s","fleetlayer_tenant":"%s","fleetlayer_node":"%s"}' \
-    "$issuer" "$1" "$2" "$now" "$now" "$((now + 300))" "$3" "$4" "$5"
+claims() { # sub aud token_use tenant node [approved paths, a JSON list]
+  printf '{"iss":"%s","sub":"%s","aud":"%s","iat":%s,"nbf":%s,"exp":%s,"token_use":"%s","fleetlayer_tenant":"%s","fleetlayer_node":"%s","fleetlayer_approved":%s}' \
+    "$issuer" "$1" "$2" "$now" "$now" "$((now + 30))" "$3" "$4" "$5" "${6:-[]}"
 }
 
 # The commands as printed, with the issuer's JWKS served here; a second node whose tokens only work from 10.9.9.9.
 config() { # node cidr
-  "$fleetlayer" secrets openbao-config --node "$1" --tenant-id t_1 --issuer "$issuer" --read '*' --cidr "$2" 2> /dev/null |
+  "$fleetlayer" secrets openbao-config --node "$1" --tenant-id t_1 --issuer "$issuer" --read '*' --cidr "$2" ${3:+--ask "$3"} 2> /dev/null |
     sed "s|jwks_url='$issuer/workload/jwks'|jwks_url='http://127.0.0.1:$jwks_port/workload/jwks'|"
 }
-config agents 127.0.0.1/32 > "$work/agents.sh"
+config agents 127.0.0.1/32 agents/hetzner > "$work/agents.sh"
 config faraway 10.9.9.9/32 | grep -v '^bao write auth/fleetlayer/config' > "$work/faraway.sh"
 config nearby 127.0.0.1/32 | grep -v '^bao write auth/fleetlayer/config' > "$work/nearby.sh"
 grep -q "jwks_url='http://127.0.0.1:$jwks_port" "$work/agents.sh" || { echo "WRONG: the printed jwks_url isn't the issuer's"; exit 1; }
@@ -104,4 +105,16 @@ refused "another node's subject" "sub|subject" login agents "$(jwt "$(claims t_1
 # addresses (OpenBao says only "permission denied" there).
 ok "a role whose addresses include this machine" login nearby "$(jwt "$(claims t_1/node/nearby openbao-workload workload t_1 nearby)")"
 refused "a token from outside the role's addresses" "permission denied" login faraway "$(jwt "$(claims t_1/node/faraway openbao-workload workload t_1 faraway)")"
+
+# Ask-each-time: its own role, which only a token naming the item can use; its token reads once, the current version.
+approved_jwt() { jwt "$(claims t_1/node/agents openbao-workload workload t_1 agents "$1")"; }
+ask_role=agents-ask-agents-hetzner
+ask_token=$(login $ask_role "$(approved_jwt '["secret-ask/data/agents/hetzner"]')")
+ask_read() { BAO_TOKEN=$ask_token "$bao" read -field=data secret-ask/data/agents/hetzner; }
+ok "an approved token reads the item" ask_read
+refused "the same token again (it reads once)" "invalid token|permission denied|use count" ask_read
+older=$(login $ask_role "$(approved_jwt '["secret-ask/data/agents/hetzner"]')")
+refused "an older version of the item" "permission denied|denied parameter" env BAO_TOKEN="$older" "$bao" read secret-ask/data/agents/hetzner version=1
+refused "the item's role with a plain token" "fleetlayer_approved|claim" login $ask_role "$(jwt "$(claims t_1/node/agents openbao-workload workload t_1 agents)")"
+refused "the item's role with another item's approval" "fleetlayer_approved|claim" login $ask_role "$(approved_jwt '["secret-ask/data/agents/other"]')"
 exit $fail
