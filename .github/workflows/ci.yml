@@ -35,6 +35,14 @@ jobs:
       # Every program first: fleetlayer-cli's move tests run the node, control plane, gateway and plugins, and cargo
       # builds only a package's own binaries for its integration tests.
       - run: cargo build --locked --workspace --bins
+      # What `fleetlayer secrets openbao-config` prints, against a real OpenBao: a node reads its own secrets and never the
+      # ask-each-time items; people's ID tokens and other nodes can't log in (docs/guides/openbao.md). Pinned release.
+      - name: OpenBao policy check
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/bao.tar.gz" https://github.com/openbao/openbao/releases/download/v2.7.3/openbao_2.7.3_linux_amd64.tar.gz
+          echo "131df9a21cf3dd2dff47107110b369c9974cbdaa482bcbc723b81b3403c68ecd  $RUNNER_TEMP/bao.tar.gz" | sha256sum -c
+          tar xzf "$RUNNER_TEMP/bao.tar.gz" -C "$RUNNER_TEMP" bao
+          scripts/test-openbao-config target/debug/fleetlayer "$RUNNER_TEMP/bao"
       # fleetlayer-tmux's tests drive a real tmux (it's on GitHub's Ubuntu images; installed if a new image drops it).
       - run: command -v tmux || { sudo apt-get update -q && sudo apt-get install -y -q tmux; }
       - run: cargo test --locked --workspace
