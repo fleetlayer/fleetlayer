@@ -342,12 +342,25 @@ enum InstructionsCommand {
         /// `everyone` or `node:<this node>`.
         #[arg(long, default_value = "everyone")]
         part: String,
+        /// A person's own instruction file instead, by `<name>@<node>` (granted in that node's node.yaml): its owner
+        /// approves the change with their own device.
+        #[arg(long, conflicts_with = "part")]
+        own: Option<String>,
         /// Why, for the person deciding.
         #[arg(long)]
         why: String,
         /// The part's version you wrote against (from `show`): the current one when left out.
         #[arg(long)]
         base: Option<i64>,
+    },
+    /// Put back a kept copy of one of the person's own instruction files on this machine (the newest when `--from`
+    /// isn't given): the undo for an applied proposal.
+    Restore {
+        /// The file's name in node.yaml's `own_instructions`.
+        name: String,
+        /// The copy to put back (one of `~/.local/state/fleetlayer/own-files/<name>/`).
+        #[arg(long)]
+        from: Option<PathBuf>,
     },
 }
 
@@ -2433,7 +2446,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("{}\n", if text.is_empty() { "(nothing yet)" } else { text });
             }
         }
-        Command::Instructions { command: InstructionsCommand::Propose { file, part, why, base } } => {
+        Command::Instructions { command: InstructionsCommand::Restore { name, from } } => {
+            let v: Value = peer.request("node/own_file_restore", &json!({"name": name, "from": from})).await?;
+            println!("{}", v["outcome"].as_str().unwrap_or("done"));
+        }
+        Command::Instructions { command: InstructionsCommand::Propose { file, part, own, why, base } } => {
+            let part = own.map(|o| format!("own:{o}")).unwrap_or(part);
             let text = if file.as_os_str() == "-" {
                 std::io::read_to_string(std::io::stdin())?
             } else {

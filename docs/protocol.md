@@ -907,6 +907,15 @@ node, twenty pending per tenant. Checking the part's version and writing the nex
 The request's `detailBy` is `fleetlayer`: everything in it is the control plane's, except the one line after "THE
 AGENT'S REASON", which apps show as the agent's words.
 
+With `part: own:<name>@<node>`, a session proposes a person's own instruction file instead (sc-8682). The control plane
+reads it from that node with `link/own_file_read` (control plane → node) `{name}` → `{name, path, person, text}`,
+which a node answers only for a file its node.yaml grants (`own_instructions`); the request's target is
+`instructions:own/<name>@<node>#<proposal>`. Once approved with an approver device, it sends `link/own_file_apply`
+(control plane → node) `{name, text, approval}` → `{applied, outcome}`. The node writes only when the approval's
+device signature (decision bytes v2) checks out against a key its own sign-in service (`identity.issuer`) pinned for
+that person, and the signed detail ends with exactly the change from the file as it is now (`applied: false`: the
+file changed, stale).
+
 `fleetlayer transcript <session> --agent <agentId>` (`agentId` in a read: hex digits, or a UUID for a Codex subagent's thread) reads a subagent's transcript,
 and a session ID the node no longer lists (a UUID; never other text) is read from the harness plugins that know it,
 checked under the tabs it had.

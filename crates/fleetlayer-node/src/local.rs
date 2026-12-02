@@ -265,6 +265,14 @@ impl Local {
                 };
                 peer.request::<_, Value>(l::method::ENDPOINT_CONFIG, &req).await
             }
+            // The person's own undo, at this machine. Processes of this user can write the file anyway; this only
+            // puts back a copy Fleetlayer kept.
+            "node/own_file_restore" => {
+                let name = p["name"].as_str().ok_or_else(|| RpcError::invalid_params("name"))?.to_string();
+                let from = p["from"].as_str().map(std::path::PathBuf::from);
+                let outcome = crate::own_files::restore(node, &name, from.as_deref()).map_err(RpcError::refused)?;
+                Ok(json!({"outcome": outcome}))
+            }
             "node/instructions_show" | "node/instructions_propose" => {
                 let peer =
                     node.link.peer().await.ok_or_else(|| {

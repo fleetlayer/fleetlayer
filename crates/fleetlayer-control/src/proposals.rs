@@ -222,9 +222,12 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
     }
     let who = format!("{}@{node}", p.caller);
     let own = format!("node:{node}");
-    if p.part != EVERYONE && p.part != own {
+    // A person's own instruction file on some node (sc-8682): `own:<name>@<node>`.
+    let own_file = p.part.strip_prefix(OWN_PREFIX).map(str::to_string);
+    if own_file.is_none() && p.part != EVERYONE && p.part != own {
         return Err(refused(format!(
-            "a session proposes changes to `everyone` or its own node's part (`{own}`), not `{}`",
+            "a session proposes changes to `everyone`, its own node's part (`{own}`) or a person's own file \
+             (`own:<name>@<node>`), not `{}`",
             p.part
         )));
     }
@@ -250,9 +253,22 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
     }
     let why = p.why.trim();
     check_why(why).map_err(refused)?;
-    let parts = crate::instructions::parts(db, tenant).await.map_err(internal)?;
+    // The file as its node reads it now: the diff is built from that, and the node applies only against it.
+    let file = match &own_file {
+        Some(f) => Some(read_own(app, tenant, f).await?),
+        None => None,
+    };
+    if let Some(f) = &file {
+        if let Some(why) = fleetlayer_secrets::own_file::unreadable(text) {
+            return Err(refused(format!("the proposed text can't be shown to a person whole: {why}")));
+        }
+        if f.text.trim_end() == text {
+            return Err(refused(format!("{} already says exactly that", f.name)));
+        }
+    }
+    let parts = if file.is_some() { vec![] } else { crate::instructions::parts(db, tenant).await.map_err(internal)? };
     let current = parts.iter().find(|(n, _)| *n == p.part).map(|(_, t)| t.clone()).unwrap_or_default();
-    if current == text {
+    if file.is_none() && current == text {
         return Err(refused(format!("{} already says exactly that", p.part)));
     }
     let others: usize = parts.iter().filter(|(n, _)| *n != p.part).map(|(_, t)| t.len()).sum();
@@ -263,8 +279,8 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
             MAX_BYTES / 1024
         )));
     }
-    let now_version = part_version(db, tenant, &p.part).await.map_err(internal)?;
-    let base = p.base.unwrap_or(now_version);
+    let now_version = if file.is_some() { 0 } else { part_version(db, tenant, &p.part).await.map_err(internal)? };
+    let base = if file.is_some() { 0 } else { p.base.unwrap_or(now_version) };
     if base != now_version {
         return Err(refused(format!(
             "{} has changed since version {base} (it's at version {now_version}): read it again with `fleetlayer \
@@ -368,8 +384,15 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
         .await;
     }
     // Filed once the proposal is stored; if filing fails, the proposal goes too.
-    let shown = detail(&who, &p.part, base, &current, text, why, &outside);
-    let target = format!("instructions:{}#{id}", p.part);
+    let (shown, target) = match (&file, &own_file) {
+        (Some(f), Some(at)) => {
+            use fleetlayer_secrets::own_file as of;
+            let node_of = at.rsplit_once('@').map(|(_, n)| n).unwrap_or_default();
+            let line = of::from_line(&who, &f.person, &f.name, &f.path, node_of);
+            (of::detail(&line, why, &outside, &of::change(&f.name, &f.text, text)), of::target(&f.name, node_of, &id))
+        }
+        _ => (detail(&who, &p.part, base, &current, text, why, &outside), format!("instructions:{}#{id}", p.part)),
+    };
     if let Err(e) =
         crate::approvals::file_strong(app, tenant, &approval, &who, "set", &target, crate::policy::ONCE, &shown).await
     {
@@ -382,6 +405,80 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
     }
     tracing::info!(proposal = %id, by = %who, part = %p.part, "fleet instructions proposed");
     Ok(json!({"proposal": id, "approval": approval, "part": p.part, "base": base}))
+}
+
+/// The part a proposal for a person's own instruction file names: `own:<name>@<node>` (sc-8682).
+pub const OWN_PREFIX: &str = "own:";
+
+/// A person's own instruction file, as the node holding it reads it now (`link/own_file_read`).
+async fn read_own(app: &App, tenant: &str, at: &str) -> Result<l::OwnFile, RpcError> {
+    let Some((name, node)) = at.rsplit_once('@').filter(|(n, h)| !n.is_empty() && !h.is_empty()) else {
+        return Err(refused(format!("`own:{at}` names no file: it's own:<name>@<node>")));
+    };
+    let Some(peer) = app.links.peer(tenant, node).await else {
+        return Err(refused(format!("{node} isn't connected now: its file can't be read, so try again later")));
+    };
+    let r: Result<l::OwnFile, RpcError> = peer
+        .request_within(
+            l::method::OWN_FILE_READ,
+            &l::OwnFileRead { name: name.into() },
+            std::time::Duration::from_secs(30),
+        )
+        .await;
+    match r {
+        Ok(f) if f.name == name => Ok(f),
+        Ok(_) => Err(refused(format!("{node} answered for another file than {name}"))),
+        Err(e) if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND => {
+            Err(refused(format!("{node} is too old to change a person's own file: update it")))
+        }
+        Err(e) => Err(refused(e.message)),
+    }
+}
+
+/// Hand an approved change to a person's own file to the node that holds it, which checks the person's device
+/// signature and the file itself before writing (`own_files.rs` there). None while the node can't be reached (the
+/// next pass tries again, until the proposal lapses).
+async fn own_apply(
+    app: &App,
+    tenant: &str,
+    id: &str,
+    part: &str,
+    text: &str,
+    approval: &str,
+    at: i64,
+) -> anyhow::Result<Option<(&'static str, String)>> {
+    let db = &app.db;
+    let rest = part.strip_prefix(OWN_PREFIX).unwrap_or_default();
+    let (name, node) = rest.rsplit_once('@').unwrap_or((rest, ""));
+    let Some(view) = crate::stepup::view(db, tenant, approval).await? else { return Ok(None) };
+    if view["decisionKey"].as_str().is_none_or(str::is_empty) {
+        let outcome = "approved without an approver device: a change to a person's own file needs their Touch ID or \
+                       Face ID, so nothing was applied"
+            .to_string();
+        return Ok(finish(db, tenant, id, "refused", &outcome).await?.then_some(("refused", outcome)));
+    }
+    let Some(peer) = app.links.peer(tenant, node).await else {
+        if at < now_ms() - LAPSE_MS {
+            let outcome = format!("{node} wasn't connected within 7 days: nothing was applied");
+            return Ok(finish(db, tenant, id, "lapsed", &outcome).await?.then_some(("lapsed", outcome)));
+        }
+        return Ok(None);
+    };
+    let msg = l::OwnFileApply { name: name.into(), text: text.into(), approval: view };
+    let r: Result<Value, RpcError> =
+        peer.request_within(l::method::OWN_FILE_APPLY, &msg, std::time::Duration::from_secs(60)).await;
+    let (state, outcome) = match r {
+        Ok(v) if v["applied"] == true => ("applied", v["outcome"].as_str().unwrap_or("applied").to_string()),
+        Ok(v) => ("stale", v["outcome"].as_str().unwrap_or("the file changed: nothing was written").to_string()),
+        Err(e) if e.code == fleetlayer_protocol::rpc::code::REFUSED => {
+            ("refused", format!("{node} refused it: {}", e.message))
+        }
+        Err(e) => {
+            tracing::warn!(proposal = %id, %node, "applying a change to an own file: {}", e.message);
+            return Ok(None);
+        }
+    };
+    Ok(finish(db, tenant, id, state, &outcome).await?.then_some((state, outcome)))
 }
 
 /// The line that starts the agent's reason in [`detail`]: everything after it on that one line is the agent's.
@@ -529,6 +626,13 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
                 finish(db, &tenant, &id, "lapsed", &outcome).await?.then_some(("lapsed", outcome))
             }
             "pending" => continue,
+            // A person's own file: its node checks that the person's own device signed exactly this change.
+            "approved" if part.starts_with(OWN_PREFIX) => {
+                match own_apply(app, &tenant, &id, &part, &text, &approval, at).await? {
+                    Some(d) => Some(d),
+                    None => continue,
+                }
+            }
             "approved" if !by_admin(app, &tenant, &decided_by).await => {
                 let outcome =
                     format!("approved by {decided_by}, who isn't one of the tenant's admins: nothing was applied");
@@ -690,6 +794,108 @@ mod tests {
         let h = crate::instructions::history(&app.db, "default", 1).await.unwrap();
         assert_eq!(h[0].version, 2);
         assert!(h[0].by.starts_with("person:sam, proposed by planning@server (proposal ip_"), "{}", h[0].by);
+    }
+
+    /// A node holding a person's own file: answers reads with the file, and records what it's asked to apply.
+    #[derive(Default)]
+    struct OwnNode {
+        applied: tokio::sync::Mutex<Vec<Value>>,
+    }
+
+    #[async_trait::async_trait]
+    impl fleetlayer_plugin::Handler for OwnNode {
+        async fn request(&self, _p: &fleetlayer_plugin::Peer, method: &str, v: Value) -> Result<Value, RpcError> {
+            match method {
+                l::method::OWN_FILE_READ if v["name"] == "claude-global" => Ok(json!({"name": "claude-global",
+                    "path": "/home/sam/.claude/CLAUDE.md", "person": "p_sam", "text": "# Rules\nbe kind\n"})),
+                l::method::OWN_FILE_READ => Err(RpcError::refused("laptop has no own instruction file called that")),
+                l::method::OWN_FILE_APPLY => {
+                    self.applied.lock().await.push(v);
+                    Ok(json!({"applied": true, "outcome": "claude-global is changed"}))
+                }
+                m => Err(RpcError::method_not_found(m)),
+            }
+        }
+    }
+
+    struct Nothing;
+    #[async_trait::async_trait]
+    impl fleetlayer_plugin::Handler for Nothing {
+        async fn request(&self, _p: &fleetlayer_plugin::Peer, method: &str, _v: Value) -> Result<Value, RpcError> {
+            Err(RpcError::method_not_found(method))
+        }
+    }
+
+    /// A person's own file (sc-8682): the detail is built from the file as its node read it, exactly as the node will
+    /// rebuild it; only an approver device's approval is handed to the node, which decides; a node that isn't there
+    /// or doesn't grant the file refuses at once.
+    #[tokio::test]
+    async fn a_change_to_a_persons_own_file_goes_to_its_node_with_the_signed_approval() {
+        use fleetlayer_secrets::own_file as of;
+        let app = app(POLICY).await;
+        let (a_tx, a_rx) = tokio::sync::mpsc::channel(16);
+        let (b_tx, b_rx) = tokio::sync::mpsc::channel(16);
+        let node = Arc::new(OwnNode::default());
+        let (control_side, _) = fleetlayer_plugin::connect_frames(a_rx, b_tx, Arc::new(Nothing));
+        let (_node_side, _) = fleetlayer_plugin::connect_frames(b_rx, a_tx, node.clone());
+        app.links
+            .nodes
+            .lock()
+            .await
+            .insert(("default".into(), "laptop".into()), crate::link::NodeConn { peer: control_side, conn: 0 });
+        let new = "# Rules\nbe kind\nbe brief\n";
+        let e = propose(&app, "default", "server", req("planning", "own:claude-global@ghost", new)).await.unwrap_err();
+        assert!(e.message.contains("isn't connected"), "{}", e.message);
+        let e = propose(&app, "default", "server", req("planning", "own:other@laptop", new)).await.unwrap_err();
+        assert!(e.message.contains("no own instruction file"), "{}", e.message);
+        let e = propose(&app, "default", "server", req("planning", "own:claude-global@laptop", "# Rules\nbe kind"))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("already says"), "{}", e.message);
+
+        let v = propose(&app, "default", "server", req("planning", "own:claude-global@laptop", new)).await.unwrap();
+        let ap = v["approval"].as_str().unwrap();
+        let r = sqlx::query("SELECT verb, target, strong, detail FROM approvals WHERE id = ?")
+            .bind(ap)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        let (verb, target, strong, detail): (String, String, i64, String) = (r.get(0), r.get(1), r.get(2), r.get(3));
+        assert_eq!((verb.as_str(), strong), (of::VERB, 1));
+        assert_eq!(target, of::target("claude-global", "laptop", v["proposal"].as_str().unwrap()));
+        let line = of::from_line("planning@server", "p_sam", "claude-global", "/home/sam/.claude/CLAUDE.md", "laptop");
+        let change = of::change("claude-global", "# Rules\nbe kind\n", new.trim_end());
+        assert_eq!(detail, of::detail(&line, "Agents keep pushing to main", &[], &change));
+        assert!(of::proposes(&detail, &line, &change));
+
+        // Approved without an approver device (a passkey, a click): refused here, never sent.
+        approve(&app, &v, "person:sam (passkey)").await;
+        let (st, outcome) = status(&app, v["proposal"].as_str().unwrap()).await;
+        assert_eq!(st, "refused");
+        assert!(outcome.unwrap().contains("Touch ID"));
+        assert!(node.applied.lock().await.is_empty());
+
+        // With a device's signature: handed to the node with the approval as stored, which the node checks.
+        let v = propose(&app, "default", "server", req("planning", "own:claude-global@laptop", new)).await.unwrap();
+        let ap = v["approval"].as_str().unwrap();
+        crate::approvals::decide(&app.db, "default", ap, true, None, "person:sam (approver key Mac, apk_1)")
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE approvals SET decision_key = 'apk_1', decision_sig = 'c2ln' WHERE id = ?")
+            .bind(ap)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        tick(&app).await.unwrap();
+        assert_eq!(status(&app, v["proposal"].as_str().unwrap()).await.0, "applied");
+        let sent = node.applied.lock().await.clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0]["name"].as_str(), sent[0]["text"].as_str()), (Some("claude-global"), Some(new.trim_end())));
+        assert_eq!(
+            (sent[0]["approval"]["decisionKey"].as_str(), sent[0]["approval"]["detail"].as_str()),
+            (Some("apk_1"), Some(detail.as_str()))
+        );
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@ mod mcp_http;
 mod mcp_server;
 mod me;
 mod openbao;
+mod own_files;
 mod pages;
 mod parsers;
 mod plugins;
@@ -149,6 +150,8 @@ pub struct Node {
     pub instructions: bool,
     /// `identity:` and `openbao:` in node.yaml (`openbao.rs`).
     pub workload_identity: Option<config::IdentityConfig>,
+    /// The person's own instruction files this node may change (`own_instructions:` in node.yaml, `own_files.rs`).
+    pub own_instructions: Vec<config::OwnInstructionsConfig>,
     pub openbao: Option<config::OpenBaoConfig>,
 }
 
@@ -203,6 +206,7 @@ impl Node {
             )),
             instructions: true,
             workload_identity: None,
+            own_instructions: vec![],
             openbao: None,
         })
     }
@@ -336,6 +340,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         )),
         instructions: cfg.instructions,
         workload_identity: cfg.identity.clone(),
+        own_instructions: cfg.own_instructions.clone(),
         openbao: {
             if cfg.openbao.is_some() {
                 openbao::harden();

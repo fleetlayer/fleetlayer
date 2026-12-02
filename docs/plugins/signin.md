@@ -477,6 +477,9 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   fails closed when the control plane can't be asked.
 - `GET /workload/jwks`: the keys those tokens are signed with, kept apart from the ID-token keys in `workload/keys/`
   and rotated the same way. Discovery names it as `fleetlayer_workload_jwks_uri`.
+- `GET /workload/approver_keys/<key ID>`: an approver key its person confirmed here (`/stepup/match`), as pinned:
+  `{key, tenant, person, signKey}`, or 404. A node checks an approved change to its person's own instruction file
+  against this, never against the control plane's copy ([Your own file](../guides/agent-instructions.md#your-own-file)).
 
 Tokens are never written to its log.
 

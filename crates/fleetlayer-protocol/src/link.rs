@@ -163,6 +163,13 @@ pub mod method {
     /// Node → control plane: a session proposes the whole new text of one part; an admin approves it with Touch ID,
     /// Face ID or their passkey. `InstructionsPropose` → `{proposal, approval, part, base}`.
     pub const INSTRUCTIONS_PROPOSE: &str = "link/instructions_propose";
+    /// Control plane → node: one of the person's own instruction files this node is granted (`own_instructions:` in
+    /// node.yaml, sc-8682), as it is on disk now. `OwnFileRead` → `OwnFile`.
+    pub const OWN_FILE_READ: &str = "link/own_file_read";
+    /// Control plane → node: apply an approved change to such a file. The node checks the approver's device
+    /// signature itself (keys pinned at its own sign-in service) and that the file is still what the change was made
+    /// from. `OwnFileApply` → `{applied: bool, outcome}`.
+    pub const OWN_FILE_APPLY: &str = "link/own_file_apply";
     /// Node → control plane: ask the person to approve reading OpenBao's ask-each-time items for one run
     /// (`fleetlayer_secrets::workload::Ask`). A strong request (Touch ID, Face ID or passkey), held once → `{approval}`.
     pub const SECRET_ASK: &str = "link/secret_ask";
@@ -1073,6 +1080,38 @@ pub struct Instructions {
     pub version: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+}
+
+/// `link/own_file_read`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnFileRead {
+    pub name: String,
+}
+
+/// A person's own instruction file as the node that holds it read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnFile {
+    pub name: String,
+    /// The file's path on the node, as the person is shown it.
+    pub path: String,
+    /// Whose file it is (their person ID): only their approval applies a change.
+    pub person: String,
+    /// The whole text (empty when the file doesn't exist yet).
+    pub text: String,
+}
+
+/// `link/own_file_apply`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnFileApply {
+    pub name: String,
+    /// The proposed text, whole.
+    pub text: String,
+    /// The approval as the control plane holds it (`id, from, verb, to, status, holdMs, createdAt, detail,
+    /// decisionKey, decisionSig`): the node trusts none of it until the device's signature over it checks out.
+    pub approval: serde_json::Value,
 }
 
 /// `link/instructions_propose`

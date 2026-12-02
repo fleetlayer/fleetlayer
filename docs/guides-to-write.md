@@ -1847,3 +1847,9 @@ managers, machines that sleep.
   across them by a control plane that minted a matching request. Adding the tenant to the signed bytes isn't enough if
   the device copies it from the request: it must come from what the device saved when it paired, with the request's
   claim only compared. Keys paired before that save it once on first use. Lives in docs/approvals.md.
+- **Letting a remote agent edit a person's own instructions file without trusting the server in between.** A VM agent
+  can't reach the laptop's global CLAUDE.md; routing changes through the control plane would let a compromised one
+  write it. The node that holds the file applies a change only when the person's own device signed exactly that diff
+  (checked against keys pinned at their sign-in service, fetched by the node itself) against the file as it is on
+  disk; per-file opt-in in node.yaml, backups before every write, and the per-machine file never touched. Lives in
+  docs/guides/agent-instructions.md ("Your own file").

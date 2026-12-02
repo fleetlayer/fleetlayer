@@ -629,6 +629,12 @@ A newer proposal of yours for the same part replaces your older one; ten a day a
 (the policy says so, you're subscribed to or watch a channel's events, or an event started you), you can't propose
 unless a person has allowed it: the refusal says why; tell your person what you'd change instead.
 
+A person's own global instructions (their `~/.claude/CLAUDE.md` on a machine) change the same way, only where they've
+granted it in that machine's node.yaml: `fleetlayer instructions propose --own <name>@<node> --file new.md --why "…"`,
+with the file's whole new text. Its owner approves with their own Touch ID or Face ID; the refusal says when there's no
+such grant (then tell your person what you'd change, and never ask them to grant it). `CLAUDE.this-machine.md` is never
+changed this way.
+
 ## When `fleetlayer` doesn't answer
 
 "can't reach the node" means the node isn't running on this machine: tell your person (`fleetlayer status` shows it

@@ -411,6 +411,8 @@ impl Handler for FromControl {
                 answer(&crate::transcripts::search_here(&self.node, &r.query).await?)
             }
             l::method::INSTRUCTIONS => crate::instructions::serve(&self.node, params(p)?).await,
+            l::method::OWN_FILE_READ => crate::own_files::serve_read(&self.node, params(p)?),
+            l::method::OWN_FILE_APPLY => crate::own_files::serve_apply(&self.node, params(p)?).await,
             l::method::CATCHUP => {
                 self.node.ask_observer(ext::method::SUMMARY_CATCHUP, &p, Duration::from_secs(480)).await
             }

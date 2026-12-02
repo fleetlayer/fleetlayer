@@ -34,7 +34,7 @@ pub fn key_path(node: &Node) -> PathBuf {
 /// through an approval.
 pub const DEFAULT_ASK_MOUNT: &str = "secret-ask";
 
-fn client() -> Result<reqwest::Client, String> {
+pub(crate) fn client() -> Result<reqwest::Client, String> {
     // No redirects: a token goes only to the address configured.
     reqwest::Client::builder()
         .timeout(TIMEOUT)
@@ -66,7 +66,7 @@ async fn json_of(resp: reqwest::Response) -> Value {
     v
 }
 
-fn issuer(node: &Node) -> Result<String, String> {
+pub(crate) fn issuer(node: &Node) -> Result<String, String> {
     let i = node.workload_identity.as_ref().map(|i| i.issuer.trim_end_matches('/').to_string()).ok_or_else(|| {
         "this node has no identity issuer: add `identity: {issuer: https://<your sign-in service>}` to node.yaml"
             .to_string()

@@ -399,6 +399,23 @@ fn valid_node(n: &str) -> bool {
         && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
 }
 
+/// `GET /workload/approver_keys/<key>`: an approver key its person confirmed here (`/stepup/match`), as pinned:
+/// `{key, tenant, person, signKey}`, or 404. A node checks a change to its person's own instruction file against this,
+/// never against the control plane's copy (sc-8682). Public keys only; the IDs are random.
+pub async fn approver_key(
+    State(app): State<Arc<App>>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> Response {
+    let Some(w) = app.workload.as_ref() else { return off() };
+    let pinned = w.approvers.lock().await.get(&key).cloned();
+    match pinned {
+        Some(p) => {
+            Json(json!({"key": key, "tenant": p.tenant, "person": p.person, "signKey": p.sign_key})).into_response()
+        }
+        None => (StatusCode::NOT_FOUND, "no approver key by that ID is pinned here").into_response(),
+    }
+}
+
 fn off() -> Response {
     bad(StatusCode::NOT_FOUND, "workload tokens aren't set up on this sign-in service")
 }

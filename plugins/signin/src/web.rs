@@ -429,6 +429,7 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/passkey/register/finish", post(register_finish))
         .route("/api/check", post(api_check))
         .route("/workload/jwks", get(crate::workload::jwks))
+        .route("/workload/approver_keys/{key}", get(crate::workload::approver_key))
         .route("/workload/enrol", post(crate::workload::enrol))
         .route("/workload/confirm", get(crate::workload::confirm_page).post(crate::workload::confirm))
         .route("/workload/token", post(crate::workload::token))

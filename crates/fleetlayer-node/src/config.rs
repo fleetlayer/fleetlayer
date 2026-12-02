@@ -102,6 +102,22 @@ pub struct NodeConfig {
     /// OpenBao, for `bao://` references in `fleetlayer secrets run` (`crate::openbao`). Needs `identity`.
     #[serde(default)]
     pub openbao: Option<OpenBaoConfig>,
+    /// The person's own instruction files an approved proposal may change (`crate::own_files`, sc-8682): none unless
+    /// the person lists one here. Needs `identity` (where their approver devices are pinned).
+    #[serde(default)]
+    pub own_instructions: Vec<OwnInstructionsConfig>,
+}
+
+/// One of the person's own instruction files, granted on this node (`own_instructions:`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnInstructionsConfig {
+    /// How proposals name it: `<name>@<this node>`. Letters, digits, `-` and `_`.
+    pub name: String,
+    /// The file (`~/.claude/CLAUDE.md`).
+    pub path: String,
+    /// Whose file it is: their person ID. Only their approval, signed by their own device, changes it.
+    pub person: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

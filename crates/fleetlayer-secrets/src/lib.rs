@@ -8,6 +8,7 @@
 //! - [`pin`]: which node a plugin takes a secret bundle from, so no other node can send one of the same name.
 //! - [`write`]: files written mode 0600 in one rename, and never over a file a person made.
 
+pub mod own_file;
 pub mod pin;
 pub mod registry;
 pub mod scrub;

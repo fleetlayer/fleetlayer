@@ -2332,6 +2332,17 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     assert!(w.pin_approver("key1", "t_acme", "p_a", "AAAA").await.is_err());
     assert!(w.can_pin_approver("key1", "t_acme", "AAAA").await.is_err());
     assert!(w.can_pin_approver("key1", "t_acme", &b64(&public)).await.is_ok());
+    // What a node checks a change to its person's own file against (sc-8682): the pinned key, or nothing.
+    let pinned = call(&app, "GET", "/workload/approver_keys/key1", None, None, "").await;
+    assert_eq!(pinned.status, StatusCode::OK, "{}", pinned.text);
+    assert_eq!(
+        (pinned.body["tenant"].as_str(), pinned.body["person"].as_str(), pinned.body["signKey"].as_str()),
+        (Some("t_acme"), Some("p_a"), Some(b64(&public).as_str()))
+    );
+    assert_eq!(
+        call(&app, "GET", "/workload/approver_keys/key_none", None, None, "").await.status,
+        StatusCode::NOT_FOUND
+    );
     let r = token("ap_ask_dev", test_ask()).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let claims: Value = serde_json::from_slice(

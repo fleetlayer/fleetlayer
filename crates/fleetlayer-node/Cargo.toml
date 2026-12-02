@@ -46,6 +46,7 @@ rusqlite = { version = "0.42", features = ["bundled"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3.27.0"
 axum = "0.8.9"
+ring = "0.17"
 
 [lints]
 workspace = true

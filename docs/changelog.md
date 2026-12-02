@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Agents can propose changes to your own CLAUDE.md, where you allow it.** With an `own_instructions` grant in a
+  machine's node.yaml (off unless you add it), an agent anywhere proposes your global `~/.claude/CLAUDE.md`'s new text;
+  you see the diff and approve with Touch ID or Face ID, and that machine writes it only after checking your device's
+  signature itself, against the file as it is, keeping the old text. `CLAUDE.this-machine.md` is never touched.
+  ([guide](guides/agent-instructions.md#your-own-file))
 - **An approval names its fleet.** What the phone and Mac apps sign to decide a request now includes the fleet's tenant
   and its sign-in service (v2), from what the device saved when you set it up, and the app shows the fleet's name and
   refuses a request from another fleet. A device set up earlier saves its fleet the next time it connects. The

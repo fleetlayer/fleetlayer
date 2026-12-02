@@ -107,6 +107,45 @@ fleetlayer-control instructions proposers remove 'inbox@mail-agent'
 
 Their proposals still carry the outside-data banner.
 
+### Your own file
+
+Agents can also propose changes to your own global `~/.claude/CLAUDE.md` on a machine, which an agent on another
+machine can't otherwise reach. **It's off unless you add the grant yourself**, in that machine's node.yaml; no
+command, page or agent can add one:
+
+```yaml
+identity: {issuer: https://signin.example.com}   # your sign-in service, where your approver devices are confirmed
+own_instructions:
+  - name: claude-global
+    path: ~/.claude/CLAUDE.md
+    person: <your person ID>                     # fleetlayer-control person list
+```
+
+An agent proposes the whole new text with `fleetlayer instructions propose --own claude-global@<node> --file new.md
+--why "…"`. The request shows who proposed it, the file and machine, the agent's reason labelled as its own, the diff
+from the file as it is on disk, and the new text in full. Approve it with Touch ID or Face ID on your Mac or phone: a
+passkey or a click doesn't apply it.
+
+The machine that holds the file trusts nobody else's word for that approval. Before writing it checks:
+
+- your device signed it, with a key your sign-in service pinned for you (which it asks itself, at `identity.issuer`);
+- what you signed is exactly the change it's about to make, against the file as it is now (otherwise the proposal is
+  stale: nothing is written, and the agent proposes again);
+- the approval hasn't been used before.
+
+Then it keeps the file as it was in `~/.local/state/fleetlayer/own-files/<name>/` (the last 20) and writes the new
+text in one rename, keeping the file's permissions. `fleetlayer instructions restore claude-global` on that machine
+puts the newest kept copy back (`--from <copy>` for an older one).
+
+What's never changed this way, whatever node.yaml says: `CLAUDE.this-machine.md` (or any `*.this-machine.md`),
+Fleetlayer's own `fleetlayer.md`, any file but Claude Code's `CLAUDE.md` for now, anything outside the home folder, and
+a file reached through a symbolic link. Approving needs an approver device, which today only a fleet's admins enrol.
+
+**If you sync `~/.claude` between machines**, grant the file on one machine only, the one whose copy you treat as the
+original: a change written there reaches the others through the sync, and two machines writing it would make sync
+conflicts. Agents on the machine itself run as you and can edit the file directly anyway; this is for agents
+elsewhere.
+
 **With file sync instead.** If you'd rather keep the shared instructions in a folder you edit by hand, sealed so the
 control plane can't read them, publish them with file sync ([Keep notes, skills and instructions the same on every
 machine](sync.md#2-skills-and-instructions-one-way-from-one-source)) and import them yourself, as section 1 shows.
