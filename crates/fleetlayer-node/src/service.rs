@@ -64,6 +64,11 @@ fn service_file(home: &Path) -> PathBuf {
     }
 }
 
+/// The node runs as a service here (`install` wrote its file).
+pub fn installed(home: &Path) -> bool {
+    service_file(home).exists()
+}
+
 fn run(cmd: &mut Command) -> anyhow::Result<()> {
     let out = cmd.output()?;
     if !out.status.success() {
@@ -79,7 +84,7 @@ fn uid() -> String {
 /// The path the service should run: the `fleetlayer-node` on PATH (a symlink an upgrade repoints, such as
 /// `~/.local/bin/fleetlayer-node`) when it is this binary, so an upgrade that swaps symlinks reaches the service; else
 /// this binary's own path.
-fn stable_bin() -> anyhow::Result<PathBuf> {
+pub(crate) fn stable_bin() -> anyhow::Result<PathBuf> {
     let me = std::env::current_exe()?.canonicalize()?;
     let path = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path) {

@@ -377,7 +377,12 @@ struct Focus {
 impl Focus {
     fn new(key: String) -> (Arc<Self>, tokio::sync::mpsc::Sender<Value>) {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
-        (Arc::new(Self { key, made: Default::default(), replies: tokio::sync::Mutex::new(rx) }), tx)
+        // Markers count once, upwards, per bridge: numbered from the clock, so a node that takes over a server the
+        // keeper kept (after a restart) goes on above what the bridge has seen.
+        let made = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros() as u64);
+        (Arc::new(Self { key, made: std::sync::atomic::AtomicU64::new(made), replies: tokio::sync::Mutex::new(rx) }), tx)
     }
 
     /// Have the opener start the bridge for this connection: this binary, a key of the connection's own, and a log.
@@ -401,16 +406,22 @@ impl Focus {
         env.entry(LOG_ENV.into()).or_insert_with(|| log.display().to_string());
         // Where the bridge says the extension connected through it: how the node tells a connection that went
         // around the bridge (the opener couldn't run it) from one that's working.
+        let b = Self::bridged(node, tool, key);
+        let _ = std::fs::remove_file(&b.ready);
+        let _ = std::fs::remove_file(&b.notes);
+        env.insert(READY_ENV.into(), b.ready.display().to_string());
+        env.insert(EVENTS_ENV.into(), b.notes.display().to_string());
+        Some(b)
+    }
+
+    /// A bridge's files, from its key: the same for a node that takes its server over from the keeper.
+    fn bridged(node: &Node, tool: &str, key: String) -> Bridged {
         let dir = node.home.join(".local/state/fleetlayer/tools");
         let name = crate::browser_bridge::marker(&key, 0, "ready");
         let id = &name[name.len().saturating_sub(14)..name.len() - 6];
         let ready = dir.join(format!("{tool}.bridge-{id}.ready"));
         let notes = dir.join(format!("{tool}.bridge-{id}.events"));
-        let _ = std::fs::remove_file(&ready);
-        let _ = std::fs::remove_file(&notes);
-        env.insert(READY_ENV.into(), ready.display().to_string());
-        env.insert(EVENTS_ENV.into(), notes.display().to_string());
-        Some(Bridged { key, ready, notes })
+        Bridged { key, ready, notes }
     }
 
     fn definition() -> Value {
@@ -716,6 +727,8 @@ impl Connections {
 
     /// Tell every connection to clean up and close, and wait up to `within` for them; answers how many were left.
     pub async fn close_all(&self, within: Duration) -> usize {
+        // The servers the keeper runs stay for the next node: nothing cleans up after their callers now.
+        crate::keeper::set_leaving();
         self.closing.send_replace(true);
         let deadline = tokio::time::Instant::now() + within;
         loop {
@@ -1622,6 +1635,14 @@ struct Attach {
     done: tokio::sync::oneshot::Receiver<Parting>,
 }
 
+/// The tool keeper's ID for a server it runs, once it has started (a lazy start waits for the first tool call).
+type KeptBy = Arc<std::sync::Mutex<Option<u64>>>;
+
+/// The node is leaving and the keeper runs this server: it stays as it is for the next node, uncleaned.
+fn left_to_keeper(kept: &Option<KeptBy>) -> bool {
+    crate::keeper::leaving() && kept.as_ref().is_some_and(|k| k.lock().unwrap_or_else(|e| e.into_inner()).is_some())
+}
+
 /// A kept server's ID, for [`Connections::unpark`].
 fn next_kept_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -1629,12 +1650,15 @@ fn next_kept_id() -> u64 {
 }
 
 /// Put a hold between a stdio server and the connection's pipe: the pipe's ends for `mcp_pipe`, and its `Park`.
+#[allow(clippy::too_many_arguments)]
 fn hold<R, W>(
     node: Arc<Node>,
     config: ToolConfig,
     caller: String,
     proc_out: R,
     proc_in: W,
+    kept: Option<KeptBy>,
+    init: Option<Value>,
 ) -> (tokio::io::ReadHalf<tokio::io::DuplexStream>, tokio::io::WriteHalf<tokio::io::DuplexStream>, Park)
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -1642,7 +1666,7 @@ where
 {
     let (pipe, side) = tokio::io::duplex(1 << 16);
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(run_hold(node, config, caller, proc_out, proc_in, side, done_rx));
+    tokio::spawn(run_hold(node, config, caller, proc_out, proc_in, side, done_rx, kept, init));
     let (r, w) = tokio::io::split(pipe);
     (r, w, Park { done: done_tx, resumed: None })
 }
@@ -1655,6 +1679,7 @@ fn is_close_reply(line: &str) -> Option<Value> {
     v["id"].as_str().is_some_and(|id| id.starts_with("fleetlayer-close-")).then_some(v)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_hold<R, W>(
     node: Arc<Node>,
     config: ToolConfig,
@@ -1663,6 +1688,8 @@ async fn run_hold<R, W>(
     mut proc_in: W,
     first: tokio::io::DuplexStream,
     first_done: tokio::sync::oneshot::Receiver<Parting>,
+    kept: Option<KeptBy>,
+    init: Option<Value>,
 ) where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -1670,7 +1697,7 @@ async fn run_hold<R, W>(
     let tool = config.name.clone();
     let mut out = BufReader::new(proc_out).lines();
     // What the server answered the first `initialize`: a connection that takes it over gets the same answer.
-    let mut init_answer: Option<Value> = None;
+    let mut init_answer: Option<Value> = init;
     let mut next = Some((first, first_done, false));
     let mut bridged: Option<Bridged> = None;
     while let Some((conn, done, reattached)) = next.take() {
@@ -1784,6 +1811,11 @@ async fn run_hold<R, W>(
                     taken = true;
                 }
                 () = keep.stopping(), if !taken => {
+                    if left_to_keeper(&kept) {
+                        node.tool_connections.unpark(&tool, &caller, id);
+                        tracing::info!(tool = %tool, caller = %caller, "the node is stopping: the keeper keeps the server");
+                        return;
+                    }
                     if node.tool_connections.unpark(&tool, &caller, id) {
                         break None;
                     }
@@ -1798,7 +1830,7 @@ async fn run_hold<R, W>(
             continue;
         }
         // Nobody came back: clean up after the caller, reading the replies from the server.
-        if used && !config.on_close.is_empty() {
+        if used && !config.on_close.is_empty() && !left_to_keeper(&kept) {
             let (close_tx, mut close_rx) = tokio::sync::mpsc::channel::<Value>(8);
             let mut seq = seq;
             let pump = async {
@@ -1825,11 +1857,68 @@ async fn run_hold<R, W>(
         drop(keep);
         break;
     }
+    if left_to_keeper(&kept) {
+        return;
+    }
     if let Some(b) = bridged {
         let _ = std::fs::remove_file(&b.ready);
         let _ = std::fs::remove_file(&b.notes);
     }
     let _ = proc_in.shutdown().await;
+    // A server the keeper runs that this node took over at its start isn't behind `lazy`: stopped here.
+    let id = kept.and_then(|k| *k.lock().unwrap_or_else(|e| e.into_inner()));
+    if let Some(id) = id
+        && let Err(e) = crate::keeper::stop(&node.home, id).await
+    {
+        tracing::warn!(tool = %tool, "stopping the server the keeper ran: {e}");
+    }
+}
+
+/// At the node's start: take back the servers the tool keeper kept through the restart, each for the caller it was
+/// started for, as if that caller's connection had just ended (`reattach_secs`): the caller's next connection takes it
+/// over, tabs and all, and nobody coming back in time cleans up after it and stops it, as before. A server for a tool
+/// this node no longer shares that way, or for a caller it no longer allows, is stopped.
+pub async fn adopt(node: Arc<Node>) {
+    if !crate::keeper::wanted() {
+        return;
+    }
+    let held = match crate::keeper::list(&node.home).await {
+        Ok(h) => h,
+        Err(e) => {
+            if node.tools.iter().any(|t| t.reattach_secs > 0 && t.url.is_none()) {
+                crate::keeper::unreachable(&node.home, &e);
+            }
+            return;
+        }
+    };
+    for h in held.into_iter().filter(|h| !h.attached) {
+        let tool = node.tools.iter().find(|t| t.name == h.tool && t.reattach_secs > 0 && t.url.is_none()).cloned();
+        let Some(tool) = tool.filter(|t| allowed(t, &h.caller)) else {
+            tracing::info!(tool = %h.tool, caller = %h.caller, "the keeper kept a server this node doesn't share for that caller now: stopping it");
+            let _ = crate::keeper::stop(&node.home, h.id).await;
+            continue;
+        };
+        let p = match crate::keeper::attach(&node.home, h.id).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(tool = %tool.name, caller = %h.caller, "taking a kept server back: {e}");
+                continue;
+            }
+        };
+        let bridged = h.meta["focusKey"].as_str().map(|k| Focus::bridged(&node, &tool.name, k.to_string()));
+        // What the server answered `initialize`, for the caller's next connection: the lazy start's cache has it.
+        let cache = node.home.join(".local/state/fleetlayer/tools").join(format!("{}.mcp-cache.json", tool.name));
+        let init = std::fs::read(&cache)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<crate::lazy::Cache>(&b).ok())
+            .and_then(|c| c.answers.into_iter().find(|(k, _)| k.starts_with("initialize ")).map(|(_, a)| a))
+            .and_then(|a| a.get("result").cloned());
+        let kept_by: KeptBy = Arc::new(std::sync::Mutex::new(Some(h.id)));
+        let (r, w, park) = hold(node.clone(), tool.clone(), h.caller.clone(), p.out, p.input, Some(kept_by), init);
+        drop((r, w));
+        let _ = park.done.send(Parting::Park(Resumed { used: true, seq: 0, focus: None, bridged }));
+        tracing::info!(tool = %tool.name, caller = %h.caller, pid = h.pid, "took back a server the keeper kept through the restart");
+    }
 }
 
 // ---------------------------------------------------------------- serving a tool this node shares
@@ -1944,9 +2033,19 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
     let key = crate::lazy::key(&tool.command, &tool.args, &tool.env, &cwd);
     let cache_path = node.home.join(".local/state/fleetlayer/tools").join(format!("{}.mcp-cache.json", tool.name));
     let cache = if tool.lazy { crate::lazy::load(&cache_path, &key) } else { None };
-    let spawn = crate::lazy::Spawn { tool: tool.name.clone(), command: tool.command.clone(), args, env, cwd };
+    // A server kept for its caller runs in the tool keeper, so a node restart doesn't end it (and its tabs).
+    let kept_by: Option<KeptBy> = (tool.reattach_secs > 0 && crate::keeper::wanted()).then(Default::default);
+    let kept = kept_by.as_ref().map(|id| crate::lazy::KeepSpec {
+        home: node.home.clone(),
+        caller: req.caller.clone(),
+        keep_secs: tool.reattach_secs,
+        meta: serde_json::json!({"focusKey": focus.as_ref().map(|b| b.key.clone())}),
+        id: id.clone(),
+    });
+    let spawn = crate::lazy::Spawn { tool: tool.name.clone(), command: tool.command.clone(), args, env, cwd, kept };
     let started = cache.is_none();
     let (stdout, stdin) = crate::lazy::serve(spawn, cache, cache_path, key)
+        .await
         .map_err(|e| RpcError::refused(format!("starting {}: {e}", tool.command)))?;
     let ws = connect_stream(&node, &req.stream_id, "serve").await.map_err(|e| RpcError::refused(e.to_string()))?;
     tracing::info!(tool = %tool.name, caller = %req.caller, session = %name, stream = %&req.stream_id[..8], started,
@@ -1955,7 +2054,7 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
     let conn = node.tool_connections.open(&tool.name, &caller);
     tokio::spawn(async move {
         if tool.reattach_secs > 0 {
-            let (r, w, park) = hold(node.clone(), tool.clone(), caller.clone(), stdout, stdin);
+            let (r, w, park) = hold(node.clone(), tool.clone(), caller.clone(), stdout, stdin, kept_by, None);
             mcp_pipe(r, w, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn, focus, Some(park)).await;
         } else {
             mcp_pipe(stdout, stdin, ws, tool.clone(), node.clone(), caller.clone(), stream_id, conn, focus, None).await;
@@ -2516,7 +2615,7 @@ mod liveness_tests {
             r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
 
         // The first connection initializes and uses the browser, then its link drops.
-        let (r, w, park) = hold(node.clone(), config.clone(), caller.clone(), stdout, stdin);
+        let (r, w, park) = hold(node.clone(), config.clone(), caller.clone(), stdout, stdin, None, None);
         let (ws, mut client) = connect().await;
         let conn = node.tool_connections.open("browser", &caller);
         let first = tokio::spawn(mcp_pipe(
@@ -2589,6 +2688,129 @@ mod liveness_tests {
         let seen = std::fs::read_to_string(&log).unwrap();
         assert_eq!(seen.matches("fleetlayer-close-").count(), 1, "cleaned up once nobody came back: {seen}");
         assert!(node.tool_connections.take_parked("browser", &caller).is_none());
+    }
+
+    /// The tool keeper runs a server; the node using it goes away (a deploy's restart) with no stop; a new node takes
+    /// the server back at its start, for the caller it was started for, and the caller's next connection carries on in
+    /// the same process (one `initialize`, answered from the cache; the same focus key's bridge files). Nobody coming
+    /// back in time: cleaned up and stopped in the keeper too (sc-8944).
+    #[tokio::test]
+    async fn a_restarted_node_takes_back_the_server_the_keeper_kept() {
+        crate::test_watchdog::watch();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let h = home.clone();
+        let keeper = tokio::spawn(async move { crate::keeper::run(&h).await });
+        for _ in 0..100 {
+            if crate::keeper::hello(&home).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let log = home.join("server.log");
+        std::fs::write(&log, "").unwrap();
+        let caller = "ci@agents".to_string();
+        let req = crate::keeper::SpawnRequest {
+            tool: "browser".into(),
+            caller: caller.clone(),
+            command: "sh".into(),
+            args: vec!["-c".into(), FAKE_SERVER.into()],
+            env: HashMap::from([("LOG".to_string(), log.display().to_string()), ("FOCUS".to_string(), "pending".to_string())]),
+            cwd: home.clone(),
+            keep_secs: 60,
+            meta: serde_json::json!({"focusKey": "k-1"}),
+        };
+        // The first node's life: it initializes and uses the server, then goes away without a word.
+        let mut p = crate::keeper::spawn_server(&home, &req).await.unwrap();
+        let pid = p.pid;
+        p.input.write_all(format!("{}\n", r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).as_bytes()).await.unwrap();
+        let mut out = BufReader::new(&mut p.out).lines();
+        let init = out.next_line().await.unwrap().unwrap();
+        std::fs::create_dir_all(home.join(".local/state/fleetlayer/tools")).unwrap();
+        let init: Value = serde_json::from_str(&init).unwrap();
+        let cache = crate::lazy::Cache {
+            key: "k".into(),
+            answers: std::collections::BTreeMap::from([(
+                "initialize 2025-06-18".to_string(),
+                serde_json::json!({"result": init["result"]}),
+            )]),
+        };
+        std::fs::write(
+            home.join(".local/state/fleetlayer/tools/browser.mcp-cache.json"),
+            serde_json::to_vec(&cache).unwrap(),
+        )
+        .unwrap();
+        drop(out);
+        drop(p);
+
+        // The next node takes it back at its start.
+        let config: ToolConfig = serde_json::from_value(serde_json::json!({
+            "name": "browser", "command": "sh", "reattach_secs": 2, "allow": ["*@agents"],
+            "on_close": [{"name": "browser_tabs", "arguments": {"action": "close", "index": 0}, "repeat": 50}],
+        }))
+        .unwrap();
+        for _ in 0..100 {
+            if crate::keeper::list(&home).await.unwrap().iter().all(|h| !h.attached) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let node = Node::for_test_tools(&home, vec![], vec![config.clone()]);
+        adopt(node.clone()).await;
+        let mut kept = None;
+        for _ in 0..100 {
+            kept = node.tool_connections.take_parked("browser", &caller);
+            if kept.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let kept = kept.expect("taken back for the same caller");
+        assert_eq!(kept.resumed.bridged.as_ref().map(|b| b.key.as_str()), Some("k-1"), "the same focus key");
+        let (pipe, side) = duplex(1 << 16);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        kept.attach.send(Attach { side, done: done_rx }).await.unwrap();
+        let (r, w) = tokio::io::split(pipe);
+        let (near, far) = duplex(1 << 16);
+        let ws = WebSocketStream::from_raw_socket(near, Role::Server, None).await;
+        let mut client = WebSocketStream::from_raw_socket(far, Role::Client, None).await;
+        let conn = node.tool_connections.open("browser", &caller);
+        let park = Park { done: done_tx, resumed: Some(kept.resumed) };
+        let pipe_task =
+            tokio::spawn(mcp_pipe(r, w, ws, config.clone(), node.clone(), caller.clone(), "u".repeat(8), conn, None, Some(park)));
+        let send = |line: String| Message::Binary(format!("{line}\n").into_bytes().into());
+        async fn reply(c: &mut WebSocketStream<tokio::io::DuplexStream>) -> Value {
+            loop {
+                let m = tokio::time::timeout(Duration::from_secs(10), c.next()).await.unwrap().unwrap().unwrap();
+                if let Message::Binary(b) = m
+                    && !b.is_empty()
+                {
+                    return serde_json::from_slice(&b).unwrap();
+                }
+            }
+        }
+        client.send(send(r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.into())).await.unwrap();
+        let again = reply(&mut client).await;
+        assert_eq!((again["id"].as_i64(), again["result"]["serverInfo"]["name"].as_str()), (Some(7), Some("fake")));
+        client.send(send(NAVIGATE.into())).await.unwrap();
+        assert_eq!(reply(&mut client).await["id"], 2);
+        let seen = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(seen.matches(r#""method":"initialize""#).count(), 1, "initialized once: {seen}");
+        let held = crate::keeper::list(&home).await.unwrap();
+        assert_eq!((held.len(), held[0].pid), (1, pid), "the same process");
+
+        // It leaves for good: cleaned up, and stopped in the keeper.
+        client.send(Message::Binary(Vec::new().into())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), pipe_task).await.unwrap().unwrap();
+        for _ in 0..100 {
+            if crate::keeper::list(&home).await.unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(crate::keeper::list(&home).await.unwrap().is_empty(), "stopped in the keeper");
+        assert_eq!(std::fs::read_to_string(&log).unwrap().matches("fleetlayer-close-").count(), 1, "cleaned up");
+        keeper.abort();
     }
 
     const LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;

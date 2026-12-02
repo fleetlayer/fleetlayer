@@ -157,6 +157,12 @@ didn't link it. When the new node starts from the installer's folder, it links a
 no link in `~/.local/bin` yet. It never replaces a file or link that's already there, so a link you pointed elsewhere
 stays yours. A node installed some other way doesn't do this: add the new binary to whatever put the others on PATH.
 
+**The tool keeper.** When the node shares a tool whose servers it keeps for their callers (`reattach_secs`, the
+shared browser), `install`, and the node each time it starts, also set up a second small service,
+`fleetlayer-node keeper` (`dev.fleetlayer.keeper` on a Mac, `fleetlayer-keeper.service` on Linux). It runs those
+servers so the node's own restarts don't end them, and is removed when no tool needs it. It's never restarted from
+the node: it moves to a new version by itself when it holds no server.
+
 ## 6. Monitor it
 
 A service manager restarts a node that crashes. It doesn't notice a node that's running but has lost its link, or

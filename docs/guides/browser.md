@@ -106,11 +106,11 @@ What each line is for:
   turn it off. The node refuses it and leaves it out of the tool list even when you don't write this (since the
   release with approvals), so the line is a reminder rather than the only guard.
 - **`on_close`:** in extension mode, closing the browser only disconnects and leaves the tabs open in a grey group.
-  This closes the session's tabs one at a time once it has gone for good (below), and when the node itself stops (an
-  upgrade, a restart) for a session idle for 10 minutes; a session that was working then keeps its tabs, so a form it
-  was filling in isn't lost.
+  This closes the session's tabs one at a time once it has gone for good (below). A node that stops (an upgrade, a
+  restart) leaves them alone: the tool keeper keeps the browser's server for the next node (below).
 - **`reattach_secs`** (default 600): a session's connection that ends because a link dropped (either machine's node
-  or the control plane restarting, a rollout) gets its server back if it reconnects within that time: the same tabs,
+  or the control plane restarting, a rollout, the laptop's own node restarting) gets its server back if it reconnects
+  within that time: the same tabs,
   in the same tab group, with whatever it was doing in them. Only after that does `on_close` run. `0` cleans up the
   moment a connection ends, as before. It runs only for a session that made a tool call: Playwright MCP
   connects to Chrome, and opens a tab, at its first call of any kind, so a cleanup call for a session that never used
@@ -352,9 +352,21 @@ has the setup), or serve the preview under a name that isn't one of the fleet's 
 
 Each session's tabs live in a tab group named after it, and close when the session calls `browser_close`, ten minutes
 (`reattach_secs`) after its connection ended for good, or when the laptop's node stops while the session is idle. A
-rollout or a restart of the control plane or the agent's node doesn't close them: the session comes back to the same
-tabs when its link does. The laptop's own node restarting leaves a working session's tabs open in a grey group, since
-that session can't reach them again. A session that comes back within the time is matched by its name
+rollout or a restart of the control plane or of either node doesn't close them: the session comes back to the same
+tabs when its link does.
+
+**The tool keeper.** The browser's server (Playwright MCP, and the bridge it starts) runs in the tool keeper, a small
+service of the laptop's own (`fleetlayer-node keeper`, a LaunchAgent or a systemd user service, set up by
+`fleetlayer-node install` and by the node for any tool with `reattach_secs`). A node restart (every update) leaves it
+running, and the restarted node takes each server back for the session it was started for, with the same tabs and
+the same focus key. The call that was running when the node went gets an error ("went away during this call"); the
+next one works in the same tabs. The keeper is only a pipe, run as the node's own user: the node still decides who may
+use the browser and checks every call. It holds a server's environment, the `env_files` contents included, in
+memory only, writes nothing to disk, and drops what a server prints while no node has it. It moves to a new version
+by itself once it holds no server, and the node's health turns red while it can't be reached
+(`FLEETLAYER_KEEPER=off` in the node's environment runs servers in the node again, as before).
+
+A session that comes back within the time is matched by its name
 (`<tab>@<node>`), like its tab group, so a new session in the same tab takes the old one's tabs over. A grey group is one whose session left without closing it: the
 extension greys a group when its connection ends and never closes tabs itself. You can close grey groups by
 hand (right-click the group, **Close group**); no session can reach them any more. A tab that Chrome took away from

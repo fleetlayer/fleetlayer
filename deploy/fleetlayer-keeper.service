@@ -1,0 +1,16 @@
+# Fleetlayer's tool keeper as a systemd user service: it runs the shared tools' servers the node keeps for their callers
+# (the shared browser), so a node restart doesn't end them. The node writes this to
+# ~/.config/systemd/user/fleetlayer-keeper.service and enables it when a tool keeps its servers, and removes it when
+# none does. To keep it running while you're logged out: loginctl enable-linger "$USER".
+[Unit]
+Description=Fleetlayer tool keeper (shared tools kept through node restarts)
+
+[Service]
+ExecStart={{BIN}} keeper
+# The servers it starts are found on the PATH the node had.
+Environment=PATH={{PATH}}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

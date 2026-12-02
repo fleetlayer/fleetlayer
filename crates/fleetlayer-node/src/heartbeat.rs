@@ -47,6 +47,7 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(node.registry.duplicate_problems());
     // A clean-up of the pictures people sent that failed (`inbox.rs`).
     problems.extend(crate::inbox::problems());
+    problems.extend(crate::keeper::problem());
     // The transcript index failing, stuck behind the transcripts, or grown past its size (`index.rs`).
     problems.extend(node.transcript_index.problems());
     // A shared browser whose last connection, in the past hour, went around Fleetlayer's bridge.

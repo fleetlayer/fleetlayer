@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 
 /// How long a started server has to answer the replayed `initialize` and the node's own `tools/list`.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -32,10 +32,85 @@ pub struct Spawn {
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
     pub cwd: PathBuf,
+    /// Started by the tool keeper (`keeper.rs`), so it outlives the node: for a server kept for its caller.
+    pub kept: Option<KeepSpec>,
+}
+
+/// A server the tool keeper runs: for whom, how long it keeps it with no node, and what it remembers for a restarted
+/// node. `id` is filled in once it has started (its start may wait for the caller's first tool call).
+pub struct KeepSpec {
+    pub home: PathBuf,
+    pub caller: String,
+    pub keep_secs: u64,
+    pub meta: Value,
+    pub id: Arc<Mutex<Option<u64>>>,
+}
+
+/// A started server: its pipes, and how to stop it.
+pub struct Proc {
+    pub stdin: Box<dyn AsyncWrite + Unpin + Send>,
+    pub stdout: Box<dyn AsyncRead + Unpin + Send>,
+    stop: Stop,
+}
+
+enum Stop {
+    Child(tokio::process::Child),
+    Keeper(PathBuf, u64),
+}
+
+impl Stop {
+    /// The node is done with the server. One the keeper runs stays when the node itself is leaving: the next node takes
+    /// it back.
+    async fn stop(self) {
+        match self {
+            Stop::Child(mut c) => {
+                let _ = c.kill().await;
+            }
+            Stop::Keeper(home, id) => {
+                if !crate::keeper::leaving()
+                    && let Err(e) = crate::keeper::stop(&home, id).await
+                {
+                    tracing::warn!(id, "stopping a server the keeper runs: {e}");
+                }
+            }
+        }
+    }
 }
 
 impl Spawn {
-    fn start(&self) -> std::io::Result<tokio::process::Child> {
+    async fn start(&self) -> std::io::Result<Proc> {
+        if let Some(k) = &self.kept {
+            let req = crate::keeper::SpawnRequest {
+                tool: self.tool.clone(),
+                caller: k.caller.clone(),
+                command: self.command.clone(),
+                args: self.args.clone(),
+                env: self.env.clone(),
+                cwd: self.cwd.clone(),
+                keep_secs: k.keep_secs,
+                meta: k.meta.clone(),
+            };
+            match crate::keeper::spawn_server(&k.home, &req).await {
+                Ok(p) => {
+                    *k.id.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.id);
+                    tracing::info!(tool = %self.tool, id = p.id, pid = p.pid, "the tool keeper started the server");
+                    return Ok(Proc { stdin: p.input, stdout: p.out, stop: Stop::Keeper(k.home.clone(), p.id) });
+                }
+                // Started here instead: it works, but a node restart ends it.
+                Err(e) => {
+                    crate::keeper::unreachable(&k.home, &e);
+                    tracing::warn!(tool = %self.tool, "the tool keeper didn't start the server, so the node does: {e}");
+                }
+            }
+        }
+        let mut child = self.child()?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(std::io::Error::other("the server has no stdin or stdout"));
+        };
+        Ok(Proc { stdin: Box::new(stdin), stdout: Box::new(stdout), stop: Stop::Child(child) })
+    }
+
+    fn child(&self) -> std::io::Result<tokio::process::Child> {
         let mut child = tokio::process::Command::new(&self.command)
             .args(&self.args)
             .envs(&self.env)
@@ -117,7 +192,7 @@ fn save(path: &std::path::Path, cache: &Cache) {
 
 /// Start serving: answers the ends the caller's pipe reads from and writes to. With `cache`, the server starts at the
 /// caller's first message the cache can't answer; without, it starts now (and a failure to start is answered now).
-pub fn serve(
+pub async fn serve(
     spawn: Spawn,
     cache: Option<Cache>,
     path: PathBuf,
@@ -126,7 +201,7 @@ pub fn serve(
     let (pipe, front_end) = tokio::io::duplex(1 << 16);
     let child = match cache {
         Some(_) => None,
-        None => Some(spawn.start()?),
+        None => Some(spawn.start().await?),
     };
     tokio::spawn(front(front_end, spawn, child, cache, path, key));
     Ok(tokio::io::split(pipe))
@@ -175,7 +250,7 @@ impl Keeper {
 async fn front(
     io: DuplexStream,
     spawn: Spawn,
-    child: Option<tokio::process::Child>,
+    child: Option<Proc>,
     cache: Option<Cache>,
     path: PathBuf,
     key: String,
@@ -216,7 +291,7 @@ async fn front(
             }
         }
     }
-    let mut child = match child {
+    let child = match child {
         Some(c) => c,
         None => {
             let why = first
@@ -225,7 +300,7 @@ async fn front(
                 .and_then(|v| v["method"].as_str().map(str::to_string))
                 .unwrap_or_else(|| "a message".into());
             tracing::info!(tool = %spawn.tool, "starting the server for the caller's {why}");
-            match spawn.start() {
+            match spawn.start().await {
                 Ok(c) => c,
                 Err(e) => {
                     tracing::warn!(tool = %spawn.tool, "starting {}: {e}", spawn.command);
@@ -241,9 +316,7 @@ async fn front(
             }
         }
     };
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        return;
-    };
+    let Proc { mut stdin, stdout, stop } = child;
     let mut out = BufReader::new(stdout).lines();
     let mut keeper = Keeper {
         cache: cache.clone().unwrap_or(Cache { key, answers: BTreeMap::new() }),
@@ -314,7 +387,7 @@ async fn front(
         () = &mut up => { let _ = tokio::time::timeout(DRAIN, &mut down).await; }
         () = &mut down => {}
     }
-    let _ = child.kill().await;
+    stop.stop().await;
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, line: &str) -> bool {
@@ -415,12 +488,13 @@ mod tests {
                 args: vec!["-c".into(), FAKE.into()],
                 env,
                 cwd: self.dir.path().into(),
+                kept: None,
             }
         }
 
-        fn serve(&self, version: &str, tool: &str) -> Conn {
+        async fn serve(&self, version: &str, tool: &str) -> Conn {
             let cache = load(&self.cache, "k");
-            let (r, w) = serve(self.spawn(version, tool), cache, self.cache.clone(), "k".into()).unwrap();
+            let (r, w) = serve(self.spawn(version, tool), cache, self.cache.clone(), "k".into()).await.unwrap();
             Conn { lines: BufReader::new(r).lines(), w }
         }
 
@@ -486,7 +560,7 @@ mod tests {
     async fn with_no_cache_the_server_starts_at_once_and_fills_it() {
         crate::test_watchdog::watch();
         let f = Fake::new();
-        let mut c = f.serve("1", "browser_navigate");
+        let mut c = f.serve("1", "browser_navigate").await;
         let (init, tools) = c.start().await;
         assert_eq!(init["serverInfo"]["version"], "1");
         c.leave().await;
@@ -500,11 +574,11 @@ mod tests {
     async fn with_a_cache_a_session_that_never_calls_a_tool_starts_nothing() {
         crate::test_watchdog::watch();
         let f = Fake::new();
-        let mut c = f.serve("1", "browser_navigate");
+        let mut c = f.serve("1", "browser_navigate").await;
         let first = c.start().await;
         c.leave().await;
         std::fs::write(&f.log, "").unwrap();
-        let mut c = f.serve("1", "browser_navigate");
+        let mut c = f.serve("1", "browser_navigate").await;
         assert_eq!(c.start().await, first, "answered from the cache");
         c.send(json!({"jsonrpc":"2.0","id":3,"method":"ping"})).await;
         assert_eq!(c.next().await["id"], 3);
@@ -517,12 +591,12 @@ mod tests {
     async fn the_first_tool_call_starts_the_server_and_a_changed_server_refreshes_the_cache() {
         crate::test_watchdog::watch();
         let f = Fake::new();
-        let mut c = f.serve("1", "browser_navigate");
+        let mut c = f.serve("1", "browser_navigate").await;
         c.start().await;
         c.leave().await;
         std::fs::write(&f.log, "").unwrap();
         // The server was upgraded: a new version with another tool.
-        let mut c = f.serve("2", "browser_find");
+        let mut c = f.serve("2", "browser_find").await;
         let (init, tools) = c.start().await;
         assert_eq!(
             (init["serverInfo"]["version"].clone(), tools["tools"][0]["name"].clone()),
@@ -560,11 +634,11 @@ mod tests {
         crate::test_watchdog::watch();
         // Claude Code opens with server/discover before initialize: every idle session started a server.
         let f = Fake::new();
-        let mut c = f.serve("1", "browser_navigate");
+        let mut c = f.serve("1", "browser_navigate").await;
         let first = c.claude_code_start().await;
         c.leave().await;
         std::fs::write(&f.log, "").unwrap();
-        let mut c = f.serve("1", "browser_navigate");
+        let mut c = f.serve("1", "browser_navigate").await;
         assert_eq!(c.claude_code_start().await, first, "answered from the cache");
         c.leave().await;
         settle().await;
@@ -576,18 +650,18 @@ mod tests {
         crate::test_watchdog::watch();
         // A client asking for another protocol version starts the server once, and its answers join the cache.
         let f = Fake::new();
-        let mut c = f.serve("1", "browser_navigate");
+        let mut c = f.serve("1", "browser_navigate").await;
         c.claude_code_start().await;
         c.leave().await;
-        let mut c = f.serve("1", "browser_navigate");
+        let mut c = f.serve("1", "browser_navigate").await;
         c.start().await;
         c.leave().await;
         std::fs::write(&f.log, "").unwrap();
         for _ in 0..2 {
-            let mut c = f.serve("1", "browser_navigate");
+            let mut c = f.serve("1", "browser_navigate").await;
             c.start().await;
             c.leave().await;
-            let mut c = f.serve("1", "browser_navigate");
+            let mut c = f.serve("1", "browser_navigate").await;
             c.claude_code_start().await;
             c.leave().await;
         }
@@ -599,11 +673,11 @@ mod tests {
     async fn a_caller_asking_for_another_protocol_version_starts_the_server() {
         crate::test_watchdog::watch();
         let f = Fake::new();
-        let mut c = f.serve("1", "browser_navigate");
+        let mut c = f.serve("1", "browser_navigate").await;
         c.start().await;
         c.leave().await;
         std::fs::write(&f.log, "").unwrap();
-        let mut c = f.serve("1", "browser_navigate");
+        let mut c = f.serve("1", "browser_navigate").await;
         c.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{}}})).await;
         assert_eq!(c.next().await["id"], 1);
         c.leave().await;

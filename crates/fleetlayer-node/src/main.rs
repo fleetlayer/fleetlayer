@@ -19,6 +19,7 @@ mod inbox;
 mod index;
 mod instructions;
 mod join;
+mod keeper;
 mod keys;
 mod lazy;
 mod link;
@@ -82,6 +83,10 @@ enum Command {
     },
     /// Stop the service and remove its file.
     Uninstall,
+    /// The tool keeper: runs the shared tools' servers the node keeps for their callers, so a node restart doesn't end
+    /// them. Started as a user service by `install` and by the node when a tool keeps its servers.
+    #[command(hide = true)]
+    Keeper,
     /// Run by Fleetlayer's Chrome opener for a shared browser: opens Playwright MCP's connect page and stays between
     /// its extension and Playwright (`browser_bridge.rs`).
     #[command(hide = true)]
@@ -166,6 +171,15 @@ impl Node {
 
     /// The same with these plugins (`PluginHandle::running_for_test`).
     pub fn for_test_with(home: &std::path::Path, plugins: Vec<Arc<PluginHandle>>) -> Arc<Node> {
+        Self::for_test_tools(home, plugins, vec![])
+    }
+
+    /// The same, sharing these tools.
+    pub fn for_test_tools(
+        home: &std::path::Path,
+        plugins: Vec<Arc<PluginHandle>>,
+        tools: Vec<tools::ToolConfig>,
+    ) -> Arc<Node> {
         crate::test_watchdog::watch();
         let key = age::x25519::Identity::generate();
         Arc::new(Node {
@@ -187,7 +201,7 @@ impl Node {
             has_control: false,
             gateway: None,
             control: None,
-            tools: vec![],
+            tools,
             commands: vec![],
             command_runs: Default::default(),
             public_key: key.to_public().to_string(),
@@ -253,6 +267,9 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     // The bridge reads no config: it's started for one browser connection, by the opener.
     let command = match cli.command.unwrap_or(Command::Run) {
+        Command::Keeper => {
+            return keeper::run(&config::home()).await;
+        }
         Command::BrowserBridge { args } => {
             // The opener passes them on standard input, one a line.
             let args = if args.is_empty() { browser_bridge::args_from_stdin() } else { args };
@@ -265,7 +282,7 @@ async fn main() -> anyhow::Result<()> {
     let path = cli.config.unwrap_or_else(config::default_path);
     let cfg = NodeConfig::load(&path)?;
     match command {
-        Command::BrowserBridge { .. } => unreachable!("handled above"),
+        Command::BrowserBridge { .. } | Command::Keeper => unreachable!("handled above"),
         Command::Config => {
             println!("# {}", path.display());
             println!(
@@ -279,7 +296,13 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Run => run(cfg, path).await,
-        Command::Install { no_start } => service::install(&config::home(), &path, !no_start),
+        Command::Install { no_start } => {
+            service::install(&config::home(), &path, !no_start)?;
+            if !no_start && let Err(e) = keeper::reconcile(&config::home(), &cfg) {
+                println!("Couldn't set up the tool keeper's service: {e}");
+            }
+            Ok(())
+        }
         Command::Uninstall => service::uninstall(&config::home()),
     }
 }
@@ -288,6 +311,15 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     let mut names = std::collections::HashSet::new();
     for p in &cfg.plugins {
         anyhow::ensure!(names.insert(p.name.clone()), "two plugins are called {} in node.yaml", p.name);
+    }
+    // The tool keeper as a service, matching this config (set up when a tool keeps its servers, removed without).
+    {
+        let cfg = cfg.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = keeper::reconcile(&config::home(), &cfg) {
+                tracing::warn!("the tool keeper's service: {e}");
+            }
+        });
     }
     // The sockets first: a second node on the same account stops here, before its plugins start.
     let socket = cfg.socket();
@@ -368,6 +400,8 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     }
     tokio::spawn(sync::retry(node.clone()));
     tokio::spawn(tools::report(node.clone()));
+    // The shared tools' servers the keeper kept through a restart, back for their callers.
+    tokio::spawn(tools::adopt(node.clone()));
     // Run folders a node that stopped mid-run left behind, before any new run.
     commands::sweep(&node.home);
     for c in &node.commands {

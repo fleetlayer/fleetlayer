@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The shared browser survives the laptop's node restarting** (sc-8944): its server runs in the tool keeper
+  (`fleetlayer-node keeper`), a small user service the node sets up for tools with `reattach_secs`, so an update no
+  longer ends every agent's browser connection and tab group. The restarted node takes each server back for the
+  session it was started for; the keeper holds nothing on disk and moves to a new version only when it holds no
+  server.
 - **The shared browser no longer loses a tab after a password manager's menu.** Chrome could let the bridge attach a
   tab again while 1Password's frame was still in it, then fail the guard's look at the page; the guard then refused
   every command in that tab until its page moved, so the agent lost it. Now such a tab counts as still taken and is

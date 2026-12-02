@@ -54,9 +54,8 @@ renews while you use it.
 - **When you're done, call `browser_close`.** It closes your tabs. If you don't, they close about ten minutes after
   your MCP connection ends (your session exits, or is killed). Having the browser configured costs nothing until your
   first call: no tab opens until then. If your link drops meanwhile (a rollout, the control plane or a node
-  restarting), your next call within those ten minutes gets the same tabs back, as you left them: carry on. If the
-  sharing machine's own node restarts, your tabs stay open but you can't reach them again; your next call starts a
-  fresh tab group, so tell the person where the old tabs are if they hold unfinished work.
+  restarting, the sharing machine's own node included), your next call within those ten minutes gets the same tabs
+  back, as you left them: carry on. The call that was running when the link dropped failed; make it again.
 - **"Target page, context or browser has been closed" or "No open pages available":** read what Fleetlayer added
   under the error.
   - It says the tab was **taken away from you** and couldn't be got back: Chrome detached from it (another extension's
