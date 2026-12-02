@@ -30,6 +30,7 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The favicon is centred, with rounded corners,** on the site and the dashboard (its grid sat a pixel off to the right on a square tile).
 - **Lease pools: own machines first, a rented box only as overflow.** `pools:` in the leases settings groups kinds by
   tier, and a pool's name is taken like a kind's (`fleetlayer lease run build -- …`): a lease waits in every
   member's line, and a higher tier can start it only after it has waited `overflow_after` for each tier below.
