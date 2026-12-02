@@ -116,6 +116,7 @@ async fn a_granted_file_is_read_and_nothing_else() {
 
 #[tokio::test]
 async fn only_the_change_the_persons_own_device_signed_is_written() {
+    crate::test_watchdog::watch();
     let s = setup().await;
     let (now, new) = ("# Rules\nbe kind\n", "# Rules\nbe kind\nbe brief\n");
     // Signed by someone else's device, a signature that doesn't match, no device at all: refused, file untouched.
@@ -170,6 +171,7 @@ async fn only_the_change_the_persons_own_device_signed_is_written() {
 /// The record of used approvals fails closed: one that can't be read applies nothing, and it's written before the file.
 #[tokio::test]
 async fn an_unreadable_record_of_used_approvals_applies_nothing() {
+    crate::test_watchdog::watch();
     let s = setup().await;
     let (now, new) = ("# Rules\nbe kind\n", "# Rules\nbe brief\n");
     let record = s.node.home.join(".local/state/fleetlayer/own-files/used-approvals.json");
@@ -187,6 +189,7 @@ async fn an_unreadable_record_of_used_approvals_applies_nothing() {
 /// A device pinned for the same person in another tenant doesn't count for this grant.
 #[tokio::test]
 async fn a_key_pinned_for_another_tenant_doesnt_count() {
+    crate::test_watchdog::watch();
     let mut s = setup().await;
     Arc::get_mut(&mut s.node).unwrap().own_instructions[0].tenant = "t_other".into();
     let (now, new) = ("# Rules\nbe kind\n", "# Rules\nbe brief\n");
@@ -196,6 +199,7 @@ async fn a_key_pinned_for_another_tenant_doesnt_count() {
 
 #[tokio::test]
 async fn a_link_put_in_place_of_the_file_is_never_followed() {
+    crate::test_watchdog::watch();
     let s = setup().await;
     let (now, new) = ("# Rules\nbe kind\n", "# Rules\nbe brief\n");
     let target = s.node.home.join("elsewhere.md");

@@ -1203,6 +1203,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_plugins_new_roles_reach_its_sessions_capabilities_and_every_watcher() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         let herdr = |keys| ext::Roles {
             session_manager: Some(ext::SessionManagerRole { keys, ..Default::default() }),
@@ -1230,6 +1231,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_queued_message_the_node_typed_names_who_said_it() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         let t = "From the phone: look at\nthe login page";
         r.note_said("s1", t, t, "person:nathan", Some("person:nathan/message-1"));
@@ -1287,6 +1289,7 @@ mod tests {
     /// makes it blocked, through every refresh of the manager's list, and idle again once the screen goes (sc-8651).
     #[tokio::test]
     async fn another_agent_at_a_start_up_screen_is_blocked_until_it_goes() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         let codex = || info("c1", "codex", json!({"harness": "codex"}));
         r.replace("herdr", Role::Manager, vec![codex()]).await;
@@ -1306,6 +1309,7 @@ mod tests {
     /// problem for the node's health, naming both places, until only one is left (sc-8012).
     #[tokio::test]
     async fn one_session_listed_twice_is_a_problem_until_one_is_left() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         let at = |pane: &str| info("7e3a6204", "talira worker 2", json!({"address": pane}));
         r.replace("herdr", Role::Manager, vec![at("w1:p3"), at("w1:p4"), info("b", "b", json!({}))]).await;
@@ -1327,6 +1331,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_typed_prompt_right_after_a_delivery_is_the_delivery() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("herdr", Role::Manager, vec![info("a", "a", json!({}))]).await;
         let t0 = Timestamp::now();
@@ -1362,6 +1367,7 @@ mod tests {
     /// begin, doesn't make it a person's. Once its turn began, a person typing is theirs again.
     #[tokio::test]
     async fn a_starts_first_prompt_is_the_starters_turn() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("herdr", Role::Manager, vec![info("a", "a", json!({}))]).await;
         let t0 = Timestamp::now();
@@ -1401,6 +1407,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_wrong_name_gets_running_tabs_that_contain_it() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace(
             "herdr",
@@ -1424,6 +1431,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_managers_list_replaces_its_sessions_and_a_harness_adds_delivery() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("herdr", Role::Manager, vec![info("a", "planning", json!({"order": 4})), info("b", "ci", json!({}))])
             .await;
@@ -1444,6 +1452,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_harness_names_an_unnamed_session_by_its_address() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         let unnamed =
             |status: &str| info("@w1:p5", "gem", json!({"harness": "gemini", "address": "w1:p5", "status": status}));
@@ -1475,6 +1484,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_prompts_tool_says_its_kind_whatever_the_harness_calls_it() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         let prompt = |name: &str, input: serde_json::Value| {
             json!({"harness": "codex", "address": "w1:p1", "prompt": {"id": "p1", "kind": "permission", "at": "2026-12-01T00:00:00Z",
@@ -1505,6 +1515,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_without_an_address_joins_its_pane_only_when_nothing_else_could_be_meant() {
+        crate::test_watchdog::watch();
         let at = |mut i: SessionInfo, cwd: &str| {
             i.cwd = Some(cwd.into());
             i
@@ -1548,6 +1559,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_harness_never_takes_another_harnesss_session() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         // herdr runs Claude Code in w1:p1; a gemini plugin claiming that pane is ignored.
         r.replace("herdr", Role::Manager, vec![info("@w1:p1", "c", json!({"harness": "claude", "address": "w1:p1"}))])
@@ -1567,6 +1579,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_harness_without_a_channel_still_owns_its_sessions_transcripts() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("herdr", Role::Manager, vec![info("g", "gem", json!({}))]).await;
         r.replace("gemini", Role::Harness, vec![info("g", "", json!({"deliverable": false}))]).await;
@@ -1579,6 +1592,7 @@ mod tests {
 
     #[tokio::test]
     async fn updates_merge_ended_sessions_stay_listed_and_names_resolve() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("herdr", Role::Manager, vec![info("a", "planning", json!({})), info("b", "planning", json!({}))])
             .await;
@@ -1601,6 +1615,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unnamed_session_moves_to_its_real_id() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("herdr", Role::Manager, vec![info("@p1", "new", json!({"named": false}))]).await;
         r.renamed("herdr", "@p1", "real").await;
@@ -1612,6 +1627,7 @@ mod tests {
     /// the plugin going away takes it off.
     #[tokio::test]
     async fn queued_messages_come_from_the_harness_list_and_outlast_a_managers_relist() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("herdr", Role::Manager, vec![pane_named()]).await;
         let t = "From the phone: look at the footer";
@@ -1688,6 +1704,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pane_renamed_after_the_harness_listed_the_session_keeps_its_channel() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
         r.replace("herdr", Role::Manager, vec![pane()]).await;
@@ -1701,6 +1718,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pane_renamed_before_or_after_the_harness_lists_it_keeps_its_channel() {
+        crate::test_watchdog::watch();
         // herdr's pane first, then the harness, then the rename.
         let r = Registry::default();
         r.replace("herdr", Role::Manager, vec![pane()]).await;
@@ -1719,6 +1737,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_start_joins_its_pane_to_the_harnesss_session() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
         r.replace("herdr", Role::Manager, vec![pane()]).await;
@@ -1741,6 +1760,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_relist_says_which_merged_sessions_got_their_harness_back() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         assert!(r.replace("claude-code", Role::Harness, vec![claude_code()]).await.is_empty(), "new: nothing lacked");
         r.replace("herdr", Role::Manager, vec![pane_named()]).await;
@@ -1772,6 +1792,7 @@ mod tests {
 
     #[tokio::test]
     async fn after_clear_a_new_agent_in_the_same_pane_is_its_own_session() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
         r.replace("herdr", Role::Manager, vec![pane()]).await;
@@ -1803,6 +1824,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_restarted_session_manager_starts_with_no_names_for_its_panes() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
         r.replace("herdr", Role::Manager, vec![pane()]).await;
@@ -1818,6 +1840,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rename_or_join_never_takes_another_agents_session() {
+        crate::test_watchdog::watch();
         let r = Registry::default();
         let gemini = info("g1", "gem", json!({"harness": "gemini", "address": "w9:p1"}));
         r.replace("gemini", Role::Harness, vec![gemini]).await;

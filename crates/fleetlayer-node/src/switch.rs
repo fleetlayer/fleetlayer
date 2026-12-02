@@ -181,6 +181,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_switch_needs_a_note_another_harness_and_the_sessions_own_node() {
+        crate::test_watchdog::watch();
         let node = node_with_worker().await;
         let e = start(&node, ask("worker", "codex", None), None).await.unwrap_err();
         assert!(e.message.contains("write a handoff note first"), "{}", e.message);

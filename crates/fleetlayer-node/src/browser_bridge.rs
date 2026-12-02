@@ -1973,6 +1973,7 @@ mod tests {
     /// The whole bridge between a stand-in relay and a stand-in extension, over real sockets.
     #[tokio::test]
     async fn messages_pass_both_ways_between_the_extension_and_the_relay() {
+        crate::test_watchdog::watch();
         // A message the test waits for that never comes would otherwise hold the build server's slot for good.
         tokio::time::timeout(Duration::from_secs(60), messages_pass_both_ways())
             .await

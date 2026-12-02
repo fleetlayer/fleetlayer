@@ -277,6 +277,7 @@ mod tests {
     /// sends on is re-serialised, so a duplicated key can't slip a different type past the check.
     #[tokio::test]
     async fn a_watcher_may_only_ask_for_scrollback() {
+        crate::test_watchdog::watch();
         let sent = concat!(
             "{\"type\":\"terminal.keys\",\"keys\":[\"enter\"]}\n",
             "{\"type\":\"terminal.scrollback\",\"lines\":50,\"id\":\"s1\"}\n",

@@ -615,6 +615,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_delivery_id_is_accepted_once() {
+        crate::test_watchdog::watch();
         let d = Deliveries::default();
         assert!(d.first_time("a").await);
         assert!(!d.first_time("a").await);

@@ -484,6 +484,7 @@ mod tests {
 
     #[tokio::test]
     async fn with_no_cache_the_server_starts_at_once_and_fills_it() {
+        crate::test_watchdog::watch();
         let f = Fake::new();
         let mut c = f.serve("1", "browser_navigate");
         let (init, tools) = c.start().await;
@@ -497,6 +498,7 @@ mod tests {
 
     #[tokio::test]
     async fn with_a_cache_a_session_that_never_calls_a_tool_starts_nothing() {
+        crate::test_watchdog::watch();
         let f = Fake::new();
         let mut c = f.serve("1", "browser_navigate");
         let first = c.start().await;
@@ -513,6 +515,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_tool_call_starts_the_server_and_a_changed_server_refreshes_the_cache() {
+        crate::test_watchdog::watch();
         let f = Fake::new();
         let mut c = f.serve("1", "browser_navigate");
         c.start().await;
@@ -554,6 +557,7 @@ mod tests {
 
     #[tokio::test]
     async fn claude_codes_discover_probe_starts_nothing_once_cached() {
+        crate::test_watchdog::watch();
         // Claude Code opens with server/discover before initialize: every idle session started a server.
         let f = Fake::new();
         let mut c = f.serve("1", "browser_navigate");
@@ -569,6 +573,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_protocol_version_is_cached_too() {
+        crate::test_watchdog::watch();
         // A client asking for another protocol version starts the server once, and its answers join the cache.
         let f = Fake::new();
         let mut c = f.serve("1", "browser_navigate");
@@ -592,6 +597,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_asking_for_another_protocol_version_starts_the_server() {
+        crate::test_watchdog::watch();
         let f = Fake::new();
         let mut c = f.serve("1", "browser_navigate");
         c.start().await;

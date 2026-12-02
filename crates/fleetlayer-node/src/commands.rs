@@ -1933,6 +1933,7 @@ timeout: 30m
     /// Review 4: a long line is cut only between characters.
     #[tokio::test]
     async fn long_lines_are_cut_between_characters() {
+        crate::test_watchdog::watch();
         let mut text = "a".repeat(LINE_MAX - 1);
         text.push('é');
         text.push('\n');

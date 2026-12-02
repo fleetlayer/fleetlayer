@@ -350,6 +350,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_probe_lists_tools_and_fails_on_refused_credentials() {
+        crate::test_watchdog::watch();
         let addr = server().await;
         assert_eq!(probe(&up(addr, "right")).await, Ok(1));
         let e = probe(&up(addr, "revoked")).await.unwrap_err();
@@ -363,6 +364,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_event_stream_passes_notifications_then_the_reply() {
+        crate::test_watchdog::watch();
         let addr = server().await;
         let (r, mut w) = tokio::io::split(start(up(addr, "right")));
         let mut lines = BufReader::new(r).lines();

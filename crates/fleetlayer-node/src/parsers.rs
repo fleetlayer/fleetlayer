@@ -383,6 +383,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_parser_reads_the_delivery_and_prints_events() {
+        crate::test_watchdog::watch();
         let d = tempfile::tempdir().unwrap();
         // Reads stdin, so the envelope is really there; echoes the endpoint's label from its environment.
         let p = script(
@@ -403,6 +404,7 @@ echo "{\"summary\":\"from $FLEETLAYER_ENDPOINT in $(basename "$PWD")\",\"body\":
 
     #[tokio::test]
     async fn printing_nothing_drops_the_delivery() {
+        crate::test_watchdog::watch();
         let d = tempfile::tempdir().unwrap();
         let p = script(d.path(), "quiet", "cat >/dev/null");
         assert!(run(&p, d.path(), &request(), TIMEOUT).await.unwrap().is_empty());
@@ -410,6 +412,7 @@ echo "{\"summary\":\"from $FLEETLAYER_ENDPOINT in $(basename "$PWD")\",\"body\":
 
     #[tokio::test]
     async fn a_crash_bad_output_or_timeout_is_an_error() {
+        crate::test_watchdog::watch();
         let d = tempfile::tempdir().unwrap();
         let crash = script(d.path(), "crash", "echo 'Traceback: KeyError status' >&2; exit 1");
         let e = run(&crash, d.path(), &request(), TIMEOUT).await.unwrap_err();
@@ -439,6 +442,7 @@ echo "{\"summary\":\"from $FLEETLAYER_ENDPOINT in $(basename "$PWD")\",\"body\":
     /// The examples in the repository work as the docs say (skipped where there's no python3).
     #[tokio::test]
     async fn the_example_parsers_work() {
+        crate::test_watchdog::watch();
         if std::process::Command::new("python3").arg("--version").output().is_err() {
             eprintln!("no python3: skipped");
             return;
@@ -462,6 +466,7 @@ echo "{\"summary\":\"from $FLEETLAYER_ENDPOINT in $(basename "$PWD")\",\"body\":
 
     #[tokio::test]
     async fn chatty_parsers_and_helpers_left_behind_never_hold_it_up() {
+        crate::test_watchdog::watch();
         let d = tempfile::tempdir().unwrap();
         // 1 MiB of stderr would fill the pipe if it weren't read to the end.
         let chatty = script(d.path(), "chatty", r#"head -c 1048576 /dev/zero >&2; echo '{"summary":"ok"}'"#);

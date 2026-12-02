@@ -506,6 +506,7 @@ mod tests {
     /// of a backoff that can reach a minute (sc-8440).
     #[tokio::test]
     async fn asked_to_relink_it_skips_the_rest_of_its_backoff() {
+        crate::test_watchdog::watch();
         let link = Link::default();
         let started = std::time::Instant::now();
         let waiting = super::wait_to_relink(&link, MAX_BACKOFF);
@@ -541,6 +542,7 @@ mod tests {
     /// silence within its deadline, while a link that's only quiet for less than that stays up.
     #[tokio::test]
     async fn a_link_that_goes_silent_is_dropped() {
+        crate::test_watchdog::watch();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -568,6 +570,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_link_the_control_plane_closes_ends_as_closed() {
+        crate::test_watchdog::watch();
         let (tx, _rx) = mpsc::channel(8);
         let mut stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(Message::Close(None))]);
         assert_eq!(read_frames(&mut stream, &tx, Duration::from_secs(5)).await, ReadEnd::Closed);

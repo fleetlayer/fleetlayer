@@ -2268,6 +2268,7 @@ mod liveness_tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_peer_that_stops_answering_ends_the_stream() {
+        crate::test_watchdog::watch();
         // The far end never reads or writes: no pongs, no pings, no data, like a machine gone to sleep.
         let (mut local, _far, task) = piped().await;
         let mut buf = [0u8; 16];
@@ -2282,6 +2283,7 @@ mod liveness_tests {
     /// their pongs keep the stream open.
     #[tokio::test(start_paused = true)]
     async fn a_quiet_terminal_stream_survives_two_minutes() {
+        crate::test_watchdog::watch();
         let (mut local, mut far, _task) = piped().await;
         let reader = tokio::spawn(async move { while far.next().await.is_some() {} });
         let mut buf = [0u8; 16];
@@ -2292,6 +2294,7 @@ mod liveness_tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_quiet_but_live_peer_keeps_the_stream() {
+        crate::test_watchdog::watch();
         let (mut local, mut far, _task) = piped().await;
         // The far end pings every 30 s and answers pings, but sends no data for five minutes.
         let keep = tokio::spawn(async move {
@@ -2423,6 +2426,7 @@ mod liveness_tests {
     /// stopped (sc-8459).
     #[tokio::test]
     async fn a_dropped_connection_comes_back_to_its_server_and_a_lost_one_is_cleaned_up() {
+        crate::test_watchdog::watch();
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("server.log");
         std::fs::write(&log, "").unwrap();
@@ -2548,6 +2552,7 @@ mod liveness_tests {
 
     #[tokio::test]
     async fn a_connection_that_never_called_a_tool_leaves_without_cleanup_calls() {
+        crate::test_watchdog::watch();
         // Playwright MCP opens its browser connection (and a tab) at its first tool call, the cleanup's included: a
         // session that only listed the tools must leave the server untouched.
         let mut f = Fake::start().await;
@@ -2559,6 +2564,7 @@ mod liveness_tests {
 
     #[tokio::test]
     async fn a_connection_that_used_the_tool_cleans_up_when_it_leaves() {
+        crate::test_watchdog::watch();
         let mut f = Fake::start().await;
         f.send(NAVIGATE).await;
         assert_eq!(f.reply().await["id"], 2);
@@ -2574,6 +2580,7 @@ mod liveness_tests {
 
     #[tokio::test]
     async fn close_with_cleans_up_only_what_was_used() {
+        crate::test_watchdog::watch();
         let mut f = Fake::start().await;
         f.send(CLOSE).await;
         let r = f.reply().await;
@@ -2598,6 +2605,7 @@ mod liveness_tests {
 
     #[tokio::test]
     async fn a_bridged_browser_lists_the_focus_tool_and_it_brings_the_tab_forward() {
+        crate::test_watchdog::watch();
         let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
         f.send(LIST).await;
         let list = f.reply().await;
@@ -2632,6 +2640,7 @@ mod liveness_tests {
 
     #[tokio::test]
     async fn the_focus_tool_says_when_the_browsers_app_came_forward_too() {
+        crate::test_watchdog::watch();
         let mut f = Fake::start_with(Some("k9"), "focused-window", &[]).await;
         f.send(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"browser_focus","arguments":{"window":true}}}"#).await;
         let r = f.reply().await;
@@ -2642,6 +2651,7 @@ mod liveness_tests {
 
     #[tokio::test]
     async fn a_connection_that_went_around_the_bridge_is_a_health_problem_until_one_goes_through() {
+        crate::test_watchdog::watch();
         let hour = Duration::from_secs(3600);
         // No bridge answered (the opener couldn't run it), and a tool call worked all the same.
         let mut f = Fake::start_with(Some("k9"), "pending", &[]).await;
@@ -2692,6 +2702,7 @@ mod liveness_tests {
 
     #[tokio::test]
     async fn a_tab_chrome_took_away_is_explained_to_the_agent_and_counted() {
+        crate::test_watchdog::watch();
         use crate::browser_bridge::Note;
         let tools: Vec<ToolConfig> = vec![serde_json::from_str(r#"{"name":"browser","command":"x"}"#).unwrap()];
         let hour = Duration::from_secs(3600);
@@ -2719,6 +2730,7 @@ mod liveness_tests {
 
     #[tokio::test]
     async fn a_page_gone_for_another_reason_gets_no_explanation_and_isnt_counted() {
+        crate::test_watchdog::watch();
         use crate::browser_bridge::Note;
         let tools: Vec<ToolConfig> = vec![serde_json::from_str(r#"{"name":"browser","command":"x"}"#).unwrap()];
         let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
@@ -2768,6 +2780,7 @@ mod liveness_tests {
 
     #[tokio::test]
     async fn the_focus_tool_says_why_a_tab_wasnt_shown() {
+        crate::test_watchdog::watch();
         for (state, why) in [
             ("refused", "didn't bring the tab to the front"),
             // The marker came back as sent: no bridge read it.
@@ -2786,6 +2799,7 @@ mod liveness_tests {
 
     #[tokio::test]
     async fn the_focus_tool_exists_only_with_a_bridge_and_can_be_denied() {
+        crate::test_watchdog::watch();
         // No bridge (another opener, a remote server): nothing is added, and the name is the server's to answer.
         let mut f = Fake::start().await;
         f.send(LIST).await;
@@ -2816,6 +2830,7 @@ mod liveness_tests {
     /// something: a form half filled is the person's to finish now (sc-8459).
     #[tokio::test]
     async fn a_stopping_node_closes_live_connections_and_leaves_a_working_callers_tabs() {
+        crate::test_watchdog::watch();
         let mut f = Fake::start().await;
         f.send(NAVIGATE).await;
         assert_eq!(f.reply().await["id"], 2);

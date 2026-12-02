@@ -3561,6 +3561,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn a_say_while_it_works_is_typed_and_submitted_for_claude_code_to_queue() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), working("❯ From the phone: also the footer")]).await;
         say_into(&node, &peer, &s, "From the phone: also the footer", None, true, soon(), &[]).await.unwrap();
@@ -3584,6 +3585,7 @@ pub(crate) mod live_tests {
     /// call and the dialog asks for that call; a hook's that knows neither, never (it waits for the screen).
     #[tokio::test]
     async fn a_permission_prompt_is_answered_only_in_its_own_dialog() {
+        crate::test_watchdog::watch();
         let sub = read_dialog(SUBAGENT_DIALOG).unwrap();
         let pick = [PromptAnswer { pick: Some(1), ..Default::default() }];
         for (screen, prompt, ok) in [
@@ -3637,6 +3639,7 @@ pub(crate) mod live_tests {
     /// reads with no menu while not blocked do.
     #[tokio::test]
     async fn the_screen_reading_raises_and_clears_prompts() {
+        crate::test_watchdog::watch();
         let sub = read_dialog(SUBAGENT_DIALOG).unwrap();
         let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
         let mut w = ScreenWatch::default();
@@ -3732,6 +3735,7 @@ pub(crate) mod live_tests {
     /// another showing even though the tool and the file are the same.
     #[tokio::test]
     async fn two_edits_to_one_file_are_two_prompts() {
+        crate::test_watchdog::watch();
         let second = EDIT_DIALOG.replace(" 1 -alpha\n 1 +beta\n", " 1 -beta\n 1 +gamma\n");
         let (node, fake, peer, _) = setup(Status::Blocked, None, &[EDIT_DIALOG.to_string()]).await;
         let mut w = ScreenWatch::default();
@@ -3781,6 +3785,7 @@ pub(crate) mod live_tests {
     /// PostToolUse, and another tool of the same server asking meanwhile mustn't take its answer.
     #[tokio::test]
     async fn a_bound_prompt_is_never_rebound() {
+        crate::test_watchdog::watch();
         let mcp = read_dialog(MCP_DIALOG).unwrap();
         let other = MCP_DIALOG.replace("Me Tool", "Session Start Tool");
         let (node, fake, peer, _) = setup(Status::Blocked, None, &[MCP_DIALOG.to_string()]).await;
@@ -3809,6 +3814,7 @@ pub(crate) mod live_tests {
     /// dialog drawn again (a No in the terminal, then a retry) is a new showing.
     #[tokio::test]
     async fn a_read_without_a_menu_ends_the_showing() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
         let mut w = ScreenWatch::default();
         tick(&node, &peer, &mut w).await;
@@ -3824,6 +3830,7 @@ pub(crate) mod live_tests {
     /// An MCP dialog names only its server: a hook's prompt for any tool of that server merges with it.
     #[tokio::test]
     async fn an_mcp_prompt_merges_by_its_server() {
+        crate::test_watchdog::watch();
         let mcp = read_dialog(MCP_DIALOG).unwrap();
         let (node, _, _, _) = setup(Status::Blocked, None, &[]).await;
         node.registry.set_screen_prompt("s1", None, Some(screen_prompt(&mcp, 1)), &mcp).await;
@@ -3842,6 +3849,7 @@ pub(crate) mod live_tests {
     /// A key request that doesn't say how it went may still have pressed: the prompt ends all the same.
     #[tokio::test]
     async fn an_uncertain_press_ends_the_prompt() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
         let mut w = ScreenWatch::default();
         tick(&node, &peer, &mut w).await;
@@ -3862,6 +3870,7 @@ pub(crate) mod live_tests {
     /// raise it again as a new prompt (seen on 0.4.22: a "done" session showing the answered dialog's next showing).
     #[tokio::test]
     async fn the_dialog_just_answered_isnt_raised_again() {
+        crate::test_watchdog::watch();
         let (node, _fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
         let mut w = ScreenWatch::default();
         tick(&node, &peer, &mut w).await;
@@ -3876,6 +3885,7 @@ pub(crate) mod live_tests {
     /// with a new id, and a late answer meant for the first is refused, never pressed in the retry.
     #[tokio::test]
     async fn a_fast_identical_retry_is_a_new_prompt() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
         let mut w = ScreenWatch::default();
         tick(&node, &peer, &mut w).await;
@@ -3913,6 +3923,7 @@ pub(crate) mod live_tests {
     /// plugin still reporting it, in an update or in its list.
     #[tokio::test]
     async fn an_ended_prompt_doesnt_come_back() {
+        crate::test_watchdog::watch();
         let sub = read_dialog(SUBAGENT_DIALOG).unwrap();
         let (node, fake, peer, _) = setup(Status::Blocked, None, &[SUBAGENT_DIALOG.to_string()]).await;
         let unknown = BlockedPrompt { id: "p-1".into(), source: "hook".into(), ..screen_prompt(&sub, 1) };
@@ -3951,6 +3962,7 @@ pub(crate) mod live_tests {
     /// A write from a read that started before the prompt changed is dropped: a cleared prompt isn't brought back.
     #[tokio::test]
     async fn a_stale_screen_read_brings_nothing_back() {
+        crate::test_watchdog::watch();
         let sub = read_dialog(SUBAGENT_DIALOG).unwrap();
         let (node, _, _, _) = setup(Status::Blocked, None, &[]).await;
         let p = screen_prompt(&sub, 1);
@@ -3970,6 +3982,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn a_say_while_it_works_never_answers_a_prompt_that_shows_meanwhile() {
+        crate::test_watchdog::watch();
         // A digit would pick an option: not now (it goes once it's idle), before any key.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
         let e = say_into(&node, &peer, &s, "2 more things: the footer", None, true, soon(), &[]).await.unwrap_err();
@@ -4022,6 +4035,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn an_interrupt_presses_esc_once_and_answers_when_the_session_is_idle() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ ")]).await;
         *fake.on_key.lock().unwrap() =
             Some(Box::new(|_| Some(SessionMeta { status: Some(Status::Idle), ..Default::default() })));
@@ -4050,6 +4064,7 @@ pub(crate) mod live_tests {
     /// heard, and the say was refused with the text left in the box, so every later say was "someone is typing".
     #[tokio::test]
     async fn a_turn_that_ends_while_the_text_goes_in_is_the_ordinary_idle_case() {
+        crate::test_watchdog::watch();
         let idle = |input: &str| screen_with(input, "");
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[working("❯ "), idle("❯ look at the footer"), idle("❯ look at the footer")])
@@ -4062,6 +4077,7 @@ pub(crate) mod live_tests {
     /// exactly ours any more is left alone.
     #[tokio::test]
     async fn a_say_that_stops_before_enter_takes_its_text_back() {
+        crate::test_watchdog::watch();
         // Past its deadline once the text is in: taken back.
         let typed = working("❯ the footer");
         let (node, fake, peer, s) =
@@ -4113,6 +4129,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn a_long_say_that_stops_before_enter_takes_its_pill_back() {
+        crate::test_watchdog::watch();
         let long = "word ".repeat(60);
         let long = long.trim();
         let pill = working("❯ [Pasted text #1]");
@@ -4127,6 +4144,7 @@ pub(crate) mod live_tests {
     /// The footer loses its hint, and then a prompt takes over: no Enter, and no backspaces into it.
     #[tokio::test]
     async fn hint_gone_then_a_prompt_presses_nothing_more() {
+        crate::test_watchdog::watch();
         let idle = |input: &str| screen_with(input, "");
         // The re-read shows a menu.
         let (node, fake, peer, s) =
@@ -4156,6 +4174,7 @@ pub(crate) mod live_tests {
     /// Text a say left (a prompt showed before Enter) is finished by the next try of the same text: Enter only.
     #[tokio::test]
     async fn a_retry_finishes_what_its_say_left_in_the_box() {
+        crate::test_watchdog::watch();
         let typed = working("❯ Hello?");
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), typed.clone()]).await;
         *fake.on_key.lock().unwrap() = Some(Box::new(|k| {
@@ -4176,6 +4195,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn what_a_say_left_too_long_ago_is_taken_back_and_the_person_decides() {
+        crate::test_watchdog::watch();
         let mins = jiff::SignedDuration::from_mins(3);
         // The same message: taken back, gone.
         let (node, fake, peer, s) =
@@ -4206,6 +4226,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn a_fresh_leftover_goes_first_and_text_that_isnt_ours_is_never_touched() {
+        crate::test_watchdog::watch();
         // An earlier message waits in the box: a different one is refused, nothing pressed.
         let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ Hello?")]).await;
         node.says.set_left("s1", None, "Hello?", 0, &[]);
@@ -4236,6 +4257,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn withdrawing_takes_back_only_that_messages_own_text() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, s) = setup(
             Status::Idle,
             None,
@@ -4258,6 +4280,7 @@ pub(crate) mod live_tests {
     /// A prompt hides the box: the withdraw waits, and the leftover is still known afterwards.
     #[tokio::test]
     async fn a_withdraw_while_a_prompt_shows_keeps_the_leftover() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, s) = setup(Status::Working, None, &[format!("{}{DIALOG}", working("❯ "))]).await;
         node.says.set_left("s1", Some("m-1"), "Hello?", 0, &[]);
         let e = withdraw(&node, &peer, &s, "m-1").await.unwrap_err();
@@ -4270,6 +4293,7 @@ pub(crate) mod live_tests {
     /// same message finds the box empty and types nothing (it went in already).
     #[tokio::test]
     async fn a_retry_that_finds_its_leftover_gone_types_nothing() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ ", "")]).await;
         node.says.set_left("s1", Some("m-1"), "Hello?", 0, &[]);
         let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon(), &[]).await.unwrap_err();
@@ -4293,6 +4317,7 @@ pub(crate) mod live_tests {
     /// person pressed Enter), the next retry types nothing. A different message meanwhile is refused, record kept.
     #[tokio::test]
     async fn a_hidden_leftover_keeps_its_record_through_retries_and_other_messages() {
+        crate::test_watchdog::watch();
         let hidden = format!("{}{DIALOG}", working("❯ "));
         let (node, fake, peer, s) =
             setup(Status::Working, None, &[hidden.clone(), hidden, screen_with("❯ ", "")]).await;
@@ -4311,6 +4336,7 @@ pub(crate) mod live_tests {
     /// something of their own): never finished, never deleted.
     #[tokio::test]
     async fn a_long_leftover_shown_as_a_pill_is_left_to_the_person() {
+        crate::test_watchdog::watch();
         let long = "word ".repeat(60);
         let long = long.trim();
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ [Pasted text #3]", "")]).await;
@@ -4325,6 +4351,7 @@ pub(crate) mod live_tests {
     /// nothing typed.
     #[tokio::test]
     async fn a_text_step_that_times_out_counts_as_left() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ ", "")]).await;
         fake.fail_text.store(true, std::sync::atomic::Ordering::Relaxed);
         let e = say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon(), &[]).await.unwrap_err();
@@ -4354,6 +4381,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn pictures_are_pasted_after_the_text_and_read_back_as_pills() {
+        crate::test_watchdog::watch();
         let paths = [std::path::PathBuf::from("/inbox/s1/a-1.png"), std::path::PathBuf::from("/inbox/s1/a-2.jpg")];
         let (node, fake, peer, s) = setup(
             Status::Idle,
@@ -4399,6 +4427,7 @@ pub(crate) mod live_tests {
     /// the box, nothing of it is sent or taken out.
     #[tokio::test]
     async fn a_leftover_with_pictures_is_matched_by_its_own_pills() {
+        crate::test_watchdog::watch();
         let paths = [std::path::PathBuf::from("/inbox/s1/a-1.png")];
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ look[Image #1]", "")]).await;
         node.says.set_left("s1", Some("m-1"), "look", 1, &[1]);
@@ -4422,6 +4451,7 @@ pub(crate) mod live_tests {
     /// Pictures go in only after the whole text has read back.
     #[tokio::test]
     async fn pictures_are_never_pasted_after_a_text_that_didnt_read_back() {
+        crate::test_watchdog::watch();
         let paths = [std::path::PathBuf::from("/inbox/s1/a-1.png")];
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ ", ""), screen_with("❯ lo", "")]).await;
         assert!(say_into(&node, &peer, &s, "look", Some("m-1"), true, soon(), &paths).await.is_err());
@@ -4430,6 +4460,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn a_say_with_pictures_that_stops_takes_back_its_text_and_pills() {
+        crate::test_watchdog::watch();
         let paths = [std::path::PathBuf::from("/inbox/s1/a-1.png"), std::path::PathBuf::from("/inbox/s1/a-2.png")];
         let full = working("❯ look at this[Image #1] [Image #2]");
         let (node, fake, peer, s) = setup(
@@ -4446,6 +4477,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn past_its_deadline_a_say_presses_nothing_more() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ ", "")]).await;
         let gone = std::time::Instant::now() - Duration::from_secs(1);
         assert_eq!(say_into(&node, &peer, &s, "the footer", None, true, gone, &[]).await.unwrap_err().code, code::BUSY);
@@ -4456,6 +4488,7 @@ pub(crate) mod live_tests {
     /// the session again (idle by then), and presses nothing, so it never makes Esc Esc (Claude Code's rewind picker).
     #[tokio::test]
     async fn two_interrupts_at_once_press_esc_once() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, _) = setup(Status::Working, None, &[working("❯ ")]).await;
         *fake.on_key.lock().unwrap() =
             Some(Box::new(|_| Some(SessionMeta { status: Some(Status::Idle), ..Default::default() })));
@@ -4477,6 +4510,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn send_now_needs_a_queued_message_and_presses_claude_codes_key() {
+        crate::test_watchdog::watch();
         let q = vec![QueuedMessage {
             text: "look at the footer".into(),
             at: jiff::Timestamp::now(),
@@ -4514,6 +4548,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn the_session_carries_what_the_node_can_do_with_it() {
+        crate::test_watchdog::watch();
         let (_, _, _, s) = setup(Status::Working, None, &[]).await;
         let c = s.capabilities();
         assert!(c.say.is_some_and(|s| s.multiline && s.pictures.is_some()));
@@ -4525,6 +4560,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn send_now_and_edits_follow_the_queue_the_harness_declares() {
+        crate::test_watchdog::watch();
         let q = vec![QueuedMessage { text: "x".into(), at: jiff::Timestamp::now(), from: None, message_id: None }];
         // Claude Code's screen and a queue, but a harness that declares no send-now key: nothing pressed.
         let mut role = claude_code();
@@ -4540,6 +4576,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn a_prompt_is_answered_only_where_the_harness_says_fleetlayer_can() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, _) = setup_as("pi", Some(pi()), Status::Blocked, None, &[]).await;
         let prompt = ext::BlockedPrompt {
             id: "p1".into(),
@@ -4566,6 +4603,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn several_lines_go_only_where_the_harness_takes_them() {
+        crate::test_watchdog::watch();
         let mut role = claude_code();
         role.capabilities.as_mut().unwrap().say.as_mut().unwrap().multiline = false;
         let (node, fake, peer, s) = setup_as("claude", Some(role), Status::Idle, None, &[screen_with("❯ ", "")]).await;
@@ -4578,6 +4616,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn an_interrupt_needs_a_manager_that_can_stop_the_session() {
+        crate::test_watchdog::watch();
         let (node, fake, peer, _) = setup(Status::Working, None, &[working("❯ ")]).await;
         node.registry
             .set_roles("herdr", ext::Roles { session_manager: Some(Default::default()), ..Default::default() });
@@ -4678,6 +4717,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn a_persons_say_goes_through_pis_own_api_with_its_pictures_even_while_it_works() {
+        crate::test_watchdog::watch();
         let (node, fake) = pi_setup().await;
         let s = node.registry.get("s1").await.unwrap();
         assert_eq!(s.capabilities().say.unwrap().while_working, ext::WhileWorking::Steer, "no keys needed");
@@ -4704,6 +4744,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn a_say_waits_while_pi_shows_a_prompt_and_nothing_is_sent() {
+        crate::test_watchdog::watch();
         let (node, fake) = pi_setup().await;
         let u = SessionInfoUpdate {
             session_update: SessionInfoTag::SessionInfoUpdate,
@@ -4724,6 +4765,7 @@ pub(crate) mod live_tests {
     /// never reaches the plugin.
     #[tokio::test]
     async fn a_prompt_of_a_kind_the_harness_doesnt_answer_is_refused() {
+        crate::test_watchdog::watch();
         let mut role = pi_api();
         role.capabilities.as_mut().unwrap().prompts.as_mut().unwrap().answer.as_mut().unwrap().only =
             vec![ext::PromptKind::Permission];
@@ -4760,6 +4802,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn a_prompt_is_answered_through_pis_own_api_only_while_it_shows() {
+        crate::test_watchdog::watch();
         let (node, fake) = pi_setup().await;
         let prompt = ext::BlockedPrompt {
             id: "ui-1".into(),
@@ -4812,6 +4855,7 @@ pub(crate) mod live_tests {
 
     #[tokio::test]
     async fn a_turn_stops_through_the_agents_own_api_with_no_session_manager() {
+        crate::test_watchdog::watch();
         // Without the role's interrupt it can't be stopped: no session manager to press a key.
         let (node, fake) = pi_setup().await;
         assert!(!node.registry.get("s1").await.unwrap().capabilities().interrupt);
@@ -4849,6 +4893,7 @@ pub(crate) mod live_tests {
     /// while it works with something queued.
     #[tokio::test]
     async fn the_queue_is_sent_now_through_the_agents_own_api_with_no_session_manager() {
+        crate::test_watchdog::watch();
         let queued = |q: Vec<ext::QueuedMessage>| SessionInfoUpdate {
             session_update: SessionInfoTag::SessionInfoUpdate,
             title: None,
@@ -4948,6 +4993,7 @@ pub(crate) mod live_tests {
     /// in, in order, each with Enter, under their own IDs. The edited one's text comes back.
     #[tokio::test]
     async fn an_edit_takes_one_message_out_and_queues_the_others_again_in_order() {
+        crate::test_watchdog::watch();
         let texts = ["look at the footer", "and the header", "then ship it"];
         let screens = [
             hinted(),
@@ -4987,6 +5033,7 @@ pub(crate) mod live_tests {
     /// One message queued: out, and nothing typed back.
     #[tokio::test]
     async fn an_edit_of_the_only_queued_message_types_nothing_back() {
+        crate::test_watchdog::watch();
         let t = ["look at the footer"];
         let reports = vec![report(&t, 0, None), report(&[], 0, Some(&t))];
         let (node, fake, peer, s) = queued_setup(&t, &[ME], &[hinted(), popped(&t), working("❯ ")], reports).await;
@@ -4998,6 +5045,7 @@ pub(crate) mod live_tests {
     /// Anything that might be someone else's words, or can't be typed back letter for letter: nothing pressed.
     #[tokio::test]
     async fn an_edit_is_refused_with_nothing_pressed_when_the_queue_isnt_all_the_persons_own() {
+        crate::test_watchdog::watch();
         let cases: [(&[&str], &[&str], u32, &str); 7] = [
             // Typed in the terminal (no say of the node's behind it).
             (&["look at the footer", "typed there"], &[ME, ""], 0, "not_only_yours"),
@@ -5021,6 +5069,7 @@ pub(crate) mod live_tests {
     /// A message the node didn't type here is nothing to it; one it typed that isn't queued any more was read.
     #[tokio::test]
     async fn an_edit_of_a_message_claude_already_read_is_refused() {
+        crate::test_watchdog::watch();
         let t = ["look at the footer"];
         let (node, fake, peer, s) = queued_setup(&t, &[ME], &[hinted()], vec![report(&t, 0, None)]).await;
         assert_eq!(unqueue(&node, &peer, Some(&peer), &s, "person:nathan/m-9", ME, soon()).await.unwrap(), None);
@@ -5033,6 +5082,7 @@ pub(crate) mod live_tests {
     /// No hint in the box, text in it, or a menu: the queue may be gone or the box someone's, so nothing is pressed.
     #[tokio::test]
     async fn an_edit_presses_nothing_unless_the_box_is_empty_and_shows_the_queue_hint() {
+        crate::test_watchdog::watch();
         let t = ["look at the footer"];
         for (screen, reason) in [
             (working("❯ "), "queue_changed"),
@@ -5051,6 +5101,7 @@ pub(crate) mod live_tests {
     /// Down, and nothing is answered as taken out.
     #[tokio::test]
     async fn an_edit_that_finds_history_reading_exactly_as_the_queue_puts_the_box_back() {
+        crate::test_watchdog::watch();
         let t = ["look at the footer"];
         let screens = [hinted(), popped(&t), working("❯ ")];
         let (node, fake, peer, s) =
@@ -5074,6 +5125,7 @@ pub(crate) mod live_tests {
     /// a second time).
     #[tokio::test]
     async fn an_edit_whose_box_changes_before_the_backspaces_leaves_them_named_in_the_box() {
+        crate::test_watchdog::watch();
         let texts = ["look at the footer", "and the header"];
         let screens = [hinted(), popped(&["look at the footer", "and the header x"])];
         let reports = vec![report(&texts, 0, None), report(&[], 0, Some(&texts))];
@@ -5092,6 +5144,7 @@ pub(crate) mod live_tests {
     /// The backspaces don't empty the box: refused, and what came out is named as in the box.
     #[tokio::test]
     async fn an_edit_whose_backspaces_leave_text_names_them_in_the_box() {
+        crate::test_watchdog::watch();
         let t = ["look at the footer"];
         let screens = [hinted(), popped(&t), working("❯ look")];
         let reports = vec![report(&t, 0, None), report(&[], 0, Some(&t))];
@@ -5105,6 +5158,7 @@ pub(crate) mod live_tests {
     /// left it) is read before anything is taken out, so the edit goes on, or the messages stay named as in the box.
     #[tokio::test]
     async fn an_edit_whose_popall_run_comes_late_still_finds_the_messages() {
+        crate::test_watchdog::watch();
         let t = ["look at the footer"];
         let screens = [hinted(), popped(&t), popped(&t), working("❯ ")];
         let reports = vec![report(&t, 0, None), report(&[], 0, None)];
@@ -5119,6 +5173,7 @@ pub(crate) mod live_tests {
     /// would have put back): they're named as in the box and remembered, nothing more pressed.
     #[tokio::test]
     async fn an_edit_whose_box_holds_the_queue_with_no_run_leaves_them_named_in_the_box() {
+        crate::test_watchdog::watch();
         let t = ["look at the footer", "and the header"];
         let screens = [hinted(), popped(&t), popped(&t)];
         let reports = vec![report(&t, 0, None), report(&[], 0, None)];
@@ -5134,6 +5189,7 @@ pub(crate) mod live_tests {
     /// box takes it with Enter), the next one goes after it. Same order, nothing lost.
     #[tokio::test]
     async fn an_edit_during_which_the_turn_ends_still_puts_the_others_back_in_order() {
+        crate::test_watchdog::watch();
         let texts = ["look at the footer", "and the header", "then ship it"];
         let idle = |input: &str| screen_with(input, "");
         let screens = [
@@ -5167,6 +5223,7 @@ pub(crate) mod live_tests {
     /// after it; never typed beside their text.
     #[tokio::test]
     async fn an_edit_whose_others_cant_go_back_returns_them_to_the_person() {
+        crate::test_watchdog::watch();
         let texts = ["look at the footer", "and the header", "then ship it"];
         let screens = [hinted(), popped(&texts), working("❯ "), working("❯ wait")];
         let reports = vec![report(&texts, 0, None), report(&[], 0, Some(&texts))];
@@ -5182,6 +5239,7 @@ pub(crate) mod live_tests {
     /// withdraw finds it), and is answered as left, not handed back to be sent twice.
     #[tokio::test]
     async fn an_edit_whose_retyped_message_is_left_in_the_box_says_so() {
+        crate::test_watchdog::watch();
         let texts = ["look at the footer", "and the header"];
         let screens = [hinted(), popped(&texts), working("❯ "), working("❯ "), working("❯ and the header")];
         let reports = vec![report(&texts, 0, None), report(&[], 0, Some(&texts))];
@@ -5200,6 +5258,7 @@ pub(crate) mod live_tests {
     /// An Enter whose request errors: the message may be queued again or not, so it's unknown, never handed back.
     #[tokio::test]
     async fn an_edit_whose_enter_errors_answers_unknown() {
+        crate::test_watchdog::watch();
         let texts = ["look at the footer", "and the header"];
         let screens = [hinted(), popped(&texts), working("❯ "), working("❯ "), working("❯ and the header")];
         let reports = vec![report(&texts, 0, None), report(&[], 0, Some(&texts))];
@@ -5214,6 +5273,7 @@ pub(crate) mod live_tests {
     /// the queue as it was, and the edit is refused as read.
     #[tokio::test]
     async fn an_edit_whose_message_was_read_just_before_up_puts_the_rest_back() {
+        crate::test_watchdog::watch();
         let texts = ["look at the footer", "and the header"];
         let screens = [
             hinted(),
@@ -5234,6 +5294,7 @@ pub(crate) mod live_tests {
     /// Messages an edit left in the box together: a withdraw of any of them takes them all out and answers for all.
     #[tokio::test]
     async fn a_withdraw_of_any_message_left_in_the_box_together_takes_them_all_out() {
+        crate::test_watchdog::watch();
         let all = "look at the footer\nand the header";
         let (node, fake, peer, s) = setup(
             Status::Idle,
@@ -5257,6 +5318,7 @@ pub(crate) mod live_tests {
     /// that prompt still in the box), and no longer than the start's cap.
     #[tokio::test]
     async fn a_say_right_after_a_start_waits_for_the_first_turn() {
+        crate::test_watchdog::watch();
         let (node, _fake, _peer, _s) = setup(Status::Idle, None, &[screen_with("❯ ", "")]).await;
         // Not started by the node: no wait.
         assert!(!first_turn(&node, "s1", soon()).await);

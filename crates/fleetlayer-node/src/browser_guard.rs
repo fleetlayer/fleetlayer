@@ -524,6 +524,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_fleets_hosts_come_from_the_control_plane_or_the_browser_stays_off() {
+        crate::test_watchdog::watch();
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("fleet-origins.json");
         // The control plane can't be reached and nothing is kept: the list isn't known, so the browser stays off.

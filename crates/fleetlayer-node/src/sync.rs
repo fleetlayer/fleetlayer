@@ -587,6 +587,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_target_is_retried_with_backoff_reported_once_and_cleared_when_it_applies() {
+        crate::test_watchdog::watch();
         let s = Sync::default();
         let wait = Got::Approval("ap_1".into());
         let r = s.record("file-sync/skills", 1, &[("server".into(), wait.clone()), ("pi".into(), Got::Applied)]).await;
@@ -620,6 +621,7 @@ mod tests {
     /// target's publication never replaces another's, so a target that was offline gets its own when it's back.
     #[tokio::test]
     async fn each_targets_latest_publication_is_kept_on_its_own() {
+        crate::test_watchdog::watch();
         let s = Sync::default();
         let p = |target: &str, version: u64, item: &str| SyncPublish {
             bundle: "claude-auth-manager/codex".into(),

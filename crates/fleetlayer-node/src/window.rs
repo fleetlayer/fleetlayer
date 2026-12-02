@@ -280,6 +280,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_hook_gets_the_window_and_its_failure_says_why() {
+        crate::test_watchdog::watch();
         let dir = std::env::temp_dir().join(format!("fl-window-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("out");

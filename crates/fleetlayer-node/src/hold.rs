@@ -168,6 +168,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_same_repeat_key_replaces_and_the_cap_drops_the_oldest() {
+        crate::test_watchdog::watch();
         let h = Holds::in_memory();
         h.set(vec![paused("s1")]).await;
         assert!(h.paused("s1").await.is_some());
@@ -187,6 +188,7 @@ mod tests {
 
     #[tokio::test]
     async fn kept_across_a_restart() {
+        crate::test_watchdog::watch();
         let dir = tempfile::tempdir().unwrap();
         let h = Holds::new(dir.path().into());
         h.set(vec![paused("s1")]).await;
