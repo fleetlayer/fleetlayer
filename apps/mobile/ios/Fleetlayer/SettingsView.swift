@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var adding = false
+    @State private var crashReports = CrashReports.wanted
 
     var body: some View {
         @Bindable var model = model
@@ -29,6 +30,14 @@ struct SettingsView: View {
                 }
                 Section {
                     Toggle("Show conversation details", isOn: $model.settings.debug)
+                }
+                if CrashReports.available {
+                    Section {
+                        Toggle("Send crash reports", isOn: $crashReports)
+                            .onChange(of: crashReports) { _, on in CrashReports.set(on) }
+                    } footer: {
+                        Text("Where in the app it crashed, its version, and the iPhone and iOS versions. Never your fleet, your sessions or who you are.")
+                    }
                 }
                 Section {
                     // One fleet needs no list of them.

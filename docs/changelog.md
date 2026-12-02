@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The iPhone app reports its crashes**, to the publisher's Sentry, so they get fixed: only where it crashed, the
+  app's version and the iPhone and iOS versions, never the fleet, its sessions or who you are. "Send crash reports" in
+  Settings turns them off. A build gets a DSN only on the command line (`apps/mobile/ios/scripts/publish`), so builds
+  from the repository send nothing. The privacy policy says so.
 - **The iPhone app's beta is open to anyone**, through TestFlight: the homepage and fleetlayer.ai/phone link to it
   (https://testflight.apple.com/join/jPK8GZss), with no invite to ask for.
 - **The iPhone app's screens on fleetlayer.ai/screenshots, kept current by CI**: a UI test takes every screen light

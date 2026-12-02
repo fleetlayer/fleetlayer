@@ -15,6 +15,7 @@ struct FleetlayerApp: App {
             if Demo.on || ProcessInfo.processInfo.arguments.contains("-fresh") { Demo.reset() }
             if Demo.frozen { DisplayClock.fixed = Demo.launched }
         #endif
+        CrashReports.start()
         _model = State(initialValue: AppModel())
         Place.launch()
         Perf.watch()

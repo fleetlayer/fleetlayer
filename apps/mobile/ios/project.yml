@@ -11,6 +11,10 @@ packages:
     path: ../core
   ApproverKeys:
     path: ../../approve/ApproverKeys
+  # Crash reports (CrashReports.swift). MIT, listed in NOTICE.
+  Sentry:
+    url: https://github.com/getsentry/sentry-cocoa
+    exactVersion: 9.36.0
 targets:
   Fleetlayer:
     type: application
@@ -22,9 +26,15 @@ targets:
         product: ApproverKeys
       - package: ApproverKeys
         product: ApproverUI
+      - package: Sentry
+        product: Sentry
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.app
+        # Where crash reports go, given on the command line by the builds that reach people (SENTRY_DSN=…, from
+        # 1Password) and kept out of the repository, so nobody else's build reports to DocSpring's Sentry. Empty: none.
+        SENTRY_DSN: ""
+        INFOPLIST_FILE: Fleetlayer/Info.plist
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "3"
         SWIFT_VERSION: "6.0"

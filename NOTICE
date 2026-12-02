@@ -190,3 +190,6 @@ SOFTWARE.
 The pages service's history and editor (plugins/pages) use flate2 (https://github.com/rust-lang/flate2-rs, MIT or
 Apache-2.0), similar (https://github.com/mitsuhiko/similar, Apache-2.0) and diffy (https://github.com/bmwill/diffy,
 MIT or Apache-2.0) as libraries.
+
+The iPhone app (apps/mobile/ios) uses sentry-cocoa (https://github.com/getsentry/sentry-cocoa) as a library, to send
+crash reports. It is under the MIT License, Copyright (c) 2015 Sentry.

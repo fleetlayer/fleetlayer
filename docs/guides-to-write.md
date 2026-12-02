@@ -1762,6 +1762,15 @@ managers, machines that sleep.
   empty `--subset` build so the check arrives. Lives in `.github/workflows/ios-screenshots.yml`,
   `apps/mobile/ios/UITests/ChatTests.swift` and `Demo.swift`.
   Written: `docs/guides/phone-app.md`.
+- **Crash reports from an iPhone app without collecting more than crashes.** Sentry's Cocoa SDK sends a lot by default:
+  breadcrumbs, network and HTTP-failure capture, app hangs, sessions, performance traces, and on every event a user ID
+  (its install ID) and an `app.device_app_hash` that tells one phone's reports apart. Solved by switching each off,
+  stripping the user, request and hash in `beforeSend`, a Settings switch (on by default), and the DSN given only on
+  the command line so a fork's builds report nowhere. The App Store's privacy answers and the app's privacy manifest
+  must both declare Crash Data, not linked, before the build is submitted; the debug symbols go up with
+  `sentry-cli debug-files upload`. Lives in `apps/mobile/ios/Fleetlayer/CrashReports.swift` and
+  `apps/mobile/ios/scripts/publish`.
+  Written: `docs/guides/phone-app.md`, `docs/app-privacy.md`.
 - **A new app's first App Store review comes back "Information Needed" (Guideline 2.1), demo mode or not.** Two hours
   after submitting, Apple asked for six things in the review notes: a screen recording made on a real iPhone (from
   launch through the usual flow, sign-in included), the app's purpose and audience, how to get in, the outside

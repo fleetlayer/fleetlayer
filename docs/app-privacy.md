@@ -1,15 +1,22 @@
 # Privacy: the Fleetlayer phone app
 
-The Fleetlayer app for iPhone shows and steers the agent sessions on your own fleet. It talks to servers you run, and
-sends nothing to us.
+The Fleetlayer app for iPhone shows and steers the agent sessions on your own fleet. It talks to servers you run.
+The only thing it sends us is a report when it crashes, and you can turn that off.
 
 ## What we collect
 
-Nothing. The app has no analytics, no advertising, no tracking and no account with us. DocSpring, Inc., which publishes
-the app, runs no server the app talks to.
+Crash reports, unless you turn them off under Settings, "Send crash reports". When the app crashes, it sends DocSpring,
+Inc., which publishes the app, a report through [Sentry](https://sentry.io): where in the app's code it crashed, the
+app's version, the iPhone model and the iOS version. A report never carries your fleet's address, session names, what
+your sessions say, the messages you send, your name or email, or anything that identifies you or your phone. We use
+the reports only to find and fix crashes, and Sentry keeps them for up to 90 days.
+
+Nothing else: the app has no analytics, no advertising, no tracking and no account with us. DocSpring runs no server the
+app talks to.
 
 ## Where your data goes
 
+- **Crash reports**, as above, to Sentry, unless you turn them off.
 - **Your fleet.** The app connects to the control plane address you type in, and to that fleet's sign-in page. Session
   names, conversations, the messages and pictures you send, and usage readings travel between your phone and those
   servers over HTTPS. Whoever runs the fleet (usually you) holds that data.
@@ -42,4 +49,4 @@ revoke it. There is no account with us to delete.
 
 hello@fleetlayer.ai
 
-Last changed: 1 December 2026.
+Last changed: 3 December 2026.

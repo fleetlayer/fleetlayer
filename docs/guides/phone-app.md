@@ -192,7 +192,19 @@ Dock icon), and the Mac's sign-in window returning to the app.
 ## Publishing from the command line
 
 Everything up to App Review works from a terminal: `xcodebuild archive`, then `xcodebuild -exportArchive` with an
-export options file whose `destination` is `upload`. What stops the first upload:
+export options file whose `destination` is `upload`. `apps/mobile/ios/scripts/publish <build number>` does both, with
+`DEVELOPMENT_TEAM` set to the publishing team.
+
+**Crash reports** go to Sentry ([sentry-cocoa](https://github.com/getsentry/sentry-cocoa), `CrashReports.swift`) only
+from a build given a DSN: `SENTRY_DSN=… scripts/publish`. The repository holds none, so nobody else's build reports to
+the publisher's Sentry, and the demo fleet never reports. With `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT`
+set too, the script uploads the archive's debug symbols, so a report names functions and lines. Reports carry only the
+crash: no breadcrumbs, screenshots, view trees, network capture, hang or performance tracking, user, or the per-install
+hash Sentry adds. Settings has "Send crash reports" to turn them off. When a build starts sending them, App Store
+Connect's App Privacy answers must say "Crash Data, not linked to you" before it's submitted, and the privacy manifest
+declares the same.
+
+What stops the first upload:
 
 - **Choose the publishing team before the first build.** A bundle ID first built with a free personal team stays
   registered there and "cannot be registered to your development team" anywhere else, and the paid team can't release
