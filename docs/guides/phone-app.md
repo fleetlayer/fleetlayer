@@ -1,0 +1,213 @@
+# Building the phone app
+
+Fleetlayer's phone apps are native on both platforms: SwiftUI on the iPhone, Jetpack Compose on Android, with one
+Swift core underneath that holds the rules both share. Building them turned up the same kind of trap again and again:
+something an agent can't see without a phone in its hand, a SwiftUI default that looks right in a preview and breaks
+in use, or a step of Apple's publishing that nothing warns you about. This page collects them, each as the trap, why it
+happens and the fix, with where the code lives. It's for anyone changing the apps, and for anyone building a native
+client of their own.
+
+The code: `apps/mobile/core` (the shared Swift package), `apps/mobile/ios` (the iPhone app), `apps/mobile/android`
+and `apps/mobile/android-core` (the Android app and the core's bridge), `apps/approve` (approving with Touch ID or
+Face ID, on the Mac and the phone).
+
+## One Swift core for the iPhone and Android
+
+A second app written from scratch in Kotlin would mean a second copy of every rule (the outbox, the timeline, how
+sessions are arranged, what a message says), and the two would drift apart. Instead the core is a Swift package that
+uses Foundation and nothing from Apple's UI, and it's built for Android with the official Swift SDK for Android. Only
+the screens are written twice.
+
+Kotlin reaches the core through four JNI functions that take and give JSON as UTF-8 bytes. Use bytes, never Java
+strings: JNI's "modified UTF-8" mangles emoji. Kotlin does the HTTP with its own library, certificates and token; the
+core decides which requests to make and suspends until Kotlin answers, so the device token never enters the core.
+
+What to know before you start:
+
+- **The Swift toolchain, its Android SDK and the NDK must match exactly.** Keep their versions in one file that the
+  container build, the build script and CI all read (`apps/mobile/android-core/versions.env`).
+- **Keep `FoundationNetworking` out of the Android build.** Linked statically it brings libcurl, which wants a TLS
+  library Android doesn't have: `dlopen failed: cannot locate symbol "X509_free"`.
+- **A Swift trap is a native crash of the whole app,** not a Kotlin exception. A force-unwrap or a failed
+  precondition behind the bridge takes the app down. So the bridge answers bad input with an error, and a test feeds
+  every function nonsense. The crash's message is in logcat and the tombstone, but its Swift frames are named only
+  from the unstripped library: keep those for every release.
+- **It costs about 22 MB of download per ABI,** nearly all of it ICU, which Foundation needs for string comparison
+  and formatting.
+- **The bridge can be tested on an emulator with no app at all:** dex the Kotlin test and start it with
+  `app_process`.
+- **Homebrew's `avdmanager` didn't see installed system images** ("Valid system image paths are: null"). The one
+  from the SDK's own `cmdline-tools;latest` did.
+
+Builds and tests run on the build server like everything else: `scripts/on-dev swift-test` for the core,
+`scripts/on-dev android-core`, `android-test` and `android-app` for the bridge and the Android app, and
+`apps/mobile/android-core/scripts/android-device.sh` to run the Kotlin test on an emulator or a phone. The details are
+in `apps/mobile/android-core/README.md`.
+
+Not tested yet: a device with 16 KB memory pages, and a physical Android phone.
+
+## Testing without a phone in hand
+
+An agent can compile and install an app but can't see or touch the device. Every behaviour bug (text left in the
+input after sending, a scroll that stops short, a tab bar that comes back late) waited for a person to hit it.
+
+The fix is a made-up fleet served inside debug builds by a `URLProtocol`. Launched with `-demo`, the app needs no
+control plane and no sign-in, and starts from cleared state. XCUITest tests then drive the conversation in the
+simulator. The demo lives in `apps/mobile/ios/Fleetlayer/Demo.swift`, the tests in `apps/mobile/ios/UITests/`; run
+them with `xcodebuild … -destination "id=<simulator>" test`.
+
+Boot one simulator, reuse it, and shut it down when the run ends (`xcrun simctl shutdown <id>`). Simulators left
+running on a laptop add up: four of them, each with its SpringBoard busy, once froze the Mac they ran on.
+
+**The demo isn't a test fixture.** App Review and anyone without a fleet look around in it. The tests found their
+place by numbers in the made-up messages ("Answer 150."), which reviewers would have read too. So the numbers appear
+only under the tests' own launch argument, and the demo stays something a stranger can read.
+
+## Screens
+
+**A message box that grows, then scrolls.** A `UITextView` in a `UIViewRepresentable` spilled its text out of its grey
+box in three ways:
+- `sizeThatFits` answered nil for some proposals, so SwiftUI fell back to the view's one-line size;
+- a text view made taller than the box, to take taps under it, drew lines outside it;
+- after an autocorrection and two returns, the cursor's line sat half below the edge.
+
+The fix:
+- always answer `sizeThatFits`, with the offered width, or a very wide one when asked how wide the view could be;
+- wrap the text view in a plain `UIView` whose extra strip takes the taps and makes the text view first responder;
+- turn scrolling on only past six lines;
+- correct `contentOffset` after each change and each selection change.
+
+SwiftUI gestures placed outside the representable never fired. `apps/mobile/ios/Fleetlayer/MessageField.swift`.
+
+**A search box on a list under a large title.** The system's `.searchable` on a `List` with a large title left a wide
+gap under the box, and leaving the search slid the heading down the screen and snapped it back. The screen's own box
+in a `safeAreaInset(edge: .top)`, with the navigation bar hidden, fixes both and lets other things (a row of counts)
+hide while the box is focused. `apps/mobile/ios/Fleetlayer/SessionsView.swift`.
+
+**Context menus on several things in one list row.** In a `List` or `Form` row, a long press on any of them opens
+the row's first context menu, so "Remove" on the third picture removed the first. Use a long-press gesture on each
+item and a confirmation dialog in place of the menus. `apps/mobile/ios/Fleetlayer/Icons.swift` (`RemovesPicture`).
+
+**One set of layout measures.** Each new screen placed its title and sized its rows by its own numbers, so titles sat
+at different heights and two lists had different row heights. One file of measures that every tab's title and every
+list row reads keeps them the same. `apps/mobile/ios/Fleetlayer/Design.swift`.
+
+**An icon library as a font.** 1,500 icons as images would be thousands of asset files. An icon font (Phosphor's
+filled weight, MIT) is one 450 KB file plus a JSON list of names, code points and search words, made from the
+library's own metadata. Register the font once with `CTFontManagerRegisterFontsForURL`, draw an icon as a `Text` of its
+code point, and keep only the icon's name on the server, so another client can draw it its own way. A lazy grid
+inside a form row kept its old height when the results changed, leaving a gap; plain rows of fixed-height cells
+don't. `apps/mobile/ios/Fleetlayer/IconSet.swift`, `Icons.swift`, and the font's notice in `NOTICE`.
+
+## A website's icon from its address
+
+Asking a site for `/favicon.ico` gets a 16-pixel icon or nothing. Read the front page's `<link rel="…icon…">` tags
+instead, and prefer:
+1. PNG;
+2. then the home-screen icon;
+3. then the largest `sizes`;
+4. only then the usual paths (`/apple-touch-icon.png`, `/favicon.png`, `/favicon.ico`).
+
+Fetch over HTTPS only, with a size limit, and keep nothing the image decoder can't read.
+
+Sites made from a starter template often link one `favicon.svg` and nothing else, and iOS can't read an SVG as a
+picture. The app draws it in a web view that's in the window but under everything, as an `<img>` with scripts off so
+nothing in the drawing runs or fetches, then takes a snapshot. Set the scroll view's `contentInsetAdjustmentBehavior`
+to `.never`, or the status bar pushes the page down and cuts off the drawing's foot.
+`apps/mobile/ios/Fleetlayer/IconPictures.swift` (`SVGPicture`).
+
+## Signed in to several fleets
+
+State kept per fleet in files with one fixed name each (the outbox, drafts, saved conversations) is overwritten, or
+sent to the wrong fleet, the moment a second fleet is added. Each fleet gets:
+- a prefix for its file names (the first fleet keeps none, so nothing moves on upgrade);
+- a Keychain entry of its own;
+- its own folder of pending pictures.
+
+Work that outlives a switch, such as the sender's saves, takes its fleet's prefix when it starts, and a request that
+answers after the switch is dropped. The other fleets are followed only enough to count the sessions waiting on the
+person. `apps/mobile/ios/Fleetlayer/Storage.swift` (`Account`, `Files.scope`) and `AppModel.swift` (`leave`, `enter`,
+`watchOthers`).
+
+## Approving with Touch ID or Face ID: what's read is what's signed
+
+A prompt that shows text handed to it by whoever launched it can be made to show one thing and approve another. So
+the app gets only a request's ID. It fetches the request, draws the screen from that value, and signs bytes built
+from the same value. Each field goes in with its length in bytes, so a line break inside one field can't pass for
+another field. Each device has two Secure Enclave keys: one behind the fingerprint or face, for approvals, and one
+with no prompt, for reads and refusals. The bytes also name the fleet the key was enrolled in, taken from the
+device's own saved copy, so a key enrolled in two fleets can't have a signature from one count in the other.
+
+Footguns:
+
+- **A Secure Enclave key on a Mac needs the data-protection keychain.** That means the `keychain-access-groups`
+  entitlement, which needs a provisioning profile inside the bundle, even for a Developer ID app. Automatic development
+  signing makes one.
+- **Looking a biometric key up must not prompt** (`interactionNotAllowed` on the lookup's context); only signing does.
+- **macOS writes "<App> is trying to" before the reason,** so the reason starts with a verb.
+- **A button that then opens the system's Touch ID sheet is one click too many.** `LAAuthenticationView`
+  (LocalAuthenticationEmbeddedUI) puts the sensor's mark in the app's own window, live as soon as the request is
+  drawn, and the context it answered signs with the Secure Enclave key without asking again. The prompt is tied to
+  the request on screen: if what's fetched changes, it's withdrawn and started again.
+- **Default actor isolation set in build settings compiles differently on an older Xcode,** so the code marks its
+  main-actor classes itself.
+- **Enrolling a key through a node, or a command, lets any program running as the person enrol a key of its own.**
+  Each device enrols itself with its own device token (the Mac app signs in as the phone does). The key counts only
+  after the person's passkey and a "These match" on the sign-in page, which shows the fingerprints the device shows.
+- **Keep the Mac app's token and addresses in one keychain item in its own access group, not a file.** Another program
+  could rewrite a file to send the token to a server of its own.
+- **SwiftUI's `webAuthenticationSession` has no window to present from in an app that builds its window with AppKit**
+  ("Cannot start ASWebAuthenticationSession without providing presentation context"). Use
+  `ASWebAuthenticationSession` with a presentation context provider.
+- **An app with no Dock icon has no Edit menu,** so a text field takes no paste until the app sets a main menu.
+- **Compute the hash of the request's detail where the bytes are built,** from the fetched value, so no caller can
+  sign a hash of something else.
+
+`apps/approve` (its `README.md` covers building and trying it) and
+`apps/mobile/core/Sources/FleetlayerCore/Approvals.swift`. How approvals work for a person is in
+[Approvals](../approvals.md). Not tested by automation: the Refuse button (there's no UI scripting for an app with no
+Dock icon), and the Mac's sign-in window returning to the app.
+
+## Publishing from the command line
+
+Everything up to App Review works from a terminal: `xcodebuild archive`, then `xcodebuild -exportArchive` with an
+export options file whose `destination` is `upload`. What stops the first upload:
+
+- **Choose the publishing team before the first build.** A bundle ID first built with a free personal team stays
+  registered there and "cannot be registered to your development team" anywhere else, and the paid team can't release
+  it. Pick the team first, or take a new bundle ID.
+- **Register the explicit App ID first.** Automatic signing archives with the team's wildcard profile, so the explicit
+  App ID may not exist yet, and App Store Connect's New App form lists only explicit IDs.
+- **"Copy failed" from `-exportArchive`** means a newer rsync (Homebrew's) comes first on `PATH`. Run it with
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
+- **A privacy manifest** (`PrivacyInfo.xcprivacy`) must name each "required reason" API the app touches (UserDefaults,
+  file timestamps). Set `ITSAppUsesNonExemptEncryption` in the Info.plist, or every build waits on an
+  export-compliance question.
+- **The upload uses Xcode's signed-in account, and that sign-in can lapse.** "Failed to Use Accounts … App Store
+  Connect access for "<team>" is required", with "missing Xcode-Token" in the log, means the account's token is gone
+  from the keychain: sign in again under Xcode's Settings > Accounts. An App Store Connect API key doesn't stand in
+  unless its role may use the team's cloud-managed distribution certificate: a key with the Developer role is refused
+  ("You haven't been given access to cloud-managed distribution certificates").
+- **A reviewer can't sign in to a self-hosted fleet.** The sign-in screen offers the demo fleet, served inside the
+  app at an address that can't exist on a network. It's also how someone without a fleet looks around.
+
+App Store Connect asks for iPhone screenshots at 1206 × 2622 (6.3"), not the 6.9" size; take them on that simulator.
+
+### The first review asks for information
+
+A new app's first App Store review came back "Information Needed" (Guideline 2.1) two hours after submitting, demo
+mode or not. Apple wanted six things in the review notes:
+1. a screen recording made on a real iPhone, from launch through the usual flow, sign-in included;
+2. the app's purpose and audience;
+3. how to get in;
+4. the outside services it uses;
+5. regional differences;
+6. anything regulated.
+
+Put all six in the notes before the first submission, numbered as Apple numbers them, and attach the recording under
+App Review Information. For a client of a server people run themselves, say plainly that there's no account with the
+publisher (so no demo login and no account deletion), and that the software is open for anyone to install (Guideline
+3.2).
+
+The project's settings live in `apps/mobile/ios/project.yml` (XcodeGen; the `.xcodeproj` isn't kept in git), with
+`Fleetlayer/Demo.swift` and `Fleetlayer/PrivacyInfo.xcprivacy` beside it.

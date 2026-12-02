@@ -1509,6 +1509,7 @@ managers, machines that sleep.
   `URLProtocol` (launch argument `-demo`: no control plane, no sign-in, saved state cleared) and XCUITest tests that
   drive the conversation in the simulator. Lives in `apps/mobile/ios/Fleetlayer/Demo.swift` and
   `apps/mobile/ios/UITests/`; run with `xcodebuild … -destination "id=<simulator>" test`.
+  Written: `docs/guides/phone-app.md`.
 
 - **A message box in SwiftUI that grows, then scrolls, without its text leaving the box.** A `UITextView` in a
   `UIViewRepresentable` spilled its words out of its grey box three ways: `sizeThatFits` answered nil for some
@@ -1518,11 +1519,13 @@ managers, machines that sleep.
   the text view in a plain `UIView` whose extra strip takes the taps and makes the text view first responder, turning
   scrolling on only past six lines, and correcting `contentOffset` after each change and selection change. SwiftUI
   gestures placed outside the representable never fired. Lives in `apps/mobile/ios/Fleetlayer/MessageField.swift`.
+  Written: `docs/guides/phone-app.md`.
 
 - **A search box on a list under a large title.** The system's `.searchable` on a `List` with a large title left a
   wide gap under the box, and leaving the search slid the heading down the screen and snapped it back. Solved with the
   screen's own box in a `safeAreaInset(edge: .top)` and the navigation bar hidden, which also lets the row of counts
   hide while the box is focused. Lives in `apps/mobile/ios/Fleetlayer/SessionsView.swift`.
+  Written: `docs/guides/phone-app.md`.
 
 - **An icon library in an iOS app as a font.** 1,500 icons as images would be thousands of asset files; an icon font
   (Phosphor's filled weight, MIT) is one 450 KB file plus a JSON list of names, code points and search words made from
@@ -1530,11 +1533,13 @@ managers, machines that sleep.
   `Text` of its code point, and keep only the icon's name on the server so another client can draw it its own way. A
   lazy grid inside a form row kept its old height when the results changed, leaving a gap: plain rows of fixed-height
   cells don't. Lives in `apps/mobile/ios/Fleetlayer/IconSet.swift`, `Icons.swift` and `NOTICE`.
+  Written: `docs/guides/phone-app.md`.
 
 - **A website's icon from its address.** Asking for `/favicon.ico` gets a 16-pixel icon or nothing. Solved by reading
   the front page's `<link rel="…icon…">` tags, preferring PNG, then the home-screen icon, then the largest `sizes`,
   and only then the usual paths (`/apple-touch-icon.png`, `/favicon.png`, `/favicon.ico`); HTTPS only, a size limit,
   and nothing the image decoder can't read (no SVG). Lives in `apps/mobile/ios/Fleetlayer/IconPictures.swift`.
+  Written: `docs/guides/phone-app.md`.
 
 - **Answering Claude Code's question form from another device.** Before pressing keys, the node checks the form is
   still on the session's screen. Claude Code wraps a question longer than the terminal's width over several lines,
@@ -1555,13 +1560,16 @@ managers, machines that sleep.
   fetches, then taking a snapshot. The scroll view's `contentInsetAdjustmentBehavior` must be `.never`, or the page is
   pushed down by the status bar and the drawing's foot is cut off. Lives in `apps/mobile/ios/Fleetlayer/IconPictures.swift`
   (`SVGPicture`).
+  Written: `docs/guides/phone-app.md`.
 - **Context menus on several things inside one SwiftUI list row.** In a `List` or `Form` row, a long press on any of
   them opens the row's first context menu, so "Remove" on the third picture removed the first. Solved with a long-press
   gesture on each item and a confirmation dialog in place of the menus. Lives in `apps/mobile/ios/Fleetlayer/Icons.swift`
   (`RemovesPicture`).
+  Written: `docs/guides/phone-app.md`.
 - **One set of layout measures for an app's screens.** Each new screen placed its title and sized its rows by its own
   numbers, so titles sat at different heights and two lists had different row heights. Solved with one file of rules
   and measures that every tab's title and every list row reads. Lives in `apps/mobile/ios/Fleetlayer/Design.swift`.
+  Written: `docs/guides/phone-app.md`.
 - **A phone app signed in to several fleets.** State kept per fleet in files with one fixed name each (the outbox,
   drafts, saved conversations) is overwritten or sent to the wrong fleet the moment a second one is added. Solved by
   giving each fleet a prefix for its file names (the first fleet keeps none, so nothing moves on upgrade), a Keychain
@@ -1569,6 +1577,7 @@ managers, machines that sleep.
   prefix when it starts, and a request that answers after the switch is dropped. The other fleets are followed only
   enough to count the sessions waiting on the person. Lives in `apps/mobile/ios/Fleetlayer/Storage.swift` (`Account`,
   `Files.scope`) and `AppModel.swift` (`leave`, `enter`, `watchOthers`).
+  Written: `docs/guides/phone-app.md`.
 - **One Swift core for an iPhone app and an Android app.** A second app in Kotlin would mean a second copy of every
   rule (the outbox, the timeline, how sessions are arranged), drifting apart. Solved by building the Foundation-only
   Swift package for Android with the official Swift SDK for Android, behind a facade of four JNI functions that take
@@ -1588,6 +1597,7 @@ managers, machines that sleep.
 
   Lives in `apps/mobile/android-core` (`README.md`, `versions.env`, `licenses/`) and `scripts/on-dev android-*`. Not
   tested: inside a real app (its sandbox, loading the library by name), a device with 16 KB pages, a physical phone.
+  Written: `docs/guides/phone-app.md`.
 - **Approving with Touch ID or Face ID, so that what's read is what's signed.** A prompt that shows text handed to it
   by whoever launched it can be made to show one thing and approve another. Solved by giving the app only a request's
   ID: it fetches the request, draws the screen from that value, and signs bytes built from the same value (each field
@@ -1619,6 +1629,7 @@ managers, machines that sleep.
   Lives in `apps/approve` (`README.md`) and `apps/mobile/core/Sources/FleetlayerCore/Approvals.swift`. Not tested: the
   Refuse button by automation (no UI scripting for an app with no Dock icon), the Mac's sign-in window returning to
   the app, a Developer ID build on another Mac.
+  Written: `docs/guides/phone-app.md`.
 
 - **Publishing an iPhone app from the command line, and what stops the first upload.** Footguns found:
   - a bundle ID first built with a free personal team stays registered there and "cannot be registered to your
@@ -1632,9 +1643,14 @@ managers, machines that sleep.
     (UserDefaults, file timestamps), and `ITSAppUsesNonExemptEncryption` in its Info.plist or every build waits on
     an export-compliance question;
   - a reviewer can't sign in to a self-hosted fleet: the sign-in screen offers a demo fleet served inside the app
-    (an address that can't exist on a network), which is also how someone without a fleet looks around.
+    (an address that can't exist on a network), which is also how someone without a fleet looks around;
+  - the upload uses Xcode's signed-in account, whose token can vanish from the keychain ("Failed to Use Accounts",
+    "missing Xcode-Token" in the log; seen on 2 Dec 2026 a day after signing in): sign in again under Settings >
+    Accounts. An App Store Connect API key with the Developer role can't stand in: it may not use the team's
+    cloud-managed distribution certificate.
 
   Lives in `apps/mobile/ios` (`project.yml`, `Fleetlayer/Demo.swift`, `Fleetlayer/PrivacyInfo.xcprivacy`).
+  Written: `docs/guides/phone-app.md`.
 
 ## Retrying a queued request without queueing it twice
 
@@ -1703,6 +1719,7 @@ managers, machines that sleep.
   one line with its language tag showing (inline-only Markdown): fences are now split out and kept as written. Lives
   in `apps/mobile/ios/Fleetlayer/Demo.swift` and `SessionView.swift`. Also: App Store Connect now asks for iPhone
   screenshots at 1206 × 2622 (6.3") rather than the 6.9" size; take them on that simulator.
+  Written: `docs/guides/phone-app.md`.
 - **A new app's first App Store review comes back "Information Needed" (Guideline 2.1), demo mode or not.** Two hours
   after submitting, Apple asked for six things in the review notes: a screen recording made on a real iPhone (from
   launch through the usual flow, sign-in included), the app's purpose and audience, how to get in, the outside
@@ -1710,7 +1727,7 @@ managers, machines that sleep.
   first submission next time, numbered as Apple numbers them, and attaching the recording under App Review
   Information. For a client of a server people run themselves, say plainly that there's no account with the publisher
   (so no demo login and no account deletion) and that the software is open for anyone to install (Guideline 3.2).
-  Lives here until the phone guide is written.
+  Written: `docs/guides/phone-app.md`.
 - **Build slots held after the build (1 Dec 2026).** Most 20-minute waits for a shared build machine were slots held
   and unused: an agent took a lease in its session (`acquire` without `--pid` ties it to the session, so it lasts until
   the session idles past the kind's idle limit or the TTL), finished, and never released; one script read its lease's
