@@ -51,7 +51,8 @@ one link for everyone who may read the space, whichever agent or model wrote it.
    - `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]` and `> [!CAUTION]` on the first line of a block quote
      make a callout.
    - Tables, lists, task lists, code blocks, footnotes and links are ordinary Markdown. Link to the page's own files by
-     relative path, and to other pages in the space with `../<folder>/`.
+     relative path, and to other pages in the space with `../<folder>/`. A bare `https://…` address is a link already,
+     as on GitHub.
    - No raw HTML (it's shown as text) and no scripts. For a chart, render an image.
    - Screenshots as JPEG (quality about 82), PNG only where it matters, each under 5 MB.
    - Never put credentials or tokens in a page or its images (crop or mask a signing link), nor anything the space's

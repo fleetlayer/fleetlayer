@@ -65,7 +65,8 @@ What this shows, from when and from where, in one paragraph: this paragraph is t
 - **Tables, lists, task lists, code blocks, strikethrough and footnotes** are ordinary GitHub-flavoured Markdown.
 - **Links:** `https://`, `http://` and `mailto:` links, `#anchors`, and relative links to files in the page's folder or
   to other pages in the same space (`../2026-11-20-first-round/`). Any other scheme (`javascript:`, `data:`) becomes
-  plain text.
+  plain text. A bare `https://…`, `http://…` or `www.…` address becomes a link by itself, as on GitHub (without the
+  full stop or bracket after it), except in code; the page's chat does the same.
 - **No raw HTML and no scripts.** HTML in Markdown is shown as text. For a chart, render an image.
 - Images are files in the page's folder: JPEG (quality about 82) for screenshots, PNG where it matters, SVG, WebP,
   GIF, AVIF. Images from other sites aren't loaded.
