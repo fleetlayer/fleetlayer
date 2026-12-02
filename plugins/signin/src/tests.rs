@@ -1994,6 +1994,13 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
     };
     let r = confirm(code.clone()).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    // Success moves on to a page of its own: what was confirmed, marked as done, with no form or button left.
+    let to = r.body["redirect"].as_str().expect("a page to go to").to_string();
+    let done = call(&app, "GET", &to, Some(&cookie), None, "").await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.text);
+    assert!(done.text.contains("Node key confirmed") && done.text.contains("agents"), "{}", done.text);
+    assert!(done.text.contains(&key.fingerprint()) && done.text.contains("mark is-ok"), "{}", done.text);
+    assert!(no_action_left(&done.text), "{}", done.text);
     assert!(
         seen.lock().unwrap().events.iter().any(|e| e.starts_with("workload_key_confirmed")),
         "{:?}",
@@ -2384,6 +2391,11 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     assert!(r.status == StatusCode::FORBIDDEN && r.text.contains("can't be approved"), "{}", r.text);
 }
 
+/// A page after a one-shot action: nothing left to press (links to go on are fine), and no red message box.
+fn no_action_left(page: &str) -> bool {
+    !page.contains("<form") && !page.contains("<button") && !page.contains("<input") && !page.contains("id=\"msg\"")
+}
+
 /// The list of a fleet's workload admins on `/workload/admins`: only a listed admin with a fresh passkey changes it;
 /// someone added must be an admin of the fleet in Fleetlayer too; the last one stays (sc-8741).
 #[tokio::test]
@@ -2414,10 +2426,53 @@ async fn listed_admins_add_others_who_are_admins_and_never_empty_the_list() {
     assert!(page.text.contains("p_a") && page.text.contains("Acme"), "{}", page.text);
     let r = post("p_member", "add").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
-    assert!(post("p_two", "add").await.status.is_success());
+    let r = post("p_two", "add").await;
+    assert!(r.status.is_success(), "{}", r.text);
     assert_eq!(crate::admins::load(dir.path()).unwrap().of("t_acme"), ["p_a", "p_two"]);
+    // Each change moves on to its own page, with nothing left to press.
+    let done = call(&app, "GET", r.body["redirect"].as_str().unwrap(), Some(&cookie), None, "").await;
+    assert!(
+        done.text.contains("Admin added") && done.text.contains("p_two") && no_action_left(&done.text),
+        "{}",
+        done.text
+    );
     // Off again; the last one stays.
-    assert!(post("p_two", "remove").await.status.is_success());
+    let r = post("p_two", "remove").await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let done = call(&app, "GET", r.body["redirect"].as_str().unwrap(), Some(&cookie), None, "").await;
+    assert!(done.text.contains("Admin taken off") && no_action_left(&done.text), "{}", done.text);
+    // The address alone says nothing: a "done" page for a change that didn't happen shows nothing.
+    let fake =
+        call(&app, "GET", "/workload/admins/done?tenant=t_acme&person=p_x&action=add", Some(&cookie), None, "").await;
+    assert!(fake.text.contains("Nothing to show") && !fake.text.contains("Admin added"), "{}", fake.text);
+
+    // Stopping trusting a node's key: its own page too.
+    let w = app.workload.as_ref().unwrap();
+    w.pin_for_test(
+        "kid-1",
+        crate::workload::Pinned {
+            node: "agents".into(),
+            public_key: "pk".into(),
+            tenant: "t_acme".into(),
+            confirmed_by: "p_a".into(),
+            confirmed_at: 1,
+            enrolment: "e1".into(),
+        },
+    )
+    .await;
+    let r = call(
+        &app,
+        "POST",
+        "/workload/revoke",
+        Some(&cookie),
+        Some(Body::from(json!({"kid": "kid-1"}).to_string())),
+        "application/json",
+    )
+    .await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let done = call(&app, "GET", r.body["redirect"].as_str().unwrap(), Some(&cookie), None, "").await;
+    assert!(done.text.contains("Key no longer trusted") && done.text.contains("agents"), "{}", done.text);
+    assert!(done.text.contains("mark is-ok") && no_action_left(&done.text), "{}", done.text);
     let r = post("p_a", "remove").await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
     assert!(r.text.contains("last admin"), "{}", r.text);

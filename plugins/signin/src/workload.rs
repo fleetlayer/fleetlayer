@@ -581,8 +581,8 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
                const r = await fetch('/workload/confirm', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
                  body: JSON.stringify({{...body, tenant: b.dataset.tenant}})}});\
                const j = await r.json().catch(() => ({{}}));\
-               document.getElementById('msg').textContent = r.ok ? 'Confirmed: the node can ask for tokens now.' \
-                 : (j.error || 'That didn\\'t work: reload and try again.');\
+               if (r.ok && j.redirect) {{ location.href = j.redirect; }}\
+               else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work: reload and try again.'; }}\
              }}));</script>",
             esc(&node),
             esc(&kid),
@@ -654,7 +654,8 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
     let detail = format!("node {} key {}", e.node, e.kid);
     app.control.event(&m.tenant, &person.id, "workload_key_confirmed", None, &detail).await;
     tracing::info!(node = %e.node, kid = %e.kid, tenant = %m.tenant, "a node's workload key was confirmed");
-    Json(json!({"confirmed": true})).into_response()
+    // On to a page of its own: the form and its button are done with.
+    Json(json!({"confirmed": true, "redirect": format!("/workload/confirmed?kid={}", enc(&e.kid))})).into_response()
 }
 
 /// `POST /workload/token` (form `request`, `signature`; never a query string): a token for a node whose key a person
@@ -773,6 +774,11 @@ pub(crate) fn administers(app: &App, person: &crate::control::Person, tenant: &s
     ))
 }
 
+/// A value made safe for a query string.
+fn enc(x: &str) -> String {
+    form_urlencoded::byte_serialize(x.as_bytes()).collect()
+}
+
 /// Whether a session can confirm or revoke a node's key: signed in with this service's own passkey (not through an
 /// upstream provider), used within the last ten minutes and after `after` (when the node asked).
 fn passkey_for(s: &crate::store::Session, after: i64) -> bool {
@@ -826,7 +832,7 @@ pub async fn nodes_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Resp
                const r = await fetch('/workload/revoke', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
                  body: JSON.stringify({{kid: b.dataset.kid}})}});\
                const j = await r.json().catch(() => ({{}}));\
-               if (r.ok) {{ location.reload(); }} else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work.'; }}\
+               if (r.ok && j.redirect) {{ location.href = j.redirect; }} else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work.'; }}\
              }}));</script>"
         ),
     )
@@ -855,7 +861,8 @@ pub async fn revoke(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
     w.unpin(&b.kid, None, "an admin stopped trusting it").await;
     let detail = format!("node {} key {}", pin.node, b.kid);
     app.control.event(&pin.tenant, &person.id, "workload_key_revoked", None, &detail).await;
-    Json(json!({"revoked": true})).into_response()
+    let to = format!("/workload/revoked?kid={}&node={}", enc(&b.kid), enc(&pin.node));
+    Json(json!({"revoked": true, "redirect": to})).into_response()
 }
 
 /// Whether a person approved this run's ask-each-time items, checked here, not on the control plane's word:
@@ -1073,7 +1080,7 @@ pub async fn admins_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Res
                const r = await fetch('/workload/admins', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
                  body: JSON.stringify({{tenant: b.dataset.tenant, person, action: b.dataset.action}})}});\
                const j = await r.json().catch(() => ({{}}));\
-               if (r.ok) {{ location.reload(); }} else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work.'; }}\
+               if (r.ok && j.redirect) {{ location.href = j.redirect; }} else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work.'; }}\
              }}));</script>"
         ),
     )
@@ -1124,5 +1131,94 @@ pub async fn admins_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b
     }
     tracing::info!(tenant = %b.tenant, person = %b.person, by = %me.id, "{kind}");
     app.control.event(&b.tenant, &me.id, kind, None, &format!("person {}", b.person)).await;
-    Json(json!({"done": true})).into_response()
+    let to =
+        format!("/workload/admins/done?tenant={}&person={}&action={}", enc(&b.tenant), enc(&b.person), enc(&b.action));
+    Json(json!({"done": true, "redirect": to})).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct DoneQuery {
+    #[serde(default)]
+    kid: String,
+    #[serde(default)]
+    node: String,
+    #[serde(default)]
+    tenant: String,
+    #[serde(default)]
+    person: String,
+    #[serde(default)]
+    action: String,
+}
+
+/// A page after a one-shot action: what was done, no form, no button but where to go next. Drawn from this service's
+/// own state, never from the address alone; a listed admin's own passkey session to read it.
+async fn done_page(app: &App, headers: &HeaderMap, title: &str, text: String, next: &str, label: &str) -> Response {
+    if app.session(headers).await.filter(|(s, _)| passkey_for(s, 0)).is_none() {
+        return axum::response::Redirect::to("/login").into_response();
+    }
+    page_with(
+        StatusCode::OK,
+        Some(Mark::Ok),
+        title,
+        &format!("{text}<a class=\"btn btn-block\" href=\"{}\">{}</a>", esc(next), esc(label)),
+    )
+}
+
+/// The page nothing was done on (the state doesn't say what the address does): neutral, never red.
+fn nothing_page() -> Response {
+    page(
+        StatusCode::OK,
+        "Nothing to show",
+        "<p>There's nothing here to show. <a href=\"/workload/nodes\">Nodes' keys</a></p>",
+    )
+}
+
+/// `GET /workload/confirmed?kid=…`: after confirming a node's key.
+pub async fn confirmed_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<DoneQuery>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    let Some(pin) = w.pins.lock().await.keys.get(&q.kid).cloned() else { return nothing_page() };
+    let text = format!(
+        "<p>The node <strong>{}</strong> may ask for tokens now, with the key <code>{}</code>. It's recorded in the \
+         fleet's audit log.</p>",
+        esc(&pin.node),
+        esc(&q.kid)
+    );
+    done_page(&app, &headers, "Node key confirmed", text, "/workload/nodes", "See the trusted keys").await
+}
+
+/// `GET /workload/revoked?kid=…&node=…`: after stopping trusting a key.
+pub async fn revoked_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<DoneQuery>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    if q.kid.is_empty() || w.pins.lock().await.keys.contains_key(&q.kid) {
+        return nothing_page();
+    }
+    let text = format!(
+        "<p>The key <code>{}</code> of <strong>{}</strong> is no longer trusted: the node gets no more tokens until an \
+         admin confirms a key for it again.</p>",
+        esc(&q.kid),
+        esc(&q.node)
+    );
+    done_page(&app, &headers, "Key no longer trusted", text, "/workload/nodes", "Back to the trusted keys").await
+}
+
+/// `GET /workload/admins/done?tenant=…&person=…&action=add|remove`: after changing the list.
+pub async fn admins_done_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<DoneQuery>) -> Response {
+    if app.workload.is_none() {
+        return off();
+    }
+    let listed = crate::admins::listed(&app.store.dir, &q.tenant, &q.person);
+    let text = match (q.action.as_str(), listed) {
+        ("add", true) => format!(
+            "<p><code>{}</code> may confirm node keys and approve ask-each-time reads now, while they're an admin of \
+             the fleet in Fleetlayer.</p>",
+            esc(&q.person)
+        ),
+        ("remove", false) if !q.person.is_empty() => format!(
+            "<p><code>{}</code> may no longer confirm node keys or approve ask-each-time reads.</p>",
+            esc(&q.person)
+        ),
+        _ => return nothing_page(),
+    };
+    let title = if q.action == "add" { "Admin added" } else { "Admin taken off" };
+    done_page(&app, &headers, title, text, "/workload/admins", "Back to the list").await
 }
