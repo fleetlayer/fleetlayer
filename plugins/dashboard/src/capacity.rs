@@ -448,6 +448,21 @@ fn queues_section(s: &Snapshot, c: &Ctx) -> String {
                 }
             }
         }
+        // Marked down by its owner (a paused rented box): it starts nobody until it's up.
+        if let Some(down) = d["down"].as_object() {
+            let reason = down.get("reason").and_then(Value::as_str).unwrap_or("");
+            let _ = write!(sub, "; down, starts nobody: {reason}");
+        }
+        // Its place in pools: tier 0 is taken first, higher tiers only as overflow.
+        for p in d["pools"].as_array().into_iter().flatten() {
+            let tier = p["tier"].as_u64().unwrap_or(0);
+            let pool = p["pool"].as_str().unwrap_or("?");
+            let _ = if tier == 0 {
+                write!(sub, "; first choice in pool {pool}")
+            } else {
+                write!(sub, "; overflow (tier {tier}) in pool {pool}")
+            };
+        }
         let history = waits_line(d);
         let _ = write!(
             o,
@@ -522,6 +537,9 @@ mod tests {
         assert!(o.contains("Queues now"));
         assert!(o.contains("23 waits in the last day, typically 4 min") && o.contains("2.3 agent-hours lost"), "{o}");
         assert!(o.contains("a second build server would cost about 0.45 EUR an hour"));
+        // A pool: the own machine first, the rented box only as overflow, paused (down) while it's idle.
+        assert!(o.contains("first choice in pool build"), "{o}");
+        assert!(o.contains("down, starts nobody: paused: idle for 30 minutes; overflow (tier 1) in pool build"), "{o}");
         assert!(o.contains("At the last week&#39;s rate: / fills in about 6 days"), "{o}");
         assert!(o.contains("Not measured: "));
         // Only machines and queues: accounts and spend are on the Usage page.

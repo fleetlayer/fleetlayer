@@ -509,7 +509,9 @@ impl Authority {
         for k in settings.kinds.values() {
             let of = |p: Phase| engine.state.leases.values().filter(move |l| l.kind == k.name && l.phase == p);
             let waiting = of(Phase::Waiting).count();
-            let oldest = of(Phase::Waiting).map(|l| l.requested_at).min();
+            // A pool's place in a higher tier counts from when that tier could take it.
+            let oldest = of(Phase::Waiting).map(|l| l.waiting_since()).min();
+            let down = engine.state.down.contains_key(&k.name);
             let busy = of(Phase::Held).count() + waiting + of(Phase::Asking).count() > 0;
             let mut out = vec![];
             match k.alert_wait_after {
@@ -538,6 +540,7 @@ impl Authority {
                                 "oldestWaitSecs": waited.as_secs(),
                                 "since": oldest,
                                 "alertWaitAfterSecs": after.as_secs(),
+                                "down": down,
                             }),
                         ));
                     }
@@ -615,7 +618,39 @@ impl Authority {
     /// One reading per kind: how many hold, wait and ask, and since when.
     fn readings_now(&self, engine: &Engine, settings: &Settings) -> Vec<Reading> {
         let now = Timestamp::now();
-        settings
+        // One per pool: its members by tier, each one's slots, holders, waiting and whether it's down.
+        let pools = settings.pools.values().map(|p| {
+            let members: Vec<Value> = p
+                .members
+                .iter()
+                .map(|m| {
+                    let of = |ph: Phase| {
+                        engine.state.leases.values().filter(|l| l.kind == m.kind && l.phase == ph).count()
+                    };
+                    json!({"kind": m.kind, "tier": m.tier, "slots": settings.kinds.get(&m.kind).and_then(|k| k.slots),
+                           "held": of(Phase::Held), "waiting": of(Phase::Waiting),
+                           "down": engine.state.down.get(&m.kind)})
+                })
+                .collect();
+            // Requests waiting for the pool (each has a place in several members' lines).
+            let waiting: HashSet<(&str, Timestamp)> = engine
+                .state
+                .leases
+                .values()
+                .filter(|l| l.pool.as_deref() == Some(p.name.as_str()) && l.phase == Phase::Waiting)
+                .map(|l| (l.holder.as_str(), l.requested_at))
+                .collect();
+            Reading {
+                kind: "lease.pool".into(),
+                key: p.name.clone(),
+                at: now,
+                node: None,
+                data: json!({"members": members, "waiting": waiting.len(), "overflowAfterSecs": p.overflow_after.as_secs(),
+                             "description": p.description}),
+            }
+        });
+        let pools: Vec<Reading> = pools.collect();
+        let mut kinds: Vec<Reading> = settings
             .kinds
             .values()
             .map(|k| {
@@ -661,11 +696,15 @@ impl Authority {
                         }),
                         "idle": k.idle_after.map(|_| engine.state.idled.contains(&k.name)),
                         "extraCapacity": k.extra_capacity,
+                        "down": engine.state.down.get(&k.name),
+                        "pools": settings.pools.values().filter_map(|p| settings.tier_in(&p.name, &k.name).map(|t| json!({"pool": p.name, "tier": t}))).collect::<Vec<_>>(),
                         "machine": k.admit.as_ref().map(|a| a.machine.clone()),
                     }),
                 }
             })
-            .collect()
+            .collect();
+        kinds.extend(pools);
+        kinds
     }
 
     /// One round: settings, the fleet, every time-based check, approvals, readings and the status.
@@ -817,7 +856,7 @@ impl Authority {
         for (kind, queue, since, holders) in engine.stuck(&settings, now) {
             // A queue that waits for its machine to have room does what it's set up to do (the laptop while the
             // person works on it); the capacity plugin reports a machine that stays short of room.
-            if engine.no_room.contains_key(&kind) {
+            if engine.no_room.contains_key(&kind) || engine.state.down.contains_key(&kind) {
                 continue;
             }
             problems.push(format!(
@@ -969,6 +1008,13 @@ impl Authority {
                 }
                 if req.op == "hold" { self.hold(id, closed).await } else { self.wait_for(id, progress, closed).await }
             }
+            "kind" => {
+                let caller = req.caller.clone().ok_or("marking a kind down or up needs a caller")?;
+                let kind = req.args["kind"].as_str().ok_or("give the kind")?.to_string();
+                let down = req.args["down"].as_bool().ok_or("say down: true or false")?;
+                let reason = req.args["reason"].as_str().unwrap_or("").trim().to_string();
+                self.set_down(&caller, &kind, down, &reason).await
+            }
             other => Err(format!("unknown op {other}")),
         }
     }
@@ -1008,11 +1054,31 @@ impl Authority {
             wait,
             request_key: args["requestKey"].as_str().map(str::to_string),
             priority: args["priority"].as_bool().unwrap_or(false),
+            pool: None,
+            not_before: None,
         };
-        if !alternatives.is_empty() {
-            return self.acquire_any(req, alternatives, progress, closed).await;
-        }
         let settings = self.settings.lock().await.clone();
+        // A pool: a place in each member's line, a higher tier's not before it has waited n × overflow_after.
+        if let Some(pool) = settings.pools.get(&req.kind) {
+            if !alternatives.is_empty() {
+                return Err(format!("{} is a pool: its members are the alternatives, so it takes no --or", pool.name));
+            }
+            let now = Timestamp::now();
+            let places = pool
+                .members
+                .iter()
+                .map(|m| {
+                    let after = pool.overflow_after * i32::try_from(m.tier).unwrap_or(i32::MAX);
+                    (m.kind.clone(), (m.tier > 0).then(|| now + after))
+                })
+                .collect();
+            let req = Request { pool: Some(pool.name.clone()), ..req };
+            return self.acquire_any(req, places, progress, closed).await;
+        }
+        if !alternatives.is_empty() {
+            let places = std::iter::once(req.kind.clone()).chain(alternatives).map(|k| (k, None)).collect();
+            return self.acquire_any(req, places, progress, closed).await;
+        }
         let id = {
             let mut engine = self.engine.lock().await;
             let (id, changes) = engine.acquire(&settings, req, Timestamp::now()).map_err(|e| match e {
@@ -1032,6 +1098,57 @@ impl Authority {
         let engine = self.engine.lock().await;
         let l = engine.get(id).ok_or_else(|| ended_words(&engine, id))?;
         Ok(json!({"lease": l, "position": engine.position(id)}))
+    }
+
+    /// Mark a kind down (it starts nothing: its machine is paused) or up again, if the access policy lets the caller
+    /// write `service:leases/kind/<kind>`. Held leases run on either way.
+    async fn set_down(self: &Arc<Self>, caller: &str, kind: &str, down: bool, reason: &str) -> Result<Value, String> {
+        let settings = self.settings.lock().await.clone();
+        if !settings.kinds.contains_key(kind) {
+            return Err(format!("no kind of lease is called '{kind}'"));
+        }
+        if down && (reason.chars().count() < 4 || reason.chars().count() > 200 || reason.chars().any(char::is_control))
+        {
+            return Err("give a reason: one line of 4 to 200 characters".into());
+        }
+        let target = format!("service:leases/kind/{kind}");
+        let why = if down { format!("mark {kind} down: {reason}") } else { format!("mark {kind} up") };
+        match self.node.access(caller, &target, &why, false).await {
+            Ok(d) if d.allowed => {}
+            Ok(d) => {
+                return Err(match decided(&d) {
+                    Decided::Pending(request) => format!(
+                        "waiting for the person to approve request {request} (write on {target}): run it again once \
+                         they have"
+                    ),
+                    _ => format!("refused: {}", d.reason),
+                });
+            }
+            Err(e) => return Err(format!("can't ask the access policy now: {}", e.message)),
+        }
+        let now = Timestamp::now();
+        {
+            let mut engine = self.engine.lock().await;
+            let was = engine.state.down.get(kind).cloned();
+            if down {
+                engine.state.down.insert(
+                    kind.to_string(),
+                    crate::engine::Down {
+                        since: was.map_or(now, |w| w.since),
+                        by: caller.into(),
+                        reason: reason.into(),
+                    },
+                );
+            } else if engine.state.down.remove(kind).is_none() {
+                return Ok(json!({"kind": kind, "down": false, "changed": false}));
+            }
+            tracing::info!(kind, down, by = caller, "{why}");
+            self.save(&mut engine).await;
+        }
+        // Up again: waiting leases may start now, not at the next round.
+        let me = self.clone();
+        tokio::spawn(async move { me.round().await });
+        Ok(json!({"kind": kind, "down": down, "changed": true}))
     }
 
     /// Keep the lease attached while the caller waits for it to start; answers once it's held, or why it ended.
@@ -1100,7 +1217,7 @@ impl Authority {
                                 Some(g) => format!("{} {g}", l.kind),
                                 None => l.kind.clone(),
                             };
-                            match engine.no_room.get(&l.kind) {
+                            match engine.why_no_room(&l.kind) {
                                 Some(why) => {
                                     format!("waiting: number {pos} in line for {what}, which has no room now ({why})")
                                 }
@@ -1154,14 +1271,16 @@ impl Authority {
     async fn acquire_any(
         self: &Arc<Self>,
         req: Request,
-        alternatives: Vec<String>,
+        places: Vec<(String, Option<Timestamp>)>,
         progress: tokio::sync::mpsc::UnboundedSender<Progress>,
         closed: watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let settings = self.settings.lock().await.clone();
-        let mut kinds = vec![req.kind.clone()];
-        for k in alternatives {
+        let mut kinds: Vec<String> = vec![];
+        let mut not_before: std::collections::HashMap<String, Option<Timestamp>> = Default::default();
+        for (k, nb) in places {
             if !kinds.contains(&k) {
+                not_before.insert(k.clone(), nb);
                 kinds.push(k);
             }
         }
@@ -1180,7 +1299,7 @@ impl Authority {
         {
             let mut engine = self.engine.lock().await;
             for k in &kinds {
-                let r = Request { kind: k.clone(), ..req.clone() };
+                let r = Request { kind: k.clone(), not_before: not_before.get(k).copied().flatten(), ..req.clone() };
                 let next = engine.state.next_id;
                 match engine.acquire(&settings, r, Timestamp::now()) {
                     Ok((id, changes)) => {
@@ -1224,7 +1343,7 @@ impl Authority {
                     .map(|k| match settings.kinds.get(k) {
                         Some(kind) if !engine.has_room(kind) => format!(
                             "{k} has no room ({})",
-                            engine.no_room.get(k).map_or("its machine's room hasn't been read yet", String::as_str)
+                            engine.why_no_room(k).unwrap_or_else(|| "its machine's room hasn't been read yet".into())
                         ),
                         _ => format!("{k} is full"),
                     })
@@ -1294,7 +1413,19 @@ impl Authority {
                         "room": !engine.no_room.contains_key(&k.name) && engine.has_room(k),
                         "why": engine.no_room.get(&k.name),
                     })),
+                    "down": engine.state.down.get(&k.name),
                 })
+            })
+            .collect();
+        let pools: Vec<Value> = settings
+            .pools
+            .values()
+            .filter(|p| kind.is_none_or(|n| n == p.name || p.members.iter().any(|m| m.kind == n)))
+            .map(|p| {
+                json!({"name": p.name, "description": p.description,
+                       "overflowAfter": crate::engine::words(p.overflow_after),
+                       "members": p.members.iter().map(|m| json!({"kind": m.kind, "tier": m.tier,
+                           "down": engine.state.down.contains_key(&m.kind)})).collect::<Vec<_>>()})
             })
             .collect();
         let ended: Vec<&crate::engine::Ended> = engine
@@ -1308,7 +1439,7 @@ impl Authority {
         // Leases of kinds no longer in the settings (still held until they end).
         let orphans: Vec<&crate::engine::Lease> =
             engine.state.leases.values().filter(|l| !settings.kinds.contains_key(&l.kind)).collect();
-        json!({"kinds": kinds, "ended": ended, "unlisted": orphans, "authority": self.me})
+        json!({"kinds": kinds, "pools": pools, "ended": ended, "unlisted": orphans, "authority": self.me})
     }
 }
 

@@ -63,7 +63,46 @@ struct File {
     kinds: BTreeMap<String, RawKind>,
     #[serde(default)]
     priority: Vec<String>,
+    #[serde(default)]
+    pools: BTreeMap<String, RawPool>,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPool {
+    members: Vec<RawMember>,
+    overflow_after: String,
+    description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMember {
+    kind: String,
+    #[serde(default)]
+    tier: u32,
+}
+
+/// Several kinds taken as one, cheapest first (`pools:`): a lease of the pool waits in every member's line, and a
+/// member of tier n can start it only once it has waited n × `overflow_after` (unless every member of a lower tier is
+/// down). The rented box is tier 1: it gets a build only when the own machines haven't started one in time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pool {
+    pub name: String,
+    pub description: Option<String>,
+    /// Lowest tier first.
+    pub members: Vec<Member>,
+    pub overflow_after: SignedDuration,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Member {
+    pub kind: String,
+    pub tier: u32,
+}
+
+/// At most this many members in a pool (a lease of it waits in each one's line).
+pub const MAX_POOL: usize = 5;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -178,9 +217,15 @@ pub struct Settings {
     pub kinds: BTreeMap<String, Kind>,
     /// Who may ask to go ahead of everyone waiting (`priority:`): `<tab>@<node>` patterns, `*` any characters.
     pub priority: Vec<String>,
+    pub pools: BTreeMap<String, Pool>,
 }
 
 impl Settings {
+    /// The pool a kind belongs to with its tier, if `pool` names it.
+    pub fn tier_in(&self, pool: &str, kind: &str) -> Option<u32> {
+        self.pools.get(pool)?.members.iter().find(|m| m.kind == kind).map(|m| m.tier)
+    }
+
     /// Whether `caller` may ask for a priority place in line.
     pub fn may_jump(&self, caller: &str) -> bool {
         self.priority.iter().any(|p| glob(p, caller))
@@ -270,10 +315,50 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             problems.push(format!("priority: '{p}' isn't a <tab>@<node> pattern"));
         }
     }
+    let mut pools = BTreeMap::new();
+    for (name, raw) in file.pools {
+        match pool(&name, raw, &kinds) {
+            Ok(p) => {
+                pools.insert(name, p);
+            }
+            Err(e) => problems.push(format!("pool '{name}': {e}")),
+        }
+    }
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    Ok(Settings { kinds, priority: file.priority })
+    Ok(Settings { kinds, priority: file.priority, pools })
+}
+
+fn pool(name: &str, raw: RawPool, kinds: &BTreeMap<String, Kind>) -> Result<Pool, String> {
+    if !valid_name(name) {
+        return Err("a pool's name is lower-case letters, digits, '-', '_' and '.', at most 64".into());
+    }
+    if kinds.contains_key(name) {
+        return Err("a kind has this name too: a pool's name is used wherever a kind's is".into());
+    }
+    if raw.members.is_empty() || raw.members.len() > MAX_POOL {
+        return Err(format!("members: one to {MAX_POOL} kinds"));
+    }
+    let overflow_after = parse_duration(&raw.overflow_after).map_err(|e| format!("overflow_after: {e}"))?;
+    let mut members: Vec<Member> = vec![];
+    for m in raw.members {
+        let Some(k) = kinds.get(&m.kind) else {
+            return Err(format!("no kind is called '{}'", m.kind));
+        };
+        if k.approval {
+            return Err(format!("{} needs approval: a pool's members can't", m.kind));
+        }
+        if k.payload.is_some() {
+            return Err(format!("{} takes a payload: a pool's members can't", m.kind));
+        }
+        if members.iter().any(|o| o.kind == m.kind) {
+            return Err(format!("{} is named twice", m.kind));
+        }
+        members.push(Member { kind: m.kind, tier: m.tier });
+    }
+    members.sort_by_key(|m| m.tier);
+    Ok(Pool { name: name.to_string(), description: raw.description, members, overflow_after })
 }
 
 fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {

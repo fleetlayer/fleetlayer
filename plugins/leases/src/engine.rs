@@ -156,6 +156,29 @@ pub struct Lease {
     /// Waiting while a holder of its kind rested.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub behind_idle: bool,
+    /// Taken from a pool: its name. The lease's `kind` is the member it waits in (and, once held, the one it got).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// A pool's place in a higher tier's line: it can't start there before this (unless every lower tier is down).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<Timestamp>,
+}
+
+impl Lease {
+    /// When its wait for this kind began: when it asked, or, for a pool's place in a higher tier, when that tier
+    /// could first take it.
+    pub fn waiting_since(&self) -> Timestamp {
+        self.not_before.map_or(self.requested_at, |nb| nb.max(self.requested_at))
+    }
+}
+
+/// A kind someone has marked down (`fleetlayer lease kind down`): it starts nothing until it's up again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Down {
+    pub since: Timestamp,
+    pub by: String,
+    pub reason: String,
 }
 
 impl Lease {
@@ -269,6 +292,9 @@ pub struct State {
     /// start the idle time again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub busy_at: BTreeMap<String, Timestamp>,
+    /// Kinds marked down, with who did it and why.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub down: BTreeMap<String, Down>,
 }
 
 /// What a caller asks for.
@@ -288,6 +314,10 @@ pub struct Request {
     pub request_key: Option<String>,
     /// Go ahead of everyone waiting (never ahead of a holder): only for callers the settings' `priority:` names.
     pub priority: bool,
+    /// Taken from this pool.
+    pub pool: Option<String>,
+    /// Can't start before this (a pool's place in a higher tier).
+    pub not_before: Option<Timestamp>,
 }
 
 /// Why a request wasn't taken.
@@ -466,6 +496,9 @@ impl Engine {
     /// Whether a kind may start leases now: one without `admit` always may; one with it only when the runner's last
     /// verdict was for the same machine and found room (a kind it hasn't looked at yet has none).
     pub fn has_room(&self, kind: &Kind) -> bool {
+        if self.state.down.contains_key(&kind.name) {
+            return false;
+        }
         match &kind.admit {
             None => true,
             Some(a) => self.room_checked.get(&kind.name) == Some(&a.machine) && !self.no_room.contains_key(&kind.name),
@@ -473,6 +506,26 @@ impl Engine {
     }
 
     /// The runner's verdict for every kind with `admit`: the machine it looked at, and None for room or why not.
+    /// Why a kind starts nothing now: it's down, or its machine has no room (None: it may start, as far as room goes).
+    pub fn why_no_room(&self, kind: &str) -> Option<String> {
+        if let Some(d) = self.state.down.get(kind) {
+            return Some(format!("{kind} is down since {} ({})", short(d.since), d.reason));
+        }
+        self.no_room.get(kind).cloned()
+    }
+
+    /// Whether a waiting lease may start in its kind now, as far as its pool goes: a place in a higher tier waits for
+    /// its `not_before`, unless every member of a lower tier is down (then waiting for them is pointless).
+    pub fn eligible(&self, settings: &Settings, l: &Lease, now: Timestamp) -> bool {
+        let Some(nb) = l.not_before else { return true };
+        if now >= nb {
+            return true;
+        }
+        let Some(pool) = l.pool.as_deref().and_then(|p| settings.pools.get(p)) else { return true };
+        let Some(tier) = settings.tier_in(&pool.name, &l.kind) else { return true };
+        pool.members.iter().filter(|m| m.tier < tier).all(|m| self.state.down.contains_key(&m.kind))
+    }
+
     pub fn set_room(&mut self, verdicts: BTreeMap<String, (String, Option<String>)>) {
         self.room_checked = verdicts.iter().map(|(k, (m, _))| (k.clone(), m.clone())).collect();
         self.no_room = verdicts.into_iter().filter_map(|(k, (_, why))| why.map(|w| (k, w))).collect();
@@ -608,6 +661,8 @@ impl Engine {
             resting_since: None,
             behind_idle: false,
             events: None,
+            pool: req.pool.clone(),
+            not_before: req.not_before,
         };
         self.state.leases.insert(id, lease);
         let mut changes = self.promote(settings, now);
@@ -625,10 +680,7 @@ impl Engine {
             let waiting = self.waiting_in(&kind.name, group.as_deref()).len().saturating_sub(1);
             self.state.leases.remove(&id);
             let no_room = (!self.has_room(kind)).then(|| {
-                self.no_room
-                    .get(&kind.name)
-                    .cloned()
-                    .unwrap_or_else(|| "its machine's room hasn't been read yet".into())
+                self.why_no_room(&kind.name).unwrap_or_else(|| "its machine's room hasn't been read yet".into())
             });
             return Err(Refusal::Busy { holders, waiting, no_room });
         }
@@ -921,6 +973,10 @@ impl Engine {
             let mut full: Vec<Option<String>> = vec![];
             for (id, group) in waiting {
                 if full.contains(&group) {
+                    continue;
+                }
+                // A pool's place in a higher tier that can't start here yet: it doesn't hold up those behind it.
+                if self.state.leases.get(&id).is_some_and(|l| !self.eligible(settings, l, now)) {
                     continue;
                 }
                 // Its caller stopped waiting on it a while ago (it died, or is still reconnecting after a restart): it

@@ -30,12 +30,16 @@
 # The build hosts come from $FLEETLAYER_DEV_HOST, or from .dev-host at the checkout's root (gitignored): one SSH host
 # with Rust (rustup) and rsync per line, optionally followed by its build-slot name and the memory for heavy and light
 # commands (`build-a build-a 12G 6G`; heavy '-' means light commands only). With several hosts, each checkout always
-# uses the same one for each class (picked from its name), so its target/ stays warm there.
+# uses the same one for each class (picked from its name), so its target/ stays warm there. A line `pool <name>` (or
+# $FLEETLAYER_DEV_POOL) takes the slot from that lease pool instead and builds on the line whose slot name is the member
+# the pool gave (own machines first, a rented box only as overflow: docs/plugins/leases.md).
 set -euo pipefail
 dir=$(git rev-parse --show-toplevel)
 name=$(basename "$dir")
 hosts=${FLEETLAYER_DEV_HOST:-$(grep -v '^[[:space:]]*\(#\|$\)' "$dir/.dev-host" 2>/dev/null || true)}
 [ -n "$hosts" ] || { echo "scripts/on-dev: set FLEETLAYER_DEV_HOST or write the build host to .dev-host" >&2; exit 2; }
+pool=${FLEETLAYER_DEV_POOL:-$(printf '%s\n' "$hosts" | awk '$1 == "pool" {print $2; exit}')}
+hosts=$(printf '%s\n' "$hosts" | awk '$1 != "pool"')
 
 die() { echo "scripts/on-dev: $*" >&2; exit 1; }
 usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -49,7 +53,14 @@ candidates=$(printf '%s\n' "$hosts" | awk -v class="$class" 'class == "light" ||
 [ -n "$candidates" ] || die "no build host in .dev-host takes $class commands"
 count=$(printf '%s\n' "$candidates" | wc -l)
 pick=$(( $(printf '%s' "$name" | cksum | cut -d' ' -f1) % count + 1 ))
-read -r host slot_name heavy_mem light_mem <<<"$(printf '%s\n' "$candidates" | sed -n "${pick}p")"
+line=$(printf '%s\n' "$candidates" | sed -n "${pick}p")
+# Inside a slot taken from the pool: the host is the one the pool gave (its light twin has the same host).
+if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_LEASE_KIND:-}" ]; then
+  got=${FLEETLAYER_LEASE_KIND%-light}
+  line=$(printf '%s\n' "$candidates" | awk -v k="$got" '$2 == k {print; exit}')
+  [ -n "$line" ] || die "the $pool pool gave a slot of $FLEETLAYER_LEASE_KIND, and no line in .dev-host has $got as its slot name"
+fi
+read -r host slot_name heavy_mem light_mem <<<"$line"
 export FLEETLAYER_DEV_SLOT_RESOURCE=${slot_name:-}
 heavy_mem=${heavy_mem:-12G}
 light_mem=${light_mem:-6G}
@@ -80,6 +91,8 @@ case "$cmd" in sync | clean | android-fetch) ;; *)
   # (An older helper, or a fleetlayer CLI without `lease run`, takes the per-command slots below instead.)
   if [ -n "$slot" ] && [ -z "${FLEETLAYER_DEV_SLOT_HELD:-}" ] && "$slot" can-run 2> /dev/null; then
     export FLEETLAYER_DEV_SLOT_HELD=1 FLEETLAYER_DEV_SLOT_CLASS=$class
+    # From the pool when there's one: the host is picked again inside, from the member it gave.
+    [ -n "$pool" ] && export FLEETLAYER_DEV_SLOT_RESOURCE=$pool
     exec "$slot" run "fleetlayer on-dev $cmd ($name)" -- "$0" "$cmd" "$@"
   fi ;;
 esac

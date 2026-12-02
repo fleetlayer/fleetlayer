@@ -1458,3 +1458,148 @@ fn signals_settings_are_checked() {
     assert!(settings::parse("kinds:\n  b:\n    idle_after: soon\n").unwrap_err().contains("idle_after"));
     assert!(settings::parse("kinds:\n  b:\n    signals: 'a b'\n").unwrap_err().contains("signals"));
 }
+
+const POOL: &str = "  rented:\n    slots: 1\n    ttl: 2h\n    idle: 30m\npools:\n  build:\n    members:\n      - {kind: rented, tier: 1}\n      - {kind: build-server, tier: 0}\n    overflow_after: 5m\n";
+
+#[test]
+fn pools_are_checked() {
+    let s = settings::parse(&format!("{SETTINGS}{POOL}")).unwrap();
+    let p = &s.pools["build"];
+    assert_eq!(
+        p.members.iter().map(|m| m.kind.as_str()).collect::<Vec<_>>(),
+        ["build-server", "rented"],
+        "lowest tier first"
+    );
+    assert_eq!((s.tier_in("build", "rented"), s.tier_in("build", "nope")), (Some(1), None));
+    let bad = |pools: &str| settings::parse(&format!("{SETTINGS}{pools}")).unwrap_err();
+    assert!(
+        bad("pools:\n  build-server:\n    members: [{kind: build-server}]\n    overflow_after: 5m\n")
+            .contains("a kind has this name")
+    );
+    assert!(
+        bad("pools:\n  b:\n    members: [{kind: nope}]\n    overflow_after: 5m\n").contains("no kind is called 'nope'")
+    );
+    assert!(bad("pools:\n  b:\n    members: [{kind: gmail-filter}]\n    overflow_after: 5m\n").contains("approval"));
+    assert!(bad("pools:\n  b:\n    members: []\n    overflow_after: 5m\n").contains("one to 5"));
+    assert!(
+        bad("pools:\n  b:\n    members: [{kind: build-server}]\n    overflow_after: soon\n").contains("overflow_after")
+    );
+}
+
+/// A pool takes its own machine first: a lease waits in every member's line, and the rented box (tier 1) can start it
+/// only once it has waited overflow_after. A kind marked down starts nothing, and with every lower tier down the
+/// rented box takes it at once. `lease run` learns which member it got from the lease's kind and pool.
+#[tokio::test]
+async fn a_pool_takes_its_own_machine_first_and_the_rented_box_only_as_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let sessions: Vec<Value> = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|t| json!({"node": "laptop", "ended": null, "meta": {"tab": t, "status": "working"}}))
+        .collect();
+    *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "laptop", "online": true}], "sessions": sessions});
+    *fake.decisions.lock().unwrap() = vec![decision(true, "allowed")];
+    let a = authority(dir.path(), fake.clone()).await;
+    std::fs::write(dir.path().join("leases.yaml"), format!("{SETTINGS}{POOL}")).unwrap();
+    a.round().await;
+    let sock = a.paths.socket();
+    let pool = |who: &'static str, wait: bool| {
+        let sock = sock.clone();
+        async move {
+            let args = json!({"kind": "build", "reason": "cargo build", "wait": wait});
+            crate::serve::ask(&sock, "acquire", Some(who), args, |_| {}).await
+        }
+    };
+    // The own machine has room: a pool lease goes there at once.
+    let got = pool("a@laptop", false).await.unwrap();
+    assert_eq!((got["lease"]["kind"].as_str(), got["lease"]["pool"].as_str()), (Some("build-server"), Some("build")));
+    let build = json!({"kind": "build-server", "reason": "cargo test for leases"});
+    crate::serve::ask(&sock, "acquire", Some("b@laptop"), build, |_| {}).await.unwrap();
+    // Full, and the rented box only takes overflow: without --wait, nothing.
+    assert!(pool("c@laptop", false).await.is_err());
+    assert!(a.engine.lock().await.state.leases.values().all(|l| l.holder != "c@laptop"), "nothing left queued");
+    // With --wait, a place in both lines; the rented box's can't start before five minutes.
+    let waiter = tokio::spawn(pool("c@laptop", true));
+    eventually(|| {
+        a.engine.try_lock().is_ok_and(|e| e.state.leases.values().filter(|l| l.holder == "c@laptop").count() == 2)
+    })
+    .await;
+    a.round().await;
+    {
+        let e = a.engine.lock().await;
+        let rented = e.state.leases.values().find(|l| l.holder == "c@laptop" && l.kind == "rented").unwrap();
+        assert_eq!(rented.phase, Phase::Waiting, "the rented box is free but it's not overflow yet");
+        let nb = rented.not_before.unwrap();
+        assert!(nb > rented.requested_at + SignedDuration::from_mins(4));
+        assert_eq!(rented.waiting_since(), nb, "its wait for the rented box counts from then");
+    }
+    // Five minutes on: the rented box takes it, and its place on the own machine goes.
+    {
+        let mut e = a.engine.lock().await;
+        for l in e.state.leases.values_mut().filter(|l| l.holder == "c@laptop" && l.kind == "rented") {
+            l.not_before = Some(Timestamp::now() - SignedDuration::from_secs(1));
+        }
+    }
+    a.round().await;
+    let got = waiter.await.unwrap().unwrap();
+    assert_eq!((got["lease"]["kind"].as_str(), got["lease"]["phase"].as_str()), (Some("rented"), Some("held")));
+    assert_eq!(a.engine.lock().await.state.leases.values().filter(|l| l.holder == "c@laptop").count(), 1);
+
+    // The rented box is paused: marked down by its owner (the policy decides: write on service:leases/kind/rented).
+    let down = json!({"kind": "rented", "down": true, "reason": "paused: idle"});
+    let r = crate::serve::ask(&sock, "kind", Some("infra@laptop"), down, |_| {}).await.unwrap();
+    assert_eq!(r["changed"], true);
+    assert!(
+        fake.asked.lock().unwrap().iter().any(|(w, t, _)| w == "infra@laptop" && t == "service:leases/kind/rented"),
+        "asked as the caller"
+    );
+    let c = a.engine.lock().await.state.leases.values().find(|l| l.holder == "c@laptop").unwrap().id;
+    crate::serve::ask(&sock, "release", Some("c@laptop"), json!({"id": c}), |_| {}).await.unwrap();
+    let waiter = tokio::spawn(pool("d@laptop", true));
+    eventually(|| {
+        a.engine.try_lock().is_ok_and(|e| e.state.leases.values().filter(|l| l.holder == "d@laptop").count() == 2)
+    })
+    .await;
+    {
+        let mut e = a.engine.lock().await;
+        for l in e.state.leases.values_mut().filter(|l| l.holder == "d@laptop") {
+            l.not_before = l.not_before.map(|_| Timestamp::now() - SignedDuration::from_secs(1));
+        }
+    }
+    a.round().await;
+    assert!(
+        a.engine
+            .lock()
+            .await
+            .state
+            .leases
+            .values()
+            .filter(|l| l.holder == "d@laptop")
+            .all(|l| l.phase == Phase::Waiting),
+        "a down kind starts nothing, overflow or not"
+    );
+    let list = crate::serve::ask(&sock, "list", None, json!({}), |_| {}).await.unwrap();
+    let rented = list["kinds"].as_array().unwrap().iter().find(|k| k["name"] == "rented").unwrap().clone();
+    assert_eq!(rented["down"]["reason"], "paused: idle");
+    assert_eq!(list["pools"][0]["members"][1]["down"], true);
+    // Up again: it starts at once.
+    let up = json!({"kind": "rented", "down": false});
+    crate::serve::ask(&sock, "kind", Some("infra@laptop"), up, |_| {}).await.unwrap();
+    let got = waiter.await.unwrap().unwrap();
+    assert_eq!(got["lease"]["kind"], "rented");
+
+    // The own machine down: waiting for it is pointless, so the rented box takes the next one at once.
+    let d = a.engine.lock().await.state.leases.values().find(|l| l.holder == "d@laptop").unwrap().id;
+    crate::serve::ask(&sock, "release", Some("d@laptop"), json!({"id": d}), |_| {}).await.unwrap();
+    let down = json!({"kind": "build-server", "down": true, "reason": "maintenance"});
+    crate::serve::ask(&sock, "kind", Some("infra@laptop"), down, |_| {}).await.unwrap();
+    let got = tokio::time::timeout(std::time::Duration::from_secs(5), pool("e@laptop", true)).await.unwrap().unwrap();
+    assert_eq!(got["lease"]["kind"], "rented");
+
+    // The policy says no: nothing changes.
+    *fake.decisions.lock().unwrap() = vec![decision(false, "denied by deny[0]")];
+    let up = json!({"kind": "build-server", "down": false});
+    let e = crate::serve::ask(&sock, "kind", Some("x@laptop"), up, |_| {}).await.unwrap_err();
+    assert!(e.to_string().contains("refused"), "{e}");
+    assert!(a.engine.lock().await.state.down.contains_key("build-server"));
+}

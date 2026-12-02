@@ -4,7 +4,7 @@
 //! progress notifications. The connection closing ends what it kept (a wait, a hold).
 //!
 //! Tools: `acquire {kind, reason, payload?, wait?, ttl?, idle?, tie?, pid?, requestKey?}`, `release {id}`, `list {kind?, all?}`,
-//! `show {id}`, `wait {id}` and `hold {id}`.
+//! `show {id}`, `wait {id}`, `hold {id}` and `kind {kind, down, reason?}`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -92,6 +92,16 @@ fn tools() -> Value {
             "name": "hold",
             "description": "Keep a process-tied lease of yours while this call runs; answers when the lease ends.",
             "inputSchema": id
+        },
+        {
+            "name": "kind",
+            "description": "Mark a kind down (it starts no lease until it's up again: its machine is paused or away) or up. \
+                Leases it holds run on. Decided by the access policy as write on service:leases/kind/<kind>.",
+            "inputSchema": {"type": "object", "properties": {
+                "kind": {"type": "string"},
+                "down": {"type": "boolean", "description": "true: down; false: up."},
+                "reason": {"type": "string", "description": "Why, in one line (for down)."}
+            }, "required": ["kind", "down"]}
         }
     ]})
 }
@@ -139,7 +149,8 @@ pub async fn run(socket: PathBuf, caller: String) -> anyhow::Result<()> {
                     let token = msg["params"]["_meta"]["progressToken"].clone();
                     let mut n = 0u64;
                     let progress_tx = tx.clone();
-                    let out = if ["acquire", "release", "list", "show", "wait", "hold"].contains(&name.as_str()) {
+                    let out = if ["acquire", "release", "list", "show", "wait", "hold", "kind"].contains(&name.as_str())
+                    {
                         ask_with(&socket, &name, Some(&caller), args, |p, leases| {
                             n += 1;
                             if !token.is_null() {

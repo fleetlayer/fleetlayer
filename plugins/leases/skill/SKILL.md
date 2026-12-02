@@ -58,6 +58,10 @@ your own leases.
 - When another kind would do as well (`fleetlayer lease list` shows a laptop kind beside the build server), add
   `--or <kind>`: with `--wait` you get whichever starts first. `fleetlayer lease show "$id"` says which kind you got,
   so you know which machine to build on.
+- A **pool** (`fleetlayer lease list` shows "Pool build: …") is used like a kind: `fleetlayer lease run build -- …`
+  takes the own machines first and a rented box only when they're busy for a while. Inside `lease run`,
+  `$FLEETLAYER_LEASE_KIND` says which member you got: build on that member's machine. `scripts/on-dev` with a `pool`
+  line in `.dev-host` does this for you.
 - `fleetlayer lease acquire` fails with "no leases authority found" when the fleet has none set up: carry on without
   one, and don't set one up unless the person asks.
 
@@ -95,6 +99,18 @@ fleetlayer lease show 14          # one lease, or how it ended
 fleetlayer lease list --all       # with every lease that ended in the last day
 fleetlayer --json lease list      # for programs
 ```
+
+A machine you run (a rented build box you pause when it's idle): mark its kind down before you pause it, so no
+lease starts there, and up once it answers again. Leases it holds run on.
+
+```sh
+fleetlayer lease kind down rented-build --reason "paused: idle for 30 minutes"
+fleetlayer lease kind up rented-build
+```
+
+The access policy decides (write on `service:leases/kind/<kind>`); a refusal names the rule, and waiting for the
+person's approval says so: run it again once they've approved. Its `lease.queue` and `lease.idle` events on the
+`capacity` channel (subject the kind) tell you when to bring it back and when it's idle.
 
 Only your own node may release your lease. If the authority can't be found automatically (several nodes share one),
 name it with `--at <node>` or `$FLEETLAYER_LEASES`.

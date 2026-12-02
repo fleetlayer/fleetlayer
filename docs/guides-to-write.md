@@ -1781,4 +1781,7 @@ managers, machines that sleep.
   `unless_lease` never calls the box idle while its lease is in use (a missing lease reading counts as in use).
   Written: `docs/plugins/leases.md` (the worked example), `docs/plugins/capacity.md` (watches), `docs/events.md`;
   to write: a guide to renting overflow build capacity end to end (the Terraform for the box, its node, the owning
-  session's subscription).
+  session's subscription). Then the box should take builds only as overflow, or it's never idle: a lease pool
+  (sc-8689) tiers the kinds, and the owner marks the box's kind down before deleting it (`lease kind down`), which
+  needs no node on the box. A reachability probe was rejected: a deleted box's address can come back as someone
+  else's machine.

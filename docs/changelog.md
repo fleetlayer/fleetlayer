@@ -30,6 +30,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Lease pools: own machines first, a rented box only as overflow.** `pools:` in the leases settings groups kinds by
+  tier, and a pool's name is taken like a kind's (`fleetlayer lease run build -- …`): a lease waits in every
+  member's line, and a higher tier can start it only after it has waited `overflow_after` for each tier below.
+  `fleetlayer lease kind down|up <kind>` marks a kind whose machine is paused (it starts nothing; the access policy
+  decides, as write on `service:leases/kind/<kind>`). `lease run` tells its command which member it got
+  (`FLEETLAYER_LEASE_KIND`, `_POOL`, `_ID`), and `scripts/on-dev` with a `pool` line in `.dev-host` builds on that
+  member's host. The Capacity page shows each kind's pool tier and whether it's down.
+  ([guide](plugins/leases.md#pools-own-machines-first-rented-boxes-as-overflow))
 - **Watches and lease signals: an event when a machine or a build slot sits idle, or when builds queue.** The
   capacity plugin's `watches:` publish `capacity.watch` once when a figure (CPU, load, memory, swap, pressure, disk,
   state) has been past a threshold for a while (`below: 5`, `for: 1h`), and once when it's back; `unless_lease` keeps

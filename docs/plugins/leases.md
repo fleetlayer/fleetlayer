@@ -336,31 +336,90 @@ kinds:
   node that was unlinked delays one but never loses it. The `lease.kind` reading shows `queueAlert`, `idle` and
   `idleSince`.
 
-**Worked example: a rented build box that's paused when idle.** `build-1` is a rented server that takes builds as a
-second slot of `docspring-dev`, deleted (after a snapshot) when idle and recreated when builds queue. The session that
-owns it (its Terraform) needs to hear both, and no lease may start while the box is gone:
+**Worked example: a rented build box that's paused when idle.** `build-1` is a rented server that takes builds only
+when the own build server is busy (a [pool](#pools-own-machines-first-rented-boxes-as-overflow)), deleted (after a
+snapshot) when idle and recreated when builds queue for it. The session that owns it (its Terraform) needs to hear
+both, and no lease may start while the box is gone:
 
-1. Run a node on the box with the capacity plugin, and give its kind `admit` on that machine. A deleted box sends no
-   reading, so its room is unknown and nothing starts there (it fails closed): callers wait in line instead of being
-   sent to a box that isn't there.
+1. The kind and the pool:
 
    ```yaml
    kinds:
      build-1:
        slots: 1
-       admit: { machine: build-1, node: build-1 }
-       alert_wait_after: 5m
-       idle_after: 30m
+       alert_wait_after: 2m     # someone has waited for the box (counted from when overflow began)
+       idle_after: 30m          # nobody has used the box for half an hour
+   pools:
+     build:
+       members: [{kind: docspring-dev, tier: 0}, {kind: build-1, tier: 1}]
+       overflow_after: 5m
    ```
 2. The owning session subscribes, with `--start` so an event brings it back:
    `fleetlayer subscribe capacity --subject build-1 --start --cwd ~/infra`.
-3. `lease.idle` (tripped): the session snapshots and deletes the box. `lease.queue` (tripped), or `lease.idle`
-   (cleared) for a faster start: it recreates the box. Its node comes up, its reading arrives, `admit` lets the
-   first caller in line start, and `lease.queue` clears.
+3. `lease.idle` (tripped): it marks the kind down (`fleetlayer lease kind down build-1 --reason "paused: idle"`),
+   then snapshots and deletes the box. A down kind starts nothing, so no build is sent to a box that isn't there;
+   builds that overflow wait in its line instead.
+4. `lease.queue` (tripped, its body says `down: true`): a build has waited for its own machine for five minutes and
+   for the box for two. The session recreates the box, waits until it answers, and marks it up (`fleetlayer lease
+   kind up build-1`); the first build in line starts there, and `lease.queue` clears.
+
+Instead of marking it down, a node on the box with the capacity plugin and `admit: {machine: build-1, node:
+build-1}` on its kind does the same by itself: a deleted box sends no reading, so its room is unknown and nothing
+starts there (it fails closed). That needs the box enrolled as a node each time it's recreated.
 
 A capacity [watch](capacity.md#watches-an-event-when-a-figure-stays-past-a-threshold) with `unless_lease` adds a
 second opinion from the box itself ("CPU under 5% for an hour, and no lease of build-1 in use") for a box that also
 runs work outside leases.
+
+## Pools: own machines first, rented boxes as overflow
+
+A pool is several kinds taken as one, cheapest first:
+
+```yaml
+pools:
+  build:
+    description: Heavy builds, on our own machines unless they're all busy
+    members:
+      - {kind: build-server, tier: 0}
+      - {kind: rented-build, tier: 1}
+    overflow_after: 5m
+  build-light:
+    members: [{kind: build-server-light, tier: 0}, {kind: rented-build-light, tier: 1}]
+    overflow_after: 2m
+```
+
+- A pool's name is used wherever a kind's is: `fleetlayer lease acquire build --wait`, `lease run build -- …`. It
+  can't share a name with a kind.
+- A lease of the pool waits in every member's line at once, as `--or` does, and takes whichever starts first. A member
+  of tier n can start it only once it has waited n × `overflow_after`; until then its place there holds nobody up.
+  So a tier-0 slot that frees in the meantime gets the build, and the rented box only gets what the own machines
+  didn't start in time. When every member of a lower tier is down, a higher tier takes it at once.
+- Without `--wait` a pool lease starts only on a member of tier 0 (a higher tier needs a wait first).
+- Members keep everything of their own: slots, `admit`, `idle`, alerts and signals. A member's `lease.queue` counts a
+  pool's wait from when that member could first take it, so the rented box's signal means "a build is waiting for
+  the box", not "a build waited a minute for the own machine". Members can't need approval or take a payload, and a
+  pool has at most five.
+- The lease says which member it got (`kind`) and which pool (`pool`). `lease run` passes both to its command, with
+  the lease's ID, as `FLEETLAYER_LEASE_KIND`, `FLEETLAYER_LEASE_POOL` and `FLEETLAYER_LEASE_ID`.
+- The `lease.pool` reading shows each pool's members, their tiers and slots, which are down, and how many requests
+  wait; `fleetlayer lease list` and the dashboard's Capacity page show them too. With `check_calls`, acquiring from a
+  pool is decided as `tool:leases/acquire/<pool>@<node>`: name the pool in rules that name kinds.
+
+### Down: a kind whose machine is paused
+
+`fleetlayer lease kind down <kind> --reason "paused: idle"` makes a kind start nothing until `fleetlayer lease kind
+up <kind>`; leases it holds run on. Its waiting line stays, so `lease.queue` still tells its owner when someone
+wants it. `lease list`, the `lease.kind` reading (`down: {since, by, reason}`) and the Capacity page show it. The
+access policy decides who may, as `write` on `service:leases/kind/<kind>`; with Fleetlayer's default rules the person
+is asked once, for 30 days. Let the session that owns the machine do it without asking:
+
+```yaml
+allow:
+  - {who: "infra@agents", can: write, to: "service:leases/kind/rented-build"}
+```
+
+There's no automatic down from probing the box's address: a deleted box's address can come back as someone else's
+machine, so a successful connection proves nothing.
 
 ## Admitting by headroom: idle machines take builds safely
 
@@ -445,12 +504,28 @@ the scripts don't build (unlimited builds are what the slots prevent): they stop
 server, so it holds its slot until the build's status file appears (at most two hours). The same helper works for
 any project's scripts.
 
+**From a pool.** A line `pool build` in `.dev-host` (or `$FLEETLAYER_DEV_POOL`) makes `on-dev` take its slot from
+that [pool](#pools-own-machines-first-rented-boxes-as-overflow) (`build-light` for light commands), and build on the
+host line whose slot name is the member the pool gave:
+
+```
+pool build
+build-server.lan build-server 12G 6G
+rented-build.example rented-build 12G 6G
+```
+
+Each host keeps its own warm `target/` per checkout. `sync` and `clean` take no slot and use the line picked from the
+checkout's name, as without a pool.
+
 ## Watching it
 
 - **Readings**: `lease.kind`, one per kind, key the kind's name: `{slots, held, waiting, asking, oldestHeldSince,
   oldestWaitingSince, holders, machine, room, waits, extraCapacity}` (`machine` and `room` for a kind with `admit`:
   `room` is null when it has room, or why not; `waits` the last hour's and day's finished waits, `{count, p50Secs,
-  p95Secs, longestSecs, agentHoursLost}`, and `blockedNow`, the callers waiting on the call now), published on every change and every 15 seconds. `fleetlayer readings lease.kind`
+  p95Secs, longestSecs, agentHoursLost}`, and `blockedNow`, the callers waiting on the call now; `queueAlert`, `idle`
+  and `idleSince` for [signals](#signals-for-the-session-that-owns-a-kinds-machine); `down` and `pools`, each
+  `{pool, tier}`), published on every change and every 15 seconds. `lease.pool`, one per pool: `{members: [{kind,
+  tier, slots, held, waiting, down}], waiting, overflowAfterSecs, description}`. `fleetlayer readings lease.kind`
   reads them anywhere in the fleet.
 - **Status** (`_fleetlayer.dev/plugin/status`), a problem when a lease ran into its TTL in the last 30 minutes (a
   holder that forgot to release), a kind's queue is stuck (its first in line waited past `stuck_after`), the settings

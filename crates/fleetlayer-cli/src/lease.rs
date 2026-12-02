@@ -21,6 +21,25 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 const LEASES_META: &str = "fleetlayer.dev/leases";
 
 #[derive(Subcommand)]
+pub enum KindState {
+    /// It starts no lease until it's up again.
+    Down {
+        kind: String,
+        /// Why, in one line ("paused: idle").
+        #[arg(long)]
+        reason: String,
+        #[command(flatten)]
+        at: At,
+    },
+    /// It starts leases again.
+    Up {
+        kind: String,
+        #[command(flatten)]
+        at: At,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum LeaseCommand {
     /// Take a lease: `fleetlayer lease acquire build-server --reason "cargo test" --wait`. Prints its ID once it's
     /// held (or asking, for a kind the person approves). Release it when you're done. With --wait --json, a first
@@ -76,6 +95,12 @@ pub enum LeaseCommand {
         all: bool,
         #[command(flatten)]
         at: At,
+    },
+    /// Mark a kind down (it starts no lease until it's up again: its machine is paused or away) or up. Leases it
+    /// holds run on. The access policy decides (write on service:leases/kind/<kind>).
+    Kind {
+        #[command(subcommand)]
+        state: KindState,
     },
     /// One lease, or how it ended.
     Show {
@@ -184,7 +209,11 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
                 anyhow::bail!("lease #{id} isn't held ({}): nothing was run", lease["phase"].as_str().unwrap_or("?"));
             }
             keep_in_background(id, me, &target)?;
-            let code = run_holding(&command).await;
+            // Which lease it holds, so the command knows which member of a pool it got (and so which host).
+            let mut env = vec![("FLEETLAYER_LEASE_ID", id.to_string())];
+            env.extend(lease["kind"].as_str().map(|k| ("FLEETLAYER_LEASE_KIND", k.to_string())));
+            env.extend(lease["pool"].as_str().map(|p| ("FLEETLAYER_LEASE_POOL", p.to_string())));
+            let code = run_holding(&command, &env).await;
             let release = call(socket, &target, "release", json!({"id": id}), false);
             if let Err(e) = tokio::time::timeout(Duration::from_secs(10), release)
                 .await
@@ -193,6 +222,24 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
                 eprintln!("Releasing lease #{id}: {e} (it ends anyway now that this process does)");
             }
             std::process::exit(code);
+        }
+        LeaseCommand::Kind { state } => {
+            let (kind, down, reason, at) = match state {
+                KindState::Down { kind, reason, at } => (kind, true, Some(reason), at),
+                KindState::Up { kind, at } => (kind, false, None, at),
+            };
+            let target = target(socket, &at).await?;
+            let v = call(socket, &target, "kind", json!({"kind": kind, "down": down, "reason": reason}), false).await?;
+            if as_json {
+                println!("{v}");
+            } else if v["changed"] == false {
+                eprintln!("{kind} was up already.");
+            } else if down {
+                eprintln!("{kind} is down: it starts no lease until `fleetlayer lease kind up {kind}`.");
+            } else {
+                eprintln!("{kind} is up: it starts leases again.");
+            }
+            Ok(())
         }
         LeaseCommand::Release { id, at } => {
             let target = target(socket, &at).await?;
@@ -301,10 +348,15 @@ async fn take(
 /// Run `command` to its end and give its exit code: the shell's convention, 128 + the signal, when a signal ended it.
 /// A Ctrl-C, SIGTERM or SIGHUP to this process goes on to the command, and this waits for it to end, so the lease is
 /// released only once the work has stopped.
-async fn run_holding(command: &[String]) -> i32 {
+async fn run_holding(command: &[String], env: &[(&str, String)]) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     use tokio::signal::unix::{SignalKind, signal};
-    let mut child = match tokio::process::Command::new(&command[0]).args(&command[1..]).spawn() {
+    let mut cmd = tokio::process::Command::new(&command[0]);
+    cmd.args(&command[1..]);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("can't run {}: {e}", command[0]);
@@ -791,6 +843,15 @@ fn list_text(v: &Value) -> String {
             k["ttl"].as_str().unwrap_or("?"),
             k["idle"].as_str().unwrap_or("?")
         );
+        if let Some(d) = k.get("down").filter(|d| d.is_object()) {
+            let _ = writeln!(
+                o,
+                "  down since {} by {}: {} (starts nobody)",
+                d["since"].as_str().unwrap_or("?"),
+                d["by"].as_str().unwrap_or("?"),
+                d["reason"].as_str().unwrap_or("")
+            );
+        }
         // A kind that admits by headroom: whether its machine has room now, and why not.
         if let Some(a) = k.get("admit").filter(|a| a.is_object()) {
             let machine = a["machine"].as_str().unwrap_or("?");
@@ -810,6 +871,24 @@ fn list_text(v: &Value) -> String {
                 let _ = writeln!(o, "  {key:<8} {}{extra}", line(l));
             }
         }
+    }
+    for p in v["pools"].as_array().into_iter().flatten() {
+        let members: Vec<String> = p["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| {
+                let down = if m["down"] == true { ", down" } else { "" };
+                format!("{} (tier {}{down})", m["kind"].as_str().unwrap_or("?"), m["tier"])
+            })
+            .collect();
+        let _ = writeln!(
+            o,
+            "Pool {}: {}; a higher tier after {} each",
+            p["name"].as_str().unwrap_or("?"),
+            members.join(", "),
+            p["overflowAfter"].as_str().unwrap_or("?")
+        );
     }
     let ended = v["ended"].as_array().cloned().unwrap_or_default();
     if !ended.is_empty() {
@@ -837,10 +916,13 @@ mod tests {
     #[tokio::test]
     async fn a_run_passes_its_commands_exit_code_through() {
         let args = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(run_holding(&args(&["true"])).await, 0);
-        assert_eq!(run_holding(&args(&["sh", "-c", "exit 7"])).await, 7);
-        assert_eq!(run_holding(&args(&["sh", "-c", "kill -TERM $$"])).await, 128 + 15);
-        assert_eq!(run_holding(&args(&["/no/such/program"])).await, 127);
+        assert_eq!(run_holding(&args(&["true"]), &[]).await, 0);
+        // The command learns which lease it holds (a pool's member: its host).
+        let env = [("FLEETLAYER_LEASE_KIND", "rented".to_string())];
+        assert_eq!(run_holding(&args(&["sh", "-c", "[ \"$FLEETLAYER_LEASE_KIND\" = rented ]"]), &env).await, 0);
+        assert_eq!(run_holding(&args(&["sh", "-c", "exit 7"]), &[]).await, 7);
+        assert_eq!(run_holding(&args(&["sh", "-c", "kill -TERM $$"]), &[]).await, 128 + 15);
+        assert_eq!(run_holding(&args(&["/no/such/program"]), &[]).await, 127);
     }
 
     /// A lease tied to a process (a script's build slot) says it ends when the process does, not "release it".

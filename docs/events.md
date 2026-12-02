@@ -235,7 +235,7 @@ repeated in between:
 | Kind | From | Subject | When |
 |---|---|---|---|
 | `capacity.watch` | the [capacity plugin](plugins/capacity.md#watches-an-event-when-a-figure-stays-past-a-threshold) | `<machine>/<watch>` | a figure stayed past a watch's threshold for its `for` (`state: tripped`), or came back for its `clear_after` (`cleared`) |
-| `lease.queue` | the [leases authority](plugins/leases.md#signals-for-the-session-that-owns-a-kinds-machine) | the kind | someone has waited `alert_wait_after` for a slot (`tripped`), and then no one has (`cleared`) |
+| `lease.queue` | the [leases authority](plugins/leases.md#signals-for-the-session-that-owns-a-kinds-machine) | the kind | someone has waited `alert_wait_after` for a slot (`tripped`; a pool's wait counts from when the kind could take it, and `down: true` when the kind is marked down), and then no one has (`cleared`) |
 | `lease.idle` | the leases authority | the kind | nobody has held, waited for or asked for a slot for `idle_after` (`tripped`), and then someone does (`cleared`) |
 | `lease.slow`, `lease.ok` | the leases authority | the kind | [real waits pass a kind's `alert`](plugins/leases.md#queue-figures-and-what-more-room-would-cost), and come back under it |
 
