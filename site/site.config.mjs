@@ -75,6 +75,8 @@ export const pages = [
   { file: "guides/continuous-deployment", group: "Building software", label: "Continuous deployment", description: "Deploy many merges a day safely: one deploy at a time, images by digest, and a pipeline agents can trust." },
   { file: "guides/deploying-with-agents", group: "Building software", label: "Deploying with agents", description: "Ship with many agents at once: merge-and-deploy for one project, turns on staging with a hardware-key approval for another, from the same pieces." },
   { file: "guides/phone-app", group: "Building software", label: "Building the phone app", description: "Build and publish native iPhone and Android apps on one shared Swift core, test them without a phone, and get through Apple's first review." },
+  { file: "guides/harness-integration", group: "Building software", label: "Writing a harness integration", description: "Write a plugin that connects another agent (Codex, pi, OpenCode or your own) to Fleetlayer: what to build first, and what each agent we've integrated taught us." },
+  { file: "guides/driving-claude-code", group: "Building software", label: "Driving Claude Code from outside", description: "Answer Claude Code's prompts, type into its sessions safely, and read its queue and transcript from another program, with the traps we found." },
   { file: "guides/make-it-yours", group: "Building software", label: "Make it yours", description: "Change Fleetlayer, run your own build on your machines, and contribute it back if you like." },
   { file: "directory", group: "Plugins", label: "Plugin directory", generated: true },
   { file: "plugins/rex", group: "Plugins", label: "Rex", description: "Set up and configure the Rex session manager plugin." },

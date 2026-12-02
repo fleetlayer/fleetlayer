@@ -36,6 +36,7 @@ managers, machines that sleep.
   task notices a closed connection only on its next send, so check the reader's end too, or a client keeps calling a
   daemon that's gone. Where it lives: `plugins/harness/src/codex.rs` (`give_mcp`, `Client::is_closed`),
   `crates/fleetlayer-node/src/start.rs` (`create`), `plugins/harness/e2e/codex/check.py`.
+  Written: `docs/guides/harness-integration.md`.
 - **Codex's subagents are threads of their own.** `spawn_agent` (the `multi_agent_v1` tool namespace in 0.172) makes
   a child thread with its own rollout, whose first line names `parent_thread_id` (and `session_id` is the parent's);
   the parent's rollout records the spawn as an `item_completed` `CollabAgentToolCall` with `receiver_thread_ids`,
@@ -45,11 +46,13 @@ managers, machines that sleep.
   approval reaches clients with the child's `threadId`. Agent IDs are UUIDs, so anything that expects hex-only agent
   IDs (Claude Code's) drops them. Where it lives: `plugins/harness/src/codex.rs` (`spawned`, `child`),
   `plugins/harness/e2e/codex/check.py`, `plugins/harness/e2e/fake-model.py` (`SPAWN:`).
+  Written: `docs/guides/harness-integration.md`.
 - **Answering OpenCode's prompts from a plugin.** OpenCode 1.19's plugin `client` has
   `postSessionIdPermissionsPermissionId({path: {id, permissionID}, body: {response: "once"|"always"|"reject"}})`,
   which answers a permission prompt as the TUI does, but nothing for its questions (`question.asked`), and the TUI runs
   no HTTP server a plugin could call (the plugin's `serverUrl` refuses connections). Where it lives:
   `plugins/harness/shims/opencode.js`, `plugins/harness/e2e/opencode/`.
+  Written: `docs/guides/harness-integration.md`.
 - **Gemini CLI's queue lives only in its terminal.** In Gemini CLI 0.71, a message typed while it works is shown under
   "Queued (press ↑ to edit):" and run, one turn each, when it's idle. No hook fires when it's queued (`BeforeAgent`,
   with the `prompt`, comes only when it runs) and nothing reaches its chat file before then, so nothing outside the
@@ -63,6 +66,7 @@ managers, machines that sleep.
   first seen while the session is busy (OpenCode sends a message again as it changes, so only a first sighting counts),
   with their text from `message.part.updated`, and dropping them when an answer starts on one of them or the session
   goes idle. Where it lives: `plugins/harness/shims/opencode.js`, `plugins/harness/e2e/opencode/`.
+  Written: `docs/guides/harness-integration.md`.
 - **Codex has two queues that don't see each other.** Its daemon keeps a queue per thread (`thread/queue/add|list|
   update|reorder|delete|start`, `thread/queue/changed` carrying only the thread ID; experimental API, not in the
   generated schema; `add` needs a `clientUserMessageId`, `update` gives the item a new ID, `start` is refused while a
@@ -79,6 +83,7 @@ managers, machines that sleep.
   socket) are passed on in its `env`. A test fake model must not answer a tool call to a request that offers no tools
   (pi's compaction summary), or the compaction fails. Where it lives: `plugins/harness/src/transcript.rs`
   (`from_pi_entries`), `crates/fleetlayer-node/src/start.rs` (`pi_mcp_args`), `plugins/harness/e2e/fake-model.py`.
+  Written: `docs/guides/harness-integration.md`.
 - **pi moved package, and its dialogs can be answered from outside.** pi 1.x is `@earendil-works/pi-coding-agent`;
   `@mariozechner/pi-coding-agent` stopped at 0.73, so reading the old package's docs gives the wrong API. pi gives
   every extension one shared `ctx.ui` object, and its dialogs (`select`, `confirm`, `input`) take an `AbortSignal`, so
@@ -708,11 +713,13 @@ managers, machines that sleep.
   as commands. Fleetlayer types only on "no channel" (the harness sees a live process without a usable socket), never
   on "gone". Found by Quietdeck's delivery (9f31dd5); Fleetlayer: crates/fleetlayer-node/src/deliver.rs and the
   claude-code plugin.
+  Written: `docs/guides/harness-integration.md`.
 - **herdr starts a new agent without your usual flags.** `herdr tab create --agent claude` runs plain `claude`, and
   herdr's `[session.resume_extra_args]` (e.g. `claude = ["--dangerously-skip-permissions"]`) applies only when it
   resumes a session, never to a new one. Pass the flags after `--`: `herdr tab create --label "<tab>" --agent claude --
   --dangerously-skip-permissions --name "<tab>" "<first prompt>"`, and put that in the agents' global instructions so
   an agent that starts a session for you uses it. Found 27 Nov 2026, when a new tab came up in the wrong mode.
+  Written: `docs/guides/harness-integration.md`.
 - **A sync that stops quietly.** Three ways a one-way sync looked fine while it wasn't: an approval that expired after a
   month of daily use, a version refused once and never sent again, and a target that came back while the source was
   asleep and waited for the next change. Fixed in the node: approvals for `sync` and `use_tool` renew while used, the
@@ -927,6 +934,7 @@ managers, machines that sleep.
   plugin does it this way, so `fleetlayer session start --prompt` takes any text (a prompt from another node always has
   several lines: the sender's header, then the text). Where it lives: `plugins/herdr/src/main.rs` (`SESSION_OPEN`),
   test `the_first_prompt_never_goes_on_the_command_line`.
+  Written: `docs/guides/harness-integration.md`.
 - **Choosing a Claude account by its week alone keeps choosing one that's at its 5-hour limit.** The "soonest weekly
   reset" rule picked the same account for every summary while its 5-hour window was full, and each call failed with
   "You've hit your 5-hour limit". Skip an account whose 5-hour window is full until it resets, and remember a usage
@@ -984,6 +992,7 @@ managers, machines that sleep.
   so read them off the screen and check the screen again before typing: a late answer must never land on the next
   prompt. herdr can't read scrollback while an agent is blocked; read the visible screen. Where it lives:
   `docs/protocol.md` ("Blocked prompts"), `crates/fleetlayer-node/src/act.rs`, `plugins/claude-code/src/hooks.rs`.
+  Written: `docs/guides/driving-claude-code.md`.
 - **Typing into an agent's terminal without landing in the middle of the person's typing.** Running `/compact` on a
   session from a deck, or sending the person's answer from a phone, means typing into a terminal someone may be using.
   Type only when the agent is idle (not working, no prompt showing) and Claude Code's input box reads empty: the `❯`
@@ -996,6 +1005,7 @@ managers, machines that sleep.
   let only a person's own token type free text, one line that isn't `/…` or `!…`, because the agent takes it as
   their words. When the read-back fails, take your text back out only if it's at the end of the line. Where it lives: `docs/protocol.md` ("Slash commands", "Saying something, as the person"),
   `crates/fleetlayer-node/src/act.rs`.
+  Written: `docs/guides/driving-claude-code.md`.
 - **A Rust command line that panics when its output is cut off.** `println!` panics with "failed printing to stdout:
   Broken pipe" when the reader has gone (`fleetlayer sessions | head`, a script that stopped reading), because Rust
   ignores SIGPIPE. Print through a function that exits quietly on a broken pipe instead (`to_stdout` in
@@ -1260,6 +1270,7 @@ managers, machines that sleep.
   and permission prompts. Run them under a Unix user of their own on the build server, never with the real HOME (see
   the sandboxed-HOME entry above). Cursor has no such switch: it needs a signed-in account. Where it lives:
   `plugins/harness/e2e/fake-model.py`. Still to write: a script that runs the whole check in CI.
+  Written: `docs/guides/harness-integration.md`.
 - **A compile cache that restores a workspace crate from before a version bump.** On a shared build server with
   kache as `RUSTC_WRAPPER`, a version bump plus a rebase left a checkout failing with E0460 ("found possibly newer
   version of crate fleetlayer_protocol") and E0463; deleting the checkout's copy fixed it. Cargo can't keep a wrapper
@@ -1292,6 +1303,7 @@ managers, machines that sleep.
   closed tab's event names its agents' sessions only when they have IDs, so an unnamed session (`@<pane>`) stayed
   listed as idle until the plugin ended it too. Where it lives: `plugins/herdr/src/herdr.rs`. Still to write: the
   herdr guide's note on versions (stock vs a build with `tab create --agent`).
+  Written: `docs/guides/harness-integration.md`.
 - **Claude Code's grey prompt suggestions look like typed text to a screen reader.** An idle Claude Code session often
   shows a suggestion on its empty prompt line (`❯ ` then, say, `add the rule to the docs` in grey). Read as plain text
   (`herdr agent read`, `tmux capture-pane -p`), the line looks typed, so anything that checks "is the input line
@@ -1302,6 +1314,7 @@ managers, machines that sleep.
   just before Enter (the suggestion can still be drawn there until the first key lands). Where it lives:
   `crates/fleetlayer-node/src/act.rs` (`input_line`), `docs/protocol.md`. Still to write: a note in the guide on
   driving sessions from scripts, for anyone reading Claude Code's screen themselves.
+  Written: `docs/guides/driving-claude-code.md`.
 - **Machines run out of room by surprise.** A build swaps a VM solid, a disk fills, the laptop sits idle while agents
   queue for one build server, and agents end up watching caps and tuning memory by hand. Memory "used" misleads (page
   cache); pressure stall information (`/proc/pressure/*`) and macOS's memory pressure level are what predict a freeze,
@@ -1358,6 +1371,7 @@ managers, machines that sleep.
   long working session (in one real session, 9 of 17 messages). Pasted text arrives wrapped in `<pasted_content>`
   markers. Solved for the timeline: `crates/fleetlayer-timeline` reads them (`what_arrives_while_the_agent_works_is_shown_too`).
   Still to do: the summaries plugin's own parser reads only `user` records.
+  Written: `docs/guides/driving-claude-code.md`.
 - **Agents in your own browser keep taking the tab you're typing in.** Playwright MCP's extension mode activates
   every tab it opens and focuses Chrome's window at each connection. Its `--background` switch (0.0.86, extension
   0.5.0, Chrome 158 for the connect page) stops that, and then agents stop working: Chrome gives a hidden tab no
@@ -1484,6 +1498,7 @@ managers, machines that sleep.
   `plugins/claude-code/src/queue.rs` (the queue from the transcript), `docs/protocol.md` ("Stop and send now",
   "Queued messages"), `docs/harnesses.md`. The guide to write: using Stop, queued messages and Send now from the
   phone and pages, and what each harness supports.
+  Written: `docs/guides/driving-claude-code.md`.
 - **Prompts dismissed with Esc** (found 1 Dec 2026, Claude Code 2.1.332): no hook reports the dismissal; the
   transcript gets a `tool_result` for the prompt's call ("The user doesn't want to proceed with this tool use",
   `is_error`). `PreToolUse` carries `tool_use_id`, `PermissionRequest` doesn't (its keys: `session_id`,
@@ -1493,6 +1508,7 @@ managers, machines that sleep.
   `<session>/subagents/agent-<agent_id>.jsonl`. To get a real permission prompt in a session that bypasses
   permissions, an `ask` rule in the folder's `.claude/settings.local.json` (`"permissions": {"ask": ["Bash(touch:*)"]}`)
   still asks. Lives in `plugins/claude-code/src/hooks.rs` and `queue.rs`.
+  Written: `docs/guides/driving-claude-code.md`.
 - **Editing one queued message** (found 1 Dec 2026): Up with messages queued puts all of them back in the input box,
   one line each, and writes a `popAll` line per message (with its text); nothing takes out just one. Claude Code's own
   queued items might be taken too (not seen yet), so don't try while any wait. The messages stay in the box when the
@@ -1502,6 +1518,7 @@ managers, machines that sleep.
   texts, backspace them out, type the others back in with Enter each, and hand back anything that can't go back.
   Only safe when every queued message is the same person's (re-typing someone else's would put it under the editor's
   name). Lives in `crates/fleetlayer-node/src/act.rs` (`unqueue`) and `docs/protocol.md` ("Editing a queued message").
+  Written: `docs/guides/driving-claude-code.md`.
 
 - **Testing an iOS chat screen without a phone in hand.** An agent can compile and install an app but can't see or
   touch the device, so every behaviour bug (text left in the input after send, a scroll that stops short, a tab bar
@@ -1548,12 +1565,14 @@ managers, machines that sleep.
   question between the rule that opens the form and that menu, so the same question quoted in the conversation above
   doesn't count. Checked against screens read from live forms (one choice, several choices, options with previews),
   kept as fixtures. Lives in `crates/fleetlayer-node/src/act.rs` (`showing`) and `crates/fleetlayer-node/src/fixtures/`.
+  Written: `docs/guides/driving-claude-code.md`.
 
 - **Matching a message sent with pictures to the session's own copy.** The node types the words, then a line naming
   the pictures (`Picture:[Image #12]`), so a client that pairs what it sent with the transcript by
   text sees two messages. Solved by leaving that last line out of a message's words, for pairing and for display, and
   showing the client's own copy of the pictures over it. Lives in `apps/mobile/core/Sources/FleetlayerCore/Conversation.swift`
   (`spoken`).
+  Written: `docs/guides/driving-claude-code.md`.
 - **A website whose only icon is an SVG.** New sites built from a starter template often link one `favicon.svg` and
   nothing else, and iOS can't read an SVG as a picture. Solved by drawing it in a web view that's in the window but
   under everything (it draws nothing otherwise), as an `<img>` with scripts off so nothing in the drawing runs or
