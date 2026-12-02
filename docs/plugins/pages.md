@@ -166,7 +166,8 @@ too.
   search index, and an agent writing the vault can't change what's kept. Each file's contents are stored once,
   compressed, however many versions share them. Files over 50 MB, hidden files and symbolic links aren't kept.
 - **Kept forever.** Nothing removes a version by itself. The History page shows how much the space's history takes,
-  and `/healthz` and the heartbeat fail when the disk it's on runs low (under 1 GB or 5% free).
+  as does the service's status (`fleetlayer readings plugin.status`: `historyBytes` by space, every minute), and
+  `/healthz`, the heartbeat and the node's health fail when the disk it's on runs low (under 1 GB or 5% free).
 - **Who may restore:** the space's owner, and anyone the policy lets `write` the page (`page:<space>/<folder>`),
   asked of the control plane, which audits it. Restoring needs a person signed in, never the login key. Anyone who
   may read the page may read its history.
@@ -300,7 +301,8 @@ it with them: they can open that page, its files and its live updates, and nothi
   (a page later pointed at another session doesn't carry it): it holds while you may still share the page and talk to
   that session yourself, it never overrides a rule about the person, and **Remove** ends both.
 - **Agents can share too**, when the policy lets them (`fleetlayer pages share <space>/<folder> --with <handle>`). With
-  Fleetlayer's default approvals, each share an agent makes waits for the person's approval.
+  Fleetlayer's default approvals, each share an agent makes waits for the person's approval. `--chat` and `--edit` do
+  what the pane's two options do; `--edit` only while the agent may change the page itself.
 
 It needs the same `control:` setting as [chat](#chat) (the service asks the control plane as the signed-in person) and
 sign-in through Fleetlayer. Without `control:`, the pane has only the link below.

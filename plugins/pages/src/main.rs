@@ -355,6 +355,7 @@ async fn run(built: Built, peer: Option<Peer>) -> anyhow::Result<()> {
         }
         None => None,
     };
+    let status_peer = peer.clone();
     if let Some(peer) = peer {
         let hosts = app.apps_host_pattern().into_iter().collect();
         peer.notify(
@@ -417,6 +418,28 @@ async fn run(built: Built, peer: Option<Peer>) -> anyhow::Result<()> {
             }
             if let Some(hb) = &heartbeat {
                 beat(hb, &problems).await;
+            }
+            // Its status, for `fleetlayer status`: the problems, and how much each space's history takes (kept
+            // forever, so its growth is worth seeing). Reported every minute from here on, as the node expects.
+            if let Some(peer) = &status_peer {
+                let sizes = match a.history.clone() {
+                    Some(h) => {
+                        let names: Vec<String> = a.spaces.keys().cloned().collect();
+                        tokio::task::spawn_blocking(move || {
+                            names.into_iter().map(|n| (n.clone(), h.size(&n))).collect::<BTreeMap<String, u64>>()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    }
+                    None => BTreeMap::new(),
+                };
+                peer.notify(
+                    ext::method::PLUGIN_STATUS,
+                    &ext::PluginStatusReport {
+                        problem: (!problems.is_empty()).then(|| problems.join("; ")),
+                        detail: json!({"historyBytes": sizes}),
+                    },
+                );
             }
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
