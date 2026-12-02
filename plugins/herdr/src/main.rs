@@ -65,7 +65,14 @@ struct Plugin {
     /// Each pane's last status from `pane.updated` (stock herdr), so a title change isn't taken for a status change.
     statuses: Mutex<HashMap<String, Status>>,
     events_started: Mutex<bool>,
+    /// Whether the events loop reaches herdr: None until its first try.
+    herdr_up: Mutex<Option<bool>>,
+    /// Wakes the status reporter when `herdr_up` changes.
+    herdr_changed: tokio::sync::Notify,
 }
+
+/// What the plugin's status says while the events loop can't reach herdr.
+const STOPPED_NOTE: &str = "herdr isn't running; its sessions will be listed when it starts";
 
 fn session_id(s: &herdr::Session) -> String {
     s.session_id.clone().unwrap_or_else(|| unnamed_session_id(&s.pane))
@@ -131,6 +138,15 @@ impl Plugin {
         if !*started {
             *started = true;
             tokio::spawn(events(self.clone(), peer.clone()));
+            tokio::spawn(report_status(self.clone(), peer.clone()));
+        }
+    }
+
+    async fn set_herdr_up(&self, up: bool) {
+        let mut known = self.herdr_up.lock().await;
+        if *known != Some(up) {
+            *known = Some(up);
+            self.herdr_changed.notify_one();
         }
     }
 }
@@ -218,6 +234,10 @@ impl Handler for Shared {
                 answer(&terminal_command(&s.program, &pane, r.mode, r.cols, r.rows))
             }
             acp::method::SESSION_LIST => {
+                // Follow herdr's events whatever this list finds: when herdr isn't up yet (the node started first,
+                // as after a reboot), they're what tells the node to read the list again once it is. Without them
+                // the node keeps the empty list and its sessions have no tab until the plugin restarts.
+                plugin.ensure_events(peer).await;
                 let sessions = match plugin.snapshot().await {
                     // The person quit herdr: no sessions, and nothing wrong.
                     Err(e) if herdr::server_not_running(&e.message) && plugin.settings().await?.stopped_is_fine => {
@@ -227,7 +247,6 @@ impl Handler for Shared {
                     r => r?,
                 };
                 let machine = plugin.settings().await?.machine.clone();
-                plugin.ensure_events(peer).await;
                 answer(&ListSessionsResponse {
                     sessions: sessions.iter().map(|s| session_info(s, &machine)).collect(),
                     next_cursor: None,
@@ -318,6 +337,7 @@ async fn events(plugin: Arc<Plugin>, peer: Peer) {
         match herdr::Subscription::open(&settings.program).await {
             Ok(mut sub) => {
                 backoff = Duration::from_secs(1);
+                plugin.set_herdr_up(true).await;
                 // Whatever happened while unsubscribed: have the node read everything again.
                 peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
                 while let Ok(Some(event)) = sub.next().await {
@@ -327,14 +347,40 @@ async fn events(plugin: Arc<Plugin>, peer: Peer) {
             }
             Err(SubscribeError::Refused(why)) => {
                 tracing::warn!("herdr won't stream events ({why}); polling instead");
+                plugin.set_herdr_up(true).await;
                 poll(&plugin, &peer).await;
             }
             Err(SubscribeError::Unreachable(why)) => {
                 tracing::debug!("herdr isn't reachable: {why}");
+                plugin.set_herdr_up(false).await;
             }
         }
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+/// Say whether herdr is reached (`_fleetlayer.dev/plugin/status`) when that changes, and at least once a minute while
+/// the plugin runs, so the node doesn't take its quiet for a stuck plugin. A stopped herdr is a note where
+/// `server_stopped: note` (a laptop's quit herdr), a problem elsewhere; either way the node is told its sessions come
+/// when herdr does, so an empty list doesn't look like a herdr with no agents.
+async fn report_status(plugin: Arc<Plugin>, peer: Peer) {
+    while !peer.is_closed() {
+        let up = *plugin.herdr_up.lock().await;
+        if let (Some(up), Ok(settings)) = (up, plugin.settings().await) {
+            peer.notify(ext::method::PLUGIN_STATUS, &status_report(up, settings.stopped_is_fine));
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(50), plugin.herdr_changed.notified()).await;
+    }
+}
+
+fn status_report(up: bool, stopped_is_fine: bool) -> ext::PluginStatusReport {
+    if up {
+        return ext::PluginStatusReport { problem: None, detail: json!({"herdr": "running"}) };
+    }
+    ext::PluginStatusReport {
+        problem: (!stopped_is_fine).then(|| STOPPED_NOTE.to_string()),
+        detail: json!({"herdr": "stopped", "note": STOPPED_NOTE}),
     }
 }
 
@@ -473,6 +519,116 @@ mod tests {
     }
 
     use super::*;
+
+    /// The node's side of the connection: it keeps the methods of the notifications the plugin sends.
+    struct NodeSide(tokio::sync::mpsc::UnboundedSender<(String, Value)>);
+
+    #[async_trait]
+    impl Handler for NodeSide {
+        async fn request(&self, _: &Peer, method: &str, _: Value) -> Result<Value, RpcError> {
+            Err(RpcError::method_not_found(method))
+        }
+        async fn notification(&self, _: &Peer, method: &str, p: Value) {
+            let _ = self.0.send((method.to_string(), p));
+        }
+    }
+
+    /// A herdr that isn't running until `<dir>/up` exists, then answers on `<dir>/herdr.sock`.
+    fn fake_herdr(dir: &std::path::Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("herdr");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+d=$(dirname "$0")
+if [ ! -e "$d/up" ]; then
+  [ "$1 $2" = "status server" ] && { echo "status: not running"; exit 1; }
+  echo "error: no herdr server is running (server_not_running)" >&2; exit 1
+fi
+case "$1 $2" in
+  "status server") printf 'status: running\nsocket: %s\n' "$d/herdr.sock" ;;
+  "agent list") echo '{"id":"x","result":{"agents":[]}}' ;;
+  "tab list") echo '{"id":"x","result":{"tabs":[]}}' ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_herdr_that_starts_after_the_plugin_has_the_node_read_its_sessions_again() {
+        // After a reboot the node starts before herdr: its first list is empty, and herdr's arrival must say so.
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+        let dir = std::env::temp_dir().join(format!("flh-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = fake_herdr(&dir);
+
+        let plugin = Arc::new(Plugin::default());
+        *plugin.settings.lock().await =
+            Some(Arc::new(Settings { program, machine: "mac".into(), stopped_is_fine: true }));
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let ((ar, aw), (br, bw)) = (tokio::io::split(a), tokio::io::split(b));
+        let (_plugin_peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Shared(plugin)));
+        let (tx, mut notes) = tokio::sync::mpsc::unbounded_channel();
+        let (node, _) = fleetlayer_plugin::connect(br, bw, Arc::new(NodeSide(tx)));
+
+        let list: ListSessionsResponse =
+            node.request(acp::method::SESSION_LIST, &acp::ListSessionsRequest::default()).await.unwrap();
+        assert!(list.sessions.is_empty(), "herdr isn't running yet: no sessions, and nothing wrong");
+        let status = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (m, p) = notes.recv().await.unwrap();
+                if m == ext::method::PLUGIN_STATUS {
+                    return p;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(status["problem"], Value::Null, "a laptop's stopped herdr is a note, not a problem");
+        assert_eq!(status["detail"]["note"], STOPPED_NOTE, "the status says the sessions come when herdr does");
+
+        // herdr starts.
+        let listener = tokio::net::UnixListener::bind(dir.join("herdr.sock")).unwrap();
+        std::fs::write(dir.join("up"), "").unwrap();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            let (stream, _) = listener.accept().await.unwrap();
+            let (r, mut w) = stream.into_split();
+            let mut lines = tokio::io::BufReader::new(r).lines();
+            let req = lines.next_line().await.unwrap().unwrap();
+            assert!(req.contains("events.subscribe"), "{req}");
+            w.write_all(b"{\"id\":\"fleetlayer-herdr\",\"result\":{\"type\":\"subscription_started\"}}\n")
+                .await
+                .unwrap();
+            // Hold the stream open, as herdr does.
+            let _ = lines.next_line().await;
+        });
+
+        let heard = tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some((m, _)) = notes.recv().await {
+                if m == ext::method::SESSIONS_CHANGED {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(heard, Ok(true), "the node is told to read the sessions again once herdr is up");
+    }
+
+    #[test]
+    fn a_stopped_herdr_is_a_note_on_a_laptop_and_a_problem_on_a_server() {
+        let laptop = status_report(false, true);
+        assert_eq!((laptop.problem, laptop.detail["note"].as_str()), (None, Some(STOPPED_NOTE)));
+        assert_eq!(status_report(false, false).problem.as_deref(), Some(STOPPED_NOTE));
+        let up = status_report(true, false);
+        assert_eq!((up.problem, up.detail["herdr"].as_str()), (None, Some("running")));
+    }
 
     #[test]
     fn terminals_stream_through_herdrs_own_terminal_session_command() {

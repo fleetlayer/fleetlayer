@@ -1079,7 +1079,8 @@ fn reading_cell(kind: &str, data: &serde_json::Value) -> String {
         }
         "plugin.status" => match data["problem"].as_str() {
             Some(p) => format!(r#"<span class="is-bad">{}</span>"#, esc(p)),
-            None => "ok".into(),
+            // A plugin that's fine can still say why it looks quiet (a laptop's herdr that isn't running).
+            None => data["detail"]["note"].as_str().map_or_else(|| "ok".into(), |n| format!("ok: {}", esc(n))),
         },
         _ => {
             // Percentages as the hub's meters; anything else as compact JSON.
