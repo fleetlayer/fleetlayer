@@ -28,6 +28,7 @@ mod pages;
 mod parents;
 mod pausing;
 mod people;
+mod pin_check;
 mod policy;
 mod policy_files;
 mod proposals;

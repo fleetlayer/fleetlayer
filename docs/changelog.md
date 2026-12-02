@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **An alert when a machine trusts the wrong key for the Claude hub's bundles.** The control plane compares each
+  node's pinned key with the key the hub publishes and says so on the new `secrets` channel
+  (`secrets.pin_mismatch`, then `secrets.pin_ok`), allowing for a key rotation's 30 days. Subscribe whoever looks
+  after your machines to it.
 - **`fleetlayer lease run --payload`**, so a lock on one named thing (a `per:` kind: one repo's merges, one Terraform
   component) can be held for exactly one command, as `acquire --payload` already allowed.
 - **Edit a page from the browser.** A Markdown page's Edit button opens its source beside a live preview (Source and

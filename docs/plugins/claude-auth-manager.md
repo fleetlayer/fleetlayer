@@ -69,7 +69,11 @@ node leaves that alone.
   refused, and the refusal names the key to configure. A hub on the same machine as its node (`role: both`) trusts its
   own key with nothing to configure. Once trusted, the key is remembered in
   `~/.local/state/fleetlayer/claude-auth-manager/sources.json`, so a node set up before this rule keeps the key it
-  pinned. Another key, or an unsigned bundle, is refused and logged. The key moves with the hub, so after `fleetlayer
+  pinned. Another key, or an unsigned bundle, is refused and logged. If a node pinned a key that isn't the hub's (set
+  up before this rule, or by mistake), the control plane notices from the two readings and says so on the `secrets`
+  channel (`secrets.pin_mismatch`, [Events](../events.md#nodes-trusting-the-wrong-bundle-key-secrets)): set that
+  node's `key:` to the key the hub prints (a key the config names replaces the pin, and the wrong key is never
+  trusted again). The key moves with the hub, so after `fleetlayer
   move hub` its nodes keep taking its bundles with nothing to change. `from:` in a node's config still names the one
   node it takes the bundle from.
 - **A new key.** `fleetlayer secrets keys <key file> --rotate` on the hub makes a new key, and keeps a statement

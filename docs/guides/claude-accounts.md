@@ -337,6 +337,9 @@ sync:claude-auth-manager/tokens@laptop` shows the decision.
 - **Nothing reaches a node:** look in the hub's node log for a refused sync (your policy) or a target whose key
   changed. The hub's node pins each target's key the first time it seals to it, in
   `~/.local/state/fleetlayer/known-keys.json`, and refuses a changed key until you remove the old pin.
+- **`secrets.pin_mismatch` on the `secrets` channel:** a node trusts a key the hub doesn't sign with (it was set up
+  before machines took the key only from their config, or by mistake). Set that node's `key:` to the key the hub
+  prints (`fleetlayer secrets keys <its key file>` on the hub's machine); `secrets.pin_ok` follows when it agrees.
 - **A node refuses the tokens bundle** ("signed by another key" or "it first came from …" in its log): it trusts a
   different hub, one you replaced rather than moved. Only if that's really so, run `fleetlayer secrets unpin
   claude-auth-manager/tokens` on that machine (with no name, it lists what's pinned), and the next bundle is trusted

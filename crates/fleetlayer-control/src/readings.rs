@@ -49,6 +49,12 @@ pub async fn publish(app: &App, tenant: &str, node: &str, readings: Vec<Value>) 
     if stored.iter().any(|r| r["kind"].as_str().is_some_and(|k| k.ends_with(".usage"))) {
         crate::usage::check(app, tenant).await;
     }
+    // A node's pinned bundle key against the key its source publishes (sc-8849).
+    if stored.iter().any(|r| matches!(r["kind"].as_str(), Some("sync.pin" | "bundle.signing_key")))
+        && let Err(e) = crate::pin_check::check(app, tenant).await
+    {
+        tracing::warn!("comparing nodes' bundle pins with their sources' keys: {e}");
+    }
     // Pass them on to subscribed nodes that may read this node.
     let subs: Vec<((String, String), Vec<String>)> =
         app.links.reading_kinds.lock().await.iter().map(|(k, v)| (k.clone(), v.clone())).collect();

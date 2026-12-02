@@ -451,7 +451,14 @@ impl Handler for Shared {
                     if applies && config.key.is_none() {
                         *self.0.key.lock().await = Some(key.id());
                     }
-                    // The key every target's `key:` names, for the fleet to see (and compare with their pins).
+                    // The key every target's `key:` names, for the fleet to see: the control plane compares each
+                    // target's pin with it (sc-8849). During a rotation's overlap, the key it's moving from is still
+                    // a right pin for a target that hasn't had a bundle since.
+                    let rotating_from =
+                        fleetlayer_secrets::sign::rotation_for(&key_path, jiff::Timestamp::now().as_millisecond())
+                            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                            .and_then(|v| v["old"].as_str().map(str::to_string));
+                    let signs: Vec<&str> = if codex_hub.is_some() { vec![BUNDLE, codex::BUNDLE] } else { vec![BUNDLE] };
                     peer.notify(
                         ext::method::READING_PUBLISH,
                         &ext::Readings {
@@ -460,7 +467,8 @@ impl Handler for Shared {
                                 key: BUNDLE.into(),
                                 at: jiff::Timestamp::now(),
                                 node: None,
-                                data: json!({"key": key.id(), "file": key_path.display().to_string()}),
+                                data: json!({"key": key.id(), "file": key_path.display().to_string(),
+                                    "rotatingFrom": rotating_from, "bundles": signs}),
                             }],
                         },
                     );

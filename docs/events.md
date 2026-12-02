@@ -236,6 +236,17 @@ of a harness dry before the first one resets, and `usage.ok` when that's no long
 subject is the harness (`claude`). Only the control plane publishes on `usage`, as on `session.status` and `access`.
 [Usage](usage.md) has the figures in its body.
 
+## Nodes trusting the wrong bundle key: `secrets`
+
+A source that signs its bundles (the [Claude hub](plugins/claude-auth-manager.md)) publishes its key as a
+`bundle.signing_key` reading, and each target publishes a `sync.pin` reading when a bundle's trusted source changes.
+When a node's newest pin for a bundle names a key its source doesn't sign with, the control plane publishes
+`secrets.pin_mismatch` on `secrets`, once, with the node, the bundle, the source, the key the node trusts and the one
+the source uses; when they agree again, `secrets.pin_ok`, once. The subject is `<bundle>@<node>`. A key the source is
+rotating away from counts as right for its 30-day overlap; a pin to a node (an unsigned source) is never compared.
+Only the control plane publishes on `secrets`. Subscribe the session that looks after your machines to it, or route
+it to your alerts room.
+
 ## Capacity signals: `capacity`
 
 Signals that a machine or a lease kind has room to spare, or too little, for the session that owns it to act on
