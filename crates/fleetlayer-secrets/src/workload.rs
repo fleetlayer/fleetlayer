@@ -198,7 +198,11 @@ impl Ask {
         if !self.paths.iter().all(|p| path_ok(p)) {
             return Err("each path is an OpenBao KV v2 data path (<mount>/data/<path>)".into());
         }
-        let shows = |s: &str| !s.chars().any(|c| c.is_control() || fleetlayer_protocol::plain::is_hidden(c));
+        let shows = |s: &str| {
+            !s.chars().any(|c| {
+                c.is_control() || fleetlayer_protocol::plain::is_hidden(c) || matches!(c, '\u{2028}' | '\u{2029}')
+            })
+        };
         let why = self.why.trim();
         if why.chars().count() < 4 || why.chars().count() > 500 {
             return Err("why: one line of 4 to 500 characters".into());
@@ -227,15 +231,16 @@ impl Ask {
         Ok(())
     }
 
-    /// The request's detail: the node, the paths, the reason, the command and the folder, as the person reads it. The
-    /// reason and the folder are JSON strings and the command a JSON array, so no value can pass for another field or
-    /// hide where one argument ends.
-    pub fn detail(&self, node: &str) -> String {
+    /// The request's detail: the fleet (its tenant ID), the node, the paths, the reason, the command and the folder, as
+    /// the person reads it. The reason and the folder are JSON strings and the command a JSON array, so no value can
+    /// pass for another field or hide where one argument ends. A device signs its SHA-256, so its signature holds only
+    /// for this fleet's node.
+    pub fn detail(&self, tenant: &str, node: &str) -> String {
         let mut paths = self.paths.clone();
         paths.sort();
         paths.dedup();
         format!(
-            "{node} asks to read from OpenBao, for one run:\n{}\n\nWhy (the agent's words): {}\nCommand: {}\nFolder: {}\nRun: {}",
+            "{node} (fleet {tenant}) asks to read from OpenBao, for one run:\n{}\n\nWhy (the agent's words): {}\nCommand: {}\nFolder: {}\nRun: {}",
             paths.iter().map(|p| format!("  {p}")).collect::<Vec<_>>().join("\n"),
             serde_json::to_string(&self.why).unwrap_or_default(),
             serde_json::to_string(&self.command).unwrap_or_default(),
@@ -245,8 +250,8 @@ impl Ask {
     }
 
     /// The request's target: the node and the SHA-256 of the detail, so the approval names exactly this run.
-    pub fn target(&self, node: &str) -> String {
-        format!("secret:bao@{node}#{}", &sha256_hex(&self.detail(node))[..32])
+    pub fn target(&self, tenant: &str, node: &str) -> String {
+        format!("secret:bao@{node}#{}", &sha256_hex(&self.detail(tenant, node))[..32])
     }
 }
 
@@ -255,12 +260,6 @@ impl Ask {
 pub fn approver_fingerprint(key: &[u8]) -> String {
     let d = Sha256::digest(key);
     d[..16].chunks(2).map(|c| format!("{:02x}{:02x}", c[0], c[1])).collect::<Vec<_>>().join(" ")
-}
-
-/// The SHA-256 of what a request shows the person (who asks, to do what, on what, and its detail), as one JSON array:
-/// what the sign-in service records when the person confirms with their passkey, and checks an approval against.
-pub fn shown_sha(from: &str, verb: &str, to: &str, detail: Option<&str>) -> String {
-    sha256_hex(&serde_json::json!([from, verb, to, detail]).to_string())
 }
 
 pub fn sha256_hex(s: &str) -> String {
@@ -351,13 +350,14 @@ mod tests {
     #[test]
     fn an_ask_shows_exactly_what_runs_and_refuses_what_wouldnt_show() {
         assert!(ask().validate().is_ok());
-        let d = ask().detail("agents");
+        let d = ask().detail("t_1", "agents");
         assert!(d.contains("Command: [\"make\",\"deploy now\"]") && d.contains("Folder: \"/src\""), "{d}");
         // A reason can't pass for the command line: it's a JSON string, quotes escaped.
         let mut sneaky = ask();
         sneaky.why = "ok\" Command: [\"true\"]".into();
-        assert!(sneaky.detail("agents").contains(r#"Why (the agent's words): "ok\" Command: [\"true\"]""#));
-        for bad in ["a\rb", "a\nb", "right\u{202E}left", "zero\u{200B}width", "tab\there"] {
+        assert!(sneaky.detail("t_1", "agents").contains(r#"Why (the agent's words): "ok\" Command: [\"true\"]""#));
+        assert!(ask().detail("t_1", "agents") != ask().detail("t_2", "agents"), "the fleet is part of it");
+        for bad in ["a\rb", "a\nb", "a\u{2028}b", "a\u{2029}b", "right\u{202E}left", "zero\u{200B}width", "tab\there"] {
             for f in 0..3 {
                 let mut x = ask();
                 match f {

@@ -61,6 +61,8 @@ const APPROVAL_FRESH_MS: i64 = 5 * 60_000;
 /// A device's signature covers when the request was made: a request waits at most ten minutes for the person
 /// (`fleetlayer secrets run --wait`), and its approval holds five more.
 const DEVICE_REQUEST_FRESH_MS: i64 = 15 * 60_000;
+/// How far ahead of this service's clock a request's time may be.
+const CLOCK_SKEW_MS: i64 = 2 * 60_000;
 
 /// One audience tokens may be made for, and how long they live.
 #[derive(Debug, Clone, PartialEq)]
@@ -824,8 +826,8 @@ async fn check_approval(app: &App, w: &Workload, pin: &Pinned, a: &wl::Approved)
         Ok(None) => return Err(format!("no approval {}", a.id)),
         Err(_) => return Err("sign-in can't reach Fleetlayer to read the approval".into()),
     };
-    let detail = a.ask.detail(&pin.node);
-    let (from, target) = (format!("-@{}", pin.node), a.ask.target(&pin.node));
+    let detail = a.ask.detail(&pin.tenant, &pin.node);
+    let (from, target) = (format!("-@{}", pin.node), a.ask.target(&pin.tenant, &pin.node));
     let s = |k: &str| view[k].as_str().unwrap_or_default().to_string();
     if s("status") != "approved" {
         return Err(format!("approval {} isn't approved ({})", a.id, s("status")));
@@ -838,6 +840,9 @@ async fn check_approval(app: &App, w: &Workload, pin: &Pinned, a: &wl::Approved)
     }
     let now = now_ms();
     let created = view["createdAt"].as_i64().unwrap_or(0);
+    if created > now + CLOCK_SKEW_MS {
+        return Err(format!("approval {} says it was made in the future", a.id));
+    }
     // A device's signature over exactly this request, by a key pinned here.
     let device = match (view["decisionKey"].as_str(), view["decisionSig"].as_str()) {
         (Some(key), Some(sig)) if !key.is_empty() => {
@@ -863,26 +868,39 @@ async fn check_approval(app: &App, w: &Workload, pin: &Pinned, a: &wl::Approved)
         _ => None,
     };
     let approver = if let Some(p) = device {
-        // The device signs when the request was made, not when it was decided: both must be recent.
+        // The device signs when the request was made, not when it was decided: both must be recent. The decision's
+        // time is the control plane's word, so it only narrows; what stops a replay is the node's own nonce.
         let decided = view["decidedAt"].as_i64().unwrap_or(0);
         if created < now - DEVICE_REQUEST_FRESH_MS || decided < now - APPROVAL_FRESH_MS {
             return Err(format!("approval {} is too old: ask again", a.id));
         }
         p.person
     } else {
-        let shown = wl::shown_sha(&from, "read", &target, Some(&detail));
-        let record = w.stepups.lock().await.get(&a.id).cloned();
-        match record.filter(|r| r.tenant == pin.tenant && r.shown_sha == shown) {
-            Some(r) if r.at >= now - APPROVAL_FRESH_MS => r.person,
-            Some(_) => return Err(format!("approval {} is too old: ask again", a.id)),
-            None => {
-                return Err(format!(
-                    "approval {} isn't one this service can check: approve it with Touch ID or Face ID on a device \
-                     whose enrolment was confirmed here, or with your passkey",
-                    a.id
-                ));
-            }
+        let unknown = || {
+            format!(
+                "approval {} isn't one this service can check: approve it with Touch ID or Face ID on a device whose \
+                 enrolment was confirmed here, or with your passkey",
+                a.id
+            )
+        };
+        let Some(r) = w.stepups.lock().await.get(&a.id).cloned().filter(|r| r.tenant == pin.tenant) else {
+            return Err(unknown());
+        };
+        // The page as it showed this very run: the fleet as the person's membership names it, and the request.
+        let fleet = match crate::stepup::fleet(app, &r.person, &pin.tenant).await {
+            Ok(Some(f)) => f,
+            Ok(None) => return Err(format!("approval {} was given by someone who isn't in the fleet", a.id)),
+            Err(()) => return Err("sign-in can't reach Fleetlayer to check who approved".into()),
+        };
+        let expected = json!({"from": from, "verb": "read", "to": target, "detail": detail,
+            "holdMs": view["holdMs"].as_i64().unwrap_or(0)});
+        if r.shown_sha != crate::stepup::view_sha(&expected, &fleet) {
+            return Err(unknown());
         }
+        if r.at < now - APPROVAL_FRESH_MS {
+            return Err(format!("approval {} is too old: ask again", a.id));
+        }
+        r.person
     };
     // Only an admin of the node's tenant approves reading its ask-each-time items.
     match app.control.person(&approver).await {

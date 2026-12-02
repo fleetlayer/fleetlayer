@@ -39,8 +39,8 @@ pub async fn file(app: &App, tenant: &str, node: &str, ask: Ask) -> Result<Value
         )));
     }
     let id = format!("ap_{}", new_id());
-    let target = ask.target(node);
-    let detail = ask.detail(node);
+    let target = ask.target(tenant, node);
+    let detail = ask.detail(tenant, node);
     crate::approvals::file_strong(app, tenant, &id, &who, "read", &target, crate::policy::ONCE, &detail)
         .await
         .map_err(internal)?;

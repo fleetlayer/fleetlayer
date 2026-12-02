@@ -457,9 +457,9 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
     `/stepup/match` page (kept in `workload/approvers.json`). That page works out the fingerprints from the keys
     themselves, and pins the key it showed, never one the control plane names afterwards; a key ID pinned once keeps
     its key.
-  - It accepts a passkey yes only if the person gave it on this service's own confirmation page, which recorded what
-    it showed them (`workload/stepups.json`, kept a day). If the request reads differently by the time the passkey is
-    in, nothing is confirmed.
+  - It accepts a passkey yes only if the person gave it on this service's own confirmation page, which names the fleet
+    (its name and tenant ID) and recorded exactly what it showed them (`workload/stepups.json`, kept a day). If the
+    request reads differently by the time the passkey is in, nothing is confirmed.
   - The person must be an admin of the fleet, and their yes recent (five minutes).
   - One token per approval, ever (`workload/used-approvals.json`), lasting 30 seconds.
 - `POST /workload/token`: a form (`request`, `signature`; never a query string) signed by a confirmed key, fresh for

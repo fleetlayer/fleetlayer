@@ -159,7 +159,8 @@ STRIPE_KEY=bao://secret-ask/agents/stripe#token fleetlayer secrets run --why "re
 
 1. The node files a request for the run with the control plane: the paths, the reason, the command and the folder,
    with a fresh nonce. It's strong (Touch ID or Face ID on an approver device, or the person's passkey; never a token
-   or the operator CLI), held once, and its text is Fleetlayer's, built from those fields: the reason and the folder
+   or the operator CLI), held once, and its text is Fleetlayer's, built from those fields and the fleet's tenant ID (so
+   a device's signature on it holds for that fleet's node only): the reason and the folder
    as quoted strings and the command as a list of its arguments, so the person sees exactly what runs. A run whose
    reason, command or folder holds a line break, a control character or a character that doesn't show (a
    right-to-left override, a zero-width space) is refused before anything is filed.
@@ -171,11 +172,14 @@ STRIPE_KEY=bao://secret-ask/agents/stripe#token fleetlayer secrets run --why "re
      holds;
    - the yes must be a device signature over exactly that request, by a key the sign-in service pinned when its
      person compared the device's fingerprints on the sign-in service's own page, or the person's passkey on the
-     sign-in service's confirmation page, which recorded what it showed them (a passkey confirms that and only that:
-     if the request reads differently by the time the passkey is in, nothing is confirmed);
+     sign-in service's confirmation page, which names the fleet and recorded exactly what it showed (a passkey
+     confirms that and only that: if the request reads differently by the time the passkey is in, nothing is
+     confirmed, and a request that names a device's key without enrolling one isn't shown at all);
    - the person who said yes is an admin of the fleet;
-   - the yes is recent: a passkey within five minutes; a device's decision within five minutes of the control plane's
-     record of it, on a request made within the last fifteen;
+   - the yes is recent: a passkey within five minutes; a device's decision on a request made within the last fifteen
+     minutes (the time the device signed) and, by the control plane's record, decided within the last five. That
+     record is the control plane's word, so it only narrows the window: what stops a replay is the node's own nonce
+     and the one token per approval;
    - each approval makes one token, ever (the sign-in service keeps the used ones on disk), which lasts 30 seconds and
      names only those paths (`fleetlayer_approved`).
 4. With it, the node logs in to each item's own role (`<node>-ask-<path>`), which binds `fleetlayer_approved` to the

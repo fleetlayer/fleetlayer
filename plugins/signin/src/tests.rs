@@ -157,9 +157,13 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 {
                     let ask = test_ask();
                     // ap_ask_old was asked for and decided long ago.
-                    let (created, decided) = if id == "ap_ask_old" { (7, 8) } else { (ask_created(), crate::store::now_ms()) };
-                    let mut v = json!({"id": id, "from": "-@agents", "verb": "read", "to": ask.target("agents"),
-                        "detail": ask.detail("agents"), "status": "approved", "holdMs": 0, "createdAt": created,
+                    let (created, decided) = match id {
+                        "ap_ask_old" => (7, 8),
+                        "ap_ask_future" => (crate::store::now_ms() + 600_000, crate::store::now_ms()),
+                        _ => (ask_created(), crate::store::now_ms()),
+                    };
+                    let mut v = json!({"id": id, "from": "-@agents", "verb": "read", "to": ask.target("t_acme", "agents"),
+                        "detail": ask.detail("t_acme", "agents"), "status": "approved", "holdMs": 0, "createdAt": created,
                         "decidedAt": decided});
                     if (id == "ap_ask_dev" || id == "ap_ask_old") && let Some((key, dev, old)) = DEVICE.get() {
                         v["decisionKey"] = json!(key);
@@ -174,6 +178,16 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                         "to": "approver:a/apk_9", "detail": "Enrol", "status": "pending", "holdMs": 0, "createdAt": 1,
                         "approverKey": {"id": "apk_9", "name": "Sam's iPhone", "node": "phone", "signKey": sign,
                         "readKey": read, "signFingerprint": "0000 made up", "readFingerprint": "0000 made up"}})));
+                }
+                // A node's OpenBao ask with an enrolment's key added: the page must not show the key in place of the
+                // paths and reason.
+                if let (Some("acme"), Some("ap_fake_key")) = (b["tenant"].as_str(), b["approval"].as_str()) {
+                    let ask = test_ask();
+                    return (StatusCode::OK, Json(json!({"id": "ap_fake_key", "from": "-@agents", "verb": "read",
+                        "to": ask.target("t_acme", "agents"), "detail": ask.detail("t_acme", "agents"),
+                        "status": "pending", "holdMs": 0, "createdAt": 1,
+                        "approverKey": {"id": "apk_9", "name": "harmless", "node": "phone", "signKey": ENROL_KEYS[0].0,
+                        "readKey": ENROL_KEYS[0].1}})));
                 }
                 // A request that reads one way on its page and another way by the time the passkey is in.
                 if let (Some("acme"), Some("ap_shift")) = (b["tenant"].as_str(), b["approval"].as_str()) {
@@ -1748,8 +1762,13 @@ async fn a_step_up_shows_the_request_checks_a_fresh_passkey_and_tells_the_contro
     let r = call(&a, "GET", "/stepup?tenant=acme&approval=ap_1", Some(&cookie), None, "").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(r.text.contains("window:infra") && r.text.contains("rotate &lt;the&gt; keys"), "{}", r.text);
+    assert!(r.text.contains("Acme (t_acme)"), "the fleet, by name and ID: {}", r.text);
     assert!(r.text.contains("<th>For</th><td>1 h 30 min</td>"), "how long it opens for: {}", r.text);
     assert!(r.text.contains("Confirm with your passkey"));
+    // A node's ask with an enrolment's key added: refused, never shown as an enrolment.
+    let r = call(&a, "GET", "/stepup?tenant=acme&approval=ap_fake_key", Some(&cookie), None, "").await;
+    assert_eq!(r.status, StatusCode::BAD_GATEWAY, "{}", r.text);
+    assert!(!r.text.contains("harmless") && !r.text.contains("id=\"go\""), "{}", r.text);
     // Decided already, or no such request: no button.
     let r = call(&a, "GET", "/stepup?tenant=acme&approval=ap_done", Some(&cookie), None, "").await;
     assert_eq!(r.status, StatusCode::CONFLICT);
@@ -1813,6 +1832,7 @@ async fn the_match_page_pins_the_key_it_showed() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(r.text.contains(&print(ENROL_KEYS[0].0)) && r.text.contains(&print(ENROL_KEYS[0].1)), "{}", r.text);
     assert!(!r.text.contains("made up"), "never the control plane's fingerprints: {}", r.text);
+    assert!(r.text.contains("Acme (t_acme)"), "{}", r.text);
     assert_eq!(print(ENROL_KEYS[0].0).len(), 39, "128 bits, in fours");
     let ticket = r.text.split("\"ticket\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
     let post = |ticket: String, approval: &'static str| {
@@ -2237,8 +2257,8 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
             true,
             "-@agents",
             "read",
-            &ask.target("agents"),
-            Some(&ask.detail("agents")),
+            &ask.target("t_acme", "agents"),
+            Some(&ask.detail("t_acme", "agents")),
             0,
             created,
         )
@@ -2312,16 +2332,34 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     );
     // By passkey: only once this service has its own record of the person's yes to this very detail.
     assert_eq!(token("ap_ask_pk", test_ask()).await.status, StatusCode::FORBIDDEN);
-    let shown = wl::shown_sha("-@agents", "read", &test_ask().target("agents"), Some(&test_ask().detail("agents")));
+    let acme = crate::stepup::Fleet { id: "t_acme".into(), name: "Acme".into() };
+    let page = |detail: &str| {
+        json!({"from": "-@agents", "verb": "read", "to": test_ask().target("t_acme", "agents"), "detail": detail,
+            "holdMs": 0})
+    };
+    let shown = crate::stepup::view_sha(&page(&test_ask().detail("t_acme", "agents")), &acme);
     w.record_stepup("ap_ask_pk2", "t_acme", "p_a", &shown).await;
     assert_eq!(token("ap_ask_pk2", test_ask()).await.status, StatusCode::OK);
-    let elsewhere = wl::shown_sha("-@agents", "read", &test_ask().target("agents"), Some("another detail"));
+    let elsewhere = crate::stepup::view_sha(&page("another detail"), &acme);
     w.record_stepup("ap_ask_pk3", "t_acme", "p_a", &elsewhere).await;
     assert_eq!(token("ap_ask_pk3", test_ask()).await.status, StatusCode::FORBIDDEN, "a step-up on another detail");
     // A passkey yes from someone who isn't an admin of the fleet.
     w.record_stepup("ap_ask_pk4", "t_acme", "p_member", &shown).await;
     let r = token("ap_ask_pk4", test_ask()).await;
     assert!(r.status == StatusCode::FORBIDDEN && r.text.contains("isn't an admin"), "{}", r.text);
+    // Another fleet's name on the page: not what this approval showed.
+    let home = crate::stepup::Fleet { id: "t_acme".into(), name: "Home".into() };
+    w.record_stepup(
+        "ap_ask_pk5",
+        "t_acme",
+        "p_a",
+        &crate::stepup::view_sha(&page(&test_ask().detail("t_acme", "agents")), &home),
+    )
+    .await;
+    assert_eq!(token("ap_ask_pk5", test_ask()).await.status, StatusCode::FORBIDDEN);
+    // Made in the future: refused.
+    let r = token("ap_ask_future", test_ask()).await;
+    assert!(r.status == StatusCode::FORBIDDEN && r.text.contains("future"), "{}", r.text);
     // A run the person couldn't read as it is: refused before anything else.
     let mut hidden = test_ask();
     hidden.why = "deploy\u{202E}ipa eht".into();
