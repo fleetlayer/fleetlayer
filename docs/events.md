@@ -219,6 +219,16 @@ can't see otherwise), and for `working` the turn:
 Programs that show the fleet live (a deck's overseer, a dashboard) read them from the feed below with
 `channel=session.status`, instead of reading `/v1/fleet` over and over.
 
+## Node tokens: `access`
+
+The control plane publishes, on `access`:
+- `node.joined` when a machine trades a join token for its node's token (the node, who made the join token, the
+  address it came from);
+- `node.token_rotated` when a node's token is rotated;
+- `node.join_token` when the operator makes a join token.
+
+None of them names a token. [Machines you delete and recreate](guides/recreated-machines.md) has the details.
+
 ## Usage forecasts: `usage`
 
 The control plane publishes `usage.forecast` on the `usage` channel when the last day's rate would run every account

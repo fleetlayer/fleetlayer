@@ -22,6 +22,7 @@ mod instructions;
 mod link;
 mod me;
 mod mentions;
+mod node_tokens;
 mod pages;
 mod parents;
 mod pausing;
@@ -504,6 +505,29 @@ enum NodeCommand {
         no_owner: bool,
         #[arg(long)]
         no_admit: bool,
+        /// Print a one-time join token instead of the node token: the machine trades it for its own at its first
+        /// contact (a fresh or recreated box: docs/guides/recreated-machines.md).
+        #[arg(long)]
+        join_token: bool,
+        /// How long the join token lasts (1m to 24h).
+        #[arg(long = "for", default_value = "1h", requires = "join_token")]
+        for_: String,
+    },
+    /// Print a one-time join token for a node (replacing an unused one): a fresh or recreated machine trades it for its
+    /// own token at its first contact, and pins its key. The machine's old token stops working then.
+    JoinToken {
+        name: String,
+        /// How long it lasts (1m to 24h).
+        #[arg(long = "for", default_value = "1h")]
+        for_: String,
+    },
+    /// Give a node a new token. A linked node is sent it over its link and keeps it; the old one stops only once it
+    /// has (this waits up to a minute and says where it stands). With `--print`, the old token stops now and the new
+    /// one is printed, to put on the machine by hand.
+    RotateToken {
+        name: String,
+        #[arg(long)]
+        print: bool,
     },
     List,
     Remove {
@@ -856,6 +880,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(link::sync_approved(app.clone()));
             tokio::spawn(windows::run(app.clone()));
             tokio::spawn(instructions::run(app.clone()));
+            tokio::spawn(node_tokens::run(app.clone()));
             tokio::spawn(status::prune_events(app.clone()));
             tokio::spawn(status::resume_pending(app.clone()));
             tokio::spawn(watches::run(app.clone()));
@@ -868,7 +893,7 @@ async fn main() -> anyhow::Result<()> {
             }
             serve(app, listen, hooks_listen, moved_to).await
         }
-        Command::Node { command: NodeCommand::Add { name, owner, no_owner, no_admit } } => {
+        Command::Node { command: NodeCommand::Add { name, owner, no_owner, no_admit, join_token, for_ } } => {
             let tenant = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
             let owner = match &owner {
                 Some(o) => Some(people::resolve_owner(&db, &tenant.id, o).await?),
@@ -898,9 +923,93 @@ async fn main() -> anyhow::Result<()> {
             if !no_admit && owner.as_ref().and_then(|o| o.tenant()).is_none() {
                 people::agent_admit(&db, &tenant.id, &format!("*@{name}"), &cli.actor).await?;
             }
+            if join_token {
+                let ms = policy::parse_duration_ms(&for_)?;
+                let join = node_tokens::join_token(&db, t, &name, ms, &cli.actor).await?;
+                println!("{join}");
+                eprintln!(
+                    "Node {name} enrolled. Put the join token above in the machine's token file; it trades it for its \
+                     own token at its first contact, once, until {}.",
+                    node_tokens::when(db::now_ms() + ms)
+                );
+                return Ok(());
+            }
             println!("{token}");
             eprintln!("Node {name} enrolled. Put the token above in the node's token file; it isn't shown again.");
             Ok(())
+        }
+        Command::Node { command: NodeCommand::JoinToken { name, for_ } } => {
+            let ms = policy::parse_duration_ms(&for_)?;
+            let join = node_tokens::join_token(&db, t, &name, ms, &cli.actor).await?;
+            node_tokens::record(
+                &db,
+                t,
+                "node.join_token",
+                &name,
+                format!("{} made a join token for {name}, until {}", cli.actor, node_tokens::when(db::now_ms() + ms)),
+            )
+            .await;
+            println!("{join}");
+            eprintln!(
+                "A join token for {name}, once, until {}. Put it in the machine's token file: it trades it for its own \
+                 token and pins its key, and the token {name} has now stops working then. A newer join token replaces \
+                 this one.",
+                node_tokens::when(db::now_ms() + ms)
+            );
+            Ok(())
+        }
+        Command::Node { command: NodeCommand::RotateToken { name, print } } => {
+            if print {
+                let token = node_tokens::rotate_now(&db, t, &name).await?;
+                node_tokens::record(
+                    &db,
+                    t,
+                    "node.token_rotated",
+                    &name,
+                    format!("{name}'s token was replaced by {} (--print): the old one stopped working", cli.actor),
+                )
+                .await;
+                println!("{token}");
+                eprintln!(
+                    "{name}'s token above replaces its old one, which stopped working now: a node still holding it is \
+                     cut off until the new one is in its token file. Its OpenBao confirmation stays."
+                );
+                return Ok(());
+            }
+            let at = node_tokens::request_rotation(&db, t, &name, &cli.actor).await?;
+            eprintln!("Asked the control plane to rotate {name}'s token; waiting for the node to keep it…");
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                let r = node_tokens::latest(&db, t, &name).await?.filter(|r| r.requested_at == at);
+                match r.as_ref().map(|r| r.state.as_str()) {
+                    Some("done") => {
+                        println!("{name} has its new token, and its old one no longer works.");
+                        return Ok(());
+                    }
+                    Some("failed" | "timed_out") => anyhow::bail!(
+                        "{name}'s token wasn't rotated: {}. Its old token still works.",
+                        r.and_then(|r| r.problem).unwrap_or_default()
+                    ),
+                    _ if std::time::Instant::now() >= until => {
+                        let sent = r.as_ref().is_some_and(|r| r.state == "sent");
+                        println!(
+                            "{}. Its old token still works meanwhile. The rotation times out at {}; `fleetlayer-control \
+                             node list` shows where it stands, and `node rotate-token {name} --print` cuts the old \
+                             token off now.",
+                            if sent {
+                                format!(
+                                    "{name} was sent its new token and hasn't confirmed yet: whichever it links with next stays"
+                                )
+                            } else {
+                                format!("{name} isn't linked: it's sent the new token when it links")
+                            },
+                            node_tokens::when(at + node_tokens::ROTATE_TIMEOUT_MS)
+                        );
+                        return Ok(());
+                    }
+                    _ => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+                }
+            }
         }
         Command::Node { command: NodeCommand::List } => {
             for n in db::nodes(&db, t).await? {
@@ -914,6 +1023,25 @@ async fn main() -> anyhow::Result<()> {
                     owner.unwrap_or_else(|| "no owner".into()),
                     seen.map(|s| format!("last seen {s}")).unwrap_or_else(|| "never linked".into())
                 );
+                // A token rotation that hasn't finished, said plainly: the node's old token still works meanwhile.
+                if let Some(r) = node_tokens::latest(&db, t, &n.name).await? {
+                    match r.state.as_str() {
+                        "pending" => println!(
+                            "    token rotation asked for at {}: sent when it links",
+                            node_tokens::when(r.requested_at)
+                        ),
+                        "sent" => println!(
+                            "    token rotation sent at {}, not confirmed yet",
+                            node_tokens::when(r.requested_at)
+                        ),
+                        "timed_out" => println!(
+                            "    token rotation of {} timed out: {}",
+                            node_tokens::when(r.requested_at),
+                            r.problem.unwrap_or_default()
+                        ),
+                        _ => {}
+                    }
+                }
             }
             if let Some(note) = people::ownerless_note(&people::ownerless_that_matter(&db, t).await?) {
                 eprintln!("{note}");
@@ -2022,6 +2150,7 @@ async fn serve(
         .route("/v1/policy", get(api::get_policy))
         .route("/v1/links", get(api::get_links).post(api::post_link))
         .route("/v1/nodes/ownerless", get(api::get_ownerless))
+        .route("/v1/nodes/join", axum::routing::post(node_tokens::post_join))
         .route("/v1/links/{name}", axum::routing::delete(api::delete_link))
         .route("/v1/readings", get(api::get_readings))
         .route("/v1/usage/trend", get(api::get_usage_trend))

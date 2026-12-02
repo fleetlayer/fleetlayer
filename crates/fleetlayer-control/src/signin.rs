@@ -249,23 +249,14 @@ pub async fn post_workload_check(
     let Some(tenant) = fleet.tenant(&r.tenant) else {
         return Ok(Json(json!({"allowed": false, "reason": "no such tenant"})));
     };
-    let row = sqlx::query("SELECT token_hash FROM nodes WHERE tenant = ? AND name = ?")
-        .bind(&tenant.id)
-        .bind(&r.node)
-        .fetch_optional(&app.db)
-        .await
-        .map_err(internal)?;
-    let Some(row) = row else {
+    let enrolment = crate::node_tokens::enrolment(&app.db, &tenant.id, &r.node).await.map_err(internal)?;
+    let Some(enrolment) = enrolment else {
         return Ok(Json(json!({"allowed": false, "enrolled": false,
             "reason": format!("node {} isn't enrolled in {}", r.node, tenant.slug)})));
     };
-    // Which enrolment of the name this is: it changes when the node is enrolled again (or removed and added), so a key
-    // the sign-in service pinned for an earlier one stops working until a person confirms it again.
-    let enrolment = {
-        use sha2::Digest;
-        let h: String = row.get(0);
-        hex::encode(&sha2::Sha256::digest(format!("fleetlayer node enrolment\n{h}").as_bytes())[..16])
-    };
+    // Which enrolment of the name this is: it changes when the node is added again or joins with a join token (a new
+    // machine), so a key the sign-in service pinned for an earlier one stops working until a person confirms it again.
+    // A token rotation keeps it (`node_tokens`).
     let Some(aud) = r.aud else {
         return Ok(Json(json!({"allowed": true, "tenantSlug": tenant.slug, "enrolment": enrolment})));
     };

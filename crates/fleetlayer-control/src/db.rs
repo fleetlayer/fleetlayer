@@ -144,13 +144,15 @@ pub async fn enrol(db: &Db, tenant: &str, name: &str) -> anyhow::Result<String> 
     anyhow::ensure!(valid_name(name), "a node name is letters, digits, - and _ (got {name:?})");
     let token = format!("fln_{}", new_secret());
     sqlx::query(
-        "INSERT INTO nodes (tenant, name, token_hash, created_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (tenant, name) DO UPDATE SET token_hash = excluded.token_hash, public_key = NULL",
+        "INSERT INTO nodes (tenant, name, token_hash, created_at, enrolment) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (tenant, name) DO UPDATE SET token_hash = excluded.token_hash, public_key = NULL,
+         enrolment = excluded.enrolment, pending_token_hash = NULL",
     )
     .bind(tenant)
     .bind(name)
     .bind(hash(&token))
     .bind(now_ms())
+    .bind(crate::node_tokens::new_enrolment())
     .execute(db)
     .await?;
     Ok(token)
@@ -160,11 +162,10 @@ pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// The node a token belongs to: (tenant, name).
+/// The node a token belongs to: (tenant, name). A token a rotation sent it counts, and becomes its token
+/// (`node_tokens::node_for_token`).
 pub async fn node_for_token(db: &Db, token: &str) -> anyhow::Result<Option<(String, String)>> {
-    let row =
-        sqlx::query("SELECT tenant, name FROM nodes WHERE token_hash = ?").bind(hash(token)).fetch_optional(db).await?;
-    Ok(row.map(|r| (r.get(0), r.get(1))))
+    crate::node_tokens::node_for_token(db, token).await
 }
 
 /// Record a node's public key the first time; afterwards, only the same key is accepted. Err names the mismatch.
@@ -267,6 +268,13 @@ pub async fn nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<NodeRow>> {
 
 pub async fn remove_node(db: &Db, tenant: &str, name: &str) -> anyhow::Result<bool> {
     let n = sqlx::query("DELETE FROM nodes WHERE tenant = ? AND name = ?").bind(tenant).bind(name).execute(db).await?;
+    // Its join tokens and rotations go with it: a join token made before can't bring it back.
+    sqlx::query("DELETE FROM join_tokens WHERE tenant = ? AND node = ?").bind(tenant).bind(name).execute(db).await?;
+    sqlx::query("DELETE FROM token_rotations WHERE tenant = ? AND node = ?")
+        .bind(tenant)
+        .bind(name)
+        .execute(db)
+        .await?;
     sqlx::query("DELETE FROM sessions WHERE tenant = ? AND node = ?").bind(tenant).bind(name).execute(db).await?;
     Ok(n.rows_affected() > 0)
 }

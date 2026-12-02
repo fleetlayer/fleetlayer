@@ -74,8 +74,10 @@ know the node (it's enrolled there), or confirming is refused.
 
 - **A new key, or a node set up again,** needs confirming again, and the page says it replaces the old key. One node
   name has one trusted key per fleet, and one key belongs to one node.
-- **A node enrolled again at the control plane, or removed and added,** loses its trusted key the next time it asks for
-  a token, and needs a new confirmation. A removed node's key is dropped the same way.
+- **A node enrolled again at the control plane, removed and added, or recreated with a join token,** loses its trusted
+  key the next time it asks for a token, and needs a new confirmation. A removed node's key is dropped the same way.
+  Rotating its token (`fleetlayer-control node rotate-token`) keeps it ([Machines you delete and
+  recreate](recreated-machines.md#openbao-and-other-workload-identity)).
 - **`fleetlayer move`** carries the key, so a moved node needs nothing.
 - **To stop trusting a key,** an admin opens `/workload/nodes` on the sign-in service and stops trusting it there.
 

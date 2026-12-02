@@ -1821,3 +1821,12 @@ managers, machines that sleep.
 
   Written: `docs/guides/openbao.md`, `docs/plugins/signin.md` (Tokens for nodes). To write: the same token for AWS,
   GCP and Azure workload federation.
+- **A machine you recreate from cloud-init needs a node token, and providers keep `user_data`.** A long-lived token
+  can't go in cloud-init or an image. Fleetlayer's answer (sc-8724) is a one-time join token placed over SSH, traded
+  at first contact for the node's own token with its key pinned in the same call, and a token rotation over the link
+  that drops the old token only once the node has kept the new one. Two footguns found building it:
+  - an identity that a token's hash derives from (the sign-in service's OpenBao pin used to) breaks on every
+    rotation, so enrolment needs its own ID: new for a new machine, kept across rotations;
+  - a rotation whose answer is lost can leave the node holding a token the control plane doesn't know, so both tokens
+    must work until the node links with one of them.
+  Lives in docs/guides/recreated-machines.md.

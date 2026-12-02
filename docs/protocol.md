@@ -1452,6 +1452,13 @@ Not part of the plugin protocol, summarised here for context; [link.md](link.md)
   object per line: the caller's `run` request (arguments, and file parameters with their bytes and SHA-256) and
   optional `cancel`; the serving node's `waiting`, `started`, `output` (`stream`, `text`), `note`, and a last
   `refused` or `exit` (`docs/guides/shared-commands.md`, `crates/fleetlayer-node/src/commands.rs`).
+- **A fresh machine** may hold a one-time join token (`flj_`) in its token file. Before linking, the node sends it as
+  the bearer of `POST /v1/nodes/join` (`JoinRequest`: its public key) to the link's own host (`https://` for
+  `wss://`). The answer (`JoinAnswer`) is its node's token, which it writes over the join token, and the key is pinned
+  in the same call. Every refusal is the same 401.
+- **Down: `link/token_rotate`** (`TokenRotate`): a new token for the node, which writes it whole over its token file
+  and answers `{}`, or refuses and keeps the old one. The control plane drops the old token only after that answer, or
+  when the node next links with the new one ([Machines you delete and recreate](guides/recreated-machines.md)).
 - The control plane holds no credentials. It sees session metadata, messages and events (the hosted plan's privacy
   terms say so) and only ciphertext for secrets.
 

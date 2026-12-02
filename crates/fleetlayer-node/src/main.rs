@@ -16,6 +16,7 @@ mod hold;
 mod inbox;
 mod index;
 mod instructions;
+mod join;
 mod keys;
 mod lazy;
 mod link;

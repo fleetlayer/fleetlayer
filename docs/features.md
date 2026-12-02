@@ -72,6 +72,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)
 - [Any piece moved to another machine with one command](guides/moving.md)
+- [Machines recreated from cloud-init, joined with a one-time token](guides/recreated-machines.md)
 - [Signed releases that update every node themselves](releasing.md)
 - [Heartbeats and health checks for everything in the background](guides/monitoring.md)
 - [A production-grade server set up by an agent, from an example](guides/server-setup.md)

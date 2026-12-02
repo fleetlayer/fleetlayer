@@ -168,6 +168,9 @@ pub mod method {
     pub const SECRET_ASK: &str = "link/secret_ask";
     /// Node → control plane: where one of its own secret asks stands. `{approval}` → `{status}`.
     pub const SECRET_ASK_STATUS: &str = "link/secret_ask_status";
+    /// Control plane → node: keep this new node token (`TokenRotate`) in place of the one it links with, written whole
+    /// to its token file, then answer `{}`. A refusal says it couldn't, and it keeps the old one (sc-8724).
+    pub const TOKEN_ROTATE: &str = "link/token_rotate";
     /// Control plane → node: search its transcripts for a caller. `TranscriptSearchServe` → `TranscriptHits`.
     pub const TRANSCRIPT_SEARCH_SERVE: &str = "link/transcript_search_serve";
     /// Node → control plane: search every node's transcripts at once for a caller, counted as one search: the nodes
@@ -347,6 +350,38 @@ pub struct Moved {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<String>,
+}
+
+/// A new node token for the node to keep (`method::TOKEN_ROTATE`). Never logged.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRotate {
+    pub token: String,
+}
+
+impl std::fmt::Debug for TokenRotate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TokenRotate { token: <hidden> }")
+    }
+}
+
+/// `POST /v1/nodes/join` with a join token as the bearer: the node's public key, pinned in the same call (sc-8724).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinRequest {
+    pub public_key: String,
+}
+
+/// The answer to a join: the node's name and its own token, shown this once. Never logged.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinAnswer {
+    pub node: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for JoinAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "JoinAnswer {{ node: {:?}, token: <hidden> }}", self.node)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

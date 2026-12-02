@@ -187,7 +187,7 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Written whole to a new file of mode 0600 under a name nobody could have planted a link at (made new, never followed),
 /// then renamed into place.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension(format!("{}.part", hex::encode(rand_bytes())));
     let mut o = std::fs::OpenOptions::new();

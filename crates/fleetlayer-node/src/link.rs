@@ -236,6 +236,8 @@ async fn confirmed(node: &Node, url: &str) {
 }
 
 async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<()> {
+    // A join token in the token file: traded for the node's own token first (a fresh or recreated machine).
+    crate::join::exchange_if_joining(&cfg.token_file, &cfg.url, &node.public_key).await?;
     let token = std::fs::read_to_string(&cfg.token_file)
         .map_err(|e| anyhow::anyhow!("reading the node token {}: {e}", cfg.token_file.display()))?;
     let mut req = cfg.url.as_str().into_client_request()?;
@@ -385,6 +387,11 @@ impl Handler for FromControl {
         match method {
             ext::method::PING => Ok(json!({})),
             l::method::SYNC_DELIVER => crate::sync::deliver(&self.node, params(p)?).await,
+            l::method::TOKEN_ROTATE => {
+                let file = self.node.control.as_ref().map(|c| c.token_file.as_path());
+                crate::join::rotate(file, &params(p)?).map_err(RpcError::refused)?;
+                Ok(json!({}))
+            }
             l::method::PARSE => crate::parsers::serve(&self.node, params(p)?).await,
             l::method::TOOL_SERVE => crate::tools::serve(self.node.clone(), params(p)?).await,
             l::method::TERMINAL_SERVE => crate::terminals::serve(self.node.clone(), params(p)?).await,

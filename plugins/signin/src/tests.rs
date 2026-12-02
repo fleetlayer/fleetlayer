@@ -19,13 +19,13 @@ use crate::web;
 
 const ORIGIN: &str = "https://signin.example.com";
 
-/// Which enrolment of the node `agents` the stand-in control plane reports (a test enrols it again).
-static ENROLMENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
-
 /// What the stand-in control plane was told.
 #[derive(Default)]
 struct Seen {
     events: Vec<String>,
+    /// The enrolment the stand-in control plane names for node agents (`e1` unless a test enrols it again): per test,
+    /// so tests running at once don't see each other's.
+    enrolment: u8,
 }
 
 /// The control plane's `/v1/signin/*`, for one person (A) in one tenant (Acme), where `sign_in` is allowed on
@@ -37,6 +37,7 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
         "tenant": "t_acme", "slug": "acme", "name": "Acme", "handle": "a", "role": "admin",
         "teams": ["engineering"], "groups": ["acme", "acme/engineering", "acme/role:admin"]}]});
     let s1 = seen.clone();
+    let s_enrol = seen.clone();
     let s3 = seen.clone();
     let router = axum::Router::new()
         .route(
@@ -225,14 +226,17 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
         )
         .route(
             "/v1/signin/workload_check",
-            post(|Json(b): Json<Value>| async move {
+            post(move |Json(b): Json<Value>| {
+                let s = s_enrol.clone();
+                async move {
                 // agents is enrolled in Acme and may have openbao-workload tokens; gone was removed. Its enrolment is
-                // the one ENROLMENT says (a test enrols it again).
+                // the one this test's `Seen` says (a test enrols it again).
                 let ok = b["tenant"] == "t_acme" && b["node"] == "agents" && (b["aud"].is_null() || b["aud"] == "openbao-workload");
                 let gone = b["node"] == "gone";
                 let reason = if gone { "node gone isn't enrolled in acme" } else { "deny[0]" };
-                let enrolment = format!("e{}", ENROLMENT.load(std::sync::atomic::Ordering::SeqCst));
+                let enrolment = format!("e{}", s.lock().unwrap().enrolment.max(1));
                 Json(json!({"allowed": ok, "enrolled": !gone, "reason": reason, "tenantSlug": "acme", "enrolment": enrolment}))
+                }
             }),
         )
         .route(
@@ -2098,12 +2102,12 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
 
     // The node is enrolled again at the control plane: its pin lapses, and a token needs a new confirmation.
-    ENROLMENT.store(2, std::sync::atomic::Ordering::SeqCst);
+    seen.lock().unwrap().enrolment = 2;
     let r = form(&app, "/workload/token", signed("token", "agents", "openbao-workload", false)).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
     assert!(r.text.contains("enrolled again"));
     assert!(app.workload.as_ref().unwrap().pinned().await.is_empty(), "the pin went");
-    ENROLMENT.store(1, std::sync::atomic::Ordering::SeqCst);
+    seen.lock().unwrap().enrolment = 1;
 }
 
 /// Enrolments need no sign-in, so their limits count only requests a key signed: junk can't use them up, one node
