@@ -156,7 +156,9 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 match b["key"].as_str() {
                     Some("key1") => (StatusCode::OK, Json(json!({"status": "active", "person": "p_a"}))),
                     Some("key_removed") => (StatusCode::OK, Json(json!({"status": "removed", "person": "p_a"}))),
-                    _ => (StatusCode::NOT_FOUND, Json(json!({}))),
+                    // A proxy's (or an older control plane's) 404: not an answer about the key.
+                    Some("key_proxy404") => (StatusCode::NOT_FOUND, Json(json!({}))),
+                    _ => (StatusCode::OK, Json(json!({"status": "none", "person": null}))),
                 }
             }),
         )
@@ -2359,6 +2361,11 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     let gone = call(&app, "GET", "/workload/approver_keys/key_removed", None, None, "").await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND, "{}", gone.text);
     assert!(w.can_pin_approver("key_removed", "t_acme", "AAAA").await.is_ok(), "no pin left for it");
+    // A 404 that isn't the control plane's answer: unavailable, and the pin stays.
+    w.pin_approver("key_proxy404", "t_acme", "p_a", &b64(&public)).await.unwrap();
+    let r = call(&app, "GET", "/workload/approver_keys/key_proxy404", None, None, "").await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text);
+    assert!(w.can_pin_approver("key_proxy404", "t_acme", "AAAA").await.is_err(), "still pinned");
     let r = token("ap_ask_dev", test_ask()).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let claims: Value = serde_json::from_slice(

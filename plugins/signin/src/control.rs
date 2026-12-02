@@ -253,9 +253,23 @@ impl Control {
         self.post("/v1/signin/approval_view", json!({"tenant": tenant, "approval": approval})).await
     }
 
-    /// An approver key as the control plane holds it now: `{status, person}`, or none when it has no such key.
-    pub async fn approver_key(&self, tenant: &str, key: &str) -> anyhow::Result<Option<Value>> {
-        self.post("/v1/signin/approver_key", json!({"tenant": tenant, "key": key})).await
+    /// An approver key as the control plane holds it now: `{status, person}` (`status: none` when it has no such key).
+    /// Anything but a 200 with that shape is an error, never "gone": a 404 from a proxy, or a control plane without
+    /// this route, mustn't make the sign-in service forget its pins.
+    pub async fn approver_key(&self, tenant: &str, key: &str) -> anyhow::Result<Value> {
+        let r = self
+            .http
+            .post(format!("{}/v1/signin/approver_key", self.base))
+            .bearer_auth(&self.token)
+            .json(&json!({"tenant": tenant, "key": key}))
+            .send()
+            .await?;
+        let status = r.status();
+        let text = r.text().await?;
+        anyhow::ensure!(status.is_success(), "the control plane answered {status}: {text}");
+        let v: Value = serde_json::from_str(&text)?;
+        anyhow::ensure!(v["status"].is_string(), "the control plane's answer has no status: {text}");
+        Ok(v)
     }
 
     /// Tell the control plane `person` just passed a fresh passkey check for `approval`. `Err` carries the control

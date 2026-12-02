@@ -260,6 +260,14 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
         None => None,
     };
     if let Some(f) = &file {
+        // The node takes only a short, plain reason and a plain name (no padding that could pass for a block).
+        for (what, v, max) in
+            [("reason", why, fleetlayer_secrets::own_file::WHY_MAX), ("session's name", who.as_str(), 160)]
+        {
+            if let Some(e) = fleetlayer_secrets::own_file::not_plain(v, max) {
+                return Err(refused(format!("the {what} can't be shown plainly: {e}")));
+            }
+        }
         if let Some(why) = fleetlayer_secrets::own_file::unreadable(text) {
             return Err(refused(format!("the proposed text can't be shown to a person whole: {why}")));
         }

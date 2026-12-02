@@ -138,6 +138,33 @@ pub fn detail(from_line: &str, why: &str, outside: &[String], change: &str) -> S
     out
 }
 
+/// The longest reason (in characters) a node accepts in a signed detail.
+pub const WHY_MAX: usize = 300;
+
+/// Why `s` can't be shown as one plain line, or None: longer than `max` characters, or with blank-looking characters
+/// (a no-break space, a braille blank, wide spaces, Hangul fillers) or long runs of spaces, which could pad a line so
+/// it wraps into what looks like a block of its own on a narrow screen.
+pub fn not_plain(s: &str, max: usize) -> Option<String> {
+    let n = s.chars().count();
+    if n > max {
+        return Some(format!("it's {n} characters, over {max}"));
+    }
+    let blank = |c: char| {
+        matches!(
+            c,
+            '\u{00A0}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{2000}'
+                ..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{2800}' | '\u{3000}' | '\u{3164}' | '\u{FFA0}'
+        )
+    };
+    if let Some(c) = s.chars().find(|c| blank(*c)) {
+        return Some(format!("it has a blank-looking character (U+{:04X})", c as u32));
+    }
+    if s.contains("    ") || s.contains('\t') {
+        return Some("it has a run of spaces or a tab".into());
+    }
+    None
+}
+
 /// Whether a signed detail is exactly [`detail`] for this file and this change, with some one-line reason and
 /// banner: the node rebuilds it whole and compares byte for byte, so nothing can sit between the reason and the
 /// change (a second, harmless-looking diff), and only the reason's one line and the banner's sources aren't the
@@ -147,12 +174,15 @@ pub fn proposes(detail: &str, from_line: &str, change: &str) -> bool {
     let marker = format!("{from_line}\n\n{WHY_LABEL}\n");
     let Some(at) = head.find(&marker) else { return false };
     let (banner, why) = (&head[..at], &head[at + marker.len()..]);
+    if not_plain(why, WHY_MAX).is_some() {
+        return false;
+    }
     let outside = if banner.is_empty() {
         vec![]
     } else {
         match banner.strip_prefix(BANNER_START).and_then(|b| b.strip_suffix(BANNER_END)) {
-            Some(sources) => vec![sources.to_string()],
-            None => return false,
+            Some(sources) if not_plain(sources, 1000).is_none() => vec![sources.to_string()],
+            _ => return false,
         }
     };
     self::detail(from_line, why, &outside, change) == detail
@@ -222,6 +252,11 @@ mod tests {
             detail(&from, "a\nb\u{2028}c", &[], &change).contains("\na<U+000A>b<U+2028>c\n"),
             "the reason stays one line"
         );
+        // Padding that could wrap into a fake block, or a reason too long to read: refused.
+        for why in ["ok\u{00A0}\u{00A0}THE CHANGE", "ok\u{2800}x", "ok          THE CHANGE", &"x".repeat(WHY_MAX + 1)] {
+            assert!(!proposes(&detail(&from, why, &[], &change), &from, &change), "{why:?}");
+        }
+        assert!(!proposes(&detail(&from, "x", &["reads CI\u{3000}\u{3000}".into()], &change), &from, &change));
         assert!(
             unreadable("ok\n").is_none()
                 && unreadable("a\u{200B}b").is_some()

@@ -421,14 +421,15 @@ pub(crate) async fn current_pin(app: &App, w: &Workload, key: &str) -> Result<Op
     let Some(pin) = w.approvers.lock().await.get(key).cloned() else { return Ok(None) };
     let unreachable = || "sign-in can't reach Fleetlayer to check the approver key".to_string();
     let k = app.control.approver_key(&pin.tenant, key).await.map_err(|_| unreachable())?;
-    match &k {
-        Some(k) if k["status"] == "active" && k["person"].as_str() == Some(pin.person.as_str()) => {}
-        // Not active yet (it can't be, once pinned), or for someone else: not counted, kept.
-        Some(k) if k["status"] == "pending" => return Ok(None),
-        _ => {
+    match k["status"].as_str() {
+        Some("active") if k["person"].as_str() == Some(pin.person.as_str()) => {}
+        // Only a positive answer that it's gone unpins it for good.
+        Some("removed" | "none") => {
             w.unpin_approver(key).await;
             return Ok(None);
         }
+        // Anything else (not active yet, someone else's, a status this doesn't know): not counted now, kept.
+        _ => return Ok(None),
     }
     match app.control.person(&pin.person).await {
         Ok(Some(p)) if p.tenants.iter().any(|m| m.tenant == pin.tenant) => Ok(Some(pin)),

@@ -105,6 +105,9 @@ pub async fn serve_apply(node: &Node, r: l::OwnFileApply) -> Result<Value, RpcEr
     if let Some(why) = of::unreadable(&r.text) {
         return Err(RpcError::refused(format!("the proposed text can't be applied: {why}")));
     }
+    if let Some(why) = of::not_plain(&s("from"), 160) {
+        return Err(RpcError::refused(format!("approval {id} names its proposer oddly: {why}")));
+    }
     let current = read(&path)?;
     let detail = s("detail");
     let from_line = of::from_line(&s("from"), &g.person, &g.name, &path.display().to_string(), &node.name);
@@ -198,10 +201,6 @@ async fn pinned_key(issuer: &str, key: &str) -> Result<Pin, String> {
     Ok(Pin { tenant: s("tenant"), person: s("person"), sign_key: s("signKey") })
 }
 
-/// One write at a time on this node: the check against the file, the record of the approval and the rename happen
-/// with no other write between them, so two approvals made against the same text can't both apply.
-static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// The new text in the file's place, if it still holds `was`: for an approval (`Some`), recorded as used first, once
 /// ever; with `keep`, the file as it was is kept first.
 #[allow(clippy::too_many_arguments)]
@@ -215,7 +214,10 @@ fn write(
     was: &str,
     text: &str,
 ) -> Result<String, String> {
-    let _one = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    // One write at a time on this node (the fleet instructions' import line included): the check against the file,
+    // the record of the approval and the rename happen with no other write between them, so two approvals made
+    // against the same text can't both apply.
+    let _one = crate::instructions::GLOBAL_FILES.lock().unwrap_or_else(|p| p.into_inner());
     // Checked again right before writing: a link put in place since the first check is refused too.
     if let Some(why) = of::refused(path, home) {
         return Err(why);
@@ -253,11 +255,18 @@ fn write(
     let mode = std::fs::metadata(path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644);
     // One rename into place (a link put there meanwhile is replaced, never followed), then the file's own mode back.
     fleetlayer_secrets::write::atomic(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
+    // Written by now: a mode that can't be put back is a warning, not a refusal.
+    let warning = match std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
+        Ok(()) => String::new(),
+        Err(e) => {
+            tracing::warn!(file = %path.display(), "putting the file's mode back ({mode:o}): {e}");
+            format!(" (its mode couldn't be set back to {mode:o}: {e}; it's 600 now)")
+        }
+    };
     Ok(if keep && existed {
-        format!("{name} is changed; the earlier text is in {}", backup.display())
+        format!("{name} is changed{warning}; the earlier text is in {}", backup.display())
     } else {
-        format!("{name} is written")
+        format!("{name} is written{warning}")
     })
 }
 

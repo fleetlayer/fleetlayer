@@ -71,12 +71,19 @@ pub fn apply(home: &Path, version: i64, text: Option<&str>) -> Result<Vec<&'stat
     Ok(done)
 }
 
+/// One writer at a time for the person's global instruction files on this node: the import line here, and an
+/// approved change to the person's own file (`crate::own_files`), each a check of the file and a write with nothing
+/// between.
+pub(crate) static GLOBAL_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Fleetlayer's own file, and the import line in the global file that reads it. With no text, only the file goes.
 fn own_file(own: &Path, global: &Path, import: &str, version: i64, text: Option<&str>) -> Result<(), String> {
     let Some(t) = text else { return remove(own) };
     write(own, &format!("{}{}\n", header(version), t.trim_end()))?;
     // Another machine sharing this file (a synced ~/.claude) may add the line at the same moment: look again right
-    // before writing, so the line is added once and a change made meanwhile isn't overwritten.
+    // before writing, so the line is added once and a change made meanwhile isn't overwritten. On this node, nothing
+    // else writes the file meanwhile.
+    let _one = GLOBAL_FILES.lock().unwrap_or_else(|p| p.into_inner());
     for _ in 0..3 {
         let before = read_if(global)?.unwrap_or_default();
         if before.lines().any(|l| l == import) {

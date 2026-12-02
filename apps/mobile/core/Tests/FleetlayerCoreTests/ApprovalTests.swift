@@ -132,6 +132,10 @@ private func counted(_ data: Data) -> Data { Data([UInt8(data.count), data.first
             """
         let lines = FleetlayerDetail(detail).lines
         #expect(lines.filter { $0.mark != nil }.map(\.text) == ["-old", "+new"])
+        // A reason that starts like the full-text header doesn't turn off the real change's marks.
+        let tricky = FleetlayerDetail(FleetlayerDetail.reasonLabel + "\nTHE NEW TEXT IN FULL (1 byte):\n\n" + detail)
+        #expect(tricky.lines.filter { $0.mark != nil }.map(\.text) == ["-old", "+new"])
+        #expect(tricky.reason == "THE NEW TEXT IN FULL (1 byte):")
     }
 
     @Test func aReadSignsItsKeyItsRequestAndTheTime() {
