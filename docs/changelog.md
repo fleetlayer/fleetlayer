@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Bigger file uploads through the shared browser** (sc-8945): `browser_file_upload` takes up to 50 MB a call, and
+  files over about 750 KB go to the page in pieces of 1 MB each, put together there, instead of as one call that
+  ended the connection for a 9.7 MB video.
 - **The iPhone app reports its crashes**, to the publisher's Sentry, so they get fixed: only where it crashed, the
   app's version and the iPhone and iOS versions, never the fleet, its sessions or who you are. "Send crash reports" in
   Settings turns them off. A build gets a DSN only on the command line (`apps/mobile/ios/scripts/publish`), so builds

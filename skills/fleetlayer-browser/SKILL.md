@@ -51,7 +51,7 @@ renews while you use it.
   Get the page ready first (navigate, fill in what you can), then call it once, and say in your reply what you put in
   front and what's left for them to do. If the tool isn't in your list, the sharing machine doesn't offer it: tell the
   person which tab group to look in instead.
-- **To attach files, call `browser_file_upload` with `paths` (files on your machine, 15 MB at most a call) and
+- **To attach files, call `browser_file_upload` with `paths` (files on your machine, 50 MB at most a call) and
   `target`: the file input from `browser_snapshot` (often shown as a "Choose File" button), or the button or label
   that holds it.** Don't click the input or its button first: no file chooser opens. The files go straight onto that
   input and its change event fires, so the page reacts as if they'd been dropped. Read the page again to check it took

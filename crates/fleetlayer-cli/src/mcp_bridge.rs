@@ -157,9 +157,10 @@ pub async fn bridge<I, O>(
                     // (`browser_upload.rs`).
                     if upload_offered && v["method"] == "tools/call" && v["params"]["name"] == crate::browser_upload::TOOL {
                         match crate::browser_upload::rewrite(&v, element_key) {
-                            Ok(call) => {
-                                line = call.to_string();
-                                v = call;
+                            Ok(calls) => {
+                                // The pieces, then the call that answers the caller: one write, a line each.
+                                line = calls.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+                                v = calls.last().cloned().unwrap_or(Value::Null);
                             }
                             Err(why) => {
                                 let answer = json!({"jsonrpc": "2.0", "id": v["id"], "result": {"isError": true,
@@ -234,6 +235,12 @@ pub async fn bridge<I, O>(
                         element_key = crate::browser_upload::describe(&mut v);
                         line = v.to_string();
                         upload_offered = true;
+                    }
+                    // A piece of an upload: answered to this bridge, not the caller (the last call says how it went).
+                    if v.get("method").is_none()
+                        && v["id"].as_str().is_some_and(|id| id.starts_with(crate::browser_upload::PIECE_ID))
+                    {
+                        continue;
                     }
                     if v.get("method").is_none() && (v.get("result").is_some() || v.get("error").is_some()) {
                         let key = v["id"].to_string();
