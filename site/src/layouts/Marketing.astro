@@ -38,6 +38,11 @@ const products = [
     <meta property="og:description" content={description} />
     <meta property="og:url" content={site.url + path} />
     <meta property="og:type" content="website" />
+    <meta property="og:image" content={site.url + "/og.png"} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content={site.url + "/og.png"} />
     <!-- Privacy-friendly analytics by Plausible (no cookies); the docs pages get the same from astro.config.mjs. -->
     <script async src="https://pa.docspring.com/js/pa-uqEecMZ-VpxrX9c2zdVKv.js"></script>
     <script is:inline>
