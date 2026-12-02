@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fixed: a node ran out of open files when a session made overlapping calls to a shared tool (leases).** The
+  node keeps a tool's server for ten minutes after its caller leaves, for the caller to come back; when two of a
+  caller's connections ended close together, one server was kept for good, with three pipes and a process handle
+  each (about 1,000 in four hours on a busy node, until leases and tools couldn't start). Each kept server now ends
+  when another takes its place. The node also reports too many open files in its health (80% of its limit, or over
+  2,000, by kind) and raises its own limit at start.
 - **An alert when a machine trusts the wrong key for the Claude hub's bundles.** The control plane compares each
   node's pinned key with the key the hub publishes and says so on the new `secrets` channel
   (`secrets.pin_mismatch`, then `secrets.pin_ok`), allowing for a key rotation's 30 days. Subscribe whoever looks

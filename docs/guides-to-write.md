@@ -1870,3 +1870,11 @@ managers, machines that sleep.
   versions are kept by the pages service in its own state folder (content-addressed and compressed, files read without
   following links), never as `.history` folders or a git repository in the vault. Lives in docs/plugins/pages.md
   ("History").
+- **A service that keeps per-caller processes for reuse must key each one by its own identity.** The node keeps a
+  tool's server for its caller to come back to, under one entry per tool and caller. When two of a caller's
+  connections ended together, the second replaced the first's entry; the first's deadline then removed the second's
+  entry, and the second, finding its entry gone, took itself as handed over and waited for good: its process lived
+  for the node's life (3 Dec 2026, about 1,000 open files in four hours). Each kept server now has its own channel and
+  ID; being replaced closes the channel, and a server only ever removes its own entry. The node counts its own open
+  files in its health check, since a node handling secrets is non-dumpable and its user can't list them from outside.
+  Lives in crates/fleetlayer-node/src/tools.rs and fds.rs.

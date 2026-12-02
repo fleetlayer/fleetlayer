@@ -9,6 +9,7 @@ mod capabilities;
 mod commands;
 mod config;
 mod deliver;
+mod fds;
 mod gate;
 mod handoffs;
 mod heartbeat;
@@ -258,6 +259,8 @@ async fn main() -> anyhow::Result<()> {
         }
         other => other,
     };
+    // Room for every plugin, tool and session it serves; a leak shows in its health long before it runs out.
+    fds::raise_limit();
     let path = cli.config.unwrap_or_else(config::default_path);
     let cfg = NodeConfig::load(&path)?;
     match command {

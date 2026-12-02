@@ -727,8 +727,11 @@ impl Connections {
         }
     }
 
+    /// Keep a server for `caller`. One kept before for the same caller (two of its connections overlapped) is let go:
+    /// dropping its entry closes its attach channel, which ends its hold (its server stops).
     fn park(&self, tool: &str, caller: &str, kept: Kept) {
-        self.parked.lock().unwrap_or_else(|e| e.into_inner()).insert((tool.into(), caller.into()), kept);
+        let replaced = self.parked.lock().unwrap_or_else(|e| e.into_inner()).insert((tool.into(), caller.into()), kept);
+        drop(replaced);
     }
 
     /// The server kept for `caller`, taken: its hold is waiting for the connection that takes it over.
@@ -736,9 +739,16 @@ impl Connections {
         self.parked.lock().unwrap_or_else(|e| e.into_inner()).remove(&(tool.to_string(), caller.to_string()))
     }
 
-    /// Stop keeping the server for `caller`: false when a connection took it over meanwhile.
-    fn unpark(&self, tool: &str, caller: &str) -> bool {
-        self.take_parked(tool, caller).is_some()
+    /// Stop keeping server `id` for `caller`: false when it isn't the one kept any more (a connection took it over, or
+    /// a later one of the caller's replaced it). Never removes another server's entry.
+    fn unpark(&self, tool: &str, caller: &str, id: u64) -> bool {
+        let mut parked = self.parked.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (tool.to_string(), caller.to_string());
+        if parked.get(&key).is_some_and(|k| k.id == id) {
+            parked.remove(&key);
+            return true;
+        }
+        false
     }
 
     /// A browser connection found out whether it went through its bridge.
@@ -1599,6 +1609,9 @@ struct Park {
 
 /// A server kept for a caller (`Connections::parked`).
 struct Kept {
+    /// Which hold kept it ([`next_kept_id`]).
+    id: u64,
+    /// The hold's only sender: dropped with this entry, it closes the hold's channel.
     attach: tokio::sync::mpsc::Sender<Attach>,
     resumed: Resumed,
 }
@@ -1607,6 +1620,12 @@ struct Kept {
 struct Attach {
     side: tokio::io::DuplexStream,
     done: tokio::sync::oneshot::Receiver<Parting>,
+}
+
+/// A kept server's ID, for [`Connections::unpark`].
+fn next_kept_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Put a hold between a stdio server and the connection's pipe: the pipe's ends for `mcp_pipe`, and its `Park`.
@@ -1652,7 +1671,6 @@ async fn run_hold<R, W>(
     let mut out = BufReader::new(proc_out).lines();
     // What the server answered the first `initialize`: a connection that takes it over gets the same answer.
     let mut init_answer: Option<Value> = None;
-    let (attach_tx, mut attach_rx) = tokio::sync::mpsc::channel::<Attach>(1);
     let mut next = Some((first, first_done, false));
     let mut bridged: Option<Bridged> = None;
     while let Some((conn, done, reattached)) = next.take() {
@@ -1735,7 +1753,12 @@ async fn run_hold<R, W>(
         // Counted while it's kept, and the node's stop waits for its cleanup.
         let mut keep = node.tool_connections.open(&tool, &caller);
         keep.used.set(used);
-        node.tool_connections.park(&tool, &caller, Kept { attach: attach_tx.clone(), resumed });
+        // A channel of its own each time it's kept, whose only sender is the entry: if a later connection of the
+        // caller's is kept in its place, the entry is dropped, the channel closes, and this server stops instead of
+        // waiting for a caller who went to the other one: each such server used to live for good.
+        let (attach_tx, mut attach_rx) = tokio::sync::mpsc::channel::<Attach>(1);
+        let id = next_kept_id();
+        node.tool_connections.park(&tool, &caller, Kept { id, attach: attach_tx, resumed });
         tracing::info!(tool = %tool, caller = %caller, secs = config.reattach_secs,
             "the connection ended: keeping its server for the caller to come back");
         let deadline = tokio::time::sleep(Duration::from_secs(config.reattach_secs));
@@ -1744,22 +1767,24 @@ async fn run_hold<R, W>(
         let mut taken = false;
         let attached = loop {
             tokio::select! {
+                // An attach (taken over), or none: the entry was replaced by a later server of the caller's.
                 a = attach_rx.recv() => break a,
                 l = out.next_line() => match l {
                     Ok(Some(_)) => {}
                     _ => {
-                        node.tool_connections.unpark(&tool, &caller);
+                        node.tool_connections.unpark(&tool, &caller, id);
                         break None;
                     }
                 },
                 () = &mut deadline, if !taken => {
-                    if node.tool_connections.unpark(&tool, &caller) {
+                    if node.tool_connections.unpark(&tool, &caller, id) {
                         break None;
                     }
+                    // Taken over (its attach is on the way) or replaced (the channel closes): either ends the wait.
                     taken = true;
                 }
                 () = keep.stopping(), if !taken => {
-                    if node.tool_connections.unpark(&tool, &caller) {
+                    if node.tool_connections.unpark(&tool, &caller, id) {
                         break None;
                     }
                     taken = true;
@@ -2419,6 +2444,27 @@ mod liveness_tests {
             let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
             std::fs::read_to_string(&self.log).unwrap()
         }
+    }
+
+    /// Two of a caller's connections kept at once: the later one takes the place, the earlier one's channel closes so
+    /// its server stops, and neither can remove the other's entry (3 Dec 2026: the earlier one's deadline removed the
+    /// later one's entry, which then waited for good and its server never stopped).
+    #[tokio::test]
+    async fn a_kept_server_replaced_by_a_later_one_stops_and_only_its_own_entry_is_removed() {
+        crate::test_watchdog::watch();
+        let conns = Connections::default();
+        let kept = |id: u64| {
+            let (tx, rx) = tokio::sync::mpsc::channel::<Attach>(1);
+            (Kept { id, attach: tx, resumed: Resumed { used: true, seq: 0, focus: None, bridged: None } }, rx)
+        };
+        let (first, mut first_rx) = kept(1);
+        let (second, _second_rx) = kept(2);
+        conns.park("leases", "ci@agents", first);
+        conns.park("leases", "ci@agents", second);
+        assert!(first_rx.recv().await.is_none(), "the replaced server's wait ends");
+        assert!(!conns.unpark("leases", "ci@agents", 1), "the earlier one can't remove the later one's entry");
+        assert!(conns.unpark("leases", "ci@agents", 2));
+        assert!(conns.take_parked("leases", "ci@agents").is_none());
     }
 
     /// A server the caller used outlives its connection when the link drops: the caller's next connection takes it

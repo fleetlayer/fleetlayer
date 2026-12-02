@@ -153,5 +153,7 @@ heartbeat:
   every: 60
 ```
 
-The node reports `success=false` with the reason when a plugin isn't running or the control plane link is down, and
-stops reporting when it dies, so the monitor alerts either way.
+The node reports `success=false` with the reason when a plugin isn't running or the control plane link is down, or
+when it has too many files open (80% of its limit, or over 2,000: a leak, named by kind, long before it can't start a
+plugin or a tool), and stops reporting when it dies, so the monitor alerts either way. At start it raises its own
+open-files limit towards the system's hard limit, since many systems start services at 1,024.

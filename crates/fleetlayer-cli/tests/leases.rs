@@ -267,3 +267,85 @@ fn a_dead_waiter_leaves_the_line_and_a_waiter_keeps_its_place_through_a_restart(
         let _ = Command::new("kill").arg(pid.trim()).status();
     }
 }
+
+/// The node's open files, by what they are (socket, pipe, anon_inode, a file).
+fn node_fds(m: &Machine) -> std::collections::BTreeMap<String, usize> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+        let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
+        let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else { continue };
+        let first = cmd.split(|b| *b == 0).next().unwrap_or_default();
+        if !String::from_utf8_lossy(first).ends_with("fleetlayer-node") {
+            continue;
+        }
+        let want = format!("FLEETLAYER_INSTANCE={}", m.instance);
+        if !env.split(|b| *b == 0).any(|v| v == want.as_bytes()) {
+            continue;
+        }
+        for fd in std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten() {
+            let target = std::fs::read_link(fd.path()).map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
+            let kind = target.split(':').next().unwrap_or("?").to_string();
+            let kind = if kind.starts_with('/') { "file".into() } else { kind };
+            *out.entry(kind).or_insert(0) += 1;
+        }
+    }
+    out
+}
+
+/// A node's open files stay level however many calls go through it: shared tool calls (leases), CLI requests on its
+/// socket and a held lease.
+#[test]
+fn the_node_keeps_no_files_open_after_its_calls() {
+    let root = tempfile::Builder::new().prefix("flfds").tempdir().unwrap();
+    let f = Fleet { hub: Machine::new(root.path(), "hub"), children: vec![], _root: root };
+    let port = free_port();
+    f.hub.control(port);
+    let o = f.hub.control_cli(&["node", "add", "hub", "--no-owner"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let token = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    f.hub.node("hub", port, &token, NODE);
+    f.hub.write(".config/fleetlayer/leases.yaml", "kinds:\n  build:\n    slots: 1\n    ttl: 1h\n");
+    f.hub.write("policy.yaml", "version: 2\ndefault: allow\nask: []\n");
+    let o = f.hub.control_cli(&["acl", "apply", f.hub.home.join("policy.yaml").to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    f.hub.service("start", "control");
+    f.hub.service("start", "node");
+    wait_until("the node to link", 30, || f.hub.linked());
+    wait_until("the authority to answer", 60, || line(&f.hub).is_some());
+    let total = |m: &std::collections::BTreeMap<String, usize>| m.values().sum::<usize>();
+    // Warm up: whatever is opened once (pools, the first tool process) is open before counting.
+    for _ in 0..5 {
+        line(&f.hub);
+        let o = f.hub.fleetlayer(&["lease", "run", "build", "--at", "leases@hub", "--", "true"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let mut failed = vec![];
+    let rounds: [(&str, &dyn Fn()); 3] = [
+        ("lease list", &|| {
+            line(&f.hub);
+        }),
+        ("lease run", &|| {
+            let o = f.hub.fleetlayer(&["lease", "run", "build", "--at", "leases@hub", "--", "true"]);
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }),
+        ("status and sessions", &|| {
+            let _ = f.hub.fleetlayer(&["--json", "status"]);
+            let _ = f.hub.fleetlayer(&["sessions", "--json"]);
+        }),
+    ];
+    for (what, call) in rounds {
+        let before = node_fds(&f.hub);
+        for _ in 0..30 {
+            call();
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        let after = node_fds(&f.hub);
+        eprintln!("{what}: node fds before {before:?}, after 30 calls {after:?}");
+        if total(&after) > total(&before) + 5 {
+            failed.push(format!("{what}: before {before:?}, after {after:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "the node keeps files open: {failed:?}");
+}
