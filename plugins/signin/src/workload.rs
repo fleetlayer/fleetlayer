@@ -279,8 +279,10 @@ pub async fn enrol(State(app): State<Arc<App>>, peer: Peer, headers: HeaderMap, 
         return bad(StatusCode::UNAUTHORIZED, e);
     }
     // Only signed requests count against the limits.
-    let limits =
-        [(format!("source:{}", source(&headers, peer.0, w.trusted_proxies)), ENROL_PER_SOURCE), (format!("node:{}", req.node), ENROL_PER_NODE)];
+    let limits = [
+        (format!("source:{}", source(&headers, peer.0, w.trusted_proxies)), ENROL_PER_SOURCE),
+        (format!("node:{}", req.node), ENROL_PER_NODE),
+    ];
     if !w.enrolments.lock().await.allow(now, &limits, ENROL_PER_MINUTE) {
         return bad(StatusCode::TOO_MANY_REQUESTS, "too many enrolments this minute: try again shortly");
     }
