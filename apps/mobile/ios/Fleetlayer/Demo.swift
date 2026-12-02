@@ -80,6 +80,9 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var approving = true
     /// Whether the made-up Mac still approves.
     nonisolated(unsafe) private static var macApproves = true
+    /// The fleet an approver key decides for (sc-8761), as the control plane gives it with enrolment and every request:
+    /// a v2 decision is bound to it, so without it the phone signs nothing.
+    private static let approverFleet: [String: String] = ["id": "t1", "name": "Sam's fleet"]
     private static let approvalLine = "release@studio may call tool:1password/reveal/deploy@secrets"
     private static let step: UInt64 = 1000
     private var stopped = false
@@ -129,7 +132,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
             return (200, ["person": ["id": "p1", "handle": "sam"], "tenant": "t1", "device": ["id": "d1", "label": "Simulator"]])
         case ("POST", "/v1/approver_keys"):
             Self.locked { Self.enrolled = true }
-            return (200, ["id": "apk_demo", "request": "ap_enrol"])
+            return (200, ["id": "apk_demo", "request": "ap_enrol", "fleet": Self.approverFleet])
         case ("GET", "/v1/approver_keys"):
             var keys: [[String: Any]] = []
             if Self.locked({ Self.macApproves }) {
@@ -138,7 +141,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
             if Self.locked({ Self.enrolled }) {
                 keys.append(["id": "apk_demo", "handle": "sam", "name": "Simulator", "node": "device Simulator", "status": "active", "createdAt": 1_796_000_000_000])
             }
-            return (200, ["keys": keys])
+            return (200, ["keys": keys, "fleet": Self.approverFleet])
         case ("DELETE", "/v1/approver_keys/apk_mac"):
             Self.locked { Self.macApproves = false }
             return (200, [:])
@@ -164,7 +167,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
                     "request": [
                         "id": "ap_2", "from": "docs@server", "verb": "update", "to": "instructions:everyone",
                         "detail": Self.proposal, "detailBy": "fleetlayer", "holdMs": 0, "createdAt": 1_796_000_000_000, "status": "pending",
-                    ] as [String: Any], "line": Self.proposalLine,
+                    ] as [String: Any], "line": Self.proposalLine, "fleet": Self.approverFleet,
                 ]
             )
         case ("POST", "/v1/approvals/ap_2"):
@@ -180,7 +183,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
                     "request": [
                         "id": "ap_1", "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets",
                         "detail": detail, "holdMs": 600_000, "createdAt": 1_796_000_000_000, "status": "pending",
-                    ] as [String: Any], "line": Self.approvalLine,
+                    ] as [String: Any], "line": Self.approvalLine, "fleet": Self.approverFleet,
                 ]
             )
         case ("POST", "/v1/approvals/ap_1"):
