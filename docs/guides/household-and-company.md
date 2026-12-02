@@ -1,0 +1,117 @@
+# A household and a company on one fleet
+
+One person often has two lives for their agents: home (the family's photos, the household's bills) and work (the
+company's repositories, its servers). Fleetlayer keeps both on one fleet without mixing them. You sign in once, with
+one passkey, and each side is its own **tenant**: its own members, its own access policy, its own audit log. Agents
+belong to whichever tenants admit them, and one that works for both (a finances agent, say) is admitted to both, and
+judged in each by that tenant's own rules.
+
+This guide sets up a household tenant and a company tenant beside it. The model behind it is on
+[Sign-in](../sso.md); the commands are run where the control plane's database is (`--db`, or inside its container).
+
+## What stays apart
+
+- **You're one person** everywhere, with one account and your passkeys. In each tenant you have a handle and a role:
+  admin at home, say, and member at work.
+- **Data never crosses tenants.** Each tenant has its own policy, teams, owners and audit log. A tenant's admins
+  see nothing of your other tenants, not even that they exist.
+- **Machines belong to someone.** Your laptop is yours: its agents can work for any tenant that admits them. A
+  company build server belongs to the company tenant, and stays when the person who set it up leaves.
+- **Every access is decided in the tenant that owns what it touches**, by that tenant's policy, and recorded in its
+  log. When two agents talk (a message, a shared tool), every tenant either belongs to must allow it.
+
+## 1. Name the first tenant
+
+A fleet starts with one tenant, `default`. Name it for the household:
+
+```sh
+fleetlayer-control tenant rename default home --name "Home"
+```
+
+Renaming changes its slug and name, never its ID: every audit entry is chained with the tenant's ID in it, so a new
+ID would break the chain. Rename by slug, as here, and the log still verifies.
+
+## 2. People at home
+
+Invite each person; an invite prints a link (or a code, before a sign-in service is set up) that's good for 7 days:
+
+```sh
+fleetlayer-control --tenant home invite add --handle sam --role admin
+fleetlayer-control --tenant home invite add --handle alex --role member
+```
+
+They open the link and register a passkey. Give your devices owners, so their agents count as yours:
+
+```sh
+fleetlayer-control --tenant home node owner laptop sam
+fleetlayer-control --tenant home agent admit "*@laptop"
+```
+
+## 3. The company beside it
+
+Make the company's tenant, and invite its people. You already have an account, so your invite names your person ID
+(`fleetlayer-control person list` shows it) and adds the tenant to the account you have:
+
+```sh
+fleetlayer-control tenant add acme --name "Acme"
+fleetlayer-control --tenant acme team add engineering
+fleetlayer-control --tenant acme invite add --handle sbrown --role admin --person <your person ID>
+fleetlayer-control --tenant acme invite add --handle david --role member --team engineering
+```
+
+The company's own machines belong to the company, or to one of its teams:
+
+```sh
+fleetlayer-control --tenant acme node add build-vm --owner team:engineering
+```
+
+Which of your laptop's agents work for the company is the company's choice: it admits them by name, not every agent on
+your laptop.
+
+```sh
+fleetlayer-control --tenant acme agent admit "work@laptop"
+fleetlayer-control --tenant acme agent admit "work-*@laptop"
+```
+
+## 4. An agent that works for both
+
+A finances agent might file the household's receipts and also draft the company's expense reports. Admit it to both:
+
+```sh
+fleetlayer-control --tenant home agent admit "finances@laptop"
+fleetlayer-control --tenant acme agent admit "finances@laptop"
+```
+
+Each tenant then decides what it may do there, with its own policy. Each sees that the agent is also a member somewhere
+else (a count, never where), and can refuse that. An agent of yours counts as a member only while you are: if you
+leave the company, your agents lose the company tenant and keep working at home.
+
+## 5. A policy for each
+
+Give each tenant its policy, kept in git ([Access control](../access-control.md)). With the control plane in a
+container, mount a folder with one file per tenant, named by slug, and point `FLEETLAYER_CONTROL_POLICY_FILE` at it
+([The control plane in a container](control-plane-container.md)):
+
+```text
+policies/
+  home.yaml
+  acme.yaml
+```
+
+A tenant with no policy of its own decides people with the built-in defaults (each person reads their own things).
+
+## Signing in
+
+You sign in once. A service knows which tenant a request is for (by its address, or how it's registered), and when you
+belong to several, the sign-in page asks which; switching is a new sign-in for the other tenant. A session or token is
+always for one tenant at a time, so nothing you do at work is decided by your home policy, or the other way round.
+
+## Footguns
+
+- **Rename a tenant by its slug, never its ID**, as above: the ID is part of every audit entry's hash.
+- **Commands don't write the audit log themselves.** A command that changes members, teams or owners queues its
+  audit entries, and the running control plane adds them to the chain: the command doesn't hold the audit key, and
+  two writers would race for the chain's next entry. They appear once the control plane has picked them up.
+- **History stays where it was written.** Adding the company tenant doesn't move anything that happened before into
+  it, since moving rows between tenants would break the audit chain.
+- **An agent no tenant admitted can do nothing**, and says so: `agent admit` lets it in.

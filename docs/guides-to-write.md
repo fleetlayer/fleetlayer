@@ -463,6 +463,7 @@ managers, machines that sleep.
   changes memberships queues its audit entries for the running control plane instead of writing them itself (it
   doesn't hold the audit key, and two writers would race for the chain's next position). Where it lives:
   `docs/sso.md`, `crates/fleetlayer-control/src/people.rs`.
+  Written: `docs/guides/household-and-company.md`.
 - **Backups.** Written: docs/guides/backups.md (restic to Backblaze B2 from one backup host, one repository per
   source, separate accounts per owner, retention, heartbeats, a scheduled restore check, disaster recovery, what to
   leave out, agents and backups). Example taken from the author's home server.
@@ -503,6 +504,7 @@ managers, machines that sleep.
   the plugin sends `_fleetlayer.dev/service/listening` with the port it got, the node forgets it when the plugin exits,
   and the gateway follows. On a server whose proxy runs elsewhere, use fixed ports instead. Where it lives:
   `docs/protocol.md` section 10.
+  Written: `docs/guides/laptop.md`.
 - **The monitor shouldn't be a child of what it monitors.** The laptop gateway runs as its own user service beside
   the node rather than as a node plugin, so a dead node still shows on the status page and still alerts (a desktop
   notification at once, the session message when the node is back). launchd/systemd restart the gateway, and the
@@ -533,6 +535,7 @@ managers, machines that sleep.
   the account's home, drop relative, empty and repeated entries; and `fleetlayer up` writes the absolute path of the
   programs plugins run (herdr's `program:`, summaries' `claude:`). Found by the Mac test, 27 Nov 2026. Where it lives:
   `service_path` in `crates/fleetlayer-protocol/src/local.rs`.
+  Written: `docs/guides/node-services.md`.
 - **A second copy of a user service under the same account.** A test copy with only its own `HOME` still replaces the
   real one: launchd labels and systemd unit names are per account, and the service manager starts the job with the
   account's real `HOME`, so it reads the real config. And systemd reads user units only from the account's own

@@ -90,6 +90,13 @@ Then it writes the service file and starts it:
 Both restart the node 10 seconds after it exits. The service runs `~/.local/bin/fleetlayer-node` when that's the
 binary you ran, and it gets the PATH of the shell you ran `install` from, which is where it finds its plugins, herdr
 and `claude`. So run `fleetlayer-node install` again after you change your PATH, move the binary or edit node.yaml.
+
+A PATH that works in your shell can fail in a service. Your shell expands `~` and `$HOME` in it and looks in relative
+entries (`./node_modules/.bin`) from wherever you are; launchd and systemd do neither, and the service runs in another
+folder. So `install` writes the PATH as a service can use it: `~` and `$HOME` expanded against the account's home, and
+relative, empty and repeated entries dropped. Without that, a program the shell found in `~/.local/bin` (herdr, say)
+was "No such file or directory" for the service. For the same reason, `fleetlayer up` writes the full path of the
+programs plugins run (herdr's `program:`, the summaries plugin's `claude:`) into their config.
 On macOS it unloads the old copy and loads the new one; on Linux it restarts the service.
 
 `fleetlayer status` should say `linked to the control plane` and list each plugin as running. `--no-start` writes the
