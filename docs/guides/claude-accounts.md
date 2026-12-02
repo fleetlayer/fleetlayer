@@ -177,11 +177,16 @@ plugins:
   - name: claude-auth-manager
     command: fleetlayer-claude-auth-manager
     grants: [reading.publish, reading.subscribe]
+    config:
+      key: ed25519:…   # the hub's key: `fleetlayer secrets keys <the hub's folder>/signing-key` on the hub's machine
 ```
 
-Each node applies only bundles signed by the hub's own key, the first one it sees (remembered in
-`~/.local/state/fleetlayer/claude-auth-manager/sources.json`). The key lives in the hub's folder and moves with it, so
-a node that took tokens from the hub on the laptop keeps taking them after the move, with nothing to change.
+Each node applies only bundles signed by the key its config names. The hub logs it when it starts ("signing the
+tokens bundle"), and `fleetlayer secrets keys` prints it on the hub's machine. A node is never told the key by the
+network: without `key:`, its first bundle is refused, and the refusal says which key to set. The key lives in the hub's
+folder and moves with it, so a node that took tokens from the hub on the laptop keeps taking them after the move,
+with nothing to change. To change the key, see [the plugin's page](../plugins/claude-auth-manager.md) (`--rotate`
+hands over by itself; `--revoke` needs each node's `key:` changed).
 
 Restart the node. When a bundle arrives, the plugin writes each account's token into its slot, removes slots for
 accounts that left the bundle, and replaces any sign-in someone made by hand in a slot it manages (a hand sign-in

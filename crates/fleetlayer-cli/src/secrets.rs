@@ -116,6 +116,20 @@ pub enum SecretsCommand {
         /// The bundle (`claude-auth-manager/tokens`, `cookies/x`, `1password/<node>`).
         bundle: Option<String>,
     },
+    /// A bundle signing key on this machine (the Claude hub's is `<tokens file>.signing-key`): prints its ID, which
+    /// each target names in its plugin's `key:`. `--rotate` replaces it with a new key the old one vouches for, which
+    /// targets follow by themselves for 30 days; `--revoke` replaces a key that may be stolen, with nothing from it, so
+    /// each target's `key:` must name the new one.
+    Keys {
+        /// The key's file.
+        path: PathBuf,
+        /// Make a new key the old one hands over to.
+        #[arg(long, conflicts_with = "revoke")]
+        rotate: bool,
+        /// Make a new key, and vouch for it with nothing (the old one may be stolen).
+        #[arg(long)]
+        revoke: bool,
+    },
 }
 
 /// Every plugin's pinned sources on this machine: `~/.local/state/fleetlayer/<plugin>/sources.json`.
@@ -269,6 +283,27 @@ pub async fn run(cmd: SecretsCommand, socket: &Path) -> anyhow::Result<i32> {
             Ok(0)
         }
         SecretsCommand::Unpin { bundle } => unpin(&home(), bundle.as_deref()),
+        SecretsCommand::Keys { path, rotate, revoke } => {
+            use fleetlayer_secrets::sign;
+            if rotate {
+                let at = jiff::Timestamp::now().as_millisecond();
+                let (old, new) = sign::rotate(&path, at).map_err(|e| anyhow::anyhow!(e))?;
+                println!(
+                    "Rotated: {old} hands over to {new}. Restart the source's node so it signs with the new key; its \
+                     targets follow by themselves for 30 days (one off longer needs `key: {new}`)."
+                );
+            } else if revoke {
+                let (old, new) = sign::revoke(&path).map_err(|e| anyhow::anyhow!(e))?;
+                println!(
+                    "Revoked {old}: the new key is {new}, vouched for by nothing. Restart the source's node, then set \
+                     `key: {new}` in each target's plugin config: until then they refuse its bundles."
+                );
+            } else {
+                let key = sign::BundleKey::load_existing(&path).map_err(|e| anyhow::anyhow!(e))?;
+                println!("key: {}", key.id());
+            }
+            Ok(0)
+        }
         SecretsCommand::SecretspecInstall => crate::secretspec::install(),
         SecretsCommand::OpenbaoConfig { node, tenant_id, issuer, read, kv, ask_kv, mount, cidrs, asks } => {
             print!("{}", openbao_config(&node, &tenant_id, &issuer, &read, &kv, &ask_kv, &mount, &cidrs)?);
@@ -954,7 +989,8 @@ mod tests {
     fn unpin_finds_the_bundle_in_any_plugins_pins() {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join(".local/state/fleetlayer/claude-auth-manager/sources.json");
-        fleetlayer_secrets::pin::check(&file, "claude-auth-manager/tokens", Some("laptop"), None, None, 1).unwrap();
+        fleetlayer_secrets::pin::check(&file, "claude-auth-manager/tokens", Some("laptop"), None, None, 1, None, None)
+            .unwrap();
         assert_eq!(pin_files(home.path()), std::slice::from_ref(&file));
         assert_eq!(unpin(home.path(), Some("cookies/x")).unwrap(), 1, "not pinned anywhere");
         assert_eq!(unpin(home.path(), Some("claude-auth-manager/tokens")).unwrap(), 0);

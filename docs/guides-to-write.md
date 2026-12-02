@@ -1853,3 +1853,9 @@ managers, machines that sleep.
   (checked against keys pinned at their sign-in service, fetched by the node itself) against the file as it is on
   disk; per-file opt-in in node.yaml, backups before every write, and the per-machine file never touched. Lives in
   docs/guides/agent-instructions.md ("Your own file").
+- **Trust on first use isn't enough when the network chooses who's first.** The Claude hub's machines pinned its bundle
+  signing key on first sight; a control plane that's been taken over (it names each bundle's sender) or any node that
+  reached a fresh machine first could pin its own key for good. Now a machine trusts only the key its own config names,
+  printed by the hub; a routine key change is a statement signed by the old key, which machines follow for 30 days,
+  and a stolen key is replaced by config, since a thief could sign a statement too. Lives in
+  docs/plugins/claude-auth-manager.md and docs/guides/claude-accounts.md.

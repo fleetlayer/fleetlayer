@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Machines trust the Claude hub's key only when you name it.** A node takes the hub's signed bundles only from the key in
+  its claude-auth-manager config (`key:`), never the first one it sees, so neither another machine nor a control plane
+  that's been taken over can pin its own key. Nodes set up before keep the key they have. `fleetlayer secrets keys
+  <key file>` prints the key; `--rotate` makes a new one that nodes move to by themselves (the old key vouches for it
+  for 30 days), and `--revoke` makes one for a key that may be stolen, set on each node. Upgrading a node with no
+  pinned key yet: add `key:`.
 - **A message to a session that was just resumed goes through.** A send by tab name to a session that ended in the
   last half minute waits up to 15 seconds for one to be running in that tab again, so a close and resume, or a restart,
   no longer reads as "has stopped". A refusal now says how and when the session stopped.

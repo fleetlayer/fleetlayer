@@ -67,6 +67,10 @@ struct Config {
     /// Node: the hub's node, the only one whose tokens bundle is applied. Default: the first node that sent one
     /// (remembered), since any node can run a plugin of this name and publish a bundle of the same name.
     from: Option<String>,
+    /// Node: the hub's bundle signing key (`ed25519:…`, which `fleetlayer secrets keys <its file>` prints on the hub):
+    /// the key trusted for its bundles from the start (sc-7968). Without it, a signed bundle from a hub this machine
+    /// hasn't trusted before is refused, since whoever sends first would otherwise decide the key for good.
+    key: Option<String>,
     /// Hub: the tokens file.
     tokens_file: Option<PathBuf>,
     /// Hub: the nodes to send them to.
@@ -142,6 +146,7 @@ struct Plugin {
     home: Mutex<Option<PathBuf>>,
     /// The hub's node, when the config names it.
     from: Mutex<Option<String>>,
+    key: Mutex<Option<String>>,
     /// This node's Codex settings, when it applies bundles.
     codex: Mutex<Option<codex::NodeCfg>>,
     /// Bumps after the Codex bundle is applied: the Codex checks follow it.
@@ -161,6 +166,7 @@ impl Default for Plugin {
             kept: Mutex::default(),
             home: Mutex::default(),
             from: Mutex::default(),
+            key: Mutex::default(),
             codex: Mutex::default(),
             codex_applied: tokio::sync::watch::channel(0).0,
             hub: Mutex::default(),
@@ -323,6 +329,7 @@ impl Handler for Shared {
                     *self.0.kept.lock().await = Some(kept);
                     *self.0.home.lock().await = Some(home.clone());
                     *self.0.from.lock().await = config.from.clone();
+                    *self.0.key.lock().await = config.key.clone();
                     let configured = config.claude.clone();
                     let find = {
                         let home = home.clone();
@@ -437,7 +444,26 @@ impl Handler for Shared {
                     let key_path = signing_key.unwrap_or_else(|| signing_key_beside(&file));
                     let key = fleetlayer_secrets::sign::BundleKey::load_or_create(&key_path)
                         .map_err(|e| RpcError::refused(format!("the hub's bundle signing key: {e}")))?;
-                    tracing::info!(key = %key.id(), "signing the tokens bundle");
+                    tracing::info!(key = %key.id(), file = %key_path.display(), "signing the tokens bundle (each target's `key:`)");
+                    let _ = KEY_FILE.set(key_path.clone());
+                    // This machine applies its own hub's bundles too (role: both): the key it just loaded is the
+                    // hub's, unless the config names another.
+                    if applies && config.key.is_none() {
+                        *self.0.key.lock().await = Some(key.id());
+                    }
+                    // The key every target's `key:` names, for the fleet to see (and compare with their pins).
+                    peer.notify(
+                        ext::method::READING_PUBLISH,
+                        &ext::Readings {
+                            readings: vec![ext::Reading {
+                                kind: "bundle.signing_key".into(),
+                                key: BUNDLE.into(),
+                                at: jiff::Timestamp::now(),
+                                node: None,
+                                data: json!({"key": key.id(), "file": key_path.display().to_string()}),
+                            }],
+                        },
+                    );
                     if let Some(hub) = codex_hub {
                         // The same key, from the same file: a node takes the Codex bundle only from the key it
                         // trusts for the tokens.
@@ -485,7 +511,8 @@ impl Handler for Shared {
                 if let Some(home) = self.0.home.lock().await.clone() {
                     let pins = home.join(".local/state/fleetlayer/claude-auth-manager/sources.json");
                     let from = self.0.from.lock().await.clone();
-                    match check_source(&pins, &a, from.as_deref()) {
+                    let key = self.0.key.lock().await.clone();
+                    match check_source(&pins, &a, from.as_deref(), key.as_deref()) {
                         Ok(c) => pin_change = c,
                         Err(e) => {
                             tracing::error!("{e}");
@@ -597,7 +624,8 @@ impl Shared {
         }
         let pins = home.join(".local/state/fleetlayer/claude-auth-manager/sources.json");
         let from = self.0.from.lock().await.clone();
-        let pin_change = match check_codex_source(&pins, a, from.as_deref()) {
+        let key = self.0.key.lock().await.clone();
+        let pin_change = match check_codex_source(&pins, a, from.as_deref(), key.as_deref()) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("{e}");
@@ -656,6 +684,7 @@ fn check_codex_source(
     pins: &std::path::Path,
     a: &SyncApply,
     configured: Option<&str>,
+    key: Option<&str>,
 ) -> Result<Option<fleetlayer_secrets::pin::PinChange>, String> {
     let signer = signer_of(a)?.ok_or_else(|| format!("{} arrived unsigned: refused", codex::BUNDLE))?;
     // `from:` names the hub's node, and the tokens are then trusted by that node rather than a key: the Codex bundle
@@ -668,7 +697,11 @@ fn check_codex_source(
                 a.from.as_deref().unwrap_or("unknown")
             ));
         }
-        return check_source(pins, a, None);
+        return check_source(pins, a, None, key);
+    }
+    // The key this machine's config names is the hub's, whatever the tokens bundle pinned so far.
+    if key == Some(signer.as_str()) {
+        return check_source(pins, a, configured, key);
     }
     let trusted = fleetlayer_secrets::pin::pinned(pins, BUNDLE)?
         .filter(|p| p.starts_with(fleetlayer_secrets::sign::KEY_PREFIX))
@@ -685,7 +718,8 @@ fn check_codex_source(
             codex::BUNDLE
         ));
     }
-    check_source(pins, a, configured)
+    // Vouched for by the tokens bundle's pin: the Codex bundle may pin the same key.
+    check_source(pins, a, configured, Some(&trusted))
 }
 
 /// How a publish went for one target.
@@ -1012,6 +1046,9 @@ impl Bundle {
     }
 }
 
+/// The hub's signing key's file, once it publishes: where a rotation statement is kept beside it.
+static KEY_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// A bundle's items for `version`, signed with the hub's key so targets trust it wherever the hub runs.
 fn signed_items(
     key: &fleetlayer_secrets::sign::BundleKey,
@@ -1019,10 +1056,20 @@ fn signed_items(
     version: u64,
     json: String,
 ) -> Vec<SyncItem> {
-    let item = SyncItem::text(bundle.item(), json);
-    let part = fleetlayer_secrets::sign::Part { name: &item.name, content: &item.content, mode: None, link: None };
-    let sig = key.sign(bundle.name(), version, &[part]);
-    vec![item, SyncItem::text(fleetlayer_secrets::sign::SIGNATURE_ITEM, sig)]
+    let mut items = vec![SyncItem::text(bundle.item(), json)];
+    // Within 30 days of a rotation, the old key's statement handing over to this one, for targets still on the old.
+    if let Some(statement) =
+        KEY_FILE.get().and_then(|f| fleetlayer_secrets::sign::rotation_for(f, jiff::Timestamp::now().as_millisecond()))
+    {
+        items.push(SyncItem::text(fleetlayer_secrets::sign::ROTATION_ITEM, statement));
+    }
+    let parts: Vec<fleetlayer_secrets::sign::Part> = items
+        .iter()
+        .map(|i| fleetlayer_secrets::sign::Part { name: &i.name, content: &i.content, mode: None, link: None })
+        .collect();
+    let sig = key.sign(bundle.name(), version, &parts);
+    items.push(SyncItem::text(fleetlayer_secrets::sign::SIGNATURE_ITEM, sig));
+    items
 }
 
 /// Publish a bundle's file whenever its contents change.
@@ -1078,10 +1125,26 @@ fn check_source(
     pins: &std::path::Path,
     a: &SyncApply,
     configured: Option<&str>,
+    key: Option<&str>,
 ) -> Result<Option<fleetlayer_secrets::pin::PinChange>, String> {
     let signer = signer_of(a)?;
-    let change =
-        fleetlayer_secrets::pin::check(pins, &a.bundle, a.from.as_deref(), configured, signer.as_deref(), a.version)?;
+    // A rotation statement, when the bundle carries one that its old key signed (covered by the bundle's signature
+    // too, as every item is): the pinned key's word that the signer replaces it (sc-7970).
+    let rotation = a
+        .items
+        .iter()
+        .find(|i| i.name == fleetlayer_secrets::sign::ROTATION_ITEM)
+        .and_then(|i| fleetlayer_secrets::sign::verify_rotation(&i.content).ok());
+    let change = fleetlayer_secrets::pin::check(
+        pins,
+        &a.bundle,
+        a.from.as_deref(),
+        configured,
+        signer.as_deref(),
+        a.version,
+        key,
+        rotation.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
+    )?;
     if let Some(c) = &change {
         tracing::warn!(bundle = %c.bundle, was = ?c.was, now = %c.now, "the bundle's trusted source changed");
     }
@@ -1135,8 +1198,17 @@ mod signing_tests {
             let a = apply(from, version);
             let signer = signer_of(&a).unwrap();
             assert_eq!(signer.as_deref(), Some(key.id().as_str()));
-            fleetlayer_secrets::pin::check(&pins, BUNDLE, a.from.as_deref(), None, signer.as_deref(), version)
-                .unwrap_or_else(|e| panic!("{from}: {e}"));
+            fleetlayer_secrets::pin::check(
+                &pins,
+                BUNDLE,
+                a.from.as_deref(),
+                None,
+                signer.as_deref(),
+                version,
+                Some(&key.id()),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{from}: {e}"));
         }
         let mut forged = apply("agents", 3);
         forged.items[0].content = "[{\"slot\": 2}]".into();
@@ -1159,7 +1231,7 @@ mod signing_tests {
             from: Some(from.into()),
         };
         // Before the tokens have pinned the hub, no Codex bundle is taken, not even the hub's.
-        let e = check_codex_source(&pins, &codex(&hub, "server", 1), None).unwrap_err();
+        let e = check_codex_source(&pins, &codex(&hub, "server", 1), None, None).unwrap_err();
         assert!(e.contains("none is trusted yet"), "{e}");
         assert_eq!(
             fleetlayer_secrets::pin::pinned(&pins, codex::BUNDLE).unwrap(),
@@ -1173,16 +1245,20 @@ mod signing_tests {
             items: signed_items(&hub, Bundle::Tokens, 1, "[]".into()),
             from: Some("server".into()),
         };
-        check_source(&pins, &tokens, None).unwrap();
+        // A hub this machine hasn't been told to trust: refused, never pinned on sight (sc-7968). With its key
+        // configured (`key:`), pinned.
+        let e = check_source(&pins, &tokens, None, None).unwrap_err();
+        assert!(e.contains("hasn't been told to trust") && e.contains(&hub.id()), "{e}");
+        check_source(&pins, &tokens, None, Some(&hub.id())).unwrap();
         // Another node's self-signed bundle is refused; so is an unsigned one.
-        let e = check_codex_source(&pins, &codex(&other, "agents", 2), None).unwrap_err();
+        let e = check_codex_source(&pins, &codex(&other, "agents", 2), None, None).unwrap_err();
         assert!(e.contains("another key"), "{e}");
         let mut unsigned = codex(&hub, "server", 3);
         unsigned.items.truncate(1);
-        assert!(check_codex_source(&pins, &unsigned, None).unwrap_err().contains("unsigned"));
+        assert!(check_codex_source(&pins, &unsigned, None, None).unwrap_err().contains("unsigned"));
         // The hub's, from wherever it runs now, is taken; an older version again is not.
-        check_codex_source(&pins, &codex(&hub, "server-moved", 5), None).unwrap();
-        assert!(check_codex_source(&pins, &codex(&hub, "server-moved", 4), None).is_err(), "a stale copy");
+        check_codex_source(&pins, &codex(&hub, "server-moved", 5), None, None).unwrap();
+        assert!(check_codex_source(&pins, &codex(&hub, "server-moved", 4), None, None).is_err(), "a stale copy");
     }
 
     /// A target dropped from the hub's targets is still sent an (empty) Codex bundle, and stays in the bundle's set
@@ -1258,7 +1334,7 @@ mod signing_tests {
     }
 
     /// With `from:` naming the hub's node (as the guide recommends), the tokens are trusted by node, and so is the
-    /// Codex bundle: from that node only, its key pinned on first sight from it.
+    /// Codex bundle: from that node only, signed by the key the config names (`key:`).
     #[test]
     fn with_from_the_codex_bundle_is_taken_from_that_node_only() {
         let d = tempfile::tempdir().unwrap();
@@ -1272,14 +1348,22 @@ mod signing_tests {
             from: Some(from.into()),
         };
         let from = Some("server-claudehub");
-        assert!(check_codex_source(&pins, &codex(&other, "agents", 1), from).unwrap_err().contains("only from"));
-        check_codex_source(&pins, &codex(&hub, "server-claudehub", 2), from).unwrap();
+        // Its key named in the config too: a new key is never pinned on sight, even from the configured node.
+        let hub_id = hub.id();
         assert!(
-            check_codex_source(&pins, &codex(&other, "server-claudehub", 3), from).unwrap_err().contains("another key")
+            check_codex_source(&pins, &codex(&other, "agents", 1), from, Some(&hub_id))
+                .unwrap_err()
+                .contains("only from")
+        );
+        check_codex_source(&pins, &codex(&hub, "server-claudehub", 2), from, Some(&hub_id)).unwrap();
+        assert!(
+            check_codex_source(&pins, &codex(&other, "server-claudehub", 3), from, Some(&hub_id))
+                .unwrap_err()
+                .contains("not the key")
         );
         let mut unsigned = codex(&hub, "server-claudehub", 4);
         unsigned.items.truncate(1);
-        assert!(check_codex_source(&pins, &unsigned, from).is_err());
-        check_codex_source(&pins, &codex(&hub, "server-claudehub", 5), from).unwrap();
+        assert!(check_codex_source(&pins, &unsigned, from, Some(&hub_id)).is_err());
+        check_codex_source(&pins, &codex(&hub, "server-claudehub", 5), from, Some(&hub_id)).unwrap();
     }
 }

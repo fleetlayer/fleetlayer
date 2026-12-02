@@ -67,3 +67,10 @@ Only when your person asks (a script or test that must use a particular account)
 `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
 `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`, which would override it. Never
 print, copy or move a token.
+
+## A tokens bundle refused for its key
+
+A node takes the hub's bundles only from the key its plugin config names (`key:`). A refusal that names a key this
+machine "hasn't been told to trust", or a source that "trusts it by its node so far", is for your person: never set
+`key:` from the key a refusal names (it may be a forged bundle's). Ask them to read the key on the hub's own machine
+(`fleetlayer secrets keys <the hub's folder>/signing-key`) and set that one.

@@ -62,11 +62,21 @@ node leaves that alone.
 - The entry has no refresh token; Claude Code uses it as it is and leaves it alone.
 - **Only the hub's bundle is applied.** Any node can run a plugin of this name and publish a bundle of the same name,
   so the hub signs each tokens bundle with a key of its own (`signing-key` in its folder, or beside its tokens file
-  without `hub:`), and a node applies only bundles signed by the key it first saw (remembered in
-  `~/.local/state/fleetlayer/claude-auth-manager/sources.json`; a node that pinned the hub's node name before moves to
-  the key when that node first sends a signed bundle). Another key, or an unsigned bundle, is refused and logged. The
-  key moves with the hub, so after `fleetlayer move hub` its nodes keep taking its bundles with nothing to change.
-  `from:` in a node's config still names the one node it takes the bundle from, signed or not.
+  without `hub:`), and a node applies only bundles signed by the key its own config names: `key: ed25519:…` in the
+  plugin's `config:`. The hub logs that key at start and publishes it as a `bundle.signing_key` reading, and `fleetlayer
+  secrets keys <its key file>` prints it on the hub's machine. A node never trusts a key on first sight, since whoever
+  sent first (or a control plane that's been taken over) would decide it for good: without `key:`, a signed bundle is
+  refused, and the refusal names the key to configure. A hub on the same machine as its node (`role: both`) trusts its
+  own key with nothing to configure. Once trusted, the key is remembered in
+  `~/.local/state/fleetlayer/claude-auth-manager/sources.json`, so a node set up before this rule keeps the key it
+  pinned. Another key, or an unsigned bundle, is refused and logged. The key moves with the hub, so after `fleetlayer
+  move hub` its nodes keep taking its bundles with nothing to change. `from:` in a node's config still names the one
+  node it takes the bundle from.
+- **A new key.** `fleetlayer secrets keys <key file> --rotate` on the hub makes a new key, and keeps a statement
+  signed by the old one that hands over to it. Restart the hub's node: for 30 days every bundle carries that statement,
+  and a node that trusts the old key moves to the new one by itself, refusing the old one from then on. A node off for
+  longer than that needs `key:` set to the new key. For a key that may be stolen, use `--revoke` instead: the new key is
+  vouched for by nothing (a thief could make a statement too), so set each node's `key:` to it.
 - Each token is also listed in the node's secrets registry as `claude://account/<slot>`, so the node redacts it from
   everything it sends the control plane ([scrubbing](../credentials.md#scrubbing-what-leaves-a-node)).
   `_fleetlayer.dev/sync/forget` (`fleetlayer secrets forget`, a role's window ending) removes every managed slot, as

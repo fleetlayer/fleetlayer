@@ -15,6 +15,12 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 /// The item that carries a bundle's signature: `{"key": "ed25519:<base64>", "sig": "<base64>"}`.
 pub const SIGNATURE_ITEM: &str = ".fleetlayer-signature";
 
+/// The item that carries a rotation statement (sc-7970): the old key's word that this bundle's new key replaces it.
+pub const ROTATION_ITEM: &str = ".fleetlayer-rotation";
+
+/// How long after a rotation the statement is sent with every bundle, so a target that was off catches up.
+pub const ROTATION_OVERLAP_MS: i64 = 30 * 86_400_000;
+
 /// What a key is pinned as: `ed25519:<base64 of the public key>`.
 pub const KEY_PREFIX: &str = "ed25519:";
 
@@ -68,6 +74,14 @@ impl BundleKey {
         Ok(BundleKey(SigningKey::from_bytes(&seed)))
     }
 
+    /// The key kept at `path`, which must be there (never made).
+    pub fn load_existing(path: &Path) -> Result<BundleKey, String> {
+        if !path.exists() {
+            return Err(format!("there's no bundle signing key at {}", path.display()));
+        }
+        BundleKey::load_or_create(path)
+    }
+
     /// The public key, as targets pin it (`ed25519:<base64>`).
     pub fn id(&self) -> String {
         key_id(&self.0.verifying_key())
@@ -79,6 +93,113 @@ impl BundleKey {
         serde_json::json!({"key": self.id(), "sig": base64::engine::general_purpose::STANDARD.encode(sig.to_bytes())})
             .to_string()
     }
+}
+
+impl BundleKey {
+    fn write_new(path: &Path) -> Result<BundleKey, String> {
+        let mut seed = [0u8; 32];
+        getrandom::fill(&mut seed).map_err(|e| format!("making a bundle signing key: {e}"))?;
+        let text = base64::engine::general_purpose::STANDARD.encode(seed);
+        crate::write::atomic(path, &text)
+            .map_err(|e| format!("keeping the bundle signing key at {}: {e}", path.display()))?;
+        Ok(BundleKey(SigningKey::from_bytes(&seed)))
+    }
+
+    /// The rotation statement for a move from this key to `new` (a key ID) at `at` (ms): signed by this key, it tells a
+    /// target that pinned this key to trust `new` from now on.
+    pub fn rotation_to(&self, new: &str, at: i64) -> String {
+        let sig = self.0.sign(&rotation_message(&self.id(), new, at));
+        serde_json::json!({"old": self.id(), "new": new, "at": at,
+            "sig": base64::engine::general_purpose::STANDARD.encode(sig.to_bytes())})
+        .to_string()
+    }
+}
+
+/// Rotate the key at `path` (sc-7970): a new key in its place, the old one kept beside it (`<path>.old`) and the
+/// statement signed by it (`<path>.rotation`), which [`rotation_for`] hands the source to send for
+/// [`ROTATION_OVERLAP_MS`]. Answers the old and the new key IDs.
+pub fn rotate(path: &Path, at: i64) -> Result<(String, String), String> {
+    let old = BundleKey::load_or_create(path)?;
+    let old_file = sibling(path, "old");
+    if old_file.exists() {
+        return Err(format!(
+            "{} is still being rotated (started earlier): wait for its 30 days to pass, or revoke the key",
+            path.display()
+        ));
+    }
+    std::fs::copy(path, &old_file).map_err(|e| format!("keeping the old key at {}: {e}", old_file.display()))?;
+    let new = BundleKey::write_new(path)?;
+    let statement = old.rotation_to(&new.id(), at);
+    crate::write::atomic(&sibling(path, "rotation"), &statement)
+        .map_err(|e| format!("keeping the rotation statement: {e}"))?;
+    Ok((old.id(), new.id()))
+}
+
+/// Replace a key known to be stolen (sc-7970): a new key, and nothing signed by the old one, so no target moves to it
+/// on its own word. Each target's `key:` (or its person's confirmation) names the new key instead. Answers the old and
+/// the new key IDs.
+pub fn revoke(path: &Path) -> Result<(String, String), String> {
+    let old = BundleKey::load_or_create(path)?;
+    for leftover in [sibling(path, "old"), sibling(path, "rotation")] {
+        let _ = std::fs::remove_file(leftover);
+    }
+    let new = BundleKey::write_new(path)?;
+    Ok((old.id(), new.id()))
+}
+
+/// The rotation statement a source sends with its bundles, while its rotation is under [`ROTATION_OVERLAP_MS`] old;
+/// past that, the old key and the statement are deleted.
+pub fn rotation_for(path: &Path, now: i64) -> Option<String> {
+    let statement_file = sibling(path, "rotation");
+    let text = std::fs::read_to_string(&statement_file).ok()?;
+    let at = serde_json::from_str::<serde_json::Value>(&text).ok()?["at"].as_i64().unwrap_or(0);
+    if now - at < ROTATION_OVERLAP_MS {
+        return Some(text);
+    }
+    let _ = std::fs::remove_file(&statement_file);
+    let _ = std::fs::remove_file(sibling(path, "old"));
+    None
+}
+
+fn sibling(path: &Path, ext: &str) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{ext}"));
+    std::path::PathBuf::from(name)
+}
+
+fn rotation_message(old: &str, new: &str, at: i64) -> Vec<u8> {
+    let at = at.to_string();
+    format!(
+        "fleetlayer bundle key rotation v1\nold {}:{old}\nnew {}:{new}\nat {}:{at}\n",
+        old.len(),
+        new.len(),
+        at.len()
+    )
+    .into_bytes()
+}
+
+/// A rotation statement's old and new key IDs, when it's signed by the old key it names; an error otherwise.
+pub fn verify_rotation(statement: &str) -> Result<(String, String), String> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let v: serde_json::Value = serde_json::from_str(statement).map_err(|_| "the rotation statement isn't readable")?;
+    let (old, new, at) =
+        (v["old"].as_str().unwrap_or_default(), v["new"].as_str().unwrap_or_default(), v["at"].as_i64());
+    let key = |id: &str| -> Option<VerifyingKey> {
+        let raw: [u8; 32] =
+            id.strip_prefix(KEY_PREFIX).and_then(|k| b64.decode(k).ok()).and_then(|b| b.try_into().ok())?;
+        VerifyingKey::from_bytes(&raw).ok()
+    };
+    let (Some(vk), Some(_), Some(at)) = (key(old), key(new), at) else {
+        return Err("the rotation statement names no valid keys".into());
+    };
+    let sig: [u8; 64] = v["sig"]
+        .as_str()
+        .and_then(|s| b64.decode(s).ok())
+        .and_then(|b| b.try_into().ok())
+        .ok_or("the rotation statement's signature isn't readable")?;
+    vk.verify_strict(&rotation_message(old, new, at), &Signature::from_bytes(&sig))
+        .map_err(|_| "the rotation statement isn't signed by the key it replaces".to_string())?;
+    Ok((old.to_string(), new.to_string()))
 }
 
 fn key_id(k: &VerifyingKey) -> String {
