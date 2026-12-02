@@ -834,6 +834,9 @@ enum PagesCommand {
         /// They may also ask the page's agent for changes through its chat: it acts with your access.
         #[arg(long)]
         chat: bool,
+        /// They may also change the page themselves, from the browser (only while you may change it).
+        #[arg(long)]
+        edit: bool,
         /// Why, in one line (the person asked sees it, and the audit log keeps it). Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
@@ -2705,7 +2708,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("Posted in the chat of {page}.");
             }
         }
-        Command::Pages { command: PagesCommand::Share { page, with, hold, why, chat } } => {
+        Command::Pages { command: PagesCommand::Share { page, with, hold, why, chat, edit } } => {
             let until = match hold.as_deref() {
                 None => None,
                 Some(h) => Some(pages::until(h)?),
@@ -2713,7 +2716,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let v: Value = peer
                 .request(
                     "node/pages_share",
-                    &json!({"page": page, "action": "add", "with": with, "until": until, "why": why, "chat": chat, "caller": caller()}),
+                    &json!({"page": page, "action": "add", "with": with, "until": until, "why": why, "chat": chat, "edit": edit, "caller": caller()}),
                 )
                 .await?;
             if cli.json {

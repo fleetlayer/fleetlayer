@@ -898,6 +898,9 @@ pub struct PagesShare {
     /// They may also ask the page's agent for changes through its chat (`add`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chat: bool,
+    /// They may also change the page themselves, from the browser (`add`): `write` on it, while the caller may.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edit: bool,
 }
 
 /// `link/pages_chat_serve` (and the plugin's `_fleetlayer.dev/pages/chat`): what reaches the pages service.

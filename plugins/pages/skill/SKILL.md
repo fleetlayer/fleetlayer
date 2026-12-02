@@ -87,11 +87,12 @@ Pages are private to the people who may read the space. To show one page to some
 it with them:
 
 ```bash
-fleetlayer pages share <space>/<folder> --with <handle> [--for 7d] [--chat] --why "the QA results for their review"
+fleetlayer pages share <space>/<folder> --with <handle> [--for 7d] [--chat] [--edit] --why "the QA results for their review"
 ```
 
 `--chat` also lets them ask this page's agent for changes through the page's chat, carried out with your access: add it
-only when your person says they may.
+only when your person says they may. `--edit` lets them change the page themselves from the browser (only while you
+may change it): add it only when your person asked for that teammate to edit, never by default. They're told they can.
 
 They can then sign in and read that page, and nothing else in the space. Where a notifier is set up (the Slack
 plugin), they get a direct message saying who shared it, with its link; otherwise give your person the page's address

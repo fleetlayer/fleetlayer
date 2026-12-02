@@ -293,6 +293,7 @@ pub enum Shared {
 
 /// `by` (a person's ID, or an agent) opens `target` to the person with `handle`, until `until` (ms) or for good.
 /// Decided and audited as `by`'s `share`; a live share of the same page to the same person is extended instead.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub async fn create(
     app: &App,
@@ -801,7 +802,10 @@ pub async fn from_session(
             let until = parse_until(req.until.as_deref())?;
             // An agent's chat share is for its own session, the page's agent.
             let chat = req.chat.then_some(who.as_str());
-            match create(app, tenant, &who, with()?, &req.to, until, req.justification.as_deref(), chat).await? {
+            // Changing it too: only while the agent may change it itself (checked in `create_titled`), and only when
+            // its person asked (the pages skill says so).
+            let why = req.justification.as_deref();
+            match create_titled(app, tenant, &who, with()?, &req.to, until, why, chat, req.edit, None).await? {
                 Shared::Done(s) => Ok(json!({"share": json_of(app, t, &s).await})),
                 Shared::Pending(id, reason) => Ok(json!({"pending": id, "reason": reason})),
             }
@@ -1189,6 +1193,43 @@ mod tests {
         assert!(!reads(&app, "person:david", PAGE).await, "expired");
     }
 
+    /// An agent lets a person change a page only while it may change the page itself (`--edit`).
+    #[tokio::test]
+    async fn an_agent_shares_a_page_to_change_only_while_it_may_change_it() {
+        let (app, _, _) = example().await;
+        crate::db::enrol(&app.db, "default", "laptop").await.unwrap();
+        people::agent_admit(&app.db, "default", "qa@laptop", "admin").await.unwrap();
+        let share = |edit: bool| fleetlayer_protocol::link::PagesShare {
+            to: PAGE.into(),
+            action: "add".into(),
+            with: Some("david".into()),
+            until: None,
+            caller: "qa".into(),
+            justification: Some("for David's edits".into()),
+            chat: false,
+            edit,
+        };
+        let writes = || crate::authz::check(&app, "default", "person:david", "write", PAGE);
+        // It may share the page but not change it: the share is refused, and nothing opens.
+        let rule = "allow:\n  - { who: qa@laptop, can: [share], to: \"page:nathan/*\" }\n";
+        crate::authz::store(&app.db, "default", &format!("{POLICY}{rule}")).await.unwrap();
+        assert!(from_session(&app, "default", "laptop", share(true)).await.is_err());
+        assert!(!reads(&app, "person:david", PAGE).await);
+        // It may change it too: David may now, and only that page.
+        let rule = "allow:\n  - { who: qa@laptop, can: [write, share], to: \"page:nathan/*\" }\n";
+        crate::authz::store(&app.db, "default", &format!("{POLICY}{rule}")).await.unwrap();
+        from_session(&app, "default", "laptop", share(true)).await.unwrap();
+        assert!(writes().await.is_ok());
+        assert!(
+            crate::authz::check(&app, "default", "person:david", "write", "page:nathan/2026-12-02-other")
+                .await
+                .is_err()
+        );
+        // Without --edit, reading only.
+        from_session(&app, "default", "laptop", share(false)).await.unwrap();
+        assert!(writes().await.is_err() && reads(&app, "person:david", PAGE).await);
+    }
+
     /// Only pages, only people of the tenant, never yourself; someone who may not share the page can't.
     #[tokio::test]
     async fn what_can_and_cant_be_shared() {
@@ -1235,6 +1276,7 @@ mod tests {
                 caller: "qa".into(),
                 justification: None,
                 chat: false,
+                edit: false,
             },
         )
         .await

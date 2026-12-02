@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`fleetlayer pages share --edit`**: an agent can let a teammate change a page from the browser, as a person can in
+  the Share pane, only while the agent may change the page itself, and only when its person asked.
+- **The pages service reports its status to its node** every minute: its problems (a space it can't read, the disk
+  that keeps its history running low), which now count in the node's health too, and how much each space's history
+  takes (`fleetlayer readings plugin.status`).
 - **A CI subscription that hears nothing by its deadline says what GitHub itself records.** When the results'
   webhooks were lost, the session's node asks GitHub once for the commit's runs (anonymously for a public
   repository, or with the machine's own `gh` sign-in) and adds each workflow's state to the message, so the session
