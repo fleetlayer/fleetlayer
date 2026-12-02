@@ -284,6 +284,13 @@ enum Own {
     Reattach {
         tab: i64,
     },
+    /// After that attach: one command, to see the tab really answers. Chrome can accept an attach while another
+    /// extension's frame is still in the tab, and then fail every command sent to it.
+    Probe {
+        tab: i64,
+    },
+    /// Letting go of a tab whose probe failed, before trying again.
+    Release,
     /// One of Playwright's setup commands sent again after a re-attach; for an init script, Playwright's identifier.
     Replay {
         tab: i64,
@@ -852,11 +859,32 @@ impl Bridge {
                     }
                 }
                 Own::Reattach { tab } => {
+                    // Attached, as far as Chrome says: see that it answers before anything else goes to it.
+                    if self.tabs.get(&tab).is_some_and(|t| t.back.is_some()) {
+                        let probe = self.own(Own::Probe { tab }, tab, "Target.getTargetInfo", json!({}));
+                        out.extension.push(probe);
+                    }
+                }
+                Own::Probe { tab } if failed => {
+                    // Still taken (the other extension's frame is there): let go, and try again in a second.
+                    self.events.push(format!("tab {tab} doesn't answer yet: trying again"));
+                    if let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut()) {
+                        back.next = Some(Instant::now() + REATTACH_EVERY);
+                    }
+                    self.next += 1;
+                    self.own.insert(self.next, Own::Release);
+                    out.extension.push(
+                        json!({"id": self.next, "method": "chrome.debugger.detach", "params": [{"tabId": tab}]})
+                            .to_string(),
+                    );
+                }
+                Own::Probe { tab } => {
                     if let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut()) {
                         back.attached = true;
                         self.reattached(tab, &mut out);
                     }
                 }
+                Own::Release => {}
                 Own::Replay { tab, script } => {
                     let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
                     if let Some(old) = script
@@ -1547,7 +1575,11 @@ mod tests {
 
         // Attached again: the tab's own command (focus emulation; with hiding on, the script and its binding too),
         // Playwright's setup (once each, the last of a kind), then what waited.
+        // Chrome says attached: first a probe, and only once it answers, the rest.
         let out = b.on_extension(answer(&try2["id"], json!({})));
+        let probe = sent(&out)[0].clone();
+        assert_eq!((sent(&out).len(), probe["params"][1].as_str()), (1, Some("Target.getTargetInfo")));
+        let out = b.on_extension(answer(&probe["id"], json!({"targetInfo": {"url": "https://example.com/"}})));
         assert!(out.relay.is_empty());
         let methods: Vec<String> =
             sent(&out).iter().map(|m| m["params"][1].as_str().unwrap_or("?").to_string()).collect();
@@ -1577,8 +1609,42 @@ mod tests {
         let out = b.on_extension(detach(7, "target_closed"));
         let again = sent(&out)[0]["id"].clone();
         let out = b.on_extension(answer(&again, json!({})));
+        let probe = sent(&out)[0]["id"].clone();
+        let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
         let methods: Vec<String> = sent(&out).iter().map(|m| m["params"][1].to_string()).collect();
         assert_eq!(methods.iter().filter(|m| m.contains("addScriptToEvaluateOnNewDocument")).count(), 0, "{methods:?}");
+    }
+
+    /// Chrome can accept the attach while the other extension's frame is still in the tab, and then fail every
+    /// command (seen on a Mac with 1Password's menu frame): the probe fails, the bridge lets go and tries again a second
+    /// later, and the waiting commands stay waiting instead of reaching a tab that doesn't answer.
+    #[test]
+    fn an_attach_that_doesnt_answer_is_let_go_and_tried_again() {
+        let mut b = attached_to_7();
+        let out = b.on_extension(detach(7, "target_closed"));
+        let try1 = sent(&out)[0]["id"].clone();
+        let waiting = command(20, 7, "Runtime.callFunctionOn", json!({}));
+        assert_eq!(b.on_relay(waiting.clone()), Out::default());
+        let out = b.on_extension(answer(&try1, json!({})));
+        let probe = sent(&out)[0]["id"].clone();
+        let failed = json!({"id": probe, "error": "Cannot access a chrome-extension:// URL of different extension"});
+        let out = b.on_extension(failed.to_string());
+        assert!(out.relay.is_empty(), "nothing goes on: {out:?}");
+        let release = sent(&out);
+        assert_eq!(release.len(), 1);
+        assert_eq!(release[0]["method"], "chrome.debugger.detach");
+        assert_eq!(b.on_extension(answer(&release[0]["id"], json!({}))), Out::default());
+        let now = Instant::now();
+        assert_eq!(b.expire(now), Out::default(), "not yet");
+        let out = b.expire(now + REATTACH_EVERY);
+        let try2 = sent(&out)[0]["id"].clone();
+        assert_eq!(sent(&out)[0]["method"], "chrome.debugger.attach");
+        // This time it answers: the session's setup, then the command that waited.
+        let out = b.on_extension(answer(&try2, json!({})));
+        let probe = sent(&out)[0]["id"].clone();
+        let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
+        assert_eq!(*out.extension.last().unwrap(), waiting);
+        assert!(b.events.iter().any(|e| e.contains("doesn't answer yet")), "{:?}", b.events);
     }
 
     #[test]

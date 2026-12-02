@@ -61,7 +61,8 @@ Most releases need only the installer or a node's own update. These need more, o
   which also stopped you filling the sign-in pages agents open for you. That's now off by default: 1Password works
   in agents' tabs. Its menu still makes Chrome take the tab away from the agent for a moment (it's another
   extension's frame), so the browser bridge attaches the tab again as soon as Chrome lets it, with Playwright's setup,
-  and the agent carries on in the same tab; its commands meanwhile wait up to 20 seconds, then ask it to try again.
+  and the agent carries on in the same tab (it checks the tab answers first: Chrome can accept the attach while the
+  menu is still open, and then refuse everything sent to the tab); its commands meanwhile wait up to 20 seconds, then ask it to try again.
   Only a tab that can't be got back within ten minutes, or that you moved out of the session's group, is reported
   gone. `FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS: "1"` in the browser tool's `env:` turns the hiding back on for
   agents that fill forms on their own; with it on, the menus now come off a tab when an agent shows it to you
