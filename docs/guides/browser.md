@@ -222,8 +222,9 @@ and passes their messages through unchanged, adding a few of its own:
   Chrome lets it (once the menu's frame has gone), and sends the commands Playwright had set the tab up with again,
   so the agent carries on in the same tab without noticing. A command the agent sends meanwhile waits, for up to 20
   seconds, and is then answered with "Chrome took this tab away from you for a moment" and to try the same step again.
-  Chrome sometimes lets the attach through while the frame is still there and then fails every command: the bridge
-  counts the tab as still taken, lets go and tries again a second later. Only a tab that can't be got back within ten
+  Chrome sometimes lets the attach through while the frame is still there and then fails every command, or refuses a
+  command ("Cannot access a chrome-extension:// URL of different extension") without taking the tab away at all: either
+  way the bridge counts the tab as still taken, lets go and tries again a second later. Only a tab that can't be got back within ten
   minutes, or that you moved out of the session's group, is reported gone (see below).
 
   How the menus are kept out: the bridge has Chrome run a small script in every page of a session's tabs, in a world of its own that the page's scripts can't see, which

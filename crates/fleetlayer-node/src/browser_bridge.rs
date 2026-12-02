@@ -333,6 +333,8 @@ pub struct Bridge {
     /// `chrome.debugger.attach` commands not answered yet: command id to tab id.
     attaching: HashMap<u64, i64>,
     own: HashMap<u64, Own>,
+    /// The relay's commands to a tab's own session still waiting for Chrome's answer: which tab each is for.
+    sent: HashMap<u64, i64>,
     /// What happened, for the log: never a message's text (it can hold the token or page content).
     pub events: Vec<String>,
     /// Detaches and closed tabs, for the node ([`EVENTS_ENV`]).
@@ -444,6 +446,7 @@ impl Bridge {
             next: OWN_IDS,
             attaching: HashMap::new(),
             own: HashMap::new(),
+            sent: HashMap::new(),
             events: vec![],
             notes: vec![],
             attached: Default::default(),
@@ -568,6 +571,9 @@ impl Bridge {
                 }
                 // Only the tab's own session: a frame's or a worker's starts again by itself after a re-attach.
                 let top = v["params"][0].get("sessionId").is_none_or(Value::is_null);
+                if top && let Some(id) = id {
+                    self.sent.insert(id, tab);
+                }
                 let renamed = if top { self.record(tab, id, &v) } else { None };
                 out.extension.push(renamed.unwrap_or(text));
             }
@@ -775,6 +781,7 @@ impl Bridge {
     /// The tab can't be got back (closed, released from the session, or still taken after [`REATTACH_FOR`]):
     /// Playwright hears it's gone, as it would have at first, and the commands that waited fail.
     fn give_up(&mut self, tab: i64, why: &str, out: &mut Out) {
+        self.sent.retain(|_, t| *t != tab);
         let Some(t) = self.tabs.remove(&tab) else { return };
         self.guard.forget(tab);
         self.events.push(format!("couldn't get tab {tab} back ({why})"));
@@ -851,7 +858,7 @@ impl Bridge {
                 self.notes.push(Note::Removed { tab });
             }
         }
-        if self.attaching.is_empty() && self.own.is_empty() && self.scripts.is_empty() {
+        if self.attaching.is_empty() && self.own.is_empty() && self.scripts.is_empty() && self.sent.is_empty() {
             out.relay.push(text);
             return out;
         }
@@ -864,6 +871,25 @@ impl Bridge {
             return out;
         };
         let failed = head.error.is_some();
+        // Chrome refused a tab's command because another extension's frame is in it, without detaching (seen as
+        // "Cannot access a chrome-extension:// URL of different extension" on a navigate): the tab is as good as taken.
+        // The command fails as it came; the bridge lets go and gets the tab back, holding what comes meanwhile.
+        if let Some(tab) = self.sent.remove(&id)
+            && failed
+            && text.contains("Cannot access a chrome-extension://")
+            && self.attached.contains(&tab)
+            && let Some(t) = self.tabs.get_mut(&tab).filter(|t| t.back.is_none())
+        {
+            let now = Instant::now();
+            t.back = Some(Back { since: now, next: Some(now + REATTACH_EVERY), held: vec![], attached: false });
+            t.worlds.clear();
+            self.events.push(format!("another extension's frame blocks tab {tab}: letting go and getting it back"));
+            self.next += 1;
+            self.own.insert(self.next, Own::Release);
+            out.extension.push(
+                json!({"id": self.next, "method": "chrome.debugger.detach", "params": [{"tabId": tab}]}).to_string(),
+            );
+        }
         if let Some(own) = self.own.remove(&id) {
             match own {
                 Own::Emulate { tab } if failed => self.events.push(format!("focus emulation failed for tab {tab}")),
@@ -1743,6 +1769,34 @@ mod tests {
         let out = b.on_extension(answer(&look, json!({"targetInfo": {"url": "https://example.com/"}})));
         assert_eq!(out.extension, vec![waiting], "the waiting command goes on");
         assert!(out.relay.is_empty());
+    }
+
+    /// Chrome refuses a command with "Cannot access a chrome-extension:// URL of different extension" without
+    /// detaching (another extension's frame in the tab): the command fails as it came, and the bridge lets go of the
+    /// tab and gets it back a second later, holding what comes meanwhile (talira launch's lost tabs, 3 Dec 2026).
+    #[test]
+    fn a_command_refused_for_another_extensions_frame_starts_getting_the_tab_back() {
+        let mut b = attached_to_7();
+        let nav = command(20, 7, "Page.navigate", json!({"url": "https://example.com/"}));
+        assert_eq!(b.on_relay(nav.clone()).extension, vec![nav]);
+        let refused =
+            json!({"id": 20, "error": "Cannot access a chrome-extension:// URL of different extension"}).to_string();
+        let out = b.on_extension(refused.clone());
+        assert_eq!(out.relay, vec![refused], "the command fails as it came");
+        assert_eq!(sent(&out)[0]["method"], "chrome.debugger.detach", "let go");
+        let waiting = command(21, 7, "Runtime.callFunctionOn", json!({}));
+        assert_eq!(b.on_relay(waiting.clone()), Out::default(), "the next command waits");
+        let out = b.expire(Instant::now() + REATTACH_EVERY);
+        let again = sent(&out)[0].clone();
+        assert_eq!(again["method"], "chrome.debugger.attach");
+        let out = b.on_extension(answer(&again["id"], json!({})));
+        let probe = sent(&out)[0]["id"].clone();
+        let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
+        assert_eq!(*out.extension.last().unwrap(), waiting, "the waiting command goes on once it's back");
+        // Any other error is the command's own: nothing happens to the tab.
+        b.on_relay(command(22, 7, "Page.navigate", json!({"url": "x"})));
+        let out = b.on_extension(json!({"id": 22, "error": "Cannot navigate to invalid URL"}).to_string());
+        assert!(out.extension.is_empty() && out.relay.len() == 1, "{out:?}");
     }
 
     /// A tab the guard couldn't place (its look failed when it was first attached) isn't refused for good: the next
