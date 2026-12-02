@@ -686,40 +686,11 @@ fn check_codex_source(
     configured: Option<&str>,
     key: Option<&str>,
 ) -> Result<Option<fleetlayer_secrets::pin::PinChange>, String> {
-    let signer = signer_of(a)?.ok_or_else(|| format!("{} arrived unsigned: refused", codex::BUNDLE))?;
-    // `from:` names the hub's node, and the tokens are then trusted by that node rather than a key: the Codex bundle
-    // is too, from that node only, and its key is pinned on first sight from it (any other key is refused after).
-    if let Some(c) = configured {
-        if a.from.as_deref() != Some(c) {
-            return Err(format!(
-                "{} came from node {}, and this plugin takes it only from {c} (its `from:`): refused",
-                codex::BUNDLE,
-                a.from.as_deref().unwrap_or("unknown")
-            ));
-        }
-        return check_source(pins, a, None, key);
-    }
-    // The key this machine's config names is the hub's, whatever the tokens bundle pinned so far.
-    if key == Some(signer.as_str()) {
-        return check_source(pins, a, configured, key);
-    }
-    let trusted = fleetlayer_secrets::pin::pinned(pins, BUNDLE)?
-        .filter(|p| p.starts_with(fleetlayer_secrets::sign::KEY_PREFIX))
-        .ok_or_else(|| {
-            format!(
-                "{} is taken only from the hub that signs this machine's Claude tokens, and none is trusted yet: refused \
-                 until its tokens bundle has arrived",
-                codex::BUNDLE
-            )
-        })?;
-    if signer != trusted {
-        return Err(format!(
-            "{} came signed by another key than the hub's this machine trusts for {BUNDLE}: refused",
-            codex::BUNDLE
-        ));
-    }
-    // Vouched for by the tokens bundle's pin: the Codex bundle may pin the same key.
-    check_source(pins, a, configured, Some(&trusted))
+    signer_of(a)?.ok_or_else(|| format!("{} arrived unsigned: refused", codex::BUNDLE))?;
+    // The key this machine's config names is the hub's; without one, the tokens bundle's pinned key vouches for it,
+    // read under the same lock as this check (a rotation can't slip between).
+    let vouched = key.is_none().then_some(BUNDLE);
+    check_source_with(pins, a, configured, key, vouched)
 }
 
 /// How a publish went for one target.
@@ -1127,24 +1098,34 @@ fn check_source(
     configured: Option<&str>,
     key: Option<&str>,
 ) -> Result<Option<fleetlayer_secrets::pin::PinChange>, String> {
+    check_source_with(pins, a, configured, key, None)
+}
+
+fn check_source_with(
+    pins: &std::path::Path,
+    a: &SyncApply,
+    configured: Option<&str>,
+    key: Option<&str>,
+    vouched_by: Option<&str>,
+) -> Result<Option<fleetlayer_secrets::pin::PinChange>, String> {
     let signer = signer_of(a)?;
-    // A rotation statement, when the bundle carries one that its old key signed (covered by the bundle's signature
-    // too, as every item is): the pinned key's word that the signer replaces it (sc-7970).
+    // A rotation statement, when the bundle carries one that its old key signed and that's fresh by this machine's
+    // clock (covered by the bundle's signature too, as every item is): the pinned key's word that the signer replaces
+    // it (sc-7970).
+    let now = jiff::Timestamp::now().as_millisecond();
     let rotation = a
         .items
         .iter()
         .find(|i| i.name == fleetlayer_secrets::sign::ROTATION_ITEM)
-        .and_then(|i| fleetlayer_secrets::sign::verify_rotation(&i.content).ok());
-    let change = fleetlayer_secrets::pin::check(
-        pins,
-        &a.bundle,
-        a.from.as_deref(),
-        configured,
-        signer.as_deref(),
-        a.version,
+        .and_then(|i| fleetlayer_secrets::sign::verify_rotation_at(&i.content, now).ok());
+    let rules = fleetlayer_secrets::pin::Rules {
+        from_node: configured,
         key,
-        rotation.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
-    )?;
+        rotation: rotation.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
+        vouched_by,
+    };
+    let change =
+        fleetlayer_secrets::pin::check(pins, &a.bundle, a.from.as_deref(), signer.as_deref(), a.version, &rules)?;
     if let Some(c) = &change {
         tracing::warn!(bundle = %c.bundle, was = ?c.was, now = %c.now, "the bundle's trusted source changed");
     }
@@ -1202,11 +1183,9 @@ mod signing_tests {
                 &pins,
                 BUNDLE,
                 a.from.as_deref(),
-                None,
                 signer.as_deref(),
                 version,
-                Some(&key.id()),
-                None,
+                &fleetlayer_secrets::pin::Rules { key: Some(&key.id()), ..Default::default() },
             )
             .unwrap_or_else(|e| panic!("{from}: {e}"));
         }
@@ -1232,7 +1211,7 @@ mod signing_tests {
         };
         // Before the tokens have pinned the hub, no Codex bundle is taken, not even the hub's.
         let e = check_codex_source(&pins, &codex(&hub, "server", 1), None, None).unwrap_err();
-        assert!(e.contains("none is trusted yet"), "{e}");
+        assert!(e.contains("none is trusted here yet"), "{e}");
         assert_eq!(
             fleetlayer_secrets::pin::pinned(&pins, codex::BUNDLE).unwrap(),
             None,

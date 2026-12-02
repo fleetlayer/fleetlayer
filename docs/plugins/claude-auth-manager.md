@@ -73,10 +73,15 @@ node leaves that alone.
   move hub` its nodes keep taking its bundles with nothing to change. `from:` in a node's config still names the one
   node it takes the bundle from.
 - **A new key.** `fleetlayer secrets keys <key file> --rotate` on the hub makes a new key, and keeps a statement
-  signed by the old one that hands over to it. Restart the hub's node: for 30 days every bundle carries that statement,
-  and a node that trusts the old key moves to the new one by itself, refusing the old one from then on. A node off for
-  longer than that needs `key:` set to the new key. For a key that may be stolen, use `--revoke` instead: the new key is
-  vouched for by nothing (a thief could make a statement too), so set each node's `key:` to it.
+  signed by the old one that hands over to it (no copy of the old private key is kept). Restart the hub's node: for 30
+  days every bundle carries that statement, and a node that trusts the old key moves to the new one by itself, refusing
+  the old one from then on, whatever its `key:` still says. The statement moves every bundle a node pinned to the old
+  key (the tokens and the Codex sign-ins). A node off for longer than 30 days needs `key:` set to the new key.
+- **A key that may be stolen.** Whoever holds a copy can sign bundles, and can make a rotation statement of their own
+  before you do. Recover with `--revoke`: the new key is vouched for by nothing, so set each node's `key:` to it. A
+  node that's told the new key moves to it at once and refuses the old one for good, its bundles and its statements
+  alike, and forgets any version the old key sent far ahead (a node refuses versions dated more than ten minutes past
+  its own clock anyway).
 - Each token is also listed in the node's secrets registry as `claude://account/<slot>`, so the node redacts it from
   everything it sends the control plane ([scrubbing](../credentials.md#scrubbing-what-leaves-a-node)).
   `_fleetlayer.dev/sync/forget` (`fleetlayer secrets forget`, a role's window ending) removes every managed slot, as

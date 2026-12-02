@@ -41,6 +41,7 @@ impl BundleKey {
     /// A file that's there but can't be read or isn't a key is an error, never replaced: a new key would make every
     /// target refuse this source.
     pub fn load_or_create(path: &Path) -> Result<BundleKey, String> {
+        finish_rotation(path);
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let b64 = base64::engine::general_purpose::STANDARD;
@@ -115,40 +116,64 @@ impl BundleKey {
     }
 }
 
-/// Rotate the key at `path` (sc-7970): a new key in its place, the old one kept beside it (`<path>.old`) and the
-/// statement signed by it (`<path>.rotation`), which [`rotation_for`] hands the source to send for
-/// [`ROTATION_OVERLAP_MS`]. Answers the old and the new key IDs.
+/// Rotate the key at `path` (sc-7970): a new key in its place and the statement the old one signs for it
+/// (`<path>.rotation`, which [`rotation_for`] hands the source to send for [`ROTATION_OVERLAP_MS`]). No copy of the
+/// old private key is kept. Crash-safe: the new key is written beside (`<path>.next`), then the statement, then the
+/// new key renamed into place; [`BundleKey::load_or_create`] finishes or drops a rotation a crash cut short. Answers
+/// the old and the new key IDs.
 pub fn rotate(path: &Path, at: i64) -> Result<(String, String), String> {
     let old = BundleKey::load_or_create(path)?;
-    let old_file = sibling(path, "old");
-    if old_file.exists() {
+    if rotation_for(path, at).is_some() {
         return Err(format!(
             "{} is still being rotated (started earlier): wait for its 30 days to pass, or revoke the key",
             path.display()
         ));
     }
-    std::fs::copy(path, &old_file).map_err(|e| format!("keeping the old key at {}: {e}", old_file.display()))?;
-    let new = BundleKey::write_new(path)?;
-    let statement = old.rotation_to(&new.id(), at);
-    crate::write::atomic(&sibling(path, "rotation"), &statement)
+    let next = sibling(path, "next");
+    let new = BundleKey::write_new(&next)?;
+    crate::write::atomic(&sibling(path, "rotation"), &old.rotation_to(&new.id(), at))
         .map_err(|e| format!("keeping the rotation statement: {e}"))?;
+    std::fs::rename(&next, path).map_err(|e| format!("putting the new key at {}: {e}", path.display()))?;
     Ok((old.id(), new.id()))
 }
 
 /// Replace a key known to be stolen (sc-7970): a new key, and nothing signed by the old one, so no target moves to it
-/// on its own word. Each target's `key:` (or its person's confirmation) names the new key instead. Answers the old and
-/// the new key IDs.
+/// on its own word. Each target's `key:` names the new key instead. Answers the old and the new key IDs.
 pub fn revoke(path: &Path) -> Result<(String, String), String> {
     let old = BundleKey::load_or_create(path)?;
-    for leftover in [sibling(path, "old"), sibling(path, "rotation")] {
+    for leftover in [sibling(path, "next"), sibling(path, "rotation"), sibling(path, "old")] {
         let _ = std::fs::remove_file(leftover);
     }
     let new = BundleKey::write_new(path)?;
     Ok((old.id(), new.id()))
 }
 
+/// A rotation a crash cut short: with `<path>.next` and its statement written, the new key goes into place; a `.next`
+/// without a statement for it is dropped (the old key stays).
+fn finish_rotation(path: &Path) {
+    let next = sibling(path, "next");
+    if !next.exists() {
+        return;
+    }
+    let statement = std::fs::read_to_string(sibling(path, "rotation")).ok();
+    let next_id = std::fs::read_to_string(&next)
+        .ok()
+        .and_then(|t| base64::engine::general_purpose::STANDARD.decode(t.trim()).ok())
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .map(|seed| BundleKey(SigningKey::from_bytes(&seed)).id());
+    let named = statement
+        .as_deref()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+        .and_then(|v| v["new"].as_str().map(str::to_string));
+    if next_id.is_some() && next_id == named {
+        let _ = std::fs::rename(&next, path);
+    } else {
+        let _ = std::fs::remove_file(&next);
+    }
+}
+
 /// The rotation statement a source sends with its bundles, while its rotation is under [`ROTATION_OVERLAP_MS`] old;
-/// past that, the old key and the statement are deleted.
+/// past that, the statement is deleted.
 pub fn rotation_for(path: &Path, now: i64) -> Option<String> {
     let statement_file = sibling(path, "rotation");
     let text = std::fs::read_to_string(&statement_file).ok()?;
@@ -176,6 +201,16 @@ fn rotation_message(old: &str, new: &str, at: i64) -> Vec<u8> {
         at.len()
     )
     .into_bytes()
+}
+
+/// A rotation statement's old and new key IDs, when it's signed by the old key it names and made within the last
+/// [`ROTATION_OVERLAP_MS`] by `now` (this machine's clock), not ahead of it; an error otherwise.
+pub fn verify_rotation_at(statement: &str, now: i64) -> Result<(String, String), String> {
+    let at = serde_json::from_str::<serde_json::Value>(statement).ok().and_then(|v| v["at"].as_i64()).unwrap_or(0);
+    if at > now + 10 * 60_000 || now - at >= ROTATION_OVERLAP_MS {
+        return Err("the rotation statement is dated in the future, or more than 30 days ago".into());
+    }
+    verify_rotation(statement)
 }
 
 /// A rotation statement's old and new key IDs, when it's signed by the old key it names; an error otherwise.

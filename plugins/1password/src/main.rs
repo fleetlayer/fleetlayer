@@ -1010,11 +1010,9 @@ fn check_source(
         pins,
         &a.bundle,
         a.from.as_deref(),
-        configured,
         signer.as_deref(),
         a.version,
-        None,
-        None,
+        &fleetlayer_secrets::pin::Rules { from_node: configured, ..Default::default() },
     )?;
     if let Some(c) = &change {
         tracing::warn!(bundle = %c.bundle, was = ?c.was, now = %c.now, "the bundle's trusted source changed");

@@ -63,10 +63,22 @@ fn lock(pin_file: &Path) -> Result<std::fs::File, String> {
     Ok(f)
 }
 
-fn read(pin_file: &Path) -> BTreeMap<String, Entry> {
-    let raw: BTreeMap<String, Value> =
-        std::fs::read(pin_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    raw.into_iter()
+/// The pins as they are: empty only when there's no file yet. A file that can't be read or parsed refuses, never
+/// starting over: that would forget retired keys and version marks, and pin anew on sight.
+fn read(pin_file: &Path) -> Result<BTreeMap<String, Entry>, String> {
+    let bytes = match std::fs::read(pin_file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(format!("reading {}: {e}: refused until it can be read", pin_file.display())),
+    };
+    let raw: BTreeMap<String, Value> = serde_json::from_slice(&bytes).map_err(|e| {
+        format!(
+            "{} can't be parsed ({e}): refused, rather than trusting every source anew. Fix or remove it by hand",
+            pin_file.display()
+        )
+    })?;
+    Ok(raw
+        .into_iter()
         .map(|(k, v)| {
             let e = match v {
                 Value::String(s) => Entry { source: Some(s), version: 0, retired: vec![] },
@@ -81,7 +93,7 @@ fn read(pin_file: &Path) -> BTreeMap<String, Entry> {
             };
             (k, e)
         })
-        .collect()
+        .collect())
 }
 
 fn write(pin_file: &Path, pins: &BTreeMap<String, Entry>) -> Result<(), String> {
@@ -100,21 +112,43 @@ fn write(pin_file: &Path, pins: &BTreeMap<String, Entry>) -> Result<(), String> 
         .map_err(|e| format!("keeping the bundles' sources in {}: {e}", pin_file.display()))
 }
 
-/// Whether `from` may send `version` of `bundle`, signed by `signer` (the key [`crate::sign::verify`] found, if any):
-/// `configured` when the config names the source node, else the node or key pinned in `pin_file`, else this one is
-/// pinned now. A version older than the newest already taken is refused whatever its source (a stale bundle replayed
-/// to a target that forgot what it had), and that high-water mark outlives `sync/forget`. The error says what
-/// happened and what to do; `Ok(Some(change))` when the trusted source changed.
-#[allow(clippy::too_many_arguments)]
+/// How far ahead of this machine's clock a bundle's version may be (versions are milliseconds since 1970): one far
+/// ahead, signed by a stolen key, would otherwise hold back every real one for good.
+pub const MAX_AHEAD_MS: u64 = 10 * 60_000;
+
+/// What decides a bundle's source besides its sender and signer.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Rules<'a> {
+    /// The plugin's `from:`: the only node it's taken from.
+    pub from_node: Option<&'a str>,
+    /// The plugin's `key:`: the key trusted for it, which this machine's config names (sc-7968).
+    pub key: Option<&'a str>,
+    /// A rotation statement the bundle carries, checked already (signed by its old key, and fresh): `(old, new)`.
+    pub rotation: Option<(&'a str, &'a str)>,
+    /// Another bundle whose pinned key this one must be signed by (the Claude hub's Codex bundle, by its tokens
+    /// bundle's): read under the same lock, so a rotation can't slip between.
+    pub vouched_by: Option<&'a str>,
+}
+
+/// Whether `from` may send `version` of `bundle`, signed by `signer` (the key [`crate::sign::verify`] found, if any).
+/// In order:
+/// 1. the pin file is read (a missing one is empty; one that can't be read refuses);
+/// 2. `from:` refuses any other node;
+/// 3. a key the pin moved away from (retired) is refused, whatever the config says;
+/// 4. a key the config names (`key:`) that isn't retired becomes the pin, retiring the one before and resetting the
+///    version mark (the way back from a stolen key: `--revoke`, then `key:`);
+/// 5. the version: never older than the newest taken, never far ahead of this machine's clock;
+/// 6. the signer against the pin: a key pin takes its key, or a rotation statement from it naming the signer; a node
+///    pin (or none, for a source that doesn't sign) takes that node unsigned; a key is never pinned on sight.
+///
+/// The error says what happened and what to do; `Ok(Some(change))` when the trusted source changed.
 pub fn check(
     pin_file: &Path,
     bundle: &str,
     from: Option<&str>,
-    configured: Option<&str>,
     signer: Option<&str>,
     version: u64,
-    trusted_key: Option<&str>,
-    rotation: Option<(&str, &str)>,
+    rules: &Rules,
 ) -> Result<Option<PinChange>, String> {
     let Some(from) = from else {
         return Err(format!(
@@ -122,8 +156,61 @@ pub fn check(
         ));
     };
     let _held = lock(pin_file)?;
-    let mut pins = read(pin_file);
-    let entry = pins.get(bundle).cloned().unwrap_or_default();
+    let mut pins = read(pin_file)?;
+    let mut entry = pins.get(bundle).cloned().unwrap_or_default();
+    let before = entry.clone();
+    let retire = |e: &mut Entry| {
+        if let Some(old) = e.source.clone().filter(|o| o.starts_with(KEY_PREFIX))
+            && !e.retired.contains(&old)
+        {
+            e.retired.push(old);
+        }
+    };
+    if let Some(c) = rules.from_node
+        && c != from
+    {
+        return Err(format!(
+            "{bundle} came from node {from}, and this plugin takes it only from {c} (its `from:`): refused"
+        ));
+    }
+    // The key this machine's config names: the pin, once it isn't one this machine moved away from.
+    if let Some(t) = rules.key.filter(|t| !entry.retired.iter().any(|r| r == *t))
+        && entry.source.as_deref() != Some(t)
+    {
+        retire(&mut entry);
+        entry.source = Some(t.to_string());
+        // A fresh start for the version: a stolen key may have sent one far ahead.
+        entry.version = 0;
+    }
+    if let Some(k) = signer.filter(|k| entry.retired.iter().any(|r| r == *k)) {
+        return Err(format!(
+            "{bundle} came signed by {k}, a key its source has moved away from on this machine: refused, whatever \
+             the config says (a stale `key:`, or a stolen old key)"
+        ));
+    }
+    // Another bundle's pinned key vouches for this one: the signer must be it, read under this same lock.
+    if let Some(v) = rules.vouched_by {
+        let voucher = pins.get(v).and_then(|e| e.source.clone()).filter(|s| s.starts_with(KEY_PREFIX));
+        match (voucher, signer) {
+            (Some(vk), Some(k)) if vk == k => {
+                if entry.source.as_deref() != Some(k) {
+                    retire(&mut entry);
+                    entry.source = Some(k.to_string());
+                }
+            }
+            (None, _) => {
+                return Err(format!(
+                    "{bundle} is taken only from the source that signs {v}, and none is trusted here yet: refused \
+                     until {v} has arrived"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "{bundle} came signed by another key than the one this machine trusts for {v}: refused"
+                ));
+            }
+        }
+    }
     if version < entry.version {
         return Err(format!(
             "{bundle} version {version} is older than version {} already taken from its source: refused (a stale \
@@ -131,105 +218,77 @@ pub fn check(
             entry.version
         ));
     }
-    let mut change = None;
-    let source = if let Some(c) = configured {
-        if c != from {
-            return Err(format!(
-                "{bundle} came from node {from}, and this plugin takes it only from {c} (its `from:`): refused"
-            ));
-        }
-        entry.source.clone()
-    } else {
-        // Never "trust this one": the key that just arrived may be the forged one. Its ID is named so the person can
-        // compare it with the key the source's own machine prints.
-        let name_it = |k: &str| {
-            format!(
-                "If its source is yours, read its key on the source's own machine (`fleetlayer secrets keys <its key \
-                 file>`), and if that's {k}, set `key: {k}` in this plugin's config on this machine; never take the key \
-                 from this message alone"
-            )
-        };
-        if let Some(k) = signer.filter(|k| entry.retired.iter().any(|r| r == *k)) {
-            return Err(format!(
-                "{bundle} came signed by {k}, a key its source has moved away from on this machine: refused, whatever \
-                 the config says (a stale `key:`, or a stolen old key)"
-            ));
-        }
-        match (entry.source.clone(), signer) {
-            // The key the config names: pinned, whatever was pinned before (the person said so on this machine).
-            (p, Some(k)) if trusted_key == Some(k) => {
-                if p.as_deref() != Some(k) {
-                    change = Some(PinChange { bundle: bundle.into(), was: p, now: k.into() });
-                }
-                Some(k.to_string())
-            }
-            (Some(p), Some(k)) if p.starts_with(KEY_PREFIX) && k == p => Some(p),
-            // Rotated: the pinned key's own statement names this one as its successor.
-            (Some(p), Some(k)) if p.starts_with(KEY_PREFIX) && rotation == Some((p.as_str(), k)) => {
-                change = Some(PinChange { bundle: bundle.into(), was: Some(p), now: k.into() });
-                Some(k.to_string())
-            }
-            (Some(p), Some(k)) if p.starts_with(KEY_PREFIX) => {
-                return Err(format!(
-                    "{bundle} came from node {from} signed by {k}, not the key its source signs with here, and with no \
-                     statement from that key handing over to it: refused. If its source really has a new key, {}",
-                    name_it(k)
-                ));
-            }
-            (Some(p), None) if p.starts_with(KEY_PREFIX) => {
-                return Err(format!(
-                    "{bundle} came from node {from} unsigned, but its source signs it: refused (an older source, or \
-                     another node sending a bundle of the same name)"
-                ));
-            }
-            (Some(p), None) if p == from && trusted_key.is_none() => Some(p),
-            (Some(p), _) if p != from => {
-                return Err(format!(
-                    "{bundle} came from node {from}, but it first came from {p}, so only {p} may send it: refused. If \
-                     {from} is its new source, set `from: {from}` in this plugin's config, or run `fleetlayer secrets \
-                     unpin {bundle}` on this machine"
-                ));
-            }
-            // The pinned node now signs: its key is trusted only once this machine's config names it.
-            (Some(_), Some(k)) => {
-                return Err(format!(
-                    "{bundle} came from {from} signed by {k}, and this machine trusts it by its node so far: refused \
-                     until its key is confirmed here. {}",
-                    name_it(k)
-                ));
-            }
-            // A first signed bundle: never pinned on sight, since whoever sends first (or a control plane taken over)
-            // would decide the key for good.
-            (None, Some(k)) => {
-                return Err(format!(
-                    "{bundle} came signed by {k}, a key this machine hasn't been told to trust: refused. {}",
-                    name_it(k)
-                ));
-            }
-            (_, None) if trusted_key.is_some() => {
-                return Err(format!(
-                    "{bundle} came from node {from} unsigned, and this plugin takes it only signed by its `key:`: refused"
-                ));
-            }
-            (None, None) => Some(from.to_string()),
-            (Some(p), None) => Some(p),
-        }
-    };
-    // A key the pin moves away from is retired for good.
-    let mut retired = entry.retired.clone();
-    if let (Some(old), Some(new)) = (&entry.source, &source)
-        && old.starts_with(KEY_PREFIX)
-        && old != new
-        && !retired.contains(old)
-    {
-        retired.push(old.clone());
+    let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+    if version > now + MAX_AHEAD_MS && version > 1_000_000_000_000 {
+        return Err(format!(
+            "{bundle} version {version} is dated more than ten minutes ahead of this machine's clock: refused (a \
+             version that far ahead would hold back every real one)"
+        ));
     }
-    let updated = Entry { source, version: version.max(entry.version), retired };
+    // Never "trust this one": the key that just arrived may be the forged one. Its ID is named so the person can
+    // compare it with the key the source's own machine prints.
+    let name_it = |k: &str| {
+        format!(
+            "If its source is yours, read its key on the source's own machine (`fleetlayer secrets keys <its key \
+             file>`), and if that's {k}, set `key: {k}` in this plugin's config on this machine; never take the key \
+             from this message alone"
+        )
+    };
+    match (entry.source.clone(), signer) {
+        (Some(p), Some(k)) if p.starts_with(KEY_PREFIX) && k == p => {}
+        // Rotated: the pinned key's own statement names the signer as its successor.
+        (Some(p), Some(k)) if p.starts_with(KEY_PREFIX) && rules.rotation == Some((p.as_str(), k)) => {
+            retire(&mut entry);
+            entry.source = Some(k.to_string());
+        }
+        (Some(p), Some(k)) if p.starts_with(KEY_PREFIX) => {
+            return Err(format!(
+                "{bundle} came from node {from} signed by {k}, not the key its source signs with here, and with no \
+                 statement from that key handing over to it: refused. If its source really has a new key, {}",
+                name_it(k)
+            ));
+        }
+        (Some(p), None) if p.starts_with(KEY_PREFIX) => {
+            return Err(format!(
+                "{bundle} came from node {from} unsigned, but its source signs it here: refused (an older source, or \
+                 another node sending a bundle of the same name)"
+            ));
+        }
+        (Some(p), _) if p != from && rules.from_node.is_none() => {
+            return Err(format!(
+                "{bundle} came from node {from}, but it first came from {p}, so only {p} may send it: refused. If \
+                 {from} is its new source, set `from: {from}` in this plugin's config, or run `fleetlayer secrets \
+                 unpin {bundle}` on this machine"
+            ));
+        }
+        // A source trusted by its node (or by `from:`) that now signs: its key is trusted once the config names it.
+        (_, Some(k)) => {
+            return Err(format!(
+                "{bundle} came signed by {k}, a key this machine hasn't been told to trust: refused. {}",
+                name_it(k)
+            ));
+        }
+        // An unsigned source: trusted by its node, the first sender's unless `from:` names it.
+        (None, None) => {
+            if rules.from_node.is_none() {
+                entry.source = Some(from.to_string());
+            }
+        }
+        (Some(_), None) => {}
+    }
+    let change = (entry.source != before.source).then(|| PinChange {
+        bundle: bundle.into(),
+        was: before.source.clone(),
+        now: entry.source.clone().unwrap_or_default(),
+    });
+    // A first node pin isn't a change worth reporting: only moves, and keys.
+    let change = change.filter(|c| c.was.is_some() || c.now.starts_with(KEY_PREFIX));
+    entry.version = version.max(entry.version);
     if pins
         .get(bundle)
-        .is_none_or(|e| e.source != updated.source || e.version != updated.version || e.retired != updated.retired)
+        .is_none_or(|e| e.source != entry.source || e.version != entry.version || e.retired != entry.retired)
     {
-        pins.insert(bundle.to_string(), updated);
+        pins.insert(bundle.to_string(), entry);
         write(pin_file, &pins)?;
     }
     Ok(change)
@@ -239,14 +298,14 @@ pub fn check(
 /// must come from the same source as another, never pinned on its own.
 pub fn pinned(pin_file: &Path, bundle: &str) -> Result<Option<String>, String> {
     let _held = lock(pin_file)?;
-    Ok(read(pin_file).get(bundle).and_then(|e| e.source.clone()))
+    Ok(read(pin_file)?.get(bundle).and_then(|e| e.source.clone()))
 }
 
 /// Forget `bundle`'s trusted source in `pin_file`, so the next sender is trusted from scratch (`fleetlayer secrets
 /// unpin`). Its newest version is kept, so a stale copy is still refused. Answers what it was pinned to.
 pub fn unpin(pin_file: &Path, bundle: &str) -> Result<Option<String>, String> {
     let _held = lock(pin_file)?;
-    let mut pins = read(pin_file);
+    let mut pins = read(pin_file)?;
     let Some(e) = pins.get_mut(bundle) else { return Ok(None) };
     let Some(was) = e.source.take() else { return Ok(None) };
     write(pin_file, &pins)?;
@@ -255,143 +314,209 @@ pub fn unpin(pin_file: &Path, bundle: &str) -> Result<Option<String>, String> {
 
 /// The bundles pinned in `pin_file`, with their sources.
 pub fn list(pin_file: &Path) -> Vec<(String, String)> {
-    read(pin_file).into_iter().filter_map(|(b, e)| Some((b, e.source?))).collect()
+    read(pin_file).unwrap_or_default().into_iter().filter_map(|(b, e)| Some((b, e.source?))).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sign::{BundleKey, revoke, rotate, rotation_for, verify_rotation_at};
 
-    /// Today's rules for a source that doesn't sign (or a check with no configured key and no rotation).
-    fn c(
-        pin: &Path,
-        b: &str,
-        from: Option<&str>,
-        conf: Option<&str>,
-        signer: Option<&str>,
-        v: u64,
-    ) -> Result<Option<PinChange>, String> {
-        check(pin, b, from, conf, signer, v, None, None)
+    fn c(pin: &Path, b: &str, from: &str, signer: Option<&str>, v: u64, r: Rules) -> Result<Option<PinChange>, String> {
+        check(pin, b, Some(from), signer, v, &r)
+    }
+    fn none() -> Rules<'static> {
+        Rules::default()
+    }
+    fn key(k: &str) -> Rules<'_> {
+        Rules { key: Some(k), ..Default::default() }
     }
 
     #[test]
     fn the_configured_source_or_the_first_sender_is_the_only_one_accepted() {
         let d = tempfile::tempdir().unwrap();
         let pin = d.path().join("state/sources.json");
-        assert!(c(&pin, "cookies/x", Some("laptop"), Some("laptop"), None, 1).is_ok());
-        let e = c(&pin, "cookies/x", Some("agents"), Some("laptop"), None, 1).unwrap_err();
-        assert!(e.contains("only from laptop"), "{e}");
+        let from_laptop = Rules { from_node: Some("laptop"), ..Default::default() };
+        assert!(c(&pin, "cookies/x", "laptop", None, 1, from_laptop).is_ok());
+        assert!(c(&pin, "cookies/x", "agents", None, 1, from_laptop).unwrap_err().contains("only from laptop"));
         // No configured source: the first sender is pinned, and holds.
-        assert!(c(&pin, "cookies/x", Some("laptop"), None, None, 1).is_ok());
-        assert!(c(&pin, "cookies/x", Some("laptop"), None, None, 1).is_ok());
-        let e = c(&pin, "cookies/x", Some("agents"), None, None, 1).unwrap_err();
+        assert!(c(&pin, "cookies/x", "laptop", None, 1, none()).is_ok());
+        assert!(c(&pin, "cookies/x", "laptop", None, 1, none()).is_ok());
+        let e = c(&pin, "cookies/x", "agents", None, 1, none()).unwrap_err();
         assert!(e.contains("first came from laptop") && e.contains("from: agents"), "{e}");
-        // Each bundle has its own pin.
-        assert!(c(&pin, "cookies/y", Some("agents"), None, None, 1).is_ok());
-        assert!(c(&pin, "cookies/x", None, None, None, 1).unwrap_err().contains("update fleetlayer-node"));
+        assert!(c(&pin, "cookies/y", "agents", None, 1, none()).is_ok());
+        assert!(check(&pin, "cookies/x", None, None, 1, &none()).unwrap_err().contains("update fleetlayer-node"));
     }
 
-    /// A signing key is pinned only on the target's own word (`key:`), never on sight (sc-7968); once pinned, the
-    /// source may move to any node; pins made before stay.
+    /// A key is pinned only on this machine's config (sc-7968); once pinned, from any node; never on sight.
     #[test]
     fn a_signing_key_is_pinned_only_when_configured() {
         let d = tempfile::tempdir().unwrap();
         let pin = d.path().join("sources.json");
         let (k, other) = ("ed25519:AAAA", "ed25519:BBBB");
-        // A first signed bundle: refused, naming the key to configure; nothing pinned.
-        let e = c(&pin, "fresh", Some("x"), None, Some(k), 1).unwrap_err();
+        let e = c(&pin, "fresh", "x", Some(k), 1, none()).unwrap_err();
         assert!(e.contains("hasn't been told to trust") && e.contains(&format!("key: {k}")), "{e}");
+        assert!(e.contains("never take the key from this message alone"), "{e}");
         assert_eq!(pinned(&pin, "fresh").unwrap(), None);
-        // With the key configured: pinned, and said so.
-        let first = check(&pin, "fresh", Some("x"), None, Some(k), 1, Some(k), None).unwrap().unwrap();
+        let first = c(&pin, "fresh", "x", Some(k), 1, key(k)).unwrap().unwrap();
         assert_eq!((first.was, first.now.as_str()), (None, k));
-        // From then on, from any node, without the config too (a pin made before this rule is the same).
-        assert!(c(&pin, "fresh", Some("moved"), None, Some(k), 2).is_ok());
-        assert!(c(&pin, "fresh", Some("agents"), None, Some(other), 3).unwrap_err().contains("not the key"));
-        assert!(c(&pin, "fresh", Some("moved"), None, None, 3).unwrap_err().contains("unsigned"));
-        // A configured key that the source doesn't sign with: its bundles refused, unsigned ones too.
-        let e = check(&pin, "cfg", Some("x"), None, Some(other), 1, Some(k), None).unwrap_err();
-        assert!(e.contains("hasn't been told to trust"), "{e}");
-        let e = check(&pin, "cfg", Some("x"), None, None, 1, Some(k), None).unwrap_err();
-        assert!(e.contains("only signed by its `key:`"), "{e}");
+        assert!(c(&pin, "fresh", "moved", Some(k), 2, none()).is_ok(), "from any node");
+        assert!(c(&pin, "fresh", "agents", Some(other), 3, none()).unwrap_err().contains("not the key"));
+        assert!(c(&pin, "fresh", "moved", None, 3, none()).unwrap_err().contains("unsigned"));
         // A node pin whose source starts signing: refused until its key is configured, then moved.
-        assert!(c(&pin, "claude-tokens", Some("laptop"), None, None, 1).is_ok());
-        let e = c(&pin, "claude-tokens", Some("laptop"), None, Some(k), 2).unwrap_err();
-        assert!(e.contains("trusts it by its node") && e.contains(&format!("key: {k}")), "{e}");
-        let moved = check(&pin, "claude-tokens", Some("laptop"), None, Some(k), 2, Some(k), None).unwrap().unwrap();
+        assert!(c(&pin, "tok", "laptop", None, 1, none()).is_ok());
+        assert!(c(&pin, "tok", "laptop", Some(k), 2, none()).unwrap_err().contains("hasn't been told to trust"));
+        let moved = c(&pin, "tok", "laptop", Some(k), 2, key(k)).unwrap().unwrap();
         assert_eq!((moved.was.as_deref(), moved.now.as_str()), (Some("laptop"), k));
-        // A node pin and another node's signed bundle: still refused (it isn't the pinned source).
-        assert!(c(&pin, "cookies/x", Some("laptop"), None, None, 1).is_ok());
-        assert!(c(&pin, "cookies/x", Some("agents"), None, Some(k), 1).unwrap_err().contains("first came from laptop"));
+        assert!(c(&pin, "cookies/x", "laptop", None, 1, none()).is_ok());
+        assert!(c(&pin, "cookies/x", "agents", Some(k), 1, none()).unwrap_err().contains("first came from laptop"));
     }
 
-    /// A rotation statement from the pinned key moves the pin to the key it names (sc-7970); any other doesn't, and
-    /// the old key is refused afterwards.
+    /// `from:` never skips the key rules (review H1): with a key pinned or configured, an unsigned or wrongly signed
+    /// bundle from that very node is refused, and a key pin is never downgraded to a node.
+    #[test]
+    fn from_still_checks_the_signature() {
+        let d = tempfile::tempdir().unwrap();
+        let pin = d.path().join("sources.json");
+        let (k, other) = ("ed25519:AAAA", "ed25519:BBBB");
+        let both = Rules { from_node: Some("hub"), key: Some(k), ..Default::default() };
+        assert!(c(&pin, "t", "hub", None, 1, both).unwrap_err().contains("unsigned"));
+        assert!(c(&pin, "t", "hub", Some(other), 1, both).unwrap_err().contains("not the key"));
+        assert!(c(&pin, "t", "hub", Some(k), 1, both).is_ok());
+        // `from:` alone, after the key is pinned: still the key only.
+        let from_only = Rules { from_node: Some("hub"), ..Default::default() };
+        assert!(c(&pin, "t", "hub", None, 2, from_only).unwrap_err().contains("unsigned"));
+        assert!(c(&pin, "t", "hub", Some(other), 2, from_only).unwrap_err().contains("not the key"));
+        assert_eq!(pinned(&pin, "t").unwrap().as_deref(), Some(k), "never downgraded");
+        // `from:` and an unsigned source: as before.
+        assert!(c(&pin, "u", "hub", None, 1, from_only).is_ok());
+    }
+
+    /// A rotation from the pinned key moves the pin (sc-7970); nothing else does, and the old key never comes back.
     #[test]
     fn a_rotation_signed_by_the_pinned_key_moves_the_pin() {
-        use crate::sign::{BundleKey, rotate, verify_rotation};
         let d = tempfile::tempdir().unwrap();
         let pin = d.path().join("sources.json");
         let key_file = d.path().join("hub/signing-key");
+        let now = jiff::Timestamp::now().as_millisecond();
         let old = BundleKey::load_or_create(&key_file).unwrap().id();
-        assert!(check(&pin, "t", Some("hub"), None, Some(&old), 1, Some(&old), None).is_ok());
-        let (was, new) = rotate(&key_file, 1_000).unwrap();
+        assert!(c(&pin, "t", "hub", Some(&old), 1, key(&old)).is_ok());
+        let (was, new) = rotate(&key_file, now).unwrap();
         assert_eq!(was, old);
-        let statement = crate::sign::rotation_for(&key_file, 2_000).expect("sent within 30 days");
-        let (o, n) = verify_rotation(&statement).unwrap();
-        assert_eq!((o.as_str(), n.as_str()), (old.as_str(), new.as_str()));
-        // Without the statement, refused; with it, moved.
-        assert!(c(&pin, "t", Some("hub"), None, Some(&new), 2).unwrap_err().contains("no statement from that key"));
-        let change = check(&pin, "t", Some("hub"), None, Some(&new), 2, None, Some((&o, &n))).unwrap().unwrap();
+        assert!(!d.path().join("hub/signing-key.old").exists(), "no copy of the old private key");
+        let statement = rotation_for(&key_file, now).expect("sent within 30 days");
+        let (o, n) = verify_rotation_at(&statement, now).unwrap();
+        assert!(c(&pin, "t", "hub", Some(&new), 2, none()).unwrap_err().contains("no statement from that key"));
+        let rot = Rules { rotation: Some((&o, &n)), ..Default::default() };
+        let change = c(&pin, "t", "hub", Some(&new), 2, rot).unwrap().unwrap();
         assert_eq!((change.was.as_deref(), change.now.as_str()), (Some(old.as_str()), new.as_str()));
-        // The old key is refused now, even with a stale `key:` still naming it; a statement from it moves nothing.
-        assert!(c(&pin, "t", Some("hub"), None, Some(&old), 3).is_err());
-        let e = check(&pin, "t", Some("hub"), None, Some(&old), 3, Some(&old), None).unwrap_err();
-        assert!(e.contains("moved away from"), "{e}");
+        // The old key is refused now, even with a stale `key:` naming it.
+        assert!(c(&pin, "t", "hub", Some(&old), 3, none()).is_err());
+        assert!(c(&pin, "t", "hub", Some(&old), 3, key(&old)).unwrap_err().contains("moved away from"));
+        assert!(c(&pin, "t", "hub", Some(&new), 3, key(&old)).is_ok(), "a stale key: doesn't move the pin back");
+        // A statement for another new key, or one dated too long ago or ahead, isn't taken.
         let thief = BundleKey::load_or_create(&d.path().join("thief")).unwrap().id();
-        assert!(check(&pin, "t", Some("x"), None, Some(&thief), 3, None, Some((&old, &thief))).is_err());
-        // A statement for another new key, or a forged one, isn't taken.
-        assert!(check(&pin, "t", Some("x"), None, Some(&thief), 3, None, Some((&new, "ed25519:ELSE"))).is_err());
-        let forged = statement.replace(&new, &thief);
-        assert!(verify_rotation(&forged).is_err(), "a statement changed after signing doesn't verify");
-        // Only one rotation at a time; past 30 days the statement and the old key go.
-        assert!(rotate(&key_file, 3_000).unwrap_err().contains("still being rotated"));
-        assert!(crate::sign::rotation_for(&key_file, 1_000 + crate::sign::ROTATION_OVERLAP_MS).is_none());
-        assert!(rotate(&key_file, 1_000 + crate::sign::ROTATION_OVERLAP_MS).is_ok());
-        // Revoking makes a key with no statement: targets follow only their `key:`.
-        let (_, fresh) = crate::sign::revoke(&key_file).unwrap();
-        assert!(crate::sign::rotation_for(&key_file, 5_000).is_none());
-        assert!(c(&pin, "t", Some("hub"), None, Some(&fresh), 4).is_err());
-        assert!(check(&pin, "t", Some("hub"), None, Some(&fresh), 4, Some(&fresh), None).is_ok());
+        let fake = Rules { rotation: Some((&new, "ed25519:ELSE")), ..Default::default() };
+        assert!(c(&pin, "t", "x", Some(&thief), 4, fake).is_err());
+        assert!(verify_rotation_at(&statement, now + crate::sign::ROTATION_OVERLAP_MS).is_err(), "too old");
+        assert!(verify_rotation_at(&statement, now - 3_600_000).is_err(), "dated ahead of this clock");
+        assert!(verify_rotation_at(&statement.replace(&new, &thief), now).is_err(), "changed after signing");
+        // One rotation at a time; past 30 days the statement goes.
+        assert!(rotate(&key_file, now + 1).unwrap_err().contains("still being rotated"));
+        assert!(rotation_for(&key_file, now + crate::sign::ROTATION_OVERLAP_MS).is_none());
+    }
+
+    /// After `--revoke` and `key:` naming the new key, the stolen key is refused at once, signing or rotating (review
+    /// H2), and a version it sent far ahead doesn't hold back the new key's (M1).
+    #[test]
+    fn a_revoked_key_loses_everything_once_key_names_the_new_one() {
+        let d = tempfile::tempdir().unwrap();
+        let pin = d.path().join("sources.json");
+        let key_file = d.path().join("hub/signing-key");
+        let now = jiff::Timestamp::now().as_millisecond() as u64;
+        let stolen = BundleKey::load_or_create(&key_file).unwrap();
+        let k = stolen.id();
+        assert!(c(&pin, "t", "hub", Some(&k), now - 1000, key(&k)).is_ok());
+        // The thief sends a version as far ahead as it may, holding back the real hub's, and one further is refused.
+        assert!(c(&pin, "t", "thief", Some(&k), now + 5 * 60_000, none()).is_ok());
+        assert!(
+            c(&pin, "t", "thief", Some(&k), u64::MAX, none()).unwrap_err().contains("ahead of this machine's clock")
+        );
+        // The person revokes and names the new key here.
+        let (_, k3) = revoke(&key_file).unwrap();
+        let after = key(&k3);
+        assert!(c(&pin, "t", "thief", Some(&k), now + 6 * 60_000, after).unwrap_err().contains("moved away from"));
+        let t = BundleKey::load_or_create(&d.path().join("thief-next")).unwrap().id();
+        let replay = Rules { key: Some(&k3), rotation: Some((&k, &t)), ..Default::default() };
+        assert!(c(&pin, "t", "thief", Some(&t), now + 6 * 60_000, replay).is_err(), "a thief's statement after revoke");
+        // The new key's bundle, at the real clock, goes through: the mark was reset when the config moved the pin.
+        assert!(c(&pin, "t", "hub", Some(&k3), now, after).is_ok());
+        assert_eq!(pinned(&pin, "t").unwrap().as_deref(), Some(k3.as_str()));
+    }
+
+    /// The pin file fails closed (review M2): one that can't be parsed refuses, and isn't overwritten.
+    #[test]
+    fn a_corrupt_pin_file_refuses_and_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let pin = d.path().join("sources.json");
+        std::fs::write(&pin, "{ not json").unwrap();
+        assert!(c(&pin, "t", "hub", None, 1, none()).unwrap_err().contains("can't be parsed"));
+        assert!(pinned(&pin, "t").is_err());
+        assert_eq!(std::fs::read_to_string(&pin).unwrap(), "{ not json");
+    }
+
+    /// A bundle another one vouches for (the Codex bundle, by the tokens bundle's pin) is checked against that pin
+    /// in the same locked step: after the tokens rotate, the old key's Codex bundle is refused (review L3).
+    #[test]
+    fn a_vouched_bundle_follows_its_vouchers_pin() {
+        let d = tempfile::tempdir().unwrap();
+        let pin = d.path().join("sources.json");
+        let (k, k2) = ("ed25519:AAAA", "ed25519:BBBB");
+        let v = Rules { vouched_by: Some("tokens"), ..Default::default() };
+        assert!(c(&pin, "codex", "hub", Some(k), 1, v).unwrap_err().contains("none is trusted here yet"));
+        assert!(c(&pin, "tokens", "hub", Some(k), 1, key(k)).is_ok());
+        assert!(c(&pin, "codex", "hub", Some(k), 1, v).is_ok());
+        let rot = Rules { rotation: Some((k, k2)), ..Default::default() };
+        assert!(c(&pin, "tokens", "hub", Some(k2), 2, rot).is_ok());
+        assert!(c(&pin, "codex", "hub", Some(k), 2, v).unwrap_err().contains("another key"));
+        assert!(c(&pin, "codex", "hub", Some(k2), 2, v).is_ok());
+    }
+
+    /// A rotation a crash cut short is finished (the statement written) or dropped (none): never a half-made key.
+    #[test]
+    fn a_rotation_cut_short_is_finished_or_dropped() {
+        let d = tempfile::tempdir().unwrap();
+        let key_file = d.path().join("signing-key");
+        let first = BundleKey::load_or_create(&key_file).unwrap().id();
+        // A `.next` with no statement for it: dropped, the old key stays.
+        std::fs::write(d.path().join("signing-key.next"), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+        assert_eq!(BundleKey::load_or_create(&key_file).unwrap().id(), first);
+        assert!(!d.path().join("signing-key.next").exists());
     }
 
     #[test]
     fn unpin_starts_afresh_and_old_pin_files_still_read() {
         let d = tempfile::tempdir().unwrap();
         let pin = d.path().join("sources.json");
-        // A pin file from before versions were kept.
         std::fs::write(&pin, r#"{"claude-tokens": "ed25519:K"}"#).unwrap();
-        assert_eq!(
-            c(&pin, "claude-tokens", Some("server"), None, Some("ed25519:K"), 7),
-            Ok(None),
-            "no change, no report"
-        );
+        assert_eq!(c(&pin, "claude-tokens", "server", Some("ed25519:K"), 7, none()), Ok(None), "no change, no report");
         assert_eq!(list(&pin), [("claude-tokens".to_string(), "ed25519:K".to_string())]);
         assert_eq!(unpin(&pin, "claude-tokens").unwrap().as_deref(), Some("ed25519:K"));
         assert_eq!(unpin(&pin, "claude-tokens").unwrap(), None);
-        assert!(c(&pin, "claude-tokens", Some("new"), None, Some("ed25519:N"), 8).is_err(), "not trusted on sight");
-        assert!(check(&pin, "claude-tokens", Some("new"), None, Some("ed25519:N"), 8, Some("ed25519:N"), None).is_ok());
+        assert!(c(&pin, "claude-tokens", "new", Some("ed25519:N"), 8, none()).is_err(), "not trusted on sight");
+        assert!(c(&pin, "claude-tokens", "new", Some("ed25519:N"), 8, key("ed25519:N")).is_ok());
     }
 
     #[test]
     fn an_older_version_is_refused_even_after_forgetting() {
         let d = tempfile::tempdir().unwrap();
         let pin = d.path().join("sources.json");
-        assert!(c(&pin, "b", Some("hub"), None, None, 10).is_ok());
-        assert!(c(&pin, "b", Some("hub"), None, None, 10).is_ok(), "the same version again (after a forget)");
-        assert!(c(&pin, "b", Some("hub"), None, None, 9).unwrap_err().contains("older than version 10"));
-        assert!(c(&pin, "b", Some("hub"), Some("hub"), None, 9).is_err(), "with from: too");
+        assert!(c(&pin, "b", "hub", None, 10, none()).is_ok());
+        assert!(c(&pin, "b", "hub", None, 10, none()).is_ok(), "the same version again (after a forget)");
+        assert!(c(&pin, "b", "hub", None, 9, none()).unwrap_err().contains("older than version 10"));
+        let from_hub = Rules { from_node: Some("hub"), ..Default::default() };
+        assert!(c(&pin, "b", "hub", None, 9, from_hub).is_err(), "with from: too");
         unpin(&pin, "b").unwrap();
-        assert!(c(&pin, "b", Some("other"), None, None, 9).is_err(), "unpinning keeps the high-water mark");
+        assert!(c(&pin, "b", "other", None, 9, none()).is_err(), "unpinning keeps the high-water mark");
     }
 }
