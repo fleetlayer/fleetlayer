@@ -66,16 +66,46 @@ public struct Approval: Decodable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// The fleet an approver key decides for (sc-8761): the tenant's ID and name, and the issuer of its sign-in service
+/// (nil without one). A device saves it when it enrols, with its key, and binds every decision to that saved copy:
+/// a request the control plane says is from another fleet is refused, never signed.
+public struct ApproverFleet: Codable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var issuer: String?
+
+    public init(id: String, name: String, issuer: String?) {
+        (self.id, self.name, self.issuer) = (id, name, issuer)
+    }
+
+    /// The issuer as decision bytes carry it: without trailing `/`s, `-` for none.
+    public var issuerLine: String {
+        var i = (issuer ?? "").trimmingCharacters(in: .whitespaces)
+        while i.hasSuffix("/") { i.removeLast() }
+        return i.isEmpty ? "-" : i
+    }
+
+    /// The same fleet: the tenant and the sign-in service (the name is only shown).
+    public func isSame(as other: ApproverFleet) -> Bool { id == other.id && issuerLine == other.issuerLine }
+}
+
 /// `GET /v1/approvals/<id>`: the request and the control plane's plain line about it (made from `from`, `verb` and
 /// `to` alone).
 public struct ApprovalAnswer: Decodable, Equatable, Sendable {
     public var request: Approval
     public var line: String
+    /// The fleet the control plane says the request is in. Only compared with the device's own saved fleet, never
+    /// signed from.
+    public var fleet: ApproverFleet?
     /// Whether this person may decide it: only the fleet's admins do. Anyone else sees their own requests, read-only.
     public var mayDecide: Bool?
 
     /// Whether to offer Approve and Refuse (a control plane that doesn't say: yes, as before).
     public var decides: Bool { mayDecide ?? true }
+
+    public init(request: Approval, line: String, fleet: ApproverFleet? = nil, mayDecide: Bool? = nil) {
+        (self.request, self.line, self.fleet, self.mayDecide) = (request, line, fleet, mayDecide)
+    }
 }
 
 /// One row of `GET /v1/approvals`. Enough for a list; a decision is always made on `GET /v1/approvals/<id>`.
@@ -226,16 +256,35 @@ public enum ApproverBytes {
         Data("fleetlayer approver read v1\nkey \(key)\nrequest \(request)\nat \(at)\n".utf8)
     }
 
-    /// A decision on a request, from the fetched request alone. `sha256` is the platform's (the core has no
-    /// cryptography of its own); the detail is hashed here so no caller can sign a hash of something else.
+    /// A decision on a request, from the fetched request alone (v1, without the fleet). `sha256` is the platform's
+    /// (the core has no cryptography of its own); the detail is hashed here so no caller can sign a hash of something
+    /// else. The apps sign v2 ([`decision(_:approve:pairedWith:sha256:)`]); v1 stays for the shared test vector until
+    /// the verifiers drop it.
     public static func decision(_ request: Approval, approve: Bool, sha256: (Data) -> Data) -> Data {
+        lines(request, approve: approve, fleet: nil, sha256: sha256)
+    }
+
+    /// A decision bound to the fleet this device paired with (v2, sc-8761): `paired` is the device's own saved copy,
+    /// never the request's. Refused (no bytes, nothing to sign) when the control plane says the request is in another
+    /// fleet, or doesn't say.
+    public static func decision(_ fetched: ApprovalAnswer, approve: Bool, pairedWith paired: ApproverFleet, sha256: (Data) -> Data) throws(OtherFleet) -> Data {
+        guard let said = fetched.fleet, said.isSame(as: paired) else {
+            throw OtherFleet(paired: paired, said: fetched.fleet)
+        }
+        return lines(fetched.request, approve: approve, fleet: paired, sha256: sha256)
+    }
+
+    private static func lines(_ request: Approval, approve: Bool, fleet: ApproverFleet?, sha256: (Data) -> Data) -> Data {
         let detail = request.detail.map { sha256(Data($0.utf8)).map { hex($0) }.joined() } ?? "-"
-        let lines: [(String, String)] = [
-            ("id", request.id), ("decision", approve ? "approve" : "refuse"), ("from", request.from), ("verb", request.verb),
+        var lines: [(String, String)] = [("id", request.id)]
+        if let fleet { lines += [("tenant", fleet.id), ("issuer", fleet.issuerLine)] }
+        lines += [
+            ("decision", approve ? "approve" : "refuse"), ("from", request.from), ("verb", request.verb),
             ("to", request.to), ("detail-sha256", detail), ("hold-ms", String(request.holdMs)),
             ("created-at", String(request.createdAt)),
         ]
-        return Data(("fleetlayer approval decision v1\n" + lines.map { "\($0) \($1.utf8.count):\($1)\n" }.joined()).utf8)
+        let header = fleet == nil ? "fleetlayer approval decision v1\n" : "fleetlayer approval decision v2\n"
+        return Data((header + lines.map { "\($0) \($1.utf8.count):\($1)\n" }.joined()).utf8)
     }
 
     /// A public key's fingerprint as the person compares it: the first 32 hex digits (128 bits) of its SHA-256, in fours.
@@ -312,10 +361,26 @@ extension APIRequest {
     }
 }
 
+/// A request the control plane says is in another fleet than the one this device paired with (or doesn't say which):
+/// nothing is signed.
+public struct OtherFleet: Error, Equatable, Sendable, CustomStringConvertible {
+    public var paired: ApproverFleet
+    public var said: ApproverFleet?
+
+    public var description: String {
+        guard let said else {
+            return "Fleetlayer didn't say which fleet this request is in, so it isn't signed. Update Fleetlayer on the server."
+        }
+        return "This request is in \(said.name), but this device approves for \(paired.name) only, so it isn't signed."
+    }
+}
+
 /// `POST /v1/approver_keys`: the key waits until its person approves request `request` with their passkey.
 public struct EnrolledApprover: Decodable, Equatable, Sendable {
     public var id: String
     public var request: String
+    /// The fleet the key decides for: save it with the key (it's what every decision is bound to).
+    public var fleet: ApproverFleet?
     public var signFingerprint: String?
     public var readFingerprint: String?
     public var message: String?
@@ -331,7 +396,10 @@ public enum Decided: Equatable, Sendable {
 }
 
 private struct ApprovalsAnswer: Decodable { var approvals: [ListedApproval] }
-private struct ApproverKeysAnswer: Decodable { var keys: [ApproverKey] }
+private struct ApproverKeysAnswer: Decodable {
+    var keys: [ApproverKey]
+    var fleet: ApproverFleet?
+}
 private struct DecidedAnswer: Decodable {
     var vouched: Bool?
     var waiting: String?
@@ -367,6 +435,12 @@ extension Client {
     /// The tenant's approver keys, oldest first.
     public func approverKeys() async throws(APIError) -> [ApproverKey] {
         try await get(ApproverKeysAnswer.self, .approverKeys).keys
+    }
+
+    /// The fleet this control plane's approver keys decide for: what a device enrolled before sc-8761 saves once, as
+    /// its pairing's fleet (a key enrolled since has it from its enrolment).
+    public func approverFleet() async throws(APIError) -> ApproverFleet? {
+        try await get(ApproverKeysAnswer.self, .approverKeys).fleet
     }
 
     public func enrolApprover(name: String, signKey: Data, readKey: Data) async throws(APIError) -> EnrolledApprover {

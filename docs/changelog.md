@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **An approval names its fleet.** What the phone and Mac apps sign to decide a request now includes the fleet's tenant
+  and its sign-in service (v2), from what the device saved when you set it up, and the app shows the fleet's name and
+  refuses a request from another fleet. A device set up earlier saves its fleet the next time it connects. The
+  control plane and the sign-in service accept both versions until every app signs v2. ([Approvals](approvals.md))
 - **Bare addresses in pages are links.** A plain `https://…` or `www.…` in a page or its chat becomes a link, as on
   GitHub, leaving out the full stop or bracket after it; addresses in code stay text. ([Pages](plugins/pages.md))
 - **A waiter that dies leaves the line; a build that fails releases its slot.** A request in line whose process is

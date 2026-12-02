@@ -30,7 +30,7 @@ case "--approval":
     guard let paired = Paired.load(), paired.active, let key = paired.key, let base = paired.base else {
         stop("not set up: open Fleetlayer Approve", 4)
     }
-    let approver = Approver(Client(URLSessionTransport(base: base, token: paired.token)), keyID: key)
+    let approver = Approver(Client(URLSessionTransport(base: base, token: paired.token)), keyID: key, fleet: paired.fleet)
     Prompt.run(ApprovalModel(id: arguments[1], approver: approver, host: base.host ?? ""))
 case nil:
     // Opened by hand: set this Mac up, or show how it's set up.

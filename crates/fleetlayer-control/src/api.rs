@@ -1325,7 +1325,8 @@ pub async fn get_approval(
     }
     // The plain-words line is built from the signed fields alone, so it can't say more than they do.
     let line = fleetlayer_protocol::plain::ask_line(&r.from, &r.verb, &r.to);
-    Ok(Json(json!({"request": r, "line": line, "mayDecide": view.decides()})))
+    let fleet = approver_fleet(&app).await;
+    Ok(Json(json!({"request": r, "line": line, "mayDecide": view.decides(), "fleet": fleet})))
 }
 
 /// What a request reads of approvals, role windows and approver keys (sc-8671).
@@ -1406,7 +1407,10 @@ pub async fn post_approver_key(
     let e = crate::approvers::enroll(&app, DEFAULT_TENANT, &who, &node, &d.handle, &b.name, &b.sign_key, &b.read_key)
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(serde_json::to_value(e).map_err(|e| internal(e.into()))?))
+    let mut v = serde_json::to_value(e).map_err(|e| internal(e.into()))?;
+    // The fleet the device saves beside its key: what it binds every decision to, and checks requests against.
+    v["fleet"] = approver_fleet(&app).await;
+    Ok(Json(v))
 }
 
 /// `GET /v1/approver_keys`: the tenant's approver keys (admin, approve or delegate token, or an admin's device token).
@@ -1418,7 +1422,7 @@ pub async fn get_approver_keys(State(app): State<Arc<App>>, headers: HeaderMap) 
         let handle = who.strip_prefix("person:").unwrap_or_default();
         keys.retain(|k| k["handle"] == handle);
     }
-    Ok(Json(json!({"keys": keys})))
+    Ok(Json(json!({"keys": keys, "fleet": approver_fleet(&app).await})))
 }
 
 /// `DELETE /v1/approver_keys/<id>`: remove a key for good (anyone who may decide requests).
@@ -1768,6 +1772,26 @@ static OTHER_NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new(
 /// The sign-in service's address from `control.yaml` (`signin`), set once at start.
 pub fn signin_is(address: Option<String>) {
     let _ = SIGNIN.set(address);
+}
+
+/// The sign-in service's issuer as approval decisions carry it (v2, sc-8761): `signin` without a trailing `/`.
+pub fn signin_issuer() -> Option<String> {
+    SIGNIN
+        .get()
+        .and_then(|s| s.as_deref())
+        .map(|s| fleetlayer_secrets::workload::issuer_line(Some(s)))
+        .filter(|s| s != "-")
+}
+
+/// The fleet an approver device decides for, which it saves when it enrols and checks on every request it signs
+/// (sc-8761): `{id, name, issuer}`, where `issuer` is the sign-in service's (null without one).
+async fn approver_fleet(app: &App) -> Value {
+    let name = crate::people::tenants(&app.db)
+        .await
+        .ok()
+        .and_then(|ts| ts.into_iter().find(|t| t.id == DEFAULT_TENANT).map(|t| t.name))
+        .unwrap_or_else(|| DEFAULT_TENANT.to_string());
+    json!({"id": DEFAULT_TENANT, "name": name, "issuer": signin_issuer()})
 }
 
 /// The dashboard's address from `control.yaml` (`dashboard`), set once at start.
@@ -2899,6 +2923,7 @@ mod tests {
         // Reads: the read key, for that request, at about now.
         let Json(v) = get_approval(State(app.clone()), read_h("ap_tool"), path("ap_tool")).await.unwrap();
         assert_eq!(v["request"]["to"], "tool:1password/reveal/ab@secrets#h1");
+        assert_eq!(v["fleet"]["id"], DEFAULT_TENANT, "the fleet a device checks against its pairing");
         assert!(get_approval(State(app.clone()), read_h("ap_other"), path("ap_tool")).await.is_err(), "another ID");
         let stale = signed(&read, &crate::approvers::read_bytes(&key, "ap_tool", now - 600_000), Some(now - 600_000));
         assert!(get_approval(State(app.clone()), stale, path("ap_tool")).await.is_err(), "an old read");
@@ -2912,7 +2937,18 @@ mod tests {
             let err = post_approval(State(app.clone()), h, path("ap_tool"), body(true)).await.unwrap_err();
             assert_eq!(err.0, StatusCode::FORBIDDEN, "{}", err.1);
         }
-        let h = signed(&sign, &crate::approvers::decision_bytes(&r, true).unwrap(), None);
+        // v2 (sc-8761): bound to the fleet. Signed for another tenant, or another install's sign-in service, it
+        // decides nothing here; for this one it does (the apps sign v2; v1, below for enrolments, still counts).
+        let issuer = signin_issuer();
+        for (tenant, iss) in [("other", issuer.as_deref()), (DEFAULT_TENANT, Some("https://elsewhere.example"))] {
+            let v2 = crate::approvers::decision_bytes_v2(tenant, iss, &r, true).unwrap();
+            let err = post_approval(State(app.clone()), signed(&sign, &v2, None), path("ap_tool"), body(true))
+                .await
+                .unwrap_err();
+            assert_eq!(err.0, StatusCode::FORBIDDEN, "{tenant}: {}", err.1);
+        }
+        let v2 = crate::approvers::decision_bytes_v2(DEFAULT_TENANT, issuer.as_deref(), &r, true).unwrap();
+        let h = signed(&sign, &v2, None);
         let err = post_approval(State(app.clone()), h.clone(), path("ap_tool"), body(true)).await.unwrap_err();
         assert!(err.1.contains("less than ten minutes ago"), "cooling off: {}", err.1);
         sqlx::query("UPDATE approver_keys SET usable_at = 0 WHERE id = ?").bind(&key).execute(db).await.unwrap();

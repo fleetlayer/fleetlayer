@@ -2271,17 +2271,27 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     let ask = test_ask();
     let pkey = PKey::from_ec_key(device).unwrap();
     let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    // The phone and Mac apps sign v2, bound to the fleet they paired with (sc-8761): this service's issuer and the
+    // key's tenant. The old request stays v1, which is still accepted until the follow-up drops it.
+    let issuer = app.settings.issuer.clone();
     let sign = |id: &str, created: i64| {
-        let msg = wl::decision_bytes(
-            id,
-            true,
-            "-@agents",
-            "read",
-            &ask.target("t_acme", "agents"),
-            Some(&ask.detail("t_acme", "agents")),
-            0,
-            created,
-        )
+        let (target, detail) = (ask.target("t_acme", "agents"), ask.detail("t_acme", "agents"));
+        let msg = if id == "ap_ask_old" {
+            wl::decision_bytes(id, true, "-@agents", "read", &target, Some(&detail), 0, created)
+        } else {
+            wl::decision_bytes_v2(
+                "t_acme",
+                Some(&issuer),
+                id,
+                true,
+                "-@agents",
+                "read",
+                &target,
+                Some(&detail),
+                0,
+                created,
+            )
+        }
         .unwrap();
         let mut signer = Signer::new(MessageDigest::sha256(), &pkey).unwrap();
         signer.update(&msg).unwrap();

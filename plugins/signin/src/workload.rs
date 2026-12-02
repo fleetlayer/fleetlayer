@@ -909,19 +909,25 @@ async fn check_approval(app: &App, w: &Workload, pin: &Pinned, a: &wl::Approved)
         (Some(key), Some(sig)) if !key.is_empty() => {
             let pinned = w.approvers.lock().await.get(key).cloned();
             pinned.filter(|p| p.tenant == pin.tenant).filter(|p| {
-                let msg = wl::decision_bytes(
+                let hold = view["holdMs"].as_i64().unwrap_or(0);
+                // v2 binds the key's own fleet and this service's issuer (sc-8761); v1 until the apps that sign it
+                // are gone.
+                let v2 = wl::decision_bytes_v2(
+                    &p.tenant,
+                    Some(&app.settings.issuer),
                     &a.id,
                     true,
                     &from,
                     "read",
                     &target,
                     Some(&detail),
-                    view["holdMs"].as_i64().unwrap_or(0),
+                    hold,
                     created,
                 );
+                let v1 = wl::decision_bytes(&a.id, true, &from, "read", &target, Some(&detail), hold, created);
                 let b64 = |x: &str| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, x).ok();
-                match (msg, b64(&p.sign_key), b64(sig)) {
-                    (Some(m), Some(k), Some(sg)) => p256_verify(&k, &m, &sg),
+                match (b64(&p.sign_key), b64(sig)) {
+                    (Some(k), Some(sg)) => [v2, v1].into_iter().flatten().any(|m| p256_verify(&k, &m, &sg)),
                     _ => false,
                 }
             })

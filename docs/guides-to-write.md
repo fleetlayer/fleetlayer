@@ -1842,3 +1842,8 @@ managers, machines that sleep.
   through `fleetlayer lease run` and ends when the status appears, so its exit, however it happens, frees the slot.
   The same failure came from a Rust compile inside `docker build` (BuildKit), which has no memory cap: build in a
   capped `docker run` container and wrap the binary in the image afterwards. Lives in the shared build machines guide.
+- **A signature should say which fleet it's for, from the signer's own record.** Approver devices signed a request's
+  ID, asker, target and detail, but not the fleet, so one key enrolled in two fleets could have its signature replayed
+  across them by a control plane that minted a matching request. Adding the tenant to the signed bytes isn't enough if
+  the device copies it from the request: it must come from what the device saved when it paired, with the request's
+  claim only compared. Keys paired before that save it once on first use. Lives in docs/approvals.md.

@@ -57,6 +57,67 @@ private func counted(_ data: Data) -> Data { Data([UInt8(data.count), data.first
                 == "fleetlayer approval decision v1\nid 8:ap_test1\ndecision 7:approve\nfrom 12:infra é@mac\nverb 4:call\nto 37:tool:1password/reveal/abc@secrets#def\ndetail-sha256 64:\(digest)\nhold-ms 1:0\ncreated-at 13:1796000000000\n")
     }
 
+    /// v2 (sc-8761): the shared vector the control plane's test asserts too, bound to the fleet the device paired with.
+    @Test func v2BytesMatchTheSharedVectorFromThePairingsFleet() throws {
+        let detail = #"{"why":"déploy the infra"}"#
+        let shared = Approval(
+            id: "ap_test1", from: "infra é@mac", verb: "call", to: "tool:1password/reveal/abc@secrets#def", detail: detail,
+            holdMs: 0, createdAt: 1_796_000_000_000, status: "pending")
+        let digest = "e43d6f66cc5796f4581b5c9b7ee754f17fa715ff0bee2f5d1e9ca1bdfe9364f3"
+        let sha: (Data) -> Data = { _ in
+            Data(stride(from: 0, to: 64, by: 2).map { at in
+                UInt8(digest[digest.index(digest.startIndex, offsetBy: at)..<digest.index(digest.startIndex, offsetBy: at + 2)], radix: 16)!
+            })
+        }
+        let paired = ApproverFleet(id: "default", name: "Home", issuer: "https://signin.example.com/")
+        // The control plane's word on the fleet only has to agree; the bytes come from the pairing (its issuer without
+        // the trailing slash, its own name never signed).
+        let said = ApproverFleet(id: "default", name: "Renamed", issuer: "https://signin.example.com")
+        let fetched = ApprovalAnswer(request: shared, line: "", fleet: said)
+        let bytes = try ApproverBytes.decision(fetched, approve: true, pairedWith: paired, sha256: sha)
+        #expect(
+            String(decoding: bytes, as: UTF8.self)
+                == "fleetlayer approval decision v2\nid 8:ap_test1\ntenant 7:default\nissuer 26:https://signin.example.com\ndecision 7:approve\nfrom 12:infra é@mac\nverb 4:call\nto 37:tool:1password/reveal/abc@secrets#def\ndetail-sha256 64:\(digest)\nhold-ms 1:0\ncreated-at 13:1796000000000\n")
+        // No sign-in service: "-".
+        let bare = ApproverFleet(id: "default", name: "Home", issuer: nil)
+        let none = try ApproverBytes.decision(ApprovalAnswer(request: shared, line: "", fleet: bare), approve: true, pairedWith: bare, sha256: sha)
+        #expect(String(decoding: none, as: UTF8.self).contains("\nissuer 1:-\n"))
+    }
+
+    /// A request the control plane says is in another fleet (another tenant, another install's sign-in service), or
+    /// that doesn't say, is refused: nothing to sign.
+    @Test func aRequestFromAnotherFleetIsNeverSigned() {
+        let paired = ApproverFleet(id: "default", name: "Home", issuer: "https://signin.example.com")
+        for said in [
+            ApproverFleet(id: "t_other", name: "Home", issuer: "https://signin.example.com"),
+            ApproverFleet(id: "default", name: "Home", issuer: "https://signin.elsewhere.example"),
+            ApproverFleet(id: "default", name: "Home", issuer: nil),
+            nil,
+        ] {
+            let fetched = ApprovalAnswer(request: request, line: "", fleet: said)
+            #expect(throws: OtherFleet.self) {
+                try ApproverBytes.decision(fetched, approve: true, pairedWith: paired, sha256: counted)
+            }
+            #expect(throws: OtherFleet.self) {
+                try ApproverBytes.decision(fetched, approve: false, pairedWith: paired, sha256: counted)
+            }
+        }
+        let other = OtherFleet(paired: paired, said: ApproverFleet(id: "t_other", name: "Acme", issuer: nil))
+        #expect(other.description.contains("Acme") && other.description.contains("Home"))
+    }
+
+    @Test func theFleetComesWithTheRequestAndTheEnrolment() throws {
+        let answer = try JSONDecoder().decode(ApprovalAnswer.self, from: Data("""
+            {"request": {"id": "ap_1", "from": "a@b", "verb": "call", "to": "tool:x@b", "holdMs": 0, "createdAt": 1,
+             "status": "pending"}, "line": "x", "fleet": {"id": "default", "name": "Home", "issuer": null}}
+            """.utf8))
+        #expect(answer.fleet == ApproverFleet(id: "default", name: "Home", issuer: nil))
+        let enrolled = try JSONDecoder().decode(EnrolledApprover.self, from: Data("""
+            {"id": "apk_1", "request": "ap_2", "fleet": {"id": "default", "name": "Home", "issuer": "https://s.example"}}
+            """.utf8))
+        #expect(enrolled.fleet?.issuerLine == "https://s.example")
+    }
+
     @Test func aReadSignsItsKeyItsRequestAndTheTime() {
         #expect(
             String(decoding: ApproverBytes.read(key: "apk_9", request: "*", at: 1_795_000_000_123), as: UTF8.self)

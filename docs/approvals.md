@@ -51,9 +51,11 @@ always ask (a 1Password reveal), it covers exactly the same call: the same refer
 Your Mac and your phone each hold an **approver key**: a key made in the device's Secure Enclave that never leaves it
 and works only after your fingerprint or face.
 
-When you approve, the device signs that one request: its ID, who asked, what for, the exact text you were shown, and
-how long it holds. The control plane checks the signature against the request as it stored it. A signature made for
-anything else doesn't count: another request, another hold, or text changed on the way.
+When you approve, the device signs that one request: its ID, the fleet, who asked, what for, the exact text you were
+shown, and how long it holds. The control plane checks the signature against the request as it stored it. A signature
+made for anything else doesn't count: another request, another hold, text changed on the way, or another fleet. The
+device saves its fleet when you set it up, shows the fleet's name above each request, and refuses a request the
+control plane says is in a different one.
 
 Four things make the prompt trustworthy even with agents running as you on the same Mac:
 
@@ -202,8 +204,10 @@ A decision is signed by the sign key, which needs a fingerprint. A refusal may u
 line per field, each the field's name, the value's length in bytes, a colon and the value:
 
 ```
-fleetlayer approval decision v1
+fleetlayer approval decision v2
 id <len>:<id>
+tenant <len>:<the tenant's ID>
+issuer <len>:<the sign-in service's issuer, without a trailing /, or - when there's none>
 decision <len>:approve or refuse
 from <len>:<from>
 verb <len>:<verb>
@@ -213,9 +217,19 @@ hold-ms <len>:<holdMs>
 created-at <len>:<createdAt>
 ```
 
+The tenant and issuer bind a decision to one fleet of one install, so a key enrolled in two fleets can't have a
+signature from one used in the other. The device takes them from its own saved copy, never from the request: the
+enrolment's answer (`POST /v1/approver_keys`) carries `fleet: {id, name, issuer}`, which the app saves with the key,
+and `GET /v1/approvals/<id>` carries the same `fleet`, which the app only compares with its copy. A mismatch, or no
+`fleet` at all, is refused before anything is signed. A key enrolled before v2 saves its fleet once from `GET
+/v1/approver_keys` (also `fleet`), the next time its app reaches the control plane. The control plane and the
+sign-in service still accept v1 (the same lines without `tenant` and `issuer`, headed `v1`) until the apps that
+signed it are gone.
+
 A decision takes no `for`: it holds for what the request asked. `404` means someone answered first. `403` means the
 signature doesn't match the request as it stands, or the key isn't active. The control plane's tests hold a worked
-example (`approvers.rs`, `canonical_bytes_match_the_shared_test_vector`).
+example of both versions (`approvers.rs`, `canonical_bytes_match_the_shared_test_vector`), and the apps' tests check
+the same vector (`ApprovalTests`, `VectorTests`).
 
 Enrolling (`POST /v1/approver_keys` with the device's own token) files an `enroll` request on
 `approver:<handle>/<key ID>`. It's approved one way only:

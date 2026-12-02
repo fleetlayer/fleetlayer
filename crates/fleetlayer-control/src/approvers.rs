@@ -124,6 +124,23 @@ pub fn decision_bytes(r: &Request, approve: bool) -> Option<Vec<u8>> {
     )
 }
 
+/// [`decision_bytes`] bound to the fleet (v2, sc-8761): the tenant and the sign-in service's issuer, which the device
+/// takes from its own pairing record.
+pub fn decision_bytes_v2(tenant: &str, issuer: Option<&str>, r: &Request, approve: bool) -> Option<Vec<u8>> {
+    fleetlayer_secrets::workload::decision_bytes_v2(
+        tenant,
+        issuer,
+        &r.id,
+        approve,
+        &r.from,
+        &r.verb,
+        &r.to,
+        r.detail.as_deref(),
+        r.hold_ms,
+        r.created_at,
+    )
+}
+
 /// The bytes a device signs to read request `id` at `at` (milliseconds).
 pub fn read_bytes(key: &str, id: &str, at: i64) -> Vec<u8> {
     format!("fleetlayer approver read v1\nkey {key}\nrequest {id}\nat {at}\n").into_bytes()
@@ -543,9 +560,19 @@ pub async fn check_decision(
             "approver key {key_id} was enrolled less than ten minutes ago: it approves from then on (refusing works now)"
         ));
     }
-    let msg = decision_bytes(r, approve).ok_or("this request can't be signed")?;
+    // v2 binds the fleet (this tenant, this install's sign-in issuer); v1 is accepted until the apps that sign it are
+    // gone (sc-8761's follow-up drops it).
+    let issuer = crate::api::signin_issuer();
+    let v2 = decision_bytes_v2(tenant, issuer.as_deref(), r, approve);
+    let v1 = decision_bytes(r, approve);
+    if v1.is_none() && v2.is_none() {
+        return Err("this request can't be signed".into());
+    }
     let sig = signature(headers)?;
-    let ok = verify(&k.sign_key, &msg, &sig) || (!approve && verify(&k.read_key, &msg, &sig));
+    let ok = [v2, v1]
+        .into_iter()
+        .flatten()
+        .any(|msg| verify(&k.sign_key, &msg, &sig) || (!approve && verify(&k.read_key, &msg, &sig)));
     if !ok {
         return Err(format!(
             "approver key {key_id}'s signature doesn't match request {} as it stands: it was signed for another \
@@ -615,6 +642,28 @@ mod tests {
             status: "pending".into(),
             detail_by: None,
         };
+        // v2 (sc-8761), the same request in tenant `default` of an install whose sign-in service is
+        // https://signin.example.com: the vector the phone and Mac apps check too (ApprovalTests, VectorTests).
+        let v2 = decision_bytes_v2("default", Some("https://signin.example.com/"), &r, true).unwrap();
+        assert_eq!(
+            String::from_utf8(v2.clone()).unwrap(),
+            "fleetlayer approval decision v2\nid 8:ap_test1\ntenant 7:default\nissuer 26:https://signin.example.com\n\
+             decision 7:approve\nfrom 12:infra é@mac\nverb 4:call\nto 37:tool:1password/reveal/abc@secrets#def\n\
+             detail-sha256 64:e43d6f66cc5796f4581b5c9b7ee754f17fa715ff0bee2f5d1e9ca1bdfe9364f3\nhold-ms 1:0\n\
+             created-at 13:1796000000000\n"
+        );
+        assert_eq!(
+            hex::encode(sha2::Sha256::digest(&v2)),
+            "db7f50feaf9ac49cfae745dca5fa63e92ea8bbd19ca42caaa7843a8c13018f25"
+        );
+        let none = decision_bytes_v2("default", None, &r, true).unwrap();
+        assert!(String::from_utf8(none).unwrap().contains("\nissuer 1:-\n"), "no sign-in service: -");
+        assert_ne!(v2, decision_bytes_v2("other", Some("https://signin.example.com"), &r, true).unwrap(), "the tenant");
+        assert_ne!(
+            v2,
+            decision_bytes_v2("default", Some("https://other.example.com"), &r, true).unwrap(),
+            "the issuer"
+        );
         let b = decision_bytes(&r, true).unwrap();
         assert_eq!(
             String::from_utf8(b.clone()).unwrap(),

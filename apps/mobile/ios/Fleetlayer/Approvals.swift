@@ -16,6 +16,9 @@ struct Enrolment: Codable, Equatable {
     var readFingerprint: String
     /// When the keys were handed over: unconfirmed, they lapse 15 minutes later.
     var at: Date?
+    /// The fleet the key approves for, saved when it enrolled (sc-8761): every decision is bound to it, and a request
+    /// in another fleet is refused. Nil for a key enrolled before that, until the app saves it once.
+    var fleet: ApproverFleet?
 }
 
 /// What agents are waiting on a person for, in the fleet being shown, and this phone's part in answering.
@@ -67,7 +70,7 @@ struct Enrolment: Codable, Equatable {
     }
 
     var approver: Approver<Network>? {
-        enrolment.map { Approver(client, keys: keys, keyID: $0.key) }
+        enrolment.map { Approver(client, keys: keys, keyID: $0.key, fleet: $0.fleet) }
     }
 
     func stop() {
@@ -91,8 +94,11 @@ struct Enrolment: Codable, Equatable {
             let found = try await approver.pending()
             guard !Task.isCancelled else { return }
             if found != pending { pending = found }
-            if !enrolled.active {
+            if !enrolled.active || enrolled.fleet == nil {
                 enrolled.active = true
+                // A key enrolled before decisions named their fleet: save it once, from this fleet's control plane;
+                // from then on it's this record's, not the request's.
+                if enrolled.fleet == nil { enrolled.fleet = try? await client.approverFleet() }
                 enrolment = enrolled
                 Files.save(enrolled, "approver", scope: scope)
             }
@@ -149,7 +155,7 @@ struct Enrolment: Codable, Equatable {
         let enrolled = Enrolment(
             key: answer.id, request: answer.request, active: false,
             signFingerprint: ApproverBytes.fingerprint(of: made.sign, sha256: sha256),
-            readFingerprint: ApproverBytes.fingerprint(of: made.read, sha256: sha256), at: Date())
+            readFingerprint: ApproverBytes.fingerprint(of: made.read, sha256: sha256), at: Date(), fleet: answer.fleet)
         enrolment = enrolled
         Files.save(enrolled, "approver", scope: scope)
         follow()
@@ -225,6 +231,10 @@ struct ApprovalView: View {
     var body: some View {
         ScrollView {
             if let shown {
+                if let fleet = model.approvals?.enrolment?.fleet {
+                    Label(fleet.name, systemImage: "building.2").font(.footnote).foregroundStyle(.secondary)
+                        .padding(.horizontal, Measure.side).frame(maxWidth: .infinity, alignment: .leading)
+                }
                 ApprovalContent(shown).padding(Measure.side).frame(maxWidth: .infinity, alignment: .leading)
             } else if problem == nil {
                 ProgressView().padding(.top, 60)
@@ -298,6 +308,10 @@ struct ApprovalView: View {
             gone()
         } catch ApproverKeyError.cancelled {
             return
+        } catch let other as OtherFleet {
+            problem = other.description
+        } catch let none as NoFleet {
+            problem = none.description
         } catch ApproverKeyError.missing {
             problem = "This phone's key is gone. Set it up again in Settings."
         } catch APIError.refused(let why) {

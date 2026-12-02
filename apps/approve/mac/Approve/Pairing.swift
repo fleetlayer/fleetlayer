@@ -27,6 +27,9 @@ struct Paired: Codable, Equatable {
     var active = false
     var signFingerprint: String?
     var readFingerprint: String?
+    /// The fleet the key approves for, saved when it enrolled (sc-8761): every decision is bound to it, and a request in
+    /// another fleet is refused. Nil for a key enrolled before that, until the app saves it once.
+    var fleet: ApproverFleet?
 
     var base: URL? { Pairing.url(server) }
 
@@ -254,6 +257,7 @@ enum Pairing {
             let answer = try await client.enrolApprover(name: Host.current().localizedName ?? "Mac", signKey: made.sign, readKey: made.read)
             guard Approval.isID(answer.id), Approval.isID(answer.request) else { throw APIError.unreadable }
             (mac.key, mac.request, mac.enrolledAt, mac.active) = (answer.id, answer.request, Date(), false)
+            mac.fleet = answer.fleet
             mac.signFingerprint = ApproverBytes.fingerprint(of: made.sign, sha256: sha256)
             mac.readFingerprint = ApproverBytes.fingerprint(of: made.read, sha256: sha256)
             try mac.save()
@@ -287,10 +291,13 @@ enum Pairing {
         while !Task.isCancelled {
             if let mac = paired, let key = mac.key, let client = client(mac) {
                 do {
-                    _ = try await Approver(client, keys: keys, keyID: key).pending()
-                    if paired == mac, !mac.active {
+                    _ = try await Approver(client, keys: keys, keyID: key, fleet: mac.fleet).pending()
+                    if paired == mac, !mac.active || mac.fleet == nil {
                         var active = mac
                         active.active = true
+                        // A key enrolled before decisions named their fleet: save it once, from the control plane
+                        // this Mac paired with; from then on it's this record's, not the request's.
+                        if active.fleet == nil { active.fleet = try? await client.approverFleet() }
                         if (try? active.save()) != nil { paired = active }
                     }
                 } catch APIError.refused(let why) where paired == mac {

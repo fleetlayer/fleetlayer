@@ -10,7 +10,9 @@ import SwiftUI
 @MainActor @Observable final class ApprovalModel {
     let id: String
     let host: String
-    private let approver: Approver<URLSessionTransport>
+    private var approver: Approver<URLSessionTransport>
+    /// The fleet this Mac approves for, as it saved it (shown above the request).
+    var fleetName: String? { approver.fleet?.name }
     /// The request as the control plane holds it: the only thing the window draws and the only thing a decision signs.
     private(set) var shown: ApprovalAnswer?
     private(set) var problem: String?
@@ -37,6 +39,14 @@ import SwiftUI
 
     private func read() async {
         do {
+            // A key enrolled before decisions named their fleet: save it once (then it's the pairing's, not the
+            // request's).
+            if approver.fleet == nil, var paired = Paired.load(), paired.fleet == nil,
+                let fleet = try? await approver.client.approverFleet()
+            {
+                paired.fleet = fleet
+                if (try? paired.save()) != nil { approver.fleet = fleet }
+            }
             let answer = try await approver.fetch(id)
             guard answer.request.id == id else { exit(5) }
             guard answer.request.isPending else { exit(3) }
@@ -92,6 +102,10 @@ import SwiftUI
             }
         } catch ApproverKeyError.cancelled {
             return
+        } catch let other as OtherFleet {
+            problem = other.description
+        } catch let none as NoFleet {
+            problem = none.description
         } catch ApproverKeyError.missing {
             problem = "This Mac's key is gone. Open Fleetlayer Approve to set it up again."
         } catch APIError.refused(let why) {
@@ -120,6 +134,9 @@ struct ApprovalWindow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let shown = model.shown {
+                if let fleet = model.fleetName {
+                    Label(fleet, systemImage: "building.2").font(.callout).foregroundStyle(.secondary)
+                }
                 ScrollView { ApprovalContent(shown).frame(maxWidth: .infinity, alignment: .leading) }
                     .frame(maxHeight: 360)
                     .fixedSize(horizontal: false, vertical: true)
