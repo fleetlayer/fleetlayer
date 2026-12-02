@@ -233,18 +233,24 @@ struct ApprovalView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 10) {
                 if let problem { Text(problem).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center) }
-                HStack(spacing: 12) {
-                    Button("Refuse", role: .cancel) { Task { await decide(false) } }
-                        .buttonStyle(.bordered)
-                    Button {
-                        Task { await decide(true) }
-                    } label: {
-                        Label("Approve", systemImage: "faceid").frame(maxWidth: .infinity)
+                if let shown, !shown.decides {
+                    // Their own request, which only the fleet's admins decide.
+                    Text("An admin of your fleet decides this request.")
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                } else {
+                    HStack(spacing: 12) {
+                        Button("Refuse", role: .cancel) { Task { await decide(false) } }
+                            .buttonStyle(.bordered)
+                        Button {
+                            Task { await decide(true) }
+                        } label: {
+                            Label("Approve", systemImage: "faceid").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(shown == nil || busy)
                 }
-                .controlSize(.large)
-                .disabled(shown == nil || busy)
             }
             .padding(.horizontal, Measure.side)
             .padding(.vertical, 10)

@@ -17,6 +17,11 @@ You answer in whichever place you see it first:
 
 The first answer wins, and the others close. Every request and every answer goes into the audit log.
 
+Only the fleet's admins decide requests. Everyone else sees their own, read-only, in the app and the dashboard: requests
+about them, and requests from the agents and machines they may read (what those agents ask shows nothing their
+sessions don't). The same goes for role windows (the ones whose `asked_by` names them) and approving devices (their
+own).
+
 Some requests take more than a click: an 'ask each time' secret, or any call a tool always asks about. Only your own
 Touch ID or Face ID approves those, or your passkey on that very request. A button in the dashboard, an approve
 token or the admin token never does, so an agent that can reach your browser or a token can't approve its own
@@ -141,7 +146,8 @@ else asked to act as you.
 
 ### Keys you no longer use
 
-`GET /v1/approver_keys` lists every key: whose it is, its name, where it was made, and when it was last used.
+`GET /v1/approver_keys` lists every key to an admin, and only your own to anyone else: whose it is, its name, where it
+was made, and when it was last used.
 `DELETE /v1/approver_keys/<id>` removes one for good. The phone app does both from Settings. A key whose person stops
 being one of the tenant's admins stops working at once.
 

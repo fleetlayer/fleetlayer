@@ -241,8 +241,8 @@ impl App {
         !self.base_url.as_deref().is_some_and(|b| b.starts_with("http://"))
     }
 
-    /// What `v` may see: the fleet, events, readings and tools as the control plane answered them for them, and the
-    /// tenant's pending requests, role windows and approver keys only for the dashboard's admins (the login key's
+    /// What `v` may see: the fleet, events, readings, requests, role windows, approver keys and tools as the control
+    /// plane answered them for them, and the machines nobody owns only for the dashboard's admins (the login key's
     /// holder, or a person with `admin` on the service).
     pub async fn snapshot(&self, v: &Viewer) -> std::sync::Arc<crate::model::Snapshot> {
         let snap = self.cache.get(&self.source, person_id(v)).await;
@@ -1654,7 +1654,13 @@ mod tests {
             .route("/v1/windows", get(|| async { axum::Json(serde_json::json!({"roles": [], "windows": []})) }))
             .route(
                 "/v1/approvals",
-                get(|| async {
+                get(move |h: HeaderMap| async move {
+                    // Kim isn't an admin: the control plane answers with her own request, read-only.
+                    if person(&h).as_deref() == Some("p_kim") {
+                        return axum::Json(serde_json::json!({"approvals": [
+                            {"id": "ap_kim", "from": "k@kims-laptop", "verb": "use_tool", "to": "tool:kim@n", "status": "pending",
+                             "createdAt": 1, "mayDecide": false}]}));
+                    }
                     axum::Json(serde_json::json!({"approvals": [
                         {"id": "ap_tool", "from": "a@n", "verb": "use_tool", "to": "tool:b@n", "status": "pending", "createdAt": 1},
                         {"id": "ap_win", "from": "a@n", "verb": "activate", "to": "window:ops", "status": "pending", "createdAt": 1}]}))
@@ -1794,10 +1800,10 @@ mod tests {
         assert!(!page.contains("no owner"), "{page}");
     }
 
-    /// Pending requests, role windows and approver keys are the tenant's, not filtered per person: only the
-    /// dashboard's admins see them (sc-8662).
+    /// Pending requests are read as the signed-in person: someone who isn't an admin sees only the control plane's
+    /// answer for them (their own, read-only, without buttons); an admin sees every request (sc-8671).
     #[tokio::test]
-    async fn only_the_dashboards_admins_see_the_tenants_requests() {
+    async fn a_member_sees_only_their_own_requests_without_buttons() {
         let (url, _seen) = fake_control("delegate").await;
         let f = fleetlayer_oidc::testing::FakeIssuer::start().await;
         let oidc = fleetlayer_oidc::Oidc::new(&f.url, "dashboard", "s", "https://d.example").unwrap();
@@ -1816,6 +1822,8 @@ mod tests {
         let kim = format!("{}={}", auth::COOKIE, app.auth.start(Some(kim)).await);
         let page = get_page(&app, "/access", &kim).await;
         assert!(!page.contains("tool:b@n"), "{page}");
+        assert!(page.contains("tool:kim@n") && page.contains("An admin decides"), "{page}");
+        assert!(!page.contains("/_/approvals/ap_kim"), "no buttons on it: {page}");
         // An admin sees them.
         let (admin_app, sam, _, _) = signed_in_person("delegate").await;
         let page = get_page(&admin_app, "/access", &sam).await;

@@ -71,6 +71,11 @@ public struct Approval: Decodable, Equatable, Sendable, Identifiable {
 public struct ApprovalAnswer: Decodable, Equatable, Sendable {
     public var request: Approval
     public var line: String
+    /// Whether this person may decide it: only the fleet's admins do. Anyone else sees their own requests, read-only.
+    public var mayDecide: Bool?
+
+    /// Whether to offer Approve and Refuse (a control plane that doesn't say: yes, as before).
+    public var decides: Bool { mayDecide ?? true }
 }
 
 /// One row of `GET /v1/approvals`. Enough for a list; a decision is always made on `GET /v1/approvals/<id>`.
@@ -87,6 +92,8 @@ public struct ListedApproval: Decodable, Equatable, Sendable, Identifiable {
     public var strong: Bool?
     /// `"fleetlayer"` when the control plane wrote the request's detail.
     public var detailBy: String?
+    /// Whether this person may decide it (only the fleet's admins do); nil from a control plane that doesn't say.
+    public var mayDecide: Bool?
 }
 
 /// A detail the control plane wrote (a proposed change to the fleet's instructions: a diff and the whole new text),

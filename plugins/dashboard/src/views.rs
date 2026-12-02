@@ -241,7 +241,11 @@ fn ask_title(a: &crate::model::Approval) -> String {
     format!(r#"<span title="{}">{}</span>"#, esc(&format!("{} {} {}", a.from, a.verb, a.to)), esc(&line))
 }
 
-fn approval_buttons(id: &str, verb: &str, strong: bool, c: &Ctx) -> String {
+fn approval_buttons(id: &str, verb: &str, strong: bool, may_decide: bool, c: &Ctx) -> String {
+    // A request of theirs that only the fleet's admins decide: shown, without buttons.
+    if !may_decide {
+        return r#"<span class="row-meta">An admin decides</span>"#.into();
+    }
     if !c.can_act {
         return String::new();
     }
@@ -274,8 +278,8 @@ fn approval_buttons(id: &str, verb: &str, strong: bool, c: &Ctx) -> String {
     )
 }
 
-fn close_button(role: &str, c: &Ctx) -> String {
-    if !c.can_act {
+fn close_button(role: &str, may_close: bool, c: &Ctx) -> String {
+    if !c.can_act || !may_close {
         return String::new();
     }
     format!(
@@ -406,7 +410,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
                 ask_title(a),
                 short_or_block(a.detail.as_deref().unwrap_or(""), esc),
                 esc(&ago(a.created_at, now)),
-                approval_buttons(&a.id, &a.verb, a.strong, c),
+                approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
             );
         }
         for w in &windows {
@@ -416,7 +420,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
                 tile("lock-open", "accent"),
                 addr(&w.role),
                 esc(&w.ends_at.map(|e| until(e, now)).unwrap_or_default()),
-                close_button(&w.role, c),
+                close_button(&w.role, w.may_close, c),
             );
         }
         for n in &offline {
@@ -902,7 +906,7 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
             short_or_block(a.detail.as_deref().unwrap_or(""), |d| esc(&sentence(d))),
             a.expires_at.map(|e| format!(" Expires {}.", esc(&until(e, now)))).unwrap_or_default(),
             esc(&ago(a.created_at, now)),
-            approval_buttons(&a.id, &a.verb, a.strong, c),
+            approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
         );
     }
     if pending.is_empty() {
@@ -983,7 +987,7 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
             r#"<div class="row">{t}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end">{}</div></div>"#,
             addr(&w.role),
             esc(&line),
-            if w.state == "open" { close_button(&w.role, c) } else { String::new() }
+            if w.state == "open" { close_button(&w.role, w.may_close, c) } else { String::new() }
         );
     }
     o.push_str("</div></section>");

@@ -440,7 +440,13 @@ A delegate token reads the fleet like a read token, and like one it reads every 
 Every other route answers a delegate token as before. To decide a request or close a window, it names the signed-in
 person in a `Fleetlayer-Person` header (their person ID, the sign-in's `sub`); that person must be one of the tenant's
 admins, the decision is recorded as `person:sam (via dashboard)`, and starting a window needs that person's own passkey
-step-up, as above. Without the header, or for someone who isn't an admin, it's refused and audited.
+step-up, as above. Without the header, or for someone who isn't an admin, it's refused and audited. Naming a person,
+it reads `GET /v1/approvals`, `/v1/windows` and `/v1/approver_keys` as them, and so does a person's device token: an
+admin reads everything, each request with `mayDecide: true`. Anyone else reads, read-only (`mayDecide` and `mayClose`
+false), their own:
+- requests about them, and from the agents and nodes they may `read` (a request by ID they can't see is a 404);
+- the windowed roles whose `who` or `asked_by` names them, and those roles' windows;
+- their own approver keys, which they may also remove.
 
 **A read token for one person.** A service that shows one person their fleet and events (a deck, a bridge) gets a read
 token scoped to them, not one that reads everything: `fleetlayer-control token add deck --scope read --owner sam

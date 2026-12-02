@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Approvals per person.** Only the fleet's admins decide requests, as before. Everyone else now sees their own,
+  read-only, on the dashboard's Access page, in the phone app and on the `access` channel: requests from the agents
+  and machines they may read, the role windows that name them, and their own approving devices. Until now these
+  showed only to admins. ([Approvals](approvals.md))
 - **Docs: one plugin page per harness.** pi, Codex, OpenCode, Gemini CLI and Cursor each have their own page (and plugin
   directory entry) with its configuration, what it installs, how it reaches the agent, transcripts, starting sessions
   and limits, in place of one combined page.

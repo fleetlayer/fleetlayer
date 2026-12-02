@@ -221,6 +221,13 @@ pub struct Approval {
     /// asks about, such as a 1Password reveal).
     #[serde(default)]
     pub strong: bool,
+    /// Whether the viewer may decide it: only the fleet's admins do; anyone else sees their own requests, read-only.
+    #[serde(default = "yes")]
+    pub may_decide: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -231,6 +238,9 @@ pub struct WindowRole {
     pub ends_at: Option<i64>,
     pub id: Option<String>,
     pub longest_ms: i64,
+    /// Whether the viewer may close it: the fleet's admins (an older control plane says nothing: as before).
+    #[serde(default = "yes")]
+    pub may_close: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -489,18 +499,10 @@ impl Snapshot {
     }
 
     /// Add `/v1/links`'s answer (an older control plane without it: no links).
-    /// What a signed-in person who isn't one of the dashboard's admins sees: no pending requests, role windows or
-    /// approver keys. The control plane answers those for the whole tenant, not per person, and they name other
-    /// people's sessions and requests.
+    /// What a signed-in person who isn't one of the dashboard's admins sees: no machines nobody owns. Their requests,
+    /// role windows and approver keys are the control plane's answer for them already (only their own, read-only).
     pub fn for_non_admin(&self) -> Snapshot {
-        Snapshot {
-            approvals: vec![],
-            windows: vec![],
-            window_history: vec![],
-            approver_keys: vec![],
-            ownerless: vec![],
-            ..self.clone()
-        }
+        Snapshot { ownerless: vec![], ..self.clone() }
     }
 
     pub fn with_links(mut self, links: Result<Value, Failed>) -> Snapshot {
@@ -583,9 +585,9 @@ impl Snapshot {
 /// The newest snapshot for each viewer, read again when it's older than a few seconds, so several people (and the live
 /// refresh) don't each cost the control plane a round of calls. What a viewer may read differs per person (sc-8662):
 /// the fleet, the events and the readings are read as each signed-in person (`Fleetlayer-Person`, so the control
-/// plane answers with what they may read), and the tools are only those on the nodes in their fleet. The rest
-/// (approvals, windows, links, approver keys) is read once; what of it a viewer sees is [`Snapshot::for_non_admin`]'s
-/// to say.
+/// plane answers with what they may read), and so are the requests, role windows and approver keys (an admin's all,
+/// anyone else's own, sc-8671); the tools are only those on the nodes in their fleet. The rest (tools, links, the
+/// machines nobody owns) is read once; [`Snapshot::for_non_admin`] says what of it a viewer who isn't an admin sees.
 #[derive(Default)]
 pub struct Cache {
     shared: Mutex<Option<(Instant, Shared)>>,
@@ -599,11 +601,8 @@ type Kept = (Instant, std::sync::Arc<Snapshot>);
 /// The parts read once for every viewer.
 #[derive(Clone)]
 struct Shared {
-    approvals: Result<Value, Failed>,
-    windows: Result<Value, Failed>,
     tools: Result<Value, Failed>,
     links: Result<Value, Failed>,
-    keys: Result<Value, Failed>,
     ownerless: Result<Value, Failed>,
 }
 
@@ -628,14 +627,16 @@ impl Cache {
                     tokio::join!(
                         c.get_for("/v1/fleet", person),
                         c.get_for("/v1/events", person),
-                        c.get_for("/v1/readings", person)
+                        c.get_for("/v1/readings", person),
+                        c.get_for("/v1/approvals", person),
+                        c.get_for("/v1/windows", person),
+                        c.get_for("/v1/approver_keys", person),
                     )
                 };
-                let ((fleet, events, readings), shared) = tokio::join!(mine, self.shared(c));
-                let mut s =
-                    Snapshot::from_parts(fleet, events, shared.approvals, shared.windows, readings, shared.tools)
-                        .with_links(shared.links)
-                        .with_approver_keys(shared.keys);
+                let ((fleet, events, readings, approvals, windows, keys), shared) = tokio::join!(mine, self.shared(c));
+                let mut s = Snapshot::from_parts(fleet, events, approvals, windows, readings, shared.tools)
+                    .with_links(shared.links)
+                    .with_approver_keys(keys);
                 // An older control plane without the route: nothing to say.
                 if let Ok(v) = &shared.ownerless {
                     s.ownerless = serde_json::from_value(v["nodes"].clone()).unwrap_or_default();
@@ -664,15 +665,9 @@ impl Cache {
         {
             return s.clone();
         }
-        let (approvals, windows, tools, links, keys, ownerless) = tokio::join!(
-            c.get("/v1/approvals"),
-            c.get("/v1/windows"),
-            c.get("/v1/tools"),
-            c.get("/v1/links"),
-            c.get("/v1/approver_keys"),
-            c.get("/v1/nodes/ownerless"),
-        );
-        let s = Shared { approvals, windows, tools, links, keys, ownerless };
+        let (tools, links, ownerless) =
+            tokio::join!(c.get("/v1/tools"), c.get("/v1/links"), c.get("/v1/nodes/ownerless"));
+        let s = Shared { tools, links, ownerless };
         *last = Some((Instant::now(), s.clone()));
         s
     }

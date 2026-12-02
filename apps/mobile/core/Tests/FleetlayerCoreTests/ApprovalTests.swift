@@ -95,6 +95,9 @@ private func counted(_ data: Data) -> Data { Data([UInt8(data.count), data.first
             """#
         let answer = try JSONDecoder().decode(ApprovalAnswer.self, from: Data(json.utf8))
         #expect(answer.request.isPending && answer.request.holds == "For 10 minutes")
+        #expect(answer.decides, "a control plane that doesn't say: decided here, as before")
+        let readOnly = try JSONDecoder().decode(ApprovalAnswer.self, from: Data(json.replacingOccurrences(of: #""line":"#, with: #""mayDecide": false, "line":"#).utf8))
+        #expect(!readOnly.decides, "someone who isn't an admin: their own request, read-only")
         #expect(RevealDetail(answer.request.detail)?.refs.count == 2)
         #expect(answer.reason() == "deploy@build wants: deploy@build may reveal secrets:prod. 2 secrets to run make release: the weekly release")
         #expect(answer.reason(most: 20) == "deploy@build wants:…" && answer.reason(most: 20).count == 20)

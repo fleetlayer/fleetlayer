@@ -273,7 +273,8 @@ GET /v1/events?after=4182&channel=alerts,ci&wait=30
   --owner sam --channel 'rooms.*,session.status'`. An event about a session (`session.status`) is in its feed only if
   Sam may read that session, under every name it goes by (the rule delivery to sessions uses). On any other channel,
   `access` included, it shows only if Sam is one of the tenant's admins or a rule lets him `subscribe` to it
-  (`allow: [{who: "person:sam", can: subscribe, to: ["channel:rooms.*"]}]`). `--channel` limits it to those channels
+  (`allow: [{who: "person:sam", can: subscribe, to: ["channel:rooms.*"]}]`). Without either, `access` still shows him
+  his own requests and their answers (`access.ask`, `access.decided`), as `GET /v1/approvals` lists them. `--channel` limits it to those channels
   (a name, or one ending in `*`); leave it off for every channel. `next` still moves past the events it may not see,
   and with `wait` it keeps waiting for one it may see until the deadline; one request reads at most five pages of
   events it may not see, then answers with `next` moved on. A child's notice or a turn that names another session

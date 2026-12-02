@@ -378,6 +378,21 @@ pub async fn decide(
     Ok(Some(decided))
 }
 
+/// Whether a request filed by `from` is `who`'s own (`person:<handle>`), to read: one about them (their approver key's
+/// enrolment), or from an agent or node they may read, as the fleet view decides it. Only a tenant's admins decide
+/// requests; this is what anyone else sees of them (sc-8671). A request's detail says no more than the session's own
+/// transcript, which they may read already.
+pub async fn theirs(app: &crate::App, tenant: &str, who: &str, from: &str) -> bool {
+    if from == who {
+        return true;
+    }
+    let Some((name, node)) = crate::route::split_target(from) else { return false };
+    if name == "-" {
+        return crate::authz::may_read(app, tenant, who, from).await;
+    }
+    crate::route::may_read_session(app, tenant, who, from, None, node).await
+}
+
 pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
         "SELECT id, subject, verb, target, status, created_at, expires_at, detail, hold_ms, strong, detail_by FROM approvals

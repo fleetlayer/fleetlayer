@@ -1133,6 +1133,125 @@ mod tests {
         v["events"].as_array().unwrap().iter().map(|e| e["subject"].as_str().unwrap().to_string()).collect()
     }
 
+    /// Approvals, windows and approver keys per person (sc-8671): an admin reads every request and may decide it; a
+    /// member reads only their own (about them, or from an agent or node they may read), read-only, on the API and on
+    /// the `access` channel; their windows; their keys, and deletes only those.
+    #[tokio::test]
+    async fn a_member_reads_only_their_own_requests_windows_and_keys() {
+        use base64::Engine;
+        use ring::rand::SystemRandom;
+        use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+        let (app, sam, device) = sam().await;
+        let i = crate::people::NewInvite { handle: "ada", role: "admin", teams: &[], person: None };
+        let code = crate::people::invite(&app.db, DEFAULT_TENANT, i, "admin").await.unwrap();
+        let ada = crate::people::invite_redeem(&app.db, &code, crate::people::Redeemer::New { display_name: "ada" })
+            .await
+            .unwrap()
+            .person;
+        let policy = "version: 2\ndefault: allow\nroles:\n  infra: { who: \"*@infra\", activation: window, longest: 1h, asked_by: \"person:sam\" }\n  admin: { who: \"*@vault\", activation: window, longest: 1h }\n";
+        crate::authz::store(&app.db, DEFAULT_TENANT, policy).await.unwrap();
+        let file = |who: &'static str, id: &'static str| {
+            let app = app.clone();
+            async move {
+                crate::approvals::file_as(&app, DEFAULT_TENANT, id, who, "call", "tool:deploy", 0, "deploy it")
+                    .await
+                    .unwrap();
+            }
+        };
+        file("api@laptop", "ap_sam_node").await;
+        file("invoices@billing", "ap_billing").await;
+        file("-@laptop", "ap_sam_node_itself").await;
+        file("person:sam", "ap_about_sam").await;
+        let rng = SystemRandom::new();
+        let key = || {
+            let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, doc.as_ref(), &rng).unwrap();
+            base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref())
+        };
+        let adas_key = crate::approvers::enroll(
+            &app,
+            DEFAULT_TENANT,
+            "person:ada",
+            "device y",
+            "ada",
+            "Ada's phone",
+            &key(),
+            &key(),
+        )
+        .await
+        .unwrap();
+        let delegate = db::add_token(&app.db, DEFAULT_TENANT, "dash", "delegate").await.unwrap();
+        let as_person = |p: &str| {
+            let mut h = bearer(&delegate);
+            h.insert(crate::api::PERSON_HEADER, p.parse().unwrap());
+            h
+        };
+        let ids = |v: &Value| -> Vec<String> {
+            let mut v: Vec<String> =
+                v["approvals"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect();
+            v.sort();
+            v
+        };
+        let approvals = async |h: HeaderMap| crate::api::get_approvals(State(app.clone()), h).await.unwrap().0;
+
+        // Ada, an admin: every request, and she may decide them.
+        let v = approvals(as_person(&ada)).await;
+        assert_eq!(ids(&v).len(), 5, "{v}");
+        assert!(v["approvals"].as_array().unwrap().iter().all(|a| a["mayDecide"] == true));
+        // Sam, a member: his node's agent and the node itself, and his own key's enrolment; never billing's.
+        let v = approvals(as_person(&sam)).await;
+        let mine = ids(&v);
+        assert!(mine.contains(&"ap_sam_node".to_string()) && mine.contains(&"ap_sam_node_itself".to_string()), "{v}");
+        assert!(mine.contains(&"ap_about_sam".to_string()) && !mine.contains(&adas_key.request), "{v}");
+        assert!(!mine.contains(&"ap_billing".to_string()), "{v}");
+        assert!(v["approvals"].as_array().unwrap().iter().all(|a| a["mayDecide"] == false));
+        assert_eq!(ids(&approvals(bearer(&device)).await), mine, "his device reads the same");
+        // One request by ID: his, or not found.
+        let one = |h: HeaderMap, id: &str| {
+            let (app, id) = (app.clone(), id.to_string());
+            async move { crate::api::get_approval(State(app), h, axum::extract::Path(id)).await }
+        };
+        assert_eq!(one(as_person(&sam), "ap_sam_node").await.unwrap().0["mayDecide"], false);
+        assert_eq!(one(as_person(&sam), "ap_billing").await.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert_eq!(one(as_person(&ada), "ap_billing").await.unwrap().0["mayDecide"], true);
+
+        // The access channel: his requests and nobody else's.
+        let feed = async |h: HeaderMap| {
+            let q = events_q(json!({"after": "0", "channel": "access"}));
+            crate::api::get_events(State(app.clone()), h, q).await.unwrap().0
+        };
+        let seen: Vec<String> = feed(as_person(&sam)).await["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["body"]["id"].as_str().map(str::to_string))
+            .collect();
+        assert!(seen.contains(&"ap_sam_node".to_string()) && !seen.contains(&"ap_billing".to_string()), "{seen:?}");
+        assert!(!seen.contains(&adas_key.request), "{seen:?}");
+        assert!(feed(as_person(&ada)).await["events"].as_array().unwrap().len() >= 5);
+
+        // Windows: the roles whose asked_by names him, closing for admins only.
+        let windows = async |h: HeaderMap| crate::api::get_windows(State(app.clone()), h).await.unwrap().0;
+        let v = windows(as_person(&sam)).await;
+        let roles: Vec<&str> = v["roles"].as_array().unwrap().iter().map(|r| r["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["infra"], "{v}");
+        assert_eq!(v["roles"][0]["mayClose"], false);
+        let v = windows(as_person(&ada)).await;
+        assert_eq!(v["roles"].as_array().unwrap().len(), 2, "{v}");
+        assert_eq!(v["roles"][0]["mayClose"], true);
+
+        // Keys: only admins enrol them, so Sam has none, and never sees or removes Ada's.
+        let keys = async |h: HeaderMap| crate::api::get_approver_keys(State(app.clone()), h).await.unwrap().0;
+        assert_eq!(keys(as_person(&sam)).await["keys"], json!([]));
+        assert_eq!(keys(as_person(&ada)).await["keys"].as_array().unwrap().len(), 1);
+        let delete = |h: HeaderMap, id: String| {
+            let app = app.clone();
+            async move { crate::api::delete_approver_key(State(app), h, axum::extract::Path(id)).await }
+        };
+        assert_eq!(delete(as_person(&sam), adas_key.id.clone()).await.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert!(delete(as_person(&ada), adas_key.id.clone()).await.is_ok(), "an admin removes any");
+    }
+
     /// A read token scoped to a person reads the fleet and events as that person may (the rule a device's fleet and
     /// event delivery use), on its channels, and nothing else; a delegate token naming a person reads the same; an
     /// unscoped read token and a delegate token naming nobody read everything, as before (sc-7961).
@@ -1478,12 +1597,9 @@ mod tests {
             crate::api::get_people(State(app.clone()), h.clone()).await.unwrap_err().0,
             StatusCode::UNAUTHORIZED
         );
-        // Approvals are the phone's Approvals tab, read by a device only when its person is one of the tenant's
-        // admins (Sam is a member).
-        assert_eq!(
-            crate::api::get_approvals(State(app.clone()), h.clone()).await.unwrap_err().0,
-            StatusCode::FORBIDDEN
-        );
+        // Approvals are the phone's Approvals tab: a device of someone who isn't one of the tenant's admins (Sam is a
+        // member) reads only their own requests (none here), read-only (sc-8671).
+        assert_eq!(crate::api::get_approvals(State(app.clone()), h.clone()).await.unwrap().0, json!({"approvals": []}));
         // Naming someone else changes nothing: the device is Sam's.
         let alex = person(&app.db, "alex").await;
         let mut named = h.clone();

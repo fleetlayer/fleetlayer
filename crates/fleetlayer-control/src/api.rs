@@ -564,11 +564,34 @@ struct Seer<'a> {
     sessions: HashMap<(String, Option<String>, Option<String>, String), bool>,
     /// Sessions named in a body (a parent, a turn's sender), by name.
     named: HashMap<String, bool>,
+    /// Who filed a request on the `access` channel, by whether it's the reader's own.
+    own: HashMap<String, bool>,
 }
 
 impl<'a> Seer<'a> {
     fn new(app: &'a App, reader: &'a Reader) -> Self {
-        Seer { app, reader, admin: None, channels: HashMap::new(), sessions: HashMap::new(), named: HashMap::new() }
+        Seer {
+            app,
+            reader,
+            admin: None,
+            channels: HashMap::new(),
+            sessions: HashMap::new(),
+            named: HashMap::new(),
+            own: HashMap::new(),
+        }
+    }
+
+    /// Whether a request filed by `from` is the reader's own ([`crate::approvals::theirs`]).
+    async fn theirs(&mut self, who: &str, from: &str) -> bool {
+        if from.is_empty() {
+            return false;
+        }
+        if let Some(ok) = self.own.get(from) {
+            return *ok;
+        }
+        let ok = crate::approvals::theirs(self.app, DEFAULT_TENANT, who, from).await;
+        self.own.insert(from.to_string(), ok);
+        ok
     }
 
     /// Whether the reader may see stored event `e` (`{channel, subject, summary, body}`), with what it names that they
@@ -579,7 +602,7 @@ impl<'a> Seer<'a> {
     ///   not read is left out;
     /// - on any other channel (`access`, `ci`, rooms…): a tenant admin sees it; anyone else only where a policy rule
     ///   lets them `subscribe` to the channel (people match only rules that name them, so a member sees none by
-    ///   default).
+    ///   default), and on `access` their own requests and their answers (`access.ask`, `access.decided`).
     async fn show(&mut self, e: &mut Value) -> bool {
         let Reader::As { who, channels } = self.reader else { return true };
         let channel = e["channel"].as_str().unwrap_or_default().to_string();
@@ -589,16 +612,30 @@ impl<'a> Seer<'a> {
             return false;
         }
         if channel != crate::status::CHANNEL {
-            if let Some(ok) = self.channels.get(&channel) {
-                return *ok;
-            }
-            let ok = self.is_admin(who).await
-                || matches!(
-                    crate::authz::dry(self.app, DEFAULT_TENANT, who, "subscribe", &format!("channel:{channel}")).await,
-                    crate::authz::Dry::Allowed { .. }
-                );
-            self.channels.insert(channel, ok);
-            return ok;
+            let ok = match self.channels.get(&channel) {
+                Some(ok) => *ok,
+                None => {
+                    let ok = self.is_admin(who).await
+                        || matches!(
+                            crate::authz::dry(
+                                self.app,
+                                DEFAULT_TENANT,
+                                who,
+                                "subscribe",
+                                &format!("channel:{channel}")
+                            )
+                            .await,
+                            crate::authz::Dry::Allowed { .. }
+                        );
+                    self.channels.insert(channel.clone(), ok);
+                    ok
+                }
+            };
+            // Without the `access` channel: a request that's theirs, and its answer, as `GET /v1/approvals` shows them.
+            return ok
+                || (channel == "access"
+                    && matches!(e["kind"].as_str(), Some("access.ask" | "access.decided"))
+                    && self.theirs(who, e["body"]["from"].as_str().unwrap_or_default()).await);
         }
         let subject = e["subject"].as_str().map(str::to_string);
         let key = (
@@ -1041,8 +1078,18 @@ pub async fn get_tools(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiRe
 }
 
 pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
-    approvals_reader(&app, &headers, "*").await?;
-    Ok(Json(json!({"approvals": crate::approvals::list(&app.db, DEFAULT_TENANT, false).await.map_err(internal)?})))
+    let view = approvals_view(&app, &headers, "*").await?;
+    let mut shown = vec![];
+    for mut a in crate::approvals::list(&app.db, DEFAULT_TENANT, false).await.map_err(internal)? {
+        if let ApprovalsView::Own { who } = &view
+            && !crate::approvals::theirs(&app, DEFAULT_TENANT, who, a["from"].as_str().unwrap_or_default()).await
+        {
+            continue;
+        }
+        a["mayDecide"] = json!(view.decides());
+        shown.push(a);
+    }
+    Ok(Json(json!({"approvals": shown})))
 }
 
 #[derive(serde::Deserialize)]
@@ -1266,32 +1313,74 @@ pub async fn get_approval(
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> ApiResult {
-    approvals_reader(&app, &headers, &id).await?;
+    let view = approvals_view(&app, &headers, &id).await?;
     let r = crate::approvers::request(&app.db, DEFAULT_TENANT, &id)
         .await
         .map_err(internal)?
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no request {id}")))?;
+    if let ApprovalsView::Own { who } = &view
+        && !crate::approvals::theirs(&app, DEFAULT_TENANT, who, &r.from).await
+    {
+        return Err((StatusCode::NOT_FOUND, format!("no request {id}")));
+    }
     // The plain-words line is built from the signed fields alone, so it can't say more than they do.
     let line = fleetlayer_protocol::plain::ask_line(&r.from, &r.verb, &r.to);
-    Ok(Json(json!({"request": r, "line": line})))
+    Ok(Json(json!({"request": r, "line": line, "mayDecide": view.decides()})))
 }
 
-/// Who may read approvals: a token with that right, an approver key's read signature (for request `id`, or `*` for the
-/// list), or a device token of one of the tenant's admins (the phone app).
-async fn approvals_reader(app: &App, headers: &HeaderMap, id: &str) -> Result<(), (StatusCode, String)> {
+/// What a request reads of approvals, role windows and approver keys (sc-8671).
+#[derive(Debug, Clone, PartialEq)]
+enum ApprovalsView {
+    /// Everything: an approver key's signed read, the admin or an approve token, a tenant admin's device, or a delegate
+    /// token for a tenant admin or naming no one. `decide`: whether it may decide requests and close windows.
+    All { decide: bool },
+    /// A person who isn't one of the tenant's admins (`person:<handle>`): only their own, read-only.
+    Own { who: String },
+}
+
+impl ApprovalsView {
+    fn decides(&self) -> bool {
+        matches!(self, ApprovalsView::All { decide: true })
+    }
+}
+
+/// Who reads approvals, windows and approver keys with this request: a token with that right, an approver key's read
+/// signature (for request `id`, or `*` for the list), a person's device token, or a delegate token naming the person in
+/// `Fleetlayer-Person`. A tenant admin reads everything; anyone else only their own ([`crate::approvals::theirs`]).
+async fn approvals_view(app: &App, headers: &HeaderMap, id: &str) -> Result<ApprovalsView, (StatusCode, String)> {
     if crate::approvers::presented(headers) {
         return crate::approvers::check_read(app, DEFAULT_TENANT, headers, id)
             .await
-            .map(|_| ())
+            .map(|_| ApprovalsView::All { decide: true })
             .map_err(|e| (StatusCode::FORBIDDEN, e));
     }
     if let Some(d) = crate::devices::of(app, headers).await? {
-        let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
-        return crate::stepup::person_may_approve(&fleet, DEFAULT_TENANT, &d.person)
-            .map(|_| ())
-            .map_err(|e| (StatusCode::FORBIDDEN, e));
+        return person_view(app, &d.person).await;
     }
-    guard_approvals(app, headers).await
+    match scope_of(app, headers).await {
+        Some(Scope::Delegate) => {
+            match headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) {
+                Some(person) => person_view(app, person).await,
+                None => Ok(ApprovalsView::All { decide: false }),
+            }
+        }
+        Some(Scope::Admin | Scope::Approve) => Ok(ApprovalsView::All { decide: true }),
+        _ => guard_approvals(app, headers).await.map(|()| ApprovalsView::All { decide: false }),
+    }
+}
+
+/// [`approvals_view`] for one person, by their ID: everything for a tenant admin, their own for anyone else.
+async fn person_view(app: &App, person: &str) -> Result<ApprovalsView, (StatusCode, String)> {
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    let tenant = fleet.tenant(DEFAULT_TENANT).ok_or((StatusCode::NOT_FOUND, "no tenant".to_string()))?;
+    let Some(handle) = tenant.handles.get(person) else {
+        return Err((StatusCode::FORBIDDEN, format!("{person} isn't a member of the tenant")));
+    };
+    if tenant.people.get(handle).is_some_and(|p| p.role == "admin") {
+        Ok(ApprovalsView::All { decide: true })
+    } else {
+        Ok(ApprovalsView::Own { who: format!("person:{handle}") })
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -1322,8 +1411,14 @@ pub async fn post_approver_key(
 
 /// `GET /v1/approver_keys`: the tenant's approver keys (admin, approve or delegate token, or an admin's device token).
 pub async fn get_approver_keys(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
-    approvals_reader(&app, &headers, "*").await?;
-    Ok(Json(json!({"keys": crate::approvers::list(&app.db, DEFAULT_TENANT).await.map_err(internal)?})))
+    let view = approvals_view(&app, &headers, "*").await?;
+    let mut keys = crate::approvers::list(&app.db, DEFAULT_TENANT).await.map_err(internal)?;
+    // Anyone but an admin: their own keys only.
+    if let ApprovalsView::Own { who } = &view {
+        let handle = who.strip_prefix("person:").unwrap_or_default();
+        keys.retain(|k| k["handle"] == handle);
+    }
+    Ok(Json(json!({"keys": keys})))
 }
 
 /// `DELETE /v1/approver_keys/<id>`: remove a key for good (anyone who may decide requests).
@@ -1340,6 +1435,20 @@ pub async fn delete_approver_key(
                 return Err((StatusCode::NOT_FOUND, format!("no approver key {key} of yours")));
             }
             format!("person:{} (device {})", d.handle, d.id)
+        }
+        // A delegate token for someone who isn't an admin: their own keys only, as from their device.
+        None if scope_of(&app, &headers).await == Some(Scope::Delegate)
+            && let ApprovalsView::Own { who } = approvals_view(&app, &headers, "*").await? =>
+        {
+            let k = crate::approvers::get(&app.db, DEFAULT_TENANT, &key).await.map_err(internal)?;
+            if k.is_none_or(|k| Some(k.handle.as_str()) != who.strip_prefix("person:")) {
+                return Err((StatusCode::NOT_FOUND, format!("no approver key {key} of yours")));
+            }
+            let (_, _, name) = db::token_info(&app.db, bearer_of(&headers))
+                .await
+                .map_err(internal)?
+                .ok_or((StatusCode::UNAUTHORIZED, "unknown token".to_string()))?;
+            format!("{who} (via {name})")
         }
         None => approver(&app, &headers, "removing an approver key", &key).await?.by,
     };
@@ -1360,12 +1469,29 @@ pub async fn delete_approver_key(
 
 /// `GET /v1/windows`: the windowed roles and their state, and the recent windows (`docs/access-control.md`).
 pub async fn get_windows(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
-    guard_approvals(&app, &headers).await?;
+    let view = approvals_view(&app, &headers, "*").await?;
+    // Anyone but an admin: the roles whose agents or `asked_by` name them, and those roles' windows.
+    let who = match &view {
+        ApprovalsView::Own { who } => Some(who.as_str()),
+        ApprovalsView::All { .. } => None,
+    };
     let roles = match app.authz.policy(&app.db, DEFAULT_TENANT).await.map_err(internal)? {
-        Some(p) => crate::windows::list_for(&app.db, DEFAULT_TENANT, &p, None).await.map_err(internal)?,
+        Some(p) => crate::windows::list_for(&app.db, DEFAULT_TENANT, &p, who).await.map_err(internal)?,
         None => vec![],
     };
-    let recent = crate::windows::history(&app.db, DEFAULT_TENANT, 50).await.map_err(internal)?;
+    let names: Vec<String> = roles.iter().map(|r| r.role.clone()).collect();
+    let mut recent = crate::windows::history(&app.db, DEFAULT_TENANT, 50).await.map_err(internal)?;
+    if who.is_some() {
+        recent.retain(|w| w["role"].as_str().is_some_and(|r| names.iter().any(|n| n == r)));
+    }
+    let roles: Vec<Value> = roles
+        .into_iter()
+        .map(|r| {
+            let mut v = serde_json::to_value(r).unwrap_or_default();
+            v["mayClose"] = json!(view.decides());
+            v
+        })
+        .collect();
     Ok(Json(json!({"roles": roles, "windows": recent})))
 }
 

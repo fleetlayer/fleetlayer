@@ -202,8 +202,10 @@ figures from an earlier month, and marks a figure not read for twice its interva
   the nodes it couldn't search. It's a form, so the text never goes in an address or an access log. It needs the
   delegate token (the control plane searches as the person) and a signed-in person, not the login key.
 - A node's **shared tools** show only to those who see the node. **Pending requests, role windows and approver keys**
-  are the tenant's, not filtered per person, so they show only to the dashboard's admins (`admin` on
-  `service:dashboard`) and the login key's holder.
+  are read as the signed-in person: the tenant's admins see them all and decide them; anyone else sees their own
+  (requests from the agents and machines they may read, the roles whose `asked_by` names them, their own approving
+  devices), with "An admin decides" in place of the buttons. The machines nobody owns show only to the dashboard's
+  admins (`admin` on `service:dashboard`) and the login key's holder.
 - The **Capacity** and **Readings** pages show a signed-in person only the readings from nodes the access policy lets
   them `read` (asked of the control plane as them, with the delegate token). They don't say how many they left out:
   that would tell a person how many machines there are that they may not read. People read what they own by default, admins included, so give
