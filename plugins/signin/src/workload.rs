@@ -38,6 +38,10 @@ const ENROL_MS: i64 = 15 * 60_000;
 const CONFIRM_FRESH_MS: i64 = 10 * 60_000;
 /// At most this many enrolments wait at once.
 const PENDING_MAX: usize = 200;
+/// At most this many enrolments a minute, from anywhere (it needs no sign-in).
+const ENROL_PER_MINUTE: usize = 30;
+/// At most this many nonces are remembered (two minutes' worth of requests).
+const NONCES_MAX: usize = 50_000;
 /// The longest a token may be asked to live.
 pub const MAX_LIFETIME_SECS: i64 = 900;
 
@@ -58,6 +62,10 @@ pub struct Pinned {
     pub tenant: String,
     pub confirmed_by: String,
     pub confirmed_at: i64,
+    /// Which enrolment of the node the person confirmed (the control plane's, `workload_check`): a node enrolled
+    /// again, or removed and added, needs a new confirmation.
+    #[serde(default)]
+    pub enrolment: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -71,6 +79,8 @@ struct Enrolling {
     node: String,
     public_key: String,
     kid: String,
+    /// When the node asked: the person's passkey must be used after this.
+    created: i64,
     expires: i64,
 }
 
@@ -82,6 +92,8 @@ pub struct Workload {
     enrolling: Mutex<HashMap<String, Enrolling>>,
     /// Nonces seen, with when they can be forgotten.
     nonces: Mutex<HashMap<String, i64>>,
+    /// When the last enrolments came (the rate limit).
+    enrolments: Mutex<std::collections::VecDeque<i64>>,
 }
 
 impl Workload {
@@ -102,6 +114,7 @@ impl Workload {
             pins: Mutex::new(pins),
             enrolling: Mutex::new(HashMap::new()),
             nonces: Mutex::new(HashMap::new()),
+            enrolments: Mutex::new(Default::default()),
         })
     }
 
@@ -109,11 +122,25 @@ impl Workload {
         crate::store::write_private(&self.pins_file, &serde_json::to_vec_pretty(pins)?)
     }
 
-    /// Remember a nonce for as long as its request could be fresh; false if it was seen.
+    /// Remember a nonce for as long as its request could be fresh; false if it was seen, or too many are.
     async fn fresh_nonce(&self, kid: &str, nonce: &str, now: i64) -> bool {
         let mut n = self.nonces.lock().await;
         n.retain(|_, until| *until > now);
+        if n.len() >= NONCES_MAX {
+            return false;
+        }
         n.insert(format!("{kid}:{nonce}"), now + 2 * wl::FRESH_SECS * 1000 + 1000).is_none()
+    }
+
+    /// Drop a node's pin (it was removed, or enrolled again).
+    async fn unpin(&self, kid: &str, why: &str) {
+        let mut pins = self.pins.lock().await;
+        if let Some(p) = pins.keys.remove(kid) {
+            tracing::info!(node = %p.node, kid, "dropped a node's workload key: {why}");
+            if let Err(e) = self.save(&pins) {
+                tracing::error!("saving the pinned node keys: {e:#}");
+            }
+        }
     }
 
     /// The pinned keys.
@@ -153,6 +180,16 @@ pub struct Signed {
 pub async fn enrol(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Response {
     let Some(w) = &app.workload else { return off() };
     let now = now_ms();
+    {
+        let mut recent = w.enrolments.lock().await;
+        while recent.front().is_some_and(|t| *t <= now - 60_000) {
+            recent.pop_front();
+        }
+        if recent.len() >= ENROL_PER_MINUTE {
+            return bad(StatusCode::TOO_MANY_REQUESTS, "too many enrolments this minute: try again shortly");
+        }
+        recent.push_back(now);
+    }
     let req = match wl::read(&f.request) {
         Ok(r) => r,
         Err(e) => return bad(StatusCode::BAD_REQUEST, e),
@@ -187,7 +224,13 @@ pub async fn enrol(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
         }
         e.insert(
             code.clone(),
-            Enrolling { node: req.node.clone(), public_key: public, kid: req.kid.clone(), expires: now + ENROL_MS },
+            Enrolling {
+                node: req.node.clone(),
+                public_key: public,
+                kid: req.kid.clone(),
+                created: now,
+                expires: now + ENROL_MS,
+            },
         );
     }
     let url = format!("{}/workload/confirm?code={}", app.settings.issuer, code);
@@ -204,10 +247,10 @@ pub struct ConfirmQuery {
 pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<ConfirmQuery>) -> Response {
     let Some(w) = &app.workload else { return off() };
     let Some(code) = q.code else { return page(StatusCode::BAD_REQUEST, "No node", "<p>This link names no node.</p>") };
-    let (node, kid) = {
+    let (node, kid, created) = {
         let e = w.enrolling.lock().await;
         match e.get(&code).filter(|x| x.expires > now_ms()) {
-            Some(x) => (x.node.clone(), x.kid.clone()),
+            Some(x) => (x.node.clone(), x.kid.clone(), x.created),
             None => {
                 return page(
                     StatusCode::NOT_FOUND,
@@ -219,14 +262,15 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
         }
     };
     let here = format!("/workload/confirm?code={code}");
-    let fresh = app.session(&headers).await.filter(|(s, _)| now_ms() - s.verified_at < CONFIRM_FRESH_MS);
+    let fresh = app.session(&headers).await.filter(|(s, _)| passkey_for(s, created));
     let Some((session, _)) = fresh else {
         let login = format!("/login?return={}", form_urlencoded::byte_serialize(here.as_bytes()).collect::<String>());
         return page(
             StatusCode::OK,
             "Sign in to confirm",
             &format!(
-                "<p>Confirming a node's key needs your passkey, used now.</p>\
+                "<p>Confirming a node's key needs your passkey, used now (signing in through another provider doesn't \
+                 count).</p>\
                  <a class=\"btn btn-primary btn-block\" href=\"{}\">Sign in with your passkey</a>",
                 esc(&login)
             ),
@@ -254,7 +298,15 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
         let pins = w.pins.lock().await;
         pins.keys.iter().filter(|(k, p)| p.node == node && **k != kid).map(|(k, _)| k.clone()).collect()
     };
-    let warning = if replaced.is_empty() {
+    let elsewhere = w.pins.lock().await.keys.get(&kid).filter(|p| p.node != node).map(|p| p.node.clone());
+    let warning = if let Some(other) = elsewhere {
+        format!(
+            "<p><strong>This key is trusted for the node {} already.</strong> One key belongs to one node: confirming \
+             moves it to {}.</p>",
+            esc(&other),
+            esc(&node)
+        )
+    } else if replaced.is_empty() {
         String::new()
     } else {
         format!(
@@ -309,8 +361,11 @@ pub struct ConfirmBody {
 pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<ConfirmBody>) -> Response {
     let Some(w) = &app.workload else { return off() };
     let now = now_ms();
-    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| now - s.verified_at < CONFIRM_FRESH_MS) else {
-        return bad(StatusCode::UNAUTHORIZED, "sign in with your passkey again first");
+    let Some(created) = w.enrolling.lock().await.get(&b.code).filter(|e| e.expires > now).map(|e| e.created) else {
+        return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
+    };
+    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| passkey_for(s, created)) else {
+        return bad(StatusCode::UNAUTHORIZED, "sign in with your passkey again first (after the node asked)");
     };
     let person = match app.control.person(&session.person).await {
         Ok(Some(p)) => p,
@@ -323,11 +378,13 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
         return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
     };
     // The node must be one of the tenant's: the control plane can only say no here.
-    match app.control.workload_check(&m.tenant, &e.node, None).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(why)) => return bad(StatusCode::FORBIDDEN, why),
+    let enrolment = match app.control.workload_check(&m.tenant, &e.node, None).await {
+        Ok(crate::control::WorkloadCheck::Allowed { enrolment, .. }) => enrolment,
+        Ok(crate::control::WorkloadCheck::NotEnrolled(why) | crate::control::WorkloadCheck::Refused(why)) => {
+            return bad(StatusCode::FORBIDDEN, why);
+        }
         Err(_) => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now"),
-    }
+    };
     {
         let mut pins = w.pins.lock().await;
         // One key per node name in a tenant: the old one stops working.
@@ -340,6 +397,7 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
                 tenant: m.tenant.clone(),
                 confirmed_by: person.id.clone(),
                 confirmed_at: now,
+                enrolment,
             },
         );
         if let Err(err) = w.save(&pins) {
@@ -388,8 +446,20 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
         return bad(StatusCode::UNAUTHORIZED, "this request was used already");
     }
     let slug = match app.control.workload_check(&pin.tenant, &pin.node, Some(&aud.name)).await {
-        Ok(Ok(slug)) => slug,
-        Ok(Err(why)) => return bad(StatusCode::FORBIDDEN, why),
+        Ok(crate::control::WorkloadCheck::Allowed { slug, enrolment }) if enrolment == pin.enrolment => slug,
+        Ok(crate::control::WorkloadCheck::Allowed { .. }) => {
+            w.unpin(&req.kid, "the node was enrolled again").await;
+            return bad(
+                StatusCode::UNAUTHORIZED,
+                "this node was enrolled again since its key was confirmed: run `fleetlayer identity enrol` and have an \
+                 admin confirm it",
+            );
+        }
+        Ok(crate::control::WorkloadCheck::NotEnrolled(why)) => {
+            w.unpin(&req.kid, &why).await;
+            return bad(StatusCode::FORBIDDEN, why);
+        }
+        Ok(crate::control::WorkloadCheck::Refused(why)) => return bad(StatusCode::FORBIDDEN, why),
         // Fail closed: without the control plane's answer, a removed node can't be told from a present one.
         Err(_) => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer to check the node"),
     };
@@ -402,6 +472,86 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
             bad(StatusCode::INTERNAL_SERVER_ERROR, "the token couldn't be signed")
         }
     }
+}
+
+/// Whether a session can confirm or revoke a node's key: signed in with this service's own passkey (not through an
+/// upstream provider), used within the last ten minutes and after `after` (when the node asked).
+fn passkey_for(s: &crate::store::Session, after: i64) -> bool {
+    s.via_tenant.is_none() && now_ms() - s.verified_at < CONFIRM_FRESH_MS && s.verified_at >= after
+}
+
+/// `GET /workload/nodes`: the node keys trusted in the fleets the person is an admin of, each with a button to stop
+/// trusting it.
+pub async fn nodes_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| passkey_for(s, 0)) else {
+        let login =
+            format!("/login?return={}", form_urlencoded::byte_serialize(b"/workload/nodes").collect::<String>());
+        return page(
+            StatusCode::OK,
+            "Sign in",
+            &format!("<a class=\"btn btn-primary btn-block\" href=\"{}\">Sign in with your passkey</a>", esc(&login)),
+        );
+    };
+    let Ok(Some(person)) = app.control.person(&session.person).await else {
+        return page(StatusCode::SERVICE_UNAVAILABLE, "Try again soon", "<p>Sign-in can't reach Fleetlayer now.</p>");
+    };
+    let admin: Vec<&str> = person.tenants.iter().filter(|m| m.role == "admin").map(|m| m.tenant.as_str()).collect();
+    let pins = w.pins.lock().await;
+    let rows: String = pins
+        .keys
+        .iter()
+        .filter(|(_, p)| admin.contains(&p.tenant.as_str()))
+        .map(|(kid, p)| {
+            format!(
+                "<p><strong>{}</strong> <code>{}</code> <button class=\"btn\" data-kid=\"{}\">Stop trusting it</button></p>",
+                esc(&p.node),
+                esc(kid),
+                esc(kid)
+            )
+        })
+        .collect();
+    let body = if rows.is_empty() { "<p>No node's key is trusted in your fleets.</p>".to_string() } else { rows };
+    page_with(
+        StatusCode::OK,
+        Some(Mark::Key),
+        "Nodes' keys",
+        &format!(
+            "{body}<p id=\"msg\" role=\"alert\"></p><script>\
+             document.querySelectorAll('[data-kid]').forEach(b => b.addEventListener('click', async () => {{\
+               const r = await fetch('/workload/revoke', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
+                 body: JSON.stringify({{kid: b.dataset.kid}})}});\
+               const j = await r.json().catch(() => ({{}}));\
+               if (r.ok) {{ location.reload(); }} else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work.'; }}\
+             }}));</script>"
+        ),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct RevokeBody {
+    kid: String,
+}
+
+/// `POST /workload/revoke` (JSON): stop trusting a node's key, as an admin of its fleet.
+pub async fn revoke(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<RevokeBody>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| passkey_for(s, 0)) else {
+        return bad(StatusCode::UNAUTHORIZED, "sign in with your passkey again first");
+    };
+    let Ok(Some(person)) = app.control.person(&session.person).await else {
+        return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now");
+    };
+    let Some(pin) = w.pins.lock().await.keys.get(&b.kid).cloned() else {
+        return bad(StatusCode::NOT_FOUND, "no such key is trusted");
+    };
+    if !person.tenants.iter().any(|m| m.tenant == pin.tenant && m.role == "admin") {
+        return bad(StatusCode::FORBIDDEN, "only an admin of that node's fleet can stop trusting its key");
+    }
+    w.unpin(&b.kid, "an admin stopped trusting it").await;
+    let detail = format!("node {} key {}", pin.node, b.kid);
+    app.control.event(&pin.tenant, &person.id, "workload_key_revoked", None, &detail).await;
+    Json(json!({"revoked": true})).into_response()
 }
 
 /// A workload token's claims.

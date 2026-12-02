@@ -443,10 +443,13 @@ whose sessions check the token again send people to sign in; sessions they alrea
 With `workload:` set, the sign-in service also vouches for nodes, so they can log in to OpenBao (or anything that
 trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides/openbao.md)):
 
-- `POST /workload/enrol`: a node asks for its Ed25519 key to be trusted. An admin confirms it on
-  `/workload/confirm`, signed in with their passkey within the last ten minutes, seeing the node's name and the key's
-  fingerprint. The confirmation is recorded in the tenant's audit log (`workload_key_confirmed`). Confirmed keys are
-  kept in `workload/nodes.json`.
+- `POST /workload/enrol`: a node asks for its Ed25519 key to be trusted (at most 30 a minute, 200 waiting). An admin
+  confirms it on `/workload/confirm`, seeing the node's name and the key's fingerprint, with this service's own passkey
+  used after the node asked and within ten minutes (never a sign-in through an upstream provider). It's recorded in the
+  tenant's audit log (`workload_key_confirmed`). Confirmed keys are kept in `workload/nodes.json`, each bound to the
+  node's enrolment at the control plane: enrolled again, or removed, and the key is dropped.
+- `/workload/nodes`: the trusted node keys in an admin's fleets, each with a button to stop trusting it
+  (`workload_key_revoked`).
 - `POST /workload/token`: a form (`request`, `signature`; never a query string) signed by a confirmed key, fresh for
   a minute and never reused. It gets a `workload+jwt` for a configured audience, after the control plane has said it
   doesn't refuse the node (`read` on `service:workload/<audience>` as `-@<node>`, and the node still enrolled). It

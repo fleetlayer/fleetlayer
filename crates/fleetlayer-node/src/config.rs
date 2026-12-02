@@ -125,6 +125,9 @@ pub struct OpenBaoConfig {
     /// The audience of the tokens it trusts (default `openbao-workload`).
     #[serde(default)]
     pub audience: Option<String>,
+    /// The KV v2 mount of ask-each-time items (default `secret-ask`), never read without the person's approval.
+    #[serde(default)]
+    pub ask_mount: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

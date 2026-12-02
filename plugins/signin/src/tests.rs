@@ -19,6 +19,9 @@ use crate::web;
 
 const ORIGIN: &str = "https://signin.example.com";
 
+/// Which enrolment of the node `agents` the stand-in control plane reports (a test enrols it again).
+static ENROLMENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
 /// What the stand-in control plane was told.
 #[derive(Default)]
 struct Seen {
@@ -75,6 +78,11 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 async move {
                     if b["person"] == "p_a" {
                         (StatusCode::OK, Json(p))
+                    } else if b["person"] == "p_member" {
+                        let mut m = p.clone();
+                        m["id"] = json!("p_member");
+                        m["tenants"][0]["role"] = json!("member");
+                        (StatusCode::OK, Json(m))
                     } else if b["person"] == "p_two" {
                         // In Acme and in Home.
                         let mut two = p.clone();
@@ -168,10 +176,13 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
         .route(
             "/v1/signin/workload_check",
             post(|Json(b): Json<Value>| async move {
-                // agents is enrolled in Acme and may have openbao-workload tokens; gone was removed.
+                // agents is enrolled in Acme and may have openbao-workload tokens; gone was removed. Its enrolment is
+                // the one ENROLMENT says (a test enrols it again).
                 let ok = b["tenant"] == "t_acme" && b["node"] == "agents" && (b["aud"].is_null() || b["aud"] == "openbao-workload");
-                let reason = if b["node"] == "gone" { "node gone isn't enrolled in acme" } else { "deny[0]" };
-                Json(json!({"allowed": ok, "reason": reason, "tenantSlug": "acme"}))
+                let gone = b["node"] == "gone";
+                let reason = if gone { "node gone isn't enrolled in acme" } else { "deny[0]" };
+                let enrolment = format!("e{}", ENROLMENT.load(std::sync::atomic::Ordering::SeqCst));
+                Json(json!({"allowed": ok, "enrolled": !gone, "reason": reason, "tenantSlug": "acme", "enrolment": enrolment}))
             }),
         )
         .route(
@@ -1813,6 +1824,12 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
         let app = app.clone();
         async move { call(&app, "POST", uri, None, Some(Body::from(body)), "application/x-www-form-urlencoded").await }
     };
+    let cookie_for = |value: String| {
+        format!(
+            "{}={value}",
+            if ORIGIN.starts_with("https") { "__Host-fleetlayer-signin" } else { "fleetlayer-signin" }
+        )
+    };
     // Not confirmed yet.
     let r = form(&app, "/workload/token", signed("token", "agents", "openbao-workload", false)).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
@@ -1892,8 +1909,78 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
     // A node the control plane doesn't have can't be pinned.
     let r = form(&app, "/workload/enrol", signed("enrol", "gone", "", true)).await;
     let code = r.body["confirmUrl"].as_str().unwrap().split("code=").nth(1).unwrap().to_string();
-    let r = confirm(code).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let (fresh, _) = app.start_session_via("p_a", None).await.unwrap();
+    let r = call(
+        &app,
+        "POST",
+        "/workload/confirm",
+        Some(&cookie_for(fresh)),
+        Some(Body::from(json!({"code": code, "tenant": "t_acme"}).to_string())),
+        "application/json",
+    )
+    .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
     assert!(r.text.contains("isn't enrolled"));
     assert_eq!(app.workload.as_ref().unwrap().pinned().await.len(), 1);
+
+    // A request from two minutes ago is refused at the endpoint.
+    let stale = {
+        let req = wl::Request {
+            purpose: "token".into(),
+            node: "agents".into(),
+            kid: key.fingerprint(),
+            aud: "openbao-workload".into(),
+            iat: now() - 120,
+            nonce: wl::nonce(),
+            public_key: None,
+        };
+        let (r, sig) = key.sign(&req);
+        format!("request={r}&signature={sig}")
+    };
+    let r = form(&app, "/workload/token", stale).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.text.contains("clock"), "{}", r.text);
+
+    // Who may confirm: not a session from an upstream provider, not a member, not an admin of another tenant.
+    // (Another node's name: this key is trusted for agents already, which answers "pinned" with no link.)
+    let enrol_code = |app: Arc<web::App>| {
+        let body = signed("enrol", "agents-two", "", true);
+        async move {
+            let r = form(&app, "/workload/enrol", body).await;
+            r.body["confirmUrl"].as_str().unwrap().split("code=").nth(1).unwrap().to_string()
+        }
+    };
+    for (who, person, via, tenant, status) in [
+        ("an upstream session", "p_a", Some("t_acme"), "t_acme", StatusCode::UNAUTHORIZED),
+        ("a member", "p_member", None, "t_acme", StatusCode::FORBIDDEN),
+        ("an admin of another tenant", "p_a", None, "t_home", StatusCode::FORBIDDEN),
+    ] {
+        let code = enrol_code(app.clone()).await;
+        // Signed in after the node asked, as a passkey for it would be.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let (value, _) = app.start_session_via(person, via).await.unwrap();
+        let r = call(
+            &app,
+            "POST",
+            "/workload/confirm",
+            Some(&cookie_for(value)),
+            Some(Body::from(json!({"code": code, "tenant": tenant}).to_string())),
+            "application/json",
+        )
+        .await;
+        assert_eq!(r.status, status, "{who}: {}", r.text);
+    }
+    // A passkey used before the node asked doesn't count either.
+    let code = enrol_code(app.clone()).await;
+    let r = confirm(code).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+
+    // The node is enrolled again at the control plane: its pin lapses, and a token needs a new confirmation.
+    ENROLMENT.store(2, std::sync::atomic::Ordering::SeqCst);
+    let r = form(&app, "/workload/token", signed("token", "agents", "openbao-workload", false)).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+    assert!(r.text.contains("enrolled again"));
+    assert!(app.workload.as_ref().unwrap().pinned().await.is_empty(), "the pin went");
+    ENROLMENT.store(1, std::sync::atomic::Ordering::SeqCst);
 }

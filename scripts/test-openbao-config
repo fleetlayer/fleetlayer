@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Check what `fleetlayer secrets openbao-config` prints against a real OpenBao (`bao server -dev`, nothing kept):
+#
+# - a node's workload token reads its plain secrets, even with `--read '*'`;
+# - the same token can't read or list ask-each-time items (their own mount, which no plain policy names);
+# - a people ID token (audience `openbao`, no `token_use`) and another node's workload token can't log in at all.
+#
+# Usage: scripts/test-openbao-config [path/to/fleetlayer] [path/to/bao]. Needs openssl and python3. Exits 1 on any
+# difference. The JWTs are made here with a throwaway RSA key that the auth method trusts in place of the sign-in
+# service's JWKS (`jwt_validation_pubkeys`).
+set -euo pipefail
+fleetlayer=${1:-fleetlayer}
+bao=$(command -v "${2:-bao}" || realpath "${2:-bao}")
+export PATH="$(dirname "$bao"):$PATH"   # the printed commands call `bao`
+work=$(mktemp -d)
+port=18200
+trap 'kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
+export BAO_ADDR=http://127.0.0.1:$port BAO_TOKEN=root
+"$bao" server -dev -dev-root-token-id=root -dev-listen-address=127.0.0.1:$port > "$work/server.log" 2>&1 &
+server=$!
+for _ in $(seq 50); do "$bao" status > /dev/null 2>&1 && break; sleep 0.2; done
+
+"$bao" secrets enable -path=secret-ask -version=2 kv > /dev/null
+"$bao" kv put -mount=secret agents/plain token=plain-value > /dev/null
+"$bao" kv put -mount=secret other/x token=other-value > /dev/null
+"$bao" kv put -mount=secret-ask agents/hetzner token=ask-value > /dev/null
+
+issuer=https://signin.example.com
+openssl genrsa -out "$work/key.pem" 2048 2> /dev/null
+openssl rsa -in "$work/key.pem" -pubout -out "$work/pub.pem" 2> /dev/null
+jwt() { # claims JSON
+  python3 - "$work/key.pem" "$1" <<'PY'
+import base64, json, subprocess, sys
+b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+head = b64(json.dumps({"alg": "RS256", "typ": "workload+jwt"}).encode())
+body = b64(sys.argv[2].encode())
+sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", sys.argv[1]], input=f"{head}.{body}".encode(),
+                     capture_output=True, check=True).stdout
+print(f"{head}.{body}.{b64(sig)}")
+PY
+}
+now=$(date +%s)
+claims() { # sub aud token_use node
+  printf '{"iss":"%s","sub":"%s","aud":"%s","iat":%s,"nbf":%s,"exp":%s,"token_use":"%s","fleetlayer_tenant":"t_1","fleetlayer_node":"%s"}' \
+    "$issuer" "$1" "$2" "$now" "$now" "$((now + 300))" "$3" "$4"
+}
+
+# The commands as printed, with the throwaway key in place of the JWKS.
+"$fleetlayer" secrets openbao-config --node agents --tenant-id t_1 --issuer "$issuer" --read '*' --cidr 127.0.0.1/32 \
+  2> /dev/null | sed "s|jwks_url='[^']*'|jwt_validation_pubkeys=@$work/pub.pem|" > "$work/config.sh"
+bash "$work/config.sh" > /dev/null
+
+fail=0
+expect() { # what, wanted (ok|refused), command...
+  local what=$1 want=$2; shift 2
+  if "$@" > /dev/null 2>&1; then got=ok; else got=refused; fi
+  if [ "$got" = "$want" ]; then echo "ok: $what ($got)"; else echo "WRONG: $what: $got, wanted $want"; fail=1; fi
+}
+login() { "$bao" write -field=token auth/fleetlayer/login role=agents jwt="$1"; }
+
+token=$(login "$(jwt "$(claims t_1/node/agents openbao-workload workload agents)")")
+read_as() { BAO_TOKEN=$token "$bao" kv get "$@"; }
+expect "the node reads its plain secret" ok read_as -mount=secret agents/plain
+expect "with --read '*', another path on the plain mount" ok read_as -mount=secret other/x
+expect "an ask-each-time item with a plain token" refused read_as -mount=secret-ask agents/hetzner
+expect "listing ask-each-time items" refused env BAO_TOKEN="$token" "$bao" kv list -mount=secret-ask agents
+expect "a people ID token (aud openbao, no token_use)" refused login "$(jwt "$(claims t_1/node/agents openbao '' agents)")"
+expect "a workload token with the wrong audience" refused login "$(jwt "$(claims t_1/node/agents openbao workload agents)")"
+expect "another node's workload token" refused login "$(jwt "$(claims t_1/node/other openbao-workload workload other)")"
+expect "the node's name in another tenant" refused login "$(jwt "$(claims t_2/node/agents openbao-workload workload agents)")"
+exit $fail

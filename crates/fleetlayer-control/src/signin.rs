@@ -222,6 +222,7 @@ const EVENTS: &[&str] = &[
     "passkey_removed",
     "upstream_linked",
     "workload_key_confirmed",
+    "workload_key_revoked",
 ];
 
 #[derive(Deserialize)]
@@ -248,19 +249,26 @@ pub async fn post_workload_check(
     let Some(tenant) = fleet.tenant(&r.tenant) else {
         return Ok(Json(json!({"allowed": false, "reason": "no such tenant"})));
     };
-    let known = sqlx::query("SELECT 1 FROM nodes WHERE tenant = ? AND name = ?")
+    let row = sqlx::query("SELECT token_hash FROM nodes WHERE tenant = ? AND name = ?")
         .bind(&tenant.id)
         .bind(&r.node)
         .fetch_optional(&app.db)
         .await
-        .map_err(internal)?
-        .is_some();
-    if !known {
-        return Ok(Json(
-            json!({"allowed": false, "reason": format!("node {} isn't enrolled in {}", r.node, tenant.slug)}),
-        ));
-    }
-    let Some(aud) = r.aud else { return Ok(Json(json!({"allowed": true, "tenantSlug": tenant.slug}))) };
+        .map_err(internal)?;
+    let Some(row) = row else {
+        return Ok(Json(json!({"allowed": false, "enrolled": false,
+            "reason": format!("node {} isn't enrolled in {}", r.node, tenant.slug)})));
+    };
+    // Which enrolment of the name this is: it changes when the node is enrolled again (or removed and added), so a key
+    // the sign-in service pinned for an earlier one stops working until a person confirms it again.
+    let enrolment = {
+        use sha2::Digest;
+        let h: String = row.get(0);
+        hex::encode(&sha2::Sha256::digest(format!("fleetlayer node enrolment\n{h}").as_bytes())[..16])
+    };
+    let Some(aud) = r.aud else {
+        return Ok(Json(json!({"allowed": true, "tenantSlug": tenant.slug, "enrolment": enrolment})));
+    };
     let req = fleetlayer_protocol::link::AccessCheck {
         tenant: tenant.id.clone(),
         who: format!("-@{}", r.node),
@@ -270,7 +278,7 @@ pub async fn post_workload_check(
         peek: true,
     };
     let d = crate::authz::check_as(&app, &fleet, tenant, &req).await.map_err(|e| bad(e.message))?;
-    Ok(Json(json!({"allowed": d.allowed, "reason": d.reason, "tenantSlug": tenant.slug})))
+    Ok(Json(json!({"allowed": d.allowed, "reason": d.reason, "tenantSlug": tenant.slug, "enrolment": enrolment})))
 }
 
 #[derive(Deserialize)]

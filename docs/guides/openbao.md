@@ -65,13 +65,17 @@ fleetlayer identity enrol     # prints a link for an admin
 fleetlayer identity status    # the key's fingerprint, to compare
 ```
 
-An admin opens the link, signs in with their passkey (used within the last ten minutes), checks the fingerprint matches
-`fleetlayer identity status` on the node, and confirms it for their fleet. The control plane must know the node (it's
-enrolled there), or confirming is refused.
+An admin opens the link, signs in with their passkey, checks the fingerprint matches `fleetlayer identity status` on
+the node, and confirms it for their fleet. The passkey must be the sign-in service's own, used after the node asked
+and within the last ten minutes: a sign-in through Google or another provider doesn't count. The control plane must
+know the node (it's enrolled there), or confirming is refused.
 
 - **A new key, or a node set up again,** needs confirming again, and the page says it replaces the old key. One node
-  name has one trusted key per fleet.
+  name has one trusted key per fleet, and one key belongs to one node.
+- **A node enrolled again at the control plane, or removed and added,** loses its trusted key the next time it asks for
+  a token, and needs a new confirmation. A removed node's key is dropped the same way.
 - **`fleetlayer move`** carries the key, so a moved node needs nothing.
+- **To stop trusting a key,** an admin opens `/workload/nodes` on the sign-in service and stops trusting it there.
 
 ### 3. OpenBao
 
@@ -83,37 +87,54 @@ fleetlayer secrets openbao-config --node agents --tenant-id <tenant ID> \
 ```
 
 `--tenant-id` is the tenant's ID, which the sign-in service's confirmation names and never changes (unlike its name).
-The output:
+The output (the role as a JSON body, since its claim maps can't be given as `key=value`):
 
 ```sh
 bao auth enable -path=fleetlayer jwt 2>/dev/null || true
-bao write auth/fleetlayer/config jwks_url=https://signin.example.com/workload/jwks bound_issuer=https://signin.example.com
+bao write auth/fleetlayer/config jwks_url='https://signin.example.com/workload/jwks' bound_issuer='https://signin.example.com'
 
 bao policy write fleetlayer-agents - <<'EOF'
 path "secret/data/agents/*" { capabilities = ["read"] }
 path "secret/metadata/agents/*" { capabilities = ["read", "list"] }
-path "secret/data/+/ask/*" { capabilities = ["deny"] }
 EOF
 
-bao write auth/fleetlayer/role/agents \
-  role_type=jwt user_claim=sub \
-  bound_subject=<tenant ID>/node/agents \
-  bound_audiences=openbao-workload \
-  bound_claims='{"token_use":"workload","fleetlayer_tenant":"<tenant ID>","fleetlayer_node":"agents"}' \
-  claim_mappings='{"fleetlayer_node":"node","fleetlayer_tenant":"tenant"}' \
-  token_policies=fleetlayer-agents token_no_default_policy=true \
-  token_type=batch token_ttl=5m token_max_ttl=5m \
-  token_bound_cidrs=10.0.0.37/32
+bao write auth/fleetlayer/role/agents - <<'EOF'
+{
+  "role_type": "jwt",
+  "user_claim": "sub",
+  "bound_subject": "<tenant ID>/node/agents",
+  "bound_audiences": ["openbao-workload"],
+  "bound_claims": {"token_use": "workload", "fleetlayer_tenant": "<tenant ID>", "fleetlayer_node": "agents"},
+  "claim_mappings": {"fleetlayer_node": "node", "fleetlayer_tenant": "tenant"},
+  "token_policies": ["fleetlayer-agents"],
+  "token_no_default_policy": true,
+  "token_type": "batch",
+  "token_ttl": "5m",
+  "token_max_ttl": "5m",
+  "token_bound_cidrs": ["10.0.0.37/32"]
+}
+EOF
 ```
 
-- **One role and policy per node,** so each node's reads are its own, and OpenBao's audit log shows
-  `metadata.node` on each one.
-- **`--read '*'`** gives a node everything except other nodes' ask-each-time items. Every policy it prints denies
-  `<kv>/data/+/ask/*`, however broad. Keep agents that read outside data (an email triager, a public-facing worker) on
-  narrow paths.
-- **`--cidr`** sets `token_bound_cidrs`, so even a stolen token works only from the node's address.
+- **One role and policy per node,** so each node's reads are its own, and OpenBao's audit log shows `metadata.node` on
+  each one.
+- **Bind the tenant's ID, never its slug.** Don't write policies or templates on `fleetlayer_tenant_slug`: a slug can
+  change, and it's in the token only to read.
+- **`--read '*'`** gives a node everything on the plain KV mount.
+- **Ask-each-time items** (secrets the person approves for each run) live on a KV mount of their own, `secret-ask/` by
+  default (`--ask-kv`). No plain policy names that mount, so no node token reads or lists them. A deny beside a broad
+  grant in the same policy wouldn't hold: within one OpenBao policy only the most specific path pattern applies. This
+  version refuses `bao://secret-ask/...` references; reading them with the person's approval comes in the next one.
+- **`--cidr`** sets `token_bound_cidrs`, so a token works only from the node's address. Without it,
+  `openbao-config` warns.
 - **In OpenBao's audit device,** leave `jwt` out of `audit_non_hmac_request_keys`, so tokens are never written in the
   clear.
+
+`scripts/test-openbao-config` in Fleetlayer's repository applies these commands to a throwaway `bao server -dev` and
+checks what they allow:
+- the node's token reads its own secrets;
+- it can't read or list ask-each-time items;
+- a people ID token, another audience, another node and another tenant are all refused.
 
 ## Reading
 
@@ -127,8 +148,26 @@ What goes wrong, and what the error says:
 - **OpenBao refused the login:** the role doesn't bind this node's token (its subject, audience or `token_use`).
   `fleetlayer secrets openbao-config` prints a matching role.
 - **Permission denied on a path:** the role's policy doesn't grant it.
-- **The sign-in service can't reach the control plane:** no token is made (it fails closed), so try again once the
-  control plane is back.
+- **The control plane is down:** nodes can't get new OpenBao tokens. The sign-in service asks it each time whether the
+  node is still enrolled and allowed, and fails closed, so a removed node or a policy deny takes effect at once. Try
+  again once it's back.
+
+## What it protects against, and what it doesn't
+
+- **The control plane taken over:** it can refuse tokens, but it can't make one. Tokens need the node's own key,
+  which the sign-in service trusts only after a person's passkey confirmation.
+  - Limit: whether that person is an admin, and of which fleet, comes from the control plane. One that's taken over
+    could make an attacker's account an admin who then confirms a key. Keeping admins in the sign-in service's own
+    store is planned.
+- **An agent on the node:** the node's key is readable by every process of the node's Unix user (the node is the trust
+  boundary, as for its control-plane token). An agent there can ask for tokens as the node and read what the node's
+  policy allows. With the key copied elsewhere, it could keep doing so until the key stops being trusted.
+  `token_bound_cidrs` limits where the tokens work. Give agents that read outside data their own Unix user and node,
+  with a narrow policy.
+- **A token copied in transit:** it lasts five minutes (at most fifteen) and works only from the node's address with
+  `--cidr`.
+- **A people ID token:** it can't log in, since its audience is the client's name and it has no `token_use`. An
+  audience may not be a client's name.
 
 ## People signing in to OpenBao
 

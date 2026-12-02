@@ -415,6 +415,8 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/workload/enrol", post(crate::workload::enrol))
         .route("/workload/confirm", get(crate::workload::confirm_page).post(crate::workload::confirm))
         .route("/workload/token", post(crate::workload::token))
+        .route("/workload/nodes", get(crate::workload::nodes_page))
+        .route("/workload/revoke", post(crate::workload::revoke))
         .route("/healthz", get(healthz))
         .route("/_/fonts/{name}", get(font))
         .route("/upstream/{name}/start", get(crate::upstream::start))

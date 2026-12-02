@@ -30,16 +30,40 @@ pub fn key_path(node: &Node) -> PathBuf {
     node.home.join(".config/fleetlayer/node-sign-key")
 }
 
+/// The KV v2 mount ask-each-time items live on (`openbao.ask_mount`): no plain policy names it, so a node reads them only
+/// through an approval.
+pub const DEFAULT_ASK_MOUNT: &str = "secret-ask";
+
 fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder().timeout(TIMEOUT).build().map_err(|e| e.to_string())
+    // No redirects: a token goes only to the address configured.
+    reqwest::Client::builder()
+        .timeout(TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())
 }
 
-/// Only https, or http to this machine (tests, a local OpenBao).
+/// Only https, or http to this machine (tests, a local OpenBao), checked on the parsed URL: no user info, a host.
 fn safe_address(a: &str) -> bool {
-    a.starts_with("https://")
-        || a.starts_with("http://127.0.0.1")
-        || a.starts_with("http://localhost")
-        || a.starts_with("http://[::1]")
+    let Ok(u) = reqwest::Url::parse(a) else { return false };
+    if !u.username().is_empty() || u.password().is_some() || u.host_str().is_none() {
+        return false;
+    }
+    match u.scheme() {
+        "https" => true,
+        "http" => u.host_str().is_some_and(|h| {
+            h == "localhost" || h.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        }),
+        _ => false,
+    }
+}
+
+/// A response's JSON, its bytes zeroed once read.
+async fn json_of(resp: reqwest::Response) -> Value {
+    let mut bytes = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+    let v = serde_json::from_slice(&bytes).unwrap_or_default();
+    zeroize::Zeroize::zeroize(&mut bytes);
+    v
 }
 
 fn issuer(node: &Node) -> Result<String, String> {
@@ -88,7 +112,7 @@ async fn post(url: &str, key: &wl::NodeKey, req: &wl::Request) -> Result<Value, 
         .await
         .map_err(|e| format!("the sign-in service at {url} didn't answer: {}", e.without_url()))?;
     let status = resp.status();
-    let v: Value = resp.json().await.unwrap_or_default();
+    let v = json_of(resp).await;
     if !status.is_success() {
         return Err(format!(
             "the sign-in service refused ({status}): {}",
@@ -165,6 +189,13 @@ pub async fn resolve(node: &Node, refs: &[String]) -> Result<BTreeMap<String, St
     }
     let parsed: Vec<(String, BaoRef)> =
         refs.iter().map(|r| parse(r).map(|p| (r.clone(), p))).collect::<Result<_, _>>()?;
+    let ask_mount = cfg.ask_mount.as_deref().unwrap_or(DEFAULT_ASK_MOUNT);
+    if let Some((r, _)) = parsed.iter().find(|(_, b)| b.mount == ask_mount) {
+        return Err(format!(
+            "{r} is an ask-each-time item ({ask_mount}/): this node's version reads those only with the person's \
+             approval, which it can't ask for yet"
+        ));
+    }
     let address = cfg.address.trim_end_matches('/');
     let mount = cfg.mount.as_deref().unwrap_or(DEFAULT_MOUNT);
     let role = cfg.role.clone().unwrap_or_else(|| node.name.clone());
@@ -178,7 +209,7 @@ pub async fn resolve(node: &Node, refs: &[String]) -> Result<BTreeMap<String, St
         .map_err(|e| format!("OpenBao at {address} didn't answer: {}", e.without_url()))?;
     drop(jwt);
     let status = login.status();
-    let v: Value = login.json().await.unwrap_or_default();
+    let mut v = json_of(login).await;
     let Some(token) = v["auth"]["client_token"].as_str().map(str::to_string) else {
         return Err(format!(
             "OpenBao refused the login as role {role} ({status}): {}. Its role must bind this node's token (bound \
@@ -187,6 +218,9 @@ pub async fn resolve(node: &Node, refs: &[String]) -> Result<BTreeMap<String, St
             node.name
         ));
     };
+    v = Value::Null;
+    drop(v);
+    let mut token = token;
     let mut out = BTreeMap::new();
     for (r, b) in parsed {
         let mut url = format!("{address}/v1/{}/data/{}", b.mount, b.path);
@@ -200,8 +234,9 @@ pub async fn resolve(node: &Node, refs: &[String]) -> Result<BTreeMap<String, St
             .await
             .map_err(|e| format!("OpenBao didn't answer reading {r}: {}", e.without_url()))?;
         let status = resp.status();
-        let v: Value = resp.json().await.unwrap_or_default();
+        let v = json_of(resp).await;
         if !status.is_success() {
+            zeroize::Zeroize::zeroize(&mut token);
             return Err(format!(
                 "OpenBao refused {r} ({status}): {}. The role's policy decides what this node may read",
                 errors(&v)
@@ -215,6 +250,7 @@ pub async fn resolve(node: &Node, refs: &[String]) -> Result<BTreeMap<String, St
         })?;
         out.insert(r, value);
     }
+    zeroize::Zeroize::zeroize(&mut token);
     Ok(out)
 }
 
@@ -227,6 +263,23 @@ fn errors(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_https_or_this_machine_with_no_user_info() {
+        for ok in ["https://openbao.example.com", "http://127.0.0.1:8200", "http://localhost:8200", "http://[::1]:1"] {
+            assert!(safe_address(ok), "{ok}");
+        }
+        for bad in [
+            "http://127.0.0.1@evil.com",
+            "http://localhost.evil.com",
+            "http://10.0.0.5",
+            "ftp://x",
+            "https://u:p@x.com",
+            "nonsense",
+        ] {
+            assert!(!safe_address(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn references_read_as_mount_path_field_and_version() {
@@ -314,8 +367,13 @@ mod tests {
         {
             let n = std::sync::Arc::get_mut(&mut node).unwrap();
             n.workload_identity = Some(crate::config::IdentityConfig { issuer: addr.clone() });
-            n.openbao =
-                Some(crate::config::OpenBaoConfig { address: addr.clone(), mount: None, role: None, audience: None });
+            n.openbao = Some(crate::config::OpenBaoConfig {
+                address: addr.clone(),
+                mount: None,
+                role: None,
+                audience: None,
+                ask_mount: None,
+            });
         }
         let r = "bao://secret/agents/hetzner#token".to_string();
         let v = resolve(&node, std::slice::from_ref(&r)).await.unwrap();

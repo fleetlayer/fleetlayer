@@ -1804,7 +1804,11 @@ managers, machines that sleep.
   - A control plane that vouched for nodes could have minted identities for any of them. Instead, the node signs with
     its own key, pinned by the sign-in service after a person confirms it.
   - Roles must bind the tenant's ID, never its name.
-  - A broad policy must still deny every node's ask-each-time items (`+/ask/*`).
+  - Within one OpenBao policy only the most specific path pattern applies, so a deny beside a broad grant
+    (`data/*` with `data/+/ask/*` denied) doesn't hold. Ask-each-time items get a KV mount of their own that no plain
+    policy names. A JWT role's maps (`bound_claims`) can't be given as `key='{json}'` on `bao write`: write the role as
+    a JSON body. Both were found by testing the printed commands against `bao server -dev`
+    (`scripts/test-openbao-config`).
   - OpenBao doesn't check `jti`, so a JWT can log in again until it expires: keep lifetimes short.
   - Keep `jwt` out of `audit_non_hmac_request_keys`.
 

@@ -84,12 +84,15 @@ pub enum SecretsCommand {
         #[arg(long)]
         issuer: String,
         /// What the node may read, as OpenBao paths under the KV v2 mount (repeat; default `<node>/*`). `*` alone
-        /// means everything but other nodes' ask-each-time items.
+        /// means everything on that mount (ask-each-time items are on their own mount).
         #[arg(long = "read")]
         read: Vec<String>,
         /// The KV v2 mount (default `secret`).
         #[arg(long, default_value = "secret")]
         kv: String,
+        /// The KV v2 mount of ask-each-time items (default `secret-ask`): no plain policy names it.
+        #[arg(long, default_value = "secret-ask")]
+        ask_kv: String,
         /// The JWT auth mount (default `fleetlayer`).
         #[arg(long, default_value = "fleetlayer")]
         mount: String,
@@ -263,8 +266,8 @@ pub async fn run(cmd: SecretsCommand, socket: &Path) -> anyhow::Result<i32> {
         }
         SecretsCommand::Unpin { bundle } => unpin(&home(), bundle.as_deref()),
         SecretsCommand::SecretspecInstall => crate::secretspec::install(),
-        SecretsCommand::OpenbaoConfig { node, tenant_id, issuer, read, kv, mount, cidrs } => {
-            print!("{}", openbao_config(&node, &tenant_id, &issuer, &read, &kv, &mount, &cidrs)?);
+        SecretsCommand::OpenbaoConfig { node, tenant_id, issuer, read, kv, ask_kv, mount, cidrs } => {
+            print!("{}", openbao_config(&node, &tenant_id, &issuer, &read, &kv, &ask_kv, &mount, &cidrs)?);
             Ok(0)
         }
         SecretsCommand::Check { file, profile } => crate::secretspec::check(socket, file, profile).await,
@@ -741,8 +744,9 @@ fn replace_keeping_mode(path: &Path, content: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The `bao` commands for one node: the auth method (idempotent to run again), its policy and its role. Every plain
-/// policy denies every node's ask-each-time items (`<kv>/data/+/ask/*`), whatever else it grants.
+/// The `bao` commands for one node: the auth method (fine to run again), its policy and its role. Ask-each-time items
+/// live on a KV mount of their own (`--ask-kv`, default `secret-ask`) that these policies never name: within one
+/// OpenBao policy only the most specific path pattern applies, so a deny next to a broad grant wouldn't hold.
 #[allow(clippy::too_many_arguments)]
 pub fn openbao_config(
     node: &str,
@@ -750,17 +754,25 @@ pub fn openbao_config(
     issuer: &str,
     read: &[String],
     kv: &str,
+    ask_kv: &str,
     mount: &str,
     cidrs: &[String],
 ) -> anyhow::Result<String> {
     let safe = |s: &str| {
         !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '*' | '+'))
     };
-    for (what, v) in [("--node", node), ("--tenant-id", tenant_id), ("--kv", kv), ("--mount", mount)] {
-        anyhow::ensure!(safe(v) && !v.contains(['*', '+']), "{what} {v:?}: letters, digits, '-', '_', '.', '/'");
+    for (what, v) in
+        [("--node", node), ("--tenant-id", tenant_id), ("--kv", kv), ("--ask-kv", ask_kv), ("--mount", mount)]
+    {
+        anyhow::ensure!(safe(v) && !v.contains(['*', '+', '/']), "{what} {v:?}: letters, digits, '-', '_', '.'");
     }
+    anyhow::ensure!(kv != ask_kv, "--kv and --ask-kv must be different mounts: ask-each-time items need their own");
     let issuer = issuer.trim_end_matches('/');
-    anyhow::ensure!(issuer.starts_with("https://"), "--issuer: the sign-in service's https:// address");
+    let parsed = reqwest_url(issuer)?;
+    anyhow::ensure!(
+        parsed.0 == "https" && parsed.1 && !issuer.contains(['\'', '"', ' ', '\\']),
+        "--issuer: the sign-in service's https:// address"
+    );
     let read: Vec<String> = if read.is_empty() { vec![format!("{node}/*")] } else { read.to_vec() };
     for r in &read {
         anyhow::ensure!(safe(r) && !r.contains(".."), "--read {r:?}: an OpenBao path such as {node}/* or *");
@@ -768,28 +780,54 @@ pub fn openbao_config(
     for c in cidrs {
         anyhow::ensure!(c.chars().all(|ch| ch.is_ascii_hexdigit() || matches!(ch, '.' | ':' | '/')), "--cidr {c:?}");
     }
+    if cidrs.is_empty() {
+        eprintln!(
+            "fleetlayer: no --cidr: a token for {node} works from anywhere for its five minutes. Any process of the \
+             node's Unix user can read its key and ask for one, so give the node's address."
+        );
+    }
     let mut paths = String::new();
     for r in &read {
         paths.push_str(&format!("path \"{kv}/data/{r}\" {{ capabilities = [\"read\"] }}\n"));
         paths.push_str(&format!("path \"{kv}/metadata/{r}\" {{ capabilities = [\"read\", \"list\"] }}\n"));
     }
-    // Always: ask-each-time items open only through their own roles, for every node.
-    paths.push_str(&format!("path \"{kv}/data/+/ask/*\" {{ capabilities = [\"deny\"] }}\n"));
-    let cidr = if cidrs.is_empty() { String::new() } else { format!(" \\\n  token_bound_cidrs={}", cidrs.join(",")) };
+    // The role as a JSON body: its maps (bound_claims, claim_mappings) can't be given as key=value.
+    let mut role = serde_json::json!({
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_subject": format!("{tenant_id}/node/{node}"),
+        "bound_audiences": ["openbao-workload"],
+        "bound_claims": {"token_use": "workload", "fleetlayer_tenant": tenant_id, "fleetlayer_node": node},
+        "claim_mappings": {"fleetlayer_node": "node", "fleetlayer_tenant": "tenant"},
+        "token_policies": [format!("fleetlayer-{node}")],
+        "token_no_default_policy": true,
+        "token_type": "batch",
+        "token_ttl": "5m",
+        "token_max_ttl": "5m",
+    });
+    if !cidrs.is_empty() {
+        role["token_bound_cidrs"] = serde_json::json!(cidrs);
+    }
     Ok(format!(
         "# The JWT auth method, trusting only Fleetlayer's workload tokens (their own keys and audience).\n\
          bao auth enable -path={mount} jwt 2>/dev/null || true\n\
-         bao write auth/{mount}/config jwks_url={issuer}/workload/jwks bound_issuer={issuer}\n\n\
-         # What {node} may read.\n\
+         bao write auth/{mount}/config jwks_url='{issuer}/workload/jwks' bound_issuer='{issuer}'\n\n\
+         # What {node} may read. Ask-each-time items stay on {ask_kv}/, which no plain policy names.\n\
          bao policy write fleetlayer-{node} - <<'EOF'\n{paths}EOF\n\n\
          # Its role: only a workload token for this node, in this tenant (its ID).\n\
-         bao write auth/{mount}/role/{node} \\\n  role_type=jwt user_claim=sub \\\n  \
-         bound_subject={tenant_id}/node/{node} \\\n  bound_audiences=openbao-workload \\\n  \
-         bound_claims='{{\"token_use\":\"workload\",\"fleetlayer_tenant\":\"{tenant_id}\",\"fleetlayer_node\":\"{node}\"}}' \\\n  \
-         claim_mappings='{{\"fleetlayer_node\":\"node\",\"fleetlayer_tenant\":\"tenant\"}}' \\\n  \
-         token_policies=fleetlayer-{node} token_no_default_policy=true \\\n  \
-         token_type=batch token_ttl=5m token_max_ttl=5m{cidr}\n"
+         bao write auth/{mount}/role/{node} - <<'EOF'\n{}\nEOF\n",
+        serde_json::to_string_pretty(&role)?
     ))
+}
+
+/// A URL's scheme and whether it has a plain host (no user info).
+fn reqwest_url(s: &str) -> anyhow::Result<(String, bool)> {
+    let (scheme, rest) = s.split_once("://").ok_or_else(|| anyhow::anyhow!("{s} isn't a URL"))?;
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host_ok = !authority.is_empty()
+        && !authority.contains('@')
+        && authority.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
+    Ok((scheme.to_string(), host_ok))
 }
 
 #[cfg(test)]
@@ -860,29 +898,43 @@ mod tests {
     }
 
     #[test]
-    fn openbao_config_binds_the_node_and_always_denies_ask_items() {
-        let out = super::openbao_config(
-            "agents",
-            "t_123",
-            "https://signin.example.com/",
-            &["*".into()],
-            "secret",
-            "fleetlayer",
-            &["10.0.0.5/32".into()],
-        )
-        .unwrap();
-        assert!(out.contains("jwks_url=https://signin.example.com/workload/jwks"), "{out}");
-        assert!(out.contains("bound_subject=t_123/node/agents"));
-        assert!(out.contains("bound_audiences=openbao-workload"));
-        assert!(out.contains(r#""token_use":"workload""#));
+    fn openbao_config_binds_the_node_and_keeps_ask_items_off_its_policy() {
+        let cfg = |read: &[&str], kv: &str| {
+            let read: Vec<String> = read.iter().map(|r| r.to_string()).collect();
+            super::openbao_config(
+                "agents",
+                "t_123",
+                "https://signin.example.com/",
+                &read,
+                kv,
+                "secret-ask",
+                "fleetlayer",
+                &["10.0.0.5/32".into()],
+            )
+        };
+        let out = cfg(&["*"], "secret").unwrap();
+        assert!(out.contains("jwks_url='https://signin.example.com/workload/jwks'"), "{out}");
+        assert!(out.contains(r#""bound_subject": "t_123/node/agents""#), "{out}");
+        assert!(out.contains(r#""openbao-workload""#));
+        assert!(out.contains(r#""token_use": "workload""#));
         assert!(out.contains(r#"path "secret/data/*" { capabilities = ["read"] }"#));
+        assert!(!out.contains("secret-ask/data"), "a plain policy never names the ask mount: {out}");
         assert!(
-            out.contains(r#"path "secret/data/+/ask/*" { capabilities = ["deny"] }"#),
-            "even a broad policy denies every node's ask items"
+            out.contains(
+                r#""token_bound_cidrs": [
+    "10.0.0.5/32"
+  ]"#
+            ),
+            "{out}"
         );
-        assert!(out.contains("token_bound_cidrs=10.0.0.5/32"));
-        assert!(super::openbao_config("a b", "t", "https://x", &[], "secret", "fleetlayer", &[]).is_err());
-        assert!(super::openbao_config("a", "t", "http://x", &[], "secret", "fleetlayer", &[]).is_err());
-        assert!(super::openbao_config("a", "t", "https://x", &["../x".into()], "secret", "fleetlayer", &[]).is_err());
+        assert!(cfg(&["*"], "secret-ask").is_err(), "the ask mount can't be the plain one");
+        let bad = |node: &str, issuer: &str, read: &[String]| {
+            super::openbao_config(node, "t", issuer, read, "secret", "secret-ask", "fleetlayer", &[]).is_err()
+        };
+        assert!(bad("a b", "https://x", &[]));
+        assert!(bad("a", "http://x", &[]));
+        assert!(bad("a", "https://u@evil.com", &[]));
+        assert!(bad("a", "https://x'; rm -rf ~", &[]));
+        assert!(bad("a", "https://x", &["../x".into()]));
     }
 }

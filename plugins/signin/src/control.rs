@@ -18,6 +18,17 @@ pub struct Membership {
     pub groups: Vec<String>,
 }
 
+/// The control plane's answer about a node's workload token.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkloadCheck {
+    /// It doesn't refuse: the tenant's slug, and which enrolment of the node this is.
+    Allowed { slug: String, enrolment: String },
+    /// The node isn't enrolled (removed): its pin goes.
+    NotEnrolled(String),
+    /// The policy refuses it.
+    Refused(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Person {
     pub id: String,
@@ -184,20 +195,18 @@ impl Control {
     /// Whether the control plane says no to a workload token for `node` (or to pinning its key, with no `aud`): the
     /// node isn't enrolled, or the policy refuses it. `Ok(Err(reason))` is its no; an error (it can't be asked) is
     /// treated as no by the caller, too.
-    pub async fn workload_check(
-        &self,
-        tenant: &str,
-        node: &str,
-        aud: Option<&str>,
-    ) -> anyhow::Result<Result<String, String>> {
+    pub async fn workload_check(&self, tenant: &str, node: &str, aud: Option<&str>) -> anyhow::Result<WorkloadCheck> {
         let v = self
             .post("/v1/signin/workload_check", json!({"tenant": tenant, "node": node, "aud": aud}))
             .await?
             .ok_or_else(|| anyhow::anyhow!("this control plane doesn't answer workload checks (it's older)"))?;
+        let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         Ok(if v["allowed"] == true {
-            Ok(v["tenantSlug"].as_str().unwrap_or_default().to_string())
+            WorkloadCheck::Allowed { slug: s("tenantSlug"), enrolment: s("enrolment") }
+        } else if v["enrolled"] == false {
+            WorkloadCheck::NotEnrolled(s("reason"))
         } else {
-            Err(v["reason"].as_str().unwrap_or("refused").to_string())
+            WorkloadCheck::Refused(s("reason"))
         })
     }
 
