@@ -93,18 +93,36 @@ enum Command {
         #[command(subcommand)]
         command: IdentityCommand,
     },
-    /// Every session on this node.
+    /// Every session on this node. --json gives one flat record each (sessionId, node, tab, cwd, status,
+    /// lastActiveAt, running); --raw the node's own view.
     Sessions {
         /// Include sessions that ended.
         #[arg(long)]
         all: bool,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Every node and session in the fleet, from the control plane, each with the session that started it (its
-    /// parent).
+    /// parent). --json gives one flat record each (sessionId, node, tab, cwd, status, lastActiveAt, running); --raw
+    /// the control plane's own view.
     Fleet {
         /// Each session under the session that started it, instead of under its node.
         #[arg(long)]
         tree: bool,
+        /// Find sessions anywhere, ended ones too (the same as `fleetlayer find`).
+        #[arg(long)]
+        find: Option<String>,
+        #[command(flatten)]
+        list: ListArgs,
+    },
+    /// Find a session anywhere in the fleet, ended ones too (kept for a year): by words in its tab's name, its folder
+    /// or its summaries. Newest first, each with its session ID, node, tab, folder, status and when it was last active:
+    /// resume one with `fleetlayer session resume <session ID>`.
+    Find {
+        /// Words to look for (every one must match).
+        text: String,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// The newest readings of these kinds (`claude.usage`, `claude.token_health`...) from every node this one may
     /// read, one line each; --json for the whole readings.
@@ -569,12 +587,15 @@ enum SessionCommand {
     /// Resume a stored session in a new tab, in the folder it worked in. Finds the node from the session ID when
     /// --on is left out.
     Resume {
-        /// The session's ID (`fleetlayer sessions --all` and `fleetlayer fleet --json` give it).
-        session_id: String,
+        /// The session's ID (`fleetlayer find` gives it). Without it, --tab names the tab whose most recent session
+        /// to resume, found anywhere (refused when that name is on several nodes and --on doesn't say which).
+        #[arg(required_unless_present = "tab")]
+        session_id: Option<String>,
         /// The node it's stored on. Default: found from the session ID.
         #[arg(long)]
         on: Option<String>,
-        /// The tab's name. Default: the session's old tab, else "resumed <id>".
+        /// The tab's name. Default: the session's old tab, else "resumed <id>". With no session ID: the tab whose most
+        /// recent session to resume (it opens under the same name).
         #[arg(long)]
         tab: Option<String>,
         /// A different folder than the one it worked in.
@@ -595,6 +616,78 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+}
+
+/// Which sessions to list, and how (`fleetlayer sessions`, `fleet`, `find`).
+#[derive(clap::Args, Debug, Clone, Default)]
+struct ListArgs {
+    /// Only tabs with this name (`*` matches any run of characters: `fleetlayer *`).
+    #[arg(long)]
+    tab: Option<String>,
+    /// Only sessions on this node.
+    #[arg(long)]
+    node: Option<String>,
+    /// Only sessions in this state: idle, working, blocked, or ended (which shows ended ones).
+    #[arg(long)]
+    status: Option<String>,
+    /// Only sessions active since then: a duration back from now (30m, 2h, 3d) or a time.
+    #[arg(long)]
+    since: Option<String>,
+    /// The node's or control plane's own view, as JSON, instead of the flat records.
+    #[arg(long)]
+    raw: bool,
+    /// One line per session from a template: `{tab}\t{status}` (fields: sessionId, node, tab, cwd, status,
+    /// lastActiveAt, running).
+    #[arg(long)]
+    format: Option<String>,
+}
+
+impl ListArgs {
+    fn filter(&self, all: bool) -> anyhow::Result<fleetlayer_protocol::session_list::Filter> {
+        Ok(fleetlayer_protocol::session_list::Filter {
+            tab: self.tab.clone(),
+            node: self.node.clone(),
+            status: self.status.clone(),
+            since_ms: self
+                .since
+                .as_deref()
+                .map(fleetlayer_protocol::session_list::since)
+                .transpose()
+                .map_err(|e| anyhow::anyhow!(e))?,
+            all,
+        })
+    }
+
+    /// Print flat records: one line each from `--format`, JSON with `--json`, else a table. True when printed.
+    fn print(&self, records: &[Value], json_out: bool) -> anyhow::Result<bool> {
+        if let Some(t) = &self.format {
+            for r in records {
+                println!("{}", fleetlayer_protocol::session_list::format(r, t));
+            }
+            return Ok(true);
+        }
+        if json_out {
+            println!("{}", serde_json::to_string_pretty(records)?);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+/// Flat records as a table: `tab@node  status  last active  session ID  summary`.
+fn print_records(records: &[Value]) {
+    for r in records {
+        let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+        let tab = if s("tab").is_empty() { "-".to_string() } else { s("tab") };
+        println!(
+            "{:<32} {:<8} {:<20} {} {}",
+            format!("{tab}@{}", s("node")),
+            s("status"),
+            s("lastActiveAt").chars().take(16).collect::<String>().replace('T', " "),
+            s("sessionId"),
+            s("summary")
+        );
+    }
 }
 
 /// When the session that starts another (its parent) hears from it.
@@ -809,7 +902,11 @@ enum Msg {
         #[arg(long)]
         to: String,
         /// The message. Say who you are and what you need: the receiver has none of your context.
-        text: String,
+        #[arg(required_unless_present = "message")]
+        text: Option<String>,
+        /// The message, as Claude Code's own SendMessage names it: the same as giving it as text.
+        #[arg(long, conflicts_with = "text")]
+        message: Option<String>,
         /// Why, in one line, when the access rules ask for a reason.
         #[arg(long)]
         why: Option<String>,
@@ -2002,7 +2099,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             print!("{}", me_text(&v));
         }
-        Command::Sessions { all } => {
+        Command::Sessions { all, list } => {
+            let filter = list.filter(all)?;
             let v: Value = peer.request("node/sessions", &json!({})).await?;
             let node = v["node"].as_str().unwrap_or("?").to_string();
             // Who started each, from the control plane when it's reachable.
@@ -2023,7 +2121,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|s| all || s["ended"].is_null())
+                .filter(|s| {
+                    fleetlayer_protocol::session_list::keep(&fleetlayer_protocol::session_list::flat(s, &node), &filter)
+                })
                 .cloned()
                 .collect();
             for s in &mut sessions {
@@ -2031,8 +2131,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     s["parent"] = p.clone();
                 }
             }
-            if cli.json {
+            if list.raw {
                 println!("{}", serde_json::to_string_pretty(&sessions)?);
+                return Ok(());
+            }
+            let records: Vec<Value> =
+                sessions.iter().map(|s| fleetlayer_protocol::session_list::flat(s, &node)).collect();
+            if list.print(&records, cli.json)? {
                 return Ok(());
             }
             for s in &sessions {
@@ -2049,11 +2154,37 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
         }
-        Command::Fleet { tree } => {
-            let v: Value = peer.request("node/fleet", &json!({})).await?;
-            if cli.json {
+        Command::Find { text, list } | Command::Fleet { find: Some(text), list, .. } => {
+            let filter = list.filter(true)?;
+            let v: Value = peer.request("node/find", &json!({"text": text})).await?;
+            if list.raw {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
+            }
+            let records = fleetlayer_protocol::session_list::list(&v, &filter);
+            if !list.print(&records, cli.json)? {
+                if records.is_empty() {
+                    println!("No session matches {text:?} (ended ones are kept for a year).");
+                }
+                print_records(&records);
+            }
+        }
+        Command::Fleet { tree, list, .. } => {
+            let mut v: Value = peer.request("node/fleet", &json!({})).await?;
+            let filter = list.filter(list.status.as_deref() == Some("ended"))?;
+            if list.raw {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            let records = fleetlayer_protocol::session_list::list(&v, &filter);
+            if list.print(&records, cli.json)? {
+                return Ok(());
+            }
+            // The tables below show only what the filters keep.
+            let kept: std::collections::HashSet<String> =
+                records.iter().filter_map(|r| r["sessionId"].as_str().map(str::to_string)).collect();
+            if let Some(sessions) = v["sessions"].as_array_mut() {
+                sessions.retain(|s| s["sessionId"].as_str().is_some_and(|id| kept.contains(id)));
             }
             if tree {
                 print!("{}", fleet_tree(&v));
@@ -2868,7 +2999,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     "caller": caller(),
                 }),
                 SessionCommand::Resume { session_id, on, tab, cwd, prompt, model, effort, notify, why } => json!({
-                    "resume": session_id, "tab": tab, "cwd": cwd.map(|c| absolute(&c, on.is_some())), "on": on,
+                    "resumeTab": session_id.is_none(), "resume": session_id, "tab": tab, "cwd": cwd.map(|c| absolute(&c, on.is_some())), "on": on,
                     "notify": notify.value(),
                     "prompt": prompt, "model": model, "effort": effort, "why": why, "caller": caller(),
                 }),
@@ -2890,7 +3021,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
             }
         }
-        Command::Msg { command: Msg::Send { to, text, why, queue } } => {
+        Command::Msg { command: Msg::Send { to, text, message, why, queue } } => {
+            let text = text.or(message).unwrap_or_default();
             let r: Result<Value, _> = peer
                 .request(
                     "_fleetlayer.dev/message/send",

@@ -512,7 +512,7 @@ pub fn notice_text(child: &str, parent: &str, what: &str, last: Option<&str>, su
     let head = match what {
         "done" => format!("{child}, the session you started, is done: it finished its work and waits for input."),
         "blocked" => format!(
-            "{child}, the session you started, is blocked on a prompt (see it with `fleetlayer fleet --json`; answer \
+            "{child}, the session you started, is blocked on a prompt (see it with `fleetlayer fleet --raw`; answer \
              with `fleetlayer session answer {} …` if you may).",
             shell_quote(child)
         ),

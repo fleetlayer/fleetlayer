@@ -32,6 +32,10 @@ pub mod method {
     pub const EVENTS: &str = "link/events";
     /// Node → control plane: every node and session in the fleet.
     pub const FLEET: &str = "link/fleet";
+    /// Node → control plane: sessions anywhere in the fleet, ended ones too, whose tab, folder or summaries match a
+    /// text (sc-8854). `{text}` → `{sessions: [{sessionId, node, tab, cwd, status, lastActiveAt, running,
+    /// summary}]}`, only those the node may see.
+    pub const FIND: &str = "link/find";
     /// Node → control plane (notification): `SummaryPush` without the node (the link knows it).
     pub const SUMMARY: &str = "link/summary";
     /// Node → control plane: search summaries. `{q, limit?}` → `{summaries: [...]}`.

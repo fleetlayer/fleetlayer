@@ -101,12 +101,68 @@ struct SessionAct {
 struct SessionOpen {
     #[serde(flatten)]
     spec: l::StartSpec,
+    /// Resume the most recent session that had this tab's name (`session resume --tab`, no ID): found anywhere,
+    /// refused when it's ambiguous (that name on several nodes, and no `on`).
+    #[serde(default, rename = "resumeTab")]
+    resume_tab: bool,
     on: Option<String>,
     why: Option<String>,
     caller: Option<Caller>,
     /// Mark it optional for usage once it's running (`session tier`).
     #[serde(default)]
     tier: Option<u8>,
+}
+
+/// The most recent session that went by tab `tab` (on `on`, when given), anywhere in the fleet: its ID and node. Never
+/// a guess: the same name on several nodes is refused, naming each, and none found says so (sc-8854).
+async fn resolve_tab(node: &Node, tab: &str, on: Option<&str>) -> Result<(String, String), RpcError> {
+    let peer = node
+        .link
+        .peer()
+        .await
+        .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
+    let v: Value = peer.request(l::method::FIND, &json!({"text": tab})).await?;
+    pick_tab(&v, tab, on)
+}
+
+/// [`resolve_tab`]'s choice among `find`'s answer.
+fn pick_tab(v: &Value, tab: &str, on: Option<&str>) -> Result<(String, String), RpcError> {
+    let mut hits: Vec<Value> = v["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["tab"].as_str() == Some(tab) && on.is_none_or(|n| r["node"].as_str() == Some(n)))
+        .cloned()
+        .collect();
+    hits.sort_by(|a, b| b["lastActiveAt"].as_str().cmp(&a["lastActiveAt"].as_str()));
+    let Some(newest) = hits.first() else {
+        return Err(RpcError::refused(format!(
+            "no session has had the tab name {tab:?}{}: `fleetlayer find {tab}` searches more widely",
+            on.map(|n| format!(" on {n}")).unwrap_or_default()
+        )));
+    };
+    let nodes: std::collections::BTreeSet<&str> = hits.iter().filter_map(|r| r["node"].as_str()).collect();
+    if nodes.len() > 1 {
+        let list: Vec<String> = hits
+            .iter()
+            .take(8)
+            .map(|r| {
+                format!(
+                    "{} on {} (last active {})",
+                    r["sessionId"].as_str().unwrap_or("?"),
+                    r["node"].as_str().unwrap_or("?"),
+                    r["lastActiveAt"].as_str().unwrap_or("?")
+                )
+            })
+            .collect();
+        return Err(RpcError::refused(format!(
+            "the tab name {tab:?} is on several nodes: say which with --on, or give the session ID. {}",
+            list.join("; ")
+        )));
+    }
+    let id = newest["sessionId"].as_str().unwrap_or_default().to_string();
+    let at = newest["node"].as_str().unwrap_or_default().to_string();
+    Ok((id, at))
 }
 
 #[derive(Debug, Deserialize)]
@@ -202,6 +258,13 @@ impl Local {
             }
             "node/summaries_import" => {
                 node.ask_observer(ext::method::SUMMARY_IMPORT, &p, std::time::Duration::from_secs(600)).await
+            }
+            "node/find" => {
+                let peer =
+                    node.link.peer().await.ok_or_else(|| {
+                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
+                    })?;
+                peer.request::<_, Value>(l::method::FIND, &json!({"text": p["text"]})).await
             }
             "node/summaries" => {
                 let peer =
@@ -431,7 +494,14 @@ impl Local {
                 answer(&json!({"services": services}))
             }
             "node/session_open" => {
-                let o: SessionOpen = params(p)?;
+                let mut o: SessionOpen = params(p)?;
+                if o.resume_tab && o.spec.resume.is_none() {
+                    let tab =
+                        o.spec.tab.clone().ok_or_else(|| RpcError::invalid_params("give a session ID or --tab"))?;
+                    let (id, on) = resolve_tab(node, &tab, o.on.as_deref()).await?;
+                    o.spec.resume = Some(id);
+                    o.on = Some(on);
+                }
                 let caller = self.caller(o.caller.as_ref()).await;
                 let started = crate::start::open(node, o.spec, o.on.as_deref(), o.why.clone(), caller.as_ref()).await?;
                 let mut v = serde_json::to_value(&started).map_err(RpcError::internal)?;
@@ -656,4 +726,33 @@ fn not_a_plugin(target: String) -> Result<String, RpcError> {
         )));
     }
     Ok(target)
+}
+
+#[cfg(test)]
+mod resolve_tab_tests {
+    use super::*;
+
+    #[test]
+    fn a_tabs_most_recent_session_is_chosen_and_an_ambiguous_name_refused() {
+        let v = json!({"sessions": [
+            {"sessionId": "old", "node": "agents", "tab": "ds open source", "lastActiveAt": "2026-11-30T10:00:00Z"},
+            {"sessionId": "new", "node": "agents", "tab": "ds open source", "lastActiveAt": "2026-12-01T10:00:00Z"},
+            {"sessionId": "mac", "node": "laptop", "tab": "ds infra", "lastActiveAt": "2026-12-01T10:00:00Z"},
+            {"sessionId": "srv", "node": "server", "tab": "ds infra", "lastActiveAt": "2026-12-02T10:00:00Z"},
+            {"sessionId": "near", "node": "agents", "tab": "ds open source 2", "lastActiveAt": "2026-12-02T10:00:00Z"},
+        ]});
+        assert_eq!(
+            pick_tab(&v, "ds open source", None).unwrap(),
+            ("new".into(), "agents".into()),
+            "exact name, newest"
+        );
+        let e = pick_tab(&v, "ds infra", None).unwrap_err();
+        assert!(
+            e.message.contains("several nodes") && e.message.contains("mac") && e.message.contains("srv"),
+            "{}",
+            e.message
+        );
+        assert_eq!(pick_tab(&v, "ds infra", Some("laptop")).unwrap(), ("mac".into(), "laptop".into()));
+        assert!(pick_tab(&v, "nothing", None).unwrap_err().message.contains("no session has had"));
+    }
 }

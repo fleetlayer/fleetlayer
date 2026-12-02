@@ -90,6 +90,9 @@ pub enum LeaseCommand {
         /// Only this kind's.
         #[arg(long)]
         kind: Option<String>,
+        /// Only the leases of this holder (`<tab>@<node>`; `*` matches any run of characters: `*@laptop`).
+        #[arg(long)]
+        holder: Option<String>,
         /// Every lease that ended in the last day, not only the latest.
         #[arg(long)]
         all: bool,
@@ -254,9 +257,12 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             }
             Ok(())
         }
-        LeaseCommand::List { kind, all, at } => {
+        LeaseCommand::List { kind, holder, all, at } => {
             let target = target(socket, &at).await?;
-            let v = call(socket, &target, "list", json!({"kind": kind, "all": all}), false).await?;
+            let mut v = call(socket, &target, "list", json!({"kind": kind, "all": all}), false).await?;
+            if let Some(h) = &holder {
+                only_holder(&mut v, h);
+            }
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
@@ -728,6 +734,43 @@ fn keep_in_background(id: u64, pid: u32, (tool, node): &(String, String)) -> any
     Ok(())
 }
 
+/// Keep only `pattern`'s leases (`*` matches any run of characters) in a `list` answer: held, waiting, asking and
+/// ended alike.
+fn only_holder(v: &mut Value, pattern: &str) {
+    let keep = |l: &Value| l["holder"].as_str().is_some_and(|h| glob_match(pattern, h));
+    let filter = |a: &mut Value| {
+        if let Some(list) = a.as_array_mut() {
+            list.retain(keep);
+        }
+    };
+    for k in v["kinds"].as_array_mut().into_iter().flatten() {
+        for part in ["held", "waiting", "asking"] {
+            filter(&mut k[part]);
+        }
+    }
+    filter(&mut v["ended"]);
+}
+
+/// Whether `text` matches `pattern`, where `*` matches any run of characters and everything else itself.
+pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == text;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !text.starts_with(first) || text.len() < first.len() + last.len() || !text.ends_with(last) {
+        return false;
+    }
+    let mut rest = &text[first.len()..text.len() - last.len()];
+    for p in &parts[1..parts.len() - 1] {
+        match rest.find(p) {
+            Some(i) => rest = &rest[i + p.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
 /// The authority couldn't be reached or went away mid-call: worth asking again.
 fn transient(e: &anyhow::Error) -> bool {
     let m = e.to_string();
@@ -945,6 +988,18 @@ mod tests {
 
     /// `lease run`'s command: its exit code passes through, a signal's as 128 + the signal, a missing program as 127.
     /// An exited child nobody has reaped is a zombie: still signalable, but not alive for a lease.
+    #[test]
+    fn a_list_keeps_only_the_holders_asked_for() {
+        assert!(glob_match("*@laptop", "build@laptop") && !glob_match("*@laptop", "build@server"));
+        assert!(glob_match("a*c*e", "abcde") && !glob_match("a*c*e", "abde") && glob_match("x", "x"));
+        let mut v = json!({"kinds": [{"name": "k", "held": [{"holder": "a@laptop"}, {"holder": "b@server"}],
+            "waiting": [{"holder": "c@laptop"}], "asking": []}], "ended": [{"holder": "d@server"}]});
+        only_holder(&mut v, "*@laptop");
+        assert_eq!(v["kinds"][0]["held"], json!([{"holder": "a@laptop"}]));
+        assert_eq!(v["kinds"][0]["waiting"].as_array().unwrap().len(), 1);
+        assert_eq!(v["ended"], json!([]));
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn a_zombie_isnt_alive() {

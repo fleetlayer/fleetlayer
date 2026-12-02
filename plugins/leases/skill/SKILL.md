@@ -15,6 +15,7 @@ its kind for exactly that command:
 
 ```sh
 fleetlayer lease list                  # the kinds there are, who holds and who waits
+fleetlayer lease list --kind docspring-dev --holder '*@laptop' --json   # one kind's, one holder's (`*` wildcard)
 fleetlayer lease run build-server --reason "full test run for the billing change" -- cargo test --workspace
 ```
 

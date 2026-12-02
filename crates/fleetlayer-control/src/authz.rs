@@ -50,6 +50,7 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // Only the asking node's own sessions, and only events already sent to them.
     (m::EVENTS, None),
     (m::FLEET, Some("read")),
+    (m::FIND, Some("read")),
     (m::SUMMARIES_SEARCH, Some("read")),
     (m::TOOL_OPEN, Some("use_tool")),
     (m::TOOL_CALL, Some("call")),

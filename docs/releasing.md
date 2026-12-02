@@ -30,7 +30,7 @@ release, and where the files live are in [Set up a node that keeps running](guid
 Every binary knows the version and the commit it was built from: `fleetlayer-node --version` prints
 `fleetlayer-node 0.4.25 (abc1234def56)`, and so does every other program of Fleetlayer's. The control plane's
 `/healthz` and `/version` answer `{"version": "0.4.25", "commit": "abc1234def56"}`, the dashboard's `/version` the
-same (no sign-in needed), and `fleetlayer fleet --json` gives each node's `version` and `commit`. Release builds and CI's
+same (no sign-in needed), and `fleetlayer fleet --raw` gives each node's `version` and `commit`. Release builds and CI's
 builds of main set the commit (`FLEETLAYER_COMMIT` at build time). A build from a `git archive` of a commit (what
 `scripts/build-images` ships to the build host, and GitHub's source tarballs) carries it on its own, written into
 `crates/fleetlayer-protocol/COMMIT` by git, and `deploy/Dockerfile` also takes it from a clone's `.git`. A build of your

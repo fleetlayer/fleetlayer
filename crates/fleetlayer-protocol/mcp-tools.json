@@ -3,6 +3,10 @@
     "description": "Send a message to a session: `<tab>@<node>`, `<tab>` on this node, or a session ID. Fails at once if it isn't running",
     "inputSchema": {
       "properties": {
+        "message": {
+          "description": "The message, as Claude Code's own SendMessage names it: the same as giving it as text",
+          "type": "string"
+        },
         "queue": {
           "description": "Send it even if the session is waiting on its person (a question, a permission prompt): it waits in the session's queue instead of being refused",
           "type": "boolean"
@@ -21,20 +25,39 @@
         }
       },
       "required": [
-        "to",
-        "text"
+        "to"
       ],
       "type": "object"
     },
     "name": "msg_send"
   },
   {
-    "description": "Every session on this node",
+    "description": "Every session on this node, one flat record each: sessionId, node, tab, cwd, status, lastActiveAt, running. raw: the node's own view.",
     "inputSchema": {
       "properties": {
         "all": {
           "description": "Include sessions that ended",
           "type": "boolean"
+        },
+        "node": {
+          "description": "Only sessions on this node",
+          "type": "string"
+        },
+        "raw": {
+          "description": "The node's or control plane's own view, as JSON, instead of the flat records",
+          "type": "boolean"
+        },
+        "since": {
+          "description": "Only sessions active since then: a duration back from now (30m, 2h, 3d) or a time",
+          "type": "string"
+        },
+        "status": {
+          "description": "Only sessions in this state: idle, working, blocked, or ended (which shows ended ones)",
+          "type": "string"
+        },
+        "tab": {
+          "description": "Only tabs with this name (`*` matches any run of characters: `fleetlayer *`)",
+          "type": "string"
         }
       },
       "type": "object"
@@ -42,9 +65,34 @@
     "name": "sessions"
   },
   {
-    "description": "Every node and session in the fleet, from the control plane, each with the session that started it (its parent)",
+    "description": "Sessions across the fleet, one flat record each (sessionId, node, tab, cwd, status, lastActiveAt, running). find: sessions anywhere, ended ones too (kept a year), by words in their tab, folder or summaries. raw: the control plane's view.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "find": {
+          "description": "Find sessions anywhere, ended ones too (the same as `fleetlayer find`)",
+          "type": "string"
+        },
+        "node": {
+          "description": "Only sessions on this node",
+          "type": "string"
+        },
+        "raw": {
+          "description": "The node's or control plane's own view, as JSON, instead of the flat records",
+          "type": "boolean"
+        },
+        "since": {
+          "description": "Only sessions active since then: a duration back from now (30m, 2h, 3d) or a time",
+          "type": "string"
+        },
+        "status": {
+          "description": "Only sessions in this state: idle, working, blocked, or ended (which shows ended ones)",
+          "type": "string"
+        },
+        "tab": {
+          "description": "Only tabs with this name (`*` matches any run of characters: `fleetlayer *`)",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "name": "fleet"
@@ -270,11 +318,11 @@
           "type": "string"
         },
         "session_id": {
-          "description": "The session's ID (`fleetlayer sessions --all` and `fleetlayer fleet --json` give it)",
+          "description": "The session's ID (`fleetlayer find` gives it). Without it, --tab names the tab whose most recent session to resume, found anywhere (refused when that name is on several nodes and --on doesn't say which)",
           "type": "string"
         },
         "tab": {
-          "description": "The tab's name. Default: the session's old tab, else \"resumed <id>\"",
+          "description": "The tab's name. Default: the session's old tab, else \"resumed <id>\". With no session ID: the tab whose most recent session to resume (it opens under the same name)",
           "type": "string"
         },
         "why": {
@@ -282,9 +330,6 @@
           "type": "string"
         }
       },
-      "required": [
-        "session_id"
-      ],
       "type": "object"
     },
     "name": "session_resume"
@@ -371,6 +416,10 @@
         },
         "at": {
           "description": "The leases authority: `<node>` or `<tool>@<node>`. Default $FLEETLAYER_LEASES, else the one `leases` tool this session may use",
+          "type": "string"
+        },
+        "holder": {
+          "description": "Only the leases of this holder (`<tab>@<node>`; `*` matches any run of characters: `*@laptop`)",
           "type": "string"
         },
         "kind": {

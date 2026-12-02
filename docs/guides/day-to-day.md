@@ -86,7 +86,7 @@ agent is `blocked` on a prompt only you can answer, or to see what it's doing be
 leaves. The session keeps running, and its own tab is untouched: you're one more viewer, alongside the session manager
 and anyone else attached.
 
-To answer a blocked prompt without attaching, find its ID in `meta.prompt` of `fleetlayer sessions --json` (the
+To answer a blocked prompt without attaching, find its ID in `meta.prompt` of `fleetlayer sessions --raw` (the
 questions and their numbered options are there too) and pick an option:
 
 ```sh

@@ -16,6 +16,7 @@ mod db;
 mod devices;
 mod directory;
 mod endpoint_config;
+mod find;
 mod handoffs;
 mod hooks;
 mod instructions;

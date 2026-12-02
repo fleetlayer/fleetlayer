@@ -32,8 +32,23 @@ const fn mark(tool: &'static str, path: &'static [&'static str]) -> Mark {
 /// The tools, at most a dozen: each one's name and description are in every session's context.
 pub(crate) const MARKED: &[Mark] = &[
     mark("msg_send", &["msg", "send"]),
-    mark("sessions", &["sessions"]),
-    Mark { skip: &["tree"], ..mark("fleet", &["fleet"]) },
+    Mark {
+        skip: &["format"],
+        about: Some(
+            "Every session on this node, one flat record each: sessionId, node, tab, cwd, status, lastActiveAt, \
+             running. raw: the node's own view.",
+        ),
+        ..mark("sessions", &["sessions"])
+    },
+    Mark {
+        skip: &["tree", "format"],
+        about: Some(
+            "Sessions across the fleet, one flat record each (sessionId, node, tab, cwd, status, lastActiveAt, \
+             running). find: sessions anywhere, ended ones too (kept a year), by words in their tab, folder or \
+             summaries. raw: the control plane's view.",
+        ),
+        ..mark("fleet", &["fleet"])
+    },
     mark("me", &["me"]),
     mark("transcript", &["transcript"]),
     mark("watch", &["watch"]),

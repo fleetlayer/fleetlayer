@@ -992,6 +992,25 @@ impl Handler for FromNode {
                 }
                 answer(&json!({"summaries": visible}))
             }
+            l::method::FIND => {
+                let text = p.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
+                let me = self.me();
+                let found = crate::find::find(app, tenant, &text).await.map_err(RpcError::internal)?;
+                // Only what this node may see, as in the fleet view (its own sessions always).
+                let mut sessions = vec![];
+                for r in found {
+                    if sessions.len() >= crate::find::MAX {
+                        break;
+                    }
+                    let id = r["sessionId"].as_str().unwrap_or_default().to_string();
+                    if r["node"].as_str() == Some(self.node.as_str())
+                        || crate::authz::may_see_session(app, tenant, &me, &crate::find::target(&r), &id).await
+                    {
+                        sessions.push(r);
+                    }
+                }
+                Ok(serde_json::json!({"sessions": sessions}))
+            }
             l::method::FLEET => {
                 // `{"summaries": false}` leaves them out: a plugin polling for status changes needs only the sessions.
                 let summaries = p.get("summaries").and_then(Value::as_bool).unwrap_or(true);

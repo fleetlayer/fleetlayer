@@ -270,11 +270,26 @@ enum Plan {
 enum Shape {
     Json,
     Delivered(String),
-    Sessions { all: bool },
+    /// Flat session records, filtered (`fleetlayer_protocol::session_list`); the view as it is with `raw`.
+    Sessions {
+        filter: fleetlayer_protocol::session_list::Filter,
+        raw: bool,
+    },
     Transcript,
     Watch,
     Posted(String),
     Started,
+}
+
+/// The `sessions` and `fleet` tools' filters, as the CLI's `--tab`, `--node`, `--status` and `--since`.
+fn list_filter(a: &Args, all: bool) -> Result<fleetlayer_protocol::session_list::Filter, String> {
+    Ok(fleetlayer_protocol::session_list::Filter {
+        tab: a.s("tab"),
+        node: a.s("node"),
+        status: a.s("status"),
+        since_ms: a.s("since").as_deref().map(fleetlayer_protocol::session_list::since).transpose()?,
+        all,
+    })
 }
 
 /// The plan for one call. `caller` is put where the CLI puts it.
@@ -283,12 +298,29 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
     match name {
         "msg_send" => {
             let to = a.need("to")?;
-            let text = a.get("text").as_str().filter(|t| !t.trim().is_empty()).ok_or("text is required")?;
+            // `message` too, as Claude Code's own SendMessage names it.
+            let text = [a.get("text"), a.get("message")]
+                .into_iter()
+                .find_map(|v| v.as_str().filter(|t| !t.trim().is_empty()))
+                .ok_or("text is required")?;
             let params = json!({"to": to, "text": text, "why": a.s("why"), "queue": a.b("queue"), "caller": caller});
             local("_fleetlayer.dev/message/send", params, Shape::Delivered(to))
         }
-        "sessions" => local("node/sessions", json!({}), Shape::Sessions { all: a.b("all") }),
-        "fleet" => local("node/fleet", json!({}), Shape::Json),
+        "sessions" => {
+            local("node/sessions", json!({}), Shape::Sessions { filter: list_filter(a, a.b("all"))?, raw: a.b("raw") })
+        }
+        "fleet" => match a.s("find") {
+            // Anywhere in the fleet, ended ones too.
+            Some(text) => local(
+                "node/find",
+                json!({"text": text}),
+                Shape::Sessions { filter: list_filter(a, true)?, raw: a.b("raw") },
+            ),
+            None => {
+                let ended = a.s("status").as_deref() == Some("ended");
+                local("node/fleet", json!({}), Shape::Sessions { filter: list_filter(a, ended)?, raw: a.b("raw") })
+            }
+        },
         "me" => local("node/me", json!({"caller": caller}), Shape::Json),
         "transcript" => {
             let to = a.need("to")?;
@@ -335,7 +367,12 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
                 params["harness"] = json!(a.s("harness"));
                 params["tier"] = json!(a.n("tier")?);
             } else {
-                params["resume"] = json!(a.need("session_id")?);
+                // A session ID, or the tab whose most recent session to resume.
+                match a.s("session_id") {
+                    Some(id) => params["resume"] = json!(id),
+                    None if a.s("tab").is_some() => params["resumeTab"] = json!(true),
+                    None => return Err("session_id (or tab) is required".into()),
+                }
             }
             local("node/session_open", params, Shape::Started)
         }
@@ -389,15 +426,16 @@ fn shaped(shape: Shape, v: Value) -> Answer {
         Shape::Delivered(to) => {
             Answer { text: format!("Delivered to {to} ({}).", v["via"].as_str().unwrap_or("?")), data: v }
         }
-        Shape::Sessions { all } => {
-            let sessions: Vec<Value> = v["sessions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|s| all || s["ended"].is_null())
-                .cloned()
-                .collect();
-            Answer::json(json!({"node": v["node"], "sessions": sessions}))
+        Shape::Sessions { filter, raw } => {
+            if raw {
+                return Answer::json(v);
+            }
+            let mut a = json!({"sessions": fleetlayer_protocol::session_list::list(&v, &filter)});
+            // A node's list says whose it is.
+            if !v["node"].is_null() {
+                a["node"] = v["node"].clone();
+            }
+            Answer::json(a)
         }
         Shape::Transcript => transcript_answer(v),
         Shape::Watch => {
@@ -655,6 +693,7 @@ mod tests {
         let p = |name: &str, args: Value| plan(name, &Args::new(&args), &json!({})).err();
         assert_eq!(p("msg_send", json!({"to": "a@b"})).as_deref(), Some("text is required"));
         assert_eq!(p("msg_send", json!({"to": "a@b", "text": "  "})).as_deref(), Some("text is required"));
+        assert_eq!(p("msg_send", json!({"to": "a@b", "message": "hi"})), None, "Claude Code's name for it");
         assert!(p("lease_release", json!({"id": "12"})).is_none(), "an ID given as digits is a number");
         assert_eq!(p("lease_release", json!({"id": "twelve"})).as_deref(), Some("id is a whole number"));
         assert!(p("session_start", json!({"tab": "t", "cwd": "rel/dir"})).unwrap().contains("absolute"));

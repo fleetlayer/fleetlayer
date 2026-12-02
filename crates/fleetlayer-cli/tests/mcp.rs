@@ -244,10 +244,13 @@ fn the_nodes_own_tools_answer_as_the_cli_does() {
     assert_eq!(me["structuredContent"]["caller"], "-", "{me}");
     assert_eq!(me["structuredContent"]["address"], cli["address"], "{me} vs {cli}");
 
-    // Sessions and the fleet: the node's JSON.
+    // Sessions and the fleet: flat records (sc-8854), and the views themselves with `raw`.
     let s = c.call("sessions", json!({}));
     assert_eq!(s["structuredContent"]["node"], "laptop", "{s}");
+    assert!(s["structuredContent"]["sessions"].is_array(), "{s}");
     let f = c.call("fleet", json!({}));
+    assert!(f["structuredContent"]["sessions"].is_array(), "{f}");
+    let f = c.call("fleet", json!({"raw": true}));
     assert!(f["structuredContent"]["nodes"].as_array().is_some_and(|n| !n.is_empty()), "{f}");
 
     // A refusal is a tool error with the node's own words, as the CLI prints them.

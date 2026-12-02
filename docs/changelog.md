@@ -30,6 +30,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Find any session, ended ones too.** `fleetlayer find <words>` (and the MCP `fleet` tool's `find`) searches every
+  node's sessions by their tab names, folders and summaries, ended ones included for a year, each with its session ID,
+  node, folder, status and when it was last active. `fleetlayer session resume --tab "<name>" [--on <node>]` reopens
+  that tab's most recent session, refusing when the name is on several nodes. `sessions`, `fleet` and `find` take
+  `--tab` (with `*`), `--node`, `--status` and `--since`, and the same on the MCP tools. **`--json` changed:** it's
+  one flat record per session (`sessionId`, `node`, `tab`, `cwd`, `status`, `lastActiveAt`, `running`); `--raw`
+  gives the old view, with `meta`. `--format '{tab}\t{status}'` prints a line each. `lease list --holder <pattern>`
+  filters by holder, and the MCP `msg_send` takes `message` as well as `text`.
 - **Machines trust the Claude hub's key only when you name it.** A node takes the hub's signed bundles only from the key in
   its claude-auth-manager config (`key:`), never the first one it sees, so neither another machine nor a control plane
   that's been taken over can pin its own key. Nodes set up before keep the key they have. `fleetlayer secrets keys

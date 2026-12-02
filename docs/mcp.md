@@ -12,17 +12,17 @@ the CLI. The CLI stays for scripts and for everything that isn't a tool.
 
 | Tool | What it does | The command it comes from |
 |---|---|---|
-| `msg_send` | Message another session (`<tab>@<node>`); reply to a message the same way | `fleetlayer msg send` |
-| `sessions` | The sessions on this node | `fleetlayer sessions` |
-| `fleet` | Every node and session in the fleet, with what each is doing | `fleetlayer fleet` |
+| `msg_send` | Message another session (`<tab>@<node>`); reply to a message the same way (`text`, or `message` as Claude Code's SendMessage names it) | `fleetlayer msg send` |
+| `sessions` | The sessions on this node, one flat record each (`sessionId`, `node`, `tab`, `cwd`, `status`, `lastActiveAt`, `running`); filters `tab` (`*` wildcard), `status`, `since`; `raw` for the node's own view | `fleetlayer sessions` |
+| `fleet` | Sessions across the fleet, as flat records, with the same filters plus `node`; `find` searches every session, ended ones too (a year), by its tab, folder and summaries; `raw` for the control plane's view | `fleetlayer fleet`, `fleetlayer find` |
 | `me` | What this session may use: sessions to message, shared tools, pages spaces, nodes to start sessions on | `fleetlayer me` |
 | `transcript` | Read part of another session's transcript, 40 KB at a time | `fleetlayer transcript` |
 | `watch` | Be told once when something happens: another session stops working, a CI result, an alert | `fleetlayer watch` |
 | `session_start` | Start a session in a new tab, here or on another node | `fleetlayer session start` |
-| `session_resume` | Resume a stored session in a new tab | `fleetlayer session resume` |
+| `session_resume` | Resume a stored session in a new tab, by its ID or by `tab` (that tab's most recent session, found anywhere) | `fleetlayer session resume` |
 | `lease_acquire` | Take a lease (a build server's slot) that follows this session | `fleetlayer lease acquire` |
 | `lease_release` | End a lease | `fleetlayer lease release` |
-| `lease_list` | Every kind of lease, who holds and who waits | `fleetlayer lease list` |
+| `lease_list` | Every kind of lease, who holds and who waits (`kind`, `holder` to narrow it) | `fleetlayer lease list` |
 | `pages_reply` | Answer in a page's chat | `fleetlayer pages reply` |
 
 Each tool's arguments are its command's flags, with the same names (`line_max` for `--line-max`) and the same help

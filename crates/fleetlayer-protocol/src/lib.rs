@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod names;
 pub mod plain;
 pub mod rpc;
+pub mod session_list;
 pub mod summary;
 pub mod yaml_text;
 

@@ -51,12 +51,20 @@ request. What a rule refuses you isn't listed. From v0.3.9; on an older node, as
 ```sh
 fleetlayer sessions                      # sessions on this node: address, harness, status, session ID
 fleetlayer fleet                         # every node and session, each with its latest one-line summary
+fleetlayer fleet --tab 'ds *' --status idle --since 2h    # filters: --tab (`*` wildcard), --node, --status, --since
+fleetlayer find docspring open source    # any session, ended ones too (kept a year): by tab, folder or summary words
 fleetlayer summaries deploy rollback     # search what sessions across the fleet did (--long for paragraphs)
 fleetlayer summaries --mentions sc-1234  # sessions whose summaries mention an exact ID
 fleetlayer summaries --session <id>      # one session's timeline
 ```
 
-Search the summaries before asking the person "who worked on X" or "what happened to Y".
+Search the summaries before asking the person "who worked on X" or "what happened to Y". To reopen a session whose ID
+you don't have, `fleetlayer find` it, never the RAG or a guess.
+
+`--json` on `sessions`, `fleet` and `find` gives one flat record per session (`sessionId`, `node`, `tab`, `cwd`,
+`status`, `lastActiveAt`, `running`); `--format '{tab}\t{status}'` one line each; `--raw` the node's or control
+plane's own view, with everything in `meta` (a blocked prompt, queued messages). The MCP `fleet` tool takes the same
+filters and `find`.
 
 Summaries lag. To see exactly where another session is now (what it last said, a question it's waiting on), read its
 transcript, on this node or another one the access policy lets you read:
@@ -253,6 +261,7 @@ fleetlayer session start --on server --tab review --cwd /srv/app --prompt "…" 
 fleetlayer session start --tab review --cwd /srv/app --harness codex --prompt "…"
 fleetlayer session start --on server --tab review --cwd ~/src/app --model opus --effort high --prompt "…"
 fleetlayer session resume <session-id> --tab <tab> --notify off                                # reopen it for the person
+fleetlayer session resume --tab "<tab>" [--on <node>] --notify off      # that tab's most recent session, found anywhere
 ```
 
 **When the person asks you to reopen or resume a session, open it idle: no `--prompt`.** They type its first message
@@ -358,12 +367,12 @@ where you are and what's next) and stop; your turn is interrupted after ten minu
 held until you carry on, and the carry-on notice is followed by them.
 
 What each of these works on depends on the session's agent and its session manager: `meta.capabilities` in
-`fleetlayer sessions --json` says (`prompts.answer` for `session answer`, with `prompts.answer.only` naming the
+`fleetlayer sessions --raw` says (`prompts.answer` for `session answer`, with `prompts.answer.only` naming the
 only prompt kinds it takes when not all, as OpenCode's `["permission"]`; `commands`, `interrupt`, `queue.sendNow`,
 `subagents`). An absent member means it isn't supported there, and the command is refused: for those, tell the person
 to act in the session's terminal instead of trying.
 
-`meta.queued` in `fleetlayer sessions --json` lists the person's messages a Claude Code session has queued while it
+`meta.queued` in `fleetlayer sessions --raw` lists the person's messages a Claude Code session has queued while it
 works (for Codex, what waits in its daemon's queue; never what was queued with Tab in its terminal) (`text`, `at`, and `from` and `messageId` when sent through Fleetlayer); they're taken in at its next step
 without anyone acting. Only the person who said one can take it back out to edit (their app's Edit); agents can't.
 
