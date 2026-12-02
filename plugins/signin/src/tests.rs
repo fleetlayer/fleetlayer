@@ -1967,6 +1967,14 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
     assert!(page.text.contains("Sign in to confirm"), "{}", page.text);
     let mut passkey = SoftPasskey::new(true);
     let cookie = register(&app, &mut passkey).await;
+    // An admin according to the control plane, but not on this service's own list: refused, told the way in.
+    let page = call(&app, "GET", &path, Some(&cookie), None, "").await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.text);
+    assert!(page.text.contains("fleetlayer-signin admins add") && page.text.contains("t_acme"), "{}", page.text);
+    let health = call(&app, "GET", "/healthz", None, None, "").await;
+    assert!(health.text.contains("no admin is listed"), "{}", health.text);
+    crate::admins::add(dir.path(), "t_acme", "p_a", "operator").unwrap();
+    assert!(!call(&app, "GET", "/healthz", None, None, "").await.text.contains("no admin is listed"));
     let page = call(&app, "GET", &path, Some(&cookie), None, "").await;
     assert!(page.text.contains("agents") && page.text.contains(&key.fingerprint()), "{}", page.text);
     assert!(page.text.contains("Confirm for Acme"));
@@ -2234,6 +2242,7 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
     Arc::get_mut(&mut app).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
     let w = app.workload.as_ref().unwrap();
+    crate::admins::add(dir.path(), "t_acme", "p_a", "operator").unwrap();
     let key = wl::NodeKey::load_or_create(&dir.path().join("node-sign-key")).unwrap();
     w.pin_for_test(
         &key.fingerprint(),
@@ -2351,6 +2360,10 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     w.record_stepup("ap_ask_pk4", "t_acme", "p_member", &shown).await;
     let r = token("ap_ask_pk4", test_ask()).await;
     assert!(r.status == StatusCode::FORBIDDEN && r.text.contains("isn't an admin"), "{}", r.text);
+    // An admin according to the control plane whom this service doesn't list: refused too.
+    w.record_stepup("ap_ask_pk6", "t_acme", "p_two", &shown).await;
+    let r = token("ap_ask_pk6", test_ask()).await;
+    assert!(r.status == StatusCode::FORBIDDEN && r.text.contains("doesn't list"), "{}", r.text);
     // Another fleet's name on the page: not what this approval showed.
     let home = crate::stepup::Fleet { id: "t_acme".into(), name: "Home".into() };
     w.record_stepup(
@@ -2369,4 +2382,47 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     hidden.why = "deploy\u{202E}ipa eht".into();
     let r = token("ap_ask_pk2", hidden).await;
     assert!(r.status == StatusCode::FORBIDDEN && r.text.contains("can't be approved"), "{}", r.text);
+}
+
+/// The list of a fleet's workload admins on `/workload/admins`: only a listed admin with a fresh passkey changes it;
+/// someone added must be an admin of the fleet in Fleetlayer too; the last one stays (sc-8741).
+#[tokio::test]
+async fn listed_admins_add_others_who_are_admins_and_never_empty_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let mut app = app(dir.path(), &control);
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    Arc::get_mut(&mut app).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
+    let mut passkey = SoftPasskey::new(true);
+    let cookie = register(&app, &mut passkey).await;
+    let post = |person: &str, action: &str| {
+        let (app, cookie) = (app.clone(), cookie.clone());
+        let body = json!({"tenant": "t_acme", "person": person, "action": action}).to_string();
+        async move {
+            call(&app, "POST", "/workload/admins", Some(&cookie), Some(Body::from(body)), "application/json").await
+        }
+    };
+    // Not listed yet: the page says how to get on, and changes nothing.
+    let page = call(&app, "GET", "/workload/admins", Some(&cookie), None, "").await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.text);
+    assert_eq!(post("p_two", "add").await.status, StatusCode::FORBIDDEN);
+    assert!(crate::admins::load(dir.path()).unwrap().is_empty());
+    // The operator lists A; now A sees the list and adds another admin of Acme, never a member.
+    crate::admins::add(dir.path(), "t_acme", "p_a", "operator").unwrap();
+    let page = call(&app, "GET", "/workload/admins", Some(&cookie), None, "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text);
+    assert!(page.text.contains("p_a") && page.text.contains("Acme"), "{}", page.text);
+    let r = post("p_member", "add").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    assert!(post("p_two", "add").await.status.is_success());
+    assert_eq!(crate::admins::load(dir.path()).unwrap().of("t_acme"), ["p_a", "p_two"]);
+    // Off again; the last one stays.
+    assert!(post("p_two", "remove").await.status.is_success());
+    let r = post("p_a", "remove").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
+    assert!(r.text.contains("last admin"), "{}", r.text);
+    // Without a session: nothing.
+    let body = json!({"tenant": "t_acme", "person": "p_two", "action": "add"}).to_string();
+    let r = call(&app, "POST", "/workload/admins", None, Some(Body::from(body)), "application/json").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }

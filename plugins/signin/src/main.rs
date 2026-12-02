@@ -20,6 +20,7 @@
 //!
 //! `fleetlayer-signin serve <config.json>` runs the same service on its own (the plugin config as JSON).
 
+mod admins;
 mod control;
 mod domain;
 mod forward;
@@ -777,6 +778,13 @@ async fn main() {
         Some("keys") => {
             let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
             if let Err(e) = keys_command(&rest) {
+                eprintln!("fleetlayer-signin: {e:#}");
+                std::process::exit(1);
+            }
+        }
+        Some("admins") => {
+            let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            if let Err(e) = admins::command(&rest) {
                 eprintln!("fleetlayer-signin: {e:#}");
                 std::process::exit(1);
             }

@@ -46,6 +46,18 @@ workload:
 It makes its workload keys in its folder (`workload/keys/`, rotated every 90 days like the ID-token keys) and serves
 `/workload/jwks`. An audience with the same name as one of its clients is refused at start.
 
+Then tell it who administers your fleet's machine identity. Confirming a node's key, stopping trusting one, and
+approving an ask-each-time read need someone on the sign-in service's own list, who must also be an admin of the
+fleet in Fleetlayer. The list starts empty, and `/healthz` says so until you add the first admin. On the sign-in
+service's machine:
+
+```sh
+fleetlayer-signin admins add --dir <its folder> --tenant <tenant ID> --person <your person ID>
+```
+
+After that, a listed admin adds others on the sign-in service's `/workload/admins` page with their passkey (each must
+be an admin of the fleet too). `fleetlayer-signin admins list` shows the list. The last admin can't be taken off.
+
 ### 2. Each node
 
 In `node.yaml`:
@@ -217,9 +229,9 @@ What goes wrong, and what the error says:
 
 - **The control plane taken over:** it can refuse tokens, but it can't make one. Tokens need the node's own key,
   which the sign-in service trusts only after a person's passkey confirmation.
-  - Limit: whether that person is an admin, and of which fleet, comes from the control plane. One that's taken over
-    could make an attacker's account an admin who then confirms a key. Keeping admins in the sign-in service's own
-    store is planned.
+  - Who may confirm a key or approve an ask-each-time read is the sign-in service's own list, and Fleetlayer must call
+    them an admin too: a control plane that's taken over can take that right from someone, never give it. It can
+    still change who may sign in to what (that's its job), but not who vouches for a node.
 - **An agent on the node:** the node's key is readable by every process of the node's Unix user (the node is the trust
   boundary, as for its control-plane token). An agent there can ask for tokens as the node and read what the node's
   policy allows. With the key copied elsewhere, it could keep doing so until the key stops being trusted.

@@ -1830,3 +1830,9 @@ managers, machines that sleep.
   - a rotation whose answer is lost can leave the node holding a token the control plane doesn't know, so both tokens
     must work until the node links with one of them.
   Lives in docs/guides/recreated-machines.md.
+- **A service that vouches for machines must not take its admins from the system it guards against.** The sign-in
+  service confirmed node keys for anyone the control plane called an admin, so a compromised control plane could
+  make one (sc-8741, from an independent review). It now keeps its own list, which the control plane can only narrow,
+  filled by the operator on the sign-in machine and then by listed admins with a passkey. Seeding it from earlier
+  confirmations would have kept the trust the control plane granted, so it starts empty, and `/healthz` says how to
+  add the first admin. Lives in docs/guides/openbao.md and docs/plugins/signin.md.

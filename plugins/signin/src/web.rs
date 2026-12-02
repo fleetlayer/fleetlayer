@@ -313,6 +313,14 @@ impl App {
             out.push(late);
         }
         out.extend(self.teams_problems().await);
+        // Workload identity with nobody trusted to confirm a node's key: say how to add the first admin.
+        if self.workload.is_some() && crate::admins::load(&self.store.dir).map(|a| a.is_empty()).unwrap_or(true) {
+            out.push(format!(
+                "workload identity is on, but no admin is listed to confirm node keys: on this machine, run \
+                 `fleetlayer-signin admins add --dir {} --tenant <tenant ID> --person <person ID>`",
+                self.store.dir.display()
+            ));
+        }
         out
     }
 
@@ -423,6 +431,7 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/workload/token", post(crate::workload::token))
         .route("/workload/nodes", get(crate::workload::nodes_page))
         .route("/workload/revoke", post(crate::workload::revoke))
+        .route("/workload/admins", get(crate::workload::admins_page).post(crate::workload::admins_post))
         .route("/healthz", get(healthz))
         .route("/_/fonts/{name}", get(font))
         .route("/upstream/{name}/start", get(crate::upstream::start))

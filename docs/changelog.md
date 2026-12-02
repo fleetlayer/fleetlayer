@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The sign-in service keeps its own list of who vouches for machines.** Confirming a node's workload key, stopping
+  trusting one, and approving an OpenBao ask-each-time read need someone on the sign-in service's own list who's also
+  an admin of the fleet, so a control plane that's been taken over can't make an attacker one. The operator adds the
+  first admin with `fleetlayer-signin admins add`; listed admins add others on `/workload/admins`. Upgrading a sign-in
+  service with `workload:` set: add the first admin, or confirming keys is refused. ([guide](guides/openbao.md))
 - **Join tokens for machines you recreate.** `fleetlayer-control node join-token <name>` (or `node add <name>
   --join-token`) prints a one-time token that lasts an hour. A fresh machine trades it for its own node token at its
   first contact and pins its key, so no long-lived token goes in cloud-init or an image. `node rotate-token <name>`

@@ -523,13 +523,16 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
             );
         }
     };
-    let admin_of: Vec<_> = person.tenants.iter().filter(|m| m.role == "admin").collect();
+    let admin_of: Vec<_> = person.tenants.iter().filter(|m| administers(&app, &person, &m.tenant).is_ok()).collect();
     if admin_of.is_empty() {
-        return page(
-            StatusCode::FORBIDDEN,
-            "Not yours to confirm",
-            "<p>Only an admin of the fleet the node belongs to can confirm its key.</p>",
-        );
+        // An admin per the control plane who isn't on this service's list is told the way in.
+        let why = person
+            .tenants
+            .iter()
+            .filter(|m| m.role == "admin")
+            .find_map(|m| administers(&app, &person, &m.tenant).err())
+            .unwrap_or_else(|| "only an admin of the fleet the node belongs to can confirm its key".into());
+        return page(StatusCode::FORBIDDEN, "Not yours to confirm", &format!("<p>{}</p>", esc(&why)));
     }
     let replaced: Vec<String> = {
         let pins = w.pins.lock().await;
@@ -608,8 +611,11 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
         Ok(Some(p)) => p,
         _ => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now"),
     };
-    let Some(m) = person.tenants.iter().find(|m| m.tenant == b.tenant && m.role == "admin") else {
-        return bad(StatusCode::FORBIDDEN, "only an admin of that fleet can confirm a node's key");
+    if let Err(why) = administers(&app, &person, &b.tenant) {
+        return bad(StatusCode::FORBIDDEN, why);
+    }
+    let Some(m) = person.tenants.iter().find(|m| m.tenant == b.tenant) else {
+        return bad(StatusCode::FORBIDDEN, "you're not in that fleet");
     };
     let Some(e) = w.enrolling.lock().await.remove(&b.code).filter(|e| e.expires > now) else {
         return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
@@ -733,6 +739,40 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
     }
 }
 
+/// Whether `person` (as the control plane describes them) administers `tenant`'s workload identity here: an admin of
+/// it according to the control plane, and on this service's own list (`admins`). Err says why not, and the way in.
+pub(crate) fn administers(app: &App, person: &crate::control::Person, tenant: &str) -> Result<(), String> {
+    let Some(m) = person.tenants.iter().find(|m| m.tenant == tenant || m.slug == tenant) else {
+        return Err("you're not in that fleet".into());
+    };
+    if m.role != "admin" {
+        return Err(format!("only an admin of {} can do this", m.name));
+    }
+    if crate::admins::listed(&app.store.dir, &m.tenant, &person.id) {
+        return Ok(());
+    }
+    let listed = crate::admins::load(&app.store.dir).map(|a| a.of(&m.tenant)).unwrap_or_default();
+    let ask = if listed.is_empty() {
+        format!(
+            "nobody is listed for it yet: the operator adds the first admin on the sign-in service's machine with \
+             `fleetlayer-signin admins add --dir <folder> --tenant {} --person {}`",
+            m.tenant, person.id
+        )
+    } else {
+        format!(
+            "ask one of the admins listed here ({}) to add you at /workload/admins, or the operator: `fleetlayer-signin \
+             admins add --dir <folder> --tenant {} --person {}`",
+            listed.join(", "),
+            m.tenant,
+            person.id
+        )
+    };
+    Err(format!(
+        "you're an admin of {}, but this sign-in service doesn't trust you with node keys and secret approvals yet: {ask}",
+        m.name
+    ))
+}
+
 /// Whether a session can confirm or revoke a node's key: signed in with this service's own passkey (not through an
 /// upstream provider), used within the last ten minutes and after `after` (when the node asked).
 fn passkey_for(s: &crate::store::Session, after: i64) -> bool {
@@ -755,7 +795,12 @@ pub async fn nodes_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Resp
     let Ok(Some(person)) = app.control.person(&session.person).await else {
         return page(StatusCode::SERVICE_UNAVAILABLE, "Try again soon", "<p>Sign-in can't reach Fleetlayer now.</p>");
     };
-    let admin: Vec<&str> = person.tenants.iter().filter(|m| m.role == "admin").map(|m| m.tenant.as_str()).collect();
+    let admin: Vec<&str> = person
+        .tenants
+        .iter()
+        .filter(|m| administers(&app, &person, &m.tenant).is_ok())
+        .map(|m| m.tenant.as_str())
+        .collect();
     let pins = w.pins.lock().await;
     let rows: String = pins
         .keys
@@ -804,8 +849,8 @@ pub async fn revoke(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
     let Some(pin) = w.pins.lock().await.keys.get(&b.kid).cloned() else {
         return bad(StatusCode::NOT_FOUND, "no such key is trusted");
     };
-    if !person.tenants.iter().any(|m| m.tenant == pin.tenant && m.role == "admin") {
-        return bad(StatusCode::FORBIDDEN, "only an admin of that node's fleet can stop trusting its key");
+    if let Err(why) = administers(&app, &person, &pin.tenant) {
+        return bad(StatusCode::FORBIDDEN, why);
     }
     w.unpin(&b.kid, None, "an admin stopped trusting it").await;
     let detail = format!("node {} key {}", pin.node, b.kid);
@@ -902,9 +947,17 @@ async fn check_approval(app: &App, w: &Workload, pin: &Pinned, a: &wl::Approved)
         }
         r.person
     };
-    // Only an admin of the node's tenant approves reading its ask-each-time items.
+    // Only an admin of the node's tenant approves reading its ask-each-time items: one the control plane calls an
+    // admin, and on this service's own list.
     match app.control.person(&approver).await {
-        Ok(Some(p)) if p.tenants.iter().any(|m| m.tenant == pin.tenant && m.role == "admin") => {}
+        Ok(Some(p)) if administers(app, &p, &pin.tenant).is_ok() => {}
+        Ok(Some(p)) if p.tenants.iter().any(|m| m.tenant == pin.tenant && m.role == "admin") => {
+            return Err(format!(
+                "approval {} was given by an admin this sign-in service doesn't list for the fleet: an admin listed \
+                 here approves it, or adds them at /workload/admins",
+                a.id
+            ));
+        }
         Ok(_) => return Err(format!("approval {} was given by someone who isn't an admin of the fleet", a.id)),
         Err(_) => return Err("sign-in can't reach Fleetlayer to check who approved".into()),
     }
@@ -945,4 +998,131 @@ pub fn claims(issuer: &str, pin: &Pinned, slug: &str, aud: &str, iat: i64, lifet
         "fleetlayer_node": pin.node,
         "groups": [format!("{}/node:{}", pin.tenant, pin.node)],
     })
+}
+
+/// `GET /workload/admins`: the people this service trusts with each fleet's workload identity (`admins`), for an admin
+/// on the list, signed in with their own passkey: add an admin of the fleet, or take one off (never the last).
+pub async fn admins_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if app.workload.is_none() {
+        return off();
+    }
+    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| passkey_for(s, 0)) else {
+        let login =
+            format!("/login?return={}", form_urlencoded::byte_serialize(b"/workload/admins").collect::<String>());
+        return page(
+            StatusCode::OK,
+            "Sign in",
+            &format!(
+                "<p>Changing who may confirm node keys needs your passkey, used now.</p>\
+                 <a class=\"btn btn-primary btn-block\" href=\"{}\">Sign in with your passkey</a>",
+                esc(&login)
+            ),
+        );
+    };
+    let Ok(Some(person)) = app.control.person(&session.person).await else {
+        return page(StatusCode::SERVICE_UNAVAILABLE, "Try again soon", "<p>Sign-in can't reach Fleetlayer now.</p>");
+    };
+    let mine: Vec<_> = person.tenants.iter().filter(|m| administers(&app, &person, &m.tenant).is_ok()).collect();
+    if mine.is_empty() {
+        let why = person
+            .tenants
+            .iter()
+            .filter(|m| m.role == "admin")
+            .find_map(|m| administers(&app, &person, &m.tenant).err())
+            .unwrap_or_else(|| "only a fleet's listed admins see this page".into());
+        return page(StatusCode::FORBIDDEN, "Not for you", &format!("<p>{}</p>", esc(&why)));
+    }
+    let list = crate::admins::load(&app.store.dir).unwrap_or_default();
+    let mut body = String::from(
+        "<p>These people may confirm a node's key, stop trusting one, and approve OpenBao's ask-each-time reads. Each \
+         must also be an admin of the fleet in Fleetlayer.</p>",
+    );
+    for m in mine {
+        let ids = list.of(&m.tenant);
+        body.push_str(&format!("<h2>{}</h2>", esc(&m.name)));
+        for id in &ids {
+            let name = match app.control.person(id).await {
+                Ok(Some(p)) => p.display_name,
+                _ => id.clone(),
+            };
+            let remove = if ids.len() > 1 {
+                format!(
+                    "<button class=\"btn\" data-tenant=\"{}\" data-person=\"{}\" data-action=\"remove\">Take off</button>",
+                    esc(&m.tenant),
+                    esc(id)
+                )
+            } else {
+                String::new()
+            };
+            body.push_str(&format!("<p><strong>{}</strong> <code>{}</code> {remove}</p>", esc(&name), esc(id)));
+        }
+        body.push_str(&format!(
+            "<p><input id=\"add-{t}\" placeholder=\"Person ID\" autocomplete=\"off\"> \
+             <button class=\"btn btn-primary\" data-tenant=\"{t}\" data-action=\"add\">Add</button></p>",
+            t = esc(&m.tenant)
+        ));
+    }
+    page_with(
+        StatusCode::OK,
+        Some(Mark::Key),
+        "Who may confirm node keys",
+        &format!(
+            "{body}<p id=\"msg\" role=\"alert\"></p><script>\
+             document.querySelectorAll('[data-action]').forEach(b => b.addEventListener('click', async () => {{\
+               const person = b.dataset.person || document.getElementById('add-' + b.dataset.tenant).value.trim();\
+               const r = await fetch('/workload/admins', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
+                 body: JSON.stringify({{tenant: b.dataset.tenant, person, action: b.dataset.action}})}});\
+               const j = await r.json().catch(() => ({{}}));\
+               if (r.ok) {{ location.reload(); }} else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work.'; }}\
+             }}));</script>"
+        ),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct AdminsBody {
+    tenant: String,
+    person: String,
+    action: String,
+}
+
+/// `POST /workload/admins` (JSON, from the page above): add someone to a fleet's list (they must be an admin of it in
+/// Fleetlayer too), or take one off (never the last), as a listed admin with a fresh passkey.
+pub async fn admins_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<AdminsBody>) -> Response {
+    if app.workload.is_none() {
+        return off();
+    }
+    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| passkey_for(s, 0)) else {
+        return bad(StatusCode::UNAUTHORIZED, "sign in with your passkey again first");
+    };
+    let Ok(Some(me)) = app.control.person(&session.person).await else {
+        return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now");
+    };
+    if let Err(why) = administers(&app, &me, &b.tenant) {
+        return bad(StatusCode::FORBIDDEN, why);
+    }
+    let (kind, done) = match b.action.as_str() {
+        "add" => {
+            // The control plane must call them an admin too: this list only narrows its word, never widens it.
+            match app.control.person(&b.person).await {
+                Ok(Some(p)) if p.tenants.iter().any(|m| m.tenant == b.tenant && m.role == "admin") => {}
+                Ok(_) => {
+                    return bad(
+                        StatusCode::FORBIDDEN,
+                        "only someone who's an admin of the fleet in Fleetlayer can be added",
+                    );
+                }
+                Err(_) => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now"),
+            }
+            ("workload_admin_added", crate::admins::add(&app.store.dir, &b.tenant, &b.person, &me.id).map(|_| ()))
+        }
+        "remove" => ("workload_admin_removed", crate::admins::remove(&app.store.dir, &b.tenant, &b.person)),
+        _ => return bad(StatusCode::BAD_REQUEST, "action is add or remove"),
+    };
+    if let Err(e) = done {
+        return bad(StatusCode::CONFLICT, format!("{e:#}"));
+    }
+    tracing::info!(tenant = %b.tenant, person = %b.person, by = %me.id, "{kind}");
+    app.control.event(&b.tenant, &me.id, kind, None, &format!("person {}", b.person)).await;
+    Json(json!({"done": true})).into_response()
 }

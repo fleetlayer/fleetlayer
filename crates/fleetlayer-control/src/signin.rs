@@ -213,7 +213,7 @@ pub async fn post_check(
 }
 
 /// What the sign-in service records: a sign-in, a sign-out, a refusal, a passkey added or removed, a node's workload
-/// key confirmed.
+/// key confirmed or revoked, a person added to or taken off its list of a fleet's workload admins.
 const EVENTS: &[&str] = &[
     "signed_in",
     "signed_out",
@@ -223,6 +223,8 @@ const EVENTS: &[&str] = &[
     "upstream_linked",
     "workload_key_confirmed",
     "workload_key_revoked",
+    "workload_admin_added",
+    "workload_admin_removed",
 ];
 
 #[derive(Deserialize)]

@@ -137,7 +137,12 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
   Every token the old key signed stops verifying, but sessions services already hold carry on. To end someone's,
   sign them out too (`fleetlayer-signin signout --dir <its dir> --person <id>`). Tell the person first.
 - **Moving** to another machine: stop it, copy its whole `dir` and settings, start it there, and repoint the proxy.
-  Keys, passkeys and sessions come along.
+  Keys, passkeys and sessions come along, and so does `workload/admins.json`.
+- **Machine identity's admins** (with `workload:` set): only people on the service's own list, who are also admins of
+  the fleet, confirm node keys and approve ask-each-time reads. When `/healthz` says no admin is listed, ask your
+  person for their person ID and tenant ID and run `fleetlayer-signin admins add --dir <its dir> --tenant <tenant ID>
+  --person <person ID>` on the sign-in service's machine; `admins list` shows the list. Never add someone your person
+  didn't name.
 - **Changing its address:** put the old one in `previous_issuers` and repoint every client before the old address
   goes. See "Change its address" in the reference. Passkeys keep working only under the same domain.
 
