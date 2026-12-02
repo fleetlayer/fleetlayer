@@ -119,6 +119,7 @@ own_instructions:
   - name: claude-global
     path: ~/.claude/CLAUDE.md
     person: <your person ID>                     # fleetlayer-control person list
+    tenant: <your fleet's tenant ID>             # fleetlayer-control tenant list (the ID, not the slug)
 ```
 
 An agent proposes the whole new text with `fleetlayer instructions propose --own claude-global@<node> --file new.md
@@ -128,14 +129,19 @@ passkey or a click doesn't apply it.
 
 The machine that holds the file trusts nobody else's word for that approval. Before writing it checks:
 
-- your device signed it, with a key your sign-in service pinned for you (which it asks itself, at `identity.issuer`);
-- what you signed is exactly the change it's about to make, against the file as it is now (otherwise the proposal is
-  stale: nothing is written, and the agent proposes again);
+- your device signed it, with a key your sign-in service pinned for you in that fleet and still counts (which it asks
+  itself, at `identity.issuer`; a device removed from your account stops counting there);
+- what you signed is exactly the request it would have built itself for this change, against the file as it is now,
+  byte for byte (otherwise the proposal is stale: nothing is written, and the agent proposes again);
 - the approval hasn't been used before.
 
 Then it keeps the file as it was in `~/.local/state/fleetlayer/own-files/<name>/` (the last 20) and writes the new
 text in one rename, keeping the file's permissions. `fleetlayer instructions restore claude-global` on that machine
 puts the newest kept copy back (`--from <copy>` for an older one).
+
+The control plane sees what's proposed: to build the request, it reads the file from that machine, and the request
+it keeps shows the diff and the new text in full. Grant a file only if the control plane may read it, as it reads the
+fleet's instructions; keep secrets out of it either way.
 
 What's never changed this way, whatever node.yaml says: `CLAUDE.this-machine.md` (or any `*.this-machine.md`),
 Fleetlayer's own `fleetlayer.md`, any file but Claude Code's `CLAUDE.md` for now, anything outside the home folder, and

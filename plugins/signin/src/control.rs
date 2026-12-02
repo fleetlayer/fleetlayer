@@ -253,6 +253,11 @@ impl Control {
         self.post("/v1/signin/approval_view", json!({"tenant": tenant, "approval": approval})).await
     }
 
+    /// An approver key as the control plane holds it now: `{status, person}`, or none when it has no such key.
+    pub async fn approver_key(&self, tenant: &str, key: &str) -> anyhow::Result<Option<Value>> {
+        self.post("/v1/signin/approver_key", json!({"tenant": tenant, "key": key})).await
+    }
+
     /// Tell the control plane `person` just passed a fresh passkey check for `approval`. `Err` carries the control
     /// plane's own reason when it refuses (not an admin, not pending...).
     pub async fn stepup(&self, tenant: &str, person: &str, approval: &str) -> Result<Value, String> {

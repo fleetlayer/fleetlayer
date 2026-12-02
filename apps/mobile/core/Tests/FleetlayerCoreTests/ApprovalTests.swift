@@ -118,6 +118,22 @@ private func counted(_ data: Data) -> Data { Data([UInt8(data.count), data.first
         #expect(enrolled.fleet?.issuerLine == "https://s.example")
     }
 
+    /// The new text in full is never coloured as a diff, even when its lines look like one (sc-8682 review).
+    @Test func theNewTextInFullIsNeverMarkedAsADiff() {
+        let detail = """
+            THE CHANGE (built by Fleetlayer from the file as it is):
+            @@ -1 +1 @@
+            -old
+            +new
+            THE NEW TEXT IN FULL (20 bytes, sha256 x):
+            @@ -9 +9 @@
+            +looks added
+            -looks removed
+            """
+        let lines = FleetlayerDetail(detail).lines
+        #expect(lines.filter { $0.mark != nil }.map(\.text) == ["-old", "+new"])
+    }
+
     @Test func aReadSignsItsKeyItsRequestAndTheTime() {
         #expect(
             String(decoding: ApproverBytes.read(key: "apk_9", request: "*", at: 1_795_000_000_123), as: UTF8.self)

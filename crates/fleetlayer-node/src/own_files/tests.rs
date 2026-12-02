@@ -60,6 +60,7 @@ async fn setup() -> Setup {
         name: NAME.into(),
         path: "~/.claude/CLAUDE.md".into(),
         person: PERSON.into(),
+        tenant: TENANT.into(),
     }];
     Setup { _home: home, node, file, issuer, device }
 }
@@ -107,6 +108,7 @@ async fn a_granted_file_is_read_and_nothing_else() {
         name: "machine".into(),
         path: "~/.claude/CLAUDE.this-machine.md".into(),
         person: PERSON.into(),
+        tenant: TENANT.into(),
     }];
     let e = serve_read(&node, l::OwnFileRead { name: "machine".into() }).unwrap_err();
     assert!(e.message.contains("never changes"), "{}", e.message);
@@ -158,9 +160,38 @@ async fn only_the_change_the_persons_own_device_signed_is_written() {
     // The same approval again, or one made against the old text: stale, nothing written.
     let v = s.apply(new, s.approval(now, new, "apk_1", "ap_10")).await.unwrap();
     assert_eq!(v["applied"], false);
-    // The person's own undo, at the machine.
+    // The person's own undo, at the machine: the text before the change, and again the same (never the change back).
     restore(&s.node, NAME, None).unwrap();
     assert_eq!(std::fs::read_to_string(&s.file).unwrap(), now);
+    restore(&s.node, NAME, None).unwrap();
+    assert_eq!(std::fs::read_to_string(&s.file).unwrap(), now, "a second restore doesn't toggle");
+}
+
+/// The record of used approvals fails closed: one that can't be read applies nothing, and it's written before the file.
+#[tokio::test]
+async fn an_unreadable_record_of_used_approvals_applies_nothing() {
+    let s = setup().await;
+    let (now, new) = ("# Rules\nbe kind\n", "# Rules\nbe brief\n");
+    let record = s.node.home.join(".local/state/fleetlayer/own-files/used-approvals.json");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "not json").unwrap();
+    let e = s.apply(new, s.approval(now, new, "apk_1", "ap_1")).await.unwrap_err();
+    assert!(e.message.contains("can't be read"), "{}", e.message);
+    assert_eq!(std::fs::read_to_string(&s.file).unwrap(), now);
+    std::fs::remove_file(&record).unwrap();
+    assert_eq!(s.apply(new, s.approval(now, new, "apk_1", "ap_1")).await.unwrap()["applied"], true);
+    let used: Vec<String> = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    assert_eq!(used, ["ap_1"]);
+}
+
+/// A device pinned for the same person in another tenant doesn't count for this grant.
+#[tokio::test]
+async fn a_key_pinned_for_another_tenant_doesnt_count() {
+    let mut s = setup().await;
+    Arc::get_mut(&mut s.node).unwrap().own_instructions[0].tenant = "t_other".into();
+    let (now, new) = ("# Rules\nbe kind\n", "# Rules\nbe brief\n");
+    let e = s.apply(new, s.approval(now, new, "apk_1", "ap_1")).await.unwrap_err();
+    assert!(e.message.contains("someone else's"), "{}", e.message);
 }
 
 #[tokio::test]

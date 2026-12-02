@@ -409,6 +409,31 @@ pub async fn post_approval_view(
 }
 
 #[derive(Deserialize)]
+pub struct ApproverKeyRequest {
+    tenant: String,
+    key: String,
+}
+
+/// `POST /v1/signin/approver_key` `{tenant, key}` (the sign-in service's token): `{status, person}` for one approver
+/// key, 404 when there's none. The sign-in service checks a pinned key against this before trusting it (sc-8682): a
+/// key removed here, or a person no longer in the tenant, stops counting there. The control plane can take a key
+/// away this way, never add one: the sign-in service only pins what its person confirmed on its own page.
+pub async fn post_approver_key(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(r): Json<ApproverKeyRequest>,
+) -> ApiResult {
+    guard(&app, &headers).await?;
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    let tenant = fleet.tenant(&r.tenant).ok_or((StatusCode::NOT_FOUND, format!("no tenant {}", r.tenant)))?;
+    let k = crate::approvers::get(&app.db, &tenant.id, &r.key)
+        .await
+        .map_err(internal)?
+        .ok_or((StatusCode::NOT_FOUND, format!("no approver key {}", r.key)))?;
+    Ok(Json(serde_json::json!({"status": k.status, "person": k.person})))
+}
+
+#[derive(Deserialize)]
 pub struct EnrolConfirm {
     tenant: String,
     /// The person's ID (the sign-in's `sub`).

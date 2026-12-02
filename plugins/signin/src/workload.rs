@@ -271,6 +271,21 @@ impl Workload {
         Ok(())
     }
 
+    /// Forget an approver key: its device was removed (or its person left), so it signs nothing here any more.
+    pub async fn unpin_approver(&self, id: &str) {
+        let mut a = self.approvers.lock().await;
+        if a.remove(id).is_none() {
+            return;
+        }
+        if let Err(e) = serde_json::to_vec_pretty(&*a)
+            .map_err(anyhow::Error::from)
+            .and_then(|b| crate::store::write_private(&self.approvers_file, &b))
+        {
+            tracing::error!("saving the approver keys: {e:#}");
+        }
+        tracing::info!(key = id, "approver key unpinned: its device was removed at the control plane");
+    }
+
     /// Record that a person confirmed an approval with their passkey here, and what the page showed them.
     pub async fn record_stepup(&self, approval: &str, tenant: &str, person: &str, shown_sha: &str) {
         let mut s = self.stepups.lock().await;
@@ -399,20 +414,44 @@ fn valid_node(n: &str) -> bool {
         && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
 }
 
-/// `GET /workload/approver_keys/<key>`: an approver key its person confirmed here (`/stepup/match`), as pinned:
-/// `{key, tenant, person, signKey}`, or 404. A node checks a change to its person's own instruction file against this,
-/// never against the control plane's copy (sc-8682). Public keys only; the IDs are random.
+/// An approver key pinned here that still counts: its person confirmed it on this service's page, and the control
+/// plane still has it active, for that person, who is still in the tenant. The control plane can only take a key away
+/// this way: a key it reports removed (or doesn't have) is unpinned here for good. Err when it can't be asked.
+pub(crate) async fn current_pin(app: &App, w: &Workload, key: &str) -> Result<Option<ApproverPin>, String> {
+    let Some(pin) = w.approvers.lock().await.get(key).cloned() else { return Ok(None) };
+    let unreachable = || "sign-in can't reach Fleetlayer to check the approver key".to_string();
+    let k = app.control.approver_key(&pin.tenant, key).await.map_err(|_| unreachable())?;
+    match &k {
+        Some(k) if k["status"] == "active" && k["person"].as_str() == Some(pin.person.as_str()) => {}
+        // Not active yet (it can't be, once pinned), or for someone else: not counted, kept.
+        Some(k) if k["status"] == "pending" => return Ok(None),
+        _ => {
+            w.unpin_approver(key).await;
+            return Ok(None);
+        }
+    }
+    match app.control.person(&pin.person).await {
+        Ok(Some(p)) if p.tenants.iter().any(|m| m.tenant == pin.tenant) => Ok(Some(pin)),
+        Ok(_) => Ok(None),
+        Err(_) => Err(unreachable()),
+    }
+}
+
+/// `GET /workload/approver_keys/<key>`: an approver key its person confirmed here (`/stepup/match`) that still counts
+/// ([`current_pin`]): `{key, tenant, person, signKey}`, or 404 (never pinned, removed, or its person gone). A node
+/// checks a change to its person's own instruction file against this, never against the control plane's copy
+/// (sc-8682). Public keys only; the IDs are random.
 pub async fn approver_key(
     State(app): State<Arc<App>>,
     axum::extract::Path(key): axum::extract::Path<String>,
 ) -> Response {
     let Some(w) = app.workload.as_ref() else { return off() };
-    let pinned = w.approvers.lock().await.get(&key).cloned();
-    match pinned {
-        Some(p) => {
+    match current_pin(&app, w, &key).await {
+        Ok(Some(p)) => {
             Json(json!({"key": key, "tenant": p.tenant, "person": p.person, "signKey": p.sign_key})).into_response()
         }
-        None => (StatusCode::NOT_FOUND, "no approver key by that ID is pinned here").into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "no approver key by that ID counts here").into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
     }
 }
 
@@ -924,7 +963,8 @@ async fn check_approval(app: &App, w: &Workload, pin: &Pinned, a: &wl::Approved)
     // A device's signature over exactly this request, by a key pinned here.
     let device = match (view["decisionKey"].as_str(), view["decisionSig"].as_str()) {
         (Some(key), Some(sig)) if !key.is_empty() => {
-            let pinned = w.approvers.lock().await.get(key).cloned();
+            // Pinned here, and still active at the control plane for a person still in the fleet.
+            let pinned = current_pin(app, w, key).await?;
             pinned.filter(|p| p.tenant == pin.tenant).filter(|p| {
                 let hold = view["holdMs"].as_i64().unwrap_or(0);
                 // v2 binds the key's own fleet and this service's issuer (sc-8761); v1 until the apps that sign it

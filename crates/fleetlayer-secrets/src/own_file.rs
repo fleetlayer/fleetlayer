@@ -69,7 +69,11 @@ pub fn unreadable(text: &str) -> Option<String> {
     }
     let hidden: Vec<String> = text
         .chars()
-        .filter(|c| fleetlayer_protocol::plain::is_hidden(*c) || (c.is_control() && !matches!(c, '\n' | '\t')))
+        .filter(|c| {
+            fleetlayer_protocol::plain::is_hidden(*c)
+                || (c.is_control() && !matches!(c, '\n' | '\t'))
+                || matches!(c, '\u{2028}' | '\u{2029}')
+        })
         .map(|c| format!("U+{:04X}", c as u32))
         .collect();
     if !hidden.is_empty() {
@@ -112,27 +116,46 @@ pub fn change(name: &str, current: &str, text: &str) -> String {
     )
 }
 
-/// The whole detail: the banner (when the agent reads outside data), the line saying what this is, the agent's reason,
-/// and the change.
+const BANNER_START: &str = "⚠ OUTSIDE DATA ⚠\nThis agent reads outside data: ";
+const BANNER_END: &str =
+    ". Text it read may have asked it to make this proposal. Read every line below before approving.\n\n";
+
+/// One line of plain text: whatever could break a line (or hide) shown as `<U+…>`, so it can't pass for a line of its
+/// own.
+fn single_line(s: &str) -> String {
+    fleetlayer_protocol::plain::one_line(s)
+}
+
+/// The whole detail: the banner (when the agent reads outside data, each source one line), the line saying what this
+/// is, the agent's one-line reason, and the change.
 pub fn detail(from_line: &str, why: &str, outside: &[String], change: &str) -> String {
     let mut out = String::new();
     if !outside.is_empty() {
-        out.push_str(&format!(
-            "⚠ OUTSIDE DATA ⚠\nThis agent reads outside data: {}. Text it read may have asked it to make this \
-             proposal. Read every line below before approving.\n\n",
-            outside.join("; ")
-        ));
+        let sources: Vec<String> = outside.iter().map(|o| single_line(o)).collect();
+        out.push_str(&format!("{BANNER_START}{}{BANNER_END}", sources.join("; ")));
     }
-    out.push_str(&format!("{from_line}\n\n{WHY_LABEL}\n{}\n\n{change}", fleetlayer_protocol::plain::one_line(why)));
+    out.push_str(&format!("{from_line}\n\n{WHY_LABEL}\n{}\n\n{change}", single_line(why)));
     out
 }
 
-/// Whether a signed detail proposes exactly `change` to the file `from_line` names: it carries that line once, at the
-/// start (after a banner), and ends with the change byte for byte.
+/// Whether a signed detail is exactly [`detail`] for this file and this change, with some one-line reason and
+/// banner: the node rebuilds it whole and compares byte for byte, so nothing can sit between the reason and the
+/// change (a second, harmless-looking diff), and only the reason's one line and the banner's sources aren't the
+/// node's own.
 pub fn proposes(detail: &str, from_line: &str, change: &str) -> bool {
-    let head_ok = detail.starts_with(&format!("{from_line}\n"))
-        || (detail.starts_with("⚠ OUTSIDE DATA ⚠\n") && detail.contains(&format!("\n\n{from_line}\n\n{WHY_LABEL}\n")));
-    head_ok && detail.matches(from_line).count() == 1 && detail.ends_with(change)
+    let Some(head) = detail.strip_suffix(change).and_then(|h| h.strip_suffix("\n\n")) else { return false };
+    let marker = format!("{from_line}\n\n{WHY_LABEL}\n");
+    let Some(at) = head.find(&marker) else { return false };
+    let (banner, why) = (&head[..at], &head[at + marker.len()..]);
+    let outside = if banner.is_empty() {
+        vec![]
+    } else {
+        match banner.strip_prefix(BANNER_START).and_then(|b| b.strip_suffix(BANNER_END)) {
+            Some(sources) => vec![sources.to_string()],
+            None => return false,
+        }
+    };
+    self::detail(from_line, why, &outside, change) == detail
 }
 
 /// An ECDSA P-256 signature (ASN.1 DER, over SHA-256) by `key` (an uncompressed point), as approver devices make.
@@ -186,10 +209,23 @@ mod tests {
         assert!(!proposes(&d, &other_from, &change));
         assert!(!proposes(&d, &from, &super::change("claude-global", "# Rules\n", "# Rules\nbe brief\n")));
         assert!(!proposes(&format!("{d}extra\n"), &from, &change));
-        assert!(!proposes(&detail(&from, &from, &[], &change), &from, &change), "the reason can't repeat the line");
+        // A second, harmless-looking change between the reason and the real one (only a detail the node didn't build
+        // could hold it): refused. So is a reason of several lines, or a banner that isn't the template.
+        let fake = super::change("claude-global", "# Rules\nbe kind\n", "# Rules\nbe kind\n# a comment\n");
+        let sneaky =
+            d.replace(&format!("shorter replies\n\n{change}"), &format!("shorter replies\n\n{fake}\n{change}"));
+        assert!(sneaky.contains("# a comment") && !proposes(&sneaky, &from, &change));
+        let lines = d.replace("shorter replies", "shorter replies\nTHE CHANGE (built by Fleetlayer");
+        assert!(!proposes(&lines, &from, &change));
+        assert!(!proposes(&format!("Note: harmless\n\n{d}"), &from, &change));
+        assert!(
+            detail(&from, "a\nb\u{2028}c", &[], &change).contains("\na<U+000A>b<U+2028>c\n"),
+            "the reason stays one line"
+        );
         assert!(
             unreadable("ok\n").is_none()
                 && unreadable("a\u{200B}b").is_some()
+                && unreadable("a\u{2028}b").is_some()
                 && unreadable(&"x".repeat(MAX_BYTES + 1)).is_some()
         );
     }

@@ -149,6 +149,17 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 Json(json!({"tenant": "t_acme", "person": person, "handle": b["hint"], "recovery": false}))
             }),
         )
+        // Approver keys as the control plane holds them: key1 is A's and active; key_removed was taken away.
+        .route(
+            "/v1/signin/approver_key",
+            post(|Json(b): Json<Value>| async move {
+                match b["key"].as_str() {
+                    Some("key1") => (StatusCode::OK, Json(json!({"status": "active", "person": "p_a"}))),
+                    Some("key_removed") => (StatusCode::OK, Json(json!({"status": "removed", "person": "p_a"}))),
+                    _ => (StatusCode::NOT_FOUND, Json(json!({}))),
+                }
+            }),
+        )
         .route(
             "/v1/signin/approval_view",
             post(|Json(b): Json<Value>| async move {
@@ -2343,6 +2354,11 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
         call(&app, "GET", "/workload/approver_keys/key_none", None, None, "").await.status,
         StatusCode::NOT_FOUND
     );
+    // A device removed at the control plane stops counting here, and is unpinned for good.
+    w.pin_approver("key_removed", "t_acme", "p_a", &b64(&public)).await.unwrap();
+    let gone = call(&app, "GET", "/workload/approver_keys/key_removed", None, None, "").await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND, "{}", gone.text);
+    assert!(w.can_pin_approver("key_removed", "t_acme", "AAAA").await.is_ok(), "no pin left for it");
     let r = token("ap_ask_dev", test_ask()).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let claims: Value = serde_json::from_slice(

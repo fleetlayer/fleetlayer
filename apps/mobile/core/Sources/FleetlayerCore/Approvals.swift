@@ -147,12 +147,16 @@ public struct FleetlayerDetail: Equatable, Sendable {
     public init(_ detail: String) {
         var lines: [Line] = []
         var inHunk = false
+        var fullText = false
         var reason: String?
         let all = detail.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         for (n, text) in all.enumerated() {
             // A diff's lines are marked only inside a hunk (from an "@@" line to the next empty one), so a list's
             // "- item" elsewhere isn't shown as removed.
-            if text.hasPrefix("@@") { inHunk = true } else if text.isEmpty { inHunk = false }
+            // The new text in full is plain text: from its header on, nothing is marked as added or removed, whatever
+            // its lines start with.
+            if text.hasPrefix("THE NEW TEXT IN FULL") { fullText = true }
+            if fullText { inHunk = false } else if text.hasPrefix("@@") { inHunk = true } else if text.isEmpty { inHunk = false }
             let mark: Mark? = !inHunk ? nil : text.hasPrefix("+") ? .added : text.hasPrefix("-") ? .removed : nil
             lines.append(Line(id: n, text: text, mark: mark))
             if text == Self.reasonLabel, reason == nil, n + 1 < all.count { reason = all[n + 1] }

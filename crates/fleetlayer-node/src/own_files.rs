@@ -50,9 +50,9 @@ fn grant(node: &Node, name: &str) -> Result<(crate::config::OwnInstructionsConfi
     let id_ok = |x: &str| {
         !x.is_empty() && x.len() <= 64 && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     };
-    if !id_ok(&g.name) || !id_ok(&g.person) {
+    if !id_ok(&g.name) || !id_ok(&g.person) || !id_ok(&g.tenant) {
         return Err(RpcError::refused(format!(
-            "own_instructions {name}: its name and person are letters, digits, '-' and '_'"
+            "own_instructions {name}: its name, tenant and person are letters, digits, '-' and '_'"
         )));
     }
     let path = match Path::new(&g.path).strip_prefix("~") {
@@ -125,7 +125,7 @@ pub async fn serve_apply(node: &Node, r: l::OwnFileApply) -> Result<Value, RpcEr
         )));
     }
     let pin = pinned_key(&issuer, &key_id).await.map_err(RpcError::refused)?;
-    if pin.person != g.person {
+    if pin.person != g.person || pin.tenant != g.tenant {
         return Err(RpcError::refused(format!("approval {id} was signed by someone else's device")));
     }
     let msg = fleetlayer_secrets::workload::decision_bytes_v2(
@@ -154,13 +154,13 @@ pub async fn serve_apply(node: &Node, r: l::OwnFileApply) -> Result<Value, RpcEr
     }
     let dir = node.home.join(".local/state/fleetlayer/own-files");
     let home = node.home.clone();
-    // Stored proposals are trimmed at the end: the file keeps its final line break.
-    let text = if r.text.is_empty() || r.text.ends_with('\n') { r.text.clone() } else { format!("{}\n", r.text) };
-    let name = g.name.clone();
-    let outcome = tokio::task::spawn_blocking(move || write(&dir, &home, &name, &path, &id, &current, &text))
-        .await
-        .map_err(|e| RpcError::internal(e.to_string()))?
-        .map_err(RpcError::refused)?;
+    // Exactly the text that was shown and signed.
+    let (name, text) = (g.name.clone(), r.text.clone());
+    let outcome =
+        tokio::task::spawn_blocking(move || write(&dir, &home, &name, &path, Some(&id), true, &current, &text))
+            .await
+            .map_err(|e| RpcError::internal(e.to_string()))?
+            .map_err(RpcError::refused)?;
     tracing::info!(file = %g.name, by = %s("from"), key = %key_id, "own instruction file changed: {outcome}");
     Ok(json!({"applied": true, "outcome": outcome}))
 }
@@ -198,22 +198,24 @@ async fn pinned_key(issuer: &str, key: &str) -> Result<Pin, String> {
     Ok(Pin { tenant: s("tenant"), person: s("person"), sign_key: s("signKey") })
 }
 
-/// Once per approval, the file as it was kept, then the new text in its place.
+/// One write at a time on this node: the check against the file, the record of the approval and the rename happen
+/// with no other write between them, so two approvals made against the same text can't both apply.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The new text in the file's place, if it still holds `was`: for an approval (`Some`), recorded as used first, once
+/// ever; with `keep`, the file as it was is kept first.
+#[allow(clippy::too_many_arguments)]
 fn write(
     dir: &Path,
     home: &Path,
     name: &str,
     path: &Path,
-    approval: &str,
+    approval: Option<&str>,
+    keep: bool,
     was: &str,
     text: &str,
 ) -> Result<String, String> {
-    let used_file = dir.join("used-approvals.json");
-    let mut used: Vec<String> =
-        std::fs::read(&used_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    if used.iter().any(|u| u == approval) {
-        return Err(format!("approval {approval} was applied here already"));
-    }
+    let _one = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     // Checked again right before writing: a link put in place since the first check is refused too.
     if let Some(why) = of::refused(path, home) {
         return Err(why);
@@ -221,24 +223,38 @@ fn write(
     if read(path).map_err(|e| e.message)? != was {
         return Err(format!("{name} changed while the change was being checked: nothing was written"));
     }
-    let backups = dir.join(name);
-    std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
-    let now = now_ms();
-    let backup = backups.join(format!("{now}.md"));
-    let existed = path.exists();
-    if existed {
-        fleetlayer_secrets::write::atomic(&backup, was).map_err(|e| format!("keeping a copy: {e}"))?;
+    if let Some(approval) = approval {
+        // Fails closed: a record that can't be read or written applies nothing.
+        let used_file = dir.join("used-approvals.json");
+        let mut used: Vec<String> = match std::fs::read(&used_file) {
+            Ok(b) => serde_json::from_slice(&b)
+                .map_err(|e| format!("{} can't be read ({e}): nothing was written", used_file.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(format!("{}: {e}: nothing was written", used_file.display())),
+        };
+        if used.iter().any(|u| u == approval) {
+            return Err(format!("approval {approval} was applied here already"));
+        }
+        used.push(approval.to_string());
+        let from = used.len().saturating_sub(500);
+        let record = serde_json::to_string(&used[from..]).map_err(|e| e.to_string())?;
+        fleetlayer_secrets::write::atomic(&used_file, &record)
+            .map_err(|e| format!("recording approval {approval}: {e}: nothing was written"))?;
     }
-    prune(&backups);
+    let backups = dir.join(name);
+    let backup = backups.join(format!("{}.md", now_ms()));
+    let existed = path.exists();
+    if keep && existed {
+        std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
+        fleetlayer_secrets::write::atomic(&backup, was).map_err(|e| format!("keeping a copy: {e}"))?;
+        prune(&backups);
+    }
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644);
     // One rename into place (a link put there meanwhile is replaced, never followed), then the file's own mode back.
     fleetlayer_secrets::write::atomic(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
-    used.push(approval.to_string());
-    let keep = used.len().saturating_sub(500);
-    let _ = fleetlayer_secrets::write::atomic(&used_file, &serde_json::to_string(&used[keep..]).unwrap_or_default());
-    Ok(if existed {
+    Ok(if keep && existed {
         format!("{name} is changed; the earlier text is in {}", backup.display())
     } else {
         format!("{name} is written")
@@ -258,7 +274,9 @@ fn prune(dir: &Path) {
 }
 
 /// `fleetlayer instructions restore <name> [--from <copy>]` on this machine: put a kept copy back (the newest when
-/// none is named). The person's own command: no approval, since they run it at the machine.
+/// none is named: the text before the latest applied change). The person's own command: no approval, since they run
+/// it at the machine. A restore keeps no copy of its own, so running it again puts back the same text, never the
+/// change it undid (that's still in the approval's request).
 pub fn restore(node: &Node, name: &str, from: Option<&Path>) -> Result<String, String> {
     let (g, path) = grant(node, name).map_err(|e| e.message)?;
     let backups = node.home.join(".local/state/fleetlayer/own-files").join(&g.name);
@@ -279,8 +297,7 @@ pub fn restore(node: &Node, name: &str, from: Option<&Path>) -> Result<String, S
     }
     let text = std::fs::read_to_string(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
     let now = read(&path).map_err(|e| e.message)?;
-    let id = format!("restore-{}", now_ms());
-    write(&node.home.join(".local/state/fleetlayer/own-files"), &node.home, &g.name, &path, &id, &now, &text)?;
+    write(&node.home.join(".local/state/fleetlayer/own-files"), &node.home, &g.name, &path, None, false, &now, &text)?;
     Ok(format!("{name} is back to {}", copy.display()))
 }
 

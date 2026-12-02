@@ -118,6 +118,8 @@ pub struct OwnInstructionsConfig {
     pub path: String,
     /// Whose file it is: their person ID. Only their approval, signed by their own device, changes it.
     pub person: String,
+    /// Their fleet's tenant ID: their device's key must be pinned for that tenant.
+    pub tenant: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

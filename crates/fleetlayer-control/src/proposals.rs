@@ -239,7 +239,8 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
             outside.join("; ")
         )));
     }
-    let text = p.text.trim_end();
+    // A person's own file gets exactly the text proposed (what's signed is what's written); fleet parts are trimmed.
+    let text = if own_file.is_some() { p.text.as_str() } else { p.text.trim_end() };
     if text.trim().is_empty() {
         return Err(refused("the proposal is empty: to remove a part, ask a person (`instructions clear`)"));
     }
@@ -262,7 +263,7 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
         if let Some(why) = fleetlayer_secrets::own_file::unreadable(text) {
             return Err(refused(format!("the proposed text can't be shown to a person whole: {why}")));
         }
-        if f.text.trim_end() == text {
+        if f.text == text {
             return Err(refused(format!("{} already says exactly that", f.name)));
         }
     }
@@ -848,7 +849,7 @@ mod tests {
         assert!(e.message.contains("isn't connected"), "{}", e.message);
         let e = propose(&app, "default", "server", req("planning", "own:other@laptop", new)).await.unwrap_err();
         assert!(e.message.contains("no own instruction file"), "{}", e.message);
-        let e = propose(&app, "default", "server", req("planning", "own:claude-global@laptop", "# Rules\nbe kind"))
+        let e = propose(&app, "default", "server", req("planning", "own:claude-global@laptop", "# Rules\nbe kind\n"))
             .await
             .unwrap_err();
         assert!(e.message.contains("already says"), "{}", e.message);
@@ -864,7 +865,7 @@ mod tests {
         assert_eq!((verb.as_str(), strong), (of::VERB, 1));
         assert_eq!(target, of::target("claude-global", "laptop", v["proposal"].as_str().unwrap()));
         let line = of::from_line("planning@server", "p_sam", "claude-global", "/home/sam/.claude/CLAUDE.md", "laptop");
-        let change = of::change("claude-global", "# Rules\nbe kind\n", new.trim_end());
+        let change = of::change("claude-global", "# Rules\nbe kind\n", new);
         assert_eq!(detail, of::detail(&line, "Agents keep pushing to main", &[], &change));
         assert!(of::proposes(&detail, &line, &change));
 
@@ -891,7 +892,7 @@ mod tests {
         assert_eq!(status(&app, v["proposal"].as_str().unwrap()).await.0, "applied");
         let sent = node.applied.lock().await.clone();
         assert_eq!(sent.len(), 1);
-        assert_eq!((sent[0]["name"].as_str(), sent[0]["text"].as_str()), (Some("claude-global"), Some(new.trim_end())));
+        assert_eq!((sent[0]["name"].as_str(), sent[0]["text"].as_str()), (Some("claude-global"), Some(new)));
         assert_eq!(
             (sent[0]["approval"]["decisionKey"].as_str(), sent[0]["approval"]["detail"].as_str()),
             (Some("apk_1"), Some(detail.as_str()))
