@@ -17,7 +17,11 @@ its kind for exactly that command:
 fleetlayer lease list                  # the kinds there are, who holds and who waits
 fleetlayer lease list --kind docspring-dev --holder '*@laptop' --json   # one kind's, one holder's (`*` wildcard)
 fleetlayer lease run build-server --reason "full test run for the billing change" -- cargo test --workspace
+fleetlayer lease run terraform --payload '{"component":"dns"}' --reason "apply the DNS change" -- terraform apply
 ```
+
+A kind that locks one named thing at a time (`fleetlayer lease list` shows it "per" a field) takes that thing in
+`--payload`, as JSON, on `lease run` as on `acquire`.
 
 `lease run` waits its turn, runs the command, and releases the slot when the command ends, however it ends (an error,
 Ctrl-C, a kill), passing its exit code through. It's the default for one-shot work: nothing to remember, and no slot

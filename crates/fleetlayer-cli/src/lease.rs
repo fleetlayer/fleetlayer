@@ -127,6 +127,10 @@ pub enum LeaseCommand {
         /// What it's for, in one line (default: the command).
         #[arg(long)]
         reason: Option<String>,
+        /// What exactly is claimed, as a JSON object, for kinds that take one: a `per:` kind's lock names its thing
+        /// here (`{"repo":"fleetlayer/fleetlayer"}`).
+        #[arg(long)]
+        payload: Option<String>,
         /// Another kind that would do as well (repeat for more).
         #[arg(long = "or", value_name = "KIND")]
         or: Vec<String>,
@@ -166,10 +170,7 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
     match command {
         LeaseCommand::Acquire { kind, reason, payload, wait, or, ttl, idle, pid, priority, at } => {
             let target = target(socket, &at).await?;
-            let payload: Value = match payload {
-                Some(p) => serde_json::from_str(&p).map_err(|e| anyhow::anyhow!("--payload isn't JSON: {e}"))?,
-                None => Value::Null,
-            };
+            let payload = parse_payload(payload)?;
             let caller = crate::caller();
             let in_session = !caller["sessionId"].is_null() || !caller["address"].is_null();
             // In a session, the lease follows the session unless a process is named. Outside one, it follows the
@@ -196,7 +197,8 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             report(lease, as_json);
             Ok(())
         }
-        LeaseCommand::Run { kind, reason, or, ttl, priority, at, command } => {
+        LeaseCommand::Run { kind, reason, payload, or, ttl, priority, at, command } => {
+            let payload = parse_payload(payload)?;
             let target = target(socket, &at).await?;
             let reason = reason.unwrap_or_else(|| {
                 let c = command.join(" ");
@@ -204,7 +206,7 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             });
             // Tied to this process: if it's killed outright, the keeper releases the lease when it's gone.
             let me = std::process::id();
-            let args = json!({"kind": kind, "reason": reason, "payload": Value::Null, "wait": true, "ttl": ttl,
+            let args = json!({"kind": kind, "reason": reason, "payload": payload, "wait": true, "ttl": ttl,
                 "idle": Value::Null, "tie": "process", "pid": me, "or": or, "requestKey": request_key(),
                 "priority": priority});
             let (v, kept) = take(socket, &target, args, true, as_json, Some(me)).await?;
@@ -480,6 +482,14 @@ fn held_line(lease: &Value) -> String {
 }
 
 /// The ID on stdout (for `id=$(fleetlayer lease acquire …)`), the rest on stderr.
+/// `--payload`, which must be JSON: null when absent.
+fn parse_payload(p: Option<String>) -> anyhow::Result<Value> {
+    match p {
+        Some(p) => serde_json::from_str(&p).map_err(|e| anyhow::anyhow!("--payload isn't JSON: {e}")),
+        None => Ok(Value::Null),
+    }
+}
+
 fn report(lease: &Value, as_json: bool) {
     if as_json {
         println!("{lease}");

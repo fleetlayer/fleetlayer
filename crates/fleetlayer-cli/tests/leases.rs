@@ -177,7 +177,10 @@ fn a_dead_waiter_leaves_the_line_and_a_waiter_keeps_its_place_through_a_restart(
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let token = String::from_utf8(o.stdout).unwrap().trim().to_string();
     f.hub.node("hub", port, &token, NODE);
-    f.hub.write(".config/fleetlayer/leases.yaml", "kinds:\n  build:\n    slots: 1\n    ttl: 1h\n");
+    f.hub.write(
+        ".config/fleetlayer/leases.yaml",
+        "kinds:\n  build:\n    slots: 1\n    ttl: 1h\n  merge:\n    slots: 1\n    per: repo\n    payload:\n      required: [repo]\n      fields:\n        repo: '[a-z0-9_/-]{1,80}'\n",
+    );
     f.hub.write("policy.yaml", "version: 2\ndefault: allow\nask: []\n");
     let o = f.hub.control_cli(&["acl", "apply", f.hub.home.join("policy.yaml").to_str().unwrap()]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -195,6 +198,27 @@ fn a_dead_waiter_leaves_the_line_and_a_waiter_keeps_its_place_through_a_restart(
             .spawn()
             .unwrap()
     };
+
+    // A `per:` kind's lock, held for one command: its payload names the thing (`lease run --payload`). One repo's
+    // lock is held while the other's is taken and given back; a payload that isn't JSON is refused before anything
+    // runs.
+    let merge = |payload: &str, cmd: &[&str]| {
+        let mut args = vec!["lease", "run", "merge", "--payload", payload, "--at", "leases@hub", "--"];
+        args.extend_from_slice(cmd);
+        f.hub.command("fleetlayer").args(&args).output().unwrap()
+    };
+    let o = merge(r#"{"repo":"acme/web"}"#, &["sh", "-c", "echo merged"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "merged");
+    let o = merge(r#"{"repo":}"#, &["sh", "-c", "echo ran"]);
+    assert!(!o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("ran"));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("--payload isn't JSON"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let o = merge(r#"{"repo":"Not Valid!"}"#, &["sh", "-c", "echo ran"]);
+    assert!(!o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("ran"), "a payload the kind refuses");
 
     // A holder, and a waiter behind it.
     // The holder's work says its pid, so the test stops exactly that process at the end.

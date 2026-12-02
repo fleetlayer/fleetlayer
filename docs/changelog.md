@@ -30,6 +30,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`fleetlayer lease run --payload`**, so a lock on one named thing (a `per:` kind: one repo's merges, one Terraform
+  component) can be held for exactly one command, as `acquire --payload` already allowed.
 - **Edit a page from the browser.** A Markdown page's Edit button opens its source beside a live preview (Source and
   Preview on a phone); click the preview to jump to the source, paste or drop pictures, save with Ctrl-S. The page's
   agent is told when you start, what you changed when you save, and when you stop; a change it makes meanwhile shows

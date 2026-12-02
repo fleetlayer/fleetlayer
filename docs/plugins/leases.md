@@ -112,7 +112,8 @@ fleetlayer lease run build-server --reason "release build" -- cargo build --rele
 ```
 
 The lease is tied to `lease run`'s own process, so even a `kill -9` of it releases the slot within seconds. Options:
-`--reason` (default: the command), `--or <kind>`, `--ttl`, `--at`. For a lease that spans several commands, `acquire`
+`--reason` (default: the command), `--payload` (for a kind that takes one: a `per:` kind's lock names its thing,
+`--payload '{"repo":"acme/web"}'`), `--or <kind>`, `--ttl`, `--priority`, `--at`. For a lease that spans several commands, `acquire`
 and `release`:
 
 ```sh
