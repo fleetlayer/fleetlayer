@@ -161,7 +161,12 @@ async fn reply<W: AsyncWrite + Unpin>(w: &mut W, v: &Value) -> bool {
 }
 
 /// Pass lines between a connection and server `id` until the connection ends.
-async fn pipe(keeper: Arc<Keeper>, id: u64, lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>, mut w: tokio::net::unix::OwnedWriteHalf) {
+async fn pipe(
+    keeper: Arc<Keeper>,
+    id: u64,
+    lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    mut w: tokio::net::unix::OwnedWriteHalf,
+) {
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let (to_stdin, generation) = {
         let mut s = keeper.servers.lock().expect("servers");
@@ -272,13 +277,15 @@ async fn connection(keeper: Arc<Keeper>, stream: UnixStream) {
     match req["op"].as_str().unwrap_or_default() {
         "hello" => {
             let n = keeper.servers.lock().expect("servers").len();
-            reply(&mut w, &json!({"version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "servers": n})).await;
+            reply(&mut w, &json!({"version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "servers": n}))
+                .await;
         }
         "list" => {
             reply(&mut w, &json!({"servers": keeper.list()})).await;
         }
         "meta" => {
-            let ok = keeper.servers.lock().expect("servers").get_mut(&id).map(|x| x.meta = req["meta"].clone()).is_some();
+            let ok =
+                keeper.servers.lock().expect("servers").get_mut(&id).map(|x| x.meta = req["meta"].clone()).is_some();
             reply(&mut w, &json!({"ok": ok})).await;
         }
         "stop" => {

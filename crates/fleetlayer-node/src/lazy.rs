@@ -247,14 +247,7 @@ impl Keeper {
     }
 }
 
-async fn front(
-    io: DuplexStream,
-    spawn: Spawn,
-    child: Option<Proc>,
-    cache: Option<Cache>,
-    path: PathBuf,
-    key: String,
-) {
+async fn front(io: DuplexStream, spawn: Spawn, child: Option<Proc>, cache: Option<Cache>, path: PathBuf, key: String) {
     let (r, mut w) = tokio::io::split(io);
     let mut lines = BufReader::new(r).lines();
     // Answer what the cache can until something else arrives.

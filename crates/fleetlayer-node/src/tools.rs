@@ -379,10 +379,12 @@ impl Focus {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         // Markers count once, upwards, per bridge: numbered from the clock, so a node that takes over a server the
         // keeper kept (after a restart) goes on above what the bridge has seen.
-        let made = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_micros() as u64);
-        (Arc::new(Self { key, made: std::sync::atomic::AtomicU64::new(made), replies: tokio::sync::Mutex::new(rx) }), tx)
+        let made =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+        (
+            Arc::new(Self { key, made: std::sync::atomic::AtomicU64::new(made), replies: tokio::sync::Mutex::new(rx) }),
+            tx,
+        )
     }
 
     /// Have the opener start the bridge for this connection: this binary, a key of the connection's own, and a log.
@@ -2715,7 +2717,10 @@ mod liveness_tests {
             caller: caller.clone(),
             command: "sh".into(),
             args: vec!["-c".into(), FAKE_SERVER.into()],
-            env: HashMap::from([("LOG".to_string(), log.display().to_string()), ("FOCUS".to_string(), "pending".to_string())]),
+            env: HashMap::from([
+                ("LOG".to_string(), log.display().to_string()),
+                ("FOCUS".to_string(), "pending".to_string()),
+            ]),
             cwd: home.clone(),
             keep_secs: 60,
             meta: serde_json::json!({"focusKey": "k-1"}),
@@ -2723,7 +2728,16 @@ mod liveness_tests {
         // The first node's life: it initializes and uses the server, then goes away without a word.
         let mut p = crate::keeper::spawn_server(&home, &req).await.unwrap();
         let pid = p.pid;
-        p.input.write_all(format!("{}\n", r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).as_bytes()).await.unwrap();
+        p.input
+            .write_all(
+                format!(
+                    "{}\n",
+                    r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
         let mut out = BufReader::new(&mut p.out).lines();
         let init = out.next_line().await.unwrap().unwrap();
         std::fs::create_dir_all(home.join(".local/state/fleetlayer/tools")).unwrap();
@@ -2776,8 +2790,18 @@ mod liveness_tests {
         let mut client = WebSocketStream::from_raw_socket(far, Role::Client, None).await;
         let conn = node.tool_connections.open("browser", &caller);
         let park = Park { done: done_tx, resumed: Some(kept.resumed) };
-        let pipe_task =
-            tokio::spawn(mcp_pipe(r, w, ws, config.clone(), node.clone(), caller.clone(), "u".repeat(8), conn, None, Some(park)));
+        let pipe_task = tokio::spawn(mcp_pipe(
+            r,
+            w,
+            ws,
+            config.clone(),
+            node.clone(),
+            caller.clone(),
+            "u".repeat(8),
+            conn,
+            None,
+            Some(park),
+        ));
         let send = |line: String| Message::Binary(format!("{line}\n").into_bytes().into());
         async fn reply(c: &mut WebSocketStream<tokio::io::DuplexStream>) -> Value {
             loop {
@@ -2789,7 +2813,12 @@ mod liveness_tests {
                 }
             }
         }
-        client.send(send(r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.into())).await.unwrap();
+        client
+            .send(send(
+                r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.into(),
+            ))
+            .await
+            .unwrap();
         let again = reply(&mut client).await;
         assert_eq!((again["id"].as_i64(), again["result"]["serverInfo"]["name"].as_str()), (Some(7), Some("fake")));
         client.send(send(NAVIGATE.into())).await.unwrap();
