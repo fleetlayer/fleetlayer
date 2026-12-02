@@ -25,7 +25,10 @@ const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePa
 const host = new URL(base).hostname;
 
 async function shot(p, name, theme, width, full = true) {
-  await p.evaluate(() => document.fonts.ready);
+  await p.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all([...document.images].map((i) => (i.complete ? null : new Promise((ok) => { i.onload = i.onerror = ok; }))));
+  });
   await p.screenshot({ path: `${out}/pages-${name}-${theme}-${width}.png`, fullPage: full, animations: "disabled", caret: "hide" });
 }
 
@@ -44,14 +47,16 @@ try {
       const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
       await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
       const p = await context.newPage();
-      await p.goto(base + page, { waitUntil: "networkidle" });
+      // Not "networkidle": a page keeps its live-update stream open. Its badge says when that's connected.
+      await p.goto(base + page, { waitUntil: "load" });
+      await p.waitForSelector('#live[data-state="on"]');
       await shot(p, "page", theme, width);
-      await p.goto(`${base}/_/history${page}`, { waitUntil: "networkidle" });
+      await p.goto(`${base}/_/history${page}`, { waitUntil: "load" });
       await shot(p, "history", theme, width);
-      await p.goto(`${base}/_/history${page}3/`, { waitUntil: "networkidle" });
+      await p.goto(`${base}/_/history${page}3/`, { waitUntil: "load" });
       await shot(p, "version", theme, width);
       // The editor: the cursor's line highlight and the caret hidden, so the shot doesn't depend on timing.
-      await p.goto(`${base}${page}?edit=1`, { waitUntil: "networkidle" });
+      await p.goto(`${base}${page}?edit=1`, { waitUntil: "load" });
       await p.waitForSelector(".editor .cm-content");
       await p.waitForSelector(".editor-preview h1", { state: "attached" });
       await steady(p);
@@ -72,7 +77,7 @@ try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light", deviceScaleFactor: 1 });
     await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
     const p = await context.newPage();
-    await p.goto(`${base}${page}?edit=1`, { waitUntil: "networkidle" });
+    await p.goto(`${base}${page}?edit=1`, { waitUntil: "load" });
     await p.waitForSelector(".editor-preview h1", { state: "attached" });
     writeFileSync(file, before.replace("Ready for review.", "Ready for review: two fixes left."));
     await p.waitForSelector(".editor-banner:not([hidden])", { timeout: 15000 });
