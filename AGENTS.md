@@ -70,8 +70,8 @@ all first. Run with cargo directly, build them yourself (`cargo build --workspac
 
 **VisualCI** checks the dashboard's screens on every push that touches it (the `Screenshots` workflow,
 `visualci.yml`, `scripts/screenshots/take.mjs` against `fleetlayer-dashboard demo --frozen`). A change never fails CI:
-the commit's VisualCI check waits. After a push that touches the dashboard's HTML, CSS or demo data, read the build over
-the VisualCI MCP server (`get_build`, then `get_snapshot` with `crop: changed` for each change). Approve intended
+the commit's VisualCI check waits. Main has no pull requests, so nobody else reviews these builds: the agent that pushed
+a change to the dashboard's HTML, CSS or demo data reviews its own push's build, read over the VisualCI MCP server (`get_build`, then `get_snapshot` with `crop: changed` for each change). Approve intended
 changes with `review`; fix the code and push again when a change wasn't meant. Never commit screenshots. Demo data
 stays made up and timed from the frozen clock, never real hostnames or names.
 
