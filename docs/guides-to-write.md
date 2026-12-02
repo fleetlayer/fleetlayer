@@ -17,6 +17,7 @@ managers, machines that sleep.
   every new TUI stops at "hooks need review" until a hook is trusted once; the daemon keeps threads loaded after their
   TUI closes; `codex app-server proxy` relays raw bytes, so a client must speak WebSocket itself. Where it lives:
   `plugins/harness/src/codex.rs`, `docs/harnesses.md` (Codex), `plugins/harness/e2e/codex/run`.
+  Written: `docs/harnesses.md`.
 - **Giving every machine the same Codex sign-in.** Only an OpenAI API key or a Codex access token (Business and
   Enterprise workspaces, chatgpt.com/admin/access-tokens, 1 to 90 days) can be shared: a ChatGPT sign-in's refresh
   token is single-use (`refresh_token_reused` on the other machines). `codex login --with-api-key` and
@@ -54,6 +55,7 @@ managers, machines that sleep.
   terminal can list it; only reading the screen could. A quirk when driving it in tests: the first message typed after
   it starts can be swallowed even once its prompt shows, so send a warm-up message first. Where it lives:
   `docs/harnesses.md` (the Gemini CLI row).
+  Written: `docs/harnesses.md`.
 - **OpenCode has no queue events.** In OpenCode 1.19 a message typed (or sent through its API) while a session works
   becomes a user message at once (`message.updated`, role user), and when the turn ends the next answer's `parentID`
   is the newest of them: every one waiting is taken in together. A plugin finds the queue by keeping the user messages
@@ -68,6 +70,7 @@ managers, machines that sleep.
   `deleted: false` means the daemon already started it), then steer; if the steer fails because the turn ended, start
   a turn with it; if that fails too, add it back and reorder it to the head. Where it lives: `plugins/harness/src/codex.rs`
   (`send_now`), `docs/harnesses.md`, `plugins/harness/e2e/codex/check.py`.
+  Written: `docs/harnesses.md`.
 - **pi's session file is a tree, and its MCP servers get a minimal environment.** Every pi entry names its parent;
   `/tree` and forks leave the abandoned branch in the same file, and pi reads the session as the path from the last
   entry back to the root. Reading the file top to bottom mixes the branches. pi starts an MCP server registered by an
@@ -83,12 +86,14 @@ managers, machines that sleep.
   with `deliverAs: "steer"` while pi works and image parts for pictures. Footgun for test extensions: a command named
   like a built-in (`/name`) is skipped. Where it lives: `plugins/harness/shims/pi.ts`, `plugins/harness/e2e/pi/run`,
   `docs/harnesses.md`.
+  Written: `docs/harnesses.md`.
 - **An app built for one harness breaks on the others.** A phone app or dashboard written against Claude Code offers
   Stop, Edit, Send now, pictures and prompt answers on every session, and gates new features on a node's version;
   pointed at pi, Codex or Gemini CLI, buttons fail or messages wait forever. Solved by `meta.capabilities` on every
   session: what Fleetlayer can do with it, worked out by the node from the harness plugin's declaration, the session
   manager's role and the node's config, and checked by the node's own acts too. Apps read it, never the harness name
   or version. Where it lives: `docs/protocol.md` ("What a session can do"), `crates/fleetlayer-node/src/capabilities.rs`.
+  Written: `docs/harnesses.md`.
 - **Agents don't know what Fleetlayer gives them.** Without being told, an agent doesn't know it can message other
   sessions, start or resume them, use a shared browser or a laptop's folders, or what an outside-data line or a held
   call means. Solved with skills (`skills/fleetlayer/`, `skills/fleetlayer-browser/`, `plugins/shared-folders/skill/`,
@@ -112,6 +117,7 @@ managers, machines that sleep.
   session, `notifications/claude/channel`) need `--dangerously-load-development-channels` with an interactive
   confirmation for any server not on Anthropic's allowlist, so Fleetlayer doesn't deliver messages through them yet.
   Where it lives: `crates/fleetlayer-node/src/start.rs` (`mcp_args`), `docs/mcp.md`, `docs/harnesses.md`.
+  Written: `docs/harnesses.md`.
 - **One phone app for agents on many machines.** herdr's phone relay reaches the one herdr on its machine, so agents
   on a laptop, a server and a VPS meant a relay to install, pair and keep running on each. Solved with the herdr-fleet
   plugin, which serves herdr's own socket API for every herdr in the fleet (other machines as workspaces from `w1000`)
@@ -574,6 +580,7 @@ managers, machines that sleep.
   mode 0600. The trust is plain: whoever reads a target's files acts as the person on those sites, so send few cookies
   (`names:`) to few nodes, and prefer the shared browser when no CLI is needed. Where it lives:
   `docs/plugins/cookies.md`, `plugins/cookies/skill/`. Guide to write: the X client on a server, end to end.
+  Written: `docs/plugins/cookies.md`.
 - **The macOS Keychain asks before a program reads Chrome's key, and remembers the answer by code signature.** The
   "Chrome Safe Storage" item opens only after the person types their login password and picks Always Allow. For a
   signed binary macOS remembers that by team and identifier (`dev.fleetlayer.cookies`), so it holds across releases; a
@@ -584,6 +591,7 @@ managers, machines that sleep.
   `security add-generic-password -A` belongs to Apple's tools' partition, so reading it from your own binary still
   prompts (and hangs a CI runner); make the test item from the test binary itself. Where it lives:
   `docs/plugins/cookies.md`, `plugins/cookies/src/chrome.rs`.
+  Written: `docs/plugins/cookies.md`.
 - **Reading cookies from the running browser instead of its files: no Keychain, no Full Disk Access.** Full Disk Access
   isn't scoped (it opens every file), so a person may rightly refuse it to a cookie reader. Playwright MCP's extension
   connection reaches the signed-in Chrome, and its `browser_cookie_list` tool (behind `--caps=storage`, from 0.0.86)
@@ -593,6 +601,7 @@ managers, machines that sleep.
   its own short-lived Playwright MCP process, started only after the person approves that read
   (`sync:cookies-from-browser/<set>@<target>`, asked `for: once` by default). Where it lives:
   `plugins/cookies/src/browser.rs`, `docs/plugins/cookies.md`.
+  Written: `docs/plugins/cookies.md`.
 - **Looking at a `for: once` approval spent it.** A peek (`access/check` with `peek: true`) renewed an approval in use
   through the call that also spends one-use approvals, so a plugin that looked before acting used up the person's
   approval and was asked again. Fixed in the control plane (peeks never spend). Where it lives:
@@ -605,6 +614,7 @@ managers, machines that sleep.
   LLDB use; looked up at run time), so it's responsible for itself and the person grants Full Disk Access to it alone.
   `fleetlayer-cookies responsible` checks it. Any other tool that reads another app's files needs the same pattern.
   Where it lives: `plugins/cookies/src/disclaim.rs`, `docs/plugins/cookies.md`.
+  Written: `docs/plugins/cookies.md`.
 - **Reading Chrome's cookies: the format's traps.** Values are AES-128-CBC under a PBKDF2-SHA1 key (salt `saltysalt`,
   1003 iterations from the Keychain on macOS; one iteration and the fixed password `peanuts`, or the keyring's, on
   Linux), and since the database's meta version 24 each plaintext starts with the SHA-256 of the cookie's host key,
@@ -612,12 +622,14 @@ managers, machines that sleep.
   file at `<profile>/Network/Cookies`. A running browser may hold a lock, so copy the file (and its journal) first.
   Windows' app-bound encryption (`v20`, Chrome 127 on) can only be opened by Chrome itself: not supported. Node-based
   readers also need Node 24's `node:sqlite` for the 64-bit timestamps. Where it lives: `plugins/cookies/src/chrome.rs`.
+  Written: `docs/plugins/cookies.md`.
 - **Cookie files and the readers that drop lines.** curl writes HttpOnly cookies as `#HttpOnly_<domain>` lines, which
   some readers take for comments, losing exactly the session cookie that matters; session cookies (expiry 0) are
   dropped by Python's `MozillaCookieJar` unless it's loaded with `ignore_discard`. The plugin writes plain lines.
   Where it lives: `docs/plugins/cookies.md` (formats).
 
 ## Putting one page on the internet: a separate listener behind a tunnel
+  Written: `docs/plugins/cookies.md`.
 
 - **What:** people want to show one page to someone outside the fleet (a client, a public bug report) without opening
   the private site to the internet or giving them an account.
@@ -1223,6 +1235,7 @@ managers, machines that sleep.
   sessions the ACP client starts, never a person's terminal session, so it's for headless sessions only. Where it
   lives: `docs/harnesses.md`, `docs/plugins/{pi,codex,opencode,gemini,cursor}.md`, `plugins/harness/`. Still to write: a guide per harness
   (installing it, signing in, the node.yaml entry, what to expect).
+  Written: `docs/harnesses.md`.
 - **Testing an agent harness without an account.** pi and OpenCode take an OpenAI-compatible provider in their config
   (`~/.pi/agent/models.json`, `provider` in `opencode.json`), and Gemini CLI follows `GOOGLE_GEMINI_BASE_URL` with
   `GEMINI_API_KEY` and `security.auth.selectedType: gemini-api-key`, so a 100-line fake model server (answers "pong:
