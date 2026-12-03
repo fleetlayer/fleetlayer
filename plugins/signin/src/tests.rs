@@ -3414,3 +3414,40 @@ async fn a_credential_id_registered_twice_vouches_for_nobody() {
     people.people.get_mut("p_a").unwrap().passkeys.push(copy);
     assert!(!people.vouches(dir.path(), "p_a", Some(&id)));
 }
+
+/// sc-9064: the phone app asks for a passkey again in the system sign-in sheet, which comes back to the app by its own
+/// address. Only exactly its scheme with a plain path is allowed, and the way back carries nothing added.
+#[tokio::test]
+async fn a_passkey_asked_for_by_the_phone_app_comes_back_to_it_with_nothing_added() {
+    for good in ["ai.fleetlayer.mobile:/fresh", "ai.fleetlayer.mobile:/share/done", "ai.fleetlayer.mobile:/"] {
+        assert_eq!(web::safe_return(Some(good)), good, "{good}");
+    }
+    for bad in [
+        "ai.fleetlayer.mobile://evil.example/x",
+        "ai.fleetlayer.mobile:/x?code=1",
+        "ai.fleetlayer.mobile:/x#t",
+        "ai.fleetlayer.mobile:/%2F%2Fevil",
+        "ai.fleetlayer.mobile:/../x",
+        "ai.fleetlayer.mobile:/x y",
+        "ai.fleetlayer.mobile:x",
+        "AI.fleetlayer.mobile:/x",
+        "ai.fleetlayer.mobile.evil:/x",
+        "evil:/x",
+        "javascript:/x",
+    ] {
+        assert_eq!(web::safe_return(Some(bad)), "/", "{bad:?}");
+    }
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let mut key = SoftPasskey::new(true);
+    let cookie = register(&a, &mut key).await;
+    let page = call(&a, "GET", "/login?return=ai.fleetlayer.mobile%3A%2Ffresh", Some(&cookie), None, "").await;
+    assert!(page.text.contains("data-return=\"ai.fleetlayer.mobile:/fresh\""), "{}", page.text);
+    let r = passkey_for(&a, &mut key, Some(&cookie), "ai.fleetlayer.mobile:/fresh", false).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.body["redirect"], "ai.fleetlayer.mobile:/fresh", "exactly the app's address, nothing added");
+    // Even when the page is a device's (the yes is added only to /authorize).
+    let r = passkey_for(&a, &mut key, Some(&cookie), "ai.fleetlayer.mobile:/fresh", true).await;
+    assert_eq!(r.body["redirect"], "ai.fleetlayer.mobile:/fresh");
+}

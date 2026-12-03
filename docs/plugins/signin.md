@@ -397,6 +397,12 @@ On nginx's other sites, `proxy_set_header X-Fleetlayer-Person "";` (and the same
 
 ## Confirming a request with a passkey
 
+A Fleetlayer phone app that needs the person's passkey again (sharing a session for chat, which counts only a
+passkey from the app's own sign-in session) opens `/login?return=ai.fleetlayer.mobile:/<path>` in the system sign-in
+sheet. After the passkey, the sheet goes back to exactly that address: only the app's own scheme with a plain path is
+allowed (no host, query or fragment), and nothing is added to it. What the passkey did is recorded at the sign-in
+service and the control plane, and the app asks the control plane, never the address.
+
 Some requests need the person who approves them to confirm with a passkey there and then. Being signed in isn't
 enough. Opening an admin window is one ([The admin window](../guides/admin-window.md)). The control plane asks for
 it, and the link that comes with the request opens

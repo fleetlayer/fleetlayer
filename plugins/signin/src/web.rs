@@ -418,6 +418,10 @@ pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 /// A path on this site to go back to after signing in: relative, and never to another site.
 pub(crate) fn safe_return(r: Option<&str>) -> String {
     match r {
+        // The Fleetlayer phone app, coming back from the system sign-in sheet (a passkey asked for again, sc-9064):
+        // exactly its scheme and a plain path, never a host, query, fragment or escape, so it opens only that app and
+        // carries nothing (what the passkey did is recorded here and at the control plane, which the app asks).
+        Some(r) if app_return(r) => r.to_string(),
         // No control characters or spaces: browsers drop a tab or newline, so `/<tab>/evil.example` is
         // `//evil.example`, another site (and a newline can't go in a Location header).
         Some(r)
@@ -430,6 +434,18 @@ pub(crate) fn safe_return(r: Option<&str>) -> String {
         }
         _ => "/".to_string(),
     }
+}
+
+/// The phone app's own address: `ai.fleetlayer.mobile:/` and a path of letters, digits, `-`, `_`, `.` and `/` (not
+/// starting with `/`, which would make it `scheme://host`), with no `..`.
+pub(crate) const APP_SCHEME: &str = "ai.fleetlayer.mobile:/";
+
+fn app_return(r: &str) -> bool {
+    let Some(path) = r.strip_prefix(APP_SCHEME) else { return false };
+    !path.starts_with('/')
+        && !path.contains("..")
+        && path.len() <= 200
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
 }
 
 pub fn router(app: Arc<App>) -> axum::Router {
