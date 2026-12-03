@@ -59,6 +59,12 @@ line=$(printf '%s\n' "$candidates" | sed -n "${pick}p")
 if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_LEASE_KIND:-}" ]; then
   got=${FLEETLAYER_LEASE_KIND%-light}
   line=$(printf '%s\n' "$candidates" | awk -v k="$got" '$2 == k {print; exit}')
+  # A line with words this script doesn't know (a macOS host's, for a builder still to come) counts as missing too.
+  if [ -n "$line" ] && printf '%s\n' "$line" | awk '{for (i = 5; i <= NF; i++) if ($i !~ /^(slice|cpus)=/) bad = 1} END {exit !bad}'; then
+    echo "on-dev: the .dev-host line for $got has words this script doesn't know (only slice= and cpus= after the memory); asking the pool again without it." >&2
+    [ -n "${FLEETLAYER_DEV_SLOT_MISSING:-}" ] && printf '%s\n' "$FLEETLAYER_LEASE_KIND" >> "$FLEETLAYER_DEV_SLOT_MISSING"
+    exit 75
+  fi
   if [ -z "$line" ]; then
     # Not a build that fails: the slot goes back and the pool is asked again without this member (the outer run).
     echo "on-dev: the $pool pool gave $FLEETLAYER_LEASE_KIND, which no line in .dev-host names; asking the pool again without it. Add a line for $got to build there too." >&2
