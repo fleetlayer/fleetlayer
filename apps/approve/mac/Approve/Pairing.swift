@@ -279,6 +279,8 @@ enum Pairing {
     #endif
     private(set) var busy = false
     private(set) var problem: String?
+    /// While the sign-in page is open: the fingerprints of the keys it was sent, to compare with the ones it shows.
+    private(set) var signingIn: (sign: String, read: String)?
     private let keys = ApproverKeys()
 
     private func client(_ paired: Paired) -> Client<URLSessionTransport>? {
@@ -302,6 +304,10 @@ enum Pairing {
                 // The keys first, so the sign-in page shows their fingerprints and its one passkey enrols them too.
                 keys.remove()
                 let made = try keys.make()
+                signingIn = (
+                    ApproverBytes.fingerprint(of: made.sign, sha256: sha256), ApproverBytes.fingerprint(of: made.read, sha256: sha256)
+                )
+                defer { signingIn = nil }
                 guard let signed = try await Pairing.signIn(at: service, keys: made) else { return }
                 mac = Paired(server: fleet.absoluteString, signin: service.absoluteString, token: signed.token)
                 if let enrolled = signed.approver, Approval.isID(enrolled.id), Approval.isID(enrolled.request) {

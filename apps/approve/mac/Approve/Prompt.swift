@@ -171,6 +171,26 @@ struct ApprovalWindow: View {
     }
 }
 
+/// A key's two fingerprints, as the sign-in page shows them too.
+private struct Fingerprints: View {
+    let sign: String
+    let read: String
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+            GridRow {
+                Text("Approves").foregroundStyle(.secondary)
+                Text(sign).monospaced().textSelection(.enabled)
+            }
+            GridRow {
+                Text("Reads").foregroundStyle(.secondary)
+                Text(read).monospaced().textSelection(.enabled)
+            }
+        }
+        .font(.callout)
+    }
+}
+
 /// Shown when the app is opened by hand: setting this Mac up, and how it's set up.
 struct SetupWindow: View {
     @State private var model = SetupModel()
@@ -186,24 +206,22 @@ struct SetupWindow: View {
                     Text("Check the sign-in page shows these two fingerprints, then click They match and confirm with your passkey.")
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
-                    GridRow {
-                        Text("Approves").foregroundStyle(.secondary)
-                        Text(mac.signFingerprint ?? "").monospaced().textSelection(.enabled)
-                    }
-                    GridRow {
-                        Text("Reads").foregroundStyle(.secondary)
-                        Text(mac.readFingerprint ?? "").monospaced().textSelection(.enabled)
-                    }
-                }
-                .font(.callout)
+                Fingerprints(sign: mac.signFingerprint ?? "", read: mac.readFingerprint ?? "")
                 HStack {
                     Button(mac.active ? "Remove from this Mac" : "Cancel", role: .destructive) { Task { await model.remove() } }
                     Spacer()
                     if !mac.active { Button("Open the sign-in page") { Task { await model.openPage() } }.keyboardShortcut(.defaultAction) }
                 }
+            } else if let shown = model.signingIn {
+                // The sign-in page is open, with the same two beside its passkey button.
+                Label("Confirm this Mac", systemImage: "person.badge.key").font(.headline)
+                Text("Check the sign-in page shows these two fingerprints, then click They match and use your passkey.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Fingerprints(sign: shown.sign, read: shown.read)
             } else {
-                Label("Approve with Touch ID", systemImage: "touchid").font(.headline)
+                Label("Set up approvals on this Mac", systemImage: "checkmark.shield").font(.headline)
+                Text("When an agent asks for something your fleet asks you about, a window opens here and you approve it with Touch ID. Enter your fleet's address, then sign in with your passkey.")
+                    .fixedSize(horizontal: false, vertical: true)
                 if let mac = model.paired {
                     Text(mac.base?.host() ?? "").foregroundStyle(.secondary)
                 } else {
