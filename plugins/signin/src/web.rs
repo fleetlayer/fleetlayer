@@ -253,9 +253,9 @@ impl App {
 
     /// A session after a passkey check (signing in, or a passkey made with an invite): the control plane is told, for
     /// changes to people that need a recent passkey.
-    async fn start_session(&self, person: &str) -> anyhow::Result<(String, HeaderValue)> {
+    async fn start_session(&self, person: &str, held: bool) -> anyhow::Result<(String, HeaderValue)> {
         let started = self.start_session_via(person, None).await?;
-        self.control.passkey_used(person).await;
+        self.control.passkey_used(person, held).await;
         Ok(started)
     }
 
@@ -1357,6 +1357,8 @@ async fn login_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): 
         Err(e) => return bad(StatusCode::UNAUTHORIZED, format!("the passkey didn't check out: {e}")),
     }
     let used = crate::passkeys::id_of(&stored.passkey);
+    // Reported with the use, so the control plane doesn't count a held passkey as fresh (sc-9087).
+    let held = !people.vouches(&app.store.dir, &person, Some(&used));
     if let Err(e) = app.store.save_people(&people) {
         tracing::error!("saving people.json: {e}");
     }
@@ -1382,11 +1384,11 @@ async fn login_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): 
                 return bad(StatusCode::INTERNAL_SERVER_ERROR, "sign-in couldn't save that");
             }
             drop(sessions);
-            app.control.passkey_used(&person).await;
+            app.control.passkey_used(&person, held).await;
             return Json(json!({"redirect": next(&value, verified_at)})).into_response();
         }
     }
-    match app.start_session(&person).await {
+    match app.start_session(&person, held).await {
         Ok((value, cookie)) => {
             app.verified_by(&sha256_hex(&value), &used).await;
             let verified_at =
@@ -1477,6 +1479,7 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
         crate::admins::effective(&app.store.dir, app.workload.as_ref().map_or(&[][..], |w| w.admins.as_slice()))
             .map(|a| a.tenants.values().any(|people| people.contains_key(&redeemed.person)))
             .unwrap_or(true);
+    let held_now;
     {
         let mut people = app.store.people.lock().await;
         if people.has_credential(AsRef::<[u8]>::as_ref(passkey.cred_id())) {
@@ -1484,6 +1487,7 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
         }
         // Under the same lock as the insert.
         let held = people.people.contains_key(&redeemed.person) || admin_somewhere;
+        held_now = held;
         let creds = people.people.entry(redeemed.person.clone()).or_insert_with(|| Credentials {
             user_id: reg.user_id,
             passkeys: vec![],
@@ -1510,7 +1514,7 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
     app.control
         .event_from(&redeemed.tenant, &redeemed.person, "passkey_added", None, &detail, &app.seen(&headers))
         .await;
-    match app.start_session(&redeemed.person).await {
+    match app.start_session(&redeemed.person, held_now).await {
         Ok((value, cookie)) => {
             app.verified_by(&sha256_hex(&value), &used).await;
             // The first person: the machines enrolled before anyone signed up are theirs now; the next page says so.

@@ -261,8 +261,11 @@ impl Control {
         })
     }
 
-    pub async fn passkey_used(&self, person: &str) {
-        if let Err(e) = self.post("/v1/signin/passkey", json!({"person": person})).await {
+    /// `held`: the passkey doesn't vouch here (`People::vouches`: added through an invite and not approved by the
+    /// operator yet), so the control plane mustn't count this use as a fresh passkey for changes that need one
+    /// (sc-9087). The next use of a passkey that vouches clears it.
+    pub async fn passkey_used(&self, person: &str, held: bool) {
+        if let Err(e) = self.post("/v1/signin/passkey", json!({"person": person, "held": held})).await {
             tracing::warn!("recording a passkey use for {person}: {e}");
         }
     }

@@ -504,6 +504,8 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   `fleetlayer-signin passkeys approve --dir <folder> --person <id> [--passkey <id>]` approves one (`--passkey` is
   needed when several wait). Approvals are kept in `workload/approved-passkeys.json`, read on every check, so no
   restart. A person's other passkeys are unaffected. The person's pages say why they're refused and what to ask for.
+  Each use of a held passkey is reported to the control plane as held, so it doesn't count as a recent passkey there
+  either (chat shares, changes to people and teams).
 - **One credential ID is one passkey.** A passkey whose credential ID is registered here already, to anyone, is
   refused, and a passkey vouches only while it's the only one with its ID.
 - **Approver devices** are pinned ("These match") only with the person's passkey used in the last ten minutes and

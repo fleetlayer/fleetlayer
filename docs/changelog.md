@@ -35,6 +35,10 @@ Most releases need only the installer or a node's own update. These need more, o
   the real check ignores: it says it needs its owner's approval each time (Touch ID, Face ID or passkey), or, once
   approved, for one connection or until the strong approval's own end. `me`'s JSON gains `approver` and `once` on
   such tools.
+- **A held passkey isn't a fresh one anywhere** (sc-9087, the sign-in half). The sign-in service reports `held` with
+  each passkey use (`POST /v1/signin/passkey`), true for a passkey an invite added that the operator hasn't approved,
+  so the control plane doesn't count it for chat shares or changes to people and teams. The next use of an approved
+  passkey clears it.
 - **Share a session from the dashboard** (sc-9063). A session's page has a **Share** button for the sessions you may
   share: a person or a team, Read or Chat, their agents too (Read only), how long, and why; and the list of its
   current shares, each with **Stop sharing**. It shares as you, through the control plane, and shows a refusal as

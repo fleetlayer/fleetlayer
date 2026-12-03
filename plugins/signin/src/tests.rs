@@ -47,7 +47,8 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 move |Json(b): Json<Value>| {
                     let s = s.clone();
                     async move {
-                        s.lock().unwrap().events.push(format!("passkey {}", b["person"].as_str().unwrap_or("-")));
+                        let held = if b["held"] == true { " held" } else { "" };
+                        s.lock().unwrap().events.push(format!("passkey {}{held}", b["person"].as_str().unwrap_or("-")));
                         Json(json!({}))
                     }
                 }
@@ -3237,6 +3238,11 @@ async fn a_passkey_an_invite_adds_to_a_known_person_vouches_for_nothing_until_th
         keys.swap(0, 1);
     }
 
+    // sc-9087: the control plane is told the use was with a held passkey, so it doesn't count it as fresh.
+    let uses = |seen: &Arc<Mutex<Seen>>| -> Vec<String> {
+        seen.lock().unwrap().events.iter().filter(|e| e.starts_with("passkey p_a")).cloned().collect()
+    };
+    assert_eq!(uses(&seen), ["passkey p_a", "passkey p_a held"], "the first passkey, then the planted one");
     // It can't confirm a node's key: told why and how to get it approved.
     let key = wl::NodeKey::load_or_create(&dir.path().join("node-sign-key")).unwrap();
     let req = wl::Request {
@@ -3295,6 +3301,9 @@ async fn a_passkey_an_invite_adds_to_a_known_person_vouches_for_nothing_until_th
     assert!(crate::approved::command(&["approve", "--dir", d, "--person", "p_a"]).is_err());
     let planted_id = crate::passkeys::id_of(&a.store.people.lock().await.people["p_a"].passkeys[0].passkey);
     crate::approved::command(&["approve", "--dir", d, "--person", "p_a", "--passkey", &planted_id]).unwrap();
+    // Its next use is reported as not held (the fresh=1 re-verify path, signed in already).
+    assert_eq!(sign_in_with(&a, &mut planted, Some(&cookie)).await.status, StatusCode::OK);
+    assert_eq!(uses(&seen).last().map(String::as_str), Some("passkey p_a"), "{:?}", uses(&seen));
     let r = call(&a, "POST", "/workload/confirm", Some(&cookie), Some(Body::from(body)), "application/json").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
 }
