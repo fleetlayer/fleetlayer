@@ -181,14 +181,21 @@ pub fn public_b64(p: &[u8; 32]) -> String {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     /// A new key, signed by a current key (`old`): the old one stays for the overlap, or none when compromised.
-    Rotate { seq: u64, old: String, new: String, since: i64, compromised: bool },
+    Rotate { plane: String, seq: u64, old: String, new: String, since: i64, compromised: bool },
     /// Every everyday key replaced by `new`, signed by the recovery key (whose public key comes with it).
-    Replace { seq: u64, new: String, recovery: String, since: i64 },
+    Replace { plane: String, seq: u64, new: String, recovery: String, since: i64 },
     /// A key revoked, signed by that key itself.
-    Revoke { seq: u64, kid: String, since: i64 },
+    Revoke { plane: String, seq: u64, kid: String, since: i64 },
 }
 
 impl Change {
+    /// The plane the statement is about: a statement never counts for another plane.
+    pub fn plane(&self) -> &str {
+        match self {
+            Change::Rotate { plane, .. } | Change::Replace { plane, .. } | Change::Revoke { plane, .. } => plane,
+        }
+    }
+
     pub fn seq(&self) -> u64 {
         match self {
             Change::Rotate { seq, .. } | Change::Replace { seq, .. } | Change::Revoke { seq, .. } => *seq,
@@ -223,6 +230,7 @@ pub fn replay(genesis: &[u8; 32], recovery_hash: &[u8], history: &[Signed], now:
     if recovery_hash.len() != 32 {
         return Err("a recovery hash is 32 bytes".into());
     }
+    let plane = plane_id_from_hash(genesis, recovery_hash);
     let genesis_kid = kid(genesis);
     let mut keys = vec![KeyState { kid: genesis_kid.clone(), ed25519: public_b64(genesis), since: 0, until: None }];
     let mut seen: std::collections::HashSet<String> = [genesis_kid.clone()].into();
@@ -233,12 +241,20 @@ pub fn replay(genesis: &[u8; 32], recovery_hash: &[u8], history: &[Signed], now:
         let change: Change =
             serde_json::from_value(s.payload.clone()).map_err(|e| format!("history entry {i}: {e}"))?;
         let bad = |why: &str| format!("history entry {i}: {why}");
+        if change.plane() != plane {
+            return Err(bad("a statement about another plane"));
+        }
         if let Change::Revoke { seq: 0, kid: gone, .. } = &change {
             if gone != &genesis_kid || s.kid != genesis_kid {
                 return Err(bad("a revocation made at setup can only be the genesis key's own"));
             }
             if genesis_revoked {
                 return Err(bad("the genesis key's revocation made at setup comes once"));
+            }
+            // Its place is fixed, first in the history, so a history that once had it can't drop it unnoticed by a
+            // verifier that pinned it (`extends`).
+            if i != 0 {
+                return Err(bad("the genesis key's revocation made at setup goes first in the history"));
             }
             verify(DOMAIN_REVOKE, s, genesis)?;
             genesis_revoked = true;
@@ -267,9 +283,12 @@ pub fn replay(genesis: &[u8; 32], recovery_hash: &[u8], history: &[Signed], now:
         };
         match &change {
             Change::Rotate { old, new, compromised, .. } => {
+                if &s.kid != old {
+                    return Err(bad("a rotation signed by a key other than the one it rotates"));
+                }
                 let signer = keys
                     .iter()
-                    .find(|k| &k.kid == old && k.kid == s.kid && k.until.is_none() && k.since <= since)
+                    .find(|k| &k.kid == old && k.until.is_none() && k.since <= since)
                     .ok_or_else(|| bad("rotated by a key that isn't current with no end"))?;
                 verify(DOMAIN_ROTATE, s, &public_from_b64(&signer.ed25519)?)?;
                 let until = if *compromised { since } else { since + OVERLAP_SECS };
@@ -290,10 +309,14 @@ pub fn replay(genesis: &[u8; 32], recovery_hash: &[u8], history: &[Signed], now:
                 add(new, &mut keys)?;
             }
             Change::Revoke { kid: gone, .. } => {
+                if &s.kid != gone {
+                    return Err(bad("a revocation not signed by the key it revokes"));
+                }
+                // Only a key still live then: an ended key can't burn a sequence number.
                 let k = keys
                     .iter()
-                    .find(|k| &k.kid == gone && k.kid == s.kid)
-                    .ok_or_else(|| bad("a revocation not signed by the key it revokes"))?;
+                    .find(|k| &k.kid == gone && k.since <= since && k.until.is_none_or(|u| u > since))
+                    .ok_or_else(|| bad("a revocation by a key that had already ended"))?;
                 verify(DOMAIN_REVOKE, s, &public_from_b64(&k.ed25519)?)?;
                 for k in keys.iter_mut().filter(|k| &k.kid == gone) {
                     k.until = Some(k.until.map_or(since, |u| u.min(since)));
@@ -304,11 +327,40 @@ pub fn replay(genesis: &[u8; 32], recovery_hash: &[u8], history: &[Signed], now:
     Ok(keys)
 }
 
-/// Two statements with the same sequence number that differ: whoever made them is equivocating, and a peer suspends
-/// the plane (federation, stage 2).
-pub fn equivocates(a: &Signed, b: &Signed) -> bool {
+/// Two statements that both follow `prefix` (each replays after it, signatures checked) with the same sequence
+/// number and different contents: whoever made them is equivocating, and a peer suspends the plane (federation, stage
+/// 2). The setup revocation (seq 0) is never equivocation.
+pub fn equivocates(
+    genesis: &[u8; 32],
+    recovery_hash: &[u8],
+    prefix: &[Signed],
+    a: &Signed,
+    b: &Signed,
+    now: i64,
+) -> bool {
     let seq = |s: &Signed| s.payload["seq"].as_u64().filter(|n| *n > 0);
-    seq(a).is_some() && seq(a) == seq(b) && a.payload != b.payload
+    if seq(a).is_none() || seq(a) != seq(b) || a.payload == b.payload {
+        return false;
+    }
+    let after = |s: &Signed| {
+        let mut h = prefix.to_vec();
+        h.push(s.clone());
+        replay(genesis, recovery_hash, &h, now).is_ok()
+    };
+    after(a) && after(b)
+}
+
+/// Whether `new` extends `pinned`: the same statements in the same order, then more. A verifier keeps the whole
+/// history it accepted (never only its highest seq) and takes a new one only when it extends it, so a history cut back
+/// to before a `--compromised` rotation, a replacement or a revocation is refused. The one allowed difference: the
+/// genesis key's revocation made at setup arriving first, in front of a history pinned without it.
+pub fn extends(pinned: &[Signed], new: &[Signed]) -> bool {
+    let is_setup_revoke = |s: &Signed| s.payload["kind"] == "revoke" && s.payload["seq"] == 0;
+    let new = match (new.first(), pinned.first()) {
+        (Some(f), p) if is_setup_revoke(f) && !p.is_some_and(is_setup_revoke) => &new[1..],
+        _ => new,
+    };
+    new.len() >= pinned.len() && new[..pinned.len()] == pinned[..]
 }
 
 /// The public card: the plane's ID, its genesis key and recovery hash (from which the ID is checked), its history and
@@ -327,7 +379,9 @@ pub struct Card {
     pub expires: i64,
 }
 
-/// A card that checks out, and the key that signed it.
+/// A card that checks out, and the key that signed it. On its own this is no protection against rollback: a thief
+/// holding an old key can serve a card with the history as it stood before that key was retired. A verifier must also
+/// keep the history it accepted and take only one that [`extends`] it.
 pub fn check_card(signed: &Signed, now: i64) -> Result<Card, String> {
     let card: Card = serde_json::from_value(signed.payload.clone()).map_err(|e| format!("not a card: {e}"))?;
     if card.v != 1 {
@@ -360,18 +414,24 @@ pub fn check_card(signed: &Signed, now: i64) -> Result<Card, String> {
 }
 
 /// Make a signed change of `kind` with the next sequence number.
-pub fn rotation(old: &Key, new: &[u8; 32], seq: u64, since: i64, compromised: bool) -> Signed {
-    let c = Change::Rotate { seq, old: old.kid(), new: public_b64(new), since, compromised };
+pub fn rotation(plane: &str, old: &Key, new: &[u8; 32], seq: u64, since: i64, compromised: bool) -> Signed {
+    let c = Change::Rotate { plane: plane.into(), seq, old: old.kid(), new: public_b64(new), since, compromised };
     old.sign(DOMAIN_ROTATE, &serde_json::to_value(c).unwrap_or_default())
 }
 
-pub fn replacement(recovery: &Key, new: &[u8; 32], seq: u64, since: i64) -> Signed {
-    let c = Change::Replace { seq, new: public_b64(new), recovery: public_b64(&recovery.public()), since };
+pub fn replacement(plane: &str, recovery: &Key, new: &[u8; 32], seq: u64, since: i64) -> Signed {
+    let c = Change::Replace {
+        plane: plane.into(),
+        seq,
+        new: public_b64(new),
+        recovery: public_b64(&recovery.public()),
+        since,
+    };
     recovery.sign(DOMAIN_REPLACE, &serde_json::to_value(c).unwrap_or_default())
 }
 
-pub fn revocation(key: &Key, seq: u64, since: i64) -> Signed {
-    let c = Change::Revoke { seq, kid: key.kid(), since };
+pub fn revocation(plane: &str, key: &Key, seq: u64, since: i64) -> Signed {
+    let c = Change::Revoke { plane: plane.into(), seq, kid: key.kid(), since };
     key.sign(DOMAIN_REVOKE, &serde_json::to_value(c).unwrap_or_default())
 }
 
@@ -385,134 +445,182 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000;
 
-    fn card_for(genesis: &Key, recovery: &[u8; 32], history: Vec<Signed>, signer: &Key, now: i64) -> Signed {
-        let rh = Sha256::digest(recovery).to_vec();
-        let keys = replay(&genesis.public(), &rh, &history, now).unwrap();
-        let card = Card {
-            v: 1,
-            id: plane_id(&genesis.public(), recovery),
-            genesis: public_b64(&genesis.public()),
-            recovery_hash: recovery_hash_b64(recovery),
-            history,
-            keys,
-            issued: now,
-            expires: now + CARD_LIFE_SECS,
-        };
-        signer.sign(DOMAIN_CARD, &serde_json::to_value(card).unwrap())
+    struct P {
+        g: Key,
+        r: Key,
+        rh: Vec<u8>,
+        id: String,
     }
 
-    fn keys() -> (Key, Key, Vec<u8>) {
+    fn plane() -> P {
         let (g, r) = (Key::generate().unwrap(), Key::generate().unwrap());
         let rh = Sha256::digest(r.public()).to_vec();
-        (g, r, rh)
+        let id = plane_id(&g.public(), &r.public());
+        P { g, r, rh, id }
+    }
+
+    impl P {
+        fn replay(&self, h: &[Signed]) -> Result<Vec<KeyState>, String> {
+            replay(&self.g.public(), &self.rh, h, NOW)
+        }
+        fn rot(&self, old: &Key, new: &Key, seq: u64, since: i64, comp: bool) -> Signed {
+            rotation(&self.id, old, &new.public(), seq, since, comp)
+        }
+        fn card(&self, history: Vec<Signed>, signer: &Key) -> Signed {
+            let keys = self.replay(&history).unwrap();
+            let card = Card {
+                v: 1,
+                id: self.id.clone(),
+                genesis: public_b64(&self.g.public()),
+                recovery_hash: recovery_hash_b64(&self.r.public()),
+                history,
+                keys,
+                issued: NOW,
+                expires: NOW + CARD_LIFE_SECS,
+            };
+            signer.sign(DOMAIN_CARD, &serde_json::to_value(card).unwrap())
+        }
+    }
+
+    fn refused(r: Result<Vec<KeyState>, String>, says: &str) {
+        let e = r.expect_err("refused");
+        assert!(e.contains(says), "expected {says:?}, got {e:?}");
+    }
+
+    fn key() -> Key {
+        Key::generate().unwrap()
     }
 
     #[test]
     fn the_id_comes_from_the_keys_and_a_card_checks_out() {
-        let (g, r, _) = keys();
-        let id = plane_id(&g.public(), &r.public());
-        assert!(id.starts_with("fp_") && id.len() == 29, "{id}");
-        let card = card_for(&g, &r.public(), vec![], &g, NOW);
-        assert_eq!(check_card(&card, NOW).unwrap().id, id);
+        let p = plane();
+        assert!(p.id.starts_with("fp_") && p.id.len() == 29, "{}", p.id);
+        let card = p.card(vec![], &p.g);
+        assert_eq!(check_card(&card, NOW).unwrap().id, p.id);
         assert!(check_card(&card, NOW + CARD_LIFE_SECS).unwrap_err().contains("expired"));
         let mut forged = card.clone();
         forged.payload["issued"] = serde_json::json!(NOW + 1);
-        assert!(check_card(&forged, NOW).is_err(), "a changed card doesn't verify");
+        assert!(check_card(&forged, NOW).unwrap_err().contains("doesn't check out"));
         let mut other_kid = card.clone();
         other_kid.kid = "aaaaaaaaaaaaaaaa".into();
-        assert!(check_card(&other_kid, NOW).is_err(), "the kid is bound to the key");
+        assert!(check_card(&other_kid, NOW).unwrap_err().contains("current keys"));
         let a: Value = serde_json::from_str(r#"{"b":1,"a":{"d":[1,2],"c":"x"}}"#).unwrap();
         assert_eq!(canonical(&a), r#"{"a":{"c":"x","d":[1,2]},"b":1}"#);
-        // A weak key and a short recovery hash are refused.
-        assert!(public_from_b64(&public_b64(&[0u8; 32])).is_err());
-        assert!(replay(&g.public(), &[0u8; 16], &[], NOW).is_err());
+        assert!(public_from_b64(&public_b64(&[0u8; 32])).unwrap_err().contains("weak"));
+        refused(replay(&p.g.public(), &[0u8; 16], &[], NOW), "32 bytes");
     }
 
     #[test]
     fn rotation_replacement_and_revocation_replay_in_order() {
-        let (g, r, rh) = keys();
-        let k2 = Key::generate().unwrap();
-        let rot = rotation(&g, &k2.public(), 1, 100, false);
-        let ks = replay(&g.public(), &rh, std::slice::from_ref(&rot), NOW).unwrap();
+        let p = plane();
+        let (k2, k3) = (key(), key());
+        let rot = p.rot(&p.g, &k2, 1, 100, false);
+        let ks = p.replay(std::slice::from_ref(&rot)).unwrap();
         assert_eq!((ks[0].until, ks[1].kid.clone()), (Some(100 + OVERLAP_SECS), k2.kid()));
-        let stranger = Key::generate().unwrap();
-        assert!(replay(&g.public(), &rh, &[rotation(&stranger, &k2.public(), 1, 100, false)], NOW).is_err());
-        let again = rotation(&k2, &Key::generate().unwrap().public(), 1, 200, false);
-        assert!(replay(&g.public(), &rh, &[rot.clone(), again], NOW).unwrap_err().contains("rolled back"));
-        let k3 = Key::generate().unwrap();
-        let ks = replay(&g.public(), &rh, &[rot.clone(), replacement(&r, &k3.public(), 2, 300)], NOW).unwrap();
+        refused(p.replay(&[rot.clone(), p.rot(&k2, &k3, 1, 200, false)]), "rolled back");
+        let ks = p.replay(&[rot.clone(), replacement(&p.id, &p.r, &k3.public(), 2, 300)]).unwrap();
         assert!(ks[..2].iter().all(|k| k.until.is_some_and(|u| u <= 300)) && ks[2].until.is_none());
-        let fake = Key::generate().unwrap();
-        assert!(
-            replay(&g.public(), &rh, &[rot.clone(), replacement(&fake, &k3.public(), 2, 300)], NOW)
-                .unwrap_err()
-                .contains("recovery key")
-        );
-        assert_eq!(replay(&g.public(), &rh, &[revocation(&g, 1, 50)], NOW).unwrap()[0].until, Some(50));
-        let other = rotation(&g, &Key::generate().unwrap().public(), 1, 100, false);
-        assert!(equivocates(&rot, &other) && !equivocates(&rot, &rot));
-        assert!(!equivocates(&revocation(&g, 0, 0), &revocation(&k2, 0, 0)), "seq 0 isn't equivocation");
+        refused(p.replay(&[rot.clone(), replacement(&p.id, &key(), &k3.public(), 2, 300)]), "recovery key");
+        assert_eq!(p.replay(&[revocation(&p.id, &p.g, 1, 50)]).unwrap()[0].until, Some(50));
+        // A statement about another plane doesn't count here.
+        let other = plane();
+        refused(p.replay(&[rotation(&other.id, &p.g, &k2.public(), 1, 100, false)]), "another plane");
     }
 
-    /// The review's critical finding: a stolen old key signing a rotation dated just before its own end must never
-    /// become current again, after --compromised, after the setup revocation, or after a recovery replacement.
+    /// A stolen old key can't rotate itself back after --compromised, the setup revocation or a recovery
+    /// replacement, whatever date it puts on the rotation, and can't rotate during an overlap.
     #[test]
     fn a_stolen_old_key_cant_rotate_itself_back() {
-        let (g, r, rh) = keys();
-        let (k2, evil) = (Key::generate().unwrap(), Key::generate().unwrap());
-        // After --compromised at 1000: g signs a rotation dated 999.
-        let comp = rotation(&g, &k2.public(), 1, 1000, true);
-        let back = rotation(&g, &evil.public(), 2, 999, false);
-        assert!(replay(&g.public(), &rh, &[comp.clone(), back], NOW).is_err(), "dated before the one before it");
-        let later = rotation(&g, &evil.public(), 2, 1001, false);
-        assert!(replay(&g.public(), &rh, &[comp, later], NOW).is_err(), "g has an end: it can't rotate");
-        // After the setup revocation of g (seq 0): g signs a rotation dated -1, or any time.
-        let setup = revocation(&g, 0, 0);
-        assert!(replay(&g.public(), &rh, &[setup.clone(), rotation(&g, &evil.public(), 1, -1, false)], NOW).is_err());
-        assert!(replay(&g.public(), &rh, &[setup.clone(), rotation(&g, &evil.public(), 1, 5, false)], NOW).is_err());
-        // After a recovery replacement at 2000: the old key k2 signs a rotation dated 1999, or 2001.
-        let rot = rotation(&g, &k2.public(), 1, 100, false);
-        let rep = replacement(&r, &Key::generate().unwrap().public(), 2, 2000);
-        for t in [1999, 2001] {
-            let h = [rot.clone(), rep.clone(), rotation(&k2, &evil.public(), 3, t, false)];
-            assert!(replay(&g.public(), &rh, &h, NOW).is_err(), "at {t}");
-        }
-        // During a normal overlap the old key can't rotate either (it has an end).
-        let during = rotation(&g, &evil.public(), 2, 200, false);
-        assert!(replay(&g.public(), &rh, &[rot.clone(), during], NOW).is_err());
-        // Times: negative, before the signing key's own start, or in the future are refused.
-        assert!(replay(&g.public(), &rh, &[rotation(&g, &k2.public(), 1, -5, false)], NOW).is_err());
-        assert!(replay(&g.public(), &rh, &[rotation(&g, &k2.public(), 1, NOW + 3600, false)], NOW).is_err());
-        let k3 = Key::generate().unwrap();
-        let early = rotation(&k2, &k3.public(), 2, 50, false);
-        assert!(replay(&g.public(), &rh, &[rot.clone(), early], NOW).is_err(), "k2 started at 100");
+        let p = plane();
+        let (k2, evil) = (key(), key());
+        let comp = p.rot(&p.g, &k2, 1, 1000, true);
+        refused(p.replay(&[comp.clone(), p.rot(&p.g, &evil, 2, 999, false)]), "time is before");
+        refused(p.replay(&[comp, p.rot(&p.g, &evil, 2, 1001, false)]), "isn't current with no end");
+        let setup = revocation(&p.id, &p.g, 0, 0);
+        refused(p.replay(&[setup.clone(), p.rot(&p.g, &evil, 1, -1, false)]), "negative");
+        refused(p.replay(&[setup, p.rot(&p.g, &evil, 1, 5, false)]), "isn't current with no end");
+        let rot = p.rot(&p.g, &k2, 1, 100, false);
+        let rep = replacement(&p.id, &p.r, &key().public(), 2, 2000);
+        refused(p.replay(&[rot.clone(), rep.clone(), p.rot(&k2, &evil, 3, 1999, false)]), "time is before");
+        refused(p.replay(&[rot.clone(), rep, p.rot(&k2, &evil, 3, 2001, false)]), "isn't current with no end");
+        refused(p.replay(&[rot.clone(), p.rot(&p.g, &evil, 2, 200, false)]), "isn't current with no end");
+        refused(p.replay(&[p.rot(&p.g, &k2, 1, NOW + 3600, false)]), "future");
+        refused(p.replay(&[rot, p.rot(&k2, &key(), 2, 50, false)]), "time is before");
     }
 
     #[test]
-    fn the_setup_revocation_is_the_genesis_keys_once_and_keys_never_come_back() {
-        let (g, _, rh) = keys();
-        let k2 = Key::generate().unwrap();
-        let rot = rotation(&g, &k2.public(), 1, 100, false);
-        assert!(replay(&g.public(), &rh, &[rot.clone(), revocation(&k2, 0, 0)], NOW).is_err(), "only genesis");
-        let setup = revocation(&g, 0, 0);
-        assert!(replay(&g.public(), &rh, &[rot.clone(), setup.clone(), setup.clone()], NOW).is_err(), "once");
-        assert_eq!(replay(&g.public(), &rh, &[rot.clone(), setup], NOW).unwrap()[0].until, Some(0));
-        // A rotation back to a key the plane had (genesis included) is refused.
-        let k3 = Key::generate().unwrap();
-        let to3 = rotation(&k2, &k3.public(), 2, 200, true);
-        let back_to_g = rotation(&k3, &g.public(), 3, 300, false);
-        assert!(replay(&g.public(), &rh, &[rot.clone(), to3.clone(), back_to_g], NOW).unwrap_err().contains("before"));
-        let back_to_2 = rotation(&k3, &k2.public(), 3, 300, false);
-        assert!(replay(&g.public(), &rh, &[rot, to3, back_to_2], NOW).is_err());
+    fn signers_must_be_the_keys_the_statements_name() {
+        let p = plane();
+        let (k2, k3) = (key(), key());
+        let rot = p.rot(&p.g, &k2, 1, 100, true);
+        // A rotation of `old` signed by another (live) key.
+        let mut wrong = rotation(&p.id, &k2, &k3.public(), 2, 200, false);
+        wrong.payload["old"] = serde_json::json!(p.g.kid());
+        refused(p.replay(&[rot.clone(), wrong]), "other than the one it rotates");
+        // A revocation naming one key, signed by another.
+        let mut not_its_own = revocation(&p.id, &k2, 2, 200);
+        not_its_own.payload["kid"] = serde_json::json!(k3.kid());
+        refused(p.replay(&[rot.clone(), not_its_own]), "not signed by the key it revokes");
+        // A revocation by a key that had ended: it can't burn a sequence number.
+        refused(p.replay(&[rot.clone(), revocation(&p.id, &p.g, 2, 200)]), "already ended");
+        // The setup revocation: only genesis's own, only once, only first.
+        let mut names_other = revocation(&p.id, &p.g, 0, 0);
+        names_other.payload["kid"] = serde_json::json!(k2.kid());
+        refused(p.replay(&[names_other]), "genesis key's own");
+        let setup = revocation(&p.id, &p.g, 0, 0);
+        refused(p.replay(&[setup.clone(), setup.clone()]), "comes once");
+        refused(p.replay(&[rot.clone(), setup.clone()]), "goes first");
+        assert_eq!(p.replay(std::slice::from_ref(&setup)).unwrap()[0].until, Some(0));
+        // Once revoked at setup, the genesis key can't rotate at all.
+        refused(p.replay(&[setup, rot]), "isn't current with no end");
+    }
+
+    #[test]
+    fn keys_never_come_back() {
+        let p = plane();
+        let (k2, k3) = (key(), key());
+        let rot = p.rot(&p.g, &k2, 1, 100, false);
+        let to3 = p.rot(&k2, &k3, 2, 200, true);
+        refused(p.replay(&[rot.clone(), to3.clone(), p.rot(&k3, &p.g, 3, 300, false)]), "had before");
+        refused(p.replay(&[rot, to3, p.rot(&k3, &k2, 3, 300, false)]), "had before");
+    }
+
+    /// Rollback by cutting the history back is caught only by keeping the history accepted (`extends`); equivocation
+    /// is two statements both valid after the same prefix.
+    #[test]
+    fn a_pinned_history_refuses_cut_backs_and_forks() {
+        let p = plane();
+        let (k2, k3, evil) = (key(), key(), key());
+        let rot = p.rot(&p.g, &k2, 1, 100, false);
+        let comp = p.rot(&k2, &k3, 2, 200, true);
+        let pinned = vec![rot.clone(), comp.clone()];
+        assert!(
+            extends(&pinned, &pinned)
+                && extends(&pinned, &[rot.clone(), comp.clone(), p.rot(&k3, &key(), 3, 300, false)])
+        );
+        assert!(!extends(&pinned, std::slice::from_ref(&rot)), "cut back to before --compromised");
+        // An equal-length fork: same seq 2, another statement.
+        let fork = vec![rot.clone(), p.rot(&k2, &evil, 2, 200, false)];
+        assert!(!extends(&pinned, &fork));
+        assert!(equivocates(&p.g.public(), &p.rh, std::slice::from_ref(&rot), &comp, &fork[1], NOW));
+        // The same statement signed again (same contents) isn't equivocation.
+        assert!(!equivocates(&p.g.public(), &p.rh, std::slice::from_ref(&rot), &comp, &comp, NOW));
+        // A statement that doesn't replay after the prefix (an ended key's) isn't equivocation either.
+        let by_ended = revocation(&p.id, &p.g, 2, 100 + OVERLAP_SECS + 10);
+        assert!(!equivocates(&p.g.public(), &p.rh, std::slice::from_ref(&rot), &comp, &by_ended, NOW));
+        // The setup revocation may arrive first, in front of a history pinned without it, and can't be dropped later.
+        let setup = revocation(&p.id, &p.g, 0, 0);
+        let with = vec![setup.clone(), rot.clone(), comp.clone()];
+        assert!(extends(&pinned, &with));
+        assert!(!extends(&with, &pinned), "dropping it is refused");
     }
 
     #[test]
     fn a_card_signed_by_a_retired_key_is_refused() {
-        let (g, r, _) = keys();
-        let k2 = Key::generate().unwrap();
-        let comp = rotation(&g, &k2.public(), 1, NOW - 10, true);
-        let by_old = card_for(&g, &r.public(), vec![comp.clone()], &g, NOW);
-        assert!(check_card(&by_old, NOW).unwrap_err().contains("current keys"));
-        assert!(check_card(&card_for(&g, &r.public(), vec![comp], &k2, NOW), NOW).is_ok());
+        let p = plane();
+        let k2 = key();
+        let comp = p.rot(&p.g, &k2, 1, NOW - 10, true);
+        assert!(check_card(&p.card(vec![comp.clone()], &p.g), NOW).unwrap_err().contains("current keys"));
+        assert!(check_card(&p.card(vec![comp], &k2), NOW).is_ok());
     }
 }

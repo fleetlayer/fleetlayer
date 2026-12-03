@@ -68,8 +68,10 @@ pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Resul
         if old_id != checked.id {
             return Err(format!("this plane was {old_id}, and the signer's card is for {}", checked.id));
         }
-        let old: Vec<fleetlayer_plane::Signed> = serde_json::from_str(&history).unwrap_or_default();
-        if checked.history.len() < old.len() || checked.history[..old.len()] != old[..] {
+        // A damaged record refuses the card rather than starting over: the pin is the point.
+        let old: Vec<fleetlayer_plane::Signed> = serde_json::from_str(&history)
+            .map_err(|e| format!("the plane's recorded history can't be read ({e}): fix the plane_identity row"))?;
+        if !fleetlayer_plane::extends(&old, &checked.history) {
             return Err(
                 "the signer's card has a history that doesn't extend the one accepted before: rolled back".into()
             );
@@ -179,13 +181,17 @@ mod tests {
         let theirs = card(&other.0, &other.1, vec![], &other.0, now);
         assert!(take(&db, &id, &theirs, now).await.unwrap_err().contains("control.yaml names"));
         let k2 = plane::Key::generate().unwrap();
-        let rot = plane::rotation(&g, &k2.public(), 1, now - 100, false);
+        let rot = plane::rotation(&id, &g, &k2.public(), 1, now - 100, false);
         take(&db, &id, &card(&g, &r, vec![rot], &k2, now), now).await.unwrap();
         // The old card (no rotation) is a rollback now, even though it's still valid on its own.
         let old = card(&g, &r, vec![], &g, now);
         assert!(take(&db, &id, &old, now).await.unwrap_err().contains("rolled back"));
         let mut forged = card(&g, &r, vec![], &g, now);
         forged["payload"]["expires"] = serde_json::json!(now + 2 * plane::CARD_LIFE_SECS);
-        assert!(take(&db, &id, &forged, now).await.is_err(), "a changed card doesn't verify");
+        assert!(take(&db, &id, &forged, now).await.unwrap_err().contains("times are wrong"));
+        // A damaged record refuses the card rather than failing open.
+        sqlx::query("UPDATE plane_identity SET history = 'not json'").execute(&db).await.unwrap();
+        let fresh = card(&g, &r, vec![plane::rotation(&id, &g, &k2.public(), 1, now - 100, false)], &k2, now);
+        assert!(take(&db, &id, &fresh, now).await.unwrap_err().contains("can't be read"));
     }
 }

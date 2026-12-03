@@ -166,7 +166,7 @@ fn init(dir: &Path, recovery_out: &Path) -> anyhow::Result<String> {
     let genesis = plane::Key::generate().map_err(|e| anyhow::anyhow!(e))?;
     let recovery = plane::Key::generate().map_err(|e| anyhow::anyhow!(e))?;
     let id = plane::plane_id(&genesis.public(), &recovery.public());
-    let revocation = plane::revocation(&genesis, 0, 0);
+    let revocation = plane::revocation(&id, &genesis, 0, 0);
     // The recovery material first, so a failure leaves no keys without it. Its copies in memory are wiped after.
     let mut recovery_seed = recovery.seed();
     let mut recovery_b64 = b64(&recovery_seed);
@@ -230,7 +230,7 @@ fn rotate(dir: &Path, compromised: bool) -> anyhow::Result<String> {
     let old = signing_key(&k, at)?;
     let new = plane::Key::generate().map_err(|e| anyhow::anyhow!(e))?;
     let seq = k.history.iter().filter_map(|s| s.payload["seq"].as_u64()).max().unwrap_or(0) + 1;
-    k.history.push(plane::rotation(&old, &new.public(), seq, at, compromised));
+    k.history.push(plane::rotation(&k.id, &old, &new.public(), seq, at, compromised));
     k.seeds.push(b64(&new.seed()));
     if compromised {
         // The old seed is no use any more, and shouldn't sit beside the new one.
