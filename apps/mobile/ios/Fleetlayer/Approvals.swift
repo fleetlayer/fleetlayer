@@ -203,6 +203,9 @@ struct ApprovalsView: View {
                             }
                         }
                         .font(Measure.detail(false)).foregroundStyle(.secondary)
+                        if let at = row.createdAt {
+                            AskedAt(at).font(Measure.detail(false)).foregroundStyle(.secondary)
+                        }
                     }
                     .padding(.vertical, Measure.rowPadding(false))
                 }

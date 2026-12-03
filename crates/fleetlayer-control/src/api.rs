@@ -1095,8 +1095,26 @@ pub async fn get_tools(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiRe
 
 pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
     let view = approvals_view(&app, &headers, "*").await?;
+    // The approver key that signed this read, if one did (approvals_view checked its signature).
+    let reader = crate::approvers::presented(&headers)
+        .then(|| headers.get(crate::approvers::KEY_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string))
+        .flatten();
     let mut shown = vec![];
     for mut a in crate::approvals::list(&app.db, DEFAULT_TENANT, false).await.map_err(internal)? {
+        let (verb, to) = (a["verb"].as_str().unwrap_or_default(), a["to"].as_str().unwrap_or_default());
+        if let Some((key, _)) = crate::approvers::enrols(verb, to) {
+            // A device never sees the request that enrols its own key: another device, or the passkey, decides it.
+            if reader.as_deref() == Some(key.as_str()) {
+                continue;
+            }
+            // An enrolment whose key lapsed or was removed has nothing left to decide: it's closed here, so no device
+            // shows it (a key removed before this closed its request on removal, and lapsing happens with no call).
+            if crate::approvers::enrolment_over(&app.db, DEFAULT_TENANT, verb, to).await.map_err(internal)? {
+                let id = a["id"].as_str().unwrap_or_default().to_string();
+                close_enrolment(&app, &id, &key).await?;
+                continue;
+            }
+        }
         if let ApprovalsView::Own { who } = &view
             && !crate::approvals::theirs(&app, DEFAULT_TENANT, who, a["from"].as_str().unwrap_or_default()).await
         {
@@ -1106,6 +1124,16 @@ pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> A
         shown.push(a);
     }
     Ok(Json(json!({"approvals": shown})))
+}
+
+/// Refuses enrolment request `id` once its key `key` can't be enrolled any more (it lapsed, or was removed), so it
+/// stops waiting on every device. Already decided: nothing happens.
+async fn close_enrolment(app: &App, id: &str, key: &str) -> Result<(), (StatusCode, String)> {
+    let by = format!("the control plane (approver key {key} lapsed or was removed)");
+    if let Some(d) = crate::approvals::decide(&app.db, DEFAULT_TENANT, id, false, None, &by).await.map_err(internal)? {
+        crate::approvals::announce_decided(app, DEFAULT_TENANT, id, &d, false, &by).await;
+    }
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -1484,6 +1512,10 @@ pub async fn delete_approver_key(
     let removed = crate::approvers::remove(&app.db, DEFAULT_TENANT, &key).await.map_err(internal)?;
     if !removed {
         return Err((StatusCode::NOT_FOUND, format!("no approver key {key}")));
+    }
+    // A key removed while it waited: its enrolment request has nothing left to decide.
+    if let Some(k) = crate::approvers::get(&app.db, DEFAULT_TENANT, &key).await.map_err(internal)? {
+        close_enrolment(&app, &k.request, &key).await?;
     }
     crate::security::approver_removed(&app, DEFAULT_TENANT, &key, &by).await;
     Ok(Json(json!({"removed": key})))
@@ -3045,6 +3077,16 @@ mod tests {
             confirm(db, DEFAULT_TENANT, &second.id, &second.request, &sam, true, None).await.unwrap(),
             Step::Waiting("vouch")
         );
+        // What a device lists: an enrolment whose key lapsed is closed and left out; one still waiting is shown.
+        let listed = |v: &Value| -> Vec<String> {
+            v["approvals"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str().map(str::to_string)).collect()
+        };
+        let Json(l) = get_approvals(State(app.clone()), read_h("*")).await.unwrap();
+        assert!(!listed(&l).contains(&late.request) && listed(&l).contains(&second.request), "{l}");
+        let status = |id: String| {
+            sqlx::query_scalar::<_, String>("SELECT status FROM approvals WHERE id = ?").bind(id).fetch_one(db)
+        };
+        assert_ne!(status(late.request.clone()).await.unwrap(), "pending", "the lapsed key's request is closed");
         let enrol_req = crate::approvers::request(db, DEFAULT_TENANT, &second.request).await.unwrap().unwrap();
         let h = signed(&sign, &crate::approvers::decision_bytes(&enrol_req, true).unwrap(), None);
         let Json(v) = post_approval(State(app.clone()), h, path(&second.request), body(true)).await.unwrap();
@@ -3062,6 +3104,22 @@ mod tests {
         let del = |t: &str, k: &str| delete_approver_key(State(app.clone()), bearer(t), path(k));
         assert_eq!(del(&lee_phone, &late.id).await.unwrap_err().0, StatusCode::NOT_FOUND);
         assert!(del(&sam_phone, &late.id).await.is_ok());
+        // A key removed while it waits (the device's Cancel, or "They don't match" there): its request closes with it.
+        let dropped = crate::approvers::enroll(
+            &app,
+            DEFAULT_TENANT,
+            "person:sam",
+            "device phone",
+            "sam",
+            "another phone",
+            &b64(pair().public_key().as_ref()),
+            &b64(pair().public_key().as_ref()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status(dropped.request.clone()).await.unwrap(), "pending");
+        assert!(del(&sam_phone, &dropped.id).await.is_ok());
+        assert_ne!(status(dropped.request.clone()).await.unwrap(), "pending", "closed when its key was removed");
         // Refusing takes the read key; a removed key decides nothing.
         pending(&app, "ap_two", "call", "tool:1password/reveal/cd@secrets#h2").await;
         let r2 = crate::approvers::request(db, DEFAULT_TENANT, "ap_two").await.unwrap().unwrap();

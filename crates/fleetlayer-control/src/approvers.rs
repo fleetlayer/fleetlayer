@@ -415,6 +415,18 @@ pub async fn confirm(
     Ok(if done.rows_affected() == 1 { Step::Active { usable_at } } else { Step::Gone })
 }
 
+/// For a request that enrols an approver key: whether nobody has anything left to decide, because its key isn't
+/// waiting any more (confirmed, refused or removed) or lapsed. A request that enrols nothing: false.
+pub async fn enrolment_over(db: &Db, tenant: &str, verb: &str, target: &str) -> anyhow::Result<bool> {
+    let Some((id, _)) = enrols(verb, target) else { return Ok(false) };
+    let row = sqlx::query("SELECT status, created_at FROM approver_keys WHERE tenant = ? AND id = ?")
+        .bind(tenant)
+        .bind(&id)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.is_none_or(|r| r.get::<String, _>(0) != "pending" || r.get::<i64, _>(1) <= now_ms() - PENDING_MS))
+}
+
 /// What the sign-in page shows of the key an enrolment request is for: `{id, handle, name, node, status,
 /// signFingerprint, readFingerprint, lapsed}`, or None when the request doesn't enrol a key.
 pub async fn enrolment_view(

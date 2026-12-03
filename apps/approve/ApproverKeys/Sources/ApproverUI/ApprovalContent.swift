@@ -17,6 +17,12 @@ public struct ApprovalContent: View {
                 .accessibilityIdentifier("approval.line")
             VStack(alignment: .leading, spacing: 6) {
                 fact("Asked by", answer.request.from)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("Asked").foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
+                    AskedAt(answer.request.createdAt).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.callout)
+                .accessibilityIdentifier("approval.asked")
                 fact("Target", answer.request.to, mono: true)
                 fact("Holds", answer.request.holds)
             }

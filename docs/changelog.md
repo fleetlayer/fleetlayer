@@ -85,7 +85,9 @@ Most releases need only the installer or a node's own update. These need more, o
   "Not added" panel before handing the app its answer, and the app closes the sign-in and adds nothing. The Mac's
   Fleetlayer Approve no longer crashes when its sign-in comes back, and both apps open the step-up page with
   the fleet's ID (`tenant`), which it needs, and wait for the system's local network prompt instead of failing at
-  once. The iPhone app's Settings › Fleets disconnects a fleet with a swipe.
+  once. The iPhone app's Settings › Fleets disconnects a fleet with a swipe. An enrolment whose key lapsed or was
+  removed is closed, so no device keeps listing it, and a device never lists the request that enrols its own key.
+  Every request on the phone and the Mac says when it was made ("5 minutes ago · 3 Dec 2026 at 17:42").
 - **Security events on their own channel** (sc-8997, the start of email): the sign-in service's sign-ins, sign-outs,
   passkeys, step-ups, approver enrolments and workload keys, and approver keys activated or removed, go on the
   control plane's `security` channel with the person's verified address, the browser's address and a short device
