@@ -32,6 +32,8 @@ private class AnsweringSignIn(private val token: String?) : SignIn {
     }
 
     override suspend fun open(page: String, callbackScheme: String) {}
+
+    override suspend fun passkeyAgain(fleet: String): PasskeyAgain = PasskeyAgain.Cancelled
 }
 
 /** A lock that answers as it's told. */

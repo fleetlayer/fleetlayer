@@ -39,16 +39,19 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
   `-demoSearch build` to open on a transcript search, and `-place.sessions planning-1@server` to open on a session's
   conversation (the made-up sessions are `planning`, `docs` (working, with a subagent), `deploy` (asking permission)
   and `review` (one that can't be typed into) on `server`, and the rest of the list). `-demoExtras` adds what the
-  iPhone app's demo has no picture of: `onboarding-1@server` stops to ask a question, and `release-1@studio` is a
-  finished conversation with an image, a notice and a thought. `-fresh` opens as just installed, on the sign-in screen
+  iPhone app's demo has no picture of: `onboarding-1@server` stops to ask a question, `release-1@studio` is a
+  finished conversation with an image, a notice and a thought, `pairing-1@dana-laptop` is shared with Sam by `dana`,
+  and with `-demoApprover` a third request (`ap_3`, a sensitive tool's) carries words the agent wrote. `-fresh` opens as just installed, on the sign-in screen
   (only the made-up fleets answer: "Look around a demo fleet", or the device token `demo` at their address);
   `-demoLocked` puts the lock screen over the app, its prompt always cancelled; `-demoApprover` sets the phone up to
   approve, so the Approvals tab shows with its two made-up requests. `-demoPage <page>` opens on a screen reached by
   taps: `marks`, `mark.working`, `icons`, `rule`, `approver` and `addfleet` under Settings; `icon` (the planning
-  session's icon), `view`, `view.custom` and `groups` (the Custom grouping with one group) over Sessions; `ap_1` and
-  `ap_2` (a request, with `-demoApprover`); and with `-fresh`, `signin.service` and `signin.token`. Until part 2 of
+  session's icon), `view`, `view.custom` and `groups` (the Custom grouping with one group) over Sessions; `ap_1`,
+  `ap_2` and `ap_3` (a request, with `-demoApprover`); `share` (the Share sheet over the conversation `-place.sessions`
+  opens); and with `-fresh`, `signin.service` and `signin.token`. Until part 2 of
   stage 4 the phone's keys, keychain, sign-in sheet and lock are stand-ins (`DemoSigner`, `LaunchTokens`, `NoSheet`,
-  `OpenLock`) that sign and keep nothing real. On iOS pass them to `xcrun simctl launch`; on Android as
+  `OpenLock`) that sign and keep nothing real, and a chat share on a real fleet says the app can't ask for the passkey
+  it needs yet (`PasskeyAgain.NOT_YET`; nothing is sent). On iOS pass them to `xcrun simctl launch`; on Android as
   the activity's `args` extra (`adb shell am start -n ai.fleetlayer.mobile/.android.MainActivity --es args "-demo -frozen -plain"`).
 - Two things the build needs that aren't obvious: Compose resources (the icon font in `composeResources/`) need
   `androidResources { enable = true }` with the Android KMP library plugin, and `navigationevent-compose` must be a

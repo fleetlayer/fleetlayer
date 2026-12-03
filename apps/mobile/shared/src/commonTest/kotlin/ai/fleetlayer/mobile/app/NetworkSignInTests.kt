@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.app.Network.configure
 import ai.fleetlayer.mobile.core.sha256
+import ai.fleetlayer.mobile.demo.DemoOptions
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -55,6 +56,18 @@ class NetworkSignInTests {
     }
 
     private val good = """{"authorization_endpoint":"https://signin.example.com/authorize","token_endpoint":"https://signin.example.com/token"}"""
+
+    /**
+     * Until the system's sign-in sheet comes (part 2 of stage 4), a real fleet's passkey can't be asked for again: that's
+     * said, never taken as done. The made-up fleets, answered inside the app, ask for nothing.
+     */
+    @Test
+    fun aPasskeyAgainIsNotAvailableYetForARealFleet() = runTest {
+        val signIn = NetworkSignIn(Fetch(http(Service(good))), NoSheet, "Sam's phone")
+        assertEquals(PasskeyAgain.NOT_YET, signIn.passkeyAgain("https://fleet.example.com"))
+        assertEquals(PasskeyAgain.Done, signIn.passkeyAgain(DemoOptions.ADDRESS))
+        assertEquals(PasskeyAgain.Done, DemoSignIn().passkeyAgain(DemoOptions.ADDRESS))
+    }
 
     @Test
     fun theFleetSaysWhereItsSignInServiceIs() = runTest {

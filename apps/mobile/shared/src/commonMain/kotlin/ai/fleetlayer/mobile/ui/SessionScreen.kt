@@ -106,6 +106,14 @@ private fun Conversation(session: Session, back: () -> Unit) {
     var choosingAgent by remember { mutableStateOf(false) }
     var looking by remember { mutableStateOf<ToolRow?>(null) }
     var menu by remember { mutableStateOf(false) }
+    // Whom it's shared with, and Share in the menu when the fleet says the person may share it.
+    val sharing = remember(session.id, model.client) { model.sharing(session) }
+    var sharingShown by remember { mutableStateOf(false) }
+    val startPage = LocalStartPage.current
+    LaunchedEffect(sharing) {
+        sharing?.load()
+        if (startPage == "share" && sharing?.mayShare == true) sharingShown = true
+    }
     // Raised to bring the list back to the newest message; a search's hit to bring into view.
     var jump by remember { mutableStateOf(0) }
     var reveal by remember { mutableStateOf<Pair<String, Int>?>(null) }
@@ -170,6 +178,7 @@ private fun Conversation(session: Session, back: () -> Unit) {
                                 model.settings = model.settings.copy(expandTools = !model.settings.expandTools)
                             })
                             if (agents.isNotEmpty()) add(MenuItem("Subagents (${agents.size})", Symbols.branch) { choosingAgent = true })
+                            if (sharing?.mayShare == true) add(MenuItem("Share", Symbols.share) { sharingShown = true })
                         },
                         dismiss = { menu = false },
                         place = MenuPlace.BELOW_END,
@@ -193,6 +202,7 @@ private fun Conversation(session: Session, back: () -> Unit) {
 
     if (choosingAgent) AgentList(agents, agent, choose = { agent = it }, dismiss = { choosingAgent = false })
     looking?.let { ToolDetail(session, agent, it, user) { looking = null } }
+    if (sharingShown && sharing != null) ShareSheet(sharing) { sharingShown = false }
 
     // A search's hit: its conversation (a subagent's, if it's there), older pages until the hit's line is held, then
     // the row it's in, brought into view.
@@ -308,10 +318,13 @@ private fun Header(session: Session?, back: () -> Unit, menu: (() -> Unit)?) {
                 Symbol(Symbols.back, colours.label, 18.7.dp, Modifier.padding(end = 2.dp))
             }
             if (session != null) {
-                Row(Modifier.align(Alignment.Center).padding(horizontal = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                    MarkView(statusMark(session, DisplayClock.now, justFinished = null), 9.dp)
-                    Spacer(Modifier.width(7.dp))
-                    Txt(session.name, Type.headline, maxLines = 1)
+                Column(Modifier.align(Alignment.Center).padding(horizontal = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MarkView(statusMark(session, DisplayClock.now, justFinished = null), 9.dp)
+                        Spacer(Modifier.width(7.dp))
+                        Txt(session.name, Type.headline, maxLines = 1)
+                    }
+                    session.sharedBy?.let { Txt("shared by $it", Type.caption, colours.secondary, maxLines = 1) }
                 }
             }
             if (menu != null) RoundButton(Modifier.align(Alignment.CenterEnd), menu) { Symbol(Symbols.ellipsisCircle, colours.label, 25.dp) }

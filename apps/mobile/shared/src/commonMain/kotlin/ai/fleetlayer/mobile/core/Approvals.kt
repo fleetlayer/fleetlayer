@@ -232,6 +232,8 @@ data class ListedApproval(
     val detailBy: String? = null,
     /** Whether this person may decide it (only the fleet's admins do); null from a control plane that doesn't say. */
     val mayDecide: Boolean? = null,
+    /** What the agent wrote on a sensitive tool's request, apart from Fleetlayer's words (see [Approval.agentDetail]). */
+    val agentDetail: String? = null,
 ) {
     companion object {
         fun fromJson(json: JsonElement): ListedApproval {
@@ -248,6 +250,7 @@ data class ListedApproval(
                 strong = o.optional("strong") { it.asBoolean() },
                 detailBy = o.optional("detailBy") { it.asString() },
                 mayDecide = o.optional("mayDecide") { it.asBoolean() },
+                agentDetail = lenient { o.optional("agentDetail") { it.asString() } },
             )
         }
     }

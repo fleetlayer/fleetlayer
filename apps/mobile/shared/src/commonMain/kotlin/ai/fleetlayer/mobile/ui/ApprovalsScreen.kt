@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -90,6 +92,7 @@ fun ApprovalsScreen(open: (String) -> Unit) {
                                     Symbol(Symbols.lockFill, colours.secondary, 12.dp)
                                 }
                             }
+                            row.agentDetail?.takeIf { it.isNotBlank() }?.let { AgentWords(it, Type.footnote, maxLines = 2) }
                             row.createdAt?.let { at -> AskedAt(at, Measure.detail(false), colours.secondary) }
                         }
                         Spacer(Modifier.width(12.dp))
@@ -281,6 +284,28 @@ fun ApprovalContent(answer: ApprovalAnswer, modifier: Modifier = Modifier) {
                 } else {
                     SelectionContainer { Txt(text, Type.callout) }
                 }
+            }
+        }
+        // A sensitive tool's request: what the agent wrote, kept apart from Fleetlayer's words above, and marked as its.
+        request.agentDetail?.takeIf { it.isNotBlank() }?.let { AgentWords(it, Type.callout, selectable = true) }
+    }
+}
+
+/**
+ * Words an agent wrote on its request, as the control plane keeps them apart from its own (`agentDetail`): under a
+ * heading that says whose they are, beside a bar, so they never read as Fleetlayer's. Shown, never trusted.
+ */
+@Composable
+fun AgentWords(text: String, style: androidx.compose.ui.text.TextStyle, maxLines: Int = Int.MAX_VALUE, selectable: Boolean = false) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(colours.orange, RoundedCornerShape(2.dp)))
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Txt("Written by the agent", Type.caption.weight(FontWeight.SemiBold), colours.orange, maxLines = 1)
+            if (selectable) {
+                SelectionContainer { Txt(text, style, colours.label, maxLines = maxLines) }
+            } else {
+                Txt(text, style, colours.label, maxLines = maxLines)
             }
         }
     }

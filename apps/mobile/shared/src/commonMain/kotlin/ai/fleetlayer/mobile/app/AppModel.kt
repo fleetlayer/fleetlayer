@@ -345,6 +345,17 @@ class AppModel(
 
     fun session(id: String): Session? = fleet.sessions.firstOrNull { it.id == id }
 
+    /**
+     * A session's Share sheet, for one the person may be able to share: not one shared with them (on a node they can't
+     * see), which is never theirs to share. The control plane has the last word ([Sharing.mayShare]).
+     */
+    fun sharing(session: Session): Sharing? {
+        val client = client ?: return null
+        val account = current ?: return null
+        if (session.sharedBy != null || fleet.nodes.none { it.name == session.node && it.shared != true }) return null
+        return Sharing(client, signIn, account.address, session)
+    }
+
     /** The account that runs a session's node, whose home folder is shown as `~`. */
     fun user(of: Session): String? = fleet.nodes.firstOrNull { it.name == of.node }?.user
 

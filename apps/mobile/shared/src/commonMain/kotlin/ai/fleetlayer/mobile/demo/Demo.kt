@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.demo
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.ShareLevel
 import ai.fleetlayer.mobile.core.Theme
 import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.TransportResponse
@@ -66,8 +67,10 @@ data class DemoOptions(
     val session: String? = null,
     /**
      * More of the kinds of rows a conversation has (`-demoExtras`), for the pictures of the chat: `onboarding` stops to
-     * ask a question, and `release` has a finished conversation with an image, a notice and a thought. Off by default,
-     * so the sessions list stays the iPhone app's.
+     * ask a question, and `release` has a finished conversation with an image, a notice and a thought. With it too,
+     * `pairing` on Dana's laptop is shared with Sam by `dana`, and with `-demoApprover` a third request (`ap_3`, a
+     * sensitive tool's) carries words the agent wrote. Off by default, so the sessions list and the Approvals tab stay
+     * the iPhone app's.
      */
     val extras: Boolean = false,
     /** As just installed, with no fleet (`-fresh`): the sign-in screen. */
@@ -79,7 +82,8 @@ data class DemoOptions(
     /**
      * Opens on one of the screens a person reaches by taps (`-demoPage icons`), for the pictures: `marks`,
      * `mark.working`, `icons`, `rule`, `icon` (the planning session's icon), `view`, `view.custom`, `groups`, `approver`,
-     * `addfleet`, a request by its ID on the Approvals tab (`ap_1`, `ap_2`), and with `-fresh` the sign-in screen's
+     * `addfleet`, a request by its ID on the Approvals tab (`ap_1`, `ap_2`, and `ap_3` with `-demoExtras`), `share` (the
+     * Share sheet over the conversation `-place.sessions` opens), and with `-fresh` the sign-in screen's
      * `signin.service` and `signin.token`.
      */
     val page: String? = null,
@@ -154,6 +158,17 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
     /** Whether the made-up Mac still approves. */
     private var macApproves = true
 
+    /** With `-demoExtras`: whether the sensitive tool's request still waits. */
+    private var sensitive = options.extras
+
+    /** Each session's shares, by its target (`session:<id>@<node>`): `planning` is shared with Lee to read. */
+    private val shares = mutableMapOf(
+        "session:planning-1@server" to mutableListOf(
+            share("sh_1", "session:planning-1@server", "lee", ShareLevel.READ, until = time(launched + 6.days)),
+        ),
+    )
+    private var shareCount = 1
+
     private val now: Instant get() = DisplayClock.now
 
     suspend fun answer(address: String, request: APIRequest): Pair<Int, JsonElement> {
@@ -198,7 +213,28 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 if (proposing) {
                     list += obj("id" to "ap_2", "line" to PROPOSAL_LINE, "from" to "docs@server", "verb" to "update", "to" to "instructions:everyone", "status" to "pending", "strong" to true, "detailBy" to "fleetlayer")
                 }
+                if (sensitive) {
+                    list += obj(
+                        "id" to "ap_3", "line" to SENSITIVE_LINE, "from" to "ci@studio", "verb" to "use_tool", "to" to "tool:browser@laptop", "status" to "pending",
+                        "strong" to true, "detail" to SENSITIVE, "detailBy" to "fleetlayer", "agentDetail" to SENSITIVE_WHY,
+                    )
+                }
                 200 to obj("approvals" to JsonArray(list))
+            }
+            "GET" to "/v1/approvals/ap_3" -> lock.withLock {
+                if (!sensitive) return@withLock 404 to obj()
+                200 to obj(
+                    "request" to obj(
+                        "id" to "ap_3", "from" to "ci@studio", "verb" to "use_tool", "to" to "tool:browser@laptop", "detail" to SENSITIVE,
+                        "detailBy" to "fleetlayer", "agentDetail" to SENSITIVE_WHY, "holdMs" to 1_800_000, "createdAt" to 1_796_146_500_000, "status" to "pending",
+                    ),
+                    "line" to SENSITIVE_LINE, "fleet" to APPROVER_FLEET,
+                )
+            }
+            "POST" to "/v1/approvals/ap_3" -> {
+                if (request.headers["Fleetlayer-Approver-Signature"].isNullOrEmpty()) return 403 to obj()
+                lock.withLock { sensitive = false }
+                200 to obj("id" to "ap_3", "approved" to (body.bool("approve") ?: false))
             }
             "GET" to "/v1/approvals/ap_2" -> lock.withLock {
                 if (!proposing) return@withLock 404 to obj()
@@ -280,7 +316,21 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 200 to obj("rev" to viewRev, "view" to view)
             }
             "POST" to "/v1/sessions/mark" -> 200 to obj("mark" to obj("unread" to false, "muted" to false))
-            else -> 404 to obj("error" to "not_found", "message" to "The demo fleet has no $path.")
+            "GET" to "/v1/shares" -> lock.withLock { sharesOf(query["target"] ?: "") }
+            "GET" to "/v1/shares/people" -> {
+                if (!mayShare(query["to"] ?: "")) return 200 to obj("people" to JsonArray(emptyList()), "teams" to JsonArray(emptyList()))
+                200 to obj(
+                    "people" to JsonArray(PEOPLE.map { (handle, name) -> obj("handle" to handle, "name" to name) }),
+                    "teams" to JsonArray(listOf(JsonPrimitive("everyone"), JsonPrimitive("qa"))),
+                )
+            }
+            "POST" to "/v1/shares" -> lock.withLock { shareSession(body) }
+            else -> {
+                // `POST /v1/shares/<id>/end`
+                val ending = path.removePrefix("/v1/shares/").removeSuffix("/end")
+                if (request.method == "POST" && path == "/v1/shares/$ending/end") return lock.withLock { endShare(ending) }
+                404 to obj("error" to "not_found", "message" to "The demo fleet has no $path.")
+            }
         }
     }
 
@@ -412,6 +462,43 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             obj("id" to "6000.0", "kind" to "thought", "text" to "The dashboard's last hour should answer this.", "at" to at(12)),
             obj("id" to "7000.0", "kind" to "assistant", "text" to "Yes. It went back to normal within ten minutes of the release, and it's stayed there since.", "at" to at(11)),
         )
+    }
+
+    /** Sam may share every session on a machine of theirs; not the one Dana shared with them. */
+    private fun mayShare(target: String): Boolean {
+        val node = target.substringAfterLast('@', "")
+        return target.startsWith("session:") && node in setOf("server", "studio", "laptop")
+    }
+
+    private fun sharesOf(target: String): Pair<Int, JsonElement> {
+        if (!target.startsWith("session:")) return 400 to obj("error" to "bad_request", "message" to "ask with ?target=<tab>@<node>")
+        val may = mayShare(target)
+        val list = if (may) shares[target].orEmpty() else emptyList()
+        return 200 to obj("shares" to JsonArray(list), "may_share" to may)
+    }
+
+    /** As the control plane shares one: a person or a team, to read or to chat (the passkey was asked for first). */
+    private fun shareSession(body: JsonObject): Pair<Int, JsonElement> {
+        val target = body.str("target") ?: ""
+        val to = body.str("to")?.trim() ?: ""
+        if (!mayShare(target)) return 403 to obj("error" to "forbidden", "message" to "You may not share $target.")
+        val level = when (body.str("verb") ?: "read") {
+            "read" -> ShareLevel.READ
+            "chat" -> ShareLevel.CHAT
+            else -> return 400 to obj("error" to "bad_request", "message" to "verb: read or chat")
+        }
+        val team = to.removePrefix("team:").takeIf { to.startsWith("team:") }
+        if (team != null && team !in setOf("everyone", "qa")) return 400 to obj("error" to "bad_request", "message" to "There's no team called $team.")
+        if (team == null && PEOPLE.none { it.first == to }) return 400 to obj("error" to "bad_request", "message" to "Nobody here goes by $to.")
+        shareCount += 1
+        val made = share("sh_${shareCount}", target, to, level, until = body.str("until"))
+        shares.getOrPut(target) { mutableListOf() }.add(made)
+        return 200 to obj("share" to made)
+    }
+
+    private fun endShare(id: String): Pair<Int, JsonElement> {
+        for (list in shares.values) if (list.removeAll { it.str("id") == id }) return 200 to obj("ended" to true)
+        return 404 to obj("error" to "not_found", "message" to "No share $id.")
     }
 
     private fun usageTrend(): JsonElement {
@@ -606,15 +693,25 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             ),
         )
         sessions += review
+        val nodes = mutableListOf(
+            obj("name" to "server", "machine" to "server", "user" to "sam", "version" to "0.4.15", "online" to true),
+            obj("name" to "studio", "machine" to "studio", "user" to "sam", "version" to "0.4.13", "online" to true),
+            obj("name" to "laptop", "machine" to "laptop", "user" to "sam", "version" to "0.4.12", "online" to false),
+        )
+        // With `-demoExtras`, one on Dana's laptop that Dana shared with Sam: of the node, its name is all that's said.
+        if (options.extras) {
+            sessions += mutableMapOf(
+                "node" to JsonPrimitive("dana-laptop"), "sessionId" to JsonPrimitive("pairing-1"), "cwd" to JsonPrimitive("/home/dana/checkout"),
+                "title" to JsonPrimitive("pairing"),
+                "meta" to obj("harness" to "claude", "tab" to "pairing", "order" to 1, "status" to "idle", "running" to true, "statusChangedAt" to time(launched - 1500.seconds)),
+                "mark" to obj("unread" to false, "muted" to false),
+                "sharedBy" to JsonPrimitive("dana"),
+            )
+            nodes += obj("name" to "dana-laptop", "shared" to true)
+        }
         return obj(
             "etag" to "e$rev",
-            "nodes" to JsonArray(
-                listOf(
-                    obj("name" to "server", "machine" to "server", "user" to "sam", "version" to "0.4.15", "online" to true),
-                    obj("name" to "studio", "machine" to "studio", "user" to "sam", "version" to "0.4.13", "online" to true),
-                    obj("name" to "laptop", "machine" to "laptop", "user" to "sam", "version" to "0.4.12", "online" to false),
-                ),
-            ),
+            "nodes" to JsonArray(nodes),
             "sessions" to JsonArray(sessions.map { JsonObject(it) }),
             "view" to view, "viewRev" to viewRev,
         )
@@ -658,6 +755,33 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         private val APPROVER_FLEET = obj("id" to "t1", "name" to "Sam's fleet")
         private const val APPROVAL_LINE = "release@studio may call tool:1password/reveal/deploy@secrets"
         private const val PROPOSAL_LINE = "docs@server proposes new fleet instructions for everyone"
+        private const val SENSITIVE_LINE = "ci@studio wants to use browser@laptop"
+
+        /** A sensitive tool's request, as the control plane writes its detail: in Fleetlayer's words only. */
+        private const val SENSITIVE = "FROM FLEETLAYER: ci@studio asks to use_tool tool:browser@laptop, a sensitive tool, and isn't its owner's agent.\n\n" +
+            "⚠ browser@laptop acts as sam: their signed-in sites and files. Only give it to agents you'd trust with that.\n\n" +
+            "Approving lets it for 30 minutes, and its connections end then.\n"
+
+        /** What the agent wrote with that request: kept apart, as its own words. */
+        private const val SENSITIVE_WHY = "To check the invoice page still renders after today's change to how totals are rounded."
+
+        /** The people Sam may share a session with. */
+        private val PEOPLE = listOf("dana" to "Dana Reyes", "lee" to "Lee Chen", "priya" to "Priya Shah")
+
+        /** A session share as the control plane lists it. */
+        private fun share(id: String, target: String, to: String, level: ShareLevel, until: String?): JsonObject {
+            val team = to.removePrefix("team:").takeIf { to.startsWith("team:") }
+            val with = if (team != null) {
+                obj("team" to team)
+            } else {
+                obj("id" to "p-$to", "handle" to to, "name" to (PEOPLE.firstOrNull { it.first == to }?.second ?: ""))
+            }
+            return obj(
+                "id" to id, "to" to target, "with" to with, "by" to "person:sam", "at" to "2026-12-01T09:00:00Z", "until" to until,
+                "session" to target.removePrefix("session:").substringBefore('@').removeSuffix("-1") + "@" + target.substringAfterLast('@'),
+                "level" to level.raw, "agents" to false,
+            )
+        }
 
         /** A proposed change to the fleet's instructions, as the control plane writes its detail. */
         private val PROPOSAL = """

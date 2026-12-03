@@ -268,6 +268,75 @@ class SessionListsTest {
             names(arrange(sessions + session("pairing", on = "lee-box"), nodes, Grouping.MACHINE, SessionOrder.MANAGER)),
         )
         assertEquals(2, arrange(fleet.sessions, fleet.nodes, Grouping.NONE, SessionOrder.ALPHABETICAL).single().sessions.size)
+        // Who shared it (sc-9083): on the session itself, outside its `meta`.
+        assertEquals(listOf(null, "dana"), fleet.sessions.map { it.sharedBy })
+    }
+
+    /** `sharedBy` is read leniently: of the wrong shape or empty, the session still reads, without it. */
+    @Test
+    fun whoSharedASessionIsReadLeniently() {
+        fun by(value: String) = readJson("""{"node": "dana-mac", "sessionId": "b", "meta": {"tab": "review"}, "sharedBy": $value}""") { Session.fromJson(it) }.sharedBy
+        assertEquals("team:qa", by("\"team:qa\""))
+        assertNull(by("7"))
+        assertNull(by("null"))
+        assertNull(by("\"\""))
+        assertNull(by("{\"handle\": \"dana\"}"))
+        // Without a `meta`, as a session a node no longer runs.
+        assertEquals("dana", readJson("""{"node": "n", "sessionId": "s", "sharedBy": "dana"}""") { Session.fromJson(it) }.sharedBy)
+    }
+
+    /** A session's shares, whom it may go to, and what sharing did, as `/v1/shares` answers (sc-9064). */
+    @Test
+    fun sharesAreReadAsTheControlPlaneListsThem() {
+        val read = readJson(
+            """
+            {"shares": [
+               {"id": "sh_1", "to": "session:s1@laptop", "with": {"id": "p2", "handle": "lee", "name": "Lee Chen"}, "by": "person:sam",
+                "at": "2026-12-01T09:00:00Z", "until": "2026-12-07T09:41:00Z", "session": "planning@laptop", "level": "read", "agents": false},
+               {"id": "sh_2", "to": "session:s1@laptop", "with": {"team": "qa"}, "by": "person:sam", "until": null, "level": "chat"},
+               {"id": "sh_3", "with": {"id": "p9", "handle": null, "name": ""}, "level": "edit"},
+               {"to": "no id"}
+             ], "may_share": true}
+            """,
+        ) { SessionShares.fromJson(it) }
+        assertTrue(read.mayShare)
+        assertEquals(listOf("sh_1", "sh_2", "sh_3"), read.shares.map { it.id })
+        assertEquals(listOf("lee", "team qa", "someone who left"), read.shares.map { it.whom })
+        assertEquals(listOf(ShareLevel.READ, ShareLevel.CHAT, ShareLevel.READ), read.shares.map { it.level })
+        assertEquals(Instant.parse("2026-12-07T09:41:00Z"), read.shares[0].ends)
+        assertNull(read.shares[1].ends)
+        // A control plane that doesn't say: not theirs to share.
+        assertFalse(readJson("""{"shares": []}""") { SessionShares.fromJson(it) }.mayShare)
+
+        val people = readJson("""{"people": [{"handle": "dana", "name": "Dana Reyes"}, {"handle": "lee", "name": "lee"}, {"name": "no handle"}], "teams": ["everyone", 3, "qa"]}""") { SharePeople.fromJson(it) }
+        assertEquals(listOf("Dana Reyes (dana)", "lee"), people.people.map { it.label })
+        assertEquals(listOf("everyone", "qa"), people.teams)
+
+        val done = readJson("""{"share": {"id": "sh_4", "with": {"handle": "dana"}, "level": "chat"}}""") { Shared.fromJson(it) }
+        assertEquals("dana", assertIs<Shared.Done>(done).share.whom)
+        val pending = readJson("""{"pending": "ap_7", "reason": "an agent's share waits for its person"}""") { Shared.fromJson(it) }
+        assertEquals("an agent's share waits for its person", assertIs<Shared.Pending>(pending).reason)
+    }
+
+    /** The requests are the dashboard's: the session by ID, the level as a verb, and an end time in UTC to the second. */
+    @Test
+    fun shareRequestsNameTheSessionByItsID() {
+        val s = Session(node = "laptop", sessionId = "s1", tab = "planning")
+        assertEquals("session:s1@laptop", s.shareTarget)
+        assertEquals("https://f.example/v1/shares?target=session:s1@laptop", APIRequest.shares(s.shareTarget).url("https://f.example"))
+        assertEquals("https://f.example/v1/shares/people?to=session:s1@laptop", APIRequest.sharePeople(s.shareTarget).url("https://f.example"))
+        val until = ShareLength.DAY.until(Instant.parse("2026-12-01T17:41:00.250Z"))
+        val made = APIRequest.share(s.shareTarget, "team:qa", ShareLevel.CHAT, until)
+        assertEquals("POST", made.method)
+        assertEquals(
+            """{"target":"session:s1@laptop","to":"team:qa","until":"2026-12-02T17:41:00Z","verb":"chat"}""",
+            made.body?.decodeToString(),
+        )
+        assertEquals("""{"target":"session:s1@laptop","to":"lee","verb":"read"}""", APIRequest.share(s.shareTarget, "lee", ShareLevel.READ, null).body?.decodeToString())
+        assertNull(ShareLength.STOPPED.until(Instant.parse("2026-12-01T17:41:00Z")))
+        assertEquals("v1/shares/sh_1/end", APIRequest.endShare("sh_1")?.path)
+        // An ID that could be part of a path never goes into one.
+        assertNull(APIRequest.endShare("../approvals/ap_1"))
     }
 
     @Test

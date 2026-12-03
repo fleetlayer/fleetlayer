@@ -154,6 +154,11 @@ data class Session(
     val usageTier: Int? = null,
     /** Set while it's paused because usage ran low. */
     val pausedForUsage: UsagePause? = null,
+    /**
+     * Who shared it with the person, when it's on a node they can't see (sc-9065): a handle, or for an agent's share
+     * its node's owner (a handle or `team:<name>`).
+     */
+    val sharedBy: String? = null,
 ) {
     val hasPrompt: Boolean get() = prompt != null
 
@@ -240,6 +245,7 @@ data class Session(
             val mark = c.optional("mark") { SessionMark.fromJson(it) } ?: SessionMark()
             val usageTier = lenient { c.optional("usageTier") { it.asInt() } }
             val pausedForUsage = lenient { c.optional("pausedForUsage") { UsagePause.fromJson(it) } }
+            val sharedBy = lenient { c.optional("sharedBy") { it.asString() } }?.takeIf { it.isNotEmpty() }
             // A summary is a line of text, or an object holding one.
             val summaryValue = c["summary"]
             val summary = lenient { c.optional("summary") { it.asString() } }
@@ -250,7 +256,7 @@ data class Session(
             val m = c["meta"] as? JsonObject
                 ?: return Session(
                     node = node, sessionId = sessionId, title = title, cwd = cwd, running = !ended, summary = summary,
-                    mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage,
+                    mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage, sharedBy = sharedBy,
                 )
             return Session(
                 node = node,
@@ -270,6 +276,7 @@ data class Session(
                 capabilities = lenient { m.optional("capabilities") { Capabilities.fromJson(it) } },
                 usageTier = usageTier,
                 pausedForUsage = pausedForUsage,
+                sharedBy = sharedBy,
             )
         }
     }

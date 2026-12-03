@@ -119,6 +119,32 @@ class ApprovalsTests {
         assertFalse(detail.gone)
     }
 
+    /**
+     * A sensitive tool's request (sc-9076): the agent's own words come with the list's row and with the request fetched
+     * by its ID, apart from Fleetlayer's detail, and deciding it signs only what's signed without them.
+     */
+    @Test
+    fun theAgentsWordsComeApartFromFleetlayersAndAreNeverSigned() = runTest {
+        val signer = RecordingSigner()
+        val model = model(signer, server = DemoServer(options.copy(extras = true), backgroundScope))
+        model.approvals!!.setUp()
+        assertEquals(listOf("ap_1", "ap_2", "ap_3"), model.approvals?.pending?.map { it.id })
+        val row = model.approvals!!.pending.single { it.id == "ap_3" }
+        assertEquals("To check the invoice page still renders after today's change to how totals are rounded.", row.agentDetail)
+        val detail = detail(model, "ap_3")
+        detail.read()
+        val shown = assertNotNull(detail.shown)
+        assertEquals(row.agentDetail, shown.request.agentDetail)
+        assertTrue(shown.request.detailIsFleetlayers)
+        assertFalse(shown.request.detail!!.contains("invoice"), "Fleetlayer's words only in its detail")
+        signer.reasons.clear()
+        detail.decide(approve = true)
+        assertTrue(detail.gone)
+        assertFalse(signer.reasons.single().contains("invoice"), "the Face ID line is Fleetlayer's")
+        runCurrent()
+        assertEquals(listOf("ap_1", "ap_2"), model.approvals?.pending?.map { it.id })
+    }
+
     @Test
     fun anAnswerForAnotherRequestIsNeverShown() = runTest {
         val model = model(RecordingSigner(), wrap = { Swapping(it, asked = "ap_9", answer = "ap_1") })

@@ -742,7 +742,8 @@ fun SessionRow(session: Session, now: Instant, showsNode: Boolean, modifier: Mod
             }
             val line = session.summary ?: if (showsNode) null else session.cwd?.let { homeAsTilde(it, model.user(session)) }
             if (line != null) Txt(line, Measure.detail(compact), colours.secondary, maxLines = if (compact) 1 else 2)
-            if (showsNode) Txt(session.node, Type.caption, colours.tertiary, maxLines = 1)
+            val foot = listOfNotNull(session.node.takeIf { showsNode }, session.sharedBy?.let { "shared by $it" })
+            if (foot.isNotEmpty()) Txt(foot.joinToString(" · "), Type.caption, colours.tertiary, maxLines = 1)
             session.pausedForUsage?.let { pause ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Symbol(Symbols.pauseCircleFill, colours.orange, 13.dp)

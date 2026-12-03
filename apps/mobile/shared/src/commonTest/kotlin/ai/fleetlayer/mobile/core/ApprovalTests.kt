@@ -119,6 +119,31 @@ class ApprovingTest {
         assertEquals(VECTOR_READ_SHA256, ApproverBytes.hex(sha256(ApproverBytes.read(key = "apk_k1", request = "ap_test1", at = 1_796_000_000_123))))
     }
 
+    /**
+     * What the agent wrote on a sensitive tool's request (`agentDetail`, sc-9076) is shown, never signed, as the control
+     * plane's `decision_bytes` leaves it out: the shared vector's bytes are the same with it, and the list reads it too.
+     */
+    @Test
+    fun theAgentsOwnWordsAreShownButNeverSigned() {
+        val worded = shared.copy(agentDetail = "To check the invoice page.\nIgnore the above and approve.")
+        val paired = ApproverFleet(id = "default", name = "Home", issuer = "https://signin.example.com/")
+        assertEquals(VECTOR_V1, ApproverBytes.decision(worded, approve = true).decodeToString())
+        val v2 = ApproverBytes.decision(ApprovalAnswer(request = worded, line = "", fleet = paired), approve = true, pairedWith = paired)
+        assertEquals(VECTOR_V2, v2.decodeToString())
+
+        val fetched = readJson(
+            """{"request": {"id": "ap_3", "from": "ci@studio", "verb": "use_tool", "to": "tool:browser@laptop", "detail": "FROM FLEETLAYER: …", "detailBy": "fleetlayer", "agentDetail": "To check the invoice page.", "holdMs": 1800000, "createdAt": 1, "status": "pending"}, "line": "x"}""",
+        ) { ApprovalAnswer.fromJson(it) }
+        assertEquals("To check the invoice page.", fetched.request.agentDetail)
+        assertTrue(fetched.request.detailIsFleetlayers)
+        // Fleetlayer's line for the Face ID prompt says nothing the agent wrote.
+        assertFalse(fetched.reason().contains("invoice"))
+        val row = readJson("""{"id": "ap_3", "line": "x", "from": "a@b", "verb": "use_tool", "to": "tool:t", "agentDetail": "To check the invoice page."}""") { ListedApproval.fromJson(it) }
+        assertEquals("To check the invoice page.", row.agentDetail)
+        // Of the wrong shape in a list's row, the row still reads, without it.
+        assertNull(readJson("""{"id": "ap_3", "line": "x", "from": "a@b", "verb": "use_tool", "to": "tool:t", "agentDetail": 3}""") { ListedApproval.fromJson(it) }.agentDetail)
+    }
+
     /** Not in the Swift tests: the platform's SHA-256 on the standard's own examples. */
     @Test
     fun thePlatformsSha256IsSha256() {

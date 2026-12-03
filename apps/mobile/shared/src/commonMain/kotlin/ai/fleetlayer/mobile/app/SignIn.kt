@@ -31,6 +31,13 @@ interface SignIn {
     /** Shows a page of the sign-in service in the system's sheet (the passkey step for an approver key) until it's closed. */
     suspend fun open(page: String, callbackScheme: String)
 
+    /**
+     * Has the person use their passkey again at the sign-in service of the fleet at `fleet`, which tells the control
+     * plane, before something that needs a recent one (a chat share: the control plane refuses it without one). Only
+     * a [PasskeyAgain.Done] lets the app go on; the control plane still checks for itself.
+     */
+    suspend fun passkeyAgain(fleet: String): PasskeyAgain
+
     companion object {
         const val CLIENT = "mobile"
         const val SCHEME = "ai.fleetlayer.mobile"
@@ -54,6 +61,22 @@ interface SignIn {
     }
 }
 
+/** How asking for the person's passkey again went. */
+sealed class PasskeyAgain {
+    data object Done : PasskeyAgain()
+
+    /** They closed the sheet: nothing to say. */
+    data object Cancelled : PasskeyAgain()
+
+    /** It couldn't be asked for, in words for the screen. */
+    data class Unavailable(val text: String) : PasskeyAgain()
+
+    companion object {
+        /** Until part 2 of stage 4 brings the system's sign-in sheet, the app can't ask. */
+        val NOT_YET = Unavailable("This app can't ask for your passkey yet. Share to read, or share to chat from the dashboard.")
+    }
+}
+
 /**
  * The sign-in of the made-up fleet's launch, with no network: no control plane says where its sign-in service is, so
  * the screen asks for it, and no sign-in service answers.
@@ -67,6 +90,9 @@ class DemoSignIn : SignIn {
     }
 
     override suspend fun open(page: String, callbackScheme: String) {}
+
+    /** The made-up fleets have no sign-in service, and their control plane asks for no passkey. */
+    override suspend fun passkeyAgain(fleet: String): PasskeyAgain = PasskeyAgain.Done
 }
 
 /**

@@ -7,6 +7,7 @@ import ai.fleetlayer.mobile.core.optional
 import ai.fleetlayer.mobile.core.readJson
 import ai.fleetlayer.mobile.core.required
 import ai.fleetlayer.mobile.core.sha256
+import ai.fleetlayer.mobile.demo.DemoOptions
 import io.ktor.http.URLBuilder
 import io.ktor.http.Url
 import io.ktor.http.parseQueryString
@@ -127,6 +128,14 @@ class NetworkSignIn(
     }
 
     override suspend fun open(page: String, callbackScheme: String) = sheet.open(page, callbackScheme)
+
+    /**
+     * The made-up fleets (answered inside the app) ask for nothing. Any other fleet's sign-in service needs the
+     * system's sign-in sheet, which part 2 of stage 4 brings: until then this says it can't ask, and nothing that needs
+     * a recent passkey is sent.
+     */
+    override suspend fun passkeyAgain(fleet: String): PasskeyAgain =
+        if (fleet == DemoOptions.ADDRESS || fleet == DemoOptions.SECOND) PasskeyAgain.Done else PasskeyAgain.NOT_YET
 
     private class Discovery(val authorization: String, val token: String)
 
