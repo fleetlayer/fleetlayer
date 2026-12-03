@@ -41,6 +41,8 @@ pub struct Sync {
     classical: Mutex<HashMap<String, i64>>,
     /// Sources that sent this node secrets with the X25519 layer alone, and when.
     downgraded: Mutex<HashMap<String, i64>>,
+    /// Targets whose binding was missing or couldn't be fetched, and when to look again (an hour later).
+    anchor_wait: Mutex<HashMap<String, Instant>>,
 }
 
 /// What became of a version sent to a target.
@@ -341,10 +343,11 @@ async fn plan(
     anchor(node, out, results).await
 }
 
-/// Check each planned target's sealing keys once against its binding at this node's identity issuer (the sign-in
-/// service, never the control plane), if its pin isn't anchored yet: a binding with both keys anchors the pin, for
-/// good; bindings that all name other keys refuse the target; none, or a failed fetch, leaves the pin unanchored, tried
-/// again on the next seal. Nothing without an identity issuer.
+/// Check each planned target's sealing keys once against its binding in this node's tenant at its identity issuer
+/// (the sign-in service, never the control plane), if its pin isn't anchored yet. Fetched together, five seconds each
+/// and ten in all. Both keys matching anchors the pin, for good; either differing refuses the target, kept on the pin
+/// until a person removes it; no binding, or a fetch that fails, leaves the pin unanchored and waits an hour before
+/// looking again. Nothing without an identity issuer.
 async fn anchor(
     node: &Node,
     plans: Vec<(String, crate::pq::Plan)>,
@@ -356,25 +359,48 @@ async fn anchor(
     };
     let pins_path = state_dir(node).join("known-keys.json");
     let pins = read_map(&pins_path);
-    let mut decided: Vec<(String, (String, String), Anchoring)> = vec![];
-    for (t, p) in &plans {
-        let Plan::Nested { x25519, pq, .. } = p else { continue };
-        let Some(pin) = pins.get(t).and_then(Pin::from_value) else { continue };
-        if pin.anchored.is_some() {
-            continue;
-        }
-        match crate::openbao::verified_bindings(node, t).await {
-            Ok(bindings) => {
-                let a = crate::pq::anchoring(&pin, &bindings, &issuer, now_s());
-                decided.push((t.clone(), (x25519.clone(), pq.clone()), a));
+    let now = Instant::now();
+    let mut ask: Vec<(String, (String, String), Pin)> = vec![];
+    {
+        let wait = node.sync.anchor_wait.lock().await;
+        for (t, p) in &plans {
+            let Plan::Nested { x25519, pq, .. } = p else { continue };
+            let Some(pin) = pins.get(t).and_then(Pin::from_value) else { continue };
+            if pin.anchored.is_some() || wait.get(t).is_some_and(|until| *until > now) {
+                continue;
             }
-            Err(e) => {
-                tracing::info!(target = %t, "checking its sealing keys at the sign-in service: {e}; tried again next time")
-            }
+            ask.push((t.clone(), (x25519.clone(), pq.clone()), pin));
         }
     }
-    if decided.is_empty() {
+    if ask.is_empty() {
         return Ok(plans);
+    }
+    let fetches = ask.iter().map(|(t, _, _)| crate::openbao::verified_binding(node, t));
+    let fetched =
+        tokio::time::timeout(Duration::from_secs(10), futures::future::join_all(fetches)).await.unwrap_or_else(|_| {
+            ask.iter().map(|_| Err("checking at the sign-in service took too long".to_string())).collect()
+        });
+    let mut decided = vec![];
+    {
+        let mut wait = node.sync.anchor_wait.lock().await;
+        for ((t, keys, pin), got) in ask.into_iter().zip(fetched) {
+            match got {
+                Ok(binding) => {
+                    let a = crate::pq::anchoring(&pin, binding.as_ref(), &issuer, now_s());
+                    if a == Anchoring::None {
+                        tracing::info!(target = %t, "its sealing keys have no binding at the sign-in service (is it enrolled for workload identity?)");
+                        wait.insert(t.clone(), now + Duration::from_secs(3600));
+                    } else {
+                        wait.remove(&t);
+                    }
+                    decided.push((t, keys, a));
+                }
+                Err(e) => {
+                    tracing::info!(target = %t, "checking its sealing keys at the sign-in service: {e}; looked at again in an hour");
+                    wait.insert(t, now + Duration::from_secs(3600));
+                }
+            }
+        }
     }
     let _guard = node.sync.lock.lock().await;
     let mut pins = read_map(&pins_path);
@@ -386,13 +412,12 @@ async fn anchor(
                 crate::pq::mark_anchored(&mut pins, &t, (&x, &q), anchor);
             }
             Anchoring::Refuse(why) => {
-                tracing::error!(target = %t, "refusing to seal: {why}");
+                tracing::error!(target = %t, "refusing to seal, from now on: {why}");
+                crate::pq::mark_refused(&mut pins, &t, &why, now_s());
                 results.push(json!({"target": t, "ok": false, "error": format!("node {t}'s post-quantum key: {why}")}));
                 refused.push(t);
             }
-            Anchoring::None => {
-                tracing::info!(target = %t, "its sealing keys have no binding at the sign-in service (is it enrolled for workload identity?)");
-            }
+            Anchoring::None => {}
         }
     }
     write_map(&pins_path, &pins).map_err(RpcError::internal)?;
@@ -1002,15 +1027,25 @@ mod tests {
         assert!(control.kept.lock().unwrap().is_empty());
     }
 
-    /// A sign-in service in the test, serving `bindings` for any node.
-    async fn issuer_serving(bindings: Value) -> String {
-        let app = axum::Router::new().route(
-            "/workload/node_keys/{node}",
-            axum::routing::get(move || {
-                let b = bindings.clone();
-                async move { axum::Json(json!({"bindings": b})) }
-            }),
-        );
+    /// A sign-in service in the test: `whoami` says tenant "t", and it serves `binding` for node "b" in "t".
+    async fn issuer_serving(binding: Value) -> String {
+        let app = axum::Router::new()
+            .route(
+                "/workload/whoami",
+                axum::routing::post(|| async { axum::Json(json!({"tenant": "t", "node": "n"})) }),
+            )
+            .route(
+                "/workload/node_keys/{tenant}/{node}",
+                axum::routing::get(
+                    move |axum::extract::Path((tenant, node)): axum::extract::Path<(String, String)>| {
+                        let b = binding.clone();
+                        async move {
+                            let found = if tenant == "t" && node == "b" { b } else { Value::Null };
+                            axum::Json(json!({"binding": found}))
+                        }
+                    },
+                ),
+            );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(l, app).await });
@@ -1033,6 +1068,7 @@ mod tests {
         let b = Node::for_test(dirs[0].path());
         let kb = wl::NodeKey::load_or_create(&dirs[0].path().join("node-sign-key")).unwrap();
         let (body, sig) = kb.sign_binding(&wl::Binding {
+            tenant: "t".into(),
             node: "b".into(),
             kid: kb.fingerprint(),
             x25519: b.public_key.clone(),
@@ -1040,8 +1076,8 @@ mod tests {
             at: 100,
         });
         let issuer =
-            issuer_serving(json!([{"tenant": "t", "node": "b", "kid": kb.fingerprint(), "publicKey": kb.public(),
-            "binding": body, "signature": sig}]))
+            issuer_serving(json!({"tenant": "t", "node": "b", "kid": kb.fingerprint(), "publicKey": kb.public(),
+            "binding": body, "signature": sig}))
             .await;
         let targets = ["b".to_string()];
         let listed = |pq: &str| {
@@ -1070,6 +1106,10 @@ mod tests {
         let plans = plan(&c, &targets, &listed(&impostor), &mut results).await.unwrap();
         assert!(plans.is_empty());
         assert!(results[0]["error"].as_str().unwrap().contains("names other keys"), "{results:?}");
+        // The refusal is kept: refused at the next seal, before anything is fetched (an issuer down can't undo it).
+        let mut results = vec![];
+        assert!(plan(&c, &targets, &listed(&impostor), &mut results).await.unwrap().is_empty());
+        assert!(results[0]["error"].as_str().unwrap().contains("refused since"), "{results:?}");
 
         // The issuer down: nothing refused, the pin unanchored (tried again next time).
         let d = with_issuer(dirs[3].path(), Some("http://127.0.0.1:9".into()));

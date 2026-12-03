@@ -44,6 +44,16 @@ pub struct Pin {
     /// The sign-in service's word for these keys, checked once when they were pinned and never again (`Anchor`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchored: Option<Anchor>,
+    /// The sign-in service's binding named other keys: refused from then on, until a person removes the pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refused>,
+}
+
+/// Why a pin is refused, and since when.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Refused {
+    pub at: i64,
+    pub why: String,
 }
 
 /// A pin's keys checked against the node's binding at the sign-in service: signed with the workload key a person
@@ -70,31 +80,30 @@ pub enum Anchoring {
     None,
 }
 
-/// Decide from the verified bindings (binding, its key's fingerprint) whether `pin` gets anchored. A binding whose keys
-/// both match anchors it; bindings that all name other keys refuse it; none leaves it as it is.
+/// Decide from the target's binding in this node's tenant (binding, its key's fingerprint), if it has one, whether
+/// `pin` gets anchored: both keys match, anchored; either differs, refused; no binding, nothing.
 pub fn anchoring(
     pin: &Pin,
-    bindings: &[(fleetlayer_secrets::workload::Binding, String)],
+    binding: Option<&(fleetlayer_secrets::workload::Binding, String)>,
     issuer: &str,
     now: i64,
 ) -> Anchoring {
     let Some(pq) = &pin.pq else { return Anchoring::None };
-    if let Some((b, key)) =
-        bindings.iter().filter(|(b, _)| b.x25519 == pin.x25519 && &b.pq == pq).max_by_key(|(b, _)| b.at)
-    {
-        return Anchoring::Anchor(Anchor {
-            checked: now,
-            binding_at: b.at,
-            issuer: issuer.to_string(),
-            key: key.clone(),
-        });
-    }
-    if bindings.is_empty() {
-        Anchoring::None
+    let Some((b, key)) = binding else { return Anchoring::None };
+    if b.x25519 == pin.x25519 && &b.pq == pq {
+        Anchoring::Anchor(Anchor { checked: now, binding_at: b.at, issuer: issuer.to_string(), key: key.clone() })
     } else {
         Anchoring::Refuse(
             "the sign-in service's binding for it names other keys than the control plane lists: a swapped key?".into(),
         )
+    }
+}
+
+/// Record a refusal on `target`'s pin: it's refused from then on, until a person removes the pin.
+pub fn mark_refused(pins: &mut HashMap<String, Value>, target: &str, why: &str, now: i64) {
+    if let Some(mut pin) = pins.get(target).and_then(Pin::from_value) {
+        pin.refused = Some(Refused { at: now, why: why.to_string() });
+        pins.insert(target.to_string(), pin.to_value());
     }
 }
 
@@ -167,6 +176,14 @@ pub fn decide(
             Pin { x25519: offered.x25519.clone(), ..Default::default() }
         }
     };
+    if let Some(r) = &pin.refused {
+        return Err(format!(
+            "node {target}'s post-quantum key is refused since {}: {}; if that's wrong, remove its pin in {}",
+            jiff::Timestamp::from_second(r.at).map(|t| t.to_string()).unwrap_or_default(),
+            r.why,
+            pins_file.display()
+        ));
+    }
     if pin.x25519 != offered.x25519 {
         return Err(changed("key"));
     }
@@ -469,7 +486,7 @@ mod tests {
         assert_eq!(challenge_of(&plain).unwrap(), (raw.to_vec(), "src".to_string(), "tgt".to_string()));
         assert!(challenge_of(b"{}").is_err());
 
-        let pin = Pin { x25519: "x".into(), pq: Some(qr.clone()), pq_seen: Some(0), proven: None, anchored: None };
+        let pin = Pin { x25519: "x".into(), pq: Some(qr.clone()), pq_seen: Some(0), ..Default::default() };
         let pins = HashMap::from([("t".to_string(), pin.to_value())]);
         assert!(problems(&pins, &HashMap::new(), &HashMap::new(), UNPROVEN_SECS - 1).is_empty());
         assert_eq!(problems(&pins, &HashMap::new(), &HashMap::new(), UNPROVEN_SECS).len(), 1);
@@ -541,32 +558,34 @@ mod tests {
         }
     }
 
-    /// A binding with both keys anchors a pin; bindings that all name other keys refuse it; none leaves it.
+    /// The target's binding in this tenant anchors a pin when both keys match, refuses it when either differs, and
+    /// leaves it when there's none; a refusal is kept on the pin and refuses it from then on.
     #[test]
     fn bindings_anchor_or_refuse_a_pin() {
         use fleetlayer_secrets::workload::Binding;
         let pin = Pin { x25519: "age1x".into(), pq: Some("age1pq1y".into()), ..Default::default() };
         let b = |x: &str, q: &str, at: i64| {
-            (Binding { node: "t".into(), kid: "k".into(), x25519: x.into(), pq: q.into(), at }, "SHA256:k".to_string())
+            (
+                Binding { tenant: "t".into(), node: "t".into(), kid: "k".into(), x25519: x.into(), pq: q.into(), at },
+                "SHA256:k".to_string(),
+            )
         };
-        match anchoring(&pin, &[b("age1x", "age1pq1y", 7)], "https://signin", 9) {
+        match anchoring(&pin, Some(&b("age1x", "age1pq1y", 7)), "https://signin", 9) {
             Anchoring::Anchor(a) => assert_eq!((a.binding_at, a.key.as_str(), a.checked), (7, "SHA256:k", 9)),
             other => panic!("{other:?}"),
         }
+        assert!(matches!(anchoring(&pin, Some(&b("age1x", "age1pq1other", 7)), "i", 9), Anchoring::Refuse(_)), "pq");
         assert!(
-            matches!(anchoring(&pin, &[b("age1x", "age1pq1other", 7)], "i", 9), Anchoring::Refuse(_)),
-            "pq differs"
+            matches!(anchoring(&pin, Some(&b("age1other", "age1pq1y", 7)), "i", 9), Anchoring::Refuse(_)),
+            "x25519"
         );
-        assert!(
-            matches!(anchoring(&pin, &[b("age1other", "age1pq1y", 7)], "i", 9), Anchoring::Refuse(_)),
-            "x25519 differs"
-        );
-        assert_eq!(anchoring(&pin, &[], "i", 9), Anchoring::None);
-        // One matching binding among others anchors (a node pinned in two tenants, one re-keyed).
-        assert!(matches!(
-            anchoring(&pin, &[b("age1z", "age1pq1z", 9), b("age1x", "age1pq1y", 7)], "i", 9),
-            Anchoring::Anchor(_)
-        ));
+        assert_eq!(anchoring(&pin, None, "i", 9), Anchoring::None);
+        // A refusal is kept and refuses the pin from then on, whatever's offered.
+        let f = std::path::Path::new("/known-keys.json");
+        let mut refused = HashMap::from([("t".to_string(), pin.to_value())]);
+        mark_refused(&mut refused, "t", "a swapped key?", 5);
+        let offered = Offered { x25519: "age1x".into(), pq: Some("age1pq1y".into()), online: true };
+        assert!(decide(&mut refused, f, "t", &offered, true, 6).unwrap_err().contains("refused since"));
         // Marking: only on the keys checked, and never over an anchor already there.
         let mut pins = HashMap::from([("t".to_string(), pin.to_value())]);
         let a = Anchor { checked: 1, binding_at: 1, issuer: "i".into(), key: "k".into() };

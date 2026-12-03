@@ -129,6 +129,8 @@ pub struct Workload {
     nonces: Mutex<HashMap<String, HashMap<String, i64>>>,
     /// When the last signed enrolments came: overall, per source address, per node name (the rate limits).
     enrolments: Mutex<Windows>,
+    /// When the last sealing-key bindings came, overall and per source address.
+    bindings_posted: Mutex<Windows>,
     /// Approver devices' public keys, pinned when their person confirmed the fingerprints here (`/stepup/match`), by
     /// the key's ID: what an approval's device signature is checked with, never the control plane's copy.
     approvers: Mutex<BTreeMap<String, ApproverPin>>,
@@ -242,6 +244,7 @@ impl Workload {
             enrolling: Mutex::new(HashMap::new()),
             nonces: Mutex::new(HashMap::new()),
             enrolments: Mutex::new(Default::default()),
+            bindings_posted: Mutex::new(Default::default()),
         })
     }
 
@@ -388,8 +391,11 @@ impl Workload {
 
     /// Keep a node's binding of its sealing keys: signed by a key pinned here for that node, and newer than the one
     /// kept (an older or equal one is refused, so a replay can't roll it back).
-    pub async fn keep_binding(&self, body: &str, signature: &str) -> Result<(), (StatusCode, String)> {
+    pub async fn keep_binding(&self, body: &str, signature: &str, now: i64) -> Result<(), (StatusCode, String)> {
         let b = wl::read_binding(body).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        if b.at > now + 300 {
+            return Err((StatusCode::BAD_REQUEST, "the binding is dated in the future: check the node's clock".into()));
+        }
         let mut pins = self.pins.lock().await;
         let pin = pins.keys.get(&b.kid).cloned().ok_or((
             StatusCode::NOT_FOUND,
@@ -397,8 +403,8 @@ impl Workload {
         ))?;
         let public = wl::public_key(&pin.public_key).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let b = wl::verify_binding(body, signature, &public).map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
-        if b.node != pin.node {
-            return Err((StatusCode::BAD_REQUEST, "the binding names another node than the key's".into()));
+        if b.node != pin.node || b.tenant != pin.tenant {
+            return Err((StatusCode::BAD_REQUEST, "the binding names another node or tenant than the key's".into()));
         }
         if !b.x25519.starts_with("age1") || !b.pq.starts_with("age1pq1") || b.pq.len() > 4096 || b.x25519.len() > 128 {
             return Err((StatusCode::BAD_REQUEST, "the binding's keys aren't age recipients".into()));
@@ -414,18 +420,14 @@ impl Workload {
         Ok(())
     }
 
-    /// The bindings of every key pinned here for `node` (one per tenant it's pinned in), with that key.
-    pub async fn bindings_for(&self, node: &str) -> Vec<serde_json::Value> {
+    /// The binding of the key pinned here for `node` in `tenant` (one key per node name in a tenant), with that key.
+    pub async fn binding_for(&self, tenant: &str, node: &str) -> Option<serde_json::Value> {
         let pins = self.pins.lock().await;
-        pins.keys
-            .iter()
-            .filter(|(_, p)| p.node == node)
-            .filter_map(|(kid, p)| {
-                let b = pins.bindings.get(kid)?;
-                Some(serde_json::json!({"tenant": p.tenant, "node": p.node, "kid": kid, "publicKey": p.public_key,
-                    "binding": b.binding, "signature": b.signature}))
-            })
-            .collect()
+        pins.keys.iter().filter(|(_, p)| p.node == node && p.tenant == tenant).find_map(|(kid, p)| {
+            let b = pins.bindings.get(kid)?;
+            Some(serde_json::json!({"tenant": p.tenant, "node": p.node, "kid": kid, "publicKey": p.public_key,
+                "binding": b.binding, "signature": b.signature}))
+        })
     }
 }
 
@@ -438,22 +440,63 @@ pub struct BindingForm {
 
 /// `POST /workload/node_keys` (form `binding`, `signature`): a node's binding of its sealing keys, signed with its
 /// pinned workload key; kept, the newest per key.
-pub async fn post_node_keys(State(app): State<Arc<App>>, Form(f): Form<BindingForm>) -> Response {
+pub async fn post_node_keys(
+    State(app): State<Arc<App>>,
+    peer: Peer,
+    headers: HeaderMap,
+    Form(f): Form<BindingForm>,
+) -> Response {
     let Some(w) = &app.workload else { return off() };
-    match w.keep_binding(&f.binding, &f.signature).await {
+    let now = now_ms();
+    let from = source(&headers, peer.0, w.trusted_proxies);
+    if !w.bindings_posted.lock().await.allow(now, &[(from, 10)], 120) {
+        return bad(StatusCode::TOO_MANY_REQUESTS, "too many bindings sent: try again in a minute");
+    }
+    match w.keep_binding(&f.binding, &f.signature, now / 1000).await {
         Ok(()) => Json(serde_json::json!({"kept": true})).into_response(),
         Err((status, e)) => bad(status, e),
     }
 }
 
-/// `GET /workload/node_keys/<node>`: the node's sealing-key bindings, each with the workload key a person confirmed
-/// here, for sources to check once when they pin the node's sealing keys (never through the control plane).
-pub async fn get_node_keys(State(app): State<Arc<App>>, Path(node): Path<String>) -> Response {
+/// `GET /workload/node_keys/<tenant>/<node>`: the node's sealing-key binding in that tenant, with the workload key a
+/// person confirmed here, for sources in the same tenant to check once when they pin its sealing keys (never through the
+/// control plane): `{binding: {…} | null}`.
+pub async fn get_node_keys(State(app): State<Arc<App>>, Path((tenant, node)): Path<(String, String)>) -> Response {
     let Some(w) = &app.workload else { return off() };
-    if !valid_node(&node) {
-        return bad(StatusCode::BAD_REQUEST, "not a node's name");
+    if !valid_node(&node) || tenant.is_empty() || tenant.len() > 64 {
+        return bad(StatusCode::BAD_REQUEST, "not a tenant ID and a node's name");
     }
-    Json(serde_json::json!({"bindings": w.bindings_for(&node).await})).into_response()
+    Json(serde_json::json!({"binding": w.binding_for(&tenant, &node).await})).into_response()
+}
+
+/// `POST /workload/whoami` (form `request`, `signature`, purpose `whoami`): which tenant and node this node's workload
+/// key is pinned for here, so it can sign its bindings for that tenant and look other nodes' up in it, never taking
+/// the control plane's word for its tenant.
+pub async fn whoami(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    let now = now_ms();
+    let req = match wl::read(&f.request) {
+        Ok(r) if r.purpose == "whoami" => r,
+        Ok(_) => return bad(StatusCode::BAD_REQUEST, "not a whoami request"),
+        Err(e) => return bad(StatusCode::BAD_REQUEST, e),
+    };
+    let Some(pin) = w.pins.lock().await.keys.get(&req.kid).cloned() else {
+        return bad(StatusCode::NOT_FOUND, "this node's key isn't confirmed here");
+    };
+    let raw = match wl::public_key(&pin.public_key) {
+        Ok(k) => k,
+        Err(e) => return bad(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if let Err(e) = wl::verify(&f.request, &f.signature, &raw, now / 1000) {
+        return bad(StatusCode::UNAUTHORIZED, e);
+    }
+    if req.node != pin.node {
+        return bad(StatusCode::UNAUTHORIZED, "this key was confirmed for another node");
+    }
+    if !w.fresh_nonce(&req.kid, &req.nonce, now).await {
+        return bad(StatusCode::UNAUTHORIZED, "this request was used already");
+    }
+    Json(serde_json::json!({"tenant": pin.tenant, "node": pin.node})).into_response()
 }
 
 /// Where a request came from, for the per-address limit: the address the trusted proxy appended to
@@ -774,6 +817,13 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
     };
     {
         let mut pins = w.pins.lock().await;
+        // One tenant per key: a key pinned in another tenant isn't confirmed into this one over it.
+        if pins.keys.get(&e.kid).is_some_and(|p| p.tenant != m.tenant) {
+            return bad(
+                StatusCode::CONFLICT,
+                "this key is confirmed for a node in another tenant: give this node its own key",
+            );
+        }
         // One key per node name in a tenant: the old one stops working.
         pins.keys.retain(|_, p| !(p.node == e.node && p.tenant == m.tenant));
         pins.keys.insert(

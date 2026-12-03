@@ -2998,11 +2998,11 @@ async fn passkey_changes_hold_against_the_reviews_cases() {
     assert!(seen.lock().unwrap().events.iter().any(|e| e.starts_with("passkey_renamed")));
 }
 
-/// A node's sealing-key binding (sc-9054) is kept only when signed by a key pinned here for that node, the newest wins
-/// (an older one can't roll it back), and it's served by the node's name with the pinned key, over HTTP as sources
-/// fetch it.
+/// A node's sealing-key binding (sc-9054) is kept only when signed by a key pinned here for that node in that tenant,
+/// not dated ahead, the newest wins (an older one can't roll it back), and it's served only for its own tenant and
+/// node, with the pinned key, over HTTP as sources fetch it. `whoami` tells a node its tenant, from its pin.
 #[tokio::test]
-async fn a_nodes_sealing_key_binding_is_kept_and_served_beside_its_pinned_key() {
+async fn a_nodes_sealing_key_binding_is_kept_and_served_for_its_tenant() {
     use fleetlayer_secrets::workload as wl;
     let dir = tempfile::tempdir().unwrap();
     let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
@@ -3011,8 +3011,10 @@ async fn a_nodes_sealing_key_binding_is_kept_and_served_beside_its_pinned_key() 
     let w = app.workload.as_ref().unwrap();
     let key = wl::NodeKey::load_or_create(&dir.path().join("node-sign-key")).unwrap();
     let stranger = wl::NodeKey::load_or_create(&dir.path().join("other-key")).unwrap();
-    let binding = |k: &wl::NodeKey, node: &str, pq: &str, at: i64| {
+    let now = 1_800_000_000;
+    let binding = |k: &wl::NodeKey, tenant: &str, node: &str, pq: &str, at: i64| {
         k.sign_binding(&wl::Binding {
+            tenant: tenant.into(),
             node: node.into(),
             kid: k.fingerprint(),
             x25519: "age1x".into(),
@@ -3021,8 +3023,8 @@ async fn a_nodes_sealing_key_binding_is_kept_and_served_beside_its_pinned_key() 
         })
     };
     // Not pinned yet: refused.
-    let (b, s) = binding(&key, "agents", "age1pq1a", 10);
-    assert_eq!(w.keep_binding(&b, &s).await.unwrap_err().0, StatusCode::NOT_FOUND);
+    let (b, s) = binding(&key, "t_acme", "agents", "age1pq1a", now);
+    assert_eq!(w.keep_binding(&b, &s, now).await.unwrap_err().0, StatusCode::NOT_FOUND);
     let pin = crate::workload::Pinned {
         node: "agents".into(),
         public_key: key.public(),
@@ -3032,29 +3034,78 @@ async fn a_nodes_sealing_key_binding_is_kept_and_served_beside_its_pinned_key() 
         enrolment: "e1".into(),
     };
     w.pin_for_test(&key.fingerprint(), pin).await;
-    w.keep_binding(&b, &s).await.unwrap();
-    // Another node's name, a key that isn't pinned, an older or equal binding: refused.
-    let (b2, s2) = binding(&key, "other", "age1pq1b", 11);
-    assert_eq!(w.keep_binding(&b2, &s2).await.unwrap_err().0, StatusCode::BAD_REQUEST);
-    let (b3, s3) = binding(&stranger, "agents", "age1pq1b", 12);
-    assert_eq!(w.keep_binding(&b3, &s3).await.unwrap_err().0, StatusCode::NOT_FOUND);
-    let (b4, s4) = binding(&key, "agents", "age1pq1old", 10);
-    assert_eq!(w.keep_binding(&b4, &s4).await.unwrap_err().0, StatusCode::CONFLICT);
-    // A signature over another binding doesn't pass.
-    assert_eq!(w.keep_binding(&b2, &s).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
-    // A newer one replaces it.
-    let (b5, s5) = binding(&key, "agents", "age1pq1new", 20);
-    w.keep_binding(&b5, &s5).await.unwrap();
-    // Served by name, with the pinned key, over HTTP; it checks out with that key.
-    let r = call(&app, "GET", "/workload/node_keys/agents", None, None, "").await;
+    w.keep_binding(&b, &s, now).await.unwrap();
+    // Another tenant or node, a key that isn't pinned, an older or equal binding, one dated ahead: refused.
+    let (b2, s2) = binding(&key, "t_other", "agents", "age1pq1b", now + 1);
+    assert_eq!(w.keep_binding(&b2, &s2, now).await.unwrap_err().0, StatusCode::BAD_REQUEST, "another tenant");
+    let (b2, s2) = binding(&key, "t_acme", "other", "age1pq1b", now + 1);
+    assert_eq!(w.keep_binding(&b2, &s2, now).await.unwrap_err().0, StatusCode::BAD_REQUEST, "another node");
+    let (b3, s3) = binding(&stranger, "t_acme", "agents", "age1pq1b", now + 1);
+    assert_eq!(w.keep_binding(&b3, &s3, now).await.unwrap_err().0, StatusCode::NOT_FOUND);
+    let (b4, s4) = binding(&key, "t_acme", "agents", "age1pq1old", now);
+    assert_eq!(w.keep_binding(&b4, &s4, now).await.unwrap_err().0, StatusCode::CONFLICT);
+    let (b6, s6) = binding(&key, "t_acme", "agents", "age1pq1late", now + 3600);
+    assert_eq!(w.keep_binding(&b6, &s6, now).await.unwrap_err().0, StatusCode::BAD_REQUEST, "dated ahead");
+    assert_eq!(w.keep_binding(&b2, &s, now).await.unwrap_err().0, StatusCode::UNAUTHORIZED, "another's signature");
+    let (b5, s5) = binding(&key, "t_acme", "agents", "age1pq1new", now + 20);
+    w.keep_binding(&b5, &s5, now).await.unwrap();
+    // Served for its tenant and node only, with the pinned key; it checks out with that key.
+    let r = call(&app, "GET", "/workload/node_keys/t_acme/agents", None, None, "").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let v: serde_json::Value = serde_json::from_str(&r.text).unwrap();
-    let got = &v["bindings"][0];
+    let got = &v["binding"];
     assert_eq!(got["publicKey"], key.public().as_str());
     let raw = wl::public_key(got["publicKey"].as_str().unwrap()).unwrap();
     let checked =
         wl::verify_binding(got["binding"].as_str().unwrap(), got["signature"].as_str().unwrap(), &raw).unwrap();
-    assert_eq!(checked.pq, "age1pq1new");
-    let none = call(&app, "GET", "/workload/node_keys/nobody", None, None, "").await;
-    assert_eq!(none.text.trim(), r#"{"bindings":[]}"#);
+    assert_eq!((checked.pq.as_str(), checked.tenant.as_str()), ("age1pq1new", "t_acme"));
+    for other in ["/workload/node_keys/t_other/agents", "/workload/node_keys/t_acme/nobody"] {
+        let r = call(&app, "GET", other, None, None, "").await;
+        assert_eq!(r.text.trim(), r#"{"binding":null}"#, "{other}");
+    }
+    // whoami: the tenant and node the key is pinned for, from a fresh signed request; another key gets nothing.
+    let ask = |k: &wl::NodeKey, node: &str| {
+        k.sign(&wl::Request {
+            purpose: "whoami".into(),
+            node: node.into(),
+            kid: k.fingerprint(),
+            aud: String::new(),
+            iat: jiff::Timestamp::now().as_second(),
+            nonce: wl::nonce(),
+            public_key: None,
+            approval: None,
+        })
+    };
+    let form = |(b, s): (String, String)| format!("request={b}&signature={s}");
+    let r = call(
+        &app,
+        "POST",
+        "/workload/whoami",
+        None,
+        Some(Body::from(form(ask(&key, "agents")))),
+        "application/x-www-form-urlencoded",
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(r.text.contains("\"tenant\":\"t_acme\""), "{}", r.text);
+    let r = call(
+        &app,
+        "POST",
+        "/workload/whoami",
+        None,
+        Some(Body::from(form(ask(&stranger, "agents")))),
+        "application/x-www-form-urlencoded",
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = call(
+        &app,
+        "POST",
+        "/workload/whoami",
+        None,
+        Some(Body::from(form(ask(&key, "someone")))),
+        "application/x-www-form-urlencoded",
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }
