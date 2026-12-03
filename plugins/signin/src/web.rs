@@ -1057,7 +1057,7 @@ async fn token(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): Form<To
     let mut extra = serde_json::Map::new();
     if app.client(&client).is_some_and(|c| c.device) {
         let label = device_label(f.device_label.as_deref());
-        match app.control.device(&m.tenant, &person.id, &label).await {
+        match app.control.device(&m.tenant, &person.id, &label, &code.sid).await {
             Ok((id, token)) => {
                 // Its approver key, which the person's passkey on the page with its fingerprints confirmed: enrolled
                 // now. If that fails the device is still added, and the app enrols its key the usual way.

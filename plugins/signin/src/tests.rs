@@ -74,6 +74,7 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                             return Json(json!({}));
                         }
                         s.lock().unwrap().events.push(format!("device {person} {tenant} {label}"));
+                        s.lock().unwrap().events.push(format!("device_sid {}", b["sid"].as_str().unwrap_or("-")));
                         Json(json!({"id": "dev_1", "token": "fld_for-the-phone"}))
                     }
                 }
@@ -726,6 +727,16 @@ async fn a_device_signing_in_with_its_approver_keys_is_enrolled_by_that_one_pass
     assert_eq!(resp.status(), StatusCode::OK);
     let t: Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
     assert_eq!(t["fleetlayer_device_token"], "fld_for-the-phone");
+    // sc-9087: the device is registered with the session that said yes, the one its ID token names.
+    let claims: Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(t["id_token"].as_str().unwrap().split('.').nth(1).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let sid = claims["sid"].as_str().unwrap().to_string();
+    assert_eq!(sid.len(), 32);
+    assert!(seen.lock().unwrap().events.contains(&format!("device_sid {sid}")), "{:?}", seen.lock().unwrap().events);
     assert_eq!(t["fleetlayer_approver"]["id"], "apk_9", "{t}");
     assert_eq!(t["fleetlayer_approver"]["request"], "ap_enrol");
     assert_eq!(t["fleetlayer_approver"]["active"], true);

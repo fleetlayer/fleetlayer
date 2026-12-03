@@ -39,6 +39,7 @@ Most releases need only the installer or a node's own update. These need more, o
   each passkey use (`POST /v1/signin/passkey`), true for a passkey an invite added that the operator hasn't approved,
   so the control plane doesn't count it for chat shares or changes to people and teams. Each report also names the
   sign-in session (`sid`, as in its ID tokens) and the passkey, so freshness belongs to the session that used it.
+  A device the sign-in service adds (`POST /v1/signin/device`) carries the `sid` of the session that approved it.
 - **Share a session from the dashboard** (sc-9063). A session's page has a **Share** button for the sessions you may
   share: a person or a team, Read or Chat, their agents too (Read only), how long, and why; and the list of its
   current shares, each with **Stop sharing**. It shares as you, through the control plane, and shows a refusal as

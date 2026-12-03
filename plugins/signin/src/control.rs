@@ -242,8 +242,10 @@ impl Control {
     /// for changes to people that need a recent one.
     /// Add a device for someone who has just signed in: its ID and its token, which acts as them at the control
     /// plane and is passed on to the device once.
-    pub async fn device(&self, tenant: &str, person: &str, label: &str) -> anyhow::Result<(String, String)> {
-        let body = json!({"tenant": tenant, "person": person, "label": label});
+    /// `sid`: the browser's sign-in session that said yes with its passkey (as its ID tokens' `sid` claim): the control
+    /// plane keeps it on the device, so the device's passkey freshness is that session's (sc-9087).
+    pub async fn device(&self, tenant: &str, person: &str, label: &str, sid: &str) -> anyhow::Result<(String, String)> {
+        let body = json!({"tenant": tenant, "person": person, "label": label, "sid": sid});
         let v = self.post("/v1/signin/device", body).await?.ok_or_else(|| {
             anyhow::anyhow!("this control plane doesn't add devices (it's older than the sign-in service)")
         })?;
