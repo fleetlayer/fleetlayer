@@ -222,7 +222,23 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
         )
         .route(
             "/v1/signin/enrol_confirm",
-            post(|Json(b): Json<Value>| async move { Json(json!({"approval": b["approval"], "matches": b["matches"]})) }),
+            post(|Json(b): Json<Value>| async move {
+                // A person's first key: active once it matches.
+                let enrolled = (b["matches"] == true).then_some("apk_9");
+                Json(json!({"approval": b["approval"], "matches": b["matches"], "enrolled": enrolled}))
+            }),
+        )
+        // A device enrolling its approver key with the token it was just given (as the sign-in service does for it).
+        .route(
+            "/v1/approver_keys",
+            post(|headers: axum::http::HeaderMap, Json(b): Json<Value>| async move {
+                let device = headers.get("authorization").and_then(|v| v.to_str().ok()) == Some("Bearer fld_for-the-phone");
+                if !device || b["signKey"] != ENROL_KEYS[0].0 || b["readKey"] != ENROL_KEYS[0].1 {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({})));
+                }
+                (StatusCode::OK, Json(json!({"id": "apk_9", "request": "ap_enrol",
+                    "fleet": {"id": "t_acme", "name": "Acme", "issuer": "https://signin.example"}})))
+            }),
         )
         .route(
             "/v1/signin/stepup",
@@ -568,6 +584,89 @@ async fn an_invite_a_passkey_and_a_token_for_a_service_the_policy_allows() {
     assert!(events.contains(&"passkey_added -".to_string()), "{events:?}");
     assert!(events.contains(&"signed_in service:hub".to_string()), "{events:?}");
     assert!(events.contains(&"refused service:vault".to_string()), "{events:?}");
+}
+
+/// An app that sends its approver keys with its sign-in: the page shows their fingerprints, worked out here, beside
+/// "They match: …" and "They don't match", and that one passkey adds the device and enrols its key, so the token
+/// response carries the key, active, with no step-up page after.
+#[tokio::test]
+async fn a_device_signing_in_with_its_approver_keys_is_enrolled_by_that_one_passkey() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path(), &control);
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    Arc::get_mut(&mut a).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
+    let mut key = SoftPasskey::new(true);
+    let cookie = register(&a, &mut key).await;
+    let (verifier, challenge) = pkce();
+    let enc = |k: &str| form_urlencoded::byte_serialize(k.as_bytes()).collect::<String>();
+    let base = authorize_uri("hub", &challenge)
+        .replace("client_id=hub", "client_id=phone")
+        .replace("https%3A%2F%2Fhub.example.com%2Fcb", "ai.fleetlayer.app%3A%2Fsignin");
+    let uri = format!(
+        "{base}&fleetlayer_approver_sign={}&fleetlayer_approver_read={}",
+        enc(ENROL_KEYS[0].0),
+        enc(ENROL_KEYS[0].1)
+    );
+    let print = |k: &str| {
+        fleetlayer_secrets::workload::approver_fingerprint(
+            &base64::engine::general_purpose::STANDARD.decode(k).unwrap(),
+        )
+    };
+    let r = call(&a, "GET", &uri, Some(&cookie), None, "").await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.location);
+    assert!(r.text.contains(&print(ENROL_KEYS[0].0)) && r.text.contains(&print(ENROL_KEYS[0].1)), "{}", r.text);
+    assert!(r.text.contains("They match: add this device with your passkey"), "{}", r.text);
+    assert!(r.text.contains("ai.fleetlayer.app:/signin?error=access_denied"), "They don't match: {}", r.text);
+
+    // Only one key, a key that isn't one, or keys for a service that isn't an app on a device: refused.
+    for bad in [
+        format!("{base}&fleetlayer_approver_sign={}", enc(ENROL_KEYS[0].0)),
+        format!("{base}&fleetlayer_approver_sign=AAAA&fleetlayer_approver_read={}", enc(ENROL_KEYS[0].1)),
+        format!(
+            "{}&fleetlayer_approver_sign={}&fleetlayer_approver_read={}",
+            authorize_uri("hub", &challenge),
+            enc(ENROL_KEYS[0].0),
+            enc(ENROL_KEYS[0].1)
+        ),
+    ] {
+        let r = call(&a, "GET", &bad, Some(&cookie), None, "").await;
+        assert!(r.location.as_deref().is_some_and(|l| l.contains("error=invalid_request")), "{bad}: {:?}", r.location);
+    }
+
+    // The page's one passkey, then the code, then the token: the device and its key, enrolled and pinned.
+    let made_up = format!("{uri}&fleetlayer_confirm={}", "0".repeat(64));
+    let tapped = passkey_for(&a, &mut key, Some(&cookie), &made_up, true).await;
+    assert_eq!(tapped.status, StatusCode::OK, "{}", tapped.text);
+    let uri_yes = tapped.body["redirect"].as_str().unwrap().to_string();
+    let r = call(&a, "GET", &uri_yes, Some(&cookie), None, "").await;
+    let location = r.location.clone().expect("a redirect to the app");
+    // Other keys than the page showed are asked about again.
+    let swapped = uri_yes.replace(&enc(ENROL_KEYS[0].0), &enc(ENROL_KEYS[1].0));
+    let r = call(&a, "GET", &swapped, Some(&cookie), None, "").await;
+    assert!(r.location.is_none() && r.text.contains(&print(ENROL_KEYS[1].0)), "{:?}", r.location);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/token")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!(
+            "grant_type=authorization_code&client_id=phone&code={}&redirect_uri=ai.fleetlayer.app%3A%2Fsignin&code_verifier={verifier}&device_label=Sam%27s+Mac",
+            code_of(&location)
+        )))
+        .unwrap();
+    let resp = web::router(a.clone()).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let t: Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(t["fleetlayer_device_token"], "fld_for-the-phone");
+    assert_eq!(t["fleetlayer_approver"]["id"], "apk_9", "{t}");
+    assert_eq!(t["fleetlayer_approver"]["request"], "ap_enrol");
+    assert_eq!(t["fleetlayer_approver"]["active"], true);
+    assert_eq!(t["fleetlayer_approver"]["fleet"]["id"], "t_acme");
+    let events = seen.lock().unwrap().events.clone();
+    assert!(events.iter().any(|e| e == "stepup_call \"t_acme\" \"p_a\" \"ap_enrol\""), "{events:?}");
+    let w = a.workload.as_ref().unwrap();
+    assert!(w.can_pin_approver("apk_9", "t_acme", ENROL_KEYS[1].0).await.is_err(), "pinned to the key shown");
 }
 
 #[tokio::test]

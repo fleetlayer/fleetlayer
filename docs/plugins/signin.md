@@ -263,6 +263,16 @@ clients:
   lasts, so an agent driving their browser can't add a device on the back of a recent sign-in.
 - The app may send `device_label` with its token request (`Sam's iPhone`): what the person sees the device listed
   as. Without one it is `Phone`.
+- An app that approves requests (Fleetlayer Approve on a Mac) may send its approver keys with the sign-in:
+  `fleetlayer_approver_sign` and `fleetlayer_approver_read` on `/authorize`, each base64 of a P-256 public key. The
+  page then shows their two fingerprints, worked out here from the keys, with "They match: add this device with your
+  passkey" and "They don't match" (back to the app with `error=access_denied`). That one passkey is also the person's
+  step-up and "they match" for the key: when the app trades its code, the device is added, enrols the key with its
+  new token, and the key is confirmed and pinned here. The token response carries `fleetlayer_approver: {id,
+  request, fleet, active, waiting}` (`waiting: "vouch"` while another of the person's devices must say yes). Keys
+  that aren't both there and both keys, or that a service other than a device sends, are refused with
+  `invalid_request`. If enrolling fails, the device is still added and the app enrols its key the usual way
+  ([Approvals](../approvals.md)).
 - Who may sign in from it is the policy's `sign_in` on `service:phone`, as for any service. A device is added only
   for the control plane's own tenant: signing in for another one is refused before any code.
 - A label longer than 60 characters is cut. If the control plane can't be reached when the app trades its code, the

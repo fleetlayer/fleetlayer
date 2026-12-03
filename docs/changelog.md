@@ -37,7 +37,9 @@ Most releases need only the installer or a node's own update. These need more, o
   device's two fingerprints with one button, "They match: confirm with passkey"; the separate "These match" page
   after the passkey is gone, and "They don't match" sits beside it, needing no passkey. A person's first device no
   longer waits ten minutes before it approves: it's announced on the `access` channel (`access.approver`) at once.
-  The Mac's Fleetlayer Approve no longer crashes when its sign-in comes back, and both apps open the step-up page with
+  Setting up the Mac's Fleetlayer Approve is one passkey in all: the sign-in page shows its fingerprints, and the
+  passkey that adds the Mac enrols its key (`fleetlayer_approver_sign` and `_read` on `/authorize`). The Mac's
+  Fleetlayer Approve no longer crashes when its sign-in comes back, and both apps open the step-up page with
   the fleet's ID (`tenant`), which it needs, and wait for the system's local network prompt instead of failing at
   once. The iPhone app's Settings › Fleets disconnects a fleet with a swipe.
 - **Security events on their own channel** (sc-8997, the start of email): the sign-in service's sign-ins, sign-outs,

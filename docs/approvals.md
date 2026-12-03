@@ -88,10 +88,11 @@ your passkey, Touch ID and Face ID:
 ### Setting it up on a Mac
 
 1. Install the Fleetlayer Approve app (it ships with Fleetlayer's macOS release) in `/Applications`.
-2. Open it and click **Set up**. It signs in through your sign-in page, the same way the phone app does, and becomes
-   a device of yours. Then it makes its keys and shows their two fingerprints. Your sign-in page opens on the
-   enrolment request. Check the page shows the same two fingerprints as the app, then click **They match: confirm with
-   passkey**. Nothing else can enrol it: not an agent, not a terminal command, not the admin token.
+2. Open it and click **Set up**. It makes its keys, shows their two fingerprints, and opens your sign-in page, which
+   shows the same two beside **They match: add this device with your passkey**. Check they match, and use your
+   passkey: that one passkey makes the Mac a device of yours and enrols its key. Nothing else can enrol it: not an
+   agent, not a terminal command, not the admin token. (A Mac that's a device already, setting up again, opens the
+   enrolment's own page instead, with the same fingerprints and one passkey.)
 
    The sign-in service needs the app as a client, as it does the phone app ([An app on a person's own device](plugins/signin.md#an-app-on-a-persons-own-device)):
    ```yaml

@@ -288,6 +288,28 @@ impl Control {
 
     /// Tell the control plane `person` just passed a fresh passkey check for `approval`. `Err` carries the control
     /// plane's own reason when it refuses (not an admin, not pending...).
+    /// Enrol an approver key as the person's device, with the device token the control plane just gave it
+    /// (`POST /v1/approver_keys`, as the device itself would): `{id, request, fleet, …}`.
+    pub async fn enrol_as_device(
+        &self,
+        device_token: &str,
+        name: &str,
+        sign: &str,
+        read: &str,
+    ) -> anyhow::Result<Value> {
+        let r = self
+            .http
+            .post(format!("{}/v1/approver_keys", self.base))
+            .bearer_auth(device_token)
+            .json(&json!({"name": name, "signKey": sign, "readKey": read}))
+            .send()
+            .await?;
+        let status = r.status();
+        let text = r.text().await?;
+        anyhow::ensure!(status.is_success(), "the control plane answered {status}: {text}");
+        Ok(serde_json::from_str(&text)?)
+    }
+
     pub async fn stepup(&self, tenant: &str, person: &str, approval: &str) -> Result<Value, String> {
         let body = json!({"tenant": tenant, "person": person, "approval": approval});
         let r = self

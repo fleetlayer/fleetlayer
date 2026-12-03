@@ -73,6 +73,71 @@ impl Fleet {
     }
 }
 
+/// An approver key's public halves as a device sent them when signing in (`fleetlayer_approver_sign` and
+/// `fleetlayer_approver_read` on `/authorize`), checked: each a P-256 key, base64 of its 65-byte uncompressed form.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NewKeys {
+    pub sign: String,
+    pub read: String,
+}
+
+impl NewKeys {
+    /// Both or neither: `Err` when only one came, or either isn't a key.
+    pub(crate) fn from(sign: Option<&str>, read: Option<&str>) -> Result<Option<Self>, ()> {
+        let key = |k: &str| {
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, k)
+                .ok()
+                .filter(|b| b.len() == 65 && b[0] == 4)
+                .map(|_| k.to_string())
+        };
+        match (sign.filter(|s| !s.is_empty()), read.filter(|s| !s.is_empty())) {
+            (None, None) => Ok(None),
+            (Some(s), Some(r)) => match (key(s), key(r)) {
+                (Some(sign), Some(read)) if sign != read => Ok(Some(Self { sign, read })),
+                _ => Err(()),
+            },
+            _ => Err(()),
+        }
+    }
+
+    /// The two fingerprints ("Approves", "Reads"), worked out here from the keys.
+    pub(crate) fn prints(&self) -> (String, String) {
+        let print = |k: &str| {
+            wl::approver_fingerprint(
+                &base64::Engine::decode(&base64::engine::general_purpose::STANDARD, k).unwrap_or_default(),
+            )
+        };
+        (print(&self.sign), print(&self.read))
+    }
+}
+
+/// A device signing in with its approver keys, after the person's passkey on the page that showed their fingerprints
+/// ("They match: …"): the device, holding the token the control plane just gave it, enrols the key, and that passkey
+/// is the person's step-up and "they match" for it. One passkey for the whole setup (Nathan, 3 Dec 2026). What the
+/// app gets: `{id, request, fleet, active, waiting}` (`waiting: "vouch"` while another of their devices must say yes).
+pub(crate) async fn enrol_new(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    device_token: &str,
+    name: &str,
+    keys: &NewKeys,
+) -> Result<Value, String> {
+    let e = app.control.enrol_as_device(device_token, name, &keys.sign, &keys.read).await.map_err(|e| e.to_string())?;
+    let (Some(id), Some(request)) = (e["id"].as_str(), e["request"].as_str()) else {
+        return Err("the control plane's answer names no key".into());
+    };
+    let s = app.control.stepup(tenant, person, request).await?;
+    if s["confirm"] != "enrol" {
+        return Err(format!("request {request} isn't this person's enrolment"));
+    }
+    let fleet_id = e["fleet"]["id"].as_str().unwrap_or(tenant);
+    let k = ShownKey { id: id.to_string(), sign_key: keys.sign.clone() };
+    let answer = activate(app, tenant, person, request, fleet_id, &k).await?;
+    Ok(json!({"id": id, "request": request, "fleet": e["fleet"], "active": answer["enrolled"].is_string(),
+        "waiting": answer["waiting"]}))
+}
+
 /// The approver key a "Do these match" page showed the fingerprints of: the one key "These match" pins.
 pub(crate) struct Matching {
     person: String,
@@ -739,28 +804,41 @@ async fn enrol(
     k: &ShownKey,
     ret: Option<&str>,
 ) -> Response {
-    match app.control.enrol_confirm(tenant, person, approval, true).await {
+    match activate(app, tenant, person, approval, &fleet.id, k).await {
         Ok(_) => {
-            app.control
-                .event(tenant, person, "approver_enrolled", None, &format!("approval {approval}, key {}", k.id))
-                .await;
-            if let Some(w) = &app.workload
-                && let Err(why) = w.pin_approver(&k.id, &fleet.id, person, &k.sign_key).await
-            {
-                tracing::error!(key = %k.id, "pinning an approver key: {why}");
-                return bad(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(
-                        "the device is enrolled, but sign-in couldn't trust it for approving secrets ({why}): approve \
-                         those with your passkey, or remove the device and enrol it again"
-                    ),
-                );
-            }
             let to = allowed_return(app, ret).unwrap_or_else(|| "/stepup/enrolled".into());
             Json(json!({"redirect": to})).into_response()
         }
+        Err(why) if why.starts_with("the device is enrolled") => bad(StatusCode::INTERNAL_SERVER_ERROR, why),
         Err(why) => bad(StatusCode::FORBIDDEN, why),
     }
+}
+
+/// The control plane activates key `k` (its person's step-up for request `approval` is in) and it's pinned here: the
+/// control plane's answer.
+async fn activate(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    approval: &str,
+    fleet_id: &str,
+    k: &ShownKey,
+) -> Result<Value, String> {
+    if let Some(w) = &app.workload {
+        w.can_pin_approver(&k.id, fleet_id, &k.sign_key).await?;
+    }
+    let answer = app.control.enrol_confirm(tenant, person, approval, true).await?;
+    app.control.event(tenant, person, "approver_enrolled", None, &format!("approval {approval}, key {}", k.id)).await;
+    if let Some(w) = &app.workload
+        && let Err(why) = w.pin_approver(&k.id, fleet_id, person, &k.sign_key).await
+    {
+        tracing::error!(key = %k.id, "pinning an approver key: {why}");
+        return Err(format!(
+            "the device is enrolled, but sign-in couldn't trust it for approving secrets ({why}): approve those with \
+             your passkey, or remove the device and enrol it again"
+        ));
+    }
+    Ok(answer)
 }
 
 pub async fn enrolled() -> Response {

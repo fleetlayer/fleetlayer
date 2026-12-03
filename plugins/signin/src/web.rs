@@ -83,6 +83,9 @@ struct Code {
     expires: i64,
     /// The `email` scope was asked for.
     email: bool,
+    /// A device's approver keys, shown with its fingerprints on the page the person said yes on: enrolled with the
+    /// device (`stepup::enrol_new`).
+    approver: Option<crate::stepup::NewKeys>,
 }
 
 struct Access {
@@ -518,6 +521,10 @@ pub struct AuthorizeQuery {
     fleetlayer_tenant: Option<String>,
     /// A person's yes to adding a device, from the page that asks (`device_confirm`).
     fleetlayer_confirm: Option<String>,
+    /// A device's approver keys (base64 of each P-256 public key), to enrol with it: the page shows their fingerprints,
+    /// and the person's passkey there also says they match (`docs/approvals.md`).
+    fleetlayer_approver_sign: Option<String>,
+    fleetlayer_approver_read: Option<String>,
     /// OpenID Connect's `max_age`: the person must have used their passkey within this many seconds, or sign in
     /// again first. A service asks for it before a change that's hard to undo (the dashboard: removing someone).
     max_age: Option<i64>,
@@ -528,15 +535,20 @@ const MAX_AGE_SLACK_MS: i64 = 10_000;
 
 /// Back to the client with an error, once its redirect URI is known to be its own.
 fn to_client_error(redirect_uri: &str, error: &str, state: Option<&str>) -> Response {
-    let mut u = match Url::parse(redirect_uri) {
-        Ok(u) => u,
-        Err(_) => return bad(StatusCode::BAD_REQUEST, error),
-    };
+    if Url::parse(redirect_uri).is_err() {
+        return bad(StatusCode::BAD_REQUEST, error);
+    }
+    Redirect::to(&client_error_url(redirect_uri, error, state)).into_response()
+}
+
+/// The client's redirect URI with an error (and its `state`): where `to_client_error` sends the browser.
+fn client_error_url(redirect_uri: &str, error: &str, state: Option<&str>) -> String {
+    let Ok(mut u) = Url::parse(redirect_uri) else { return String::new() };
     u.query_pairs_mut().append_pair("error", error);
     if let Some(s) = state {
         u.query_pairs_mut().append_pair("state", s);
     }
-    Redirect::to(u.as_str()).into_response()
+    u.to_string()
 }
 
 async fn authorize(
@@ -572,6 +584,15 @@ async fn authorize(
         _ => return to_client_error(redirect_uri, "invalid_request", state),
     };
     let here = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/authorize".into());
+    // Approver keys come only from an app on a device, and only both of them.
+    let approver = match crate::stepup::NewKeys::from(
+        q.fleetlayer_approver_sign.as_deref(),
+        q.fleetlayer_approver_read.as_deref(),
+    ) {
+        Ok(k) if client.device => k,
+        Ok(None) => None,
+        _ => return to_client_error(redirect_uri, "invalid_request", state),
+    };
     // An app on a device gets a token that lasts, so nothing is handed over without the person's yes, given with a
     // passkey used for it just now: any app can open this address minutes after they signed in, and an agent driving
     // their browser could ride on an older passkey. The page's one passkey is that yes (`login_finish` adds it to the
@@ -605,7 +626,9 @@ async fn authorize(
                 }
                 _ => None,
             };
-            return device_page(client.label.as_deref().unwrap_or(&client.name), &request, who);
+            let refuse = client_error_url(redirect_uri, "access_denied", state);
+            let keys = approver.as_ref().map(|k| (k, refuse.as_str()));
+            return device_page(client.label.as_deref().unwrap_or(&client.name), &request, who, keys);
         }
     }
     let Some((session, cookie_value)) = app.session(&headers).await else {
@@ -770,6 +793,7 @@ async fn authorize(
                 auth_time: session.verified_at / 1000,
                 expires: now_ms() + CODE_MS,
                 email: q.scope.as_deref().unwrap_or("").split(' ').any(|s| s == "email"),
+                approver,
             },
         );
     }
@@ -834,7 +858,12 @@ struct Who {
 
 /// The page a device's sign-in shows until the person says yes: one passkey, which signs them in if they aren't and
 /// is their yes either way. `who`: who is signed in here, if anyone is (an empty name when it couldn't be read).
-fn device_page(app_name: &str, here: &str, who: Option<Who>) -> Response {
+fn device_page(
+    app_name: &str,
+    here: &str,
+    who: Option<Who>,
+    keys: Option<(&crate::stepup::NewKeys, &str)>,
+) -> Response {
     let acts = "read your sessions, send them messages and answer their prompts, until you remove the device";
     let app_name = esc(app_name);
     let (title, text, button, after) = match who {
@@ -860,12 +889,31 @@ fn device_page(app_name: &str, here: &str, who: Option<Who>) -> Response {
             String::new(),
         ),
     };
+    // With its approver keys: their fingerprints, to compare with the device's, and the passkey also says they match.
+    let (text, button, refuse) = match keys {
+        Some((k, refuse_to)) => {
+            let (approves, reads) = k.prints();
+            (
+                format!(
+                    "{text}<p>It will also approve requests as you, with its fingerprint or face. Check both \
+                     fingerprints are the same as the ones the device shows, character for character.</p>\
+                     <table class=\"kv\"><tr><th>Approves</th><td><code>{}</code></td></tr>\
+                     <tr><th>Reads</th><td><code>{}</code></td></tr></table>",
+                    esc(&approves),
+                    esc(&reads)
+                ),
+                format!("They match: {}", button.replacen("Add", "add", 1).replacen("Sign", "sign", 1)),
+                format!("<a class=\"btn btn-block\" href=\"{}\">They don't match</a>", esc(refuse_to)),
+            )
+        }
+        None => (text, button.to_string(), String::new()),
+    };
     page(
         StatusCode::OK,
         title,
         &format!(
             "{text}<button id=\"go\" class=\"btn btn-primary btn-block\" data-return=\"{}\">{KEY_ICON}{button}</button>\
-             <p id=\"msg\" role=\"alert\"></p>{after}\
+             {refuse}<p id=\"msg\" role=\"alert\"></p>{after}\
              <script>{PASSKEY_JS}\nsignIn('/passkey/login/start', '/passkey/login/finish', {{device: true}});</script>",
             esc(here)
         ),
@@ -960,6 +1008,16 @@ async fn token(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): Form<To
         let label = device_label(f.device_label.as_deref());
         match app.control.device(&m.tenant, &person.id, &label).await {
             Ok((id, token)) => {
+                // Its approver key, which the person's passkey on the page with its fingerprints confirmed: enrolled
+                // now. If that fails the device is still added, and the app enrols its key the usual way.
+                if let Some(keys) = &code.approver {
+                    match crate::stepup::enrol_new(&app, &m.tenant, &person.id, &token, &label, keys).await {
+                        Ok(v) => {
+                            extra.insert("fleetlayer_approver".into(), v);
+                        }
+                        Err(e) => tracing::warn!("enrolling the approver key of {}'s new device: {e}", person.id),
+                    }
+                }
                 extra.insert("fleetlayer_device_id".into(), json!(id));
                 extra.insert("fleetlayer_device_token".into(), json!(token));
             }

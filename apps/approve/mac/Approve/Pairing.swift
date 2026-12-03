@@ -81,6 +81,21 @@ enum Pairing {
 
     private struct Tokens: Decodable {
         let fleetlayer_device_token: String?
+        let fleetlayer_approver: Enrolled?
+    }
+
+    /// The Mac's approver key, enrolled by the passkey on the sign-in page that showed its fingerprints.
+    struct Enrolled: Decodable {
+        let id: String
+        let request: String
+        let fleet: ApproverFleet?
+        let active: Bool?
+    }
+
+    /// What signing in gave this Mac: its device token, and its approver key when the sign-in enrolled it too.
+    struct Signed {
+        let token: String
+        let approver: Enrolled?
     }
 
     /// An address as typed: https, or http for this machine only.
@@ -131,8 +146,10 @@ enum Pairing {
         }
     }
 
-    /// The device token, or nil when the person closed the sign-in window.
-    static func signIn(at base: URL) async throws(Problem) -> String? {
+    /// The device token (and, when `keys` came along, the approver key the same passkey enrolled), or nil when the
+    /// person closed the sign-in window. With `keys`, the sign-in page shows their fingerprints beside "They match:
+    /// add this device with your passkey": one passkey for the whole setup.
+    static func signIn(at base: URL, keys: (sign: Data, read: Data)? = nil) async throws(Problem) -> Signed? {
         let found: Discovery
         do {
             let (data, _) = try await patiently(URLRequest(url: base.appending(path: ".well-known/openid-configuration")))
@@ -161,6 +178,14 @@ enum Pairing {
             URLQueryItem(name: "code_challenge", value: challenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
         ]
+        if let keys {
+            ask.queryItems? += [
+                URLQueryItem(name: "fleetlayer_approver_sign", value: keys.sign.base64EncodedString()),
+                URLQueryItem(name: "fleetlayer_approver_read", value: keys.read.base64EncodedString()),
+            ]
+        }
+        // `+` in a query reads as a space at the other end, and base64 has them.
+        ask.percentEncodedQuery = ask.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let asking = ask.url else { throw Problem(text: "That sign-in service can't be used.") }
 
         let back: URL
@@ -175,6 +200,9 @@ enum Pairing {
         }
         let answer = URLComponents(url: back, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let value = { (name: String) in answer.first { $0.name == name }?.value }
+        if value("state") == state, value("error") == "access_denied", keys != nil {
+            throw Problem(text: "The fingerprints didn't match, so this Mac wasn't added. Tell whoever looks after your fleet.")
+        }
         guard value("state") == state, let code = value("code") else { throw Problem(text: "Sign-in was refused.") }
 
         var request = URLRequest(url: found.token_endpoint)
@@ -193,10 +221,10 @@ enum Pairing {
         request.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                let token = try JSONDecoder().decode(Tokens.self, from: data).fleetlayer_device_token
+            let tokens = try JSONDecoder().decode(Tokens.self, from: data)
+            guard (response as? HTTPURLResponse)?.statusCode == 200, let token = tokens.fleetlayer_device_token
             else { throw Problem(text: "This fleet doesn't add devices by sign-in yet.") }
-            return token
+            return Signed(token: token, approver: tokens.fleetlayer_approver)
         } catch let problem as Problem {
             throw problem
         } catch {
@@ -271,8 +299,21 @@ enum Pairing {
             } else {
                 guard let fleet = Pairing.url(address) else { throw Pairing.Problem(text: "That isn't an address.") }
                 let service = try await Pairing.service(of: fleet)
-                guard let token = try await Pairing.signIn(at: service) else { return }
-                mac = Paired(server: fleet.absoluteString, signin: service.absoluteString, token: token)
+                // The keys first, so the sign-in page shows their fingerprints and its one passkey enrols them too.
+                keys.remove()
+                let made = try keys.make()
+                guard let signed = try await Pairing.signIn(at: service, keys: made) else { return }
+                mac = Paired(server: fleet.absoluteString, signin: service.absoluteString, token: signed.token)
+                if let enrolled = signed.approver, Approval.isID(enrolled.id), Approval.isID(enrolled.request) {
+                    (mac.key, mac.request, mac.enrolledAt, mac.active) = (enrolled.id, enrolled.request, Date(), enrolled.active == true)
+                    mac.fleet = enrolled.fleet
+                    mac.signFingerprint = ApproverBytes.fingerprint(of: made.sign, sha256: sha256)
+                    mac.readFingerprint = ApproverBytes.fingerprint(of: made.read, sha256: sha256)
+                    try mac.save()
+                    paired = mac
+                    return
+                }
+                // A sign-in service that doesn't enrol at sign-in: the key is enrolled below, and confirmed on its page.
                 try mac.save()
                 paired = mac
             }
