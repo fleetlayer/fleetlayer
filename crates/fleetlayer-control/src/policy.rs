@@ -631,8 +631,17 @@ impl Compiled {
                 &mut enforced,
                 &mut notes,
                 "default".into(),
-                Some("the default is allow"),
-                "permit(principal, action, resource) when { !principal.person };".into(),
+                Some("the default is allow, within what the agent's owner reaches"),
+                "permit(principal, action, resource) when { !principal.person && context.reach };".into(),
+            )?;
+            add(
+                &mut enforced,
+                &mut notes,
+                "default_team_message".into(),
+                Some("a team's agents may message its members' sessions"),
+                "permit(principal, action == Action::\"message\", resource) when { !principal.person && \
+                 context.member_of_team };"
+                    .into(),
             )?;
         }
         match people_default {
@@ -811,6 +820,59 @@ impl Compiled {
             };
         }
         scope.map(|s| s.tenant.node_owner(s.fleet, name)).unwrap_or_default()
+    }
+
+    /// Whether an agent whose node `who_owner` owns stays within what that owner reaches when it does `verb` to
+    /// `target` (owned by `target_owner`), for the built-in default (sc-9040): on a plane with several people, one
+    /// person's agents never see or touch another's sessions, tools or data unless a rule or a share opens them.
+    ///
+    /// - Things nobody owns, and the tenant's own: always.
+    /// - Its owner's own things: always.
+    /// - An agent of the tenant's own node (the services everyone uses: sign-in, pages, the Claude hub, a secrets
+    ///   source), and a service sending as itself: everything, as the tenant's infrastructure. Shared agent sessions go
+    ///   on a team's node instead.
+    /// - A message to a person: always (it's how people are told things; whether they may read what it points at is
+    ///   decided apart).
+    /// - Things a team owns: `read` and `message`, when the agent's owner is that team's member (or the tenant).
+    /// - An agent of a node nobody owns: everything while the tenant has at most one person who signs in (one person's
+    ///   plane, or a fleet before anyone signed up), and only the first two otherwise.
+    /// - Without a tenant (a decision outside one, `acl` offline): always, as before.
+    pub fn agent_reach(
+        scope: Option<Scope>,
+        (who, verb, target): (&str, &str, &str),
+        who_owner: &str,
+        target_owner: &str,
+    ) -> bool {
+        let Some(s) = scope else { return true };
+        // A service sending as itself (`service:<name>`, a member of the tenant through its send token) counts as the
+        // tenant's own, like the tenant's nodes.
+        let tenants_own = who_owner == "tenant" || (who.starts_with("service:") && !who.contains('/'));
+        if target_owner.is_empty() || target_owner == "tenant" || who_owner == target_owner || tenants_own {
+            return true;
+        }
+        if verb == "message" && target.starts_with("person:") {
+            return true;
+        }
+        if who_owner.is_empty() {
+            return s.tenant.people.values().filter(|p| p.role != crate::people::AUTOMATION).count() <= 1;
+        }
+        if let Some(team) = target_owner.strip_prefix("team:")
+            && matches!(verb, "read" | "message")
+        {
+            return who_owner.strip_prefix("person:").is_some_and(|h| s.tenant.teams_of(h).contains(team));
+        }
+        false
+    }
+
+    /// Whether an agent of a team's node is reaching something a member of that team owns: the built-in
+    /// `default_team_message` lets it message them (a 'ci' session telling whoever pushed), never more.
+    pub fn team_agent_to_member(scope: Option<Scope>, who_owner: &str, target_owner: &str) -> bool {
+        let (Some(s), Some(handle), Some(team)) =
+            (scope, target_owner.strip_prefix("person:"), who_owner.strip_prefix("team:"))
+        else {
+            return false;
+        };
+        s.tenant.teams_of(handle).contains(team)
     }
 
     /// Whether `name` isn't a member of the scope's tenant (`outside`). Never true without a scope.
@@ -1089,11 +1151,15 @@ impl Compiled {
         let child = scope.is_some_and(|s| s.child);
         let team_owns =
             target_owner.strip_prefix("team:").is_some_and(|t| person && Compiled::teams(scope, who).contains(t));
+        let reach = !person && Compiled::agent_reach(scope, (who, verb, target), &who_owner, &target_owner);
+        let member_of_team = !person && Compiled::team_agent_to_member(scope, &who_owner, &target_owner);
         let context = Context::from_pairs([
             ("reply".to_string(), RestrictedExpression::new_bool(reply)),
             ("same_owner".to_string(), RestrictedExpression::new_bool(same_owner)),
             ("child".to_string(), RestrictedExpression::new_bool(child)),
             ("team_owns".to_string(), RestrictedExpression::new_bool(team_owns)),
+            ("reach".to_string(), RestrictedExpression::new_bool(reach)),
+            ("member_of_team".to_string(), RestrictedExpression::new_bool(member_of_team)),
             ("now".to_string(), RestrictedExpression::new_long(now)),
         ])?;
         let request = Request::new(principal, uid("Action", verb), resource, context, None)?;
@@ -1656,7 +1722,7 @@ owners:
         .unwrap();
         assert!(!own.decide_in(s, "recipes@laptop", "message", "billing@laptop", false).unwrap().allowed);
         assert!(!own.decide_in(s, "billing@laptop", "message", "recipes@laptop", false).unwrap().allowed);
-        assert!(own.decide_in(s, "billing@laptop", "message", "x@c-vm", false).unwrap().allowed);
+        assert!(own.decide_in(s, "billing@laptop", "message", "x@build-vm", false).unwrap().allowed);
     }
 
     #[test]
@@ -1680,7 +1746,7 @@ owners:
         assert!(!d.allowed);
         assert!(d.because[0].contains("agents_elsewhere: deny"), "{:?}", d.because);
         assert!(!p.decide_in(s, "billing@laptop", "message", "finances@laptop", false).unwrap().allowed);
-        assert!(p.decide_in(s, "billing@laptop", "message", "x@c-vm", false).unwrap().allowed);
+        assert!(p.decide_in(s, "billing@laptop", "message", "x@build-vm", false).unwrap().allowed);
     }
 
     #[test]
@@ -1883,5 +1949,86 @@ owners:
         assert!(!p.decide("-@triage", "connect", "host:www.pastebin.com", false).unwrap().allowed);
         assert!(p.decide("-@triage", "connect", "host:api.github.com", false).unwrap().allowed);
         assert!(p.decide("-@laptop", "connect", "host:www.pastebin.com", false).unwrap().allowed);
+    }
+
+    /// A company's plane with two people (Nathan and David), their team, and nodes owned by each, by the team, by the
+    /// tenant, and by nobody.
+    fn company(people: &[&str]) -> (Fleet, crate::directory::Tenant) {
+        use crate::people::Owner;
+        let mut t = crate::directory::Tenant { id: "co".into(), slug: "co".into(), ..Default::default() };
+        t.agents.push("*".into());
+        t.teams.insert("eng".into(), None);
+        for h in people {
+            let id = format!("p_{h}");
+            t.people.insert(
+                h.to_string(),
+                crate::directory::Person { id: id.clone(), role: "member".into(), teams: vec!["eng".into()] },
+            );
+            t.handles.insert(id, h.to_string());
+        }
+        let mut fleet = Fleet::default();
+        fleet.node_owners.insert("nmac".into(), Owner::Person("p_nathan".into()));
+        fleet.node_owners.insert("dmac".into(), Owner::Person("p_david".into()));
+        fleet.node_owners.insert("shared".into(), Owner::Team { tenant: "co".into(), team: "eng".into() });
+        fleet.node_owners.insert("svc".into(), Owner::Tenant("co".into()));
+        (fleet, t)
+    }
+
+    /// sc-9040: under the built-in `default: allow`, an agent reaches what its node's owner reaches. On a plane with
+    /// two people, neither's agents can list, read, message, attach to, start in or use the tools of the other's
+    /// sessions; the team's shared agents message members but never read or attach to them; the tenant's own service
+    /// nodes reach everything; nodes nobody owns reach only what nobody owns. With one person, nothing changes.
+    #[test]
+    fn an_agent_reaches_what_its_owner_reaches() {
+        let p = Compiled::parse("version: 2\ndefault: allow\nask: []\nowners:\n  \"page:david/*\": person:david\n")
+            .unwrap();
+        let (fleet, tenant) = company(&["nathan", "david"]);
+        let scope = Some(Scope::new(&fleet, &tenant));
+        let ok = |who: &str, verb: &str, target: &str| p.decide_in(scope, who, verb, target, false).unwrap().allowed;
+        // Each person's agents: their own node, fully.
+        for verb in ["read", "message", "attach", "start", "close"] {
+            assert!(ok("api@nmac", verb, "web@nmac"), "own node: {verb}");
+            assert!(ok("-@nmac", verb, "web@nmac"), "the node itself (fleet view): {verb}");
+        }
+        // Never the other person's: not the fleet view's names, nor anything else.
+        for verb in ["read", "message", "attach", "start", "close", "interrupt", "answer", "command"] {
+            assert!(!ok("api@nmac", verb, "notes@dmac"), "Nathan's agent, David's session: {verb}");
+            assert!(!ok("-@dmac", verb, "web@nmac"), "David's node, Nathan's session: {verb}");
+        }
+        assert!(!ok("api@nmac", "use_tool", "tool:browser@dmac"), "nor the other's browser");
+        assert!(!ok("api@dmac", "use_tool", "tool:browser@nmac"));
+        assert!(ok("api@nmac", "use_tool", "tool:browser@nmac"), "but their own");
+        // The team's shared node: members' agents read and message it, and no more.
+        assert!(ok("api@nmac", "read", "ci@shared"));
+        assert!(ok("api@dmac", "message", "ci@shared"));
+        assert!(!ok("api@nmac", "attach", "ci@shared"), "attaching to a team's session is for a rule to allow");
+        // The team's agents message members' sessions (CI telling whoever pushed), by a rule of its own.
+        let d = p.decide_in(scope, "ci@shared", "message", "api@nmac", false).unwrap();
+        assert!(d.allowed);
+        assert!(d.because.iter().any(|b| b.starts_with("default_team_message")), "{:?}", d.because);
+        for verb in ["read", "attach", "start", "close"] {
+            assert!(!ok("ci@shared", verb, "api@nmac"), "a team agent never {verb}s a member's session");
+        }
+        // The tenant's services reach everything; nodes nobody owns, only what nobody owns.
+        assert!(ok("plugin:claude-auth-manager@svc", "sync", "sync:claude-auth-manager/main@nmac"));
+        assert!(ok("plugin:pages@svc", "read", "page:david/notes"));
+        assert!(!ok("api@nmac", "read", "page:david/notes"), "another person's pages, as for people");
+        assert!(ok("api@dmac", "read", "page:david/notes"));
+        assert!(ok("-@bare", "read", "x@bare"));
+        assert!(ok("-@bare", "subscribe", "channel:ci"));
+        assert!(!ok("-@bare", "read", "web@nmac"), "an ownerless node on a plane with two people");
+        // Messages to people always pass (mentions, notices).
+        assert!(ok("api@dmac", "message", "person:nathan"));
+        // `acl explain` names the rule that refused it.
+        let d = p.decide_in(scope, "api@nmac", "read", "notes@dmac", false).unwrap();
+        assert!(d.unmatched, "a share can still open it");
+
+        // One person: their nodes and ownerless nodes reach each other as before.
+        let (fleet, tenant) = company(&["nathan"]);
+        let scope = Some(Scope::new(&fleet, &tenant));
+        assert!(p.decide_in(scope, "-@bare", "read", "web@nmac", false).unwrap().allowed);
+        assert!(p.decide_in(scope, "api@nmac", "attach", "x@bare", false).unwrap().allowed);
+        // And outside a tenant (offline `acl`), as before.
+        assert!(p.decide("api@nmac", "read", "notes@dmac", false).unwrap().allowed);
     }
 }

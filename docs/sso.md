@@ -150,7 +150,8 @@ Why this split:
   sub-teams' members.
 - **People have their own default, `own`** (above), whatever the policy's `default:` (which keeps deciding for
   agents). So adding someone to a tenant gives them their own things and their teams', and nothing of anyone else's,
-  even in a fleet that's `default: allow` for its agents. `default_people: deny` (not even their own, until a rule
+  even in a fleet that's `default: allow` for its agents. Their agents are held to the same reach: under `default:
+  allow` an agent reaches what its node's owner reaches ([access control](access-control.md#what-an-agent-reaches-under-default-allow)). `default_people: deny` (not even their own, until a rule
   allows it) and `allow` are the other values. `deny` rules still win over ownership.
 - **A tenant's admins sign in to its services by default**, and administer them (`sign_in` and `admin` on
   `service:<name>`, never on someone's data under it, `service:<name>/<owner>/…`). So the first admin can use the hub,

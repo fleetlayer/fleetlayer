@@ -1753,7 +1753,9 @@ managers, machines that sleep.
   (`tenant rename default <slug>`); pushes into the new plane's pages work only from its own nodes until federation, so
   a migration copies files onto the pages machine directly; `scripts/on-dev` takes its own build lease, so a session
   that also holds one by hand deadlocks against itself. `node add` for a node that's already enrolled replaces its token, so a setup script must
-  skip nodes whose token it already stored, or the running node is locked out.
+  skip nodes whose token it already stored, or the running node is locked out. Nodes enrolled before anyone signed
+  up have no owner, and once a second person joins, an ownerless node reaches only what nobody owns (sc-9040): give
+  the service nodes `--owner tenant` and the shared sessions' node `--owner team:<name>` when enrolling them.
 - **Where the knowledge lives now:** the deployment's own runbook in the company's infrastructure repo; Fleetlayer's
   guide to write: "A second control plane" (server-setup, sign-in, moving, phone), after the setup is finished.
 

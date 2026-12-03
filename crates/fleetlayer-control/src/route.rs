@@ -2552,6 +2552,8 @@ mod tests {
             }
             let owner = crate::people::Owner::Person(ids[0].clone());
             crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            // Both nodes Nathan's: with two people, an agent reaches only its own person's sessions (sc-9040).
+            crate::people::node_owner(&app.db, "laptop", Some(&owner), "admin", "default").await.unwrap();
             let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"triage@*\", can: interrupt }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             let e = interrupt_as_person(&app, "default", "person:dana", "review@home").await.unwrap_err();

@@ -161,11 +161,31 @@ they may show as refused what such a rule allows; the real request decides. The 
 doesn't record its session), so a new session's starter can see which channels an earlier session in that tab
 subscribed to: names only, never their events.
 
+## What an agent reaches under `default: allow`
+
+`default: allow` lets an agent do what no rule refuses, **within what its node's owner reaches** (sc-9040). On a fleet
+of one person that's everything, as it always was. With several people on one plane, one person's agents never see,
+message, attach to, start in or use the tools of another person's sessions, not even their names in `fleetlayer fleet`,
+until a rule allows it or the session is shared:
+
+| The agent's node is owned by | It reaches |
+|---|---|
+| a person | that person's nodes and things; things their teams own, to `read` and `message`; the tenant's and nobody's |
+| a team | that team's nodes and things; the tenant's and nobody's; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed) |
+| the tenant (or the agent is a service sending as itself, `service:<name>`) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the Claude hub, a secrets source) |
+| nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's |
+
+A message to a person (`person:<handle>`) always reaches them. So on a company's plane, enrol the machines that run
+shared services with `--owner tenant`, the machines that run shared agent sessions with `--owner team:<name>`, and each
+person's own machines as theirs. `acl explain` names `default` or `default_team_message` when one of them decides. A
+member who doesn't want a team's agents messaging their sessions asks an admin for a `deny` rule (`{who:
+"owned-by:team:eng", can: message, to: ["owned-by:person:sam"]}`).
+
 ## The policy file
 
 ```yaml
 version: 2
-default: allow                 # what happens when no rule applies: allow (a fleet of one person) or deny
+default: allow                 # what happens when no rule applies: allow (within the agent's owner's reach) or deny
 
 groups:
   untrusted-input: ["*@triage", "*@scraper"]    # agents that read text strangers wrote

@@ -41,6 +41,16 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The phone app is moving to Kotlin Multiplatform** (sc-9048): one project for iOS and Android with shared
   Compose Multiplatform screens (`apps/mobile/shared`, `androidApp`, `iosApp`). Its skeleton builds and runs on both;
   the SwiftUI iPhone app and the first Android app stay the ones to use until it reaches parity.
+- **On a plane with several people, an agent reaches only what its node's owner reaches** (sc-9040). Under the
+  built-in `default: allow`, one person's agents could list another person's sessions (`fleetlayer fleet`, the MCP
+  `fleet` tool, summaries search, `me`) and message, attach to or start in them; the phone and dashboard already showed
+  each person only their own. Now an agent of a person's node reaches that person's things, their teams' (to read and
+  message), the tenant's and nobody's; a team's node reaches the team's and messages its members' sessions
+  (`default_team_message`); the tenant's own nodes reach everything; ownerless nodes reach everything only while the
+  tenant has one person who signs in. A fleet of one person sees no change. **Upgrading a plane with several people:**
+  set each node's owner first (`fleetlayer-control node owner <node> tenant` for shared services, `team:<name>` for
+  shared agent sessions), or ownerless nodes lose what other people own.
+
 - **`fleetlayer me` lists the harnesses each node can start sessions with** (sc-8985), beside where you may start
   them, marking an ACP agent's as having no terminal (`harnesses` per start target in `--json`), so an agent no
   longer guesses what `--harness` takes.

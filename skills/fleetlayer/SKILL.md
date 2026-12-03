@@ -50,13 +50,17 @@ request. What a rule refuses you isn't listed. From v0.3.9; on an older node, as
 
 ```sh
 fleetlayer sessions                      # sessions on this node: address, harness, status, session ID
-fleetlayer fleet                         # every node and session, each with its latest one-line summary
+fleetlayer fleet                         # every node and session you may see, each with its latest one-line summary
 fleetlayer fleet --tab 'ds *' --status idle --since 2h    # filters: --tab (`*` wildcard), --node, --status, --since
 fleetlayer find docspring open source    # any session, ended ones too (kept a year): by tab, folder or summary words
 fleetlayer summaries deploy rollback     # search what sessions across the fleet did (--long for paragraphs)
 fleetlayer summaries --mentions sc-1234  # sessions whose summaries mention an exact ID
 fleetlayer summaries --session <id>      # one session's timeline
 ```
+
+On a plane with several people you see only your own person's sessions and your teams' shared ones; a team's shared
+session may message its members' sessions but not read them. A session you can't see doesn't exist for you: don't
+guess its name or ask around for it.
 
 Search the summaries before asking the person "who worked on X" or "what happened to Y". To reopen a session whose ID
 you don't have, `fleetlayer find` it, never the RAG or a guess.
