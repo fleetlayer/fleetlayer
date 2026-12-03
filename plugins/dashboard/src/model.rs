@@ -305,6 +305,22 @@ pub struct ApproverKey {
     pub usable_at: Option<i64>,
 }
 
+/// How the signed-in person is told of shares and mentions (`GET /v1/me/notifications`), per kind (`shared`,
+/// `mentioned`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Notifications {
+    pub kinds: BTreeMap<String, NotifyKind>,
+}
+
+/// One kind's routes (`slack`, `email`), or `["default"]` with `chosen: false` while they never chose.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct NotifyKind {
+    pub chosen: bool,
+    pub routes: Vec<String>,
+}
+
 /// A link to a web service Fleetlayer doesn't run, added on the Services page.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -358,6 +374,8 @@ pub struct Snapshot {
     pub links: Vec<Link>,
     /// The devices that approve requests with Touch ID or Face ID (`/v1/approver_keys`).
     pub approver_keys: Vec<ApproverKey>,
+    /// The signed-in person's notification settings; None for the login key's holder, or a control plane without them.
+    pub notifications: Option<Notifications>,
     /// Nodes with no owner, which nobody signed in reads (`GET /v1/nodes/ownerless`): for the dashboard's admins.
     pub ownerless: Vec<String>,
     /// What couldn't be read, per part (`fleet`, `events`...), in words.
@@ -545,6 +563,17 @@ impl Snapshot {
         self
     }
 
+    pub fn with_notifications(mut self, n: Option<Result<Value, Failed>>) -> Snapshot {
+        match n {
+            Some(Ok(v)) => self.notifications = serde_json::from_value(v).ok(),
+            None | Some(Err(Failed::Missing(_))) => {}
+            Some(Err(e)) => {
+                self.errors.insert("notification settings", e.to_string());
+            }
+        }
+        self
+    }
+
     fn attach_status(&mut self) {
         for r in self.readings.iter().filter(|r| r.kind == "node.status") {
             if let Some(n) = self.nodes.iter_mut().find(|n| n.name == r.key && n.name == r.node)
@@ -651,12 +680,21 @@ impl Cache {
                         c.get_for("/v1/approvals", person),
                         c.get_for("/v1/windows", person),
                         c.get_for("/v1/approver_keys", person),
+                        // Only a signed-in person has settings of their own.
+                        async {
+                            match person {
+                                Some(_) => Some(c.get_for("/v1/me/notifications", person).await),
+                                None => None,
+                            }
+                        },
                     )
                 };
-                let ((fleet, events, readings, approvals, windows, keys), shared) = tokio::join!(mine, self.shared(c));
+                let ((fleet, events, readings, approvals, windows, keys, notify), shared) =
+                    tokio::join!(mine, self.shared(c));
                 let mut s = Snapshot::from_parts(fleet, events, approvals, windows, readings, shared.tools)
                     .with_links(shared.links)
-                    .with_approver_keys(keys);
+                    .with_approver_keys(keys)
+                    .with_notifications(notify);
                 // An older control plane without the route: nothing to say.
                 if let Ok(v) = &shared.ownerless {
                     s.ownerless = serde_json::from_value(v["nodes"].clone()).unwrap_or_default();

@@ -572,7 +572,12 @@ impl Demo {
             Ok(readings),
             Ok(tools),
         )
-        .with_links(Ok(links));
+        .with_links(Ok(links))
+        // The viewer's own notification settings: shares by Slack and email, mentions never chosen.
+        .with_notifications(Some(Ok(json!({"kinds": {
+            "shared": {"chosen": true, "routes": ["slack", "email"]},
+            "mentioned": {"chosen": false, "routes": ["default"]},
+        }, "routes": ["slack", "email"]}))));
         s.usage_trend = Some(trend(now));
         s
     }

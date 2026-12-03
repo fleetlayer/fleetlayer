@@ -9,6 +9,8 @@
 //!   manage_url: https://signin.example.com/   # where "wasn't you?" sends people: the sign-in service
 //!   templates_dir: ~/.config/fleetlayer/mail-templates   # optional: files here replace the built-in ones
 //!   state_dir: ~/.local/state/fleetlayer/mail            # optional
+//!   tell_people: true                     # optional: email shares and mentions too, as each person chose
+//!   settings_url: https://dashboard.example.com/access   # optional: where people choose how they're told
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -36,6 +38,12 @@ pub struct Section {
     /// The channel a Postmark webhook endpoint (reader `postmark`) publishes bounces and complaints on.
     #[serde(default)]
     pub bounces_channel: Option<String>,
+    /// Email people of shares and mentions too (the `people` channel), as each person chose (sc-8618).
+    #[serde(default)]
+    pub tell_people: bool,
+    /// Where a person changes how they're told (the dashboard's Access page): the last line of those emails.
+    #[serde(default)]
+    pub settings_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -129,6 +137,11 @@ impl Config {
         }
         if !(s.manage_url.starts_with("https://") || s.manage_url.starts_with("http://localhost")) {
             return Err("manage_url: the sign-in service's https:// address".into());
+        }
+        if let Some(u) = &s.settings_url
+            && crate::people::https_link(u).is_none()
+        {
+            return Err("settings_url: the dashboard's https:// address, where people choose how they're told".into());
         }
         match s.provider {
             ProviderKind::Smtp => {

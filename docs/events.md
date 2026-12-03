@@ -151,19 +151,25 @@ from a file, never a command line, and never shown again ([Credentials](credenti
 The control plane tells people of what concerns them on the `people` channel, for notifiers to deliver:
 
 - `person.mentioned`: someone tagged a person (`@david` in a page's chat), only one who may read what they're tagged in:
-  `{to, toId, toName, email, from, fromName, where, text, link}`, the text at most 500 characters. Each mention is in
+  `{to, toId, toName, email, from, fromName, where, text, link, routes}`, the text at most 500 characters. Each mention is in
   the audit log (verb `mention`).
 - `person.shared`: a page was opened to a person ([Sharing a page with people](plugins/pages.md#sharing-a-page-with-people)),
   once when the share is made, and again only if it now lets them ask the page's agent: `{to, toId, toName, email,
-  from, fromName, via, what, title, link, chat, until}`. An agent's share names its person in `from` and the agent in
+  from, fromName, via, what, title, link, chat, until, routes}`. An agent's share names its person in `from` and the agent in
   `via`; an agent's share that waits for approval is told only once approved and made. A session share
   ([Session shares](access-control.md#session-shares-one-session-opened-to-a-person-or-a-team)) has `what:
   "session:<id>@<node>"`, `session` and `title` its `<tab>@<node>`, no link, and `chat` when they may also say things
   in it and answer its prompts; a team share tells each member it reaches when it's made.
 
-Both name no route, so any notifier can take them; the [Slack plugin](plugins/slack.md) sends a direct message and
-publishes `people.delivered` on the `notices` channel (`{to, kind, where, route, result}`, `result` one of `sent`,
-`no_slack_user`, `failed`). `people` is the control plane's own: nothing else may publish there, and only a notifier
+Both carry `routes`: how the person chose to hear of this kind (`shared` or `mentioned`), as they set it on the
+dashboard's Notifications or with `PUT /v1/me/notifications` ([protocol](protocol.md)). `["slack"]`, `["email"]`, both,
+or `[]` for neither: each notifier delivers only when its own route is listed. `["default"]` means they never chose:
+one route, Slack where it reaches them, else email (the [Slack plugin](plugins/slack.md) tells them as usual, and the
+[mail plugin](plugins/mail.md#shares-and-mentions) waits a minute and emails only if Slack didn't). An event without
+`routes` (from an older control plane) is Slack's alone. The Slack plugin sends a direct message and publishes
+`people.delivered` on the `notices` channel (`{to, kind, where, route, result, eventId}`, `result` one of `sent`,
+`no_slack_user`, `failed`, and `eventId` the `people` event's ID); the mail plugin publishes the same with `route:
+"email"` and `result` `sent`, `failed` or `no_address`. `people` is the control plane's own: nothing else may publish there, and only a notifier
 plugin the operator names may subscribe, since its events carry people's email addresses and what was said to them:
 the plugin needs the grant `event.subscribe.people` on its node, and the policy a rule naming it exactly (`allow:
 [{who: plugin:<name>@<node>, can: subscribe, to: channel:people}]`; a default, a pattern or a group doesn't count). An

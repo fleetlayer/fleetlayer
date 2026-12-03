@@ -2202,3 +2202,12 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   without one. Whether a key really needs the person for every signature is checked at use, not trusted from when it
   was made: Android's `KeyInfo` says so, and on iOS a signature tried through a context that allows no prompt must
   fail. Where it lives: `apps/mobile/README.md`, `apps/mobile/shared/src/commonMain/.../app/ApproverKeys.kt`.
+- **Telling people by Slack and email without telling them twice.** Two notifiers hearing the same `people` event
+  each deliver it, so someone with both Slack and email set up hears of every share twice. Solved (sc-8618): each
+  person chooses routes per kind (dashboard Access page, `PUT /v1/me/notifications`), events carry them (`routes`), and
+  someone who never chose gets one route: the mail plugin holds the email for a minute and drops it if the Slack
+  plugin published `people.delivered` with result `sent` for the same `eventId`. Footgun for setups: the mail plugin
+  needs a rule for `channel:notices` as well as `channel:people`, or with no word from Slack it emails everyone who
+  never chose. Emails carry nothing from the page (it may be private), so a page's title never reaches a mailbox.
+  Written: `docs/plugins/mail.md` (Shares and mentions), `docs/guides/working-with-your-team.md`; to write: a guide on
+  choosing how a team is told.

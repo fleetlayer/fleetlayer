@@ -313,6 +313,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/approvals/{id}/confirm", get(confirm))
         .route("/_/windows/{role}/close", post(close_window))
         .route("/_/approver_keys/{id}/remove", post(approver_key_remove))
+        .route("/_/notifications", post(notifications_save))
         .route("/", get(page_overview))
         .route("/machines", get(page_machines))
         .route("/capacity", get(page_capacity))
@@ -1055,6 +1056,84 @@ async fn approver_key_remove(
     app.cache.forget().await;
     match done {
         Ok(_) => back(Some("/access"), "Removed that device: it approves nothing from now on."),
+        Err(e) => back(Some("/access"), &failed_words(&e)),
+    }
+}
+
+/// The Notifications form on the Access page: a box per kind and route, a marker for a kind still on the default, and
+/// the "Back to the default" button's kind.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct NotifyForm {
+    csrf: String,
+    #[serde(default)]
+    shared_slack: Option<String>,
+    #[serde(default)]
+    shared_email: Option<String>,
+    #[serde(default)]
+    shared_default: Option<String>,
+    #[serde(default)]
+    mentioned_slack: Option<String>,
+    #[serde(default)]
+    mentioned_email: Option<String>,
+    #[serde(default)]
+    mentioned_default: Option<String>,
+    #[serde(default)]
+    reset: Option<String>,
+}
+
+/// The `PUT /v1/me/notifications` body a Notifications form makes: per kind, the routes ticked; a kind still on the
+/// default with nothing ticked stays on it (null), and so does the kind whose "Back to the default" was pressed.
+pub fn notify_body(f: &NotifyForm) -> Value {
+    let kind = |k: &str, slack: &Option<String>, email: &Option<String>, default: &Option<String>| {
+        if f.reset.as_deref() == Some(k) || (default.is_some() && slack.is_none() && email.is_none()) {
+            return Value::Null;
+        }
+        let mut r = vec![];
+        if slack.is_some() {
+            r.push("slack");
+        }
+        if email.is_some() {
+            r.push("email");
+        }
+        serde_json::json!(r)
+    };
+    serde_json::json!({"kinds": {
+        "shared": kind("shared", &f.shared_slack, &f.shared_email, &f.shared_default),
+        "mentioned": kind("mentioned", &f.mentioned_slack, &f.mentioned_email, &f.mentioned_default),
+    }})
+}
+
+/// `POST /_/notifications`: the signed-in person's own notification settings, saved as them. Anyone signed in may:
+/// it changes nothing but how they're told. The login key's holder has no settings to save.
+async fn notifications_save(State(app): St, headers: HeaderMap, Form(f): Form<NotifyForm>) -> Response {
+    let v = match viewer(&app, &headers, "/access").await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !auth_eq(&v.csrf, &f.csrf) {
+        return simple(
+            StatusCode::FORBIDDEN,
+            "Try again",
+            "<p>That form had expired. Go back, reload and try again.</p>",
+        );
+    }
+    let body = notify_body(&f);
+    let done = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(_), _) => Ok(Value::Null),
+        (Source::Control(c), Some(person)) => c.put_for("/v1/me/notifications", &body, Some(person)).await,
+        (Source::Control(_), None) => {
+            return back(
+                Some("/access"),
+                "Notification settings are a person's own: sign in with your passkey, and give the dashboard a delegate token.",
+            );
+        }
+    };
+    app.cache.forget().await;
+    match done {
+        Ok(_) => {
+            tracing::info!(who = %v.label(), "saved their notification settings from the dashboard");
+            back(Some("/access"), "Saved how you're told of shares and mentions.")
+        }
         Err(e) => back(Some("/access"), &failed_words(&e)),
     }
 }
@@ -2294,6 +2373,24 @@ mod tests {
                 }),
             )
             .route(
+                "/v1/me/notifications",
+                get(move |h: HeaderMap| async move {
+                    if person(&h).is_none() {
+                        return (StatusCode::UNAUTHORIZED, "as their person").into_response();
+                    }
+                    axum::Json(serde_json::json!({"kinds": {"shared": {"chosen": true, "routes": ["email"]},
+                        "mentioned": {"chosen": false, "routes": ["default"]}}, "routes": ["slack", "email"]}))
+                    .into_response()
+                })
+                .put({
+                    let s8 = seen.clone();
+                    move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
+                        s8.lock().unwrap().push((format!("notify {b}"), person(&h)));
+                        axum::Json(serde_json::json!({"kinds": {}}))
+                    }
+                }),
+            )
+            .route(
                 "/v1/windows/{role}",
                 delete(move |UrlPath(role): UrlPath<String>, h: HeaderMap| async move {
                     s2.lock().unwrap().push((format!("close {role}"), person(&h)));
@@ -2349,6 +2446,56 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK);
         let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
         String::from_utf8(b.to_vec()).unwrap()
+    }
+
+    /// The Notifications section on Access shows the person's own settings, and saving them goes to the control
+    /// plane as that person, only with the form's token.
+    #[tokio::test]
+    async fn notification_settings_are_saved_as_the_person_with_the_forms_token() {
+        let (app, cookie, csrf, seen) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/access", &cookie).await;
+        assert!(page.contains(r#"action="/_/notifications""#), "{page}");
+        assert!(page.contains(r#"name="shared_email" value="1" checked"#), "{page}");
+        assert!(page.contains(r#"name="shared_slack" value="1">"#), "not chosen: unticked");
+        assert!(page.contains(r#"name="mentioned_default" value="1""#) && page.contains("Not chosen yet"));
+        let notified =
+            || seen.lock().unwrap().iter().filter(|(w, _)| w.starts_with("notify ")).cloned().collect::<Vec<_>>();
+
+        let r = post_form(&app, "/_/notifications", &cookie, "csrf=wrong&shared_slack=1".into()).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert!(notified().is_empty(), "nothing saved without the form's token");
+
+        let r = post_form(
+            &app,
+            "/_/notifications",
+            &cookie,
+            format!("csrf={csrf}&shared_slack=1&shared_email=1&mentioned_default=1"),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        let r = post_form(
+            &app,
+            "/_/notifications",
+            &cookie,
+            format!("csrf={csrf}&mentioned_email=1&mentioned_default=1&reset=shared"),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        let r = post_form(&app, "/_/notifications", &cookie, format!("csrf={csrf}")).await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        let got: Vec<(serde_json::Value, Option<String>)> = notified()
+            .into_iter()
+            .map(|(w, p)| (serde_json::from_str(w.trim_start_matches("notify ")).unwrap(), p))
+            .collect();
+        let as_sam = Some("p_sam".to_string());
+        assert_eq!(
+            got,
+            [
+                (serde_json::json!({"kinds": {"shared": ["slack", "email"], "mentioned": null}}), as_sam.clone()),
+                (serde_json::json!({"kinds": {"shared": null, "mentioned": ["email"]}}), as_sam.clone()),
+                (serde_json::json!({"kinds": {"shared": [], "mentioned": []}}), as_sam),
+            ]
+        );
     }
 
     /// Two people signed in at once each see their own sessions and events, never the other's: the fleet and events

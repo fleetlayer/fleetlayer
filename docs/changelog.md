@@ -33,6 +33,16 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The phone app can ask for a passkey again and come back** (sc-9064, the sign-in part): `/login` accepts
   `return=ai.fleetlayer.mobile:/<path>`, exactly the app's scheme with a plain path, and goes back there with nothing
   added.
+- **Emails of shares and mentions, as each person chose** (sc-8618). The mail plugin, with `tell_people: true`, emails
+  a person when a page or session is shared with them or they're mentioned on a page: who did it and the link
+  (`https://` only), nothing from the page or session, and where to change it (`settings_url`). Each person chooses
+  Slack, email, both or neither per kind under Notifications on the dashboard's Access page (`GET` and `PUT
+  /v1/me/notifications`, as the person only), and `person.shared` and `person.mentioned` carry their `routes`. Someone
+  who never chose (`["default"]`) is told once: by Slack, or by email a minute later when Slack didn't reach them. At
+  most one email per person and kind a minute, with more folded in as "and 2 more". The Slack plugin honours `routes`
+  (an event without them is Slack's, as before) and adds `eventId` to `people.delivered`; the mail plugin publishes
+  its own with route `email`. To turn it on: the grant `event.subscribe.people` on the mail plugin and rules naming it
+  for `channel:people` and `channel:notices` ([Mail](plugins/mail.md#shares-and-mentions)). Migration 0074.
 - **`fleetlayer me` shows a sensitive tool's strong approval** (sc-9077). For someone else's agent, a sensitive tool
   (another person's browser, writable folders) no longer shows "allowed until" from an earlier ordinary approval, which
   the real check ignores: it says it needs its owner's approval each time (Touch ID, Face ID or passkey), or, once

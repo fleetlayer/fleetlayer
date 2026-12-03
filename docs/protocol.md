@@ -775,6 +775,14 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   `{view, rev?}` replaces it whole and answers it as kept (unknown fields dropped; 400 for a shape that can't be
   kept; with `rev`, 409 when the view has changed since that `rev`). At most 500 icons, 100 groups and 128 KiB. Once
   saved, `GET /v1/fleet` for a device carries it as `view` and `viewRev`, so a change moves the fleet's `etag`.
+- `GET /v1/me/notifications` → `{kinds: {shared: {chosen, routes}, mentioned: {chosen, routes}}, routes: ["slack",
+  "email"]}`: how the person is told when something is shared with them or they're mentioned. A kind they never chose
+  has `chosen: false` and `routes: ["default"]` (one route: Slack where it reaches them, else email). `PUT
+  /v1/me/notifications` `{kinds: {shared: ["slack", "email"], mentioned: null}}` sets the kinds it names (a list of
+  `slack` and `email`, `[]` for neither, `null` back to the default) and keeps the rest; 400 for another kind or
+  route. Answered as `GET`. Theirs alone: their device's token, or a delegate token naming them in `Fleetlayer-Person`
+  (the dashboard); any other token is refused (401). Each `person.shared` and `person.mentioned` event carries the
+  person's routes for its kind ([Events](events.md#people-mentions-and-shares)).
 - `GET /v1/devices` → `{devices: [{id, label, createdAt, lastUsedAt, current}]}`, and `DELETE /v1/devices/{id}`
   removes one of their own (its token stops at once).
 

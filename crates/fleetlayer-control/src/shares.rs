@@ -1081,6 +1081,7 @@ async fn tell(app: &App, fleet: &crate::directory::Fleet, t: &Tenant, told: Told
     let title = told.title.map(|s| crate::mentions::plain(s, 120)).filter(|s| !s.is_empty());
     let to_name = name_of(told.person, told.handle);
     let email = people.iter().find(|p| p.id == told.person).and_then(|p| p.email.clone());
+    let routes = crate::notifications::routes_for(&app.db, &t.id, told.person, "person.shared").await;
     let e = fleetlayer_protocol::ext::Event {
         channel: crate::mentions::CHANNEL.into(),
         kind: "person.shared".into(),
@@ -1106,6 +1107,7 @@ async fn tell(app: &App, fleet: &crate::directory::Fleet, t: &Tenant, told: Told
             "edit": told.edit,
             "until": told.until,
             "session": if session { title.clone() } else { None },
+            "routes": routes,
         }),
     };
     let _ = crate::route::publish(app, &t.id, e, crate::mentions::SOURCE).await;
@@ -2344,6 +2346,7 @@ mod tests {
         assert_eq!(t[0]["link"], "https://pages.example.com/nathan/2026-12-01-qa/");
         assert_eq!(t[0]["chat"], false);
         assert!(t[0]["via"].is_null());
+        assert_eq!(t[0]["routes"], json!(["default"]), "David never chose: one route, Slack else email");
         let source: String = sqlx::query_scalar("SELECT source FROM events WHERE kind = 'person.shared'")
             .fetch_one(&app.db)
             .await
@@ -2356,6 +2359,20 @@ mod tests {
         let t = told(&app).await;
         assert_eq!(t.len(), 2, "now they may ask its agent: told again");
         assert_eq!(t[1]["chat"], true);
+        // Once David chooses his routes for shares, the next share carries them.
+        let david = told(&app).await[0]["toId"].as_str().unwrap().to_string();
+        sqlx::query(
+            "INSERT INTO notification_routes (tenant, person, kind, routes, updated_at)
+             VALUES ('default', ?, 'shared', '[\"slack\",\"email\"]', 0)",
+        )
+        .bind(&david)
+        .execute(&app.db)
+        .await
+        .unwrap();
+        done(
+            create(&app, "default", &nathan, "david", "page:nathan/2026-12-02-other", None, None, None).await.unwrap(),
+        );
+        assert_eq!(told(&app).await[2]["routes"], json!(["slack", "email"]));
     }
 
     /// An agent's share names its person, with the agent in `via`; it's told only once made (after its approval), and

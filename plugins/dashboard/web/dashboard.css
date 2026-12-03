@@ -451,6 +451,8 @@ select.input { appearance: auto; }
   border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-card);
 }
 .share-form > .field { max-width: none; }
+.notify-form { display: grid; gap: var(--space-md); max-width: 36rem; }
+.notify-form .choices .hint, .notify-reset { justify-self: start; margin: 0; }
 .choices { display: grid; gap: var(--space-2xs); margin: 0; padding: 0; border: 0; min-width: 0; }
 .choice { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2xs); align-items: start; cursor: pointer; }
 .choice input { margin-top: 0.3rem; accent-color: var(--color-accent); }

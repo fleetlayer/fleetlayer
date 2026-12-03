@@ -268,8 +268,12 @@ It hears `person.mentioned` and `person.shared` on the `people` channel, which o
 ([Events](../events.md#people-mentions-and-shares)); the plugin takes only those events, and what someone wrote, or a
 page's title, is sent as plain text, never as Slack links or mentions. The person is found by `people:` (their Slack
 user mapped to their handle), else by the email address their sign-in vouched for. Each delivery is logged and
-published as `people.delivered` on the `notices` channel (`sent`, `no_slack_user`, `failed`), so a notice nobody
-received shows in `fleetlayer events notices`. An app made before v0.4.25 needs the scopes `im:write` and
+published as `people.delivered` on the `notices` channel (`sent`, `no_slack_user`, `failed`, with the event's
+`eventId`), so a notice nobody received shows in `fleetlayer events notices`, and the [mail
+plugin](mail.md#shares-and-mentions) emails someone the bot couldn't reach. The bot follows each person's choice
+(`routes` on the event, from the dashboard's Notifications): it tells them when their routes for the kind name `slack`
+or they never chose (`default`), and not when they chose email only or nothing. An event without `routes`, from an
+older control plane, is told as before. An app made before v0.4.25 needs the scopes `im:write` and
 `users:read.email`: add them in the app's OAuth settings and reinstall it.
 
 ## The app: why a plain bot

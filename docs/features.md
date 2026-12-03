@@ -56,6 +56,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Share one page with a teammate, the rest stays private, and let them ask its agent for changes; they hear about it in Slack](plugins/pages.md#sharing-a-page-with-people)
 - [Share one session with a teammate or a team, to read or to chat and approve its prompts, from the dashboard or the command line; nothing else of yours shows](guides/working-with-your-team.md#share-a-session)
 - [Tag a teammate in a page's chat: they hear about it directly, and the agent never sees it](plugins/pages.md#chat)
+- [People hear of shares and mentions by Slack, email or both, as each of them chooses](guides/working-with-your-team.md#tell-people-by-slack-and-email)
 - [Share one page publicly with a link, from the page](plugins/pages.md#sharing-a-page-with-a-link)
 - [Edit a page from the browser or your phone, with its agent told what you changed](plugins/pages.md#editing)
 - [Every version of every page kept, whoever changed it: see what changed and restore any of them](plugins/pages.md#history)

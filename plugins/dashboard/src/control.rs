@@ -95,6 +95,12 @@ impl Control {
         self.send(Self::as_person(self.http.delete(format!("{}{path}", self.base)), person), path).await
     }
 
+    /// `PUT <path>` with a JSON body, as `person`.
+    pub async fn put_for(&self, path: &str, body: &Value, person: Option<&str>) -> Result<Value, Failed> {
+        let req = self.http.put(format!("{}{path}", self.base)).json(body);
+        self.send(Self::as_person(req, person), path).await
+    }
+
     /// `POST <path>` with a JSON body, as `person`.
     pub async fn post_for(&self, path: &str, body: &Value, person: Option<&str>) -> Result<Value, Failed> {
         let req = self.http.post(format!("{}{path}", self.base)).json(body);

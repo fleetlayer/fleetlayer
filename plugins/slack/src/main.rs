@@ -237,7 +237,8 @@ impl Handler for Shim {
                     && let Some((shared, peer)) = self.0.people.lock().await.clone()
                 {
                     let event = p["event"].clone();
-                    tokio::spawn(async move { people::deliver(&shared, &peer, &event).await });
+                    let id = p["id"].as_i64().unwrap_or_default();
+                    tokio::spawn(async move { people::deliver(&shared, &peer, id, &event).await });
                 }
                 Ok(json!({}))
             }

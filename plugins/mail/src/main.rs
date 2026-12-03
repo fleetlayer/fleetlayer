@@ -8,12 +8,19 @@
 //! Grants: `event.subscribe` and `event.subscribe.security`, with a policy rule naming it (`allow: [{who:
 //! plugin:mail@<node>, can: subscribe, to: channel:security}]`).
 //!
+//! With `tell_people: true` it also emails people of shares and mentions (the `people` channel, `people.rs`), as each
+//! person chose: that needs `event.subscribe.people` and a rule naming it for `channel:people`, and it hears `notices`
+//! for Slack's `people.delivered`, so someone who never chose gets an email only when Slack didn't reach them.
+//!
 //! Commands: `preview <kind>` prints an email with made-up details; `send-test --config <file> --to <address>` sends
 //! one through the provider a config file names (the plugin's `config:` section as YAML).
 
 mod config;
 mod engine;
 mod outbox;
+mod people;
+#[cfg(test)]
+mod people_tests;
 mod provider;
 mod templates;
 #[cfg(test)]
@@ -80,6 +87,13 @@ struct Running {
     provider: Box<dyn Provider>,
     peer: Peer,
     problem: Mutex<Option<String>>,
+    /// A subscription this plugin needs and was refused: the plugin's problem until it restarts with the rule in place,
+    /// whatever the outbox says.
+    refused: Mutex<Option<String>>,
+    /// The node it runs on, for the rule a refusal asks for.
+    node: String,
+    /// With `tell_people: true`: emails of shares and mentions.
+    people: Option<Mutex<people::People>>,
 }
 
 impl Running {
@@ -90,6 +104,16 @@ impl Running {
                 let key = event["body"]["messageKey"].as_str().unwrap_or("an email").to_string();
                 tracing::warn!(key, "an address bounced for good or complained: only security email goes to it now");
                 self.publish_bounce_notice(event, &key).await;
+            }
+            return;
+        }
+        if event["channel"] == people::CHANNEL {
+            self.take_person(id, event, source).await;
+            return;
+        }
+        if event["channel"] == people::NOTICES {
+            if let Some(p) = &self.people {
+                p.lock().await.heard(event, source, now_ms());
             }
             return;
         }
@@ -107,10 +131,86 @@ impl Running {
             },
             Ok(Taken::NoAddress(handle)) => {
                 tracing::warn!("person:{handle} has no verified address: their security emails aren't sent");
-                self.publish_notice(&handle).await;
+                self.publish_notice(&handle, "their security emails aren't sent").await;
             }
             Ok(Taken::Skip(_)) => {}
             Err(e) => tracing::error!("a template failed: {e}"),
+        }
+    }
+
+    /// Take one `people` event: queue (or fold) its email, as the person chose.
+    async fn take_person(&self, id: i64, event: &Value, source: &str) {
+        let Some(p) = &self.people else { return };
+        let mut p = p.lock().await;
+        match p.take(id, event, source) {
+            people::Took::Email { ref address, ref to, ref item, .. } if self.suppressed.lock().await.has(address) => {
+                tracing::warn!(
+                    event = id,
+                    "{to}'s address bounced for good: no email of a share or mention goes to it"
+                );
+                self.publish_delivered(to, &item.event_kind, id, "failed").await;
+            }
+            took @ people::Took::Email { .. } => match p.queue(&self.outbox, took, now_ms()) {
+                Ok(true) => tracing::info!(event = id, "queued an email of a share or mention"),
+                Ok(false) => tracing::info!(event = id, "folded into the email waiting for that person"),
+                Err(e) => tracing::error!(event = id, "queueing an email: {e}"),
+            },
+            people::Took::NoAddress { to, event, event_kind, first } => {
+                if first {
+                    tracing::warn!("{to} has no verified address: their emails of shares and mentions aren't sent");
+                    self.publish_notice(
+                        to.trim_start_matches("person:"),
+                        "their emails of shares and mentions aren't sent",
+                    )
+                    .await;
+                }
+                self.publish_delivered(&to, &event_kind, event, "no_address").await;
+            }
+            people::Took::Skip(_) => {}
+        }
+    }
+
+    /// How an email of a share or mention went, as the Slack plugin says it for its own (`route: email`). No address,
+    /// no words of the email.
+    async fn publish_delivered(&self, to: &str, event_kind: &str, event: i64, result: &str) {
+        let what = if event_kind == "person.mentioned" { "a mention" } else { "a share" };
+        let e = json!({"channel": people::NOTICES, "kind": "people.delivered", "subject": to,
+            "summary": format!("{what} for {to}: {result} (email)"),
+            "body": {"to": to, "kind": event_kind, "route": "email", "result": result, "eventId": event},
+            "at": jiff::Timestamp::now()});
+        let _ = self.peer.request_within::<_, Value>(ext::method::EVENT_PUBLISH, &e, Duration::from_secs(20)).await;
+    }
+
+    /// An email of shares or mentions is finished: logged, its notices published, and any folded into it while it was
+    /// going out queued for the next one.
+    async fn finish_people(&self, mail: &outbox::Mail, carried: &people::Batch, status: &str, now: i64) {
+        let Some(sent) = &mail.people else { return };
+        let mut extra = vec![];
+        if let Some(p) = &self.people {
+            let mut p = p.lock().await;
+            if let Some(b) = self.outbox.get(&mail.key).and_then(|m| m.people) {
+                extra = b.items.into_iter().filter(|i| !carried.items.iter().any(|c| c.event == i.event)).collect();
+            }
+            if let Err(e) = self.outbox.finish(mail, status, now) {
+                tracing::error!(key = %mail.key, "finishing an email: {e}");
+            }
+            if status == "sent" {
+                p.sent(sent, now);
+            }
+            if let Err(e) = p.requeue(&self.outbox, mail, extra, now) {
+                tracing::error!(key = %mail.key, "queueing the notices folded in while it went: {e}");
+            }
+        } else if let Err(e) = self.outbox.finish(mail, status, now) {
+            tracing::error!(key = %mail.key, "finishing an email: {e}");
+        }
+        // Slack's own word stands for the ones it told: only what email did is published.
+        let result = match status {
+            "sent" => "sent",
+            s if s.starts_with("gave up") => "failed",
+            _ => return,
+        };
+        for i in &sent.items {
+            self.publish_delivered(&sent.to, &i.event_kind, i.event, result).await;
         }
     }
 
@@ -123,10 +223,10 @@ impl Running {
         let _ = self.peer.request_within::<_, Value>(ext::method::EVENT_PUBLISH, &e, Duration::from_secs(20)).await;
     }
 
-    async fn publish_notice(&self, handle: &str) {
+    async fn publish_notice(&self, handle: &str, what: &str) {
         let e = json!({"channel": "notices", "kind": "mail.no_address", "subject": format!("person:{handle}"),
-            "summary": format!("person:{handle} has no verified email address, so their security emails aren't sent: \
-                set one with fleetlayer-control person email"),
+            "summary": format!("person:{handle} has no verified email address, so {what}: set one with \
+                fleetlayer-control person email"),
             "body": {"handle": handle}, "at": jiff::Timestamp::now()});
         let _ = self.peer.request_within::<_, Value>(ext::method::EVENT_PUBLISH, &e, Duration::from_secs(20)).await;
     }
@@ -139,6 +239,21 @@ impl Running {
             if mail.next_at > now {
                 continue;
             }
+            // Shares and mentions: without the ones Slack told them of, where email only stood in for it.
+            let carried = mail.people.clone();
+            if let (Some(b), Some(p)) = (&carried, &self.people) {
+                let left = p.lock().await.left(b);
+                if left.items.is_empty() {
+                    tracing::info!(key = %mail.key, "Slack told them: no email");
+                    self.finish_people(&mail, b, "slack told them", now).await;
+                    continue;
+                }
+                if left.items.len() != b.items.len() {
+                    let r = people::render(&left, self.config.section.settings_url.as_deref());
+                    (mail.subject, mail.text, mail.html) = (r.subject, r.text, r.html);
+                    mail.people = Some(left);
+                }
+            }
             let result = self.provider.send(&from, &mail).await;
             let finished = match result {
                 Ok(()) => Some("sent".to_string()),
@@ -147,6 +262,16 @@ impl Running {
                     Some(format!("gave up after a day: {why}"))
                 }
                 Err(Fail::Again(why)) => {
+                    // An email of shares may have had more folded into it meanwhile: the file as it is now.
+                    let _held = match &self.people {
+                        Some(p) if carried.is_some() => Some(p.lock().await),
+                        _ => None,
+                    };
+                    if carried.is_some()
+                        && let Some(now_file) = self.outbox.get(&mail.key)
+                    {
+                        mail = now_file;
+                    }
                     mail.tries += 1;
                     mail.next_at = now + backoff_ms(mail.tries);
                     tracing::warn!(key = %mail.key, tries = mail.tries, "sending failed, trying again: {why}");
@@ -157,7 +282,9 @@ impl Running {
             };
             if let Some(status) = finished {
                 tracing::info!(key = %mail.key, kind = %mail.kind, provider = self.provider.name(), "{status}");
-                if let Err(e) = self.outbox.finish(&mail, &status, now) {
+                if let Some(b) = &carried {
+                    self.finish_people(&mail, b, &status, now).await;
+                } else if let Err(e) = self.outbox.finish(&mail, &status, now) {
                     tracing::error!(key = %mail.key, "finishing an email: {e}");
                 }
             }
@@ -178,6 +305,11 @@ impl Running {
                 m.last_error.as_deref().unwrap_or("not tried yet")
             )
         });
+        let refused = self.refused.lock().await.clone();
+        let problem = match (problem, refused) {
+            (Some(p), Some(r)) => Some(format!("{p}; {r}")),
+            (p, r) => p.or(r),
+        };
         let mut last = self.problem.lock().await;
         let suppressed = self.suppressed.lock().await.hashes.len();
         let detail = json!({"waiting": waiting.len(), "lastSent": self.outbox.last_sent(), "provider": self.provider.name(),
@@ -234,6 +366,43 @@ async fn subscribe(r: Arc<Running>) {
         wait = (wait * 2).min(Duration::from_secs(60));
     }
     tracing::info!("telling people of security events by email");
+    if r.people.is_some() {
+        for ch in [people::CHANNEL, people::NOTICES] {
+            match r
+                .peer
+                .request_within::<_, Value>(
+                    ext::method::EVENT_SUBSCRIBE,
+                    &json!({"channel": ch}),
+                    Duration::from_secs(15),
+                )
+                .await
+            {
+                Ok(_) => tracing::info!("hearing {ch}: emailing people of shares and mentions as they chose"),
+                Err(e) => {
+                    // Without notices it never hears Slack's word, so everyone who never chose gets email too.
+                    let why = match ch {
+                        people::NOTICES => format!(
+                            "unchosen people will get email as well as Slack: add the notices rule (allow: {{who: \
+                             plugin:mail@{}, can: subscribe, to: channel:notices}}) (refused: {})",
+                            r.node, e.message
+                        ),
+                        _ => format!(
+                            "can't hear {ch} ({}), so shares and mentions aren't emailed: grant \
+                             event.subscribe.people and add a rule naming the plugin for channel:people",
+                            e.message
+                        ),
+                    };
+                    tracing::error!("{why}");
+                    let mut held = r.refused.lock().await;
+                    *held = Some(match held.take() {
+                        Some(before) => format!("{before}; {why}"),
+                        None => why,
+                    });
+                }
+            }
+        }
+        r.report().await;
+    }
     if let Some(ch) = r.config.section.bounces_channel.clone() {
         match r
             .peer
@@ -278,6 +447,9 @@ impl Handler for MailHandler {
                         config.section.manage_url.clone(),
                     );
                     let suppressed = engine::Suppressed::open(&config.state_dir);
+                    let people = config.section.tell_people.then(|| {
+                        Mutex::new(people::People::open(&config.state_dir, config.section.settings_url.clone()))
+                    });
                     let r = Arc::new(Running {
                         config,
                         engine: Mutex::new(engine),
@@ -286,6 +458,9 @@ impl Handler for MailHandler {
                         provider,
                         peer: peer.clone(),
                         problem: Mutex::new(None),
+                        refused: Mutex::new(None),
+                        node: node.node.clone(),
+                        people,
                     });
                     *slot = Some(r.clone());
                     tokio::spawn(async move {
@@ -350,6 +525,7 @@ async fn send_test(file: &Path, to: &str) -> anyhow::Result<()> {
         tries: 0,
         next_at: 0,
         last_error: None,
+        people: None,
     };
     match provider.send(&config.section.from, &mail).await {
         Ok(()) => {
@@ -372,6 +548,25 @@ async fn main() -> anyhow::Result<()> {
                 )
                 .init();
             fleetlayer_plugin::serve_stdio(Arc::new(MailHandler(Arc::new(Plugin::default())))).await;
+            Ok(())
+        }
+        // Shares and mentions: their words are fixed (nothing from the page goes in), so no templates.
+        Some(Command::Preview { kind, .. }) if kind == "person.shared" || kind == "person.mentioned" => {
+            let b = people::Batch {
+                person: "p_alex".into(),
+                to: "person:alex".into(),
+                kind: kind.trim_start_matches("person.").into(),
+                items: vec![people::Item {
+                    event: 1,
+                    event_kind: kind.clone(),
+                    from: "Sam".into(),
+                    session: false,
+                    link: Some("https://pages.example.com/sam/2026-12-03-plan/".into()),
+                    fallback: false,
+                }],
+            };
+            let r = people::render(&b, Some("https://dashboard.example.com/access"));
+            println!("Subject: {}\n\n{}", r.subject, r.text);
             Ok(())
         }
         Some(Command::Preview { kind, templates }) => {

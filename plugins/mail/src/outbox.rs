@@ -25,6 +25,9 @@ pub struct Mail {
     pub next_at: i64,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// For an email about shares or mentions: the notices it carries, rendered again as more are folded in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<crate::people::Batch>,
 }
 
 pub struct Outbox {
@@ -90,6 +93,11 @@ impl Outbox {
         f.write_all(serde_json::to_string(mail).map_err(std::io::Error::other)?.as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, &path)
+    }
+
+    /// The waiting email with this key, as it is now.
+    pub fn get(&self, key: &str) -> Option<Mail> {
+        serde_json::from_slice(&std::fs::read(self.path(key)).ok()?).ok()
     }
 
     /// Every waiting email, oldest first.

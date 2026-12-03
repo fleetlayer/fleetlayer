@@ -49,7 +49,7 @@ description: |
   monitors post to): the agent that owns each service hears its alerts and answers in the thread. And the bot answers
   when it's mentioned: a mention in a channel you choose, or a direct message, goes to the session you chose with who
   wrote it, and the agent reads the thread and answers there. It can also tell people by direct message when someone
-  tags them in Fleetlayer or shares a page with them (`tell_people: true`). The app is your own, made in one click
+  tags them in Fleetlayer or shares a page with them (`tell_people: true`), as each person chose. The app is your own, made in one click
   from Fleetlayer's manifest. Events are saved before Slack is told they arrived, read back after the connection was down, and never
   delivered twice; the plugin reports a problem when a token is refused, the connection drops, the bot isn't in a
   channel, or messages stop getting through.

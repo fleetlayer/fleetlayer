@@ -6,6 +6,9 @@ everywhere. Each email says what happened, when, on what device and from where, 
 only link in it is the sign-in service's own address, where acting needs a fresh passkey: no email carries a token, a
 code or a one-click button.
 
+With `tell_people: true` it also emails people when a page or session is shared with them or they're mentioned on a
+page, following each person's own choice of Slack, email or both ([below](#shares-and-mentions)).
+
 It sends through SMTP (Gmail with an app password, any relay, a provider's SMTP endpoint), or the APIs of Postmark,
 Resend or Amazon SES.
 
@@ -88,6 +91,8 @@ never in `node.yaml` itself.
 | `templates_dir` | Optional: files here replace the built-in words (below). |
 | `bounces_channel` | Optional: the channel a Postmark webhook endpoint (reader `postmark`) publishes bounces on. |
 | `state_dir` | Optional, `~/.local/state/fleetlayer/mail` by default: the outbox, what it has sent, and the devices it has seen. |
+| `tell_people` | Optional, `false` by default: email people of shares and mentions too ([below](#shares-and-mentions)). |
+| `settings_url` | Optional: where people choose how they're told, such as the dashboard's Access page (`https://dashboard.example.com/access`). The last line of those emails. `https://`. |
 
 ## Which events send an email
 
@@ -107,6 +112,69 @@ never in `node.yaml` itself.
 Security emails can't be turned off. At most one email of a kind goes to a person a minute. A person with no verified
 address gets none, and the plugin publishes `mail.no_address` on the `notices` channel once for them, so the operator
 can set one.
+
+## Shares and mentions
+
+With `tell_people: true`, the plugin also hears the control plane's [`people` channel](../events.md#people-mentions-and-shares)
+and emails a person when someone shares a page or a session with them (`person.shared`) or mentions them on a page
+(`person.mentioned`). It needs the grant `event.subscribe.people` and two more rules in the access policy: one naming it
+for `channel:people` (only a plugin a rule names exactly hears it), and one for `channel:notices`, where it hears the
+Slack plugin say whom it told:
+
+```yaml
+# node.yaml on the mail node
+    grants: [event.subscribe, event.subscribe.security, event.subscribe.people, event.publish]
+    config:
+      # … as above
+      tell_people: true
+      settings_url: https://dashboard.example.com/access
+```
+
+```yaml
+# the access policy
+allow:
+  - { who: plugin:mail@agents-mail, can: subscribe, to: [channel:security, channel:people, channel:notices] }
+```
+
+Without the `channel:notices` rule the plugin never hears whom Slack told, so people who never chose get an email as
+well as a Slack message. It says so in its log at start and as its problem on the node's health (`fleetlayer status`,
+`/healthz`): "unchosen people will get email as well as Slack: add the notices rule (allow: {who:
+plugin:mail@<node>, can: subscribe, to: channel:notices})". A refused `channel:people` is a problem too.
+
+What's shared may be private, so these emails carry nothing from the page or session: no title, no quoted text, no
+folder or tab name. Plain text only:
+
+```text
+Subject: Sam shared a page with you
+
+Sam shared a page with you.
+
+https://pages.example.com/sam/2026-12-03-plan/
+
+To choose how Fleetlayer tells you of shares and mentions: https://dashboard.example.com/access
+```
+
+A session share says "Sam shared a session with you", with a link only if the event carries one; a mention says "Sam
+mentioned you on a page". Only an `https://` link goes in an email; any other is left out. Without `settings_url`, the
+last line points to Notifications on the dashboard's Access page.
+
+**As each person chose.** Each event carries the person's routes for its kind (`routes`, kept by the control plane, see
+[Notifications](../dashboard.md#notifications)):
+
+| `routes` | Email |
+|---|---|
+| lists `email` | Sent. |
+| `["default"]` (they never chose) | Held for a minute, and sent only if the Slack plugin didn't tell them (no `people.delivered` with route `slack` and result `sent` for the same event). With no Slack plugin, or no Slack user for them, the email goes after the minute. |
+| anything else, or no `routes` (an older control plane) | None. |
+
+**One a minute.** At most one of these emails per person and kind (shares, mentions) a minute. More within the minute
+wait for the next email, which counts them ("Sam shared a page with you, and 2 more shares"): none is dropped. An
+address that bounced for good gets none of these (security emails still go).
+
+**Only people, with an address.** An event without a person (`toId`) is ignored. A person with no verified address gets
+no email, and the plugin publishes `mail.no_address` once for them. How each one went is published on `notices` as
+`people.delivered` (`{to, kind, route: "email", result, eventId}`, `result` one of `sent`, `failed`, `no_address`), as
+the Slack plugin does for its own. `fleetlayer-mail preview person.shared` prints one with made-up details.
 
 ## Sending, retries and health
 
@@ -154,5 +222,4 @@ fleetlayer-mail send-test --config mail.yaml --to you@example.com   # one email 
 
 ## Coming
 
-Bounces through Resend's and SES's own notifications, and per-person choices for mail that isn't about security (page
-shares and mentions).
+Bounces through Resend's and SES's own notifications.

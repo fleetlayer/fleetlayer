@@ -4,8 +4,10 @@
 //!
 //! The person is found by the `people:` map (Slack user → handle), else by the email address their sign-in vouched for
 //! (`users.lookupByEmail`, scope `users:read.email`). How each delivery went is logged and published as
-//! `people.delivered` on the `notices` channel (`sent`, `no_slack_user` or `failed`), so a notice nobody received
-//! shows.
+//! `people.delivered` on the `notices` channel (`sent`, `no_slack_user` or `failed`, with the event's `eventId`), so
+//! a notice nobody received shows, and the mail plugin emails someone Slack couldn't reach. Each event's `routes` (the
+//! person's choice) says whether Slack tells them at all: `slack` or `default` listed, or no `routes` (an older
+//! control plane).
 
 use std::time::Duration;
 
@@ -119,14 +121,29 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// Whether the person wants this notice by Slack: their `routes` for its kind name `slack`, or `default` (they never
+/// chose: Slack tells them, and email only stands in when Slack can't). An event without `routes` (from a control plane
+/// before per-person settings) is Slack's, as it always was.
+pub fn wanted(body: &Value) -> bool {
+    match body["routes"].as_array() {
+        None => true,
+        Some(r) => r.iter().any(|x| x == "slack" || x == "default"),
+    }
+}
+
 /// What a notice is about, for the log and `people.delivered`: the page.
 fn about(body: &Value) -> &str {
     body["where"].as_str().or(body["what"].as_str()).unwrap_or_default()
 }
 
-/// Tell the person a `person.mentioned` or `person.shared` event names, and publish how it went.
-pub async fn deliver(shared: &Shared, peer: &Peer, event: &Value) {
+/// Tell the person a `person.mentioned` or `person.shared` event names (unless their routes leave Slack out), and
+/// publish how it went, with the event's ID (`eventId`), by which the mail plugin knows Slack told them.
+pub async fn deliver(shared: &Shared, peer: &Peer, id: i64, event: &Value) {
     let kind = event["kind"].as_str().unwrap_or_default();
+    if !wanted(&event["body"]) {
+        tracing::info!(id, "a notice whose person chose not to hear it by Slack: not sent");
+        return;
+    }
     let what = if kind == "person.shared" { "a share" } else { "a mention" };
     let body = &event["body"];
     let to = body["to"].as_str().unwrap_or_default();
@@ -151,7 +168,8 @@ pub async fn deliver(shared: &Shared, peer: &Peer, event: &Value) {
         at: jiff::Timestamp::now(),
         dedupe_key: None,
         summary: format!("{what} for {to} on {}: {result} (slack)", about(body)),
-        body: json!({"to": to, "kind": kind, "where": about(body), "route": "slack", "result": result}),
+        body: json!({"to": to, "kind": kind, "where": about(body), "route": "slack", "result": result,
+            "eventId": id}),
     };
     let _ = peer.request_within::<_, Value>(ext::method::EVENT_PUBLISH, &e, Duration::from_secs(30)).await;
 }
@@ -224,6 +242,16 @@ mod tests {
             text("person.shared", &b),
             "Sam shared their session &lt;x&gt;@laptop with you. It shows in your fleet, to read"
         );
+    }
+
+    /// Slack tells the person when their routes name it or they never chose; an event from before routes is Slack's.
+    #[test]
+    fn slack_follows_the_persons_routes() {
+        assert!(wanted(&json!({"to": "person:sam"})), "no routes: Slack, as before");
+        assert!(wanted(&json!({"routes": ["default"]})));
+        assert!(wanted(&json!({"routes": ["slack", "email"]})));
+        assert!(!wanted(&json!({"routes": ["email"]})));
+        assert!(!wanted(&json!({"routes": []})));
     }
 
     #[test]

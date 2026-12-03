@@ -110,6 +110,7 @@ fn the_outbox_is_private_queues_once_and_keeps_no_content_once_sent() {
         tries: 0,
         next_at: 0,
         last_error: None,
+        people: None,
     };
     assert!(o.put(&m).unwrap());
     assert!(!o.put(&m).unwrap(), "a redelivered event queues nothing more");
@@ -154,6 +155,7 @@ fn a_message_has_both_parts_and_a_stable_id() {
         tries: 0,
         next_at: 0,
         last_error: None,
+        people: None,
     };
     let a = String::from_utf8(crate::provider::message("Fleet <fleet@example.com>", &m).unwrap().formatted()).unwrap();
     let b = String::from_utf8(crate::provider::message("Fleet <fleet@example.com>", &m).unwrap().formatted()).unwrap();
@@ -211,6 +213,7 @@ async fn postmark_gets_the_message_and_its_answers_decide_what_happens() {
         tries: 0,
         next_at: 0,
         last_error: None,
+        people: None,
     };
     p.send("fleet@example.com", &m).await.unwrap();
     let req = rx.recv().await.unwrap();
@@ -349,6 +352,7 @@ fn test_mail() -> Mail {
         tries: 0,
         next_at: 0,
         last_error: None,
+        people: None,
     }
 }
 

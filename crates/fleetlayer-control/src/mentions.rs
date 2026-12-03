@@ -1,7 +1,7 @@
 //! Mentions: a person (or a page's agent, through the pages service) tags another person with `@handle` in a page's
 //! chat, and that person is told: the control plane publishes `person.mentioned` on the `people` channel, and a
-//! notifier (the Slack plugin today; email and the phone app later) delivers it. The event names no route, so any
-//! notifier can take it.
+//! notifier (the Slack and mail plugins; the phone app later) delivers it. The event carries the person's `routes` for
+//! mentions (`notifications.rs`), and each notifier delivers only by a route listed.
 //!
 //! - **Only someone who may read the page is told.** A mention of someone who can't is refused, saying so, with
 //!   `shareOffer` when the speaker may share the page with them (one click in the Share pane).
@@ -183,6 +183,7 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(m): Json
             continue;
         }
         let email = people.iter().find(|x| x.id == p.id).and_then(|x| x.email.clone());
+        let routes = crate::notifications::routes_for(&app.db, tenant, &p.id, "person.mentioned").await;
         let entry = crate::audit::Entry {
             decision: "allowed".into(),
             subject: from.clone(),
@@ -208,6 +209,7 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(m): Json
                 "where": m.place,
                 "text": text,
                 "link": link,
+                "routes": routes,
             }),
         };
         let delivered = crate::route::publish(&app, tenant, e, SOURCE).await;
@@ -293,7 +295,7 @@ mod tests {
         .unwrap();
         assert_eq!(link, "true");
         let page = PostMention { link: Some("https://pages.example/nathan/2026-12-01-qa/".into()), ..body() };
-        let r = post(State(app.clone()), h, Json(page)).await.unwrap().0;
+        let r = post(State(app.clone()), h.clone(), Json(page)).await.unwrap().0;
         assert_eq!(r["results"][0]["told"], true);
         let logged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE verb = 'mention'")
             .fetch_one(&app.db)
@@ -307,6 +309,24 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(links, [None, Some("https://pages.example/nathan/2026-12-01-qa/".into())]);
+        // Each event carries David's routes for mentions: the default until he chooses, then what he chose.
+        sqlx::query(
+            "INSERT INTO notification_routes (tenant, person, kind, routes, updated_at)
+             VALUES ('default', ?, 'mentioned', '[\"email\"]', 0)",
+        )
+        .bind(&david_id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+        let page = PostMention { link: None, ..body() };
+        let _ = post(State(app.clone()), h, Json(page)).await.unwrap();
+        let routes: Vec<String> = sqlx::query_scalar(
+            "SELECT json_extract(body, '$.routes') FROM events WHERE kind = 'person.mentioned' ORDER BY id",
+        )
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+        assert_eq!(routes, ["[\"default\"]", "[\"default\"]", "[\"email\"]"]);
     }
 
     /// Only the control plane publishes on `people`, and only a notifier plugin a rule names hears it: not an agent,

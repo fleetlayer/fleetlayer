@@ -146,6 +146,7 @@ impl Engine {
             tries: 0,
             next_at: now_ms,
             last_error: None,
+            people: None,
         })))
     }
 }

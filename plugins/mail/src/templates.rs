@@ -116,7 +116,7 @@ pub fn render(dir: Option<&Path>, kind: &str, vars: &Value) -> Result<Option<Ren
     let subject: String = subject.lines().next().unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
     let manage = vars["manage_url"].as_str().unwrap_or_default();
     Ok(Some(Rendered {
-        html: html(text.trim(), manage),
+        html: html(text.trim(), &[manage]),
         subject: subject.trim().to_string(),
         text: text.trim().into(),
     }))
@@ -126,15 +126,23 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// The text as simple HTML: escaped, a paragraph per blank-line block, the sign-in service's address a link.
-fn html(text: &str, manage: &str) -> String {
-    let link = (!manage.is_empty()).then(|| (escape(manage), format!("<a href=\"{0}\">{0}</a>", escape(manage))));
+/// The text as simple HTML: escaped, a paragraph per blank-line block, and only the addresses in `links` made links
+/// (the sign-in service's, or a page's address checked to be `https://`).
+pub fn html(text: &str, links: &[&str]) -> String {
+    let mut links: Vec<(String, String)> = links
+        .iter()
+        .filter(|l| !l.is_empty())
+        .map(|l| (escape(l), format!("<a href=\"{0}\">{0}</a>", escape(l))))
+        .collect();
+    // The longest first, so an address that starts another (a dashboard and a page under it) never splits its link.
+    links.sort_by_key(|(plain, _)| std::cmp::Reverse(plain.len()));
     let paragraphs: Vec<String> = text
         .split("\n\n")
         .map(|p| {
             let mut p = escape(p.trim()).replace('\n', "<br>");
-            if let Some((plain, a)) = &link {
-                p = p.replace(plain, a);
+            // One address a paragraph is made a link: the words around it never hold two.
+            if let Some((plain, a)) = links.iter().find(|(plain, _)| p.contains(plain.as_str())) {
+                p = p.replace(plain.as_str(), a);
             }
             format!("<p>{p}</p>")
         })

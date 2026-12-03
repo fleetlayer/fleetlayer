@@ -58,7 +58,8 @@ Teams, Rules).
   folded away), with Earlier and Newest to move through it.
 - **Events**: the newest hundred events (webhooks, CI results, schedules) and which sessions each reached.
 - **Access**: requests waiting for a person's approval, with Approve and Deny, and the windowed roles (`docs/access-control.md`,
-  "Windows"): which are open and until when, with Close now, and the recent windows.
+  "Windows"): which are open and until when, with Close now, and the recent windows; and the signed-in person's
+  [Notifications](#notifications): Slack, email or both for shares and mentions.
 - **Graph**: the control plane, each machine with its nodes and their plugins, which nodes are linked, and which
   shared tool each node may use.
 - **Readings**: the newest of every reading (Claude account usage, token health, `node.status`, `plugin.status`...).
@@ -78,6 +79,15 @@ you last used it more than ten minutes ago, and the control plane enforces that 
 each time someone uses their passkey (over its own token), so neither a session left open in a browser nor the
 dashboard's token can skip it. An invite's link is shown once, on the page, never in an address. One person makes at
 most 20 invites an hour.
+
+## Notifications
+
+At the end of the Access page's requests and approving devices, each signed-in person has a **Notifications** section:
+for shares (a page or session shared with them) and for mentions, a box for Slack and one for email. Saving sends their
+choice to the control plane as them (`PUT /v1/me/notifications`, with the delegate token and `Fleetlayer-Person`); it
+changes nothing but how they're told, so anyone signed in may. Until a person chooses a kind, it says so, and they're
+told once: by Slack where the bot reaches them, else by email ([Mail](plugins/mail.md#shares-and-mentions)). **Back to
+the default** returns a kind to that. The login key's holder has no settings, and sees no such section.
 
 ## Try it
 
@@ -261,6 +271,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | `GET /v1/usage/trend` | Each account's burn rate and forecast and the pool's, with their series ([Usage](usage.md)), for the Usage page, under the same rules as `/v1/readings`. |
 | `GET /v1/tools` | The tools each node shares (names, descriptions, `allow:` patterns, folder names; never paths). |
 | `GET /v1/token` | What its token is (scope) and which tenant it shows. |
+| `GET /v1/me/notifications` | The signed-in person's notification settings, as them, for Access (`PUT` saves them). |
 | `GET /v1/links` | Links to services Fleetlayer doesn't run, for Services (`POST /v1/links {name, url, description?}` and `DELETE /v1/links/<name>` for the tenant's admins). |
 
 And for the People, Teams and Rules pages, as the signed-in person (`Fleetlayer-Person`, with the delegate token):
