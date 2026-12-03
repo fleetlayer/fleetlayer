@@ -163,8 +163,24 @@ The phone app's Kotlin Multiplatform build (apps/mobile: shared, androidApp, ios
 and its standard library, kotlinx.coroutines and kotlinx.serialization (https://github.com/JetBrains/kotlin,
 https://github.com/Kotlin), Compose Multiplatform (https://github.com/JetBrains/compose-multiplatform) and the AndroidX
 libraries it and the Android host use (https://android.googlesource.com/platform/frameworks/support), all under the
-Apache License 2.0. Its Gradle wrapper (apps/mobile/gradlew, gradle/wrapper) is Gradle's
+Apache License 2.0, as are JSpecify's annotations (https://jspecify.dev), JetBrains' annotations and Guava's
+listenablefuture placeholder, which they pull in. Its Gradle wrapper (apps/mobile/gradlew, gradle/wrapper) is Gradle's
 (https://github.com/gradle/gradle, Apache License 2.0).
+
+The iPhone build links Compose Multiplatform's graphics library Skiko (https://github.com/JetBrains/skiko, Apache
+License 2.0) statically, and with it these libraries, unmodified: Skia (https://skia.org, BSD 3-Clause, Copyright (c)
+2011 Google Inc.), ICU (https://icu.unicode.org, Unicode License v3), HarfBuzz (https://harfbuzz.github.io, the "Old
+MIT" licence), libpng (http://www.libpng.org, the PNG Reference Library License version 2), libjpeg-turbo
+(https://libjpeg-turbo.org, the IJG licence, BSD 3-Clause and zlib licences), libwebp
+(https://chromium.googlesource.com/webm/libwebp, BSD 3-Clause), Expat (https://libexpat.github.io, MIT), zlib
+(https://zlib.net, zlib licence), Adobe's DNG SDK (the DNG SDK licence) and piex (https://github.com/google/piex,
+Apache License 2.0). Their licences ask for their notices to go with the binary, so the app shows them before it ships.
+The Android build draws with the platform's own Skia and bundles none of these.
+
+The Android Gradle Plugin's own build-time dependencies, which the build runs but never ships, are under the Apache
+License 2.0, BSD and MIT-style licences (Bouncy Castle, ASM, protobuf, JAXB's Eclipse Distribution License), with two
+weak-copyleft exceptions used unmodified: juniversalchardet (Mozilla Public License 1.1) and JNA (Apache License 2.0
+or LGPL 2.1; Fleetlayer takes it under Apache 2.0). No code from either is copied into Fleetlayer's own files.
 
 The pages service's editor (plugins/pages/web/editor.js, built from plugins/pages/editor/ by its build.mjs with the
 versions in its package-lock.json) bundles, unmodified: @codemirror/commands, @codemirror/language,

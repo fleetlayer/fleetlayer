@@ -93,6 +93,11 @@ scope_opts=
 [ -n "$slice" ] && scope_opts="--slice=$slice"
 pin="taskset -c $cpus"
 [ "$cpus" = all ] && pin=
+# A container's processes belong to dockerd, not to the scope its `docker run` starts in, so the slice and the cores are
+# passed to docker too (the hosts use docker's systemd cgroup driver, which takes a slice's unit name as the parent).
+docker_opts=
+[ -n "$slice" ] && docker_opts="--cgroup-parent=${slice%.slice}.slice"
+[ "$cpus" = all ] || docker_opts="$docker_opts --cpuset-cpus=$cpus"
 export FLEETLAYER_DEV_SLOT_RESOURCE=${slot_name:-}
 heavy_mem=${heavy_mem:-12G}
 light_mem=${light_mem:-6G}
@@ -216,7 +221,7 @@ case $cmd in
         rsync -a "$host:$remote/$m/Cargo.lock" "$dir/$m/Cargo.lock"
       fi
     done ;;
-  swift-test) sync; run docker run --rm --memory 6g --cpus 8 -v "$remote/apps/mobile/core:/w" -w /w swift:6.2 swift test "$@" ;;
+  swift-test) sync; run docker run --rm --memory 6g --cpus 8 $docker_opts -v "$remote/apps/mobile/core:/w" -w /w swift:6.2 swift test "$@" ;;
   # The image is built on the host from the Dockerfile (cached after the first time), at the versions in
   # versions.env; .build and out/ stay in the checkout's copy there. Only android-core needs the Android SDK and NDK.
   android-core | android-test | android-essentials) sync
@@ -224,7 +229,7 @@ case $cmd in
     versions=$(sed -n 's/^\([A-Z_]*=.*\)$/--build-arg \1/p' "$dir/apps/mobile/android-core/versions.env")
     # shellcheck disable=SC2086
     run docker build -q $versions --target "$target" -t "fleetlayer-android-core-$target" apps/mobile/android-core/docker
-    run docker run --rm --memory 6g --cpus 8 -v "$remote/apps/mobile:/w" -w /w/android-core "fleetlayer-android-core-$target" "scripts/$cmd.sh" "$@" ;;
+    run docker run --rm --memory 6g --cpus 8 $docker_opts -v "$remote/apps/mobile:/w" -w /w/android-core "fleetlayer-android-core-$target" "scripts/$cmd.sh" "$@" ;;
   # What android-core and android-test built (the libraries per ABI, the Kotlin test's jar), copied back for a run
   # on an emulator or a phone.
   android-fetch) rsync -a --delete "$host:$remote/apps/mobile/android-core/out/" "$dir/apps/mobile/android-core/out/"
@@ -234,12 +239,12 @@ case $cmd in
     versions=$(sed -n 's/^\([A-Z_]*=.*\)$/--build-arg \1/p' "$dir/apps/mobile/android-core/versions.env")
     # shellcheck disable=SC2086
     run docker build -q $versions --target app -t fleetlayer-android-core-app apps/mobile/android-core/docker
-    run docker run --rm --memory 6g --cpus 8 -v "$remote/apps/mobile:/w" -w /w/android fleetlayer-android-core-app scripts/android-app.sh "$@" ;;
+    run docker run --rm --memory 6g --cpus 8 $docker_opts -v "$remote/apps/mobile:/w" -w /w/android fleetlayer-android-core-app scripts/android-app.sh "$@" ;;
   kmp) sync
     versions=$(sed -n 's/^\([A-Z_]*=.*\)$/--build-arg \1/p' "$dir/apps/mobile/kmp-versions.env")
     # shellcheck disable=SC2086
     run docker build -q $versions -t fleetlayer-kmp apps/mobile/docker
-    run docker run --rm --memory 6g --cpus 8 -v "$remote/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh "$@"
+    run docker run --rm --memory 6g --cpus 8 $docker_opts -v "$remote/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh "$@"
     if [ "${1:-}" = android ]; then
       mkdir -p "$dir/apps/mobile/out" && rsync -a "$host:$remote/apps/mobile/out/fleetlayer-kmp-debug.apk" "$dir/apps/mobile/out/"
     fi ;;

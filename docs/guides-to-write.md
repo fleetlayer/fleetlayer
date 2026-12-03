@@ -2103,5 +2103,17 @@ Three footguns met setting up the phone app's Kotlin Multiplatform project (sc-9
 - **Compose on iOS stops at launch without `CADisableMinimumFrameDurationOnPhone`** set to true in Info.plist: an
   uncaught Kotlin exception, no screen. With xcodegen, put it under the target's `info.properties`.
 
+Two more that aren't build failures:
+
+- **The iPhone app ships Skia and its libraries.** Compose on iOS links Skiko statically, and with it Skia, ICU,
+  HarfBuzz, libpng, libjpeg-turbo, libwebp, Expat, zlib, Adobe's DNG SDK and piex (list the `.a` files in the
+  `skiko-ios*` klib's `default/targets/*/included/`). Their licences want their notices shown with the binary, so the
+  app needs an acknowledgements screen before it goes to the App Store. Android uses the platform's Skia and bundles
+  none of them. Check licences from the POMs in Gradle's cache, not from a guess: the Android Gradle Plugin's own
+  dependencies bring an MPL 1.1 library and a dual-licensed LGPL/Apache one, build-time only.
+- **A container started inside a systemd scope isn't in that scope.** `systemd-run --scope … docker run` caps only the
+  docker client; the build runs under dockerd. Pass the slice and cores to docker as well (`--cgroup-parent=<name>.slice`
+  with docker's systemd cgroup driver, `--cpuset-cpus`), as `scripts/on-dev` does for its container builds.
+
 Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosApp/project.yml, kmp-versions.env),
-`scripts/on-dev kmp`, `.github/workflows/mobile.yml`.
+`scripts/on-dev kmp` (and its `docker_opts`), `.github/workflows/mobile.yml`, NOTICE.
