@@ -80,8 +80,9 @@ pub async fn apply_text(db: &Db, tenant: &str, text: &str, check: bool) -> anyho
     Ok(Some(diff))
 }
 
-/// Apply one file: Ok(true) when the stored policy changed.
-async fn apply_file(db: &Db, tenant: Option<&str>, path: &Path) -> anyhow::Result<bool> {
+/// Apply one file: Ok(true) when the stored policy changed, with its grants of sensitive tools to someone else's agents
+/// (applied all the same: the operator wrote them).
+async fn apply_file(db: &Db, tenant: Option<&str>, path: &Path) -> anyhow::Result<(bool, Vec<String>)> {
     let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading it: {e}"))?;
     let v: serde_json::Value = yaml_serde::from_str(&text).map_err(|e| anyhow::anyhow!("not YAML: {e}"))?;
     anyhow::ensure!(
@@ -89,23 +90,44 @@ async fn apply_file(db: &Db, tenant: Option<&str>, path: &Path) -> anyhow::Resul
         "not a version 2 policy (version: 2); apply version 1 rules with acl apply"
     );
     let t = crate::people::tenant_or_first(db, tenant).await?;
-    match apply_text(db, &t.id, &text, false).await? {
-        None => Ok(false),
+    let changed = match apply_text(db, &t.id, &text, false).await? {
+        None => false,
         Some(diff) => {
             tracing::info!(file = %path.display(), tenant = %t.slug, "access policy applied from its file:\n{}", diff.join("\n"));
-            Ok(true)
+            true
         }
-    }
+    };
+    Ok((changed, crate::sensitive::grants_in_text(db, &t.id, &text).await?))
 }
 
 /// Apply every file once, recording each one's error (or clearing it) for `/healthz`.
 pub async fn apply_all(app: &App, sources: &[Source]) {
     let mut errors = BTreeMap::new();
+    let mut warnings: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (tenant, path) in files(sources) {
-        if let Err(e) = apply_file(&app.db, tenant.as_deref(), &path).await {
-            let msg = format!("the policy file {} isn't applied: {e}", path.display());
-            errors.insert(path.display().to_string(), msg);
+        match apply_file(&app.db, tenant.as_deref(), &path).await {
+            Ok((_, w)) if !w.is_empty() => {
+                let w = w.into_iter().map(|w| format!("the policy file {}: {w}", path.display())).collect();
+                warnings.insert(path.display().to_string(), w);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let msg = format!("the policy file {} isn't applied: {e}", path.display());
+                errors.insert(path.display().to_string(), msg);
+            }
         }
+    }
+    {
+        // Logged when they first show up or change (the files are read every few seconds).
+        let mut cur = app.authz.file_warnings.lock().unwrap_or_else(|e| e.into_inner());
+        for (path, list) in &warnings {
+            if cur.get(path) != Some(list) {
+                for w in list {
+                    tracing::warn!("{w}; applied all the same, since the operator wrote it");
+                }
+            }
+        }
+        *cur = warnings;
     }
     let mut cur = app.authz.file_errors.lock().unwrap_or_else(|e| e.into_inner());
     for (path, msg) in &errors {

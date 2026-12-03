@@ -1244,6 +1244,10 @@ impl Handler for FromNode {
             l::method::TOOLS => match serde_json::from_value::<l::Tools>(p) {
                 Ok(t) => {
                     let key = (tenant.to_string(), node.to_string());
+                    // Kept for `acl add|apply`, which tell grants of sensitive tools from what nodes last said.
+                    if let Err(e) = crate::sensitive::store(&self.app.db, tenant, node, &t.tools).await {
+                        tracing::warn!(%node, "couldn't keep its tool list for acl add and acl apply: {e}");
+                    }
                     self.app.links.tools.lock().await.insert(key.clone(), t.tools);
                     self.app.links.commands.lock().await.insert(key.clone(), t.commands);
                     self.app.links.harnesses.lock().await.insert(key, t.harnesses);

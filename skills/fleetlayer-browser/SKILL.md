@@ -25,6 +25,12 @@ Your first use is usually held for the person's approval: you get a request ID. 
 they've approved it (see "When a call is held or refused" in the `fleetlayer` skill). An approval lasts 30 days and
 renews while you use it.
 
+The browser is a sensitive tool: it acts as its owner. If it's someone else's browser (another person's laptop, and
+you run on your own person's node, a team's or the fleet's), each request waits for a strong approval: the browser's
+owner or an admin approves it with Touch ID, Face ID or a passkey, after reading Fleetlayer's warning, and it holds for
+that one request (or for the time the rules give, a day at most). Ask only when you need it, say why with `--why`,
+and expect to ask again next time.
+
 ## Use it
 
 - **You get your own tab group** in their Chrome, named after your session. Stay in it: don't touch the person's own

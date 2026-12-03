@@ -55,6 +55,14 @@ Most releases need only the installer or a node's own update. These need more, o
   from a proxy listed in `control.yaml`'s new `trusted_proxies` (addresses or CIDR ranges). Behind a reverse proxy,
   list it, or every client shares the proxy's limit. The link between peers comes next. [Connected
   fleets](connected-fleets.md).
+- **Sensitive tools** (sc-9039): a shared browser and shared folders that allow upload or delete are now marked
+  sensitive (node.yaml `sensitive:`, `false` turns it off; any other tool can say `sensitive: true`, with its own
+  `warning:`). When one reaches someone else's agents (another person's node, a team's or the tenant's), an `ask:`
+  approval for it is a strong one (Touch ID, Face ID or a passkey) showing Fleetlayer's warning, held for that one
+  request (an `ask:` rule may say a day at most); `fleetlayer-control acl add` and `acl apply` refuse a rule that grants
+  it unless `--confirm-sensitive` is given; and a policy file applied by `serve --policy-file` with such a rule applies
+  with a warning in the log and under `warnings` on `/healthz`. The owner's own agents see no change. The control plane
+  keeps each node's tool list (migration `0072_node_tools`). [Sensitive tools](access-control.md#sensitive-tools).
 - **Fix: a node built from this release's workspace panicked on its first connection and stayed unlinked.** rustls
   found two crypto providers (the mail plugin's SMTP client asked for `ring`, the HTTP client for `aws-lc-rs`) and
   picked neither. Everything now uses `aws-lc-rs`, and a test fails when a dependency turns on both again.

@@ -348,6 +348,47 @@ configuration), and it's recorded with the decision in the audit log. There are 
 The list of verbs that can change things is exhaustive in the code, and a test checks every request the control plane
 handles maps to a verb: something unlisted fails closed.
 
+## Sensitive tools
+
+Some shared tools act as their owner: a [shared browser](guides/browser.md) is signed in to their sites, and
+[shared folders](plugins/shared-folders.md) that allow upload or delete change their files. Such a tool is
+**sensitive**: its node says so (`sensitive: true` in node.yaml, on by default for those two, `sensitive: false` turns it
+off) with a warning, Fleetlayer's or the node's own (`warning:`):
+
+> browser@laptop acts as sam: their signed-in sites and files. Only give it to agents you'd trust with that.
+
+```yaml
+tools:
+  - name: bank
+    command: bank-mcp
+    sensitive: true                      # any tool can say so
+    warning: Moves sam's money. Only for agents sam trusts with it.
+  - name: screenshots
+    command: fleetlayer-shared-folders
+    args: ["--folder", "screenshots=~/Screenshots", "--upload", "screenshots"]
+    sensitive: false                     # writable folders are sensitive by default; this turns it off
+```
+
+The warning matters only when the tool reaches **someone else's agents**: an agent on another person's node, a team's
+node or the tenant's node. The owner's own agents never see it. For those others, giving the tool is never banned, but
+always confirmed with the warning in front of whoever gives it:
+
+- **An approval** (`ask:` on `use_tool` or `call`) is a strong one: only the person's Touch ID, Face ID or passkey
+  approves it, and what they're shown is written by Fleetlayer (the warning, then what the agent wrote, marked as the
+  agent's). It holds for that one request: an `ask:` rule may say a day or less (`for: 2h`), and anything longer,
+  the default's 30 days among it, becomes `for: once`. An approval given before the tool was sensitive doesn't count.
+  A fleet with `ask: []` asks nothing: its rules decide alone, and the next point guards them.
+- **A rule.** `acl add` and `acl apply` refuse a rule that lets someone else's agents `use_tool` or `call` a sensitive
+  tool (an `allow` whose `to:` takes the tool in, by name, pattern, `owned-by:` or group, and whose `who:` takes in an
+  agent of a node its owner doesn't own), naming the tool and printing its warning. `--confirm-sensitive` applies it
+  anyway, records that in the audit log and prints the warning again. `acl apply --check` only warns.
+- **A policy file the server applies itself** (`serve --policy-file`) with such a rule is applied all the same, since
+  the operator wrote it: the control plane logs a warning and lists it under `warnings` on `/healthz` (not as
+  degraded).
+
+Rules are checked against the tools the nodes last reported (the control plane keeps each node's list), so a rule
+written before the node links is checked when you next apply it, and the strong approval still guards it at run time.
+
 ## Grants with an expiry
 
 Any `allow`, `deny` or `only` rule can say when it stops applying, so a grant made for a job ends with the job instead
@@ -774,7 +815,8 @@ who may connect, and the node's own `tools:` list filters by name.
 
 | Command | What it does |
 |---|---|
-| `acl apply <file> [--check]` | Make the stored policy match the file; `--check` prints the difference without applying |
+| `acl apply <file> [--check] [--confirm-sensitive]` | Make the stored policy match the file; `--check` prints the difference without applying. A rule that gives a [sensitive tool](#sensitive-tools) to someone else's agents needs `--confirm-sensitive` |
+| `acl add --from <who> --to <what> allow [--confirm-sensitive]` | Add one version 1 rule; one that gives a sensitive tool to someone else's agents needs `--confirm-sensitive` |
 | `acl explain --from <who> --can <verb> --to <what>` | The decision in a tenant (`--tenant`), and the rules that made it |
 | `acl test <tests.yaml> --policy <file> [--offline]` | Check expected decisions (`{from, can, to, expect: allow\|deny}`, with `role` and `teams` for a person, and `owner` (`person:<handle>`, `team:<name>` or `tenant`) for the nodes a case names) against a policy file; exits non-zero on a mismatch. Decided in the control plane's tenant (`--tenant`, with its people, teams and nodes' owners) when its database is there (`--db`, or the default one; a `--db` that doesn't exist yet decides offline), with each case's `owner` (of its `from`'s node), `role` and `teams` laid over it. Otherwise, or with `--offline` (CI in a clean checkout), in a tenant made up from each case that gives an `owner`, `role`, `teams` or `startedBy` (every node it names is that `owner`'s), so what an agent reaches is modelled; a case about an agent that gives none of them is decided outside any tenant, as before, so to test reach offline give each case its `owner` |
 | `acl suggest [--days 7]` | The smallest `only` rules that allow what each agent actually did, from the message log |
@@ -786,7 +828,8 @@ who may connect, and the node's own `tools:` list filters by name.
 On a server, let the control plane apply the policy itself instead of running `acl apply`: `fleetlayer-control serve
 --policy-file <path>` (or `FLEETLAYER_CONTROL_POLICY_FILE`) applies the file at start and again within 10 seconds of
 any change, with no restart. A broken file is refused, the stored policy keeps deciding, and `/healthz` says so until
-it's fixed. Keep the file in git, where the agents it limits can't change it, and check each change in CI with
+it's fixed. A file that gives a [sensitive tool](#sensitive-tools) to someone else's agents is applied, with a warning in
+the log and under `warnings` on `/healthz`. Keep the file in git, where the agents it limits can't change it, and check each change in CI with
 `acl apply <file> --check` and `acl test`. Several tenants, and the move from an init container, are in
 [the deploy notes](https://github.com/fleetlayer/fleetlayer/blob/main/deploy/README.md#the-access-policy).
 

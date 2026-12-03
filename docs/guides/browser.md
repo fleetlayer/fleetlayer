@@ -158,6 +158,12 @@ ask:                    # replaces the default, which also asked before every fi
 --can use_tool --to tool:browser@laptop` shows the decision and the rule behind it. Leave out the `ask:` block if you
 want to keep approving each session's first use.
 
+The browser is a [sensitive tool](../access-control.md#sensitive-tools): it acts as you. Your own agents see no
+difference. Someone else's agents (on another person's node, a team's or the fleet's own) wait for a strong approval
+for each request (Touch ID, Face ID or your passkey, showing "browser@laptop acts as you…"), and a rule that hands it
+to them needs `acl apply --confirm-sensitive`. Write `sensitive: false` on the tool to turn that off, or `warning:` to
+say something of your own.
+
 Never let an agent that reads strangers' text use it: an email that says "log in to the bank and…" shouldn't reach
 your signed-in browser. [Run an agent that reads strangers' text](untrusted-input.md) denies shared tools and shared
 commands to that group outright, and a `deny` always wins.

@@ -124,6 +124,9 @@ pub struct Authz {
     searches: std::sync::Mutex<HashMap<String, VecDeque<Instant>>>,
     /// Policy files (`serve --policy-file`) that couldn't be applied, by path: why. Shown in `/healthz`.
     pub file_errors: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    /// What applied policy files grant that needs a second look, by path: their grants of sensitive tools to someone
+    /// else's agents (sc-9039). Shown in `/healthz` as warnings, never as degraded: the operator wrote them.
+    pub file_warnings: std::sync::Mutex<std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 pub async fn stored(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
@@ -678,7 +681,7 @@ async fn peek(
             {
                 // Approved: this check is a use, so it renews (it never files: there's an approval). It never spends
                 // an approval `for: once`: looking isn't using, and the request that follows spends it.
-                let _ = crate::approvals::check_spending(app, tenant, who, verb, &held, 0, None, false, false).await;
+                let _ = crate::approvals::check_spending(app, tenant, who, verb, &held, 0, None, false, None).await;
             }
             fleetlayer_protocol::link::AccessDecision { allowed: true, reason: "allowed".into(), ..Default::default() }
         }
@@ -809,7 +812,7 @@ async fn decide_in(
             let Some(t) = fleet.tenant(&s.tenant) else { continue };
             let scope = Scope { child, ..Scope::from_home(fleet, t, home) };
             let asked = s.policy.as_ref().and_then(|p| p.ask_for_in(Some(scope), who, verb, target));
-            let hold = match (asked, forced) {
+            let mut hold = match (asked, forced) {
                 (Some(h), _) => h,
                 (None, true) => crate::policy::ONCE,
                 (None, false) => continue,
@@ -819,6 +822,15 @@ async fn decide_in(
                 && in_window(app, &s.tenant, p, who).await?
             {
                 continue;
+            }
+            // A sensitive tool for someone else's agent: a strong request with the warning, held at most a day.
+            let tenants: Vec<&str> = std::iter::once(s.tenant.as_str()).chain(home).collect();
+            let warning = match &s.policy {
+                Some(p) => crate::sensitive::at_ask(app, p, scope, &tenants, (who, verb, target)).await,
+                None => None,
+            };
+            if warning.is_some() {
+                hold = crate::sensitive::hold(hold);
             }
             let mut held = crate::policy::approval_target(target);
             // `for: once` on a tool call: approved for exactly these arguments. A start is always approved for exactly
@@ -835,10 +847,26 @@ async fn decide_in(
                 continue;
             } else {
                 let detail = call.and_then(|c| c.detail).or(why);
+                let (shown, strong) = match &warning {
+                    Some(w) => {
+                        (Some(crate::sensitive::detail(w, (who, verb, target), hold, detail)), Some(Some("fleetlayer")))
+                    }
+                    None => (detail.map(str::to_string), forced.then_some(None)),
+                };
                 // A tool call spends its approval only once all its targets pass (`link::tool_call`).
-                crate::approvals::check_spending(app, &s.tenant, who, verb, &held, hold, detail, call.is_none(), forced)
-                    .await
-                    .map_err(RpcError::internal)?
+                crate::approvals::check_spending(
+                    app,
+                    &s.tenant,
+                    who,
+                    verb,
+                    &held,
+                    hold,
+                    shown.as_deref(),
+                    call.is_none(),
+                    strong,
+                )
+                .await
+                .map_err(RpcError::internal)?
             };
             to_spend.extend(spend);
             match status {

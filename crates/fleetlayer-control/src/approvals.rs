@@ -26,11 +26,15 @@ pub async fn check(
     hold_ms: i64,
     detail: Option<&str>,
 ) -> anyhow::Result<Status> {
-    Ok(check_spending(app, tenant, who, verb, target, hold_ms, detail, true, false).await?.0)
+    Ok(check_spending(app, tenant, who, verb, target, hold_ms, detail, true, None).await?.0)
 }
 
 /// [`check`], but an approval `for: once` that holds is left unspent and its ID returned, for the caller to spend
 /// with [`spend_all`] once everything else about the request has passed (a tool call with several targets).
+///
+/// `strong` files a request only the person's Touch ID, Face ID or passkey approves, with `Some(by)` naming who wrote
+/// its detail (`Some(None)`: the agent, `Some(Some("fleetlayer"))`: Fleetlayer itself); an earlier approval that wasn't
+/// strong doesn't count for it.
 #[allow(clippy::too_many_arguments)]
 pub async fn check_spending(
     app: &App,
@@ -41,12 +45,12 @@ pub async fn check_spending(
     hold_ms: i64,
     detail: Option<&str>,
     spend: bool,
-    strong: bool,
+    strong: Option<Option<&str>>,
 ) -> anyhow::Result<(Status, Option<String>)> {
     let db = &app.db;
     let now = now_ms();
     let rows = sqlx::query(
-        "SELECT id, status, expires_at, hold_ms FROM approvals WHERE tenant = ? AND subject = ? AND verb = ? AND target = ?
+        "SELECT id, status, expires_at, hold_ms, strong FROM approvals WHERE tenant = ? AND subject = ? AND verb = ? AND target = ?
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(tenant)
@@ -55,6 +59,9 @@ pub async fn check_spending(
     .bind(target)
     .fetch_optional(db)
     .await?;
+    // A strong request isn't answered by an ordinary approval of the same thing (one from before the tool was
+    // sensitive).
+    let rows = rows.filter(|r| strong.is_none() || r.get::<i64, _>(4) != 0);
     if let Some(r) = rows {
         let (id, status, expires, hold): (String, String, Option<i64>, i64) = (r.get(0), r.get(1), r.get(2), r.get(3));
         match status.as_str() {
@@ -124,10 +131,10 @@ async fn file(
     target: &str,
     hold_ms: i64,
     detail: Option<&str>,
-    strong: bool,
+    strong: Option<Option<&str>>,
 ) -> anyhow::Result<Status> {
     let id = format!("ap_{}", new_id());
-    file_with_id(app, tenant, &id, who, verb, target, hold_ms, detail, strong, None).await
+    file_with_id(app, tenant, &id, who, verb, target, hold_ms, detail, strong.is_some(), strong.flatten()).await
 }
 
 /// File request `id` that only the person's Touch ID, Face ID or passkey approves (`strong`), whatever the policy says,

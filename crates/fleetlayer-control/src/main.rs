@@ -41,6 +41,7 @@ mod route;
 mod secret_asks;
 mod security;
 mod sends;
+mod sensitive;
 mod settings;
 mod shares;
 mod signin;
@@ -474,6 +475,10 @@ enum AclCommand {
         /// Where it goes in the order (lower first). Default: last.
         #[arg(long)]
         position: Option<i64>,
+        /// Grant a sensitive tool (a shared browser, writable shared folders) to someone else's agents: refused
+        /// without it, naming the tool and its warning.
+        #[arg(long)]
+        confirm_sensitive: bool,
     },
     Remove {
         id: i64,
@@ -485,6 +490,10 @@ enum AclCommand {
         /// Print what would change without changing it.
         #[arg(long)]
         check: bool,
+        /// Apply rules that grant a sensitive tool (a shared browser, writable shared folders) to someone else's
+        /// agents: refused without it, naming each tool and its warning.
+        #[arg(long)]
+        confirm_sensitive: bool,
     },
     /// The decision for one request in a tenant (--tenant), and the rules behind it: membership first, then the
     /// tenant's stored policy, or --policy <file>. People (`person:<handle>`) are decided with their teams and role.
@@ -1806,8 +1815,16 @@ async fn main() -> anyhow::Result<()> {
                     println!("default: {:?}", acl::default(&db, &pt).await?);
                     Ok(())
                 }
-                AclCommand::Add { from, to, action, position } => {
-                    let id = acl::add(&db, &pt, &from, &to, acl::Action::parse(&action)?, position).await?;
+                AclCommand::Add { from, to, action, position, confirm_sensitive } => {
+                    let action = acl::Action::parse(&action)?;
+                    if action == acl::Action::Allow {
+                        let problems = sensitive::grants_in_rules(&db, &pt, &[(from.clone(), to.clone())]).await?;
+                        sensitive::confirm(&problems, confirm_sensitive)?;
+                        for p in &problems {
+                            people::log(&db, &pt, &cli.actor, "acl.confirm_sensitive", &to, p).await?;
+                        }
+                    }
+                    let id = acl::add(&db, &pt, &from, &to, action, position).await?;
                     println!("Rule #{id} added.");
                     Ok(())
                 }
@@ -1815,12 +1832,20 @@ async fn main() -> anyhow::Result<()> {
                     anyhow::ensure!(acl::remove(&db, &pt, id).await?, "no rule #{id}");
                     Ok(())
                 }
-                AclCommand::Apply { file, check } if is_v2(&file) => {
+                AclCommand::Apply { file, check, confirm_sensitive } if is_v2(&file) => {
                     let text = std::fs::read_to_string(&file)?;
                     if let Ok(p) = policy::Compiled::parse(&text) {
                         for w in p.warnings() {
                             eprintln!("warning: {w}");
                         }
+                    }
+                    let problems = sensitive::grants_in_text(&db, &pt, &text).await?;
+                    if check {
+                        for p in &problems {
+                            eprintln!("warning: {p} (applying it takes {})", sensitive::CONFIRM_FLAG);
+                        }
+                    } else {
+                        sensitive::confirm(&problems, confirm_sensitive)?;
                     }
                     let diff = policy_files::apply_text(&db, &pt, &text, check)
                         .await
@@ -1835,14 +1860,36 @@ async fn main() -> anyhow::Result<()> {
                     if check {
                         println!("Would apply {} (version 2).", file.display());
                     } else {
+                        for p in &problems {
+                            people::log(&db, &pt, &cli.actor, "acl.confirm_sensitive", &file.display().to_string(), p)
+                                .await?;
+                        }
                         println!("Applied {} (version 2). Version 1 rules no longer decide anything.", file.display());
                     }
                     Ok(())
                 }
-                AclCommand::Apply { file, check } => {
+                AclCommand::Apply { file, check, confirm_sensitive } => {
                     let text = std::fs::read_to_string(&file)?;
                     let f: acl::File =
                         yaml_serde::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+                    let allows: Vec<(String, String)> = f
+                        .rules
+                        .iter()
+                        .filter(|r| r.action == "allow")
+                        .map(|r| (r.from.clone(), r.to.clone()))
+                        .collect();
+                    let problems = sensitive::grants_in_rules(&db, &pt, &allows).await?;
+                    if check {
+                        for p in &problems {
+                            eprintln!("warning: {p} (applying it takes {})", sensitive::CONFIRM_FLAG);
+                        }
+                    } else {
+                        sensitive::confirm(&problems, confirm_sensitive)?;
+                        for p in &problems {
+                            people::log(&db, &pt, &cli.actor, "acl.confirm_sensitive", &file.display().to_string(), p)
+                                .await?;
+                        }
+                    }
                     let changes = acl::apply(&db, &pt, &f, check).await?;
                     if changes.is_empty() {
                         println!("The access rules already match {}.", file.display());

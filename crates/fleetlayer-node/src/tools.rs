@@ -83,6 +83,16 @@ pub struct ToolConfig {
     /// in the person's browser, where they'd act as the person on Fleetlayer itself. Off unless the person writes it.
     #[serde(default)]
     pub allow_fleet_pages: bool,
+    /// It acts as you (your signed-in sites, your files): granting it to someone else's agents then takes a strong
+    /// approval (Touch ID, Face ID or a passkey, held for one request) or `acl add --confirm-sensitive` (sc-9039).
+    /// Default: on for a shared browser (Playwright MCP) and for shared folders that allow upload or delete, off for
+    /// everything else. `false` turns it off.
+    #[serde(default)]
+    pub sensitive: Option<bool>,
+    /// What the person is shown when it's sensitive, in place of Fleetlayer's "<tool> acts as <owner>: their signed-in
+    /// sites and files. Only give it to agents you'd trust with that."
+    #[serde(default)]
+    pub warning: Option<String>,
     /// How long a call that waits for the person is held before the agent is told it's still waiting (seconds,
     /// default 120).
     #[serde(default)]
@@ -209,6 +219,22 @@ impl ToolConfig {
             }
         }
         Ok(())
+    }
+
+    /// Whether it's sensitive: `sensitive:` when the config says, else on for a shared browser and for shared folders
+    /// that allow upload or delete.
+    pub fn sensitive(&self) -> bool {
+        self.sensitive
+            .unwrap_or_else(|| self.is_browser() || crate::me::folders(self).iter().any(|f| f.upload || f.delete))
+    }
+
+    /// A shared browser: Playwright MCP, by its package or program name, or by the `PLAYWRIGHT_MCP_` settings it reads.
+    pub fn is_browser(&self) -> bool {
+        let named =
+            |s: &str| ["@playwright/mcp", "playwright-mcp", "mcp-server-playwright"].iter().any(|n| s.contains(n));
+        named(&self.command)
+            || self.args.iter().any(|a| named(a))
+            || self.env.keys().chain(self.env_files.keys()).any(|k| k.starts_with("PLAYWRIGHT_MCP_"))
     }
 
     /// Playwright MCP started with its `storage` capability, which offers every cookie of the browser to whoever
@@ -2267,6 +2293,8 @@ mod tests {
             always_ask: vec![],
             refuse_origins: vec![],
             allow_fleet_pages: false,
+            sensitive: None,
+            warning: None,
             approval_wait: None,
             args: vec![],
             env: HashMap::new(),

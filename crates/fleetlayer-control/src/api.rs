@@ -1889,7 +1889,7 @@ pub async fn well_known() -> impl axum::response::IntoResponse {
 }
 
 /// `/healthz`: ok when the database answers, with the number of linked nodes.
-/// `{ok, linkedNodes, degraded: [reason], memory: {rss, peak, limit}}` (bytes; the limit is the cgroup's, null without one). 200 while the server can answer, so Kubernetes' probes don't restart it
+/// `{ok, linkedNodes, degraded: [reason], warnings: [line], memory: {rss, peak, limit}}` (bytes; the limit is the cgroup's, null without one). 200 while the server can answer, so Kubernetes' probes don't restart it
 /// over a problem a restart won't fix; `ok` is false while something is degraded (an audit write failed within the
 /// last five minutes, a policy file couldn't be applied, the database was busy: no connection free within two
 /// seconds, a webhook parser failed within the hour or dropped every delivery for a day, or a subscription couldn't
@@ -1950,11 +1950,15 @@ pub async fn healthz(
         ));
     }
     let ok = degraded.is_empty();
+    // What applied policy files grant that needs a second look (sensitive tools for someone else's agents): shown, but
+    // not a problem, since the operator wrote it.
+    let warnings: Vec<String> =
+        app.authz.file_warnings.lock().unwrap_or_else(|e| e.into_inner()).values().flatten().cloned().collect();
     let status = if !ok && q.contains_key("strict") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
     Ok((
         status,
         Json(
-            json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "memory": memory, "statusWaiting": status_waiting,
+            json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "warnings": warnings, "memory": memory, "statusWaiting": status_waiting,
             "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit()}),
         ),
     ))

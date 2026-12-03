@@ -2140,7 +2140,6 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   session, or a share would carry to the next session in the tab. Where it lives: `docs/access-control.md` (Session shares),
   `docs/guides/working-with-your-team.md` (Share a session), `crates/fleetlayer-control/src/shares.rs`.
 
-
 - **Joining two control planes without a trusted third party.** Two admins who know each other but not each other's
   servers need to connect their planes without either trusting a hosted directory. Solved with a one-time invite (only
   a hash kept), a commit-then-reveal exchange so the second mover can't steer the result, and a four-word code each
@@ -2160,3 +2159,12 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   key with a probe before any real secret goes; a key that goes missing later counts as changed. And rotate what
   crossed before, since recorded ciphertext can't be fixed. Where it lives: `docs/credentials.md`
   (Post-quantum sealing), `crates/fleetlayer-node/src/pq.rs`.
+
+- **Lending your signed-in browser to a teammate's agents.** On a plane with several people, a rule that gives your
+  browser (or folders agents may write to) to someone else's agents hands them your signed-in sites and files, and a
+  fleet that turned approvals off (`ask: []`) would let it happen with nobody looking. Such tools are now sensitive
+  (sc-9039): `acl add` and `acl apply` refuse the rule without `--confirm-sensitive`, a policy file the server applies
+  itself logs a warning and shows it on `/healthz`, and where an `ask:` rule asks, the approval is a strong one held
+  for one request. For the team guide: give a teammate's agents your browser only on purpose, and prefer a tool of the
+  team's own (a team node's browser signed in to the team's accounts). Where it lives: `docs/access-control.md`
+  (Sensitive tools), `docs/guides/browser.md`, `crates/fleetlayer-control/src/sensitive.rs`.

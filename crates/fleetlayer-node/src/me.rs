@@ -14,15 +14,22 @@ use crate::tools::ToolConfig;
 pub async fn infos(node: &Node) -> Vec<ToolInfo> {
     let mut out = vec![];
     for t in &node.tools {
-        out.push(ToolInfo {
-            name: t.name.clone(),
-            description: t.description.clone(),
-            allow: t.allow.clone(),
-            not_offered: crate::tools::network_refusal(node, t).await,
-            folders: folders(t),
-        });
+        out.push(info(t, crate::tools::network_refusal(node, t).await));
     }
     out
+}
+
+/// One tool as `link/tools` carries it.
+pub fn info(t: &ToolConfig, not_offered: Option<String>) -> ToolInfo {
+    ToolInfo {
+        name: t.name.clone(),
+        description: t.description.clone(),
+        allow: t.allow.clone(),
+        not_offered,
+        folders: folders(t),
+        sensitive: t.sensitive(),
+        warning: t.warning.clone().filter(|_| t.sensitive()),
+    }
 }
 
 /// The folders of a `fleetlayer-shared-folders` tool, from its arguments: names and grants, never their paths.
@@ -119,6 +126,42 @@ mod tests {
             ]
         );
         assert!(!serde_json::to_string(&f).unwrap().contains("Users"));
+    }
+
+    /// A shared browser and folders that take uploads or deletions are sensitive unless the config says
+    /// `sensitive: false`; anything else only when it says `sensitive: true`. `link/tools` carries the flag and the
+    /// config's own warning (sc-9039).
+    #[test]
+    fn browsers_and_writable_folders_are_sensitive_unless_turned_off() {
+        let browser = |extra: serde_json::Value| -> ToolConfig {
+            let mut v = serde_json::json!({"name": "browser", "command": "/opt/homebrew/bin/node",
+                "args": ["/x/node_modules/@playwright/mcp/cli.js", "--extension"]});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        assert!(browser(serde_json::json!({})).sensitive());
+        assert!(!browser(serde_json::json!({"sensitive": false})).sensitive());
+        let npx: ToolConfig = serde_json::from_value(serde_json::json!({"name": "b", "command": "npx",
+            "args": ["@playwright/mcp@0.0.86"]}))
+        .unwrap();
+        assert!(npx.sensitive());
+        let sf = "/usr/local/bin/fleetlayer-shared-folders";
+        assert!(!tool(sf, &["--folder", "screenshots=~/S"]).sensitive(), "read only");
+        assert!(tool(sf, &["--folder", "downloads=~/D", "--upload", "downloads"]).sensitive());
+        assert!(tool(sf, &["--folder", "downloads=~/D", "--delete=downloads"]).sensitive());
+        assert!(!tool("executor-mcp", &[]).sensitive());
+        let mut bank = tool("bank-mcp", &[]);
+        bank.sensitive = Some(true);
+        bank.warning = Some("Moves sam's money.".into());
+        assert!(bank.sensitive());
+
+        let info = |t: &ToolConfig| info(t, None);
+        let wire = serde_json::to_value(info(&bank)).unwrap();
+        assert_eq!((wire["sensitive"].clone(), wire["warning"].clone()), (true.into(), "Moves sam's money.".into()));
+        let back: ToolInfo = serde_json::from_value(wire).unwrap();
+        assert!(back.sensitive && back.warning.as_deref() == Some("Moves sam's money."));
+        let plain = serde_json::to_value(info(&tool("executor-mcp", &[]))).unwrap();
+        assert!(plain.get("sensitive").is_none() && plain.get("warning").is_none(), "{plain}");
     }
 
     #[test]

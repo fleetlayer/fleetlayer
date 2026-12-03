@@ -1390,6 +1390,15 @@ pub struct ToolInfo {
     /// For a fleetlayer-shared-folders tool: its folders and what each allows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<FolderInfo>,
+    /// It acts as its owner (their signed-in sites, their files): node.yaml's `sensitive:`, on by default for a shared
+    /// browser and for shared folders that allow upload or delete. Granting it to someone else's agents takes a strong
+    /// approval or `--confirm-sensitive` (sc-9039).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
+    /// node.yaml's own `warning:` for a sensitive tool; None for Fleetlayer's, which the control plane writes with
+    /// the owner's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -953,7 +953,7 @@ impl Compiled {
     }
 
     /// Whether the scope's tenant has at most one person who signs in (people added with `person add` don't count).
-    fn one_person(s: Scope) -> bool {
+    pub fn one_person(s: Scope) -> bool {
         s.tenant.people.values().filter(|p| p.role != crate::people::AUTOMATION).count() <= 1
     }
 
