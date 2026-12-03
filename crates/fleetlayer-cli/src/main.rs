@@ -591,6 +591,44 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+    /// Share a session with a person or a team: `fleetlayer session share review --with dana --why "…"`. At the read
+    /// level (the default) it shows in their fleet, and its transcript, summaries, status and handoff notes open to
+    /// them. With --chat they may also say things in it and answer its prompts, permission prompts included, so they
+    /// can approve what your agent does there. Never start, close, interrupt, resume or commands. It stays with the
+    /// session (by its ID): a new session in the same tab starts private. Your access rules decide; by default an
+    /// agent's share asks its person first.
+    Share {
+        /// `<tab>@<node>`, a tab on this node, or a session ID.
+        to: String,
+        /// The person's handle, or `team:<name>` for everyone in that team (its members as they change).
+        #[arg(long)]
+        with: String,
+        /// The chat level: they may also say things in it and approve its prompts, as you could. For people only.
+        #[arg(long)]
+        chat: bool,
+        /// A read share also reaches the agents on nodes they own (or the team owns). Never with --chat.
+        #[arg(long)]
+        agents: bool,
+        /// How long it lasts (`1d`, `7d`, `30d`); default: until someone stops it.
+        #[arg(long = "for")]
+        hold: Option<String>,
+        /// Why, in one line (the person asked sees it, and the audit log keeps it). Default: $FLEETLAYER_WHY.
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
+    /// Stop sharing a session with a person or a team.
+    Unshare {
+        /// `<tab>@<node>`, a tab on this node, or a session ID.
+        to: String,
+        /// The person's handle, or `team:<name>`.
+        #[arg(long)]
+        with: String,
+    },
+    /// Whom a session is shared with; without one, every shared session on this node.
+    Shares {
+        /// `<tab>@<node>`, a tab on this node, or a session ID.
+        to: Option<String>,
+    },
     /// Resume a stored session in a new tab, in the folder it worked in. Finds the node from the session ID when
     /// --on is left out.
     Resume {
@@ -2740,7 +2778,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             };
             let v: Value = peer
                 .request(
-                    "node/pages_share",
+                    "node/share",
                     &json!({"page": page, "action": "add", "with": with, "until": until, "why": why, "chat": chat, "edit": edit, "caller": caller()}),
                 )
                 .await?;
@@ -2756,16 +2794,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Pages { command: PagesCommand::Unshare { page, with } } => {
             let _: Value = peer
-                .request(
-                    "node/pages_share",
-                    &json!({"page": page, "action": "remove", "with": with, "caller": caller()}),
-                )
+                .request("node/share", &json!({"page": page, "action": "remove", "with": with, "caller": caller()}))
                 .await?;
             println!("{page} is no longer shared with {with}.");
         }
         Command::Pages { command: PagesCommand::Shares { page } } => {
             let v: Value =
-                peer.request("node/pages_share", &json!({"page": page, "action": "list", "caller": caller()})).await?;
+                peer.request("node/share", &json!({"page": page, "action": "list", "caller": caller()})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
@@ -2927,6 +2962,43 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
             }
         }
+        Command::Session { command: SessionCommand::Share { to, with, chat, agents, hold, why } } => {
+            anyhow::ensure!(
+                !(chat && agents),
+                "chat shares are for people only: --chat lets them say things in your session and approve its prompts, \
+                 so it never reaches agents. Share with --agents at the read level, or --chat without --agents"
+            );
+            let until = match hold.as_deref() {
+                None => None,
+                Some(h) => Some(pages::until(h)?),
+            };
+            let req = json!({"to": to, "action": "add", "with": with, "until": until, "why": why, "chat": chat,
+                "agents": agents, "caller": caller()});
+            let v: Value = peer.request("node/share", &req).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else if let Some(id) = v["pending"].as_str() {
+                println!(
+                    "Waiting for your person to approve sharing {to} with {with} (request {id}). Run it again once they have."
+                );
+            } else {
+                println!("{}", pages::session_shared_text(&v["share"]));
+            }
+        }
+        Command::Session { command: SessionCommand::Unshare { to, with } } => {
+            let _: Value = peer
+                .request("node/share", &json!({"to": to, "action": "remove", "with": with, "caller": caller()}))
+                .await?;
+            println!("{to} is no longer shared with {with}.");
+        }
+        Command::Session { command: SessionCommand::Shares { to } } => {
+            let v: Value = peer.request("node/share", &json!({"to": to, "action": "list", "caller": caller()})).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                print!("{}", pages::session_shares_text(&v));
+            }
+        }
         Command::Session { command: SessionCommand::HandoffNote { id, why } } => {
             let req = json!({"id": id, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/handoff_get", &req, std::time::Duration::from_secs(30)).await?;
@@ -3029,7 +3101,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 | SessionCommand::Command { .. }
                 | SessionCommand::Handoff { .. }
                 | SessionCommand::Switch { .. }
-                | SessionCommand::HandoffNote { .. } => unreachable!("handled above"),
+                | SessionCommand::HandoffNote { .. }
+                | SessionCommand::Share { .. }
+                | SessionCommand::Unshare { .. }
+                | SessionCommand::Shares { .. } => unreachable!("handled above"),
                 SessionCommand::Start { tab, cwd, on, harness, prompt, model, effort, notify, tier, wait, why } => {
                     json!({
                         "tab": tab, "cwd": absolute(&cwd, on.is_some()), "on": on, "harness": harness, "prompt": prompt,

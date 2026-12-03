@@ -68,6 +68,18 @@ Most releases need only the installer or a node's own update. These need more, o
   what's on a node name the node (`*@<node>`), never a tab. An invite, a new person or a domain join can't take a
   handle that names a space `owners:` gives someone else.
 
+- **Session shares** (sc-9038): a session's owner shares it with a person or a team (its members as they change),
+  `fleetlayer session share <tab> --with <handle>|team:<name> [--chat] [--agents] [--for 7d] --why "…"`, `session
+  shares` and `session unshare`, or `POST /v1/shares {target, to, verb, agents}`. `read` shows it in their fleet,
+  phone and dashboard and opens its transcript, summaries, status events and handoff notes, and nothing else of the
+  owner's; `chat` also lets them say things in it and answer its prompts, **permission prompts included**, each answer
+  audited with the share's ID. Kept by the session's ID (`session:<id>@<node>`): a renamed or resumed session keeps
+  it, a new session in the same tab starts private. `--agents` lets the grantee's agents read it too; a chat share
+  never reaches agents. A share never opens start, close, interrupt, resume, commands or re-sharing, holds only while
+  the sharer may still share (and for chat, attach and answer) the session, and gives way to any `deny`. The grantee
+  is told through `person.shared` (the Slack plugin names the session). The node's `node/pages_share` and the link's
+  `link/pages_share` are now `node/share` and `link/share`, taking a page or a session; update nodes and the control
+  plane together.
 - **`fleetlayer me` lists the harnesses each node can start sessions with** (sc-8985), beside where you may start
   them, marking an ACP agent's as having no terminal (`harnesses` per start target in `--json`), so an agent no
   longer guesses what `--harness` takes.

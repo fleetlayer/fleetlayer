@@ -33,6 +33,7 @@ agents they limit can't change.
 | Kind | Written as | Example |
 |---|---|---|
 | A session | `<tab>@<node>` | `billing@laptop` |
+| A session, as a share keeps it (by its ID, [below](#session-shares-one-session-opened-to-a-person-or-a-team)) | `session:<session id>@<node>` | `session:4f2c…@laptop` |
 | A shell or script | `-@<node>` | `-@server` |
 | A plugin (a runner that carries out approved actions) | `plugin:<name>@<node>` | `plugin:runner@triage` |
 | A shared tool | `tool:<name>@<node>` | `tool:browser@laptop` |
@@ -288,7 +289,7 @@ allowlisted slash command such as `/compact` into an idle session, asked for eac
 and `attach` (type into a session's terminal;
 watching it is `read`; for a person, also saying something in a session through `POST /v1/sessions/say`, withdrawing a message of theirs a say left in its input box, and its
 Stop and Send now buttons, `POST /v1/sessions/interrupt` and `/send-now`), and `connect` (reach an internet host, `host:<name>[:<port>]`, asked by
-the [egress plugin](egress.md) for a role's node: `-@<node>`), and `share` (open one page to a named person, below). Give an overseer that answers for the person `answer` by name, never
+the [egress plugin](egress.md) for a role's node: `-@<node>`), and `share` (open one page to a named person, or one session to a person or a team, below). Give an overseer that answers for the person `answer` by name, never
 through a broad rule: `allow: [{ who: "plugin:runner@<node>", can: answer }]` with `answer` denied to everyone else.
 
 **Limits.** `messages_per_hour` and `distinct_recipients_per_hour` count messages; `starts_per_hour` and
@@ -399,7 +400,44 @@ holds while the
 sharer may still share the page and attach to that session themselves, so nobody hands over more than they have.
 Ending the `read` share ends it too.
 
-Only pages for now; the store keeps any target, so other things can be shared the same way later.
+## Session shares: one session opened to a person or a team
+
+A session's owner can share it with a person or a team of the same tenant, so it shows in their fleet without opening
+anything else of theirs: `fleetlayer session share review --with dana --why "…"` (an agent asked to share), or
+`POST /v1/shares` from the person's device. Built on the same shares as pages, with the same rules: `share` is a verb
+decided like any other (people may share their own sessions; an agent's share goes to its person under the default
+`ask:`), a share fills only the gap no rule decides (a `deny`, an `only` list or a membership refusal still refuses),
+and it lasts while its sharer may still share the session, until it's ended or its `--for` runs out.
+
+- **Kept by the session's ID**, as `session:<session id>@<node>`, never by its tab: sharing `review@laptop` keeps the
+  running session's ID. A renamed or resumed session keeps its shares; a new session in the same tab starts private.
+- **Two levels.**
+  - `read` (the default): the session shows in their fleet (`fleetlayer fleet`, the MCP `fleet` tool, the phone, the
+    dashboard), and its transcript, summaries, `session.status` events, catch-ups and handoff notes open to them.
+    Nothing else of the owner's appears.
+  - `chat` (`--chat`, `verb: chat`): `read`, plus `attach` (saying things in it, as themselves: what they say starts
+    with a line naming them) and `answer`. **Answering lets them approve the session's prompts, permission prompts
+    included**, so they can approve what your agent does there. Only share chat with someone you'd trust with that.
+    Each answer through a share is in the audit log with the person, the prompt and the share's ID.
+- **To whom.** A person, or a team (`--with team:<name>`): its members as they are at each decision, sub-teams
+  included, so someone who joins later is reached and someone who leaves the team isn't. Someone who leaves the tenant
+  is never reached.
+- **Their agents.** Only with `--agents` (`agents: true`), and only on a `read` share: the agents on nodes the grantee
+  owns (for a team share, the team's nodes) may read it too. A chat share never reaches agents: asking for one with
+  agents is refused ("chat shares are for people only").
+- **What it never opens:** starting, closing, interrupting (Esc and send-now), resuming or slash commands in the
+  session, and never `share`: the grantee can't pass it on.
+- **Nobody gives what they don't have.** At every decision the sharer must still be allowed to `share` the session, and
+  for what a chat share opens, to `attach` and `answer` it themselves, decided from the rules alone. Losing one closes
+  what the share opens until it's back.
+- **Recorded:** each share and each end is in the audit log and published as `share.created` or `share.ended` on the
+  `access` channel; the grantee is told with `person.shared` on `people` (the session's tab and node, and whether
+  they may chat). `fleetlayer session shares [<tab>]` lists them, `fleetlayer session unshare <tab> --with …` ends
+  one, as do `POST /v1/shares/<id>/end` and `fleetlayer-control shares remove <id>`.
+
+The API: `POST /v1/shares {target, to, verb?, agents?, until?, why?}` (`target`: `session:<id>@<node>` or `<tab>@<node>`;
+`to`: a handle or `team:<name>`; `verb`: `read` or `chat`), `GET /v1/shares?target=…` and `?with=me` (shares to them
+and their teams), and `POST /v1/shares/<id>/end`.
 
 ## The admin window: a role that's off until you start a timed window
 

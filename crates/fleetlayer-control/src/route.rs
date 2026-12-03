@@ -744,6 +744,22 @@ async fn act_as_with(
     let target = format!("{session}@{node}");
     let verb = if person { action.person_verb() } else { action.verb() };
     crate::authz::act_rate(app, caller, &target)?;
+    let mut grant = grant;
+    // A session share (sc-9038) opens a person's say and answer, never a press: Esc and send-now stay with those whose
+    // own access lets them. An answer through a chat share is recorded with the share that allowed it.
+    if person && crate::shares::only_by_default(app, tenant, caller, verb, &target).await? {
+        let shared = crate::shares::session_grant(app, tenant, caller, verb, &target).await;
+        match &action {
+            l::SessionAction::Interrupt | l::SessionAction::SendNow if shared.is_some() => {
+                return Err(RpcError::refused(format!(
+                    "{caller} may not stop or hurry {target}'s turn: a shared session lets you read it, say things in \
+                     it and answer its prompts, never press Esc or send-now"
+                )));
+            }
+            l::SessionAction::Answer { .. } if grant.is_none() => grant = shared,
+            _ => {}
+        }
+    }
     match &action {
         // An approval for a command holds for that command only (`for: once` by default): the person sees which.
         l::SessionAction::Command { command } => {

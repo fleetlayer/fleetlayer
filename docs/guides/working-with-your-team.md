@@ -66,6 +66,34 @@ page's link; otherwise send them the address the pane shows.
 [Sharing a page with people](../plugins/pages.md#sharing-a-page-with-people) has the details; for someone outside your
 team, [share a link](pages.md) instead.
 
+## Share a session
+
+Your sessions are private: on a plane with several people, nobody else sees them, not even their names. To let a
+teammate follow one, share it:
+
+```sh
+fleetlayer session share review --with dana --why "so Dana can follow the migration"
+fleetlayer session share review --with team:qa --for 7d --why "the QA team watches this release"
+```
+
+- **Read** (the default): it shows in their fleet (the phone, the dashboard, `fleetlayer fleet`), and they can read its
+  transcript, summaries and status. Nothing else of yours appears.
+- **Chat** (`--chat`): they can also say things in it and answer its prompts. **Answering a permission prompt approves
+  what your agent asked to do**, so give chat to someone you'd trust with that. What they say starts with a line naming
+  them, and every answer is in the audit log with the share that allowed it.
+- **A team** (`--with team:<name>`) means its members as they change: someone who joins later sees it, someone who
+  leaves doesn't.
+- **Their agents** (`--agents`, read only): their own agents may read it too, to catch up on your work. A chat share
+  never reaches agents.
+- **It stays with that session**, by its ID: renaming or resuming it keeps the share, and a new session in the same tab
+  starts private again. It never lets them start, close, interrupt or type commands in it, or share it on.
+- `fleetlayer session shares` lists what you've shared, `fleetlayer session unshare review --with dana` stops one. A
+  share also ends when its time runs out or as soon as you may no longer share the session (or, for chat, answer in
+  it yourself); a `deny` rule about them always wins.
+
+An agent asked to share a session does the same; Fleetlayer's default approvals ask you first.
+[Session shares](../access-control.md#session-shares-one-session-opened-to-a-person-or-a-team) has the details.
+
 ## Tag a teammate
 
 In a page's chat, start a message with `@handle` to send it to that person instead of the agent: `@nathan can you check
@@ -105,6 +133,7 @@ so a notice nobody received doesn't go unnoticed. Email and phone notifications 
 ## What each person sees
 
 - Each person reads their own pages and their teams' pages, and the pages shared with them, under **Shared with you**.
+- Each person sees their own sessions and the sessions shared with them (or their teams), and no one else's.
 - Someone who may read a page but not ask its agent sees, in its chat, only what they wrote and what was addressed to
   them.
 - Every share, every mention and every message typed into a session is in the control plane's audit log, with who did

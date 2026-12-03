@@ -70,7 +70,20 @@ async fn slack_user(shared: &Shared, bot: &str, handle: &str, email: Option<&str
 /// The direct message for an event of `kind`.
 pub fn text(kind: &str, body: &Value) -> String {
     let from = escape(body["fromName"].as_str().or(body["from"].as_str()).unwrap_or("Someone"));
-    let mut t = if kind == "person.shared" {
+    let mut t = if kind == "person.shared" && body["what"].as_str().is_some_and(|w| w.starts_with("session:")) {
+        // A session (sc-9038): named by its tab and node.
+        let session = body["session"].as_str().or(body["title"].as_str()).unwrap_or_default();
+        let mut t = format!("{from} shared their session {} with you", escape(session));
+        if let Some(via) = body["via"].as_str() {
+            t.push_str(&format!(", through their agent {}", escape(via)));
+        }
+        if body["chat"] == true {
+            t.push_str(". You can say things in it and answer its prompts, approving what its agent does");
+        } else {
+            t.push_str(". It shows in your fleet, to read");
+        }
+        t
+    } else if kind == "person.shared" {
         let page = body["what"].as_str().unwrap_or_default().trim_start_matches("page:");
         let mut t = match body["title"].as_str().filter(|s| !s.is_empty()) {
             Some(title) => format!("{from} shared “{}” with you ({})", escape(title), escape(page)),
@@ -194,6 +207,22 @@ mod tests {
         assert_eq!(
             text("person.shared", &b),
             "Nathan shared nathan/2026-12-01-qa with you. You can change it yourself: open it and press Edit"
+        );
+    }
+
+    /// A session share names the session by its tab and node, and says plainly when they can approve its prompts.
+    #[test]
+    fn a_session_share_says_which_session_and_what_they_can_do() {
+        let b = json!({"fromName": "Sam", "what": "session:abc@laptop", "session": "review@laptop", "chat": true});
+        assert_eq!(
+            text("person.shared", &b),
+            "Sam shared their session review@laptop with you. You can say things in it and answer its prompts, \
+             approving what its agent does"
+        );
+        let b = json!({"fromName": "Sam", "what": "session:abc@laptop", "title": "<x>@laptop", "chat": false});
+        assert_eq!(
+            text("person.shared", &b),
+            "Sam shared their session &lt;x&gt;@laptop with you. It shows in your fleet, to read"
         );
     }
 

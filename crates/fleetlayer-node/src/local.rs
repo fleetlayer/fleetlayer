@@ -19,6 +19,8 @@
 //!   blocked on, or type an allowlisted slash command into it, here or on another node (`crate::act`).
 //! - `node/role_activate` `{role, for, why?, caller?}`, `node/role_deactivate` `{role, caller?}` → `RoleActivated`;
 //!   `node/role_list` `{caller?}` → `RoleWindows`: role windows, through the control plane (`crate::window`).
+//! - `node/share` `{page? | to?, action, with?, until?, why?, chat?, edit?, agents?, caller?}`: share a page or a
+//!   session, stop, or list shares, through the control plane (`crate::pages::share`).
 //! - `node/host_ask` `{to, why}` → `AccessDecision`: ask the control plane whether this node (`-@<node>`) may connect
 //!   to `host:<name>[:<port>]`, filing an approval request in its own name (`fleetlayer-egress ask`, `docs/egress.md`).
 //! - `_fleetlayer.dev/message/send` `{to, text, caller?: {sessionId?, address?}}` → `{via}`.
@@ -696,7 +698,7 @@ impl Local {
                 })?;
                 peer.request_within::<_, Value>(l::method::ACCESS_CHECK, &req, std::time::Duration::from_secs(15)).await
             }
-            "node/pages_share" => {
+            "node/share" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
                 let caller = c.as_ref().and_then(|s| s.tab().map(str::to_string)).unwrap_or_else(|| "-".into());

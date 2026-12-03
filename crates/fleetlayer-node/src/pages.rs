@@ -102,17 +102,25 @@ pub async fn serve(node: Arc<Node>, req: PagesServe) -> Result<Value, RpcError> 
 
 // ---------------------------------------------------------------- sharing
 
-/// `node/pages_share` from the CLI (`fleetlayer pages share|unshare|shares`): `{page: "<space>/<folder>", action,
-/// with?, until?, why?}` from the calling session, decided by the control plane as its `share` on the page.
+/// `node/share` from the CLI (`fleetlayer pages share|unshare|shares`, `fleetlayer session share|unshare|shares`):
+/// `{page: "<space>/<folder>"}` or `{to: "<tab>[@<node>]" | "session:<id>@<node>"}`, with `action, with?, until?, why?,
+/// chat?, edit?, agents?`, from the calling session, decided by the control plane as its `share` on the page or the
+/// session. A session named without a node is one of this node's.
 pub async fn share(node: &Node, p: Value, caller: String) -> Result<Value, RpcError> {
-    let page = p["page"].as_str().ok_or_else(|| RpcError::invalid_params("say which page"))?;
-    let (space, folder) = page
-        .trim_matches('/')
-        .split_once('/')
-        .ok_or_else(|| RpcError::invalid_params("say the page as <space>/<folder>"))?;
+    let to = match (p["page"].as_str(), p["to"].as_str()) {
+        (Some(page), _) => {
+            let (space, folder) = page
+                .trim_matches('/')
+                .split_once('/')
+                .ok_or_else(|| RpcError::invalid_params("say the page as <space>/<folder>"))?;
+            format!("page:{space}/{folder}")
+        }
+        (None, Some(to)) => session_target(to, &node.name),
+        (None, None) => String::new(),
+    };
     let s = |k: &str| p[k].as_str().map(str::to_string);
-    let req = l::PagesShare {
-        to: format!("page:{space}/{folder}"),
+    let req = l::ShareRequest {
+        to,
         action: s("action").unwrap_or_else(|| "list".into()),
         with: s("with"),
         until: s("until"),
@@ -120,19 +128,27 @@ pub async fn share(node: &Node, p: Value, caller: String) -> Result<Value, RpcEr
         justification: s("why"),
         chat: p["chat"].as_bool().unwrap_or(false),
         edit: p["edit"].as_bool().unwrap_or(false),
+        agents: p["agents"].as_bool().unwrap_or(false),
     };
     let peer = node
         .link
         .peer()
         .await
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
-    peer.request_within(l::method::PAGES_SHARE, &req, Duration::from_secs(30)).await.map_err(|e| {
+    peer.request_within(l::method::SHARE, &req, Duration::from_secs(30)).await.map_err(|e| {
         if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-            RpcError::refused("the control plane is too old to share pages with people: update it")
+            RpcError::refused("the control plane is too old to share pages or sessions: update it")
         } else {
             e
         }
     })
+}
+
+/// A session as the control plane takes it: `session:<id>@<node>` and `<name>@<node>` as they are, a bare name (a tab
+/// or a session ID) on this node.
+fn session_target(to: &str, here: &str) -> String {
+    let to = to.trim();
+    if to.starts_with("session:") || to.contains('@') { to.to_string() } else { format!("{to}@{here}") }
 }
 
 // ---------------------------------------------------------------- chat

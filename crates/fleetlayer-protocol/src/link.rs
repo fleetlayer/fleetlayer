@@ -107,9 +107,10 @@ pub mod method {
     /// `fleetlayer pages chat`), after `write` (a reply) or `read` (the history) on `page:<space>/<folder>`.
     /// `PagesChat` → the pages plugin's answer.
     pub const PAGES_CHAT: &str = "link/pages_chat";
-    /// A session opens a page to a named person, ends that, or lists a page's shares (`fleetlayer pages share`).
-    /// `PagesShare` → `{share}`, `{pending, reason}`, `{ended}` or `{shares}`.
-    pub const PAGES_SHARE: &str = "link/pages_share";
+    /// A session opens a page or a session to a person or a team, ends that, or lists the shares of one
+    /// (`fleetlayer pages share`, `fleetlayer session share`). `ShareRequest` → `{share}`, `{pending, reason}`,
+    /// `{ended}` or `{shares}`.
+    pub const SHARE: &str = "link/share";
     /// Control plane → node: pass a chat reply or history read to the pages plugin that hosts the space.
     /// `PagesChatServe` → the plugin's answer.
     pub const PAGES_CHAT_SERVE: &str = "link/pages_chat_serve";
@@ -879,16 +880,17 @@ pub struct PagesChat {
     pub justification: Option<String>,
 }
 
-/// `link/pages_share`: a session shares a page with a person (`add`), stops (`remove`), or lists its shares (`list`).
-/// Decided as the session's `share` on `page:<space>/<folder>`.
+/// `link/share`: a session shares a page or a session (`add`), stops (`remove`), or lists shares (`list`). Decided as the
+/// session's `share` on the page, or on the session shared.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PagesShare {
-    /// `page:<space>/<folder>`.
+pub struct ShareRequest {
+    /// `page:<space>/<folder>`, `session:<session id>@<node>`, or a session as `<tab>@<node>` (resolved to its
+    /// running session's ID when it's shared). Empty with `list`: every session share on the calling node.
     pub to: String,
     /// `add`, `remove` or `list`.
     pub action: String,
-    /// The person's handle (`add`, `remove`).
+    /// The person's handle, or `team:<name>` for a session (`add`, `remove`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with: Option<String>,
     /// RFC 3339: when the share ends by itself (`add`).
@@ -898,12 +900,16 @@ pub struct PagesShare {
     pub caller: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
-    /// They may also ask the page's agent for changes through its chat (`add`).
+    /// A page: they may also ask the page's agent for changes through its chat. A session: the `chat` level, saying
+    /// things in it and answering its prompts (permission prompts included) as well as reading it (`add`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chat: bool,
     /// They may also change the page themselves, from the browser (`add`): `write` on it, while the caller may.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edit: bool,
+    /// A session's `read` share also reaches the agents on nodes the grantee owns (`add`). Never with `chat`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agents: bool,
 }
 
 /// `link/pages_chat_serve` (and the plugin's `_fleetlayer.dev/pages/chat`): what reaches the pages service.

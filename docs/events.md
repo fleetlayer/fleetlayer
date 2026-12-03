@@ -156,7 +156,10 @@ The control plane tells people of what concerns them on the `people` channel, fo
 - `person.shared`: a page was opened to a person ([Sharing a page with people](plugins/pages.md#sharing-a-page-with-people)),
   once when the share is made, and again only if it now lets them ask the page's agent: `{to, toId, toName, email,
   from, fromName, via, what, title, link, chat, until}`. An agent's share names its person in `from` and the agent in
-  `via`; an agent's share that waits for approval is told only once approved and made.
+  `via`; an agent's share that waits for approval is told only once approved and made. A session share
+  ([Session shares](access-control.md#session-shares-one-session-opened-to-a-person-or-a-team)) has `what:
+  "session:<id>@<node>"`, `session` and `title` its `<tab>@<node>`, no link, and `chat` when they may also say things
+  in it and answer its prompts; a team share tells each member it reaches when it's made.
 
 Both name no route, so any notifier can take them; the [Slack plugin](plugins/slack.md) sends a direct message and
 publishes `people.delivered` on the `notices` channel (`{to, kind, where, route, result}`, `result` one of `sent`,

@@ -288,6 +288,56 @@ pub fn shares_text(v: &Value) -> String {
         .collect()
 }
 
+/// Whom a session share is with: a person by name and handle, or a team.
+fn grantee_text(s: &Value) -> String {
+    match s["with"]["team"].as_str() {
+        Some(t) => format!("team:{t}"),
+        None => person_text(s),
+    }
+}
+
+/// What a session share lets them do, in a few words.
+fn level_text(s: &Value) -> &'static str {
+    match (s["level"].as_str(), s["agents"] == true) {
+        (Some("chat"), _) => "to read, say things and approve its prompts",
+        (_, true) => "to read, their agents too",
+        _ => "to read",
+    }
+}
+
+/// What `fleetlayer session share` prints once it's shared.
+pub fn session_shared_text(s: &Value) -> String {
+    format!(
+        "{} is shared with {} {}{}. It shows in their fleet; a new session in the same tab stays private.",
+        s["session"].as_str().or(s["to"].as_str()).unwrap_or("?"),
+        grantee_text(s),
+        level_text(s),
+        until_text(s)
+    )
+}
+
+/// `fleetlayer session shares`: one line per share.
+pub fn session_shares_text(v: &Value) -> String {
+    let list = v["shares"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        return "Shared with nobody.\n".into();
+    }
+    list.iter()
+        .map(|s| {
+            format!(
+                "{}  {} {}  shared by {} on {}{}  ({})\n",
+                s["session"].as_str().or(s["to"].as_str()).unwrap_or("?"),
+                grantee_text(s),
+                level_text(s),
+                s["by"].as_str().unwrap_or("?"),
+                s["at"].as_str().unwrap_or("?"),
+                until_text(s),
+                s["id"].as_str().unwrap_or("?")
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

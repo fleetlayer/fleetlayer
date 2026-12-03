@@ -1548,7 +1548,7 @@ async fn main() -> anyhow::Result<()> {
                             "{}  {} -> {}  by {}  since {}{until}{ended}",
                             s.id,
                             s.target,
-                            handle(&s.person),
+                            s.team.as_ref().map_or_else(|| handle(&s.person), |t| format!("team:{t}")),
                             if s.by.contains('@') { s.by.clone() } else { handle(&s.by) },
                             when(s.at)
                         );

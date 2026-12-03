@@ -110,7 +110,7 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(m): Json
             (who, Some(person))
         }
     };
-    if !crate::shares::shareable(&m.place) {
+    if !crate::shares::is_page(&m.place) {
         return Err((StatusCode::BAD_REQUEST, "where: a page, page:<space>/<folder>".into()));
     }
     if m.to.is_empty() || m.to.len() > MAX_PEOPLE {

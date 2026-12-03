@@ -58,7 +58,8 @@ fleetlayer summaries --mentions sc-1234  # sessions whose summaries mention an e
 fleetlayer summaries --session <id>      # one session's timeline
 ```
 
-On a plane with several people you see only your own person's sessions and your teams' shared ones; a team's shared
+On a plane with several people you see only your own person's sessions and your teams' shared ones, and sessions
+shared with your person (when they shared them with their agents too); a team's shared
 session may message its members' sessions but not read them. A session you can't see doesn't exist for you: don't
 guess its name or ask around for it.
 
@@ -393,6 +394,24 @@ without anyone acting. Only the person who said one can take it back out to edit
 
 Answering a permission prompt approves what it asks. A prompt that's no longer showing is refused (`-32015`); look
 again rather than retrying. These ask the person first on another node by default.
+
+## Share a session with a person or a team
+
+Only when your person asks you to (it shows their work to someone else), share a session with a teammate or a team:
+
+```sh
+fleetlayer session share review --with dana --why "Dana reviews the migration"          # to read
+fleetlayer session share review@server --with team:qa --for 7d --why "…"                  # a team, for a week
+fleetlayer session share review --with dana --agents --why "…"                           # their agents may read it too
+fleetlayer session share review --with dana --chat --why "…"                             # also say things and answer its prompts
+fleetlayer session shares [review]
+fleetlayer session unshare review --with dana
+```
+
+`--chat` lets them approve the session's prompts, permission prompts included: use it only when your person asked
+for exactly that, and never with `--agents` (refused: chat shares are for people only). A share follows the session's
+ID: a new session in the same tab starts private. Your person is asked first by default; the command says so and gives
+the request, so run it again once they've approved.
 
 ## Shared tools
 

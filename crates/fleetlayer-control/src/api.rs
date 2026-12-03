@@ -2226,7 +2226,7 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
     let via = say_via(&app, &headers).await;
     // Only the pages service's speak token speaks for a page's chat.
     let page = match crate::shares::speak_token(&app, &headers).await? {
-        Some(_) => s.page.clone().filter(|p| crate::shares::shareable(p)),
+        Some(_) => s.page.clone().filter(|p| crate::shares::is_page(p)),
         None => None,
     };
     let (app2, to, text, images) = (app.clone(), s.to.clone(), s.text.clone(), s.images);

@@ -81,8 +81,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::PAGES_OPEN, Some("write")),
     // `write` on `page:<space>/<folder>` for a reply, `read` for the history (`pages::chat`).
     (m::PAGES_CHAT, Some("write")),
-    // `share` on `page:<space>/<folder>` (`shares::from_session`).
-    (m::PAGES_SHARE, Some("share")),
+    // `share` on `page:<space>/<folder>`, or on the session shared (`shares::from_session`).
+    (m::SHARE, Some("share")),
     (m::SESSION_START, Some("start")),
     // `start` on the new session, and `read` on the old one when someone else hands it off (`handoffs::start`).
     (m::SESSION_HANDOFF, Some("start")),
@@ -394,7 +394,7 @@ pub async fn may_names(app: &App, home: &str, who: &str, verb: &str, names: &[St
         let Some(tenant) = fleet.tenant(id) else { return false };
         let allowed = match verb {
             "message" => message_allowed_in(app, &fleet, tenant, home, who, canonical, (reply, child)).await,
-            _ => read_allowed_in(app, &fleet, tenant, home, who, canonical, child).await,
+            _ => read_allowed_in(app, &fleet, tenant, home, (who, canonical), child, Some(names)).await,
         };
         if !allowed {
             return false;
@@ -1440,17 +1440,24 @@ async fn may_see_with(app: &App, home: &str, who: &str, target: &str, session: O
         }
         None => child_of_target(app, &deciders, home, who, target).await,
     };
+    // A listed session's names, so a share is matched to that session by its ID, never to whatever has its tab now.
+    let names = session.filter(|n| !n.is_empty());
     for tenant in deciders {
         let scope = Scope::from_home(&fleet, tenant, Some(home));
         let allowed = match app.authz.policy(&app.db, &tenant.id).await {
             Ok(Some(p)) => {
                 let scope = Scope { child, ..scope };
                 matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None))
-                    && p.decide_in(Some(scope), who, "read", target, false).is_ok_and(|d| d.allowed)
+                    && match p.decide_in(Some(scope), who, "read", target, false) {
+                        Ok(d) if d.allowed => true,
+                        Ok(d) if d.unmatched => shared_read(app, scope, who, target, names).await,
+                        _ => false,
+                    }
             }
             Ok(None) => {
                 builtin().refused_up_front(scope, who, target).is_none()
-                    && crate::acl::allowed(&app.db, &tenant.id, who, target).await.unwrap_or(false)
+                    && (crate::acl::allowed(&app.db, &tenant.id, who, target).await.unwrap_or(false)
+                        || shared_read(app, scope, who, target, names).await)
             }
             Err(_) => false,
         };
@@ -1496,34 +1503,53 @@ pub async fn may_read(app: &App, home: &str, who: &str, target: &str) -> bool {
     }
     let child = child_of_target(app, &deciders, home, who, target).await;
     for tenant in deciders {
-        if !read_allowed_in(app, &fleet, tenant, home, who, target, child).await {
+        if !read_allowed_in(app, &fleet, tenant, home, (who, target), child, None).await {
             return false;
         }
     }
     true
 }
 
-/// [`may_read`] in one tenant.
+/// Whether a session share opens `who`'s `read` of `target`, which no rule decides (`names`: the session's, when the
+/// caller knows them). The quiet filters ask it as `say_in` does, so a shared session shows in lists and events.
+async fn shared_read(app: &App, scope: Scope<'_>, who: &str, target: &str, names: Option<&[String]>) -> bool {
+    crate::shares::session_opens(app, scope, (who, "read", target), names).await.ok().flatten().is_some()
+}
+
+/// [`may_read`] in one tenant. `names`: every name the session goes by, when the caller knows them.
 async fn read_allowed_in(
     app: &App,
     fleet: &Fleet,
     tenant: &Tenant,
     home: &str,
-    who: &str,
-    target: &str,
+    (who, target): (&str, &str),
     child: bool,
+    names: Option<&[String]>,
 ) -> bool {
     let scope = Scope::from_home(fleet, tenant, Some(home));
+    let decided = |d: anyhow::Result<crate::policy::Decided>| match d {
+        Ok(d) if d.allowed => Some(true),
+        Ok(d) if d.unmatched => None,
+        _ => Some(false),
+    };
     match app.authz.policy(&app.db, &tenant.id).await {
         Ok(Some(p)) => {
             let scope = Scope { child, ..scope };
-            matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None))
-                && p.decide_in(Some(scope), who, "read", target, false).is_ok_and(|d| d.allowed)
+            if !matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None)) {
+                return false;
+            }
+            match decided(p.decide_in(Some(scope), who, "read", target, false)) {
+                Some(ok) => ok,
+                None => shared_read(app, scope, who, target, names).await,
+            }
         }
         // Version 1 rules decide agents as they always have; a person is decided by the built-in policy's whole
         // rules (people read what they own), never by membership alone.
         Ok(None) if who.starts_with("person:") => {
-            builtin().decide_in(Some(scope), who, "read", target, false).is_ok_and(|d| d.allowed)
+            match decided(builtin().decide_in(Some(scope), who, "read", target, false)) {
+                Some(ok) => ok,
+                None => shared_read(app, scope, who, target, names).await,
+            }
         }
         Ok(None) => builtin().refused_up_front(scope, who, target).is_none(),
         Err(_) => false,
@@ -2452,7 +2478,7 @@ mod tests {
             m::PAGES_SPACES,
             m::PAGES_OPEN,
             m::PAGES_CHAT,
-            m::PAGES_SHARE,
+            m::SHARE,
             m::SESSION_START,
             m::SESSION_HANDOFF,
             m::HANDOFF_GET,

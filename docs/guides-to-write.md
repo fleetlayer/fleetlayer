@@ -2129,3 +2129,11 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   each case that gives an `owner`, with every node it names owned by that owner. For the guide on testing a policy: run `acl test` on
   the control plane's machine too, not only in CI, and give cases about other people's things an `owner`. Where it
   lives: `docs/access-control.md` (the `acl test` row), `crates/fleetlayer-control/src/policy.rs` (`run_cases`).
+
+- **Sharing a session means sharing that session, never its tab.** Tabs get renamed and reused, so a share made by a
+  tab's name (`fleetlayer session share review --with dana`) keeps the running session's ID: a renamed or resumed
+  session keeps it, and a new session started in the same tab is private again, which surprises someone who expects
+  "the review tab" to stay shared. A chat share lets the grantee answer permission prompts, which approves what the
+  agent asked to do, so it's for people only (refused with `--agents`), and it holds only while the sharer could still
+  attach and answer themselves (sc-9038). Where it lives: `docs/access-control.md` (Session shares),
+  `docs/guides/working-with-your-team.md` (Share a session), `crates/fleetlayer-control/src/shares.rs`.

@@ -1,5 +1,14 @@
-//! Shares: one thing opened to one named person by someone who may share it, like sharing a document. For now only
-//! pages (`page:<space>/<folder>`), and only `read`.
+//! Shares: one thing opened to one named person (or a team) by someone who may share it, like sharing a document. A
+//! page (`page:<space>/<folder>`) to a person, or a session (`session:<session id>@<node>`, sc-9038) to a person or a
+//! team.
+//!
+//! - **A session share** is `read` (it shows in their fleet; its transcript, summaries, status events and handoff notes
+//!   open) or `chat` (`read`, plus `attach`: saying things in it, and `answer`: its prompts, permission prompts
+//!   included). Kept by session ID, never by tab: a renamed session keeps its shares, a new session in the same tab
+//!   starts private. A team share reaches its members as they change (sub-teams included). With `agents`, a `read`
+//!   share also reaches the agents on nodes the grantee owns; a `chat` share never reaches agents. It never opens
+//!   start, close, interrupt, resume, command or `share` (no re-sharing). A `chat` share opens `attach` and `answer`
+//!   only while its sharer may still do both themselves.
 //!
 //! - **Decided as `share`** on the page, for whoever shares it: a person (from their device, or a service acting for
 //!   them with `Fleetlayer-Person`), or an agent (`fleetlayer pages share`), under the policy like any other verb.
@@ -39,11 +48,16 @@ pub const MAX_MS: i64 = 366 * 24 * 3600 * 1000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Share {
     pub id: String,
-    /// `read`, or `chat` or `write` beside it.
+    /// A page's: `read`, or `chat` or `write` beside it. A session's: `read` or `chat` (which includes reading).
     pub verb: String,
-    /// A `chat` share's session: the only one it lets the person ask.
+    /// A page's `chat` share's session: the only one it lets the person ask.
     pub session: Option<String>,
+    /// The person's ID; empty for a team share.
     pub person: String,
+    /// A session share to a team: its name.
+    pub team: Option<String>,
+    /// A session's `read` share reaches the agents on nodes the grantee owns too.
+    pub agents: bool,
     pub target: String,
     /// A person's ID, or an agent (`<tab>@<node>`).
     pub by: String,
@@ -51,11 +65,28 @@ pub struct Share {
     pub until: Option<i64>,
 }
 
-/// What a target a share may open looks like: `page:<space>/<folder>`, each a lower-case name.
+/// What a target a share may open looks like: a page ([`is_page`]) or a session ([`session_target`]).
 pub fn shareable(target: &str) -> bool {
+    is_page(target) || session_target(target).is_some()
+}
+
+/// A page as a share names it: `page:<space>/<folder>`, each a lower-case name.
+pub fn is_page(target: &str) -> bool {
     let Some(rest) = target.strip_prefix("page:") else { return false };
     let Some((space, folder)) = rest.split_once('/') else { return false };
     crate::pages::valid_name(space) && valid_folder(folder)
+}
+
+/// A session as a share names it, `session:<session id>@<node>`: its ID and node.
+pub fn session_target(target: &str) -> Option<(&str, &str)> {
+    let (id, node) = target.strip_prefix("session:")?.rsplit_once('@')?;
+    let plain = |p: &str| {
+        !p.is_empty()
+            && p.len() <= 200
+            && !p.contains([':', '@', '/', '\\', '*'])
+            && !p.chars().any(|c| c.is_whitespace() || c.is_control() || fleetlayer_protocol::plain::is_hidden(c))
+    };
+    (plain(id) && plain(node)).then_some((id, node))
 }
 
 /// A page folder's name as the pages service takes it (`space::valid_folder`): not hidden or private, one path part,
@@ -83,7 +114,9 @@ fn row(r: &sqlx::sqlite::SqliteRow) -> Share {
         id: r.get("id"),
         verb: r.get("verb"),
         session: r.get("session"),
-        person: r.get("person"),
+        person: r.get::<Option<String>, _>("person").unwrap_or_default(),
+        team: r.get("team"),
+        agents: r.get::<i64, _>("agents") != 0,
         target: r.get("target"),
         by: r.get("by"),
         at: r.get("created_at"),
@@ -160,7 +193,10 @@ pub async fn opens(
     scope: Scope<'_>,
     (who, verb, target): (&str, &str, &str),
 ) -> anyhow::Result<Option<String>> {
-    if !(verb == VERB || verb == EDIT) || !shareable(target) {
+    if !is_page(target) {
+        return session_opens(app, scope, (who, verb, target), None).await;
+    }
+    if !(verb == VERB || verb == EDIT) {
         return Ok(None);
     }
     let Some(handle) = who.strip_prefix("person:") else { return Ok(None) };
@@ -236,7 +272,7 @@ pub async fn chat_opens(
     page: &str,
     session: &str,
 ) -> anyhow::Result<Option<String>> {
-    if !shareable(page) {
+    if !is_page(page) {
         return Ok(None);
     }
     let fleet = app.authz.fleet(&app.db).await?;
@@ -268,6 +304,414 @@ pub async fn chat_opens(
         }
     }
     Ok(None)
+}
+
+// ------------------------------------------------------------ sessions (sc-9038)
+
+tokio::task_local! {
+    /// Set while a session share's sharer is checked: what the sharer may do comes from the rules alone, never from a
+    /// share someone gave them (and a check can't go round in circles through shares).
+    static SHARER_CHECK: ();
+}
+
+/// The share levels that open `verb` on a session: `read` by either, `attach` and `answer` by `chat` only. Nothing
+/// else (start, close, interrupt, resume, command, share) is ever opened by a share.
+fn levels_for(verb: &str) -> &'static [&'static str] {
+    match verb {
+        "read" => &[VERB, CHAT],
+        "attach" | "answer" => &[CHAT],
+        _ => &[],
+    }
+}
+
+/// Whether share `s` reaches `who` doing `verb`: the person it names, a member of the team it names (sub-teams
+/// included, as they are now), or, for a `read` share with `agents`, an agent on a node the grantee owns.
+fn reaches(scope: Scope<'_>, s: &Share, who: &str, verb: &str) -> bool {
+    if let Some(h) = who.strip_prefix("person:") {
+        let Some(p) = scope.tenant.people.get(h).filter(|p| p.role != crate::people::AUTOMATION) else {
+            return false;
+        };
+        return match &s.team {
+            Some(t) => scope.tenant.teams_of(h).contains(t),
+            None => s.person == p.id,
+        };
+    }
+    if !(s.agents && s.verb == VERB && verb == "read" && crate::directory::is_agent_side(who)) {
+        return false;
+    }
+    let owner = scope.tenant.node_owner(scope.fleet, who);
+    match &s.team {
+        Some(t) => owner == format!("team:{t}"),
+        None => scope.tenant.handles.get(&s.person).is_some_and(|h| owner == format!("person:{h}")),
+    }
+}
+
+/// Whether a session share opens `who`'s `verb` of the session `target` (`<tab or ID>@<node>`), which the policy refused
+/// only because no rule allows it: the reason to record when it does. `names` are every name the session goes by when
+/// the caller knows them (a listed session's, by its ID); else they're worked out from `target`. The sharer must still
+/// be allowed to share the session, and for `attach` or `answer` to do both themselves.
+pub async fn session_opens(
+    app: &App,
+    scope: Scope<'_>,
+    (who, verb, target): (&str, &str, &str),
+    names: Option<&[String]>,
+) -> anyhow::Result<Option<String>> {
+    if SHARER_CHECK.try_with(|_| ()).is_ok() {
+        return Ok(None);
+    }
+    let levels = levels_for(verb);
+    if levels.is_empty() || !(who.starts_with("person:") || (verb == "read" && crate::directory::is_agent_side(who))) {
+        return Ok(None);
+    }
+    let Some((name, node)) = target.rsplit_once('@') else { return Ok(None) };
+    if name.is_empty() || name == "-" || name.contains(':') || crate::directory::node_of(target).is_none() {
+        return Ok(None);
+    }
+    // The node's live session shares first: most decisions end here, with no names to work out.
+    let rows = sqlx::query(concat!(
+        "SELECT * FROM shares WHERE tenant = ? AND target LIKE 'session:%' AND target LIKE ? AND ",
+        live!(),
+        " ORDER BY created_at"
+    ))
+    .bind(&scope.tenant.id)
+    .bind(format!("%@{node}"))
+    .bind(now_ms())
+    .fetch_all(&app.db)
+    .await?;
+    let shares: Vec<Share> = rows
+        .iter()
+        .map(row)
+        .filter(|s| session_target(&s.target).is_some_and(|(_, n)| n == node))
+        .filter(|s| levels.contains(&s.verb.as_str()) && reaches(scope, s, who, verb))
+        .collect();
+    if shares.is_empty() {
+        return Ok(None);
+    }
+    let resolved;
+    let names = match names {
+        Some(n) => n,
+        None => {
+            resolved = crate::authz::session_names(app, &scope.tenant.id, target).await;
+            &resolved[..]
+        }
+    };
+    for s in shares {
+        if !names.iter().any(|n| s.target.strip_prefix("session:") == Some(n.as_str())) {
+            continue;
+        }
+        let Some(sharer) = sharer_name(scope.tenant, &s.by) else { continue };
+        if !sharer_may(app, &scope.tenant.id, &sharer, &s.target, &["share"]).await {
+            continue;
+        }
+        if verb != "read" && !sharer_may(app, &scope.tenant.id, &sharer, &s.target, &["attach", "answer"]).await {
+            continue;
+        }
+        let level = if s.verb == CHAT { " to chat" } else { "" };
+        return Ok(Some(format!("shared with them{level} by {sharer} (share {})", s.id)));
+    }
+    Ok(None)
+}
+
+/// [`session_opens`] for one request, outside a decision: why a share lets `who` do `verb` to `target` in `tenant`,
+/// if one does. For the say and answer paths, which record the share with what's typed.
+pub async fn session_grant(app: &App, tenant: &str, who: &str, verb: &str, target: &str) -> Option<String> {
+    let fleet = app.authz.fleet(&app.db).await.ok()?;
+    let t = fleet.tenant(tenant)?;
+    session_opens(app, Scope::new(&fleet, t), (who, verb, target), None).await.ok().flatten()
+}
+
+/// The name a session share's session goes by now (`<tab>@<node>`, else `<id>@<node>`), for decisions and for people.
+async fn session_name(app: &App, tenant: &str, target: &str) -> String {
+    match session_target(target) {
+        Some((id, node)) => {
+            let names = crate::authz::session_names(app, tenant, &format!("{id}@{node}")).await;
+            names.into_iter().next().unwrap_or_else(|| format!("{id}@{node}"))
+        }
+        None => target.to_string(),
+    }
+}
+
+/// Every name a share's target goes by, for deciding `share` on it: a session's names ([`crate::authz::session_names`]),
+/// or the page.
+async fn decision_names(app: &App, tenant: &str, target: &str) -> Vec<String> {
+    match session_target(target) {
+        Some((id, node)) => crate::authz::session_names(app, tenant, &format!("{id}@{node}")).await,
+        None => vec![target.to_string()],
+    }
+}
+
+/// Whether `sharer` may still do each of `verbs` to the session share's session (allowed, or allowed once its person
+/// approves), from the rules alone. Boxed: it decides through `authz::say_in`, which asks [`session_opens`].
+fn sharer_may<'a>(
+    app: &'a App,
+    tenant: &'a str,
+    sharer: &'a str,
+    target: &'a str,
+    verbs: &'a [&'a str],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+    Box::pin(SHARER_CHECK.scope((), async move {
+        let name = session_name(app, tenant, target).await;
+        for verb in verbs {
+            if !matches!(
+                crate::authz::dry(app, tenant, sharer, verb, &name).await,
+                crate::authz::Dry::Allowed { .. } | crate::authz::Dry::Ask { .. }
+            ) {
+                return false;
+            }
+        }
+        true
+    }))
+}
+
+/// The session `input` names, as a share keeps it: `session:<id>@<node>` as it is (one the node has reported), or
+/// `<tab or ID>@<node>` resolved to the running session in that tab, or the session with that ID.
+async fn resolve_session(app: &App, tenant: &str, input: &str) -> Result<String, RpcError> {
+    let input = input.trim();
+    let (name, node) = match session_target(input) {
+        Some((id, node)) => (id.to_string(), node.to_string()),
+        None => {
+            let (name, node) = input
+                .rsplit_once('@')
+                .filter(|(n, d)| !n.is_empty() && !d.is_empty() && !n.contains(':'))
+                .ok_or_else(|| RpcError::invalid_params(format!("{input}: say the session as <tab>@<node>")))?;
+            (name.to_string(), node.to_string())
+        }
+    };
+    if session_target(&format!("session:{name}@{node}")).is_none() {
+        return Err(RpcError::invalid_params(format!("{input}: say the session as <tab>@<node>")));
+    }
+    let sessions = crate::db::node_sessions(&app.db, tenant, &node).await.map_err(RpcError::internal)?;
+    let id = |s: &Value| s["sessionId"].as_str().filter(|i| !i.is_empty()).map(str::to_string);
+    let found = sessions.iter().find(|s| s["sessionId"].as_str() == Some(name.as_str())).and_then(id).or_else(|| {
+        // A tab: its running session, never one that ran there before (a new session in a tab starts private).
+        sessions
+            .iter()
+            .filter(|s| s["meta"]["tab"].as_str() == Some(name.as_str()))
+            .find(|s| s["meta"]["running"] != json!(false))
+            .and_then(id)
+    });
+    let found = match found {
+        Some(f) => f,
+        // An ended session, by its ID.
+        None if !crate::db::recorded_tabs(&app.db, tenant, &node, &name).await.unwrap_or_default().is_empty() => name,
+        None => {
+            return Err(RpcError::no_such(
+                &format!("no session {name} on {node}: name a running session by its tab, or any session by its ID"),
+                vec![],
+            ));
+        }
+    };
+    Ok(format!("session:{found}@{node}"))
+}
+
+/// Who a session share goes to.
+enum Grantee<'a> {
+    Person { id: String, handle: &'a str },
+    Team(String),
+}
+
+impl Grantee<'_> {
+    fn name(&self) -> String {
+        match self {
+            Grantee::Person { handle, .. } => format!("person:{handle}"),
+            Grantee::Team(t) => format!("team:{t}"),
+        }
+    }
+}
+
+/// `with` as a share takes it: `team:<name>` for a team of the tenant, else a person's handle (`@dana`, `person:dana`).
+fn grantee<'a>(t: &Tenant, with: &'a str) -> Result<Grantee<'a>, RpcError> {
+    let with = with.trim();
+    if let Some(team) = with.strip_prefix("team:") {
+        if !t.teams.contains_key(team) {
+            return Err(RpcError::refused(format!("there's no team called {team} here")));
+        }
+        return Ok(Grantee::Team(team.to_string()));
+    }
+    let handle = with.trim_start_matches("person:").trim_start_matches('@');
+    match t.people.get(handle).filter(|p| p.role != crate::people::AUTOMATION) {
+        Some(p) => Ok(Grantee::Person { id: p.id.clone(), handle }),
+        None => Err(RpcError::refused(format!("nobody here is called {handle}"))),
+    }
+}
+
+/// The refusal for a `chat` share with `agents`.
+pub const CHAT_AGENTS: &str = "chat shares are for people only: a chat share lets them say things in your session and \
+                               approve its prompts, so it never reaches agents. Share with agents at the read level, \
+                               or chat without agents";
+
+/// `by` (a person's ID, or an agent) shares the session `target` (`session:<id>@<node>`, or `<tab or ID>@<node>`) with
+/// a person or a team (`with`: a handle or `team:<name>`), to read or, with `chat`, also to say things in it and answer
+/// its prompts; `agents` (read only) reaches the grantee's agents too. Decided and audited as `by`'s `share` on the
+/// session; sharing again with the same grantee changes the sharer's own share. The grantee is told (`person.shared`).
+#[allow(clippy::too_many_arguments)]
+pub async fn create_session(
+    app: &App,
+    tenant: &str,
+    by: &str,
+    with: &str,
+    target: &str,
+    chat: bool,
+    agents: bool,
+    until: Option<i64>,
+    why: Option<&str>,
+) -> Result<Shared, RpcError> {
+    if chat && agents {
+        return Err(RpcError::refused(CHAT_AGENTS));
+    }
+    let now = now_ms();
+    if let Some(u) = until {
+        if u <= now {
+            return Err(RpcError::invalid_params("that time has already passed"));
+        }
+        if u - now > MAX_MS {
+            return Err(RpcError::invalid_params("a share lasts a year at most"));
+        }
+    }
+    let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
+    let t = fleet.tenant(tenant).ok_or_else(|| RpcError::no_such("no such tenant", vec![]))?;
+    let target = resolve_session(app, &t.id, target).await?;
+    let to = grantee(t, with)?;
+    let sharer = sharer_name(t, by).ok_or_else(|| RpcError::refused("only a member of the tenant shares"))?;
+    if matches!(&to, Grantee::Person { id, .. } if id == by) {
+        return Err(RpcError::refused("that's you: you can't share a session with yourself"));
+    }
+    let names = decision_names(app, &t.id, &target).await;
+    let shown = names.first().cloned().unwrap_or_else(|| target.clone());
+    let level = if chat { CHAT } else { VERB };
+    let what = format!(
+        "open {shown} ({target}) to {} to {level}{}",
+        to.name(),
+        if agents { ", their agents too" } else { "" }
+    );
+    let why = match why.map(str::trim).filter(|w| !w.is_empty()) {
+        Some(w) => format!("{what}: {w}"),
+        None => what.clone(),
+    };
+    let out = crate::authz::check_names(app, &t.id, &sharer, "share", &names, None, Some(&why)).await?;
+    if let Some(id) = out.pending {
+        let reason = out.refusal.map(|e| e.message).unwrap_or_default();
+        return Ok(Shared::Pending(id, reason));
+    }
+    if let Some(e) = out.refusal {
+        return Err(e);
+    }
+    // Nobody gives what they don't have: chat only from someone who may say things in it and answer its prompts.
+    if chat && !sharer_may(app, &t.id, &sharer, &target, &["attach", "answer"]).await {
+        return Err(RpcError::refused(format!(
+            "you may not say things in {shown} and answer its prompts yourself, so you can't let them"
+        )));
+    }
+    let (person, team) = match &to {
+        Grantee::Person { id, .. } => (Some(id.as_str()), None),
+        Grantee::Team(team) => (None, Some(team.as_str())),
+    };
+    let existing = sqlx::query(concat!(
+        "SELECT id, verb FROM shares WHERE tenant = ? AND target = ? AND person IS ? AND team IS ? AND by = ? AND ",
+        live!(),
+        ""
+    ))
+    .bind(&t.id)
+    .bind(&target)
+    .bind(person)
+    .bind(team)
+    .bind(by)
+    .bind(now)
+    .fetch_optional(&app.db)
+    .await
+    .map_err(RpcError::internal)?;
+    let (id, tell_them) = match existing {
+        Some(r) => {
+            let (id, was): (String, String) = (r.get(0), r.get(1));
+            sqlx::query("UPDATE shares SET verb = ?, agents = ?, until = ?, why = ? WHERE id = ?")
+                .bind(level)
+                .bind(agents)
+                .bind(until)
+                .bind(&why)
+                .bind(&id)
+                .execute(&app.db)
+                .await
+                .map_err(RpcError::internal)?;
+            // Told again only when they may now chat too.
+            (id, chat && was != CHAT)
+        }
+        None => {
+            let id = format!("sh_{}", new_id());
+            sqlx::query(
+                "INSERT INTO shares (id, tenant, person, team, verb, target, by, why, created_at, until, agents)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(&t.id)
+            .bind(person)
+            .bind(team)
+            .bind(level)
+            .bind(&target)
+            .bind(by)
+            .bind(&why)
+            .bind(now)
+            .bind(until)
+            .bind(agents)
+            .execute(&app.db)
+            .await
+            .map_err(RpcError::internal)?;
+            (id, true)
+        }
+    };
+    let s = by_id(app, &t.id, &id).await.map_err(RpcError::internal)?.ok_or_else(|| RpcError::internal("lost"))?;
+    let reason = format!(
+        "share {id}: opened {shown} ({target}) to {} {}{}{}",
+        to.name(),
+        if chat { "to read, say things in it and answer its prompts" } else { "to read" },
+        if agents { ", and to their agents" } else { "" },
+        until_text(until)
+    );
+    let shared = crate::audit::Entry {
+        decision: "allowed".into(),
+        subject: sharer.clone(),
+        verb: "share".into(),
+        target: target.clone(),
+        reason,
+    };
+    app.audit.record(&app.db, &t.id, shared).await.map_err(RpcError::internal)?;
+    let e = fleetlayer_protocol::ext::Event {
+        channel: "access".into(),
+        kind: "share.created".into(),
+        subject: Some(format!("{sharer} -> {}", to.name())),
+        at: jiff::Timestamp::now(),
+        dedupe_key: None,
+        summary: format!("{sharer} opened {shown} to {}", to.name()),
+        body: json!({"id": id, "to": target, "session": shown, "with": to.name(), "by": sharer, "until": until,
+            "level": level, "agents": agents}),
+    };
+    let _ = crate::route::publish(app, &t.id, e, "fleetlayer shares").await;
+    if tell_them {
+        // A team share tells each member it reaches now (never the sharer's own person).
+        let people: Vec<(String, String)> = match &to {
+            Grantee::Person { id, handle } => vec![(id.clone(), handle.to_string())],
+            Grantee::Team(team) => t
+                .people
+                .iter()
+                .filter(|(h, p)| p.role != crate::people::AUTOMATION && p.id != by && t.teams_of(h).contains(team))
+                .filter(|(h, _)| format!("person:{h}") != sharer)
+                .map(|(h, p)| (p.id.clone(), h.clone()))
+                .collect(),
+        };
+        for (pid, handle) in &people {
+            let told = Told {
+                sharer: &sharer,
+                person: pid,
+                handle,
+                target: &target,
+                title: Some(&shown),
+                chat,
+                edit: false,
+                until,
+            };
+            tell(app, &fleet, t, told).await;
+        }
+    }
+    Ok(Shared::Done(s))
 }
 
 /// Whether `who` doing `verb` to `target` is refused only because no rule allows it, with no reason asked for: the one
@@ -323,9 +767,10 @@ pub async fn create_titled(
     edit: bool,
     title: Option<&str>,
 ) -> Result<Shared, RpcError> {
-    if !shareable(target) {
+    if !is_page(target) {
         return Err(RpcError::invalid_params(format!(
-            "{target} can't be shared: only a page, page:<space>/<folder>, can be opened to a person"
+            "{target} can't be shared here: a page is page:<space>/<folder>, and a session is shared with \
+             fleetlayer session share"
         )));
     }
     if let Some(session) = chat
@@ -489,8 +934,13 @@ async fn tell(app: &App, fleet: &crate::directory::Fleet, t: &Tenant, told: Told
             .map(|(w, n)| (w, n, None))
             .unwrap_or_else(|| (told.sharer.to_string(), told.sharer.to_string(), None))
     };
+    // A session: named by its tab and node (the title), with no page link.
+    let session = session_target(told.target).is_some();
     let page = told.target.trim_start_matches("page:");
-    let link = pages_base(app, &t.id).await.map(|b| format!("{b}/{page}/"));
+    let link = match session {
+        true => None,
+        false => pages_base(app, &t.id).await.map(|b| format!("{b}/{page}/")),
+    };
     let title = told.title.map(|s| crate::mentions::plain(s, 120)).filter(|s| !s.is_empty());
     let to_name = name_of(told.person, told.handle);
     let email = people.iter().find(|p| p.id == told.person).and_then(|p| p.email.clone());
@@ -500,7 +950,10 @@ async fn tell(app: &App, fleet: &crate::directory::Fleet, t: &Tenant, told: Told
         subject: Some(format!("person:{}", told.handle)),
         at: jiff::Timestamp::now(),
         dedupe_key: None,
-        summary: format!("{from_name} shared {} with {to_name}", title.as_deref().unwrap_or(page)),
+        summary: match session {
+            true => format!("{from_name} shared the session {} with {to_name}", title.as_deref().unwrap_or(page)),
+            false => format!("{from_name} shared {} with {to_name}", title.as_deref().unwrap_or(page)),
+        },
         body: json!({
             "to": format!("person:{}", told.handle),
             "toId": told.person,
@@ -515,6 +968,7 @@ async fn tell(app: &App, fleet: &crate::directory::Fleet, t: &Tenant, told: Told
             "chat": told.chat,
             "edit": told.edit,
             "until": told.until,
+            "session": if session { title.clone() } else { None },
         }),
     };
     let _ = crate::route::publish(app, &t.id, e, crate::mentions::SOURCE).await;
@@ -659,15 +1113,17 @@ pub async fn end(app: &App, tenant: &str, actor: Ender<'_>, id: &str) -> Result<
         return Err(RpcError::no_such(&format!("no share {id}, or it has ended"), vec![]));
     };
     let who = match actor {
+        Ender::Service(_) if !is_page(&s.target) => {
+            return Err(RpcError::refused("the pages service ends only the shares of pages"));
+        }
         Ender::Service(name) => format!("service:{name} (the page's folder is gone)"),
         Ender::Member(a) => {
             let name =
                 sharer_name(t, a).ok_or_else(|| RpcError::refused("only a member of the tenant ends a share"))?;
             let own = a == s.by || a == s.person;
             if !own {
-                let out =
-                    crate::authz::check_names(app, &t.id, &name, "share", std::slice::from_ref(&s.target), None, None)
-                        .await?;
+                let names = decision_names(app, &t.id, &s.target).await;
+                let out = crate::authz::check_names(app, &t.id, &name, "share", &names, None, None).await?;
                 if let Some(e) = out.refusal {
                     return Err(e);
                 }
@@ -683,7 +1139,7 @@ pub async fn end(app: &App, tenant: &str, actor: Ender<'_>, id: &str) -> Result<
         .await
         .map_err(RpcError::internal)?;
     // Without the page, no asking its agent or changing it either.
-    if s.verb == VERB {
+    if s.verb == VERB && is_page(&s.target) {
         sqlx::query(concat!(
             "UPDATE shares SET ended_at = ?, ended_by = ? WHERE tenant = ? AND person = ? AND target = ? AND by = ? ",
             "AND verb IN ('chat', 'write') AND ended_at IS NULL"
@@ -698,7 +1154,7 @@ pub async fn end(app: &App, tenant: &str, actor: Ender<'_>, id: &str) -> Result<
         .await
         .map_err(RpcError::internal)?;
     }
-    let handle = t.handles.get(&s.person).map_or_else(|| s.person.clone(), |h| format!("person:{h}"));
+    let handle = grantee_name(t, &s);
     let entry = crate::audit::Entry {
         decision: "allowed".into(),
         subject: who,
@@ -744,21 +1200,42 @@ pub async fn json_of(app: &App, tenant: &Tenant, s: &Share) -> Value {
     let names = crate::people::people(&app.db).await.unwrap_or_default();
     let name = |id: &str| names.iter().find(|p| p.id == id).map(|p| p.display_name.clone()).unwrap_or_default();
     let ts = |ms: i64| jiff::Timestamp::from_millisecond(ms).ok().map(|t| t.to_string());
-    json!({
+    let mut v = json!({
         "id": s.id,
         "to": s.target,
-        "with": {"id": s.person, "handle": tenant.handles.get(&s.person), "name": name(&s.person)},
+        "with": match &s.team {
+            Some(t) => json!({"team": t}),
+            None => json!({"id": s.person, "handle": tenant.handles.get(&s.person), "name": name(&s.person)}),
+        },
         "by": sharer_name(tenant, &s.by).unwrap_or_else(|| s.by.clone()),
         "at": ts(s.at),
         "until": s.until.and_then(ts),
-    })
+    });
+    if session_target(&s.target).is_some() {
+        v["session"] = json!(session_name(app, &tenant.id, &s.target).await);
+        v["level"] = json!(s.verb);
+        v["agents"] = json!(s.agents);
+    }
+    v
+}
+
+/// Whom a share is with, as decisions name them: `person:<handle>` (or the ID of someone who's left), or `team:<name>`.
+fn grantee_name(tenant: &Tenant, s: &Share) -> String {
+    match &s.team {
+        Some(t) => format!("team:{t}"),
+        None => tenant.handles.get(&s.person).map_or_else(|| s.person.clone(), |h| format!("person:{h}")),
+    }
 }
 
 /// The shares to show, one per person and sharer: each `read` share, with `chat` when the same sharer also let them
 /// ask the page's agent.
 async fn list_json(app: &App, tenant: &Tenant, shares: &[Share]) -> Vec<Value> {
     let mut out = vec![];
-    for s in shares.iter().filter(|s| s.verb == VERB) {
+    // A session's: one each, with its level.
+    for s in shares.iter().filter(|s| session_target(&s.target).is_some()) {
+        out.push(json_of(app, tenant, s).await);
+    }
+    for s in shares.iter().filter(|s| s.verb == VERB && is_page(&s.target)) {
         let mut v = json_of(app, tenant, s).await;
         let chat =
             shares.iter().find(|c| c.verb == CHAT && c.person == s.person && c.target == s.target && c.by == s.by);
@@ -772,27 +1249,36 @@ async fn list_json(app: &App, tenant: &Tenant, shares: &[Share]) -> Vec<Value> {
     out
 }
 
-/// Whether `who` may share `target` now, only looking (no approval filed, nothing recorded).
+/// Whether `who` may share `target` now, only looking (no approval filed, nothing recorded). A session is decided
+/// under the name it goes by now.
 async fn may_share(app: &App, tenant: &str, who: &str, target: &str) -> bool {
-    !matches!(crate::authz::dry(app, tenant, who, "share", target).await, crate::authz::Dry::Denied)
+    let name = session_name(app, tenant, target).await;
+    !matches!(crate::authz::dry(app, tenant, who, "share", &name).await, crate::authz::Dry::Denied)
 }
 
 // ------------------------------------------------------------ from a session (`fleetlayer pages share`)
 
-/// `link/pages_share` from `node`: the calling session (`<caller>@<node>`) shares, stops sharing or lists.
+/// `link/share` from `node`: the calling session (`<caller>@<node>`) shares, stops sharing or lists, a page or a
+/// session.
 pub async fn from_session(
     app: &App,
     tenant: &str,
     node: &str,
-    req: fleetlayer_protocol::link::PagesShare,
+    req: fleetlayer_protocol::link::ShareRequest,
 ) -> Result<Value, RpcError> {
     let caller = req.caller.trim();
     if caller.is_empty() || caller.contains('@') {
         return Err(RpcError::invalid_params("caller: the session's tab name, or - for a shell"));
     }
     let who = format!("{caller}@{node}");
-    if !shareable(&req.to) {
+    if !req.to.starts_with("page:") {
+        return session_from_session(app, tenant, node, &who, req).await;
+    }
+    if !is_page(&req.to) {
         return Err(RpcError::invalid_params(format!("{}: say the page as <space>/<folder>", req.to)));
+    }
+    if req.agents {
+        return Err(RpcError::invalid_params("--agents is for sessions: a page is shared with people"));
     }
     let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
     let t = fleet.tenant(tenant).ok_or_else(|| RpcError::no_such("no such tenant", vec![]))?;
@@ -827,6 +1313,80 @@ pub async fn from_session(
                 return Err(RpcError::refused(format!("{who} may not share {}, so it can't list its shares", req.to)));
             }
             let live = of_target(app, tenant, &req.to).await.map_err(RpcError::internal)?;
+            Ok(json!({"shares": list_json(app, t, &live).await}))
+        }
+        other => Err(RpcError::invalid_params(format!("action {other}: add, remove or list"))),
+    }
+}
+
+/// [`from_session`] for a session (`fleetlayer session share|unshare|shares`): `to` is `<tab or ID>@<node>` or
+/// `session:<id>@<node>`; empty with `list`, every session share on the calling node that it may share.
+async fn session_from_session(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    who: &str,
+    req: fleetlayer_protocol::link::ShareRequest,
+) -> Result<Value, RpcError> {
+    let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
+    let t = fleet.tenant(tenant).ok_or_else(|| RpcError::no_such("no such tenant", vec![]))?;
+    if req.edit {
+        return Err(RpcError::invalid_params("--edit is for pages: a session is shared to read or to chat"));
+    }
+    let with =
+        || req.with.as_deref().ok_or_else(|| RpcError::invalid_params("say whom: --with <handle> or team:<name>"));
+    match req.action.as_str() {
+        "add" => {
+            let until = parse_until(req.until.as_deref())?;
+            let why = req.justification.as_deref();
+            match create_session(app, tenant, who, with()?, &req.to, req.chat, req.agents, until, why).await? {
+                Shared::Done(s) => Ok(json!({"share": json_of(app, t, &s).await})),
+                Shared::Pending(id, reason) => Ok(json!({"pending": id, "reason": reason})),
+            }
+        }
+        "remove" => {
+            let target = resolve_session(app, tenant, &req.to).await?;
+            let g = grantee(t, with()?)?;
+            let live = of_target(app, tenant, &target).await.map_err(RpcError::internal)?;
+            let theirs: Vec<Share> = live
+                .into_iter()
+                .filter(|s| match &g {
+                    Grantee::Person { id, .. } => s.team.is_none() && s.person == *id,
+                    Grantee::Team(team) => s.team.as_deref() == Some(team),
+                })
+                .collect();
+            if theirs.is_empty() {
+                return Err(RpcError::no_such(&format!("{} isn't shared with {}", req.to, g.name()), vec![]));
+            }
+            for s in &theirs {
+                end(app, tenant, Ender::Member(who), &s.id).await?;
+            }
+            Ok(json!({"ended": true}))
+        }
+        "list" => {
+            let live = if req.to.trim().is_empty() {
+                let mut mine = vec![];
+                for s in all(&app.db, tenant, false).await.map_err(RpcError::internal)? {
+                    let s = s.0;
+                    if session_target(&s.target).is_some_and(|(_, n)| n == node)
+                        && may_share(app, tenant, who, &s.target).await
+                    {
+                        mine.push(s);
+                    }
+                }
+                // Oldest first, as one session's list is.
+                mine.sort_by_key(|s| s.at);
+                mine
+            } else {
+                let target = resolve_session(app, tenant, &req.to).await?;
+                if !may_share(app, tenant, who, &target).await {
+                    return Err(RpcError::refused(format!(
+                        "{who} may not share {}, so it can't list its shares",
+                        req.to
+                    )));
+                }
+                of_target(app, tenant, &target).await.map_err(RpcError::internal)?
+            };
             Ok(json!({"shares": list_json(app, t, &live).await}))
         }
         other => Err(RpcError::invalid_params(format!("action {other}: add, remove or list"))),
@@ -888,36 +1448,72 @@ async fn tenant_of(app: &App, tenant: &str) -> Result<Arc<crate::directory::Flee
 pub struct SharesQuery {
     /// `page:<space>/<folder>`: that page's shares.
     to: Option<String>,
+    /// `session:<id>@<node>` or `<tab>@<node>` (or a page, as `to`): that session's shares.
+    target: Option<String>,
     /// `me`: the shares to the person asking.
     with: Option<String>,
 }
 
-/// `GET /v1/shares?to=page:<space>/<folder>` (that page's shares, all of them for someone who may share it, else only
-/// their own) or `?with=me` (the pages shared with the person asking). As a person: their device, or a delegate or
-/// speak token naming them in `Fleetlayer-Person`.
+/// `GET /v1/shares?to=page:<space>/<folder>` or `?target=<session:<id>@<node> | <tab>@<node>>` (that page's or
+/// session's shares, all of them for someone who may share it, else only their own) or `?with=me` (the pages and
+/// sessions shared with the person asking, their teams' included). As a person: their device, or a delegate or speak
+/// token naming them in `Fleetlayer-Person`.
 pub async fn get(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<SharesQuery>) -> ApiResult {
-    let target = q.to.as_deref().unwrap_or_default();
-    let (tenant, who, person) = acting(&app, &headers, "reads shares", target).await?;
+    let asked = q.target.as_deref().or(q.to.as_deref()).unwrap_or_default();
+    let (tenant, who, person) = acting(&app, &headers, "reads shares", asked).await?;
     let fleet = tenant_of(&app, &tenant).await?;
     let t = fleet.tenant(&tenant).expect("checked");
     if q.with.as_deref() == Some("me") {
-        let mine = to_person(&app, &tenant, &person).await.map_err(internal)?;
+        let mut mine = to_person(&app, &tenant, &person).await.map_err(internal)?;
+        // And the session shares to their teams.
+        let teams = t.handles.get(&person).map(|h| t.teams_of(h)).unwrap_or_default();
+        for (s, _) in all(&app.db, &tenant, false).await.map_err(internal)? {
+            if s.team.as_ref().is_some_and(|team| teams.contains(team)) {
+                mine.push(s);
+            }
+        }
         return Ok(Json(json!({"shares": list_json(&app, t, &mine).await})));
     }
+    let target = if is_page(asked) || asked.starts_with("page:") {
+        asked.to_string()
+    } else if asked.contains('@') {
+        resolve_session(&app, &tenant, asked).await.map_err(status)?
+    } else {
+        String::new()
+    };
+    let target = target.as_str();
     if !shareable(target) {
-        return Err((StatusCode::BAD_REQUEST, "ask with ?to=page:<space>/<folder> or ?with=me".into()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "ask with ?to=page:<space>/<folder>, ?target=<tab>@<node> or ?with=me".into(),
+        ));
     }
     let all = of_target(&app, &tenant, target).await.map_err(internal)?;
     let may = may_share(&app, &tenant, &who, target).await;
-    let shown: Vec<Share> = all.into_iter().filter(|s| may || s.person == person).collect();
+    let teams = t.handles.get(&person).map(|h| t.teams_of(h)).unwrap_or_default();
+    let theirs = |s: &Share| s.person == person || s.team.as_ref().is_some_and(|team| teams.contains(team));
+    let shown: Vec<Share> = all.into_iter().filter(|s| may || theirs(s)).collect();
     Ok(Json(json!({"shares": list_json(&app, t, &shown).await, "may_share": may})))
 }
 
 #[derive(Debug, serde::Deserialize)]
 pub struct PostShare {
+    /// What's shared, `session:<id>@<node>` or `<tab>@<node>` (or a page); `to` is then whom it's shared with.
+    #[serde(default)]
+    target: Option<String>,
+    /// Without `target`: the page (`page:<space>/<folder>`), and `with` names the person. With it: whom it's shared
+    /// with, a handle or `team:<name>`.
     to: String,
-    /// The person's handle.
-    with: String,
+    /// The person's handle (a page, without `target`).
+    #[serde(default)]
+    with: Option<String>,
+    /// A session's level: `read` (the default) or `chat` (also saying things in it and answering its prompts,
+    /// permission prompts included).
+    #[serde(default)]
+    verb: Option<String>,
+    /// A session's `read` share also reaches the agents on nodes the grantee owns.
+    #[serde(default)]
+    agents: bool,
     /// RFC 3339; none: until it's ended.
     #[serde(default)]
     until: Option<String>,
@@ -947,27 +1543,41 @@ fn parse_until(u: Option<&str>) -> Result<Option<i64>, RpcError> {
     }
 }
 
-/// `POST /v1/shares {to, with, until?, why?}`: the person opens a page to another, decided as their `share`. Answers
-/// `{share}`, or `{pending, reason}` while it waits for an approval.
+/// `POST /v1/shares {to, with, until?, why?}`: the person opens a page to another, decided as their `share`; or
+/// `{target, to, verb?, agents?, until?, why?}`: they share a session with a person or a team (`to`: a handle or
+/// `team:<name>`), to read, or with `verb: chat` also to say things in it and approve its prompts. Answers `{share}`,
+/// or `{pending, reason}` while it waits for an approval.
 pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<PostShare>) -> ApiResult {
-    let (tenant, _who, person) = acting(&app, &headers, "shares a page", &b.to).await?;
+    let (page, with) = match &b.target {
+        Some(target) => (target.as_str(), b.to.as_str()),
+        None => (b.to.as_str(), b.with.as_deref().unwrap_or_default()),
+    };
+    let (tenant, _who, person) = acting(&app, &headers, "shares", page).await?;
     let until = parse_until(b.until.as_deref()).map_err(status)?;
+    if !page.starts_with("page:") {
+        let chat = match b.verb.as_deref().unwrap_or(VERB) {
+            VERB => false,
+            CHAT => true,
+            other => return Err((StatusCode::BAD_REQUEST, format!("verb {other}: read or chat"))),
+        };
+        let created = create_session(&app, &tenant, &person, with, page, chat, b.agents, until, b.why.as_deref());
+        return match created.await.map_err(status)? {
+            Shared::Done(s) => {
+                let fleet = tenant_of(&app, &tenant).await?;
+                Ok(Json(json!({"share": json_of(&app, fleet.tenant(&tenant).expect("checked"), &s).await})))
+            }
+            Shared::Pending(id, reason) => Ok(Json(json!({"pending": id, "reason": reason}))),
+        };
+    }
+    if with.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "say whom: with: <handle>".into()));
+    }
     if b.chat && b.session.is_none() {
         return Err((StatusCode::BAD_REQUEST, "a chat share names the page's session: session: <tab>@<node>".into()));
     }
     let chat = if b.chat { b.session.as_deref() } else { None };
-    let created = create_titled(
-        &app,
-        &tenant,
-        &person,
-        &b.with,
-        &b.to,
-        until,
-        b.why.as_deref(),
-        chat,
-        b.edit,
-        b.title.as_deref(),
-    );
+    let created =
+        create_titled(&app, &tenant, &person, with, page, until, b.why.as_deref(), chat, b.edit, b.title.as_deref());
     match created.await.map_err(status)? {
         Shared::Done(s) => {
             let fleet = tenant_of(&app, &tenant).await?;
@@ -1039,7 +1649,7 @@ pub struct PeopleQuery {
 /// sign in, but them), for the Share pane's suggestions. Empty unless they may share it.
 pub async fn get_people(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<PeopleQuery>) -> ApiResult {
     let (tenant, who, person) = acting(&app, &headers, "lists people to share with", &q.to).await?;
-    if !shareable(&q.to) || !may_share(&app, &tenant, &who, &q.to).await {
+    if !is_page(&q.to) || !may_share(&app, &tenant, &who, &q.to).await {
         return Ok(Json(json!({"people": []})));
     }
     let fleet = tenant_of(&app, &tenant).await?;
@@ -1201,7 +1811,7 @@ mod tests {
         let (app, _, _) = example().await;
         crate::db::enrol(&app.db, "default", "laptop").await.unwrap();
         people::agent_admit(&app.db, "default", "qa@laptop", "admin").await.unwrap();
-        let share = |edit: bool| fleetlayer_protocol::link::PagesShare {
+        let share = |edit: bool| fleetlayer_protocol::link::ShareRequest {
             to: PAGE.into(),
             action: "add".into(),
             with: Some("david".into()),
@@ -1210,6 +1820,7 @@ mod tests {
             justification: Some("for David's edits".into()),
             chat: false,
             edit,
+            agents: false,
         };
         let writes = || crate::authz::check(&app, "default", "person:david", "write", PAGE);
         // It may share the page but not change it: the share is refused, and nothing opens.
@@ -1270,7 +1881,7 @@ mod tests {
             &app,
             "default",
             "laptop",
-            fleetlayer_protocol::link::PagesShare {
+            fleetlayer_protocol::link::ShareRequest {
                 to: PAGE.into(),
                 action: "list".into(),
                 with: None,
@@ -1279,6 +1890,7 @@ mod tests {
                 justification: None,
                 chat: false,
                 edit: false,
+                agents: false,
             },
         )
         .await
@@ -1396,8 +2008,11 @@ mod tests {
             h
         };
         let body = || PostShare {
+            target: None,
+            verb: None,
+            agents: false,
             to: PAGE.into(),
-            with: "david".into(),
+            with: Some("david".into()),
             until: None,
             why: None,
             chat: false,
@@ -1554,5 +2169,342 @@ mod tests {
         assert_eq!(t[0]["via"], "qa@laptop");
         assert!(t[0]["link"].is_null(), "no pages service has said its address");
         assert!(t[0]["title"].is_null());
+    }
+
+    // ------------------------------------------------------------ session shares (sc-9038)
+
+    /// Sam's laptop runs `review` (s1) and `other` (s2); Dana and Lee have nodes of their own (`dmac`, `lmac`), and the
+    /// team `qa` has `qa-box`. Nobody's policy lets one read another's sessions.
+    const SESSIONS: &str = "version: 2\ndefault: deny\nask: []\n";
+
+    struct Plane {
+        app: App,
+        sam: String,
+    }
+
+    fn listed(id: &str, tab: &str) -> Value {
+        json!({"sessionId": id, "meta": {"tab": tab, "running": true}})
+    }
+
+    async fn set_sessions(app: &App, node: &str, list: Vec<Value>) {
+        crate::db::replace_sessions(&app.db, "default", node, &list).await.unwrap();
+    }
+
+    async fn plane() -> Plane {
+        let app = app().await;
+        let sam = join(&app, "sam", "admin").await;
+        let dana = join(&app, "dana", "member").await;
+        let lee = join(&app, "lee", "member").await;
+        people::team_add(&app.db, "default", "qa", None, "admin").await.unwrap();
+        for (node, owner) in [
+            ("laptop", people::Owner::Person(sam.clone())),
+            ("dmac", people::Owner::Person(dana)),
+            ("lmac", people::Owner::Person(lee)),
+            ("qa-box", people::Owner::Team { tenant: "default".into(), team: "qa".into() }),
+        ] {
+            crate::db::enrol(&app.db, "default", node).await.unwrap();
+            people::node_owner(&app.db, "default", node, Some(&owner), "admin", "default").await.unwrap();
+            people::agent_admit(&app.db, "default", &format!("*@{node}"), "admin").await.unwrap();
+        }
+        crate::authz::store(&app.db, "default", SESSIONS).await.unwrap();
+        set_sessions(&app, "laptop", vec![listed("s1", "review"), listed("s2", "other")]).await;
+        Plane { app, sam }
+    }
+
+    async fn may(app: &App, who: &str, verb: &str, target: &str) -> bool {
+        crate::authz::check(app, "default", who, verb, target).await.is_ok()
+    }
+
+    async fn share_session(p: &Plane, with: &str, chat: bool, agents: bool) -> Result<Shared, RpcError> {
+        create_session(&p.app, "default", &p.sam, with, "review@laptop", chat, agents, None, Some("pairing")).await
+    }
+
+    /// A read share opens one session to one person: to read, under every name it goes by, and nothing else of the
+    /// owner's; never saying things in it, answering, closing, starting, interrupting, typing commands or sharing it
+    /// on. They're told, it's audited, and it ends when they leave the tenant.
+    #[tokio::test]
+    async fn a_read_share_opens_one_session_to_one_person() {
+        let p = plane().await;
+        let app = &p.app;
+        assert!(!may(app, "person:dana", "read", "review@laptop").await);
+        let s = done(share_session(&p, "dana", false, false).await.unwrap());
+        assert_eq!((s.target.as_str(), s.verb.as_str(), s.agents), ("session:s1@laptop", "read", false));
+        assert!(may(app, "person:dana", "read", "review@laptop").await);
+        assert!(may(app, "person:dana", "read", "s1@laptop").await, "by its ID too");
+        assert!(crate::authz::may_read(app, "default", "person:dana", "review@laptop").await);
+        for verb in ["attach", "answer", "close", "start", "interrupt", "command", "message"] {
+            assert!(!may(app, "person:dana", verb, "review@laptop").await, "{verb}");
+        }
+        assert!(!may(app, "person:dana", "read", "other@laptop").await, "the owner's other session");
+        assert!(!may(app, "person:lee", "read", "review@laptop").await, "someone else");
+        assert!(!may(app, "person:dana", "read", "-@laptop").await, "not the node");
+        // No re-sharing: Dana may read it, never pass it on.
+        let again = create_session(app, "default", &p.sam, "dana", "review@laptop", false, false, None, None).await;
+        assert_eq!(done(again.unwrap()).id, s.id, "sharing again keeps one share");
+        let dana_id = example_tenant(app).await.tenant("default").unwrap().people["dana"].id.clone();
+        let on = create_session(app, "default", &dana_id, "lee", "review@laptop", false, false, None, None).await;
+        assert!(on.is_err(), "no re-sharing");
+        assert!(!may(app, "person:lee", "read", "review@laptop").await);
+        // Told, with the session by its tab and node.
+        let t = told(app).await;
+        assert_eq!(t.len(), 1);
+        assert_eq!((t[0]["to"].as_str(), t[0]["what"].as_str()), (Some("person:dana"), Some("session:s1@laptop")));
+        assert_eq!(t[0]["session"], "review@laptop");
+        assert!(t[0]["link"].is_null());
+        let log: Vec<String> = sqlx::query_scalar("SELECT reason FROM audit_log WHERE verb = 'share' ORDER BY seq")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+        assert!(log.iter().any(|r| r.contains(&format!("share {}: opened review@laptop", s.id))), "{log:?}");
+        // Dana leaves: the share no longer reaches her.
+        people::member_remove(&app.db, "default", "dana", "admin").await.unwrap();
+        assert!(!crate::authz::may_read(app, "default", "person:dana", "review@laptop").await);
+    }
+
+    /// A chat share also lets them say things and answer its prompts (permission prompts included), each answer
+    /// audited with the share that allowed it; never a press of Esc or send-now, never close or a command. A chat
+    /// share never reaches agents, and asking for one with agents is refused.
+    #[tokio::test]
+    async fn a_chat_share_lets_them_say_and_answer_and_each_answer_names_the_share() {
+        let p = plane().await;
+        let app = &p.app;
+        let e = share_session(&p, "dana", true, true).await.err().unwrap();
+        assert!(e.message.contains("chat shares are for people only"), "{}", e.message);
+        let s = done(share_session(&p, "dana", true, false).await.unwrap());
+        assert_eq!(s.verb, CHAT);
+        for verb in ["read", "attach", "answer"] {
+            assert!(may(app, "person:dana", verb, "review@laptop").await, "{verb}");
+        }
+        for verb in ["close", "start", "command", "interrupt"] {
+            assert!(!may(app, "person:dana", verb, "review@laptop").await, "{verb}");
+        }
+        assert!(
+            !may(app, "x@dmac", "attach", "review@laptop").await && !may(app, "x@dmac", "read", "review@laptop").await
+        );
+        // An answer: allowed (the node is offline here, so it fails there), and audited with the share.
+        let pick = fleetlayer_protocol::ext::PromptAnswer { pick: Some(1), ..Default::default() };
+        let r = crate::route::answer_as_person(
+            app,
+            "default",
+            "person:dana",
+            "review@laptop",
+            "toolu_1".into(),
+            vec![pick],
+        )
+        .await;
+        let err = r.err().unwrap();
+        assert!(!err.message.contains("may not"), "allowed, then the node is offline: {}", err.message);
+        let typed: Vec<String> = sqlx::query_scalar(
+            "SELECT reason FROM audit_log WHERE verb = 'answer' AND subject = 'person:dana' ORDER BY seq",
+        )
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+        assert!(
+            typed
+                .iter()
+                .any(|r| r.contains("typing: answer prompt toolu_1") && r.contains(&format!("(share {})", s.id))),
+            "{typed:?}"
+        );
+        // Esc and send-now stay with the owner.
+        let e = crate::route::interrupt_as_person(app, "default", "person:dana", "review@laptop").await.err().unwrap();
+        assert!(e.message.contains("never press Esc"), "{}", e.message);
+        let e = crate::route::send_now_as_person(app, "default", "person:dana", "review@laptop").await.err().unwrap();
+        assert!(e.message.contains("never press Esc"), "{}", e.message);
+        // Shared again at the read level: no more saying or answering.
+        done(share_session(&p, "dana", false, false).await.unwrap());
+        assert!(may(app, "person:dana", "read", "review@laptop").await);
+        assert!(!may(app, "person:dana", "attach", "review@laptop").await);
+        assert!(!may(app, "person:dana", "answer", "review@laptop").await);
+    }
+
+    /// A team share reaches the team's members as they are at each decision: someone added later is reached, someone
+    /// taken out isn't.
+    #[tokio::test]
+    async fn a_team_share_reaches_its_members_as_they_change() {
+        let p = plane().await;
+        let app = &p.app;
+        people::team_member(&app.db, "default", "qa", "dana", true, false, "admin").await.unwrap();
+        let s = done(share_session(&p, "team:qa", false, false).await.unwrap());
+        assert_eq!(s.team.as_deref(), Some("qa"));
+        assert!(s.person.is_empty());
+        assert!(may(app, "person:dana", "read", "review@laptop").await);
+        assert!(!may(app, "person:lee", "read", "review@laptop").await);
+        people::team_member(&app.db, "default", "qa", "lee", true, false, "admin").await.unwrap();
+        assert!(may(app, "person:lee", "read", "review@laptop").await, "a member added later");
+        people::team_member(&app.db, "default", "qa", "dana", false, false, "admin").await.unwrap();
+        assert!(!may(app, "person:dana", "read", "review@laptop").await, "a member taken out");
+        assert!(share_session(&p, "team:nope", false, false).await.is_err(), "no such team");
+        // Told: the members it reached when it was made.
+        assert_eq!(told(app).await.len(), 1);
+    }
+
+    /// Agents: only with `agents`, only to read, and only those on nodes the grantee owns (a team share: the team's).
+    #[tokio::test]
+    async fn agents_are_reached_only_with_agents_and_only_to_read() {
+        let p = plane().await;
+        let app = &p.app;
+        done(share_session(&p, "dana", false, false).await.unwrap());
+        assert!(!may(app, "x@dmac", "read", "review@laptop").await, "agents off");
+        done(share_session(&p, "dana", false, true).await.unwrap());
+        assert!(may(app, "x@dmac", "read", "review@laptop").await, "agents on");
+        assert!(!may(app, "x@dmac", "attach", "review@laptop").await);
+        assert!(!may(app, "x@dmac", "message", "review@laptop").await);
+        assert!(!may(app, "x@lmac", "read", "review@laptop").await, "someone else's agents");
+        assert!(!may(app, "x@qa-box", "read", "review@laptop").await);
+        done(share_session(&p, "team:qa", false, true).await.unwrap());
+        assert!(may(app, "x@qa-box", "read", "review@laptop").await, "the team's node, for a team share");
+        assert!(!may(app, "x@lmac", "read", "review@laptop").await);
+    }
+
+    /// A deny rule beats a share, under any of the session's names.
+    #[tokio::test]
+    async fn a_deny_rule_beats_a_session_share() {
+        let p = plane().await;
+        let app = &p.app;
+        done(share_session(&p, "dana", true, false).await.unwrap());
+        let denied = format!("{SESSIONS}deny:\n  - {{ who: person:dana, can: [read, attach], to: \"s1@laptop\" }}\n");
+        crate::authz::store(&app.db, "default", &denied).await.unwrap();
+        assert!(!may(app, "person:dana", "read", "review@laptop").await);
+        assert!(!may(app, "person:dana", "attach", "review@laptop").await);
+        assert!(
+            !crate::route::may_read_session(app, "default", "person:dana", "review@laptop", Some("s1"), "laptop").await
+        );
+    }
+
+    /// What a share opens lasts only while its sharer could do it: losing `answer` or `attach` closes chatting, losing
+    /// `share` closes it all; they come back with the right.
+    #[tokio::test]
+    async fn the_sharer_losing_a_right_closes_what_the_share_opens() {
+        let p = plane().await;
+        let app = &p.app;
+        done(share_session(&p, "dana", true, false).await.unwrap());
+        let without =
+            |verb: &str| format!("{SESSIONS}deny:\n  - {{ who: person:sam, can: [{verb}], to: \"*@laptop\" }}\n");
+        for verb in ["answer", "attach"] {
+            crate::authz::store(&app.db, "default", &without(verb)).await.unwrap();
+            assert!(may(app, "person:dana", "read", "review@laptop").await, "without {verb}");
+            assert!(!may(app, "person:dana", "attach", "review@laptop").await, "without {verb}");
+            assert!(!may(app, "person:dana", "answer", "review@laptop").await, "without {verb}");
+        }
+        crate::authz::store(&app.db, "default", &without("share")).await.unwrap();
+        assert!(!may(app, "person:dana", "read", "review@laptop").await, "without share");
+        assert!(!crate::authz::may_read(app, "default", "person:dana", "review@laptop").await);
+        crate::authz::store(&app.db, "default", SESSIONS).await.unwrap();
+        assert!(may(app, "person:dana", "answer", "review@laptop").await, "back with the right");
+    }
+
+    /// A share made by the tab's name is kept by the session's ID: it follows a rename, and a new session in the old
+    /// tab stays private.
+    #[tokio::test]
+    async fn a_share_follows_the_session_not_the_tab() {
+        let p = plane().await;
+        let app = &p.app;
+        done(share_session(&p, "dana", false, false).await.unwrap());
+        set_sessions(app, "laptop", vec![listed("s1", "renamed"), listed("s2", "other")]).await;
+        assert!(may(app, "person:dana", "read", "renamed@laptop").await, "renamed");
+        set_sessions(app, "laptop", vec![listed("s3", "review"), listed("s2", "other")]).await;
+        assert!(!may(app, "person:dana", "read", "review@laptop").await, "a new session in the tab");
+        assert!(
+            !crate::route::may_read_session(app, "default", "person:dana", "review@laptop", Some("s3"), "laptop").await
+        );
+        assert!(may(app, "person:dana", "read", "s1@laptop").await, "the shared one, ended, by its ID");
+        // Still running under its new name while a new session holds its old tab: by its ID and its new name, it's
+        // shared; the old tab's name is the new session's, private.
+        set_sessions(app, "laptop", vec![listed("s1", "renamed"), listed("s3", "review")]).await;
+        assert!(may(app, "person:dana", "read", "s1@laptop").await, "running, renamed, by its ID");
+        assert!(may(app, "person:dana", "read", "renamed@laptop").await, "running, by its new name");
+        assert!(!may(app, "person:dana", "read", "review@laptop").await, "the new session in its old tab");
+    }
+
+    /// The quiet list filters: the shared session shows in the grantee's fleet (the phone's and an agent's), its
+    /// summaries and its status events, and nothing else of the owner's does.
+    #[tokio::test]
+    async fn a_shared_session_shows_in_lists_and_events_and_nothing_else() {
+        let p = plane().await;
+        let app = &p.app;
+        let ids = |f: &Value| -> Vec<String> {
+            f["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|s| s["sessionId"].as_str().map(str::to_string))
+                .collect()
+        };
+        let before = crate::devices::fleet_as(app, "person:dana", None).await.unwrap();
+        assert!(ids(&before).is_empty(), "{before}");
+        done(share_session(&p, "dana", false, true).await.unwrap());
+        let after = crate::devices::fleet_as(app, "person:dana", None).await.unwrap();
+        assert_eq!(ids(&after), vec!["s1".to_string()], "{after}");
+        assert!(ids(&crate::devices::fleet_as(app, "person:lee", None).await.unwrap()).is_empty());
+        // Summaries and status events decide per session, by its ID.
+        let event = |id: &str, tab: &str| json!({"node": "laptop", "sessionId": id, "tab": tab});
+        let status = crate::status::CHANNEL;
+        for who in ["person:dana", "-@dmac"] {
+            assert!(
+                crate::route::may_have_event(
+                    app,
+                    "default",
+                    status,
+                    Some("review@laptop"),
+                    &event("s1", "review"),
+                    who
+                )
+                .await,
+                "{who}"
+            );
+            assert!(
+                !crate::route::may_have_event(app, "default", status, Some("other@laptop"), &event("s2", "other"), who)
+                    .await,
+                "{who}"
+            );
+        }
+        // An agent's fleet view (link/fleet decides each listed session as its node).
+        assert!(crate::authz::may_see_session(app, "default", "-@dmac", "review@laptop", "s1").await);
+        assert!(!crate::authz::may_see_session(app, "default", "-@dmac", "other@laptop", "s2").await);
+        assert!(!crate::authz::may_see_session(app, "default", "-@lmac", "review@laptop", "s1").await);
+    }
+
+    /// From a session (`fleetlayer session share|shares|unshare`): an agent shares its person's session, lists and
+    /// ends the share; chat with agents is refused.
+    #[tokio::test]
+    async fn an_agent_shares_lists_and_unshares_a_session() {
+        let p = plane().await;
+        let app = &p.app;
+        // Agents act within their owner's reach: `-@laptop` may share Sam's sessions.
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        let req = |action: &str, to: &str, with: Option<&str>, chat: bool, agents: bool| {
+            fleetlayer_protocol::link::ShareRequest {
+                to: to.into(),
+                action: action.into(),
+                with: with.map(str::to_string),
+                until: None,
+                caller: "-".into(),
+                justification: Some("pairing".into()),
+                chat,
+                edit: false,
+                agents,
+            }
+        };
+        let e = from_session(app, "default", "laptop", req("add", "review@laptop", Some("dana"), true, true)).await;
+        assert!(e.err().unwrap().message.contains("chat shares are for people only"));
+        let v = from_session(app, "default", "laptop", req("add", "review@laptop", Some("dana"), false, false))
+            .await
+            .unwrap();
+        assert_eq!(v["share"]["session"], "review@laptop", "{v}");
+        assert_eq!(v["share"]["level"], "read");
+        assert!(may(app, "person:dana", "read", "review@laptop").await);
+        let v = from_session(app, "default", "laptop", req("list", "", None, false, false)).await.unwrap();
+        assert_eq!(v["shares"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["shares"][0]["with"]["handle"], "dana");
+        from_session(app, "default", "laptop", req("remove", "review@laptop", Some("dana"), false, false))
+            .await
+            .unwrap();
+        assert!(!may(app, "person:dana", "read", "review@laptop").await);
+        assert!(
+            from_session(app, "default", "laptop", req("add", "nope@laptop", Some("dana"), false, false))
+                .await
+                .is_err()
+        );
     }
 }
