@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use crate::icons::icon;
-use crate::model::{Event, Node, Session, Snapshot};
+use crate::model::{Approval, Event, Node, Session, Snapshot};
 
 pub fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
@@ -51,6 +51,15 @@ pub fn detail_block(d: &str) -> String {
     }
     out.push_str("</pre>");
     out
+}
+
+/// What the agent wrote on a sensitive tool's request, labelled as its words (a control plane keeps it apart from the
+/// detail it wrote itself), or nothing.
+fn agent_words(a: &Approval) -> String {
+    match a.agent_detail.as_deref().filter(|d| !d.trim().is_empty()) {
+        Some(d) => format!("<p class=\"row-sub\">Written by the agent:</p>{}", short_or_block(d, esc)),
+        None => String::new(),
+    }
 }
 
 /// One line of detail as `one` makes it; several in a [`detail_block`].
@@ -405,10 +414,11 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         for a in &approvals {
             let _ = write!(
                 o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
+                r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
                 tile("key", "warn"),
                 ask_title(a),
                 short_or_block(a.detail.as_deref().unwrap_or(""), esc),
+                agent_words(a),
                 esc(&ago(a.created_at, now)),
                 approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
             );
@@ -905,11 +915,12 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
     for a in &pending {
         let _ = write!(
             o,
-            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
             tile("key", "warn"),
             ask_title(a),
             short_or_block(a.detail.as_deref().unwrap_or(""), |d| esc(&sentence(d))),
             a.expires_at.map(|e| format!(" Expires {}.", esc(&until(e, now)))).unwrap_or_default(),
+            agent_words(a),
             esc(&ago(a.created_at, now)),
             approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
         );

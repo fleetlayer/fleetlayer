@@ -77,43 +77,50 @@ async fn acl_add_refuses_a_sensitive_grant_without_confirm_sensitive() {
     }
 }
 
+/// A version 2 file confirms in the rule (`confirm_sensitive: true`), as `serve --policy-file` reads it: an
+/// unconfirmed rule applies but leaves sensitive tools out, with a warning. Version 1 rules need `--confirm-sensitive`
+/// (or the mark in the file), and the flag marks them.
 #[tokio::test]
-async fn acl_apply_refuses_a_sensitive_grant_without_confirm_sensitive() {
+async fn acl_apply_confirms_sensitive_grants_in_the_rule_or_with_the_flag() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("control.db");
     plane(&db).await;
     let file = dir.path().join("policy.yaml");
-    std::fs::write(
-        &file,
-        "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@dmac\", can: use_tool, to: \"tool:browser@laptop\" }\n",
-    )
-    .unwrap();
+    let rule = "  - { who: \"*@dmac\", can: use_tool, to: \"tool:browser@laptop\" }\n";
+    std::fs::write(&file, format!("version: 2\ndefault: allow\nask: []\nallow:\n{rule}")).unwrap();
     let f = file.to_str().unwrap();
 
-    let out = run(&db, &["acl", "apply", f, "--check"]);
-    assert!(ok(&out), "--check only warns: {}", err(&out));
-    assert!(err(&out).contains("the sensitive tool browser@laptop"), "{}", err(&out));
-
     let out = run(&db, &["acl", "apply", f]);
-    assert!(!ok(&out));
-    assert!(err(&out).contains("--confirm-sensitive"), "{}", err(&out));
-    let shown = String::from_utf8_lossy(&run(&db, &["acl", "show"]).stdout).to_string();
-    assert!(!shown.contains("tool:browser@laptop"), "not applied: {shown}");
-
-    let out = run(&db, &["acl", "apply", f, "--confirm-sensitive"]);
     assert!(ok(&out), "{}", err(&out));
-    let shown = String::from_utf8_lossy(&run(&db, &["acl", "show"]).stdout).to_string();
-    assert!(shown.contains("tool:browser@laptop"), "{shown}");
+    assert!(err(&out).contains("without confirm_sensitive it leaves those requests out"), "{}", err(&out));
+    let out = run(&db, &["acl", "apply", f, "--confirm-sensitive"]);
+    assert!(!ok(&out) && err(&out).contains("confirm_sensitive: true in the file"), "{}", err(&out));
 
-    // Version 1 rules, the same.
+    let confirmed = rule.replace(" }", ", confirm_sensitive: true }");
+    std::fs::write(&file, format!("version: 2\ndefault: allow\nask: []\nallow:\n{confirmed}")).unwrap();
+    let out = run(&db, &["acl", "apply", f]);
+    assert!(ok(&out), "{}", err(&out));
+    assert!(err(&out).contains("the sensitive tool browser@laptop") && err(&out).contains("(confirm_sensitive)"));
+    let shown = String::from_utf8_lossy(&run(&db, &["acl", "show"]).stdout).to_string();
+    assert!(shown.contains("confirm_sensitive: true"), "{shown}");
+
+    // Version 1 rules.
     let v1 = dir.path().join("rules.yaml");
     std::fs::write(
         &v1,
         "default: allow\nrules:\n  - { from: \"*@dmac\", to: \"tool:browser@laptop\", action: allow }\n",
     )
     .unwrap();
-    let v1 = v1.to_str().unwrap();
-    assert!(!ok(&run(&db, &["acl", "apply", v1])));
-    let out = run(&db, &["acl", "apply", v1, "--confirm-sensitive"]);
+    let v1s = v1.to_str().unwrap();
+    let out = run(&db, &["acl", "apply", v1s]);
+    assert!(!ok(&out) && err(&out).contains("--confirm-sensitive"), "{}", err(&out));
+    let out = run(&db, &["acl", "apply", v1s, "--confirm-sensitive"]);
     assert!(ok(&out), "{}", err(&out));
+    std::fs::write(
+        &v1,
+        "default: allow\nrules:\n  - { from: \"*@dmac\", to: \"tool:browser@laptop\", action: allow, confirm_sensitive: true }\n",
+    )
+    .unwrap();
+    let out = run(&db, &["acl", "apply", v1s]);
+    assert!(ok(&out), "marked in the file: {}", err(&out));
 }

@@ -598,7 +598,8 @@ pub async fn post_stepup(State(app): State<Arc<App>>, headers: HeaderMap, Json(r
         Some((h, p)) => (h.clone(), p.role.clone()),
         None => return Err((StatusCode::FORBIDDEN, "this person isn't a member of the tenant".into())),
     };
-    if let Some(why) = crate::stepup::refusal(&app.db, &tenant.id, &r.approval, &role).await.map_err(internal)? {
+    let owns = |o: &str| crate::stepup::owns(tenant, &handle, o);
+    if let Some(why) = crate::stepup::refusal(&app.db, &tenant.id, &r.approval, &role, owns).await.map_err(internal)? {
         return Err((StatusCode::FORBIDDEN, why));
     }
     let person = format!("person:{handle}");

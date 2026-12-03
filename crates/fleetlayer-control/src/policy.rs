@@ -101,6 +101,10 @@ pub struct Rule {
     /// with an expiry; after it, the rule is as if it weren't there.
     #[serde(default)]
     pub until: Option<String>,
+    /// An `allow` that may give a sensitive tool (a shared browser, writable shared folders) to someone else's agents
+    /// (sc-9039). Without it, the rule leaves those requests out: it allows them only for the tool owner's own agents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_sensitive: bool,
 }
 
 /// A role: the agents of one Unix user with its own node (or a few), named so the policy can say how it's activated.
@@ -424,16 +428,19 @@ pub struct Scope<'a> {
     /// of the same name never counts as this tenant's service (sc-9040 review). None: decided by name alone (`acl`
     /// offline, tests, decisions whose subject is never a service).
     pub home: Option<&'a str>,
+    /// The request gives a sensitive tool to someone else's agent (`sensitive::hit`): only `allow` rules with
+    /// `confirm_sensitive: true` allow it (sc-9039).
+    pub sensitive: bool,
 }
 
 impl<'a> Scope<'a> {
     pub fn new(fleet: &'a Fleet, tenant: &'a crate::directory::Tenant) -> Scope<'a> {
-        Scope { fleet, tenant, child: false, home: None }
+        Scope { fleet, tenant, child: false, home: None, sensitive: false }
     }
 
     /// [`Scope::new`] for a request made with `home`'s credentials.
     pub fn from_home(fleet: &'a Fleet, tenant: &'a crate::directory::Tenant, home: Option<&'a str>) -> Scope<'a> {
-        Scope { fleet, tenant, child: false, home }
+        Scope { fleet, tenant, child: false, home, sensitive: false }
     }
 
     /// Whether `name` is a member of this scope's tenant: [`crate::directory::Tenant::is_member`], except that a
@@ -671,8 +678,11 @@ impl Compiled {
                 Some(t) => any("resource", &t.items(), g)?,
                 None => "true".into(),
             };
+            // An unconfirmed rule leaves out sensitive tools given to someone else's agents (sc-9039).
+            let tools = r.can.items().iter().any(|c| c == "use_tool" || c == "call");
+            let sensitive = if tools && !r.confirm_sensitive { " && !context.sensitive" } else { "" };
             let src = format!(
-                "permit(principal, action in {}, resource) when {{ {who} && {to}{} }};",
+                "permit(principal, action in {}, resource) when {{ {who} && {to}{}{sensitive} }};",
                 actions(&r.can)?,
                 until_cond(r)?
             );
@@ -1286,6 +1296,7 @@ impl Compiled {
             ("reach".to_string(), RestrictedExpression::new_bool(reach)),
             ("member_of_team".to_string(), RestrictedExpression::new_bool(member_of_team)),
             ("now".to_string(), RestrictedExpression::new_long(now)),
+            ("sensitive".to_string(), RestrictedExpression::new_bool(scope.is_some_and(|s| s.sensitive))),
         ])?;
         let request = Request::new(principal, uid("Action", verb), resource, context, None)?;
         let authorizer = Authorizer::new();
@@ -1298,6 +1309,19 @@ impl Compiled {
         let mut because: Vec<String> = resp.diagnostics().reason().map(|id| self.describe(id)).collect();
         because.sort();
         let unmatched = !allowed && because.is_empty();
+        // An allow that would have let it, but isn't confirmed for sensitive tools: say so.
+        if !allowed && because.is_empty() && scope.is_some_and(|s| s.sensitive) {
+            for (i, r) in self.file.allow.iter().enumerate() {
+                if !r.confirm_sensitive
+                    && r.until.as_deref().is_none_or(|u| parse_until(u).is_ok_and(|t| now < t))
+                    && self.covers(scope, (&r.who, &r.except, &r.can, &r.to), (who, verb, target))
+                {
+                    because.push(format!(
+                        "allow[{i}] would allow it, but {target} is a sensitive tool and {who} isn't its owner's                          agent: the rule needs confirm_sensitive: true"
+                    ));
+                }
+            }
+        }
         if because.is_empty() && !allowed {
             because.push(if person {
                 match self.file.default_people.as_deref().unwrap_or("own") {

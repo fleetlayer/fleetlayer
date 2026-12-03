@@ -224,6 +224,8 @@ struct Say {
     deny_rule: bool,
     /// The policy that decided, for its `justify:` and `ask:` rules; None for version 1 rules.
     policy: Option<Arc<Compiled>>,
+    /// It gives a sensitive tool to someone else's agent (sc-9039): only confirmed rules allow it, and an ask is strong.
+    sensitive: Option<crate::sensitive::Hit>,
 }
 
 /// The outcome of a request, in every tenant that decides it.
@@ -681,7 +683,18 @@ async fn peek(
             {
                 // Approved: this check is a use, so it renews (it never files: there's an approval). It never spends
                 // an approval `for: once`: looking isn't using, and the request that follows spends it.
-                let _ = crate::approvals::check_spending(app, tenant, who, verb, &held, 0, None, false, None).await;
+                let _ = crate::approvals::check_spending(
+                    app,
+                    tenant,
+                    who,
+                    verb,
+                    &held,
+                    0,
+                    None,
+                    false,
+                    crate::approvals::Filing::default(),
+                )
+                .await;
             }
             fleetlayer_protocol::link::AccessDecision { allowed: true, reason: "allowed".into(), ..Default::default() }
         }
@@ -824,12 +837,8 @@ async fn decide_in(
                 continue;
             }
             // A sensitive tool for someone else's agent: a strong request with the warning, held at most a day.
-            let tenants: Vec<&str> = std::iter::once(s.tenant.as_str()).chain(home).collect();
-            let warning = match &s.policy {
-                Some(p) => crate::sensitive::at_ask(app, p, scope, &tenants, (who, verb, target)).await,
-                None => None,
-            };
-            if warning.is_some() {
+            let sensitive = s.sensitive.as_ref();
+            if sensitive.is_some() {
                 hold = crate::sensitive::hold(hold);
             }
             let mut held = crate::policy::approval_target(target);
@@ -847,11 +856,20 @@ async fn decide_in(
                 continue;
             } else {
                 let detail = call.and_then(|c| c.detail).or(why);
-                let (shown, strong) = match &warning {
-                    Some(w) => {
-                        (Some(crate::sensitive::detail(w, (who, verb, target), hold, detail)), Some(Some("fleetlayer")))
+                let (shown, filing) = match sensitive {
+                    // Fleetlayer's words in the detail; the agent's apart, in `agentDetail`.
+                    Some(h) => (
+                        Some(crate::sensitive::detail(&h.warning, (who, verb, target), hold)),
+                        crate::approvals::Filing {
+                            strong: true,
+                            detail_by: Some("fleetlayer"),
+                            owner: Some(&h.owner),
+                            agent_detail: detail,
+                        },
+                    ),
+                    None => {
+                        (detail.map(str::to_string), crate::approvals::Filing { strong: forced, ..Default::default() })
                     }
-                    None => (detail.map(str::to_string), forced.then_some(None)),
                 };
                 // A tool call spends its approval only once all its targets pass (`link::tool_call`).
                 crate::approvals::check_spending(
@@ -863,7 +881,7 @@ async fn decide_in(
                     hold,
                     shown.as_deref(),
                     call.is_none(),
-                    strong,
+                    filing,
                 )
                 .await
                 .map_err(RpcError::internal)?
@@ -1009,6 +1027,10 @@ async fn say_in(
         None if people_or_tenant_thing => Some(builtin()),
         None => None,
     };
+    // A sensitive tool given to someone else's agent: only confirmed rules allow it (sc-9039).
+    let owners = compiled.clone().unwrap_or_else(builtin);
+    let sensitive = crate::sensitive::hit(app, &owners, scope, (who, verb, target)).await;
+    let scope = Scope { sensitive: sensitive.is_some(), ..scope };
     if let Some(p) = compiled {
         if let Some(because) = window_off(app, id, &p, who, target).await? {
             let say = Say {
@@ -1018,6 +1040,7 @@ async fn say_in(
                 because,
                 deny_rule: true,
                 policy: Some(p),
+                sensitive,
             };
             return Ok(Some((say, vec![])));
         }
@@ -1042,6 +1065,7 @@ async fn say_in(
             because,
             deny_rule: d.deny_rule,
             policy: Some(p),
+            sensitive,
         };
         return Ok(Some((say, d.audit_would_deny)));
     }
@@ -1050,12 +1074,23 @@ async fn say_in(
         Some(r) => (false, r),
         None => {
             let v1 = matches!(verb, "message" | "use_tool" | "sync");
-            let ok = !v1 || reply || crate::acl::allowed(&app.db, id, who, target).await.map_err(RpcError::internal)?;
+            let ok = !v1
+                || reply
+                || crate::acl::allowed_for(&app.db, id, who, target, scope.sensitive)
+                    .await
+                    .map_err(RpcError::internal)?;
             (ok, "a version 1 rule".to_string())
         }
     };
-    let say =
-        Say { tenant: id.to_string(), slug: tenant.slug.clone(), allowed: ok, because, deny_rule: !ok, policy: None };
+    let say = Say {
+        tenant: id.to_string(),
+        slug: tenant.slug.clone(),
+        allowed: ok,
+        because,
+        deny_rule: !ok,
+        policy: None,
+        sensitive,
+    };
     Ok(Some((say, vec![])))
 }
 

@@ -53,7 +53,7 @@ tools:
 A tool entry's `tools: {deny: [delete]}` also takes a tool away from everyone using that entry.
 
 An entry with `--upload` or `--delete` is a [sensitive tool](../access-control.md#sensitive-tools): someone else's
-agents get it only through a strong approval held for one request, or a rule applied with `--confirm-sensitive`.
+agents get it only through a strong approval held for one connection, or a rule marked `confirm_sensitive: true`.
 `sensitive: false` on the entry turns that off. Read-only entries aren't sensitive unless they say `sensitive: true`.
 
 ## Tools

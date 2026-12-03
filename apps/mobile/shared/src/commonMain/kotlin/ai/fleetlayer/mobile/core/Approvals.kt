@@ -36,6 +36,11 @@ data class Approval(
     val status: String,
     /** Who wrote `detail`: `"fleetlayer"` for the control plane; null for the asker. */
     val detailBy: String? = null,
+    /**
+     * For a sensitive tool's request: what the agent wrote (its tool call or reason), kept apart from `detail`, which
+     * the control plane wrote. The asker's words, never trusted; not signed.
+     */
+    val agentDetail: String? = null,
 ) {
     /** The key a request would enrol, and whose. */
     data class Enrolment(val handle: String, val key: String)
@@ -90,6 +95,7 @@ data class Approval(
                 createdAt = o.required("createdAt") { it.asLong() },
                 status = o.required("status") { it.asString() },
                 detailBy = o.optional("detailBy") { it.asString() },
+                agentDetail = o.optional("agentDetail") { it.asString() },
             )
         }
     }

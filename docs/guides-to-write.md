@@ -2163,8 +2163,11 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
 - **Lending your signed-in browser to a teammate's agents.** On a plane with several people, a rule that gives your
   browser (or folders agents may write to) to someone else's agents hands them your signed-in sites and files, and a
   fleet that turned approvals off (`ask: []`) would let it happen with nobody looking. Such tools are now sensitive
-  (sc-9039): `acl add` and `acl apply` refuse the rule without `--confirm-sensitive`, a policy file the server applies
-  itself logs a warning and shows it on `/healthz`, and where an `ask:` rule asks, the approval is a strong one held
-  for one request. For the team guide: give a teammate's agents your browser only on purpose, and prefer a tool of the
+  (sc-9039): a rule grants one to someone else's agents only with `confirm_sensitive: true` (version 1 rules: `acl add
+  --confirm-sensitive`), every such rule is a warning in the log and on `/healthz`, and where an `ask:` rule asks, the
+  approval is a strong one, the tool owner's to give, held for one connection (a day at most) and never renewed by use.
+  Footguns found on the way: a renewing approval and a once-per-connection hold both outlive what "for 2 hours"
+  promises unless the stream itself is closed at expiry; a check that reads only the live tool list fails open after a
+  restart. For the team guide: give a teammate's agents your browser only on purpose, and prefer a tool of the
   team's own (a team node's browser signed in to the team's accounts). Where it lives: `docs/access-control.md`
   (Sensitive tools), `docs/guides/browser.md`, `crates/fleetlayer-control/src/sensitive.rs`.

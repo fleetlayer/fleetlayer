@@ -102,6 +102,13 @@ pub struct Request {
     /// text is labelled, never what's approved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail_by: Option<String>,
+    /// For a sensitive tool's request (sc-9039): the tool's owner, who may approve it besides the tenant's admins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// For a sensitive tool's request: what the agent wrote (its tool call or reason), apart from `detail`, which
+    /// Fleetlayer wrote. Outside data, shown as the agent's words; not signed (what's approved is in the signed fields).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_detail: Option<String>,
 }
 
 /// The bytes a device signs to decide `r`. Every field on a line of its own, each a length and the value, so no value
@@ -534,8 +541,8 @@ async fn touch(db: &Db, tenant: &str, id: &str) {
 /// One request as devices see it, or None.
 pub async fn request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<Request>> {
     let row = sqlx::query(
-        "SELECT id, subject, verb, target, detail, hold_ms, created_at, status, detail_by FROM approvals
-         WHERE tenant = ? AND id = ?",
+        "SELECT id, subject, verb, target, detail, hold_ms, created_at, status, detail_by, owner, agent_detail
+         FROM approvals WHERE tenant = ? AND id = ?",
     )
     .bind(tenant)
     .bind(id)
@@ -551,11 +558,14 @@ pub async fn request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<R
         created_at: r.get(6),
         status: r.get(7),
         detail_by: r.get(8),
+        owner: r.get(9),
+        agent_detail: r.get(10),
     }))
 }
 
-/// An active key that the person behind it may still decide with: the key, and the person's ID.
-async fn active(app: &App, tenant: &str, id: &str) -> Result<(Key, String), String> {
+/// An active key that the person behind it may still decide with: the key, the person's ID, and whether they decide as
+/// an admin rather than as `owner`, a sensitive tool's owner the request names (sc-9039).
+async fn active(app: &App, tenant: &str, id: &str, owner: Option<&str>) -> Result<(Key, String, bool), String> {
     let k = get(&app.db, tenant, id).await.map_err(|e| e.to_string())?.ok_or(format!("no approver key {id}"))?;
     if k.status != "active" {
         // What a device shows while it waits: still pending, lapsed (start again), or removed (refused, or taken away).
@@ -573,8 +583,8 @@ async fn active(app: &App, tenant: &str, id: &str) -> Result<(Key, String), Stri
     }
     let person = k.person.clone().ok_or(format!("approver key {id} has no person"))?;
     let fleet = app.authz.fleet(&app.db).await.map_err(|e| e.to_string())?;
-    let (pid, _) = crate::stepup::person_may_approve(&fleet, tenant, &person)?;
-    Ok((k, pid))
+    let (pid, _, as_admin) = crate::stepup::person_may_decide(&fleet, tenant, &person, owner)?;
+    Ok((k, pid, as_admin))
 }
 
 /// When an active key starts deciding (milliseconds), or None for a key with no cool-off.
@@ -610,7 +620,13 @@ pub async fn check_read(app: &App, tenant: &str, headers: &axum::http::HeaderMap
     if (now_ms() - at).abs() > READ_SKEW_MS {
         return Err("the read was signed more than five minutes from now: check the device's clock".into());
     }
-    let (k, _) = active(app, tenant, key_id).await?;
+    // A sensitive tool's owner reads their own request with their key (never the whole list).
+    let owner = if id == "*" {
+        None
+    } else {
+        crate::stepup::owner_of_request(&app.db, tenant, id).await.map_err(|e| e.to_string())?
+    };
+    let (k, _, _) = active(app, tenant, key_id, owner.as_deref()).await?;
     if !verify(&k.read_key, &read_bytes(key_id, id, at), &signature(headers)?) {
         return Err(format!("approver key {key_id}'s signature doesn't verify"));
     }
@@ -618,17 +634,18 @@ pub async fn check_read(app: &App, tenant: &str, headers: &axum::http::HeaderMap
     Ok(k)
 }
 
-/// A decision about request `r`, signed by an active key: the key and its person's ID. Approving needs the sign key
-/// (a fingerprint); refusing takes either.
+/// A decision about request `r`, signed by an active key: the key, its person's ID and whether they decide as an admin
+/// rather than as the sensitive tool's owner `r` names. Approving needs the sign key (a fingerprint); refusing takes
+/// either.
 pub async fn check_decision(
     app: &App,
     tenant: &str,
     headers: &axum::http::HeaderMap,
     r: &Request,
     approve: bool,
-) -> Result<(Key, String), String> {
+) -> Result<(Key, String, bool), String> {
     let key_id = header(headers, KEY_HEADER).ok_or("no approver key")?;
-    let (k, pid) = active(app, tenant, key_id).await?;
+    let (k, pid, as_admin) = active(app, tenant, key_id, r.owner.as_deref()).await?;
     // A key enrolled with a later start (keys from before the first key's cool-off was removed) approves from then.
     if approve && usable_at(&app.db, tenant, key_id).await?.is_some_and(|u| u > now_ms()) {
         return Err(format!("approver key {key_id} doesn't approve yet (refusing works now)"));
@@ -654,7 +671,7 @@ pub async fn check_decision(
         ));
     }
     touch(&app.db, tenant, key_id).await;
-    Ok((k, pid))
+    Ok((k, pid, as_admin))
 }
 
 #[cfg(test)]
@@ -673,6 +690,8 @@ mod tests {
             created_at: 1_700_000_000_000,
             status: "pending".into(),
             detail_by: None,
+            owner: None,
+            agent_detail: None,
         }
     }
 
@@ -714,6 +733,8 @@ mod tests {
             created_at: 1_796_000_000_000,
             status: "pending".into(),
             detail_by: None,
+            owner: None,
+            agent_detail: None,
         };
         // v2 (sc-8761), the same request in tenant `default` of an install whose sign-in service is
         // https://signin.example.com: the vector the phone and Mac apps check too (ApprovalTests, VectorTests).

@@ -26,9 +26,10 @@ they've approved it (see "When a call is held or refused" in the `fleetlayer` sk
 renews while you use it.
 
 The browser is a sensitive tool: it acts as its owner. If it's someone else's browser (another person's laptop, and
-you run on your own person's node, a team's or the fleet's), each request waits for a strong approval: the browser's
-owner or an admin approves it with Touch ID, Face ID or a passkey, after reading Fleetlayer's warning, and it holds for
-that one request (or for the time the rules give, a day at most). Ask only when you need it, say why with `--why`,
+you run on your own person's node, a team's or the fleet's), each connection waits for a strong approval, unless a rule
+gives it to you outright: the browser's owner or an admin approves it with Touch ID, Face ID or a passkey, after
+reading Fleetlayer's warning. It holds for that one connection (or for the time the rules give, a day at most, and
+then the connection is closed). Ask only when you need it, say why with `--why` (the person sees it as your words),
 and expect to ask again next time.
 
 ## Use it

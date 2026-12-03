@@ -80,8 +80,8 @@ pub async fn apply_text(db: &Db, tenant: &str, text: &str, check: bool) -> anyho
     Ok(Some(diff))
 }
 
-/// Apply one file: Ok(true) when the stored policy changed, with its grants of sensitive tools to someone else's agents
-/// (applied all the same: the operator wrote them).
+/// Apply one file: Ok(true) when the stored policy changed, with its rules that would give a sensitive tool to someone
+/// else's agents: a rule with `confirm_sensitive: true` gives it, any other leaves those requests out (sc-9039).
 async fn apply_file(db: &Db, tenant: Option<&str>, path: &Path) -> anyhow::Result<(bool, Vec<String>)> {
     let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading it: {e}"))?;
     let v: serde_json::Value = yaml_serde::from_str(&text).map_err(|e| anyhow::anyhow!("not YAML: {e}"))?;
@@ -97,7 +97,8 @@ async fn apply_file(db: &Db, tenant: Option<&str>, path: &Path) -> anyhow::Resul
             true
         }
     };
-    Ok((changed, crate::sensitive::grants_in_text(db, &t.id, &text).await?))
+    let grants = crate::sensitive::grants_in_text(db, &t.id, &text).await?;
+    Ok((changed, grants.iter().map(|g| g.to_string()).collect()))
 }
 
 /// Apply every file once, recording each one's error (or clearing it) for `/healthz`.
@@ -123,7 +124,7 @@ pub async fn apply_all(app: &App, sources: &[Source]) {
         for (path, list) in &warnings {
             if cur.get(path) != Some(list) {
                 for w in list {
-                    tracing::warn!("{w}; applied all the same, since the operator wrote it");
+                    tracing::warn!("{w}");
                 }
             }
         }

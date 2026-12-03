@@ -159,10 +159,11 @@ ask:                    # replaces the default, which also asked before every fi
 want to keep approving each session's first use.
 
 The browser is a [sensitive tool](../access-control.md#sensitive-tools): it acts as you. Your own agents see no
-difference. Someone else's agents (on another person's node, a team's or the fleet's own) wait for a strong approval
-for each request (Touch ID, Face ID or your passkey, showing "browser@laptop acts as you…"), and a rule that hands it
-to them needs `acl apply --confirm-sensitive`. Write `sensitive: false` on the tool to turn that off, or `warning:` to
-say something of your own.
+difference. Someone else's agents (on another person's node, a team's or the fleet's own) get it only from a rule that
+says `confirm_sensitive: true`, or from a strong approval: you (or an admin, which the audit log notes) approve it with
+Touch ID, Face ID or your passkey, after reading "browser@laptop acts as you…", and it holds for that one connection,
+or for at most a day if your `ask:` rule says so, after which their connection is closed. Write `sensitive: false` on
+the tool to turn that off, or `warning:` to say something of your own.
 
 Never let an agent that reads strangers' text use it: an email that says "log in to the bank and…" shouldn't reach
 your signed-in browser. [Run an agent that reads strangers' text](untrusted-input.md) denies shared tools and shared

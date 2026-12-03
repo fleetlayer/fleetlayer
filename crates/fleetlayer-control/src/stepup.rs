@@ -42,10 +42,18 @@ pub fn needs_stepup(verb: &str, target: &str, strong: bool) -> bool {
     strong || verb == "activate" && target.starts_with("window:") || crate::approvers::enrols(verb, target).is_some()
 }
 
-/// Why a step-up for `id` by `person` (`person:<handle>`, of `role`) can't be recorded, or None when it can.
-pub async fn refusal(db: &Db, tenant: &str, id: &str, role: &str) -> anyhow::Result<Option<String>> {
-    if role != "admin" {
-        return Ok(Some("only the tenant's admins approve these requests".into()));
+/// Why a step-up for `id` by `person` (`person:<handle>`, of `role`) can't be recorded, or None when it can. A
+/// sensitive tool's request is also its owner's to approve (`owns`: the person is or belongs to it).
+pub async fn refusal(
+    db: &Db,
+    tenant: &str,
+    id: &str,
+    role: &str,
+    owns: impl Fn(&str) -> bool,
+) -> anyhow::Result<Option<String>> {
+    let owner = owner_of_request(db, tenant, id).await?;
+    if role != "admin" && !owner.as_deref().is_some_and(&owns) {
+        return Ok(Some("only the tenant's admins, or a sensitive tool's owner, approve these requests".into()));
     }
     let row = sqlx::query("SELECT status, verb, target, strong FROM approvals WHERE tenant = ? AND id = ?")
         .bind(tenant)
@@ -133,22 +141,53 @@ pub fn owner_may_approve(
     }
 }
 
-/// The person a delegate token acts for (a person ID, from `Fleetlayer-Person`), when they're one of the tenant's
-/// admins: their ID and `person:<handle>`.
-pub fn person_may_approve(
+/// Whether the member `handle` is, or belongs to, the owner `owner` (`person:<handle>`, or `team:<name>` they're in,
+/// with its sub-teams): a sensitive tool's owner, who may approve requests for it (sc-9039).
+pub fn owns(t: &crate::directory::Tenant, handle: &str, owner: &str) -> bool {
+    owner.strip_prefix("person:") == Some(handle)
+        || owner.strip_prefix("team:").is_some_and(|tm| t.teams_of(handle).contains(tm))
+}
+
+/// Whether the person a delegate token or an approver key acts for (a person ID) may decide a request: one of the
+/// tenant's admins, or, for a request that names a sensitive tool's owner (sc-9039), that owner (or the owning team's
+/// members). Ok is the person ID, `person:<handle>`, and
+/// whether they decide as an admin rather than as the owner (only ever true for a request with an owner).
+pub fn person_may_decide(
     fleet: &crate::directory::Fleet,
     tenant: &str,
     person: &str,
-) -> Result<(String, String), String> {
+    owner: Option<&str>,
+) -> Result<(String, String, bool), String> {
     let t = fleet.tenant(tenant).ok_or("no such tenant")?;
     let Some(handle) = t.handles.get(person) else {
         return Err(format!("{person} isn't a member of the tenant"));
     };
-    match t.people.get(handle) {
-        Some(p) if p.id == person && p.role == "admin" => Ok((person.to_string(), format!("person:{handle}"))),
-        Some(p) if p.id == person => Err(format!("person:{handle} isn't one of the tenant's admins")),
-        _ => Err(format!("{person} isn't a member of the tenant")),
+    let Some(p) = t.people.get(handle).filter(|p| p.id == person) else {
+        return Err(format!("{person} isn't a member of the tenant"));
+    };
+    let who = format!("person:{handle}");
+    if let Some(o) = owner
+        && owns(t, handle, o)
+    {
+        return Ok((person.to_string(), who, false));
     }
+    if p.role == "admin" {
+        return Ok((person.to_string(), who, owner.is_some()));
+    }
+    Err(match owner {
+        Some(o) => format!("{who} is neither one of the tenant's admins nor the tool's owner ({o})"),
+        None => format!("{who} isn't one of the tenant's admins"),
+    })
+}
+
+/// The owner a request names, for a sensitive tool's (sc-9039); None for any other request.
+pub async fn owner_of_request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT owner FROM approvals WHERE tenant = ? AND id = ?")
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .flatten())
 }
 
 /// The person ID behind `handle` in the tenant, when they're one of its admins (minting an approve token).
@@ -184,10 +223,10 @@ mod tests {
     #[tokio::test]
     async fn a_stepup_is_for_one_pending_window_request_by_an_admin_and_is_used_once() {
         let db = db_with("pending", "activate", "window:admin").await;
-        assert!(refusal(&db, "default", "ap_1", "member").await.unwrap().unwrap().contains("admins"));
-        assert!(refusal(&db, "default", "ap_2", "admin").await.unwrap().unwrap().contains("no request"));
-        assert!(refusal(&db, "default", "ap_1", "admin").await.unwrap().is_none());
-        assert!(refusal(&db, "other", "ap_1", "admin").await.unwrap().is_some(), "another tenant's request");
+        assert!(refusal(&db, "default", "ap_1", "member", |_| false).await.unwrap().unwrap().contains("admins"));
+        assert!(refusal(&db, "default", "ap_2", "admin", |_| false).await.unwrap().unwrap().contains("no request"));
+        assert!(refusal(&db, "default", "ap_1", "admin", |_| false).await.unwrap().is_none());
+        assert!(refusal(&db, "other", "ap_1", "admin", |_| false).await.unwrap().is_some(), "another tenant's request");
         assert!(!consume(&db, "default", "ap_1", "p_sam", 3_600_000).await.unwrap(), "none yet");
         record(&db, "default", "ap_1", "p_sam", "signin", 3_600_000).await.unwrap();
         assert!(!consume(&db, "default", "ap_1", "p_kim", 3_600_000).await.unwrap(), "someone else's");
@@ -197,9 +236,13 @@ mod tests {
         sqlx::query("UPDATE approval_stepups SET expires_at = 1").execute(&db).await.unwrap();
         assert!(!consume(&db, "default", "ap_1", "p_sam", 3_600_000).await.unwrap(), "expired");
         let other = db_with("pending", "use_tool", "tool:browser@laptop").await;
-        assert!(refusal(&other, "default", "ap_1", "admin").await.unwrap().unwrap().contains("needs no passkey"));
+        assert!(
+            refusal(&other, "default", "ap_1", "admin", |_| false).await.unwrap().unwrap().contains("needs no passkey")
+        );
         let done = db_with("approved", "activate", "window:admin").await;
-        assert!(refusal(&done, "default", "ap_1", "admin").await.unwrap().unwrap().contains("isn't waiting"));
+        assert!(
+            refusal(&done, "default", "ap_1", "admin", |_| false).await.unwrap().unwrap().contains("isn't waiting")
+        );
     }
 
     #[tokio::test]

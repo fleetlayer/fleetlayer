@@ -216,6 +216,8 @@ pub struct Approval {
     pub created_at: i64,
     pub expires_at: Option<i64>,
     pub detail: Option<String>,
+    /// For a sensitive tool's request: what the agent wrote, apart from `detail`, which Fleetlayer wrote (sc-9039).
+    pub agent_detail: Option<String>,
     pub once: bool,
     /// Approved only by the person's own Touch ID, Face ID or passkey on it, never a plain click (a call a tool always
     /// asks about, such as a 1Password reveal).

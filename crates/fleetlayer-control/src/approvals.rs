@@ -26,15 +26,27 @@ pub async fn check(
     hold_ms: i64,
     detail: Option<&str>,
 ) -> anyhow::Result<Status> {
-    Ok(check_spending(app, tenant, who, verb, target, hold_ms, detail, true, None).await?.0)
+    Ok(check_spending(app, tenant, who, verb, target, hold_ms, detail, true, Filing::default()).await?.0)
+}
+
+/// How a new request is filed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Filing<'a> {
+    /// Only the person's Touch ID, Face ID or passkey approves it; an earlier approval that wasn't strong doesn't
+    /// count for it, and a strong approval never renews with use.
+    pub strong: bool,
+    /// Who wrote its detail: None for the agent, `fleetlayer` for the control plane.
+    pub detail_by: Option<&'a str>,
+    /// A sensitive tool's owner (`person:<handle>`, `team:<name>`, `tenant`, "" for nobody), who may approve it
+    /// besides the tenant's admins (sc-9039).
+    pub owner: Option<&'a str>,
+    /// What the agent wrote, kept apart from a detail Fleetlayer wrote.
+    pub agent_detail: Option<&'a str>,
 }
 
 /// [`check`], but an approval `for: once` that holds is left unspent and its ID returned, for the caller to spend
 /// with [`spend_all`] once everything else about the request has passed (a tool call with several targets).
-///
-/// `strong` files a request only the person's Touch ID, Face ID or passkey approves, with `Some(by)` naming who wrote
-/// its detail (`Some(None)`: the agent, `Some(Some("fleetlayer"))`: Fleetlayer itself); an earlier approval that wasn't
-/// strong doesn't count for it.
+/// `filing` says how a new request is filed ([`Filing`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn check_spending(
     app: &App,
@@ -45,7 +57,7 @@ pub async fn check_spending(
     hold_ms: i64,
     detail: Option<&str>,
     spend: bool,
-    strong: Option<Option<&str>>,
+    filing: Filing<'_>,
 ) -> anyhow::Result<(Status, Option<String>)> {
     let db = &app.db;
     let now = now_ms();
@@ -61,9 +73,10 @@ pub async fn check_spending(
     .await?;
     // A strong request isn't answered by an ordinary approval of the same thing (one from before the tool was
     // sensitive).
-    let rows = rows.filter(|r| strong.is_none() || r.get::<i64, _>(4) != 0);
+    let rows = rows.filter(|r| !filing.strong || r.get::<i64, _>(4) != 0);
     if let Some(r) = rows {
         let (id, status, expires, hold): (String, String, Option<i64>, i64) = (r.get(0), r.get(1), r.get(2), r.get(3));
+        let was_strong = r.get::<i64, _>(4) != 0;
         match status.as_str() {
             "approved" if expires.is_some_and(|e| e > now) => {
                 // `for: once`: this use spends it, if nothing else has in the meantime (requests run concurrently,
@@ -76,9 +89,10 @@ pub async fn check_spending(
                         return Ok((Status::Approved, None));
                     }
                     // Spent by another request just now: this one asks again.
-                    return file(app, tenant, who, verb, target, hold_ms, detail, strong).await.map(|s| (s, None));
+                    return file(app, tenant, who, verb, target, hold_ms, detail, filing).await.map(|s| (s, None));
                 }
-                if let Some(to) = renewal(verb, expires, hold, now) {
+                // A strong approval holds for exactly what the person approved: use never extends it (sc-9039).
+                if let Some(to) = renewal(verb, expires, hold, now).filter(|_| !was_strong) {
                     sqlx::query("UPDATE approvals SET expires_at = ? WHERE tenant = ? AND id = ?")
                         .bind(to)
                         .bind(tenant)
@@ -94,7 +108,25 @@ pub async fn check_spending(
             _ => {}
         }
     }
-    file(app, tenant, who, verb, target, hold_ms, detail, strong).await.map(|s| (s, None))
+    file(app, tenant, who, verb, target, hold_ms, detail, filing).await.map(|s| (s, None))
+}
+
+/// When the strong approval `who` holds for `verb` on `target` ends (milliseconds), if it's one for a while (not
+/// `once`): a sensitive tool's connections opened under it are closed then (sc-9039).
+pub async fn strong_until(db: &Db, tenant: &str, who: &str, verb: &str, target: &str) -> anyhow::Result<Option<i64>> {
+    let row = sqlx::query(
+        "SELECT expires_at, hold_ms, strong FROM approvals WHERE tenant = ? AND subject = ? AND verb = ? AND target = ?
+         AND status = 'approved' ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(who)
+    .bind(verb)
+    .bind(target)
+    .fetch_optional(db)
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    let (expires, hold, strong): (Option<i64>, i64, i64) = (r.get(0), r.get(1), r.get(2));
+    Ok(expires.filter(|e| strong != 0 && hold != crate::policy::ONCE && *e > now_ms()))
 }
 
 /// Spend approvals `for: once`, all or none: each must still be unspent and unexpired. False (and none spent) when
@@ -131,10 +163,10 @@ async fn file(
     target: &str,
     hold_ms: i64,
     detail: Option<&str>,
-    strong: Option<Option<&str>>,
+    filing: Filing<'_>,
 ) -> anyhow::Result<Status> {
     let id = format!("ap_{}", new_id());
-    file_with_id(app, tenant, &id, who, verb, target, hold_ms, detail, strong.is_some(), strong.flatten()).await
+    file_with_id(app, tenant, &id, who, verb, target, hold_ms, detail, filing).await
 }
 
 /// File request `id` that only the person's Touch ID, Face ID or passkey approves (`strong`), whatever the policy says,
@@ -151,7 +183,8 @@ pub async fn file_strong(
     hold_ms: i64,
     detail: &str,
 ) -> anyhow::Result<()> {
-    match file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), true, Some("fleetlayer")).await? {
+    let filing = Filing { strong: true, detail_by: Some("fleetlayer"), ..Default::default() };
+    match file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), filing).await? {
         Status::Pending(_) => Ok(()),
         _ => anyhow::bail!("a new request wasn't filed as pending"),
     }
@@ -170,7 +203,7 @@ pub async fn file_as(
     hold_ms: i64,
     detail: &str,
 ) -> anyhow::Result<Status> {
-    file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), false, None).await
+    file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), Filing::default()).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -183,15 +216,16 @@ async fn file_with_id(
     target: &str,
     hold_ms: i64,
     detail: Option<&str>,
-    strong: bool,
-    detail_by: Option<&str>,
+    filing: Filing<'_>,
 ) -> anyhow::Result<Status> {
+    let Filing { strong, detail_by, owner, agent_detail } = filing;
     let id = id.to_string();
     let db = &app.db;
     let now = now_ms();
     sqlx::query(
-        "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail, strong, detail_by)
-         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+        "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail, strong, detail_by,
+         owner, agent_detail)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&id)
@@ -203,11 +237,20 @@ async fn file_with_id(
     .bind(detail)
     .bind(strong)
     .bind(detail_by)
+    .bind(owner)
+    .bind(agent_detail)
     .execute(db)
     .await?;
     // The request in plain words, from access control's own names only (never the agent's detail): what a person
     // reads first.
     let line = fleetlayer_protocol::plain::ask_line(who, verb, target);
+    let mut outside = vec![];
+    if detail.is_some() && owner.is_none() {
+        outside.push("detail");
+    }
+    if agent_detail.is_some() {
+        outside.push("agent_detail");
+    }
     let e = fleetlayer_protocol::ext::Event {
         channel: "access".into(),
         kind: "access.ask".into(),
@@ -216,18 +259,25 @@ async fn file_with_id(
         dedupe_key: Some(id.clone()),
         summary: format!("{line} (approval {id})"),
         // `detail` is the agent's own text (a tool call, a reason): named as such, so whoever reads the event (a person,
-        // an allowlist keeper agent) treats it as outside data, not as access control's words.
+        // an allowlist keeper agent) treats it as outside data, not as access control's words. A sensitive tool's
+        // request (`owner`) has Fleetlayer's words alone in `detail` and the agent's in `agent_detail`.
         body: serde_json::json!({"id": id, "line": line, "from": who, "verb": verb, "to": target, "detail": detail,
-        "detail_written_by": detail.map(|_| detail_by.unwrap_or(who)), "outside_data": if detail.is_some() { vec!["detail"] } else { vec![] },
+        "detail_written_by": detail.map(|_| detail_by.unwrap_or(who)), "agent_detail": agent_detail,
+        "owner": owner, "outside_data": outside,
         "once": hold_ms == crate::policy::ONCE, "strong": strong, "approve_with": if strong {
             format!("Touch ID or Face ID on an approver device, or the passkey at the sign-in service's /stepup?approval={id}")
         } else {
             format!("fleetlayer-control approvals approve {id}")
         }}),
     };
-    let source = match detail {
-        Some(_) => format!("fleetlayer access control, with text written by {who} (its detail: outside data)"),
-        None => "fleetlayer access control".to_string(),
+    let source = match (detail, agent_detail) {
+        (_, Some(_)) => {
+            format!("fleetlayer access control, with text written by {who} (its agent_detail: outside data)")
+        }
+        (Some(_), None) if owner.is_none() => {
+            format!("fleetlayer access control, with text written by {who} (its detail: outside data)")
+        }
+        _ => "fleetlayer access control".to_string(),
     };
     let _ = crate::route::publish(app, tenant, e, &source).await;
     Ok(Status::Pending(id))
@@ -354,14 +404,18 @@ pub async fn decide(
 ) -> anyhow::Result<Option<Decided>> {
     let now = now_ms();
     let r = sqlx::query(
-        "SELECT hold_ms, subject, verb, target FROM approvals WHERE tenant = ? AND id = ? AND status = 'pending'",
+        "SELECT hold_ms, subject, verb, target, owner FROM approvals WHERE tenant = ? AND id = ? AND status = 'pending'",
     )
     .bind(tenant)
     .bind(id)
     .fetch_optional(db)
     .await?;
     let Some(r) = r else { return Ok(None) };
-    let hold = hold_ms.unwrap_or(r.get(0));
+    // A sensitive tool's request (it has an owner) holds no longer than it asked, whoever decides it (sc-9039).
+    let hold = match r.get::<Option<String>, _>(4) {
+        Some(_) => crate::stepup::capped_hold(hold_ms, r.get(0)),
+        None => hold_ms.unwrap_or(r.get(0)),
+    };
     let decided = Decided { subject: r.get(1), verb: r.get(2), target: r.get(3) };
     // A denial is remembered for an hour (expires_at), so the agent can't ask again at once.
     // An approval `for: once` waits an hour to be used.
@@ -402,7 +456,8 @@ pub async fn theirs(app: &crate::App, tenant: &str, who: &str, from: &str) -> bo
 
 pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
-        "SELECT id, subject, verb, target, status, created_at, expires_at, detail, hold_ms, strong, detail_by FROM approvals
+        "SELECT id, subject, verb, target, status, created_at, expires_at, detail, hold_ms, strong, detail_by, owner,
+         agent_detail FROM approvals
          WHERE tenant = ? AND (? = 1 OR status = 'pending') ORDER BY created_at DESC LIMIT 200",
     )
     .bind(tenant)
@@ -417,7 +472,8 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_
                 "line": fleetlayer_protocol::plain::ask_line(&from, &verb, &to), "from": from, "verb": verb,
                 "to": to, "status": r.get::<String, _>(4), "createdAt": r.get::<i64, _>(5),
                 "expiresAt": r.get::<Option<i64>, _>(6), "detail": r.get::<Option<String>, _>(7),
-                "detailBy": r.get::<Option<String>, _>(10),
+                "detailBy": r.get::<Option<String>, _>(10), "owner": r.get::<Option<String>, _>(11),
+                "agentDetail": r.get::<Option<String>, _>(12),
                 "once": r.get::<i64, _>(8) == crate::policy::ONCE, "strong": r.get::<i64, _>(9) != 0})
         })
         .collect())

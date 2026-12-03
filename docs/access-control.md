@@ -370,24 +370,41 @@ tools:
 ```
 
 The warning matters only when the tool reaches **someone else's agents**: an agent on another person's node, a team's
-node or the tenant's node. The owner's own agents never see it. For those others, giving the tool is never banned, but
-always confirmed with the warning in front of whoever gives it:
+node or the tenant's node. On a plane with more than one person who signs in, a tool on a node nobody owns is someone
+else's for every agent; on a plane of one person, it's that person's. The owner's own agents never see any of this. For
+the others, giving the tool is never banned, but always confirmed with the warning in front of whoever gives it:
 
-- **An approval** (`ask:` on `use_tool` or `call`) is a strong one: only the person's Touch ID, Face ID or passkey
-  approves it, and what they're shown is written by Fleetlayer (the warning, then what the agent wrote, marked as the
-  agent's). It holds for that one request: an `ask:` rule may say a day or less (`for: 2h`), and anything longer,
-  the default's 30 days among it, becomes `for: once`. An approval given before the tool was sensitive doesn't count.
-  A fleet with `ask: []` asks nothing: its rules decide alone, and the next point guards them.
-- **A rule.** `acl add` and `acl apply` refuse a rule that lets someone else's agents `use_tool` or `call` a sensitive
-  tool (an `allow` whose `to:` takes the tool in, by name, pattern, `owned-by:` or group, and whose `who:` takes in an
-  agent of a node its owner doesn't own), naming the tool and printing its warning. `--confirm-sensitive` applies it
-  anyway, records that in the audit log and prints the warning again. `acl apply --check` only warns.
-- **A policy file the server applies itself** (`serve --policy-file`) with such a rule is applied all the same, since
-  the operator wrote it: the control plane logs a warning and lists it under `warnings` on `/healthz` (not as
-  degraded).
+- **A rule grants it only when it says so.** An `allow` that would let someone else's agents `use_tool` or `call` a
+  sensitive tool needs `confirm_sensitive: true` on that rule. Without it, the rule still applies to everything else
+  and to the owner's own agents, but leaves those requests out (`acl explain` says so: "allow[0] would allow it, but
+  … the rule needs confirm_sensitive: true"):
 
-Rules are checked against the tools the nodes last reported (the control plane keeps each node's list), so a rule
-written before the node links is checked when you next apply it, and the strong approval still guards it at run time.
+  ```yaml
+  allow:
+    - who: "*@dana-laptop"
+      can: use_tool
+      to: "tool:browser@sam-laptop"
+      confirm_sensitive: true          # sam means to lend dana's agents the browser
+  ```
+
+  `acl apply` and a policy file the server applies itself (`serve --policy-file`) both apply the file, and list each
+  such rule as a warning, confirmed or not (in the log, and under `warnings` on `/healthz`, never as degraded). For
+  version 1 rules, `acl add … allow` and `acl apply` of a version 1 file refuse such a rule unless you pass `--confirm-sensitive` (or write `confirm_sensitive: true` on it in the file), which keeps
+  the rule as confirmed. Each confirmed grant is recorded in the audit log. Rules are checked against the tools the
+  nodes last reported (the control plane keeps each node's list).
+- **An approval** (`ask:` on `use_tool` or `call`) is a strong one: only Touch ID, Face ID or a passkey approves it.
+  Its `detail` is Fleetlayer's own words (who asks, the warning, how long it holds); what the agent wrote (its reason or
+  tool call) comes apart, as `agentDetail`, marked as the agent's. It goes to the **tool's owner** (or, for a team's
+  node, the team's members), who may approve it even if they aren't an admin; the tenant's admins may approve it too,
+  and the audit log then says it was decided by an admin, not the owner. It holds for **this one connection**, until
+  the connection closes: an `ask:` rule may say a day or less (`for: 2h`), and anything longer, the default's 30 days
+  among it, becomes `for: once`. Whoever approves can't make it longer. A held approval never renews with use, and every
+  connection opened under it is closed when it ends, so the agent asks again. An approval given before the tool was
+  sensitive doesn't count. A fleet with `ask: []` asks nothing: its rules decide, and the first point guards them.
+
+If the control plane restarts before a node has sent its tool list again, it decides from the list it kept, and a tool
+no list describes counts as sensitive when its name says it's a browser. The calling node names its sessions, so a
+caller name with a line break, control or hidden character is refused before it can appear in Fleetlayer's words.
 
 ## Grants with an expiry
 
@@ -815,8 +832,8 @@ who may connect, and the node's own `tools:` list filters by name.
 
 | Command | What it does |
 |---|---|
-| `acl apply <file> [--check] [--confirm-sensitive]` | Make the stored policy match the file; `--check` prints the difference without applying. A rule that gives a [sensitive tool](#sensitive-tools) to someone else's agents needs `--confirm-sensitive` |
-| `acl add --from <who> --to <what> allow [--confirm-sensitive]` | Add one version 1 rule; one that gives a sensitive tool to someone else's agents needs `--confirm-sensitive` |
+| `acl apply <file> [--check] [--confirm-sensitive]` | Make the stored policy match the file; `--check` prints the difference without applying. A version 2 rule that gives a [sensitive tool](#sensitive-tools) to someone else's agents needs `confirm_sensitive: true` in the file; a version 1 rule needs `--confirm-sensitive` (or the same mark) |
+| `acl add --from <who> --to <what> allow [--confirm-sensitive]` | Add one version 1 rule; one that gives a sensitive tool to someone else's agents needs `--confirm-sensitive`, which keeps it as confirmed |
 | `acl explain --from <who> --can <verb> --to <what>` | The decision in a tenant (`--tenant`), and the rules that made it |
 | `acl test <tests.yaml> --policy <file> [--offline]` | Check expected decisions (`{from, can, to, expect: allow\|deny}`, with `role` and `teams` for a person, and `owner` (`person:<handle>`, `team:<name>` or `tenant`) for the nodes a case names) against a policy file; exits non-zero on a mismatch. Decided in the control plane's tenant (`--tenant`, with its people, teams and nodes' owners) when its database is there (`--db`, or the default one; a `--db` that doesn't exist yet decides offline), with each case's `owner` (of its `from`'s node), `role` and `teams` laid over it. Otherwise, or with `--offline` (CI in a clean checkout), in a tenant made up from each case that gives an `owner`, `role`, `teams` or `startedBy` (every node it names is that `owner`'s), so what an agent reaches is modelled; a case about an agent that gives none of them is decided outside any tenant, as before, so to test reach offline give each case its `owner` |
 | `acl suggest [--days 7]` | The smallest `only` rules that allow what each agent actually did, from the message log |
@@ -828,8 +845,8 @@ who may connect, and the node's own `tools:` list filters by name.
 On a server, let the control plane apply the policy itself instead of running `acl apply`: `fleetlayer-control serve
 --policy-file <path>` (or `FLEETLAYER_CONTROL_POLICY_FILE`) applies the file at start and again within 10 seconds of
 any change, with no restart. A broken file is refused, the stored policy keeps deciding, and `/healthz` says so until
-it's fixed. A file that gives a [sensitive tool](#sensitive-tools) to someone else's agents is applied, with a warning in
-the log and under `warnings` on `/healthz`. Keep the file in git, where the agents it limits can't change it, and check each change in CI with
+it's fixed. A rule that would give a [sensitive tool](#sensitive-tools) to someone else's agents is listed as a warning in
+the log and under `warnings` on `/healthz`; it grants that only with `confirm_sensitive: true`. Keep the file in git, where the agents it limits can't change it, and check each change in CI with
 `acl apply <file> --check` and `acl test`. Several tenants, and the move from an init container, are in
 [the deploy notes](https://github.com/fleetlayer/fleetlayer/blob/main/deploy/README.md#the-access-policy).
 

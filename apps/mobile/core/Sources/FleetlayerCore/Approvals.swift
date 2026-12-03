@@ -19,6 +19,9 @@ public struct Approval: Decodable, Equatable, Sendable, Identifiable {
     public var detail: String?
     /// Who wrote `detail`: `"fleetlayer"` for the control plane; nil for the asker.
     public var detailBy: String?
+    /// For a sensitive tool's request: what the agent wrote (its tool call or reason), kept apart from `detail`, which
+    /// the control plane wrote. The asker's words, never trusted; not signed.
+    public var agentDetail: String?
     /// How long an approval holds, in milliseconds; 0 for this once.
     public var holdMs: Int64
     public var createdAt: Int64
@@ -27,11 +30,12 @@ public struct Approval: Decodable, Equatable, Sendable, Identifiable {
 
     public init(
         id: String, from: String, verb: String, to: String, detail: String?, holdMs: Int64, createdAt: Int64, status: String,
-        detailBy: String? = nil
+        detailBy: String? = nil, agentDetail: String? = nil
     ) {
         (self.id, self.from, self.verb, self.to) = (id, from, verb, to)
         (self.detail, self.holdMs, self.createdAt, self.status) = (detail, holdMs, createdAt, status)
         self.detailBy = detailBy
+        self.agentDetail = agentDetail
     }
 
     /// The control plane wrote the detail, so it isn't the asker's words (though one line in it may be).

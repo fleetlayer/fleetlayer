@@ -857,8 +857,20 @@ impl Handler for FromNode {
                     return Err(RpcError::invalid_params("a tool's name has no : @ or /"));
                 }
                 let caller = format!("{}@{}", t.caller, self.node);
+                // The calling node names its session: a name that could pass for other text (a line break, a control
+                // or hidden character) never reaches access control's own words, such as an approval's detail.
+                if !crate::sensitive::valid_caller(&caller) {
+                    return Err(RpcError::invalid_params(
+                        "a caller's name has no line breaks, control or hidden characters, and is at most 200 long",
+                    ));
+                }
                 let target = format!("tool:{}@{}", t.tool, t.node);
                 crate::authz::check_why(app, tenant, &caller, "use_tool", &target, t.justification.as_deref()).await?;
+                // Opened under a sensitive tool's strong approval for a while: the stream closes when it ends, and a
+                // new one is decided afresh (sc-9039). One `for: once` covers this connection until it closes.
+                let until = crate::approvals::strong_until(&app.db, tenant, &caller, "use_tool", &target)
+                    .await
+                    .map_err(RpcError::internal)?;
                 let server = app
                     .links
                     .peer(tenant, &t.node)
@@ -869,6 +881,9 @@ impl Handler for FromNode {
                     .create(&app.db, tenant, &t.tool, &self.node, &t.node, &caller)
                     .await
                     .map_err(RpcError::internal)?;
+                if let Some(at) = until {
+                    app.streams.end_at(&id, at).await;
+                }
                 // A stream nobody opens is forgotten.
                 let (app2, id2) = (app.clone(), id.clone());
                 tokio::spawn(async move {

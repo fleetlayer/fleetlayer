@@ -268,6 +268,9 @@ struct Approver {
     by: String,
     /// An approve token's owner, or the person a delegate token acts for (a person ID); None for the admin token.
     person: Option<String>,
+    /// A sensitive tool's request decided by one of the tenant's admins (or the admin token), not by the tool's owner:
+    /// the audit entry says so (sc-9039).
+    as_admin: bool,
 }
 
 /// Write a refused deck decision to the audit log (an approve token refused by its owner's standing or a missing
@@ -287,22 +290,42 @@ async fn audit_refusal(app: &App, subject: &str, target: &str, reason: String) {
 
 /// Who decides with the request's token: the admin token, or an approve token's owner, checked to be one of the
 /// tenant's admins now. Anything else is refused; an approve token refused for its owner is audited, as about `target`.
-async fn approver(app: &App, headers: &HeaderMap, what: &str, target: &str) -> Result<Approver, (StatusCode, String)> {
+/// `owner`: a sensitive tool's owner the request names (sc-9039), who may decide it too; `as_admin` says when someone
+/// else decides it as one of the tenant's admins.
+async fn approver(
+    app: &App,
+    headers: &HeaderMap,
+    what: &str,
+    target: &str,
+    owner: Option<&str>,
+) -> Result<Approver, (StatusCode, String)> {
     match scope_of(app, headers).await {
-        Some(Scope::Admin) => Ok(Approver { by: "admin token".into(), person: None }),
+        Some(Scope::Admin) => Ok(Approver { by: "admin token".into(), person: None, as_admin: owner.is_some() }),
         Some(Scope::Approve) => {
             let token = headers
                 .get("authorization")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.strip_prefix("Bearer "))
                 .unwrap_or_default();
-            let (_, _, name, owner) = db::token_owner(&app.db, token)
+            let (_, _, name, token_owner) = db::token_owner(&app.db, token)
                 .await
                 .map_err(internal)?
                 .ok_or((StatusCode::UNAUTHORIZED, "unknown token".to_string()))?;
             let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
-            match crate::stepup::owner_may_approve(&fleet, DEFAULT_TENANT, owner.as_deref()) {
-                Ok((id, handle)) => Ok(Approver { by: format!("{handle} (token {name})"), person: Some(id) }),
+            let decides =
+                match (crate::stepup::owner_may_approve(&fleet, DEFAULT_TENANT, token_owner.as_deref()), owner) {
+                    (Ok((id, handle)), o) => Ok((id, handle, o.is_some())),
+                    // A sensitive tool's owner (not an admin) decides their own tool's requests with their token too.
+                    (Err(e), Some(o)) => match token_owner.as_deref() {
+                        Some(p) => crate::stepup::person_may_decide(&fleet, DEFAULT_TENANT, p, Some(o)).map_err(|_| e),
+                        None => Err(e),
+                    },
+                    (Err(e), None) => Err(e),
+                };
+            match decides {
+                Ok((id, handle, as_admin)) => {
+                    Ok(Approver { by: format!("{handle} (token {name})"), person: Some(id), as_admin })
+                }
                 Err(e) => {
                     audit_refusal(app, &format!("token {name}"), target, e.clone()).await;
                     Err((StatusCode::FORBIDDEN, e))
@@ -326,8 +349,10 @@ async fn approver(app: &App, headers: &HeaderMap, what: &str, target: &str) -> R
                 return Err((StatusCode::FORBIDDEN, why));
             };
             let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
-            match crate::stepup::person_may_approve(&fleet, DEFAULT_TENANT, person) {
-                Ok((id, handle)) => Ok(Approver { by: format!("{handle} (via {name})"), person: Some(id) }),
+            match crate::stepup::person_may_decide(&fleet, DEFAULT_TENANT, person, owner) {
+                Ok((id, handle, as_admin)) => {
+                    Ok(Approver { by: format!("{handle} (via {name})"), person: Some(id), as_admin })
+                }
                 Err(e) => {
                     audit_refusal(app, &format!("{person} (via {name})"), target, e.clone()).await;
                     Err((StatusCode::FORBIDDEN, e))
@@ -1113,12 +1138,15 @@ pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> A
                 continue;
             }
         }
+        // A sensitive tool's owner sees and decides its requests (sc-9039).
+        let owns = owns_request(&app, &view, a["owner"].as_str()).await?;
         if let ApprovalsView::Own { who } = &view
+            && !owns
             && !crate::approvals::theirs(&app, DEFAULT_TENANT, who, a["from"].as_str().unwrap_or_default()).await
         {
             continue;
         }
-        a["mayDecide"] = json!(view.decides());
+        a["mayDecide"] = json!(view.decides() || owns);
         shown.push(a);
     }
     Ok(Json(json!({"approvals": shown})))
@@ -1142,6 +1170,8 @@ pub async fn post_approval(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<ApprovalBody>,
 ) -> ApiResult {
+    // A sensitive tool's request names its owner, who may decide it besides the tenant's admins (sc-9039).
+    let owner = crate::stepup::owner_of_request(&app.db, DEFAULT_TENANT, &id).await.map_err(internal)?;
     // A signed decision: the key, checked against the request as it stands.
     let signed = if crate::approvers::presented(&headers) {
         let r = crate::approvers::request(&app.db, DEFAULT_TENANT, &id)
@@ -1181,9 +1211,9 @@ pub async fn post_approval(
     } else {
         None
     };
-    let Approver { by, person } = match &signed {
-        Some((k, pid)) => Approver { by: k.by(), person: Some(pid.clone()) },
-        None => approver(&app, &headers, "deciding a request", &id).await?,
+    let Approver { by, person, as_admin } = match &signed {
+        Some((k, pid, as_admin)) => Approver { by: k.by(), person: Some(pid.clone()), as_admin: *as_admin },
+        None => approver(&app, &headers, "deciding a request", &id, owner.as_deref()).await?,
     };
     let asked = body
         .hold
@@ -1209,7 +1239,7 @@ pub async fn post_approval(
     // An active key of the same person vouching for a new one, signed (Touch ID or Face ID on the device they already
     // have): one half of the enrolment. The other is their passkey and "These match" on the sign-in page.
     if body.approve
-        && let (Some((new_key, key_handle)), Some((k, pid))) = (&enrols, &signed)
+        && let (Some((new_key, key_handle)), Some((k, pid, _))) = (&enrols, &signed)
     {
         if k.handle != *key_handle || k.id == *new_key {
             let why = format!("only another device of person:{key_handle} confirms their new key");
@@ -1287,7 +1317,7 @@ pub async fn post_approval(
         return Err((StatusCode::FORBIDDEN, why));
     }
     let confirmed = match (&signed, body.approve && stepped && person.is_some()) {
-        (Some((k, _)), _) => format!(" (signed with approver key {}, {})", k.id, k.name),
+        (Some((k, _, _)), _) => format!(" (signed with approver key {}, {})", k.id, k.name),
         (None, true) => " (confirmed with a passkey)".to_string(),
         (None, false) => String::new(),
     };
@@ -1297,7 +1327,17 @@ pub async fn post_approval(
         subject: by.clone(),
         verb: "approve".into(),
         target: id.clone(),
-        reason: format!("{} may {verb} {to}{confirmed}", view["from"].as_str().unwrap_or("?")),
+        reason: format!(
+            "{} may {verb} {to}{confirmed}{}",
+            view["from"].as_str().unwrap_or("?"),
+            match (&owner, as_admin) {
+                (Some(o), true) => format!(
+                    "; decided as one of the tenant's admins, not by the sensitive tool's owner ({})",
+                    if o.is_empty() { "nobody" } else { o.as_str() }
+                ),
+                _ => String::new(),
+            }
+        ),
     };
     app.audit.record(&app.db, DEFAULT_TENANT, entry).await.map_err(|e| {
         tracing::error!(id, "the audit log can't be written, so refusing to decide a request: {e}");
@@ -1351,7 +1391,9 @@ pub async fn get_approval(
         .await
         .map_err(internal)?
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no request {id}")))?;
+    let owns = owns_request(&app, &view, r.owner.as_deref()).await?;
     if let ApprovalsView::Own { who } = &view
+        && !owns
         && !crate::approvals::theirs(&app, DEFAULT_TENANT, who, &r.from).await
     {
         return Err((StatusCode::NOT_FOUND, format!("no request {id}")));
@@ -1359,7 +1401,7 @@ pub async fn get_approval(
     // The plain-words line is built from the signed fields alone, so it can't say more than they do.
     let line = fleetlayer_protocol::plain::ask_line(&r.from, &r.verb, &r.to);
     let fleet = approver_fleet(&app).await;
-    Ok(Json(json!({"request": r, "line": line, "mayDecide": view.decides(), "fleet": fleet})))
+    Ok(Json(json!({"request": r, "line": line, "mayDecide": view.decides() || owns, "fleet": fleet})))
 }
 
 /// What a request reads of approvals, role windows and approver keys (sc-8671).
@@ -1401,6 +1443,15 @@ async fn approvals_view(app: &App, headers: &HeaderMap, id: &str) -> Result<Appr
         Some(Scope::Admin | Scope::Approve) => Ok(ApprovalsView::All { decide: true }),
         _ => guard_approvals(app, headers).await.map(|()| ApprovalsView::All { decide: false }),
     }
+}
+
+/// Whether a person who reads only their own (`ApprovalsView::Own`) is, or belongs to, the sensitive tool's owner a
+/// request names (sc-9039): they see it and may decide it.
+async fn owns_request(app: &App, view: &ApprovalsView, owner: Option<&str>) -> Result<bool, (StatusCode, String)> {
+    let (ApprovalsView::Own { who }, Some(owner)) = (view, owner) else { return Ok(false) };
+    let Some(handle) = who.strip_prefix("person:") else { return Ok(false) };
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    Ok(fleet.tenant(DEFAULT_TENANT).is_some_and(|t| crate::stepup::owns(t, handle, owner)))
 }
 
 /// [`approvals_view`] for one person, by their ID: everything for a tenant admin, their own for anyone else.
@@ -1487,7 +1538,7 @@ pub async fn delete_approver_key(
                 .ok_or((StatusCode::UNAUTHORIZED, "unknown token".to_string()))?;
             format!("{who} (via {name})")
         }
-        None => approver(&app, &headers, "removing an approver key", &key).await?.by,
+        None => approver(&app, &headers, "removing an approver key", &key, None).await?.by,
     };
     let entry = crate::audit::Entry {
         decision: "approved".into(),
@@ -1543,7 +1594,7 @@ pub async fn delete_window(
     headers: HeaderMap,
     axum::extract::Path(role): axum::extract::Path<String>,
 ) -> ApiResult {
-    let Approver { by, .. } = approver(&app, &headers, "closing a window", &format!("window:{role}")).await?;
+    let Approver { by, .. } = approver(&app, &headers, "closing a window", &format!("window:{role}"), None).await?;
     let closed = crate::windows::deactivate(&app, DEFAULT_TENANT, &role, &by).await.map_err(internal)?;
     Ok(Json(json!({"role": role, "closed": closed})))
 }
@@ -2961,6 +3012,73 @@ mod tests {
         // With their passkey on that very request, it goes through.
         crate::stepup::record(db, DEFAULT_TENANT, "ap_reveal", &sam, "signin", 3_600_000).await.unwrap();
         let _ = post_approval(State(app.clone()), dash, path("ap_reveal"), body(true)).await.unwrap();
+    }
+
+    /// A sensitive tool's strong request (sc-9039) is its owner's to approve, with their passkey, even when they aren't
+    /// one of the tenant's admins; another member isn't, and an admin who approves it is audited as an admin, not as
+    /// the owner. The owner sees it in their own list, as theirs to decide.
+    #[tokio::test]
+    async fn a_sensitive_tools_owner_approves_its_requests_and_an_admin_is_audited_as_one() {
+        let app = app().await;
+        let db = &app.db;
+        let mut ids = vec![];
+        for (handle, role) in [("sam", "admin"), ("dana", "member"), ("lee", "member")] {
+            let i = crate::people::NewInvite { handle, role, teams: &[], person: None };
+            let code = crate::people::invite(db, DEFAULT_TENANT, i, "admin").await.unwrap();
+            let r = crate::people::invite_redeem(db, &code, crate::people::Redeemer::New { display_name: handle });
+            ids.push(r.await.unwrap().person);
+        }
+        let (sam, dana, lee) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+        let token = db::add_token(db, DEFAULT_TENANT, "dashboard", "delegate").await.unwrap();
+        let as_person = |p: &str| {
+            let mut h = bearer(&token);
+            h.insert(PERSON_HEADER, p.parse().unwrap());
+            h
+        };
+        let path = |id: &str| axum::extract::Path(id.to_string());
+        for id in ["ap_one", "ap_two"] {
+            pending(&app, id, "use_tool", "tool:browser@dmac").await;
+            sqlx::query("UPDATE approvals SET strong = 1, owner = 'person:dana', hold_ms = 0 WHERE id = ?")
+                .bind(id)
+                .execute(db)
+                .await
+                .unwrap();
+        }
+        let owns = |h: &'static str| move |o: &str| o == format!("person:{h}");
+        assert_eq!(crate::stepup::refusal(db, DEFAULT_TENANT, "ap_one", "member", owns("dana")).await.unwrap(), None);
+        assert!(crate::stepup::refusal(db, DEFAULT_TENANT, "ap_one", "member", owns("lee")).await.unwrap().is_some());
+
+        let listed = |h: HeaderMap| {
+            let app = app.clone();
+            async move { get_approvals(State(app), h).await.unwrap().0["approvals"].clone() }
+        };
+        let mine = listed(as_person(&dana)).await;
+        assert_eq!(mine.as_array().unwrap().len(), 2, "{mine}");
+        assert_eq!(mine[0]["mayDecide"], true);
+        assert_eq!(listed(as_person(&lee)).await.as_array().unwrap().len(), 0, "not lee's");
+
+        let e = post_approval(State(app.clone()), as_person(&lee), path("ap_one"), body(true)).await.unwrap_err();
+        assert!(e.1.contains("nor the tool's owner"), "{}", e.1);
+        crate::stepup::record(db, DEFAULT_TENANT, "ap_one", &dana, "signin", 0).await.unwrap();
+        let _ = post_approval(State(app.clone()), as_person(&dana), path("ap_one"), body(true)).await.unwrap();
+
+        crate::stepup::record(db, DEFAULT_TENANT, "ap_two", &sam, "signin", 0).await.unwrap();
+        let _ = post_approval(State(app.clone()), as_person(&sam), path("ap_two"), body(true)).await.unwrap();
+        let reason = |id: &'static str| async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT reason FROM audit_log WHERE verb = 'approve' AND target = ? AND decision = 'approved'",
+            )
+            .bind(id)
+            .fetch_one(db)
+            .await
+            .unwrap()
+        };
+        assert!(!reason("ap_one").await.contains("admins"), "the owner approved it");
+        let r = reason("ap_two").await;
+        assert!(
+            r.contains("decided as one of the tenant's admins, not by the sensitive tool's owner (person:dana)"),
+            "{r}"
+        );
     }
 
     /// Approver keys (`approvers.rs`): enrolled only by their own person's passkey; then a request is read with the read
