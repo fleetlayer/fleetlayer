@@ -1303,6 +1303,7 @@ pub async fn post_approval(
     // A refused enrolment: the key is gone for good.
     if let Some((key, _)) = &enrols {
         crate::approvers::remove(&app.db, DEFAULT_TENANT, key).await.map_err(internal)?;
+        crate::security::approver_removed(&app, DEFAULT_TENANT, key, "a refused enrolment").await;
     }
     crate::approvals::announce_decided(&app, DEFAULT_TENANT, &id, &d, body.approve, &by).await;
     // A proposal's text applies at once, rather than at the loop's next pass.
@@ -1474,7 +1475,7 @@ pub async fn delete_approver_key(
     };
     let entry = crate::audit::Entry {
         decision: "approved".into(),
-        subject: by,
+        subject: by.clone(),
         verb: "approver.remove".into(),
         target: key.clone(),
         reason: "removed: it decides nothing from now on".into(),
@@ -1484,6 +1485,7 @@ pub async fn delete_approver_key(
     if !removed {
         return Err((StatusCode::NOT_FOUND, format!("no approver key {key}")));
     }
+    crate::security::approver_removed(&app, DEFAULT_TENANT, &key, &by).await;
     Ok(Json(json!({"removed": key})))
 }
 

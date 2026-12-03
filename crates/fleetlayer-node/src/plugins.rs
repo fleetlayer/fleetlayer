@@ -786,6 +786,10 @@ impl Handler for FromPlugin {
                 if method == ext::method::EVENT_SUBSCRIBE && p["channel"] == "people" {
                     self.grant("event.subscribe.people")?;
                 }
+                // Security events carry people's addresses, client addresses and devices: the mail plugin's alone.
+                if method == ext::method::EVENT_SUBSCRIBE && p["channel"] == "security" {
+                    self.grant("event.subscribe.security")?;
+                }
                 plugin_events(&self.node, self.plugin.name(), method, p).await
             }
             ext::method::SESSIONS_QUERY => {

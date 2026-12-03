@@ -37,6 +37,11 @@ Most releases need only the installer or a node's own update. These need more, o
   The Mac's Fleetlayer Approve no longer crashes when its sign-in comes back, and both apps open the step-up page with
   the fleet's ID (`tenant`), which it needs, and wait for the system's local network prompt instead of failing at
   once. The iPhone app's Settings › Fleets disconnects a fleet with a swipe.
+- **Security events on their own channel** (sc-8997, the start of email): the sign-in service's sign-ins, sign-outs,
+  passkeys, step-ups, approver enrolments and workload keys, and approver keys activated or removed, go on the
+  control plane's `security` channel with the person's verified address, the browser's address and a short device
+  label, for a mail plugin. Only a plugin a rule names exactly may subscribe (as for `people`). The sign-in service's
+  `approver_enrolled` and `stepup` records, refused by the control plane until now, are kept.
 - **`scripts/on-dev`: `slice=<unit>` and `cpus=<list|all>` on a `.dev-host` line**: a build's scope inside the host's
   build slice, and its cores (0-7 as before by default; `all` pins none), so a host with two slots uses all its cores.
 - **The control plane's memory no longer grows when status events fall behind** (3 Dec 2026: killed at its 256 MiB

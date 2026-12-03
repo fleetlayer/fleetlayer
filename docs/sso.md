@@ -339,9 +339,12 @@ tenant per request. No dynamic registration.
     last ten minutes.
   - `/v1/signin/device {tenant, person, label, dry?}` → `{id, token}`: add a device (a phone app) for a member who
     has just signed in for `tenant` (only the control plane's own; `dry` only says whether one could be added); the token is shown once and acts as that person only ([protocol](protocol.md), section 4). Audited.
-  - `/v1/signin/event {tenant, person, kind, client?, detail?}`: `kind` is `signed_in`, `signed_out`, `refused`,
-    `passkey_added`, `passkey_removed` or `upstream_linked`, `detail` one line (how, or why refused, never a
-    credential). Recorded in the tenant's audit log as `signin.<kind>`, with the token's name.
+  - `/v1/signin/event {tenant, person, kind, client?, detail?, ip?, device?}`: `kind` is `signed_in`, `signed_out`,
+    `refused`, `passkey_added`, `passkey_removed`, `upstream_linked`, `stepup`, `approver_enrolled`,
+    `workload_key_confirmed`, `workload_key_revoked`, `workload_admin_added` or `workload_admin_removed`, `detail` one
+    line (how, or why refused, never a credential), `ip` the browser's address and `device` a short label ("Safari on
+    macOS"). Recorded in the tenant's audit log as `signin.<kind>`, with the token's name, and for a member also put on
+    the [`security` channel](events.md#security-security) with their verified address.
   - `fleetlayer-control signin token [--name signin]` makes (or replaces) the token and prints it once; `signin
     tokens` lists them; `signin revoke <name>` stops the service using it at once.
 

@@ -321,6 +321,19 @@ pub async fn announce_active(app: &App, tenant: &str, k: &Key, usable_at: i64) {
             "signFingerprint": fingerprint(&k.sign_key), "readFingerprint": fingerprint(&k.read_key)}),
     };
     let _ = crate::route::publish(app, tenant, e, "fleetlayer access control").await;
+    // The person's email: the one source of "a new approving device" mail (the sign-in service's approver_enrolled is
+    // the step before it).
+    crate::security::publish(
+        app,
+        tenant,
+        "approver.activated",
+        &k.handle,
+        format!("A new approver key, {:?} from {}, now decides requests as person:{}", k.name, k.node, k.handle),
+        serde_json::json!({"id": k.id, "device": k.name, "node": k.node, "usableAt": usable_at,
+            "signFingerprint": fingerprint(&k.sign_key)}),
+        Some(format!("{}/active", k.id)),
+    )
+    .await;
 }
 
 /// Whether `handle` has an active key other than `except`.

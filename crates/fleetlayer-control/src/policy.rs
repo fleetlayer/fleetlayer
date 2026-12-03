@@ -26,6 +26,10 @@ use crate::directory::Fleet;
 /// The channel of mentions and shares, whose events carry people's addresses (`mentions.rs`): see
 /// `Compiled::people_refusal`.
 pub const PEOPLE_CHANNEL: &str = "channel:people";
+/// What happened to people's sign-ins and access, with their addresses, client addresses and devices (sc-8997).
+pub const SECURITY_CHANNEL: &str = "channel:security";
+/// Channels only a plugin an `allow` rule names exactly may subscribe to (`Compiled::people_refusal`).
+pub const PRIVATE_CHANNELS: &[&str] = &[PEOPLE_CHANNEL, SECURITY_CHANNEL];
 
 /// What a subject may do.
 pub const VERBS: &[&str] = &[
@@ -914,7 +918,7 @@ impl Compiled {
     /// (`mentions::may_subscribe`) and `acl test` and `acl explain` all decide with this, so a preview never says allow
     /// where the control plane refuses.
     pub fn people_refusal(&self, d: &Decided, who: &str, verb: &str, target: &str) -> Option<String> {
-        if verb != "subscribe" || target != PEOPLE_CHANNEL || !d.allowed {
+        if verb != "subscribe" || !PRIVATE_CHANNELS.contains(&target) || !d.allowed {
             return None;
         }
         let named = who.starts_with("plugin:")
@@ -923,7 +927,7 @@ impl Compiled {
             && self.names_exactly(who, verb, target);
         (!named).then(|| {
             format!(
-                "only a plugin an allow rule names exactly may subscribe to {PEOPLE_CHANNEL} (who: plugin:<name>@<node>; \
+                "only a plugin an allow rule names exactly may subscribe to {target} (who: plugin:<name>@<node>; \
                  a default, a pattern or a group doesn't count)"
             )
         })
@@ -1752,6 +1756,16 @@ owners:
         let failures = run_cases(&p, &wrong).unwrap();
         assert_eq!(failures.len(), 1);
         assert!(failures[0].contains("got deny because only a plugin an allow rule names exactly"), "{failures:?}");
+        // channel:security (sc-8997) the same: only the mail plugin a rule names, never an agent or a default.
+        let p = Compiled::parse(
+            "version: 2\ndefault: allow\nallow:\n  - {who: plugin:mail@hub, can: subscribe, to: channel:security}\n",
+        )
+        .unwrap();
+        let cases: Vec<Case> = yaml_serde::from_str(
+            "- { from: plugin:mail@hub, can: subscribe, to: channel:security, expect: allow }\n- { from: ci@node, can: subscribe, to: channel:security, expect: deny }\n- { from: plugin:slack@hub, can: subscribe, to: channel:security, expect: deny }\n",
+        )
+        .unwrap();
+        assert_eq!(run_cases(&p, &cases).unwrap(), Vec::<String>::new());
     }
 
     #[test]

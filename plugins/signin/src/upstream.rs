@@ -255,7 +255,7 @@ pub async fn callback(
         );
     };
     app.teams_at_sign_in(u, &person, &tenant_id, &sub, &claims).await;
-    app.control.event(&tenant_id, &person, "signed_in", None, &u.name).await;
+    app.control.event_from(&tenant_id, &person, "signed_in", None, &u.name, &app.seen(&headers)).await;
     match app.start_session_via(&person, Some(&tenant_id)).await {
         Ok((_, c)) => {
             // A page, so the session cookie set here comes with the next request (fleetlayer_oidc::continue_page).

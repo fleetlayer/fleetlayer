@@ -171,6 +171,32 @@ service relays; for a share, the address the pages service last told the control
 `/v1/shares/hosted`, `https://`, or `http://` only on a loopback or LAN address, never fetched). With no pages service
 heard from, a share's `link` is empty.
 
+## Security: `security`
+
+What happened to a person's sign-in and access goes on the `security` channel, for a mail plugin to tell them. The
+subject is `person:<handle>`, and every body carries `handle`, `personId`, `name` and `email` (the person's verified
+address, `null` without one), besides what's listed:
+
+| `kind` | When | Also in the body |
+|---|---|---|
+| `signin.signed_in` | They signed in to a service (passkey, an invite, an upstream provider) | `client`, `detail`, `ip`, `device` |
+| `signin.signed_out` | They signed out (`detail: everywhere` for every browser at once) | `client`, `detail`, `ip`, `device` |
+| `signin.passkey_added` | A passkey was added | `detail`, `ip`, `device` |
+| `signin.upstream_linked` | An upstream account (Google, the company's provider) was linked | `detail` |
+| `signin.stepup` | They confirmed an approval with their passkey | `detail` |
+| `signin.approver_enrolled` | They approved enrolling an approver key with their passkey | `detail` |
+| `signin.workload_key_confirmed`, `signin.workload_key_revoked` | They confirmed or revoked a node's workload key | `detail` |
+| `signin.workload_admin_added`, `signin.workload_admin_removed` | They changed a fleet's workload admins | `detail` |
+| `approver.activated` | An approver key started deciding requests as them | `id`, `device`, `node`, `usableAt`, `signFingerprint` |
+| `approver.removed` | An approver key stopped deciding: removed, or its enrolment refused | `id`, `device`, `node`, `by` |
+
+`ip` is the address the browser came from, as the sign-in service's trusted proxy saw it, and `device` a short label
+from its User-Agent ("Safari on macOS"), never the whole string. Each event is also in the audit log. `security` is the
+control plane's own, and its subscribers are held to the rule of `people` below: the plugin needs the grant
+`event.subscribe.security` on its node, and the policy a rule naming it exactly (`allow: [{who: plugin:mail@<node>, can:
+subscribe, to: channel:security}]`). An agent asking is refused, and a person's read token sees its events only with a
+rule naming them (an admin's sees all).
+
 ## Session status: `session.status`
 
 The control plane puts an event on the `session.status` channel each time a session's status changes, on any node:

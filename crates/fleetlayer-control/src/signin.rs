@@ -225,6 +225,8 @@ const EVENTS: &[&str] = &[
     "workload_key_revoked",
     "workload_admin_added",
     "workload_admin_removed",
+    "approver_enrolled",
+    "stepup",
 ];
 
 #[derive(Deserialize)]
@@ -285,6 +287,12 @@ pub struct EventRequest {
     /// One line: how (passkey, Google), or why refused. Never a credential.
     #[serde(default)]
     detail: Option<String>,
+    /// The address the browser came from, when the service knows it (for the person's security email).
+    #[serde(default)]
+    ip: Option<String>,
+    /// A short label for the device: the browser and system its User-Agent names, or a passkey's name.
+    #[serde(default)]
+    device: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -367,14 +375,31 @@ pub async fn post_event(State(app): State<Arc<App>>, headers: HeaderMap, Json(e)
     if detail.contains('\n') || detail.chars().count() > 300 {
         return Err(bad("detail is one line of at most 300 characters"));
     }
+    let client = e.client.unwrap_or_else(|| "service:signin".into());
     let entry = crate::audit::Entry {
         decision: "recorded".into(),
-        subject,
+        subject: subject.clone(),
         verb: format!("signin.{}", e.kind),
-        target: e.client.unwrap_or_else(|| "service:signin".into()),
+        target: client.clone(),
         reason: if detail.is_empty() { format!("by signin:{by}") } else { format!("{detail} (by signin:{by})") },
     };
     app.audit.record(&app.db, &tenant.id, entry).await.map_err(internal)?;
+    // A member's: on the security channel too, for their email (a refusal of someone who isn't one names nobody).
+    if let Some(handle) = subject.strip_prefix("person:") {
+        let ip = e.ip.as_deref().and_then(crate::security::ip);
+        let device = e.device.as_deref().and_then(crate::security::label);
+        let what = e.kind.replace('_', " ");
+        crate::security::publish(
+            &app,
+            &tenant.id,
+            &format!("signin.{}", e.kind),
+            handle,
+            format!("person:{handle}: {what}{}", device.as_deref().map(|d| format!(" on {d}")).unwrap_or_default()),
+            json!({"client": client, "detail": (!detail.is_empty()).then_some(&detail), "ip": ip, "device": device}),
+            None,
+        )
+        .await;
+    }
     Ok(Json(json!({})))
 }
 
@@ -494,6 +519,7 @@ pub async fn post_enrol_confirm(
             crate::approvals::decide(&app.db, &tenant.id, &r.approval, false, None, &by_whom).await.map_err(internal)?
         {
             crate::approvers::remove(&app.db, &tenant.id, &k.id).await.map_err(internal)?;
+            crate::security::approver_removed(&app, &tenant.id, &k.id, "a refused enrolment").await;
             crate::approvals::announce_decided(&app, &tenant.id, &r.approval, &d, false, &by_whom).await;
         }
         return Ok(Json(json!({"approval": r.approval, "enrolled": false})));
@@ -742,10 +768,49 @@ mod tests {
             kind: "signed_in".into(),
             client: Some("service:hub".into()),
             detail: Some("passkey".into()),
+            ip: Some("203.0.113.9".into()),
+            device: Some("Safari on macOS".into()),
         };
+        crate::people::person_email(&app.db, &person, Some("a@example.com"), "test").await.unwrap();
         let _done = post_event(State(app.clone()), bearer(&t), Json(e)).await.unwrap();
+        // On the security channel too, for the person's email: their address, where and on what (sc-8997).
+        let (kind, subject, body): (String, String, String) =
+            sqlx::query_as("SELECT kind, subject, body FROM events WHERE channel = 'security'")
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((kind.as_str(), subject.as_str()), ("signin.signed_in", "person:a"));
+        assert_eq!(
+            (&body["email"], &body["ip"], &body["device"], &body["client"]),
+            (&json!("a@example.com"), &json!("203.0.113.9"), &json!("Safari on macOS"), &json!("service:hub"))
+        );
+        // The step-up and the approver enrolment, dropped with a 400 before, are taken.
+        for kind in ["approver_enrolled", "stepup"] {
+            let e = EventRequest {
+                tenant: "default".into(),
+                person: person.clone(),
+                kind: kind.into(),
+                client: None,
+                detail: Some("approval a1".into()),
+                ip: Some("not an address".into()),
+                device: None,
+            };
+            let _ = post_event(State(app.clone()), bearer(&t), Json(e)).await.unwrap();
+        }
+        let ips: Vec<String> = sqlx::query_scalar(
+            "SELECT body FROM events WHERE channel = 'security' AND kind IN ('signin.approver_enrolled', 'signin.stepup')",
+        )
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+        assert_eq!(ips.len(), 2);
+        assert!(
+            ips.iter().all(|b| b.contains("\"ip\":null")),
+            "an address that doesn't parse isn't passed on: {ips:?}"
+        );
         let logged: String = sqlx::query_scalar(
-            "SELECT subject || ' ' || verb || ' ' || target || ' ' || reason FROM audit_log WHERE verb LIKE 'signin.%'",
+            "SELECT subject || ' ' || verb || ' ' || target || ' ' || reason FROM audit_log WHERE verb = 'signin.signed_in'",
         )
         .fetch_one(&app.db)
         .await

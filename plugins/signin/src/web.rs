@@ -225,6 +225,11 @@ impl App {
         (s.expires_at > now_ms()).then(|| (s.clone(), value.clone()))
     }
 
+    /// Where a request came from, for the security events (the workload settings' trusted proxies, else one).
+    pub fn seen(&self, headers: &HeaderMap) -> crate::control::Seen {
+        crate::control::Seen::from(headers, self.workload.as_ref().map(|w| w.trusted_proxies).unwrap_or(1))
+    }
+
     /// A session after a passkey check (signing in, or a passkey made with an invite): the control plane is told, for
     /// changes to people that need a recent passkey.
     async fn start_session(&self, person: &str) -> anyhow::Result<(String, HeaderValue)> {
@@ -768,7 +773,8 @@ async fn authorize(
             },
         );
     }
-    app.control.event(&m.tenant, &person.id, "signed_in", Some(&to), "passkey").await;
+    let seen = app.seen(&headers);
+    app.control.event_from(&m.tenant, &person.id, "signed_in", Some(&to), "passkey", &seen).await;
     let mut u = match Url::parse(redirect_uri) {
         Ok(u) => u,
         Err(_) => return bad(StatusCode::BAD_REQUEST, "invalid redirect_uri"),
@@ -1071,7 +1077,7 @@ async fn logout_everywhere(State(app): State<Arc<App>>, headers: HeaderMap) -> R
     }
     if let Ok(Some(view)) = app.control.person(&person).await {
         for m in &view.tenants {
-            app.control.event(&m.tenant, &person, "signed_out", None, "everywhere").await;
+            app.control.event_from(&m.tenant, &person, "signed_out", None, "everywhere", &app.seen(&headers)).await;
         }
     }
     let mut resp = page_with(
@@ -1180,7 +1186,9 @@ async fn invite_join(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): F
     let Some(person) = app.signed_in(&headers).await else { return Redirect::to("/login").into_response() };
     match app.control.redeem(&f.code, None, Some(&person)).await {
         Ok(r) => {
-            app.control.event(&r.tenant, &person, "signed_in", None, "joined with an invite").await;
+            app.control
+                .event_from(&r.tenant, &person, "signed_in", None, "joined with an invite", &app.seen(&headers))
+                .await;
             page_with(
                 StatusCode::OK,
                 Some(Mark::Ok),
@@ -1330,7 +1338,7 @@ pub struct RegisterFinish {
     credential: RegisterPublicKeyCredential,
 }
 
-async fn register_finish(State(app): State<Arc<App>>, Json(f): Json<RegisterFinish>) -> Response {
+async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Json<RegisterFinish>) -> Response {
     let Some(reg) = app.pending.lock().await.registering.remove(&f.id) else {
         return bad(StatusCode::BAD_REQUEST, "that took too long; try again");
     };
@@ -1357,7 +1365,9 @@ async fn register_finish(State(app): State<Arc<App>>, Json(f): Json<RegisterFini
         }
     }
     let detail = if redeemed.recovery { "recovered with an invite" } else { "joined with an invite" };
-    app.control.event(&redeemed.tenant, &redeemed.person, "passkey_added", None, detail).await;
+    app.control
+        .event_from(&redeemed.tenant, &redeemed.person, "passkey_added", None, detail, &app.seen(&headers))
+        .await;
     match app.start_session(&redeemed.person).await {
         Ok((_, cookie)) => {
             // The first person: the machines enrolled before anyone signed up are theirs now; the next page says so.

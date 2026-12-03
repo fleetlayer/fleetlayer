@@ -40,13 +40,13 @@ pub async fn may_subscribe(
     channel: &str,
 ) -> Result<(), fleetlayer_protocol::rpc::RpcError> {
     use fleetlayer_protocol::rpc::RpcError;
-    if channel != CHANNEL {
+    if channel != CHANNEL && channel != crate::security::CHANNEL {
         return Ok(());
     }
     let refused = || {
         RpcError::refused(format!(
-            "only a notifier plugin a rule names may subscribe to {CHANNEL} (its events carry people's addresses and \
-             words meant for them): allow: [{{who: plugin:<name>@<node>, can: subscribe, to: channel:{CHANNEL}}}]"
+            "only a notifier plugin a rule names may subscribe to {channel} (its events carry people's addresses and \
+             what happened to them): allow: [{{who: plugin:<name>@<node>, can: subscribe, to: channel:{channel}}}]"
         ))
     };
     if !target.starts_with("plugin:") || target.contains('*') {
@@ -56,9 +56,9 @@ pub async fn may_subscribe(
     let t = fleet.tenant(tenant).ok_or_else(refused)?;
     let p = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?.ok_or_else(refused)?;
     let scope = crate::policy::Scope::new(&fleet, t);
-    let to = crate::policy::PEOPLE_CHANNEL;
-    let d = p.decide_in(Some(scope), target, "subscribe", to, false).map_err(RpcError::internal)?;
-    if d.allowed && p.people_refusal(&d, target, "subscribe", to).is_none() { Ok(()) } else { Err(refused()) }
+    let to = format!("channel:{channel}");
+    let d = p.decide_in(Some(scope), target, "subscribe", &to, false).map_err(RpcError::internal)?;
+    if d.allowed && p.people_refusal(&d, target, "subscribe", &to).is_none() { Ok(()) } else { Err(refused()) }
 }
 
 type ApiResult = Result<Json<Value>, (StatusCode, String)>;
@@ -327,6 +327,15 @@ mod tests {
         assert!(may_subscribe(&app, "default", "plugin:x@laptop", CHANNEL).await.is_err(), "a pattern");
         assert!(may_subscribe(&app, "default", "qa@agents", CHANNEL).await.is_err(), "an agent");
         may_subscribe(&app, "default", "qa@agents", "ci").await.unwrap();
+        // The security channel (sc-8997) the same way: addresses, client addresses and devices.
+        let sec = crate::security::CHANNEL;
+        assert!(crate::route::outside_publish_allowed(sec).is_err());
+        assert!(may_subscribe(&app, "default", "plugin:mail@agents", sec).await.is_err(), "not named");
+        let mail = "version: 2\ndefault: allow\nallow:\n  - { who: plugin:mail@agents, can: subscribe, to: channel:security }\n";
+        crate::authz::store(&app.db, "default", mail).await.unwrap();
+        may_subscribe(&app, "default", "plugin:mail@agents", sec).await.unwrap();
+        assert!(may_subscribe(&app, "default", "plugin:slack@agents", sec).await.is_err(), "another plugin");
+        assert!(may_subscribe(&app, "default", "qa@agents", sec).await.is_err(), "an agent");
     }
 
     /// The rate limit counts per sender and person: one reader mentioning someone a lot doesn't stop anyone else

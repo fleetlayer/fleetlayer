@@ -37,6 +37,7 @@ mod readers;
 mod readings;
 mod route;
 mod secret_asks;
+mod security;
 mod sends;
 mod settings;
 mod shares;
@@ -1817,8 +1818,9 @@ async fn main() -> anyhow::Result<()> {
                     for b in &d.because {
                         println!("  because {b}");
                     }
-                    if d.allowed && can == "subscribe" && to == policy::PEOPLE_CHANNEL {
-                        println!("  and the plugin needs the grant event.subscribe.people on its node");
+                    if d.allowed && can == "subscribe" && policy::PRIVATE_CHANNELS.contains(&to.as_str()) {
+                        let channel = to.trim_start_matches("channel:");
+                        println!("  and the plugin needs the grant event.subscribe.{channel} on its node");
                     }
                     for a in &d.audit_would_deny {
                         println!("  an audit rule would refuse it: {a}");
