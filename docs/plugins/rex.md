@@ -13,6 +13,11 @@ session over: you keep using Rex's apps on your Mac and phone as before.
 Install Rex ([Superlogical's install docs](https://www.superlogical.com/rex/docs/installation)), then add the plugin to
 `node.yaml`. `fleetlayer up` adds it for you on a fresh setup when it finds Rex.
 
+On a Mac, Rex.app puts no `rex` on your PATH: its CLI lives inside the server bundle the app installs, at
+`~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`.
+`fleetlayer up` looks there when PATH has no `rex`. Give that full path as `program` when you add the plugin by hand
+(`Versions/Current` follows Rex's own updates).
+
 ```yaml
 plugins:
   - name: rex

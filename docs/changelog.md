@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`fleetlayer up` finds Rex on a Mac.** Rex.app keeps its CLI inside the server bundle it installs and puts none on
+  PATH, so `up` never added the Rex plugin there. It now falls back to that bundle's `rex` on macOS
+  ([Rex plugin](plugins/rex.md#setup)).
 - **`acl test` in a real tenant decides a case about a node the tenant doesn't have by its rules, not by membership.**
   A case giving `owner:` for such a node enrolls it for the case and admits its agents, as `node add` does for a
   person's node; before, every such case was refused as "isn't a member", so an `expect: deny` case passed whatever

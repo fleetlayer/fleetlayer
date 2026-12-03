@@ -979,6 +979,15 @@ managers, machines that sleep.
   `format` method; a Unix socket path over 108 bytes fails, so a test server needs a short `REX_RUNTIME_DIR`; pass
   `--autostart=false` or `rex` starts a server of its own. Written: `docs/rex.md`, `docs/plugins/rex.md`,
   `plugins/rex/` (the end-to-end check against a real server: `plugins/rex/e2e/run`).
+- **Rex on a Mac puts no `rex` on PATH.** Rex.app (the Mac app from the App Store or Superlogical's site) installs
+  and runs its server from a bundle in the user's Application Support, and its CLI is only inside that bundle:
+  `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`.
+  Rex's own terminals can run it, but a plain shell, a launchd service and `fleetlayer up` couldn't find it, so up never
+  added the Rex plugin and the person's Rex sessions showed with no manager and no tab name. Solved: `fleetlayer up`
+  falls back to that path on macOS when PATH has no Superlogical `rex`, and node.yaml names it through
+  `Versions/Current`, which follows Rex's updates. A person who wants `rex` in their shell can link it into
+  `~/.local/bin`. Where it lives: `crates/fleetlayer-cli/src/up.rs` (`rex_app_cli`), `docs/plugins/rex.md` (Setup).
+  Written: `docs/plugins/rex.md`.
 - **Testing against a real tool in a sandboxed HOME without breaking the real one.** A hand-run test pointed HOME and
   every XDG_* folder at a folder in /tmp, then started a real Claude Code through a wrapper that set HOME back to the
   real one and left XDG_DATA_HOME in the sandbox. Claude Code's self-update installed the new version under

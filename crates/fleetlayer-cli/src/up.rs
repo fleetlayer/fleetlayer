@@ -557,7 +557,10 @@ fn detect_sessions(want_summaries: bool) -> (SessionPlugins, Vec<String>) {
         });
     }
     // Rex (https://www.superlogical.com/rex/docs): most machines don't have it, so its absence isn't reported.
-    let rex_bin = on_path("rex").filter(|p| is_superlogical_rex(p));
+    // Rex.app on a Mac puts no `rex` on PATH: its CLI is only inside the server bundle it installs.
+    let rex_bin = on_path("rex")
+        .filter(|p| is_superlogical_rex(p))
+        .or_else(|| Some(rex_app_cli(&account_home())).filter(|p| cfg!(target_os = "macos") && is_superlogical_rex(p)));
     let rex = rex_bin.clone().filter(|_| find_bin("fleetlayer-rex").is_ok());
     if rex_bin.is_some() && rex.is_none() {
         skipped.push("rex: fleetlayer-rex isn't installed next to fleetlayer".to_string());
@@ -601,6 +604,14 @@ fn detect_sessions(want_summaries: bool) -> (SessionPlugins, Vec<String>) {
         }
     }
     (SessionPlugins { herdr, rex, tmux, claude_code, harnesses, summaries }, skipped)
+}
+
+/// Where Rex.app keeps its CLI: inside the Rex server bundle it installs (and updates) in the user's Application
+/// Support. `Versions/Current` follows Rex's own updates, so node.yaml can name it once.
+fn rex_app_cli(home: &Path) -> PathBuf {
+    home.join(
+        "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+    )
 }
 
 /// Whether a `rex` on PATH is Superlogical's: Debian, Ubuntu and Fedora have an unrelated Perl tool named rex.
@@ -1032,7 +1043,7 @@ mod tests {
             None,
             &SessionPlugins {
                 herdr: Some("/h/.local/bin/herdr".into()),
-                rex: Some("/h/.local/bin/rex".into()),
+                rex: Some(rex_app_cli(Path::new("/h"))),
                 tmux: Some("/usr/bin/tmux".into()),
                 claude_code: true,
                 harnesses: vec![("pi", "/h/.npm/bin/pi".into()), ("opencode", "/h/.npm/bin/opencode".into())],
@@ -1047,7 +1058,11 @@ mod tests {
         assert_eq!(v["plugins"][2]["name"], "herdr");
         assert_eq!(v["plugins"][2]["config"]["program"], "/h/.local/bin/herdr");
         assert_eq!(v["plugins"][3]["name"], "rex");
-        assert_eq!(v["plugins"][3]["config"]["program"], "/h/.local/bin/rex");
+        assert_eq!(
+            v["plugins"][3]["config"]["program"],
+            "/h/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+            "Rex.app's CLI, its spaces quoted"
+        );
         assert_eq!(v["plugins"][4]["name"], "tmux");
         assert_eq!(v["plugins"][4]["config"]["program"], "/usr/bin/tmux");
         assert_eq!(v["plugins"][5]["command"], "fleetlayer-claude-code");
