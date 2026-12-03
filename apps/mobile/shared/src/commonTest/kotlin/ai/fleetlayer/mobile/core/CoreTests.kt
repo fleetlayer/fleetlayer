@@ -241,6 +241,35 @@ class SessionListsTest {
         )
     }
 
+    /**
+     * A session shared with the person on a node they can't see: its node is listed by name only (`shared`), or not at
+     * all. Grouped by machine or node it comes last, under "Shared with you", never dropped or taken for a machine.
+     */
+    @Test
+    fun aSharedSessionOnANodeTheyCantSee() {
+        val fleet = readJson(
+            """
+            {"nodes": [{"name": "server", "machine": "server"}, {"name": "dana-mac", "shared": true}],
+             "sessions": [{"node": "server", "sessionId": "a", "meta": {"tab": "api"}},
+                          {"node": "dana-mac", "sessionId": "b", "meta": {"tab": "review"}, "sharedBy": "dana"}]}
+            """,
+            { Fleet.fromJson(it) },
+        )
+        assertEquals(listOf(null, true), fleet.nodes.map { it.shared })
+        for (grouping in listOf(Grouping.MACHINE, Grouping.NODE)) {
+            assertEquals(
+                listOf("server: api", "Shared with you: review"),
+                names(arrange(fleet.sessions, fleet.nodes, grouping, SessionOrder.ALPHABETICAL)),
+            )
+        }
+        // Not listed at all (a control plane before the node entry): the same.
+        assertEquals(
+            listOf("laptop: ci 9, ci 10, planning", "server: api, deploy, Triage", "Shared with you: pairing"),
+            names(arrange(sessions + session("pairing", on = "lee-box"), nodes, Grouping.MACHINE, SessionOrder.MANAGER)),
+        )
+        assertEquals(2, arrange(fleet.sessions, fleet.nodes, Grouping.NONE, SessionOrder.ALPHABETICAL).single().sessions.size)
+    }
+
     @Test
     fun oneListMostRecentFirstOrByName() {
         assertEquals(listOf("-: api, Triage, deploy, planning, ci 9, ci 10"), names(arrange(sessions, nodes, Grouping.NONE, SessionOrder.RECENT)))

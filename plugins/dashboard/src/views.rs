@@ -459,7 +459,33 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     o.push_str(r#"<section aria-labelledby="machines-h">"#);
     o.push_str(&sec_head("machines-h", "Machines", Some(machines.len()), Some(("/machines", "Details"))));
     o.push_str(&machine_list(s, &machines, now, false));
-    o.push_str("</section></div>");
+    o.push_str("</section>");
+
+    // Sessions shared with them on machines they can't see: in no machine above.
+    let shared = s.shared_sessions();
+    if !shared.is_empty() {
+        o.push_str(r#"<section aria-labelledby="shared-h">"#);
+        o.push_str(&sec_head("shared-h", "Shared with you", Some(shared.len()), None));
+        o.push_str(r#"<div class="list">"#);
+        for x in &shared {
+            let _ = write!(
+                o,
+                r#"<div class="row">{}<div class="row-body"><p class="row-title"><a class="row-link" href="/sessions/{}/{}">{}</a></p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+                session_dot(x),
+                esc(&enc(&x.node)),
+                esc(&enc(&x.session_id)),
+                addr(&x.address()),
+                esc(&[x.share_line(), x.sentence().map(str::to_string)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ")),
+                esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), now)),
+            );
+        }
+        o.push_str("</div></section>");
+    }
+    o.push_str("</div>");
 
     // The side column: what's arriving, and what's being worked on.
     o.push_str(r#"<aside class="split-side">"#);
@@ -852,7 +878,7 @@ pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>) -> String {
                     .map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p)))
                     .unwrap_or_default()
                     + &usage_tag(x),
-                esc(&[x.parent_line(), x.sentence().map(str::to_string)]
+                esc(&[x.share_line(), x.parent_line(), x.sentence().map(str::to_string)]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>()
@@ -1177,6 +1203,9 @@ pub fn session_page(
     sub.push(esc(x.harness()));
     if let Some(p) = x.prompt_line() {
         sub.push(format!(r#"<span class="tag is-warn">{}</span>"#, esc(&p)));
+    }
+    if let Some(p) = x.share_line() {
+        sub.push(esc(&p));
     }
     if let Some(p) = x.parent_line() {
         sub.push(esc(&p));

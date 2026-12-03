@@ -603,11 +603,17 @@ data class Node(
     val user: String? = null,
     val version: String? = null,
     val online: Boolean? = null,
+    /**
+     * Listed only because a session on it is shared with this person, who may not see the node itself: its name is all
+     * the fleet says of it. Its sessions show as shared with them, and it's no machine of theirs.
+     */
+    val shared: Boolean? = null,
 ) {
     val id: String get() = name
 
     fun toJson(): JsonElement = jsonObjectOf(
         "name" to name.json, "machine" to machine.json, "user" to user.json, "version" to version.json, "online" to online.json,
+        "shared" to shared.json,
     )
 
     companion object {
@@ -619,6 +625,7 @@ data class Node(
                 user = o.optional("user") { it.asString() },
                 version = o.optional("version") { it.asString() },
                 online = o.optional("online") { it.asBoolean() },
+                shared = lenient { o.optional("shared") { it.asBoolean() } },
             )
         }
     }

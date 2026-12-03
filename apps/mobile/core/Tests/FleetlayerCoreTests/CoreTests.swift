@@ -265,6 +265,30 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
             ])
     }
 
+    /// A session shared with the person on a node they can't see: its node is listed by name only (`shared`), or not at
+    /// all. Grouped by machine or node it comes last, under "Shared with you", never dropped or taken for a machine.
+    @Test func aSharedSessionOnANodeTheyCantSee() throws {
+        let fleet = try JSONDecoder().decode(
+            Fleet.self,
+            from: Data(
+                #"{"nodes":[{"name":"server","machine":"server"},{"name":"dana-mac","shared":true}],"sessions":[{"node":"server","sessionId":"a","meta":{"tab":"api"}},{"node":"dana-mac","sessionId":"b","meta":{"tab":"review"},"sharedBy":"dana"}]}"#
+                    .utf8))
+        #expect(fleet.nodes.map(\.shared) == [nil, true])
+        for grouping in [Grouping.machine, .node] {
+            #expect(
+                names(arrange(fleet.sessions, nodes: fleet.nodes, grouping: grouping, order: .alphabetical)) == [
+                    "server: api", "Shared with you: review",
+                ])
+        }
+        // Not listed at all (a control plane before the node entry): the same.
+        let unlisted = sessions + [session("pairing", on: "lee-box")]
+        #expect(
+            names(arrange(unlisted, nodes: nodes, grouping: .machine, order: .manager)) == [
+                "laptop: ci 9, ci 10, planning", "server: api, deploy, Triage", "Shared with you: pairing",
+            ])
+        #expect(arrange(fleet.sessions, nodes: fleet.nodes, grouping: .none, order: .alphabetical).first?.sessions.count == 2)
+    }
+
     @Test func oneListMostRecentFirstOrByName() {
         #expect(
             names(arrange(sessions, nodes: nodes, grouping: .none, order: .recent)) == [

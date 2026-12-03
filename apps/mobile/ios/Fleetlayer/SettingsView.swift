@@ -219,7 +219,9 @@ struct MachinesView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let machines = Dictionary(grouping: model.fleet.nodes) { $0.machine ?? $0.name }
+        // A node listed only for a session shared with them is no machine of theirs.
+        let nodes = model.fleet.nodes.filter { $0.shared != true }
+        let machines = Dictionary(grouping: nodes) { $0.machine ?? $0.name }
         let compact = model.settings.size == .compact
         return NavigationStack {
             List {
@@ -248,7 +250,7 @@ struct MachinesView: View {
                     }
                 }
             }
-            .overlay { if model.fleet.nodes.isEmpty { ContentUnavailableView("No machines", systemImage: "desktopcomputer") } }
+            .overlay { if nodes.isEmpty { ContentUnavailableView("No machines", systemImage: "desktopcomputer") } }
             .listMeasures(compact: compact)
             .topTitle("Machines")
         }

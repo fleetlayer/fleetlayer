@@ -297,10 +297,16 @@ pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
 
 /// The fleet as `who` (`person:<handle>`) may read it: what a device of theirs gets without their marks and view, and
 /// what a read token scoped to them, or a delegate token naming them, reads at `GET /v1/fleet` (sc-7961).
+///
+/// A session they may read on a node they may not (one shared with them, sc-9038) is listed with `sharedBy` when a
+/// share reaches them, and its node with its name only, `{name, shared: true}`: a client can group the session, and
+/// nothing else about the node (its machine, user, version, keys, whether it's online) is told (sc-9065).
 pub async fn fleet_as(app: &App, who: &str, marks: Option<&HashMap<(String, String), Mark>>) -> anyhow::Result<Value> {
     let who = who.to_string();
     let mut fleet = crate::api::fleet(app, DEFAULT_TENANT).await?;
     let mut nodes_ok: HashMap<String, bool> = HashMap::new();
+    // The nodes of sessions they read but whose node they may not.
+    let mut hidden = std::collections::BTreeSet::new();
     if let Some(nodes) = fleet["nodes"].as_array_mut() {
         let all = std::mem::take(nodes);
         for n in all {
@@ -331,6 +337,13 @@ pub async fn fleet_as(app: &App, who: &str, marks: Option<&HashMap<(String, Stri
                     s.as_object_mut().map(|o| o.remove(link));
                 }
             }
+            if nodes_ok.get(&node) != Some(&true) {
+                let id = s["sessionId"].as_str().unwrap_or_default();
+                if let Some(by) = crate::shares::shared_by(app, DEFAULT_TENANT, &who, &node, id).await {
+                    s["sharedBy"] = json!(by);
+                }
+                hidden.insert(node.clone());
+            }
             if let Some(marks) = marks {
                 let id = s["sessionId"].as_str().unwrap_or_default().to_string();
                 let mark = marks.get(&(node, id)).copied().unwrap_or_default();
@@ -338,6 +351,12 @@ pub async fn fleet_as(app: &App, who: &str, marks: Option<&HashMap<(String, Stri
             }
             list.push(s);
         }
+    }
+    if !hidden.is_empty()
+        && let Some(nodes) = fleet["nodes"].as_array_mut()
+    {
+        nodes.extend(hidden.into_iter().map(|name| json!({"name": name, "shared": true})));
+        nodes.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     }
     Ok(fleet)
 }

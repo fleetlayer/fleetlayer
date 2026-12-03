@@ -485,7 +485,8 @@ and it lasts while its sharer may still share the session, until it's ended or i
 - **Two levels.**
   - `read` (the default): the session shows in their fleet (`fleetlayer fleet`, the MCP `fleet` tool, the phone, the
     dashboard), and its transcript, summaries, `session.status` events, catch-ups and handoff notes open to them.
-    Nothing else of the owner's appears.
+    Nothing else of the owner's appears: of a node they may not read, the fleet gives only its name, beside the
+    session, which says who shared it (`sharedBy`).
   - `chat` (`verb: chat`, `--chat`): `read`, plus `attach` (saying things in it, as themselves: what they say starts
     with a line naming them) and `answer`. **Answering lets them approve the session's prompts, permission prompts
     included**, so they can approve what your agent does there. Only share chat with someone you'd trust with that.

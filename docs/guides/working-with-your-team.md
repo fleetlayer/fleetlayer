@@ -77,7 +77,9 @@ fleetlayer session share review --with team:qa --for 7d --why "the QA team watch
 ```
 
 - **Read** (the default): it shows in their fleet (the phone, the dashboard, `fleetlayer fleet`), and they can read its
-  transcript, summaries and status. Nothing else of yours appears.
+  transcript, summaries and status. Nothing else of yours appears. When they can't see the machine it runs on, it
+  shows under **Shared with you** (last in the apps' list grouped by machine or node, and on the dashboard's overview),
+  with your name as the one who shared it; of the machine they see only its name.
 - **Chat**: they can also say things in it and answer its prompts. **Answering a permission prompt approves what your
   agent asked to do**, so give chat to someone you'd trust with that. Only you can give it, from the dashboard or the
   Fleetlayer app: an agent asked to (`fleetlayer session share --chat`) is refused. What they say starts with a line

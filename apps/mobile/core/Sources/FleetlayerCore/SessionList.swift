@@ -52,11 +52,17 @@ public func searched(_ sections: [SessionSection], for typed: String) -> [Sessio
     }
 }
 
+/// The heading of the sessions shared with the person on nodes they can't see.
+public let sharedWithYou = "Shared with you"
+
 /// The sessions arranged for the list. Groups come in name order, so the list keeps its shape as statuses change.
+/// Grouped by machine or node, the sessions on nodes the person can't see (shared with them: the node isn't listed, or
+/// is listed as `shared`) come last, under "Shared with you".
 public func arrange(
     _ sessions: [Session], nodes: [Node], grouping: Grouping, order: SessionOrder, view: FleetView? = nil
 ) -> [SessionSection] {
-    let machines = Dictionary(nodes.map { ($0.name, $0.machine ?? $0.name) }, uniquingKeysWith: { a, _ in a })
+    let readable = nodes.filter { $0.shared != true }
+    let machines = Dictionary(readable.map { ($0.name, $0.machine ?? $0.name) }, uniquingKeysWith: { a, _ in a })
     // Each session's time is read once, not at every comparison.
     let changed: [String: Date] =
         order == .recent
@@ -93,10 +99,15 @@ public func arrange(
         if !rest.isEmpty { out.append(SessionSection(title: groups.isEmpty ? nil : "Ungrouped", sessions: rest)) }
         return out
     }
-    let groups = Dictionary(grouping: sorted) { s in
+    let shared = sorted.filter { machines[$0.node] == nil }
+    let groups = Dictionary(grouping: sorted.filter { machines[$0.node] != nil }) { s in
         grouping == .node ? s.node : machines[s.node] ?? s.node
     }
-    return groups.keys.sorted { byName($0, $1) == .orderedAscending }.map { SessionSection(title: $0, sessions: groups[$0] ?? []) }
+    var out = groups.keys.sorted { byName($0, $1) == .orderedAscending }.map {
+        SessionSection(title: $0, sessions: groups[$0] ?? [])
+    }
+    if !shared.isEmpty { out.append(SessionSection(title: sharedWithYou, sessions: shared)) }
+    return out
 }
 
 /// The mark beside a session. The colours and the working mark's shape are the person's to set; these are the meanings.

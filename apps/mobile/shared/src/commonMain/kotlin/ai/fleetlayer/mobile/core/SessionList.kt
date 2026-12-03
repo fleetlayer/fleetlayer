@@ -66,7 +66,14 @@ fun searched(sections: List<SessionSection>, typed: String): List<SessionSection
     }
 }
 
-/** The sessions arranged for the list. Groups come in name order, so the list keeps its shape as statuses change. */
+/** The heading of the sessions shared with the person on nodes they can't see. */
+const val SHARED_WITH_YOU = "Shared with you"
+
+/**
+ * The sessions arranged for the list. Groups come in name order, so the list keeps its shape as statuses change.
+ * Grouped by machine or node, the sessions on nodes the person can't see (shared with them: the node isn't listed, or
+ * is listed as `shared`) come last, under "Shared with you".
+ */
 fun arrange(
     sessions: List<Session>,
     nodes: List<Node>,
@@ -75,7 +82,7 @@ fun arrange(
     view: FleetView? = null,
 ): List<SessionSection> {
     val machines = HashMap<String, String>()
-    for (node in nodes) if (node.name !in machines) machines[node.name] = node.machine ?: node.name
+    for (node in nodes) if (node.shared != true && node.name !in machines) machines[node.name] = node.machine ?: node.name
     // Each session's time is read once, not at every comparison.
     val changed = HashMap<String, Instant>()
     if (order == SessionOrder.RECENT) for (s in sessions) if (s.id !in changed) changed[s.id] = s.changedAt ?: Instant.DISTANT_PAST
@@ -114,8 +121,11 @@ fun arrange(
         if (rest.isNotEmpty()) out.add(SessionSection(title = if (groups.isEmpty()) null else "Ungrouped", sessions = rest))
         return out
     }
-    val grouped = sorted.groupBy { s -> if (grouping == Grouping.NODE) s.node else machines[s.node] ?: s.node }
-    return grouped.keys.sortedWith(::compareNames).map { SessionSection(title = it, sessions = grouped[it] ?: emptyList()) }
+    val (listed, shared) = sorted.partition { it.node in machines }
+    val grouped = listed.groupBy { s -> if (grouping == Grouping.NODE) s.node else machines[s.node] ?: s.node }
+    val out = grouped.keys.sortedWith(::compareNames).mapTo(mutableListOf()) { SessionSection(title = it, sessions = grouped[it] ?: emptyList()) }
+    if (shared.isNotEmpty()) out.add(SessionSection(title = SHARED_WITH_YOU, sessions = shared))
+    return out
 }
 
 /** The mark beside a session. The colours and the working mark's shape are the person's to set; these are the meanings. */

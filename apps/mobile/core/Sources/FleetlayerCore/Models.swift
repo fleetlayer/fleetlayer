@@ -403,15 +403,22 @@ public struct Node: Codable, Equatable, Sendable, Identifiable {
     public var user: String?
     public var version: String?
     public var online: Bool?
+    /// Listed only because a session on it is shared with this person, who may not see the node itself: its name is
+    /// all the fleet says of it. Its sessions show as shared with them, and it's no machine of theirs.
+    public var shared: Bool?
 
     public var id: String { name }
 
-    public init(name: String, machine: String? = nil, user: String? = nil, version: String? = nil, online: Bool? = nil) {
+    public init(
+        name: String, machine: String? = nil, user: String? = nil, version: String? = nil, online: Bool? = nil,
+        shared: Bool? = nil
+    ) {
         self.name = name
         self.machine = machine
         self.user = user
         self.version = version
         self.online = online
+        self.shared = shared
     }
 }
 

@@ -146,6 +146,21 @@ pub async fn of_target(app: &App, tenant: &str, target: &str) -> anyhow::Result<
     Ok(rows.iter().map(row).collect())
 }
 
+/// Who shared the session `<id>@<node>` with `who` (`person:<handle>`), as people know them: the sharer's handle, or
+/// for an agent's share its node's owner (a handle, or `team:<name>`). None when no live share reaches them (sc-9065:
+/// the fleet says it beside a session whose node they can't see).
+pub async fn shared_by(app: &App, tenant: &str, who: &str, node: &str, id: &str) -> Option<String> {
+    let shares = of_target(app, tenant, &format!("session:{id}@{node}")).await.ok()?;
+    let fleet = app.authz.fleet(&app.db).await.ok()?;
+    let t = fleet.tenant(tenant)?;
+    let scope = Scope::new(&fleet, t);
+    let s = shares.iter().find(|s| reaches(scope, s, who, VERB))?;
+    let name =
+        if crate::directory::is_agent_side(&s.by) { t.node_owner(&fleet, &s.by) } else { sharer_name(t, &s.by)? };
+    let name = name.strip_prefix("person:").unwrap_or(&name).to_string();
+    (!name.is_empty()).then_some(name)
+}
+
 /// The live shares to a person (their ID).
 pub async fn to_person(app: &App, tenant: &str, person: &str) -> anyhow::Result<Vec<Share>> {
     let rows = sqlx::query(concat!(
@@ -2582,6 +2597,37 @@ mod tests {
         assert!(crate::authz::may_see_session(app, "default", "-@dmac", "review@laptop", "s1").await);
         assert!(!crate::authz::may_see_session(app, "default", "-@dmac", "other@laptop", "s2").await);
         assert!(!crate::authz::may_see_session(app, "default", "-@lmac", "review@laptop", "s1").await);
+    }
+
+    /// A shared session on a node the person can't see (sc-9065): listed with its node and who shared it, and the node
+    /// by its name alone, marked shared. Nothing else about the node is told; the owner's own fleet is as before, and
+    /// someone it isn't shared with gets neither.
+    #[tokio::test]
+    async fn a_shared_session_s_hidden_node_shows_by_its_name_only() {
+        let p = plane().await;
+        let app = &p.app;
+        done(share_session(&p, "dana", false, false).await.unwrap());
+        assert!(!crate::authz::may_read(app, "default", "person:dana", "-@laptop").await, "the node stays private");
+        let f = crate::devices::fleet_as(app, "person:dana", None).await.unwrap();
+        let sessions = f["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 1, "{f}");
+        assert_eq!((sessions[0]["node"].as_str(), sessions[0]["sharedBy"].as_str()), (Some("laptop"), Some("sam")));
+        let laptop: Vec<&Value> = f["nodes"].as_array().unwrap().iter().filter(|n| n["name"] == "laptop").collect();
+        assert_eq!(laptop, [&json!({"name": "laptop", "shared": true})], "its name and nothing else: {f}");
+        assert!(f["nodes"].as_array().unwrap().iter().all(|n| n["name"] == "laptop" || n["shared"].is_null()), "{f}");
+        // The owner sees the node as ever, and the session with no sharer.
+        let sam = crate::devices::fleet_as(app, "person:sam", None).await.unwrap();
+        let node = sam["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "laptop").cloned().unwrap();
+        assert!(node["shared"].is_null() && node["createdAt"].is_number(), "{node}");
+        assert!(sam["sessions"].as_array().unwrap().iter().all(|s| s["sharedBy"].is_null()), "{sam}");
+        // Someone it isn't shared with: neither the session nor the node.
+        let lee = crate::devices::fleet_as(app, "person:lee", None).await.unwrap();
+        assert!(lee["nodes"].as_array().unwrap().iter().all(|n| n["name"] != "laptop"), "{lee}");
+        // A team share names its sharer too.
+        people::team_member(&app.db, "default", "qa", "lee", true, false, "admin").await.unwrap();
+        done(share_session(&p, "team:qa", false, false).await.unwrap());
+        let lee = crate::devices::fleet_as(app, "person:lee", None).await.unwrap();
+        assert_eq!(lee["sessions"][0]["sharedBy"], "sam", "{lee}");
     }
 
     /// From a session (`fleetlayer session share|shares|unshare`): an agent shares its person's session, lists and

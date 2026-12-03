@@ -27,6 +27,9 @@ pub struct Node {
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
     pub online: bool,
+    /// Listed only because a session on it is shared with the viewer, who may not see the node itself: its name is all
+    /// the control plane says of it (sc-9065). [`Snapshot::from_parts`] leaves these out of `nodes`.
+    pub shared: bool,
     #[serde(skip)]
     pub status: Option<NodeStatus>,
 }
@@ -106,6 +109,8 @@ pub struct Session {
     pub usage_tier: Option<u8>,
     /// Paused for usage: `{since, until, why}`.
     pub paused_for_usage: Option<Value>,
+    /// Who shared it with the viewer, when they see it only through a share (its node isn't theirs to see).
+    pub shared_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -156,6 +161,11 @@ impl Session {
             Some("switch") => format!("switched to {} for {who}", self.harness()),
             _ => format!("started by {who}"),
         })
+    }
+
+    /// `shared by dana`, when it was shared with the viewer.
+    pub fn share_line(&self) -> Option<String> {
+        self.shared_by.as_ref().map(|by| format!("shared by {by}"))
     }
 
     pub fn harness(&self) -> &str {
@@ -370,6 +380,12 @@ impl Snapshot {
         self.sessions.iter().filter(|s| s.is_live())
     }
 
+    /// The live sessions on nodes the viewer can't see: shared with them (sc-9065). Whatever the control plane says of
+    /// those nodes, they're in no machine.
+    pub fn shared_sessions(&self) -> Vec<&Session> {
+        self.live_sessions().filter(|x| !self.nodes.iter().any(|n| n.name == x.node)).collect()
+    }
+
     pub fn sessions_on(&self, node: &str) -> Vec<&Session> {
         self.live_sessions().filter(|s| s.node == node).collect()
     }
@@ -572,6 +588,8 @@ impl Snapshot {
         }
         let e = &mut s.errors;
         s.nodes = take(e, "fleet", &fleet, "nodes");
+        // A shared session's node is no machine of theirs: its sessions show as shared, not under it.
+        s.nodes.retain(|n: &Node| !n.shared);
         s.sessions = take(e, "fleet", &fleet, "sessions");
         s.events = take(e, "events", &events, "events");
         s.approvals = take(e, "approvals", &approvals, "approvals");
@@ -770,6 +788,30 @@ mod tests {
             Ok(json!({"tools": []})),
         );
         assert_eq!(s.errors.get("fleet").map(String::as_str), Some("a read or admin token is needed"));
+    }
+
+    #[test]
+    fn a_shared_session_on_a_hidden_node_is_shared_not_a_machine() {
+        let s = Snapshot::from_parts(
+            Ok(json!({"nodes": [{"name": "laptop", "machine": "laptop", "online": true},
+                                {"name": "dana-mac", "shared": true}], "sessions": [
+                {"sessionId": "s1", "node": "laptop", "meta": {"tab": "api", "status": "working"}},
+                {"sessionId": "s2", "node": "dana-mac", "meta": {"tab": "review", "status": "idle"}, "sharedBy": "dana"}]})),
+            Ok(json!({"events": []})),
+            Ok(json!({"approvals": []})),
+            Ok(json!({"roles": [], "windows": []})),
+            Ok(json!({"readings": []})),
+            Ok(json!({"tools": []})),
+        );
+        assert_eq!(s.nodes.len(), 1, "no machine for a shared node");
+        assert_eq!(s.machines().len(), 1);
+        let shared = s.shared_sessions();
+        assert_eq!(shared.len(), 1);
+        assert_eq!(
+            (shared[0].address(), shared[0].share_line()),
+            ("review@dana-mac".into(), Some("shared by dana".into()))
+        );
+        assert!(s.sessions_on("laptop").iter().all(|x| x.shared_by.is_none()));
     }
 
     #[test]

@@ -201,7 +201,9 @@ figures from an earlier month, and marks a figure not read for twice its interva
   `/v1/events` as them, with the delegate token): two people signed in at once each see their own. Events on other
   channels (alerts, CI, `access`) show to admins, and to anyone else only where a rule lets them `subscribe` to the
   channel. People read what they own by default, admins included, so give each node an owner or share it with a rule
-  (below). With a `read` token, or for the login key's holder, everyone sees the whole fleet.
+  (below). With a `read` token, or for the login key's holder, everyone sees the whole fleet. A session shared with
+  them on a machine they can't see shows on the overview under **Shared with you**, with who shared it, and never as
+  a machine.
 - **Search** on the Sessions page looks through what every session said (its transcripts), as the signed-in person:
   only the nodes and sessions they may read, best matches first, each with the command that reads it from there, and
   the nodes it couldn't search. It's a form, so the text never goes in an address or an access log. It needs the

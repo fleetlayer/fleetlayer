@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A session shared with you shows even when its machine is private** (sc-9065). `GET /v1/fleet` lists it with
+  `sharedBy` (who shared it), and its node by name only (`{name, shared: true}`): nothing else about the node. The
+  dashboard shows it under **Shared with you** on the overview, with "shared by" on the sessions and session pages,
+  and never as a machine; the iPhone and Android apps list it last under **Shared with you** when grouped by machine
+  or node.
 - **Sealing keys anchored at the sign-in service** (sc-9054, item 5). A node enrolled for workload identity signs its
   X25519 and post-quantum keys with its passkey-confirmed workload key and leaves the binding at the sign-in service
   (`POST /workload/node_keys`, daily and at start). A source with an identity issuer checks a node's keys once against

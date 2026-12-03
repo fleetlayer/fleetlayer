@@ -33,7 +33,9 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun MachinesScreen() {
     val model = LocalModel.current
-    val machines = model.fleet.nodes.groupBy { it.machine ?: it.name }
+    // A node listed only for a session shared with them is no machine of theirs.
+    val mine = model.fleet.nodes.filter { it.shared != true }
+    val machines = mine.groupBy { it.machine ?: it.name }
     val compact = model.settings.size == RowSize.COMPACT
     Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
         TopTitle("Machines")
@@ -67,7 +69,7 @@ fun MachinesScreen() {
                     }
                 }
             }
-            if (model.fleet.nodes.isEmpty()) Unavailable("No machines", Symbols.machines)
+            if (mine.isEmpty()) Unavailable("No machines", Symbols.machines)
         }
     }
 }

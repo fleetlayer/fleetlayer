@@ -99,6 +99,8 @@ impl Demo {
             node("build", "build-server", "ci", true, 3_000),
             node("edge", "vps", "fleet", true, 5_000),
             node("old-mini", "old-mini", "alex", false, 3 * day),
+            // A teammate's node: only its name, because a session on it is shared with the viewer.
+            {"name": "dana-mac", "shared": true},
         ]);
 
         let session = |id: &str, node: &str, tab: &str, harness: &str, status: &str, ago: i64, sentence: &str| {
@@ -233,6 +235,18 @@ impl Demo {
         blocked["meta"]["prompt"] = json!({"id": "p1", "kind": "permission", "at": iso(now - 7 * min), "source": "hook",
             "tool": {"name": "Bash", "input": {"command": "bin/migrate --env staging"}}});
         sessions.insert(2, blocked);
+        // Shared with the viewer by a teammate, on a node they can't see.
+        let mut shared = session(
+            "6d2b",
+            "dana-mac",
+            "checkout-review",
+            "claude",
+            "working",
+            6 * min,
+            "Reviewing the checkout redesign against the accessibility checklist; 9 of 14 items checked.",
+        );
+        shared["sharedBy"] = json!("dana");
+        sessions.push(shared);
         let fleet = json!({"nodes": nodes, "sessions": sessions});
 
         let ev = |id: i64,
@@ -657,6 +671,7 @@ mod tests {
         assert!(s.nodes.iter().filter(|n| n.online).all(|n| n.status.is_some()));
         assert_eq!(s.pending_approvals().len(), 1);
         assert!(s.live_sessions().any(|x| x.status() == "blocked"));
+        assert_eq!(s.shared_sessions().len(), 1, "a session shared by a teammate");
     }
 
     /// `demo --frozen` pins the clock: at one moment every page renders the same, run after run, so screenshots of
@@ -699,6 +714,19 @@ mod tests {
             "{o}"
         );
         assert!(o.contains(">tier 2</span>"), "{o}");
+    }
+
+    /// A session shared by a teammate shows on the overview and the sessions page with who shared it, in no machine.
+    #[test]
+    fn a_shared_session_shows_who_shared_it() {
+        let s = super::Demo::new().snapshot();
+        let c =
+            crate::views::Ctx { can_act: true, csrf: "t", now: super::now_ms(), stepup: &|_: &str| None, here: "/" };
+        let o = crate::views::overview(&s, &c);
+        assert!(o.contains(">Shared with you <span") && o.contains("shared by dana"), "{o}");
+        assert!(o.contains(r#"href="/sessions/dana-mac/6d2b""#), "{o}");
+        assert!(crate::views::sessions(&s, &c, None).contains("shared by dana"));
+        assert!(!crate::views::machines(&s, &c).contains("dana-mac"), "not a machine");
     }
 
     #[test]

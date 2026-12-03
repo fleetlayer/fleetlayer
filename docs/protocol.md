@@ -624,6 +624,8 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
 - `GET /v1/me` → `{person: {id, handle}, tenant, device: {id, label}}`.
 - `GET /v1/fleet` → the fleet as that person may read it: nodes and sessions the policy's `read` allows them, a
   session's parent and the other end of a handoff only when they may read those too, and on each session their `mark: {unread, muted}`.
+  A session they read on a node they may not (shared with them) carries `sharedBy` (the sharer's handle), and its node
+  is listed as `{name, shared: true}` with nothing else about it.
   The answer carries an `etag` naming what it shows (the same while nothing in it changed; a node's `lastSeenAt`
   doesn't count). `?unless=<etag>&wait=<seconds>` (at most 60) holds the request until the person's fleet differs
   from the one that etag named and answers with the new one, or with `{unchanged: true, etag}` when the wait ends:
