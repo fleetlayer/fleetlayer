@@ -1,0 +1,5 @@
+Hello {{ name or handle }},
+
+A passkey was removed from your account {{ when }}{% if device %} on {{ device }}{% endif %}{% if ip %}, from {{ ip }}{% endif %}. It can't sign in as you any more.
+
+If that wasn't you, sign in at {{ manage_url }}, check your passkeys, and sign out everywhere.

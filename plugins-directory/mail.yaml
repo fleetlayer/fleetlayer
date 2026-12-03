@@ -1,0 +1,39 @@
+name: mail
+summary: Emails people when their sign-in or access changes (a new approving device, a new sign-in, a passkey), via SMTP or Postmark.
+kind: plugin
+roles: []
+ships_with_fleetlayer: true
+status: beta
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/mail
+install: bundled
+command: fleetlayer-mail
+platforms: [linux, macos]
+min_fleetlayer: 0.4.27
+protocol: 1
+grants: [event.subscribe, event.subscribe.security, event.publish]
+config: |
+  plugins:
+    - name: mail
+      command: fleetlayer-mail
+      grants: [event.subscribe, event.subscribe.security, event.publish]
+      config:
+        from: "Fleetlayer <you@gmail.com>"
+        provider: smtp                 # or postmark: { token_file: ... }
+        smtp: { host: smtp.gmail.com, port: 587, username: you@gmail.com, password_file: ~/.config/fleetlayer/mail-password }
+        manage_url: https://signin.example.com/
+  # and in the access policy:
+  # allow: [{ who: plugin:mail@<node>, can: subscribe, to: channel:security }]
+security: >-
+  Runs on a node of its own Unix user: it holds the provider's password or token (read from a file only that user may
+  read) and hears people's addresses. Only a plugin a policy rule names exactly may subscribe to the security channel.
+  Emails carry no token, code or one-click action; their only link is the sign-in service's own page. The outbox is
+  private (0600 in 0700), each email is deleted once sent, and only its event, kind and outcome are kept; no address or
+  body is logged.
+docs: plugins/mail
+description: |
+  Turns the control plane's security events into short emails to the person's verified address: a new approving
+  device, a sign-in from a device or network not seen for them before, a passkey added or removed, an approving device
+  removed, a sign-out everywhere. Sends through SMTP (Gmail with an app password, any relay) or Postmark, retries for a
+  day, and reports an email stuck for 15 minutes as the node's problem. Deployers can replace the words per kind.

@@ -69,6 +69,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Network access per role, with approvals for new hosts (Linux)](guides/egress.md)
 - [An admin role that's off until you start a timed window](guides/admin-window.md)
 - [One passkey sign-in for your services, with single sign-on and teams](guides/sign-in.md)
+- [Emails when an account changes: a new approving device, a sign-in from somewhere new, a passkey added](guides/security-email.md)
 
 ## Running it
 

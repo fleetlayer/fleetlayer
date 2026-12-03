@@ -1,0 +1,7 @@
+Hello {{ name or handle }},
+
+You signed in {{ when }}{% if device %} on {{ device }}{% endif %}{% if ip %}, from {{ ip }}{% endif %}{% if client %}, to {{ client }}{% endif %}. We tell you when a sign-in comes from a device or network we haven't seen for you before.
+
+If it was you, there's nothing to do.
+
+If it wasn't, sign in at {{ manage_url }}, sign out everywhere, and remove any passkey you don't recognise.

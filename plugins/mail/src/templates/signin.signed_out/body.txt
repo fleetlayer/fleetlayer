@@ -1,0 +1,7 @@
+Hello {{ name or handle }},
+
+Every browser signed in as you was signed out {{ when }}{% if device %}, from {{ device }}{% endif %}{% if ip %} at {{ ip }}{% endif %}.
+
+If you did this, there's nothing to do.
+
+If you didn't, someone else may have your passkey or a signed-in browser: sign in at {{ manage_url }} and check your passkeys and approving devices.

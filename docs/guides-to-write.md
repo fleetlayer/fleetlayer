@@ -2030,3 +2030,10 @@ managers, machines that sleep.
   session manager, so a session an ACP plugin runs had no name and `fleetlayer transcript <tab>` couldn't find it; and an
   ended session resumed under its old ID stayed marked ended until a session manager listed it. A harness plugin that
   says `running: true` now names and revives it. Where it lives: `crates/fleetlayer-node/src/sessions.rs`.
+- **Security email needs a sender nobody else can read, and events that carry the address.** The control plane holds
+  no mail credentials, so the provider's password lives with a mail plugin on a node of its own Unix user, and the
+  control plane puts each person's verified address in the event (the `security` channel, subscribable only by a
+  plugin a rule names). Gmail takes an app password (Security, 2-Step Verification, App passwords), never the
+  account's own; Postmark needs DKIM and Return-Path records for the sending domain. A sign-in email for every sign-in
+  is noise: mail only a new device or network, and remember the first one without mailing. Where it lives:
+  `docs/guides/security-email.md`, `docs/plugins/mail.md`, `plugins/mail/`.

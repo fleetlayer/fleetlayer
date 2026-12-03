@@ -1,0 +1,9 @@
+Hello {{ name or handle }},
+
+A new device can now approve requests as you: {{ device }}{% if node %} (on {{ node }}){% endif %}, from {{ when }}.
+
+Its signing key's fingerprint is {{ signFingerprint }}.
+
+If you added it, there's nothing to do.
+
+If you didn't, remove it now: sign in at {{ manage_url }} and remove it under your approving devices, then sign out everywhere. Until it's removed it can approve what your agents ask for.

@@ -30,6 +30,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Security emails** (sc-8997): the new mail plugin, `fleetlayer-mail`, emails people from the `security` channel
+  when a new approving device is added or removed, they sign in from a device or network not seen for them before, a
+  passkey is added or removed, or they're signed out everywhere. It sends through SMTP (Gmail with an app password, any
+  relay) or Postmark, keeps each email in a private outbox until the provider takes it (retrying for a day), keeps no
+  address or body once sent, and reports an email stuck for 15 minutes on the node's health. Each email's only link is
+  the sign-in service's own page. Words per kind can be replaced from `templates_dir`. [Mail](plugins/mail.md),
+  [Security emails](guides/security-email.md).
 - **The control plane's image sets `MALLOC_ARENA_MAX=2`**: with glibc's arena per thread, its resident size climbed
   about 1.5 MiB a minute under many short-lived connections; with two it stays nearly flat. Running it outside the
   image on Linux, set it in the service's environment too.

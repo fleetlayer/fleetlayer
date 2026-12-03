@@ -1,0 +1,5 @@
+Hello {{ name or handle }},
+
+The approving device {{ device }}{% if node %} (on {{ node }}){% endif %} was removed {{ when }}, by {{ by }}. It can't approve anything as you any more.
+
+If that wasn't you or someone you asked, sign in at {{ manage_url }}, check your devices and passkeys, and sign out everywhere.
