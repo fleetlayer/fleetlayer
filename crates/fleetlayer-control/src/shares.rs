@@ -641,6 +641,12 @@ pub const CHAT_AGENTS: &str = "chat shares are for people only: a chat share let
                                approve its prompts, so it never reaches agents. Share with agents at the read level, \
                                or chat without agents";
 
+/// A chat share without the person's passkey in the last ten minutes (`people::passkey_fresh`, the same proof the
+/// people and team changes need): the refusal, and what to do about it.
+pub const CHAT_PASSKEY: &str = "A chat share lets them approve prompts as you, so it needs your passkey first: sign in \
+                                again with your passkey (the dashboard asks for it when you choose Chat), then share \
+                                within ten minutes";
+
 /// `by` (a person's ID, or an agent) shares the session `target` (`session:<id>@<node>`, or `<tab or ID>@<node>`) with
 /// a person or a team (`with`: a handle or `team:<name>`), to read or, with `chat`, also to say things in it and answer
 /// its prompts; `agents` (read only) reaches the grantee's agents too. Decided and audited as `by`'s `share` on the
@@ -1684,7 +1690,7 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json
         Some(target) => (target.as_str(), b.to.as_str()),
         None => (b.to.as_str(), b.with.as_deref().unwrap_or_default()),
     };
-    let (tenant, _who, person) = acting(&app, &headers, "shares", page, !page.starts_with("page:")).await?;
+    let (tenant, who, person) = acting(&app, &headers, "shares", page, !page.starts_with("page:")).await?;
     let until = parse_until(b.until.as_deref()).map_err(status)?;
     if !page.starts_with("page:") {
         let chat = match b.verb.as_deref().unwrap_or(VERB) {
@@ -1692,6 +1698,21 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json
             CHAT => true,
             other => return Err((StatusCode::BAD_REQUEST, format!("verb {other}: read or chat"))),
         };
+        // Chat lets them approve prompts as this person: their passkey first, from a device or the dashboard alike,
+        // exactly as a change to people needs it (the sign-in service reports each passkey use).
+        if chat && !crate::people::passkey_fresh(&app.db, &person).await.map_err(internal)? {
+            let entry = crate::audit::Entry {
+                decision: "denied".into(),
+                subject: who.clone(),
+                verb: "share".into(),
+                target: page.to_string(),
+                reason: "a chat share without a recent passkey".into(),
+            };
+            if let Err(e) = app.audit.record(&app.db, &tenant, entry).await {
+                tracing::error!("a refused chat share's audit entry couldn't be written: {e}");
+            }
+            return Err((StatusCode::FORBIDDEN, CHAT_PASSKEY.into()));
+        }
         let created = create_session(&app, &tenant, &person, with, page, chat, b.agents, until, b.why.as_deref());
         return match created.await.map_err(status)? {
             Shared::Done(s) => {
@@ -2883,6 +2904,7 @@ mod tests {
         let e = post(State(app.clone()), headers(&speak), Json(body())).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
         assert!(!may(&app, "person:dana", "attach", "review@laptop").await);
+        people::passkey_used(&app.db, &p.sam).await.unwrap();
         let made = post(State(app.clone()), headers(&delegate), Json(body())).await.unwrap();
         assert_eq!(made.0["share"]["level"], "chat", "{}", made.0);
         assert!(may(&app, "person:dana", "answer", "review@laptop").await);
@@ -2891,6 +2913,56 @@ mod tests {
         crate::authz::store(&app.db, "default", held).await.unwrap();
         assert!(!may(&app, "person:dana", "answer", "review@laptop").await);
         assert!(may(&app, "person:dana", "read", "review@laptop").await);
+    }
+
+    /// A chat share lets them approve prompts as the sharer, so it needs the sharer's passkey from the last ten
+    /// minutes (as a change to people does), from a device or the dashboard; a read share never does.
+    #[tokio::test]
+    async fn a_chat_share_needs_a_recent_passkey() {
+        let p = plane().await;
+        let app = Arc::new(p.app);
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        let delegate = crate::db::add_token(&app.db, "default", "dashboard", "delegate").await.unwrap();
+        let headers = || {
+            let mut h = HeaderMap::new();
+            h.insert("authorization", format!("Bearer {delegate}").parse().unwrap());
+            h.insert(crate::api::PERSON_HEADER, p.sam.parse().unwrap());
+            h
+        };
+        let body = |verb: &str, to: &str| PostShare {
+            target: Some("review@laptop".into()),
+            verb: Some(verb.into()),
+            agents: false,
+            to: to.into(),
+            with: None,
+            until: None,
+            why: None,
+            chat: false,
+            session: None,
+            edit: false,
+            title: None,
+        };
+        let e = post(State(app.clone()), headers(), Json(body("chat", "dana"))).await.unwrap_err();
+        assert_eq!((e.0, e.1.as_str()), (StatusCode::FORBIDDEN, CHAT_PASSKEY));
+        assert!(e.1.starts_with("A chat share lets them approve prompts as you, so it needs your passkey first"));
+        assert!(!may(&app, "person:dana", "attach", "review@laptop").await);
+        // A read share never needs it.
+        let made = post(State(app.clone()), headers(), Json(body("read", "lee"))).await.unwrap();
+        assert_eq!(made.0["share"]["level"], "read");
+        // A stale passkey is refused; a fresh one lets it through.
+        people::passkey_used(&app.db, &p.sam).await.unwrap();
+        sqlx::query("UPDATE passkey_uses SET at = ? WHERE person = ?")
+            .bind(now_ms() - people::PASSKEY_FRESH_MS - 60_000)
+            .bind(&p.sam)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        let e = post(State(app.clone()), headers(), Json(body("chat", "dana"))).await.unwrap_err();
+        assert_eq!(e.1, CHAT_PASSKEY, "stale");
+        people::passkey_used(&app.db, &p.sam).await.unwrap();
+        let made = post(State(app.clone()), headers(), Json(body("chat", "dana"))).await.unwrap();
+        assert_eq!(made.0["share"]["level"], "chat", "{}", made.0);
+        assert!(may(&app, "person:dana", "attach", "review@laptop").await);
     }
 
     /// A team's shares end when the team is removed: one made again under the same name inherits none.

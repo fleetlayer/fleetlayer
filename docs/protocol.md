@@ -675,7 +675,11 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   (kept by the running session's ID), `to` a handle or `team:<name>`, `verb` `read` (default) or `chat` (also saying
   things in it and answering its prompts, which approves what they ask, permission prompts included; only a person
   makes one, never `link/share`) and `agents`
-  (read only: the grantee's agents too; refused with `chat`). `GET /v1/shares?target=…` lists a session's shares, and
+  (read only: the grantee's agents too; refused with `chat`). A `chat` share needs the person's passkey from the
+  last ten minutes (as `POST /v1/people/<action>` does, reported by the sign-in service's `POST /v1/signin/passkey`):
+  without it, 403 "A chat share lets them approve prompts as you, so it needs your passkey first: sign in again with
+  your passkey …", and the client signs them in again with their passkey (the dashboard sends them to the sign-in
+  service with `max_age=0`), then retries. `GET /v1/shares?target=…` lists a session's shares, and
   `?with=me` includes the sessions shared with them and their teams. A session share also shows `session` (its
   `<tab>@<node>` now), `level` and `agents`, and `with: {team}` for a team. `GET /v1/shares/people?to=session:<id>@<node>`
   (or `<tab>@<node>`) → `{people, teams}`: whom they may share it with (the tenant's people who sign in, but them, and

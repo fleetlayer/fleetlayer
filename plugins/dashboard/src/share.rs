@@ -250,7 +250,7 @@ pub fn pane(node: &str, id: &str, s: &Sharing, csrf: &str, now: i64) -> String {
 <label class="field"><span class="label">With</span>{picker}</label>
 <fieldset class="choices"><legend class="label">They may</legend>
 <label class="choice"><input type="radio" name="verb" value="read" checked><span><span class="choice-title">Read</span><span class="sub">See it in their sessions and read its transcript.</span></span></label>
-<label class="choice"><input type="radio" name="verb" value="chat"><span><span class="choice-title">Chat</span><span class="sub">Chat lets them talk to this session and approve its prompts, as if they were you.</span></span></label>
+<label class="choice"><input type="radio" name="verb" value="chat"><span><span class="choice-title">Chat</span><span class="sub">Chat lets them talk to this session and approve its prompts, as if they were you. It asks for your passkey first.</span></span></label>
 </fieldset>
 <label class="choice choice-agents"><input type="checkbox" name="agents" value="1"><span><span class="choice-title">Also their agents</span><span class="sub">Their agents can read the transcript too. With Read only.</span></span></label>
 <div class="form-fields"><label class="field"><span class="label">For</span><select class="input" name="for"><option value="hour">An hour</option><option value="day" selected>A day</option><option value="week">A week</option><option value="stopped">Until you stop it</option></select></label>

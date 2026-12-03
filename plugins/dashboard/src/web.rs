@@ -929,6 +929,18 @@ async fn session_share(
         Ok(p) => p,
         Err(r) => return r,
     };
+    // Chat lets them approve prompts as this person: their passkey again first, unless they used it in the last few
+    // minutes, as for a change to people. They come back to the session's page and share again. (The control plane
+    // checks it too, and refuses a chat share without it.)
+    if f.verb == "chat" && !v.fresh(crate::admin::FRESH_SECS) && app.auth.oidc.is_some() {
+        let next = format!(
+            "/sessions/{}/{}?share=1&msg={}",
+            enc(&node),
+            enc(&id),
+            enc("Signed in again with your passkey. Now choose Chat and share it.")
+        );
+        return Redirect::to(&format!("/_/login/start?fresh=1&next={}", enc(&next))).into_response();
+    }
     let body = match crate::share::body(&node, &id, &f, views::now_ms()) {
         Ok(b) => b,
         Err(e) => return back_to_session(&node, &id, Err(e)),
@@ -1760,7 +1772,7 @@ mod tests {
 
         // A refusal is shown as the control plane words it, the pane open.
         let r =
-            post_form(&app, "/_/sessions/laptop/s1/share", &sam, format!("csrf={csrf}&to=nobody&verb=chat&for=hour"))
+            post_form(&app, "/_/sessions/laptop/s1/share", &sam, format!("csrf={csrf}&to=nobody&verb=read&for=hour"))
                 .await;
         let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
         assert!(to.contains("&err="), "{to}");
@@ -1791,6 +1803,37 @@ mod tests {
             .await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         assert_eq!(seen.lock().unwrap().len(), before);
+    }
+
+    /// A chat share goes by the sign-in service for the passkey first, as a change to people does, and nothing reaches
+    /// the control plane until then; with a fresh passkey it's made as the person. A read share never asks.
+    #[tokio::test]
+    async fn a_chat_share_asks_for_the_passkey_first() {
+        let (app, sam, csrf, seen) = signed_in_person("delegate").await;
+        let r = post_form(&app, "/_/sessions/laptop/s1/share", &sam, format!("csrf={csrf}&to=kim&verb=chat&for=hour"))
+            .await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(to.starts_with("/_/login/start?fresh=1&next=%2Fsessions%2Flaptop%2Fs1%3Fshare%3D1%26msg%3D"), "{to}");
+        assert!(!seen.lock().unwrap().iter().any(|(w, _)| w.starts_with("share {")), "nothing shared yet");
+        let person =
+            fleetlayer_oidc::Person { sub: "p_sam".into(), tenant: "home".into(), handle: None, name: None, sid: None };
+        let sid = app.auth.start_at(Some(person), Some(jiff::Timestamp::now().as_second())).await;
+        let fresh = format!("{}={sid}", auth::COOKIE);
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, fresh.parse().unwrap());
+        let fresh_csrf = app.auth.viewer(&h).await.unwrap().csrf;
+        let r = post_form(
+            &app,
+            "/_/sessions/laptop/s1/share",
+            &fresh,
+            format!("csrf={fresh_csrf}&to=kim&verb=chat&for=hour"),
+        )
+        .await;
+        let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(to.contains("msg=Shared+with+kim+to+chat."), "{to}");
+        let posted = seen.lock().unwrap().iter().find(|(w, _)| w.starts_with("share {")).cloned().unwrap();
+        assert!(posted.0.contains(r#""verb":"chat""#) && posted.1.as_deref() == Some("p_sam"), "{posted:?}");
     }
 
     /// Someone who may not share a session (the control plane says may_share false) sees no Share button.

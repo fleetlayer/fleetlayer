@@ -223,7 +223,8 @@ figures from an earlier month, and marks a figure not read for twice its interva
   session shared with them, and never for the login key's holder. Every share and every stop goes through the
   control plane as the person (`POST /v1/shares` and `POST /v1/shares/<id>/end` with the delegate token and their
   `Fleetlayer-Person`), which decides it, records it as theirs and tells whom it's shared with; a refusal shows on the
-  page as the control plane words it. It's a plain form with the dashboard's form token, so it works without
+  page as the control plane words it. Choosing Chat asks for the passkey again first (unless used in the last ten
+  minutes), as a change to people does, and the control plane refuses a chat share without it. It's a plain form with the dashboard's form token, so it works without
   JavaScript.
 - A node's **shared tools** show only to those who see the node. **Pending requests, role windows and approver keys**
   are read as the signed-in person: the tenant's admins see them all and decide them; anyone else sees their own
