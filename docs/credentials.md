@@ -237,8 +237,10 @@ anything, since the outer layer still needs the node's own X25519 key.
   A node that answers wrongly gets nothing, and its source's heartbeat says so.
 - **A key can't be stripped.** Once a source has pinned a node's post-quantum key, a fleet listing without it counts
   as a changed key and is refused.
-- **Older nodes:** for six hours after a node first runs with post-quantum keys, it still seals to and opens from
-  nodes without them (a fleet upgrading together), failing the heartbeat for each one. After that it refuses.
+- **Older nodes:** for six hours after an existing node first runs with post-quantum keys, it still seals to and opens
+  from nodes without them (a fleet upgrading together), failing the heartbeat for each one. After that it refuses: a
+  linked node on an older version fails the heartbeat until it's upgraded, while one that's away (a laptop asleep) is
+  tried again quietly and gets its secrets once it's back on a current version. A node set up new has no such window.
 - **What came before stays as it was.** Copies sealed before this, with the X25519 layer alone, open if X25519 falls.
   Rotate the long-lived secrets that crossed before (Claude setup tokens, Codex tokens, 1Password items, cookies).
 

@@ -63,6 +63,8 @@ impl Pin {
 pub struct Offered {
     pub x25519: String,
     pub pq: Option<String>,
+    /// Linked to the control plane now.
+    pub online: bool,
 }
 
 /// How to seal to a target.
@@ -117,6 +119,11 @@ pub fn decide(
     match &pin.pq {
         Some(pq) => Ok(Plan::Nested { x25519: pin.x25519.clone(), pq: pq.clone(), proven: pin.proven.is_some() }),
         None if grace => Ok(Plan::Classical { x25519: pin.x25519 }),
+        // Asleep or away on an older version: nothing a person can do until it's back, so it's tried again quietly.
+        None if !offered.online => Err(format!(
+            "node {target} is not linked now and has no post-quantum key yet: tried again until it's back on a current \
+             version"
+        )),
         None => Err(format!(
             "node {target} has no post-quantum key: upgrade it (secrets go only to nodes with one, after the first {} \
              hours)",
@@ -358,18 +365,20 @@ mod tests {
         let f = std::path::Path::new("/known-keys.json");
         let mut pins = HashMap::from([("t".to_string(), Value::String(xr.clone()))]);
         // An old pin (a string) still holds its X25519 key.
-        let classical = Offered { x25519: xr.clone(), pq: None };
+        let classical = Offered { x25519: xr.clone(), pq: None, online: true };
         assert_eq!(decide(&mut pins, f, "t", &classical, true, 1).unwrap(), Plan::Classical { x25519: xr.clone() });
         assert!(decide(&mut pins, f, "t", &classical, false, 1).unwrap_err().contains("no post-quantum key"));
-        let both = Offered { x25519: xr.clone(), pq: Some(qr.clone()) };
+        let away = Offered { online: false, ..classical.clone() };
+        assert!(decide(&mut pins, f, "t", &away, false, 1).unwrap_err().contains("not linked now"));
+        let both = Offered { x25519: xr.clone(), pq: Some(qr.clone()), online: true };
         let plan = decide(&mut pins, f, "t", &both, false, 5).unwrap();
         assert_eq!(plan, Plan::Nested { x25519: xr.clone(), pq: qr.clone(), proven: false });
         assert_eq!(Pin::from_value(&pins["t"]).unwrap().pq_seen, Some(5));
         // Stripped or swapped: refused, even within the grace.
         assert!(decide(&mut pins, f, "t", &classical, true, 6).unwrap_err().contains("missing"));
-        let swapped = Offered { x25519: xr.clone(), pq: Some(qr2.clone()) };
+        let swapped = Offered { x25519: xr.clone(), pq: Some(qr2.clone()), online: true };
         assert!(decide(&mut pins, f, "t", &swapped, true, 6).unwrap_err().contains("post-quantum key changed"));
-        let other_x = Offered { x25519: "age1other".into(), pq: Some(qr.clone()) };
+        let other_x = Offered { x25519: "age1other".into(), pq: Some(qr.clone()), online: true };
         assert!(decide(&mut pins, f, "t", &other_x, true, 6).unwrap_err().contains("key changed"));
         mark_proven(&mut pins, "t", &qr2, 7);
         assert_eq!(Pin::from_value(&pins["t"]).unwrap().proven, None, "only the pinned key");

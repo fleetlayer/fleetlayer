@@ -65,6 +65,9 @@ impl Got {
         let Some(e) = error.filter(|_| !ok) else { return Got::Applied };
         if e.contains("is offline") {
             Got::Offline
+        } else if e.contains("is not linked now and has no post-quantum key") {
+            // Away on an older version: retried, not a person's to fix while it's away.
+            Got::Failed(e.into())
         } else if e.contains("key changed") || e.contains("post-quantum") {
             Got::KeyChanged(e.into())
         } else if e.contains("waiting for the person to approve request") {
@@ -298,6 +301,7 @@ async fn offered_keys(peer: &fleetlayer_plugin::Peer) -> Result<HashMap<String, 
                 crate::pq::Offered {
                     x25519: n["publicKey"].as_str()?.to_string(),
                     pq: n["pqPublicKey"].as_str().map(str::to_string),
+                    online: n["online"].as_bool().unwrap_or(false),
                 },
             ))
         })
@@ -713,6 +717,10 @@ mod tests {
     #[test]
     fn results_are_read_into_what_to_do() {
         assert_eq!(Got::of(true, None), Got::Applied);
+        // Away on an older version: retried, no person needed; linked on an older version: a person upgrades it.
+        let away = Got::of(false, Some("node m is not linked now and has no post-quantum key yet: tried again"));
+        assert!(matches!(away, Got::Failed(_)) && !away.needs_person() && away.retried());
+        assert!(Got::of(false, Some("node m has no post-quantum key: upgrade it")).needs_person());
         assert_eq!(Got::of(false, Some("node laptop is offline; it gets this version when it's back")), Got::Offline);
         let e = "-@laptop needs its person's approval to sync sync:file-sync/skills@server: waiting for the person to \
                  approve request ap_01JABC. Try again once they've approved it";
@@ -908,8 +916,10 @@ mod tests {
         let again = plan(&a, &targets, &offered, &mut results).await.unwrap();
         assert!(matches!(again[0].1, crate::pq::Plan::Nested { proven: true, .. }));
         // Stripped: once pinned, a listing without the post-quantum key is refused.
-        let stripped =
-            HashMap::from([("b".to_string(), crate::pq::Offered { x25519: b.public_key.clone(), pq: None })]);
+        let stripped = HashMap::from([(
+            "b".to_string(),
+            crate::pq::Offered { x25519: b.public_key.clone(), pq: None, online: true },
+        )]);
         let mut r = vec![];
         assert!(plan(&a, &targets, &stripped, &mut r).await.unwrap().is_empty());
         assert!(r[0]["error"].as_str().unwrap().contains("missing"), "{r:?}");
