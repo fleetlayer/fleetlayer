@@ -200,7 +200,7 @@ struct SetupWindow: View {
             if let mac = model.paired, mac.key != nil {
                 let host = mac.base?.host() ?? ""
                 if mac.active {
-                    Label("Approves for \(host)", systemImage: "checkmark.seal").font(.headline)
+                    Label("Signed in to \(host)", systemImage: "checkmark.seal").font(.headline)
                 } else {
                     Label("Confirm this Mac", systemImage: "person.badge.key").font(.headline)
                     Text("Check the sign-in page shows these two fingerprints, then click They match and confirm with your passkey.")
@@ -215,6 +215,11 @@ struct SetupWindow: View {
                     }
                     Spacer()
                     if !mac.active { Button("Open the sign-in page") { Task { await model.openPage() } }.keyboardShortcut(.defaultAction) }
+                }
+                .padding(.top, 8)
+                if mac.active {
+                    Text("You can close this window. Requests to approve open one here by themselves.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             } else if let shown = model.signingIn {
                 // The sign-in page is open, with the same two beside its passkey button.
