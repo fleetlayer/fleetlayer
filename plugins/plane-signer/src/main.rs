@@ -1,0 +1,427 @@
+//! fleetlayer-plane-signer: holds a control plane's federation key, on a node of its own Unix user, and signs the
+//! plane's card when the control plane asks (`docs/plugins/plane-signer.md`, design in federation-stages-1-2).
+//!
+//! The key never leaves this program's state directory (`keys.json`, 0600 in a 0700 folder), and the control plane
+//! never sees it. The signer builds the card itself, from its own keys and history, so a control plane taken over
+//! can't make it say anything else. Rotation is a command on this machine, never a request.
+//!
+//! Commands:
+//! - `init --recovery-out <file>`: make the plane's keys. The recovery key and a self-revocation of the first key,
+//!   made now, go into `<file>` (created 0600, never read again) for the person to move into their password manager.
+//! - `show`: the plane's ID and keys.
+//! - `rotate [--compromised]`: a new key, signed by the current one; with `--compromised` the old one ends at once.
+//! - no command: the plugin, under a node with the `plane.sign` grant.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use clap::{Parser, Subcommand};
+use fleetlayer_plane as plane;
+use fleetlayer_plugin::{Handler, Peer, answer, params};
+use fleetlayer_protocol::acp::{self, Capabilities, Implementation, InitializeRequest, InitializeResponse};
+use fleetlayer_protocol::ext::{self, NodeMeta, PluginMeta, Roles, meta_key};
+use fleetlayer_protocol::rpc::RpcError;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+/// The most cards signed in an hour; past it the signer refuses and says so.
+const CARDS_PER_HOUR: usize = 30;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "fleetlayer-plane-signer",
+    version,
+    about = "Holds a control plane's federation key and signs its card"
+)]
+struct Args {
+    /// The state directory (default ~/.local/state/fleetlayer/plane-signer).
+    #[arg(long, global = true)]
+    state_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Make the plane's keys, once. The recovery key goes only into --recovery-out.
+    Init {
+        #[arg(long)]
+        recovery_out: PathBuf,
+    },
+    /// The plane's ID and its keys.
+    Show,
+    /// Make a new key, signed by the current one.
+    Rotate {
+        /// The current key may be in someone else's hands: it stops being accepted at once.
+        #[arg(long)]
+        compromised: bool,
+    },
+}
+
+/// What the signer keeps: its keys' seeds and the plane's history. Never leaves this machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Keys {
+    id: String,
+    genesis: String,
+    recovery_hash: String,
+    /// Seeds of the keys it holds, newest last.
+    seeds: Vec<String>,
+    history: Vec<plane::Signed>,
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn seed_of(s: &str) -> anyhow::Result<[u8; 32]> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(s)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("a key seed is 32 bytes"))
+}
+
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Write a file only this user may read: whole or not at all.
+fn write_private(path: &Path, bytes: &[u8], new_only: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if new_only {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+        f.write_all(bytes)?;
+        return f.sync_all();
+    }
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
+fn keys_path(dir: &Path) -> PathBuf {
+    dir.join("keys.json")
+}
+
+fn load(dir: &Path) -> anyhow::Result<Keys> {
+    use std::os::unix::fs::MetadataExt;
+    let path = keys_path(dir);
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| anyhow::anyhow!("{}: {e} (run fleetlayer-plane-signer init first)", path.display()))?;
+    anyhow::ensure!(meta.mode() & 0o077 == 0, "{} can be read by others: chmod 600 it", path.display());
+    Ok(serde_json::from_slice(&std::fs::read(&path)?)?)
+}
+
+fn save(dir: &Path, k: &Keys) -> anyhow::Result<()> {
+    write_private(&keys_path(dir), &serde_json::to_vec_pretty(k)?, false)?;
+    Ok(())
+}
+
+/// Append one line to the signer's own log of what it signed and refused.
+fn log(dir: &Path, what: Value) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut line = what;
+    line["at"] = json!(jiff::Timestamp::now().to_string());
+    let written = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(dir.join("signer.log"))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        tracing::warn!("writing the signer's log: {e}");
+    }
+}
+
+fn init(dir: &Path, recovery_out: &Path) -> anyhow::Result<String> {
+    private_dir(dir)?;
+    anyhow::ensure!(!keys_path(dir).exists(), "this signer has keys already: {}", keys_path(dir).display());
+    let genesis = plane::Key::generate().map_err(|e| anyhow::anyhow!(e))?;
+    let recovery = plane::Key::generate().map_err(|e| anyhow::anyhow!(e))?;
+    let id = plane::plane_id(&genesis.public(), &recovery.public());
+    let revocation = plane::revocation(&genesis, 0, 0);
+    // The recovery material first, so a failure leaves no keys without it.
+    let recovery_doc = json!({
+        "plane": id,
+        "what": "The recovery key of this Fleetlayer plane, and a revocation of its first key made at setup. Keep both \
+                 in a password manager; the signer doesn't keep them. The recovery key replaces every key of the \
+                 plane if they're lost or stolen; the revocation ends the first key if it's stolen.",
+        "recovery_seed": b64(&recovery.seed()),
+        "recovery_public": plane::public_b64(&recovery.public()),
+        "self_revocation": revocation,
+    });
+    write_private(recovery_out, &serde_json::to_vec_pretty(&recovery_doc)?, true)
+        .map_err(|e| anyhow::anyhow!("{}: {e} (it must not exist yet)", recovery_out.display()))?;
+    let k = Keys {
+        id: id.clone(),
+        genesis: plane::public_b64(&genesis.public()),
+        recovery_hash: plane::recovery_hash_b64(&recovery.public()),
+        seeds: vec![b64(&genesis.seed())],
+        history: vec![],
+    };
+    save(dir, &k)?;
+    log(dir, json!({"event": "init", "plane": id}));
+    Ok(id)
+}
+
+fn current_keys(k: &Keys) -> anyhow::Result<Vec<plane::KeyState>> {
+    let genesis = plane::public_from_b64(&k.genesis).map_err(|e| anyhow::anyhow!(e))?;
+    let rh = {
+        use base64::Engine;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&k.recovery_hash)?
+    };
+    plane::replay(&genesis, &rh, &k.history).map_err(|e| anyhow::anyhow!(e))
+}
+
+/// The newest key the signer holds that's still live.
+fn signing_key(k: &Keys, at: i64) -> anyhow::Result<plane::Key> {
+    let live = current_keys(k)?;
+    for seed in k.seeds.iter().rev() {
+        let key = plane::Key::from_seed(&seed_of(seed)?);
+        if live.iter().any(|s| s.kid == key.kid() && s.until.is_none_or(|u| u > at)) {
+            return Ok(key);
+        }
+    }
+    anyhow::bail!("no key this signer holds is live: the plane needs its recovery key (docs/plane-identity.md)")
+}
+
+fn rotate(dir: &Path, compromised: bool) -> anyhow::Result<String> {
+    let mut k = load(dir)?;
+    let at = now();
+    let old = signing_key(&k, at)?;
+    let new = plane::Key::generate().map_err(|e| anyhow::anyhow!(e))?;
+    let seq = k.history.iter().filter_map(|s| s.payload["seq"].as_u64()).max().unwrap_or(0) + 1;
+    k.history.push(plane::rotation(&old, &new.public(), seq, at, compromised));
+    k.seeds.push(b64(&new.seed()));
+    if compromised {
+        // The old seed is no use any more, and shouldn't sit beside the new one.
+        k.seeds.retain(|s| seed_of(s).map(|x| plane::Key::from_seed(&x).kid() != old.kid()).unwrap_or(false));
+    }
+    current_keys(&k)?;
+    save(dir, &k)?;
+    log(dir, json!({"event": "rotate", "old": old.kid(), "new": new.kid(), "seq": seq, "compromised": compromised}));
+    Ok(new.kid())
+}
+
+/// The public card, freshly signed: built here from this signer's own keys and history, nothing from the caller.
+fn card(k: &Keys, at: i64) -> anyhow::Result<plane::Signed> {
+    let keys = current_keys(k)?;
+    let c = plane::Card {
+        v: 1,
+        id: k.id.clone(),
+        genesis: k.genesis.clone(),
+        recovery_hash: k.recovery_hash.clone(),
+        history: k.history.clone(),
+        keys,
+        issued: at,
+        expires: at + plane::CARD_LIFE_SECS,
+    };
+    Ok(signing_key(k, at)?.sign(plane::DOMAIN_CARD, &serde_json::to_value(c)?))
+}
+
+#[derive(Default)]
+struct Signer {
+    dir: Mutex<Option<PathBuf>>,
+    cards: Mutex<VecDeque<i64>>,
+}
+
+struct SignerHandler(Arc<Signer>);
+
+fn node_meta(p: Value) -> Result<NodeMeta, RpcError> {
+    let req: InitializeRequest = params(p)?;
+    ext::get_meta(req.client_capabilities.meta.as_ref(), meta_key::NODE)
+        .map_err(RpcError::invalid_params)?
+        .ok_or_else(|| RpcError::refused("fleetlayer-plane-signer runs under a Fleetlayer node"))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    state_dir: Option<PathBuf>,
+}
+
+fn default_dir(home: &Path) -> PathBuf {
+    home.join(".local/state/fleetlayer/plane-signer")
+}
+
+fn expand(home: &Path, p: &Path) -> PathBuf {
+    p.strip_prefix("~").map(|r| home.join(r)).unwrap_or_else(|_| p.to_path_buf())
+}
+
+#[async_trait]
+impl Handler for SignerHandler {
+    async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+        match method {
+            acp::method::INITIALIZE => {
+                let node = node_meta(p)?;
+                let home = PathBuf::from(&node.home);
+                let c: Config = match &node.config {
+                    Value::Null => Config::default(),
+                    v => serde_json::from_value(v.clone()).map_err(RpcError::invalid_params)?,
+                };
+                let dir = c.state_dir.as_deref().map_or_else(|| default_dir(&home), |d| expand(&home, d));
+                load(&dir).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                *self.0.dir.lock().await = Some(dir);
+                let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
+                answer(&InitializeResponse {
+                    protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
+                    agent_capabilities: Capabilities {
+                        meta: Some(ext::meta_with(meta_key::PLUGIN, &meta)),
+                        ..Default::default()
+                    },
+                    agent_info: Some(Implementation {
+                        name: "fleetlayer-plane-signer".into(),
+                        title: Some("Plane signer".into()),
+                        version: env!("CARGO_PKG_VERSION").into(),
+                    }),
+                    auth_methods: vec![],
+                })
+            }
+            ext::method::PING => Ok(json!({})),
+            ext::method::PLANE_CARD => {
+                let Some(dir) = self.0.dir.lock().await.clone() else {
+                    return Err(RpcError::refused("the signer isn't set up"));
+                };
+                let at = now();
+                {
+                    let mut cards = self.0.cards.lock().await;
+                    cards.retain(|t| at - *t < 3600);
+                    if cards.len() >= CARDS_PER_HOUR {
+                        log(&dir, json!({"event": "refused", "kind": "card", "why": "rate limit"}));
+                        return Err(RpcError::new(
+                            fleetlayer_protocol::rpc::code::BUSY,
+                            format!("more than {CARDS_PER_HOUR} cards asked for in an hour"),
+                        ));
+                    }
+                    cards.push_back(at);
+                }
+                let k = load(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
+                let signed = card(&k, at).map_err(|e| RpcError::refused(e.to_string()))?;
+                log(&dir, json!({"event": "signed", "kind": "card", "kid": signed.kid}));
+                Ok(json!({"card": signed}))
+            }
+            _ => Err(RpcError::method_not_found(method)),
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    let dir = args.state_dir.as_deref().map_or_else(|| default_dir(&home), |d| expand(&home, d));
+    match args.command {
+        None => {
+            tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+                )
+                .init();
+            fleetlayer_plugin::serve_stdio(Arc::new(SignerHandler(Arc::new(Signer::default())))).await;
+            Ok(())
+        }
+        Some(Command::Init { recovery_out }) => {
+            let id = init(&dir, &recovery_out)?;
+            println!("Plane {id}: keys made in {}.", dir.display());
+            println!(
+                "Its recovery key and a revocation of its first key are in {} (readable only by this user). Move \
+                 them into your password manager and delete the file: this signer won't show them again.",
+                recovery_out.display()
+            );
+            Ok(())
+        }
+        Some(Command::Show) => {
+            let k = load(&dir)?;
+            println!("Plane {}", k.id);
+            for s in current_keys(&k)? {
+                let state = match s.until {
+                    Some(u) if u <= now() => "retired".to_string(),
+                    Some(u) => {
+                        format!("until {}", jiff::Timestamp::from_second(u).map(|t| t.to_string()).unwrap_or_default())
+                    }
+                    None => "current".into(),
+                };
+                println!("  key {} ({state})", s.kid);
+            }
+            Ok(())
+        }
+        Some(Command::Rotate { compromised }) => {
+            let kid = rotate(&dir, compromised)?;
+            println!(
+                "New key {kid}. {}",
+                if compromised { "The old key stops being accepted now." } else { "The old key stays for seven days." }
+            );
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_makes_keys_and_hands_out_the_recovery_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("signer");
+        let out = d.path().join("recovery.json");
+        let id = init(&dir, &out).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&keys_path(&dir)), mode(&out)), (0o700, 0o600, 0o600));
+        let rec: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        assert_eq!(rec["plane"], id.as_str());
+        let kept = std::fs::read_to_string(keys_path(&dir)).unwrap();
+        assert!(!kept.contains(rec["recovery_seed"].as_str().unwrap()), "the signer never keeps the recovery key");
+        assert!(init(&dir, &d.path().join("again.json")).is_err(), "once");
+        // The recovery key in the file makes the plane's ID with the genesis key.
+        let k = load(&dir).unwrap();
+        let recovery = plane::Key::from_seed(&seed_of(rec["recovery_seed"].as_str().unwrap()).unwrap());
+        assert_eq!(plane::plane_id(&plane::public_from_b64(&k.genesis).unwrap(), &recovery.public()), id);
+        // Its self-revocation is accepted by the history.
+        let mut with: Vec<plane::Signed> = k.history.clone();
+        with.push(serde_json::from_value(rec["self_revocation"].clone()).unwrap());
+        let genesis = plane::public_from_b64(&k.genesis).unwrap();
+        let rh = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &k.recovery_hash).unwrap();
+        assert_eq!(plane::replay(&genesis, &rh, &with).unwrap()[0].until, Some(0));
+    }
+
+    #[test]
+    fn the_card_checks_out_and_rotation_carries_it_on() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("signer");
+        let id = init(&dir, &d.path().join("r.json")).unwrap();
+        let at = now();
+        let c = card(&load(&dir).unwrap(), at).unwrap();
+        assert_eq!(plane::check_card(&c, at).unwrap().id, id);
+        let first = c.kid.clone();
+        rotate(&dir, false).unwrap();
+        let c2 = card(&load(&dir).unwrap(), at + 1).unwrap();
+        let checked = plane::check_card(&c2, at + 1).unwrap();
+        assert_eq!((checked.id.as_str(), checked.keys.len()), (id.as_str(), 2));
+        assert_ne!(c2.kid, first, "signed by the new key");
+        // Compromised: the old key ends, and its seed is gone.
+        rotate(&dir, true).unwrap();
+        let k = load(&dir).unwrap();
+        assert_eq!(k.seeds.len(), 2, "the compromised key's seed is dropped");
+        let c3 = card(&k, now() + 2).unwrap();
+        assert!(plane::check_card(&c3, now() + 2).is_ok());
+        let log = std::fs::read_to_string(dir.join("signer.log")).unwrap();
+        assert!(log.contains("\"rotate\"") && !log.contains("seed"), "{log}");
+    }
+}

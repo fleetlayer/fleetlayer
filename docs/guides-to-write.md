@@ -2071,3 +2071,10 @@ managers, machines that sleep.
   account's own; Postmark needs DKIM and Return-Path records for the sending domain. A sign-in email for every sign-in
   is noise: mail only a new device or network, and remember the first one without mailing. Where it lives:
   `docs/guides/security-email.md`, `docs/plugins/mail.md`, `plugins/mail/`.
+- **A key the control plane must use but shouldn't hold.** The plane's federation key signs its card and, later, its
+  link proofs, so it has to be online, but a control plane holding it in plain text gives it to anyone who takes the
+  control plane over. It lives with a signer plugin on a node of its own Unix user. The signer builds what it signs from
+  its own state (so a compromised control plane can't change the card) and signs only a few kinds of statement, rate
+  limited and logged. The recovery key is handed out once at setup, to a file only the signer's user can read, for the
+  person to move into their password manager. Where it lives: `docs/plane-identity.md`, `plugins/plane-signer/`,
+  `crates/fleetlayer-plane/`.

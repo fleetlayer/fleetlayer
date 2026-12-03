@@ -24,6 +24,7 @@ axum = { version = "0.8.9", features = ["ws"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 sha2 = "0.11"
 fleetlayer-secrets.workspace = true
+fleetlayer-plane = { path = "../fleetlayer-plane" }
 similar = { version = "2.7.0", default-features = false, features = ["text"] }
 hmac = "0.13"
 base64 = "0.23.1"

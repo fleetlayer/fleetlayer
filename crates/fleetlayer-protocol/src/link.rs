@@ -100,6 +100,9 @@ pub mod method {
     pub const PAGES_OPEN: &str = "link/pages_open";
     /// Control plane → node: receive a page push into one of its spaces on stream `streamId`. `PagesServe` → `{}`.
     pub const PAGES_SERVE: &str = "link/pages_serve";
+    /// Control plane → node: the plane's card from the signer plugin it names (federation stage 1), which needs the
+    /// `plane.sign` grant. `PlaneCard` → `{card}`.
+    pub const PLANE_CARD: &str = "link/plane_card";
     /// Node → control plane: a session posts a reply in a page's chat, or reads its history (`fleetlayer pages reply`,
     /// `fleetlayer pages chat`), after `write` (a reply) or `read` (the history) on `page:<space>/<folder>`.
     /// `PagesChat` → the pages plugin's answer.
@@ -920,6 +923,13 @@ pub struct PagesChatServe {
 
 /// The longest chat reply, in bytes.
 pub const PAGES_REPLY_MAX: usize = 8000;
+
+/// `link/plane_card`: which of the node's plugins holds the plane's key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaneCard {
+    pub plugin: String,
+}
 
 /// `link/pages_serve`: the hosting node receives the push on stream `streamId`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

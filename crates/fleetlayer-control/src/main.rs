@@ -30,6 +30,7 @@ mod parents;
 mod pausing;
 mod people;
 mod pin_check;
+mod plane;
 mod policy;
 mod policy_files;
 mod proposals;
@@ -810,6 +811,7 @@ async fn main() -> anyhow::Result<()> {
     api::dashboard_is(settings.dashboard.clone());
     api::other_names_are(settings.other_names.clone());
     pausing::configure(settings.pausing.clone());
+    plane::configure(settings.plane_signer.clone());
     if cli.db.is_none() {
         cli.db = settings.db.clone();
     }
@@ -890,6 +892,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(status::resume_pending(app.clone()));
             tokio::spawn(watches::run(app.clone()));
             tokio::spawn(pausing::run(app.clone()));
+            tokio::spawn(plane::run(app.clone()));
             tokio::spawn(hooks::run_deadlines(app.clone()));
             if !policy_files.is_empty() {
                 // Applied before the server answers, so it never decides with an older policy than the file's.
@@ -2142,6 +2145,7 @@ async fn serve(
         .route("/healthz", get(api::healthz))
         .route("/version", get(version))
         .route("/.well-known/fleetlayer", get(api::well_known))
+        .route("/.well-known/fleetlayer-plane", get(plane::well_known))
         .route("/livez", get(api::livez))
         .route("/v1/move-proof", get(move_proof))
         .route("/v1/link", get(link::upgrade))

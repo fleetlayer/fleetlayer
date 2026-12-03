@@ -1,0 +1,29 @@
+[package]
+name = "fleetlayer-plane-signer"
+description = "fleetlayer-plane-signer: holds a control plane's federation key on a node of its own, and signs its card"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fleetlayer-protocol.workspace = true
+fleetlayer-plugin.workspace = true
+fleetlayer-plane = { path = "../../crates/fleetlayer-plane" }
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+async-trait = "0.1.92"
+base64 = "0.23.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
