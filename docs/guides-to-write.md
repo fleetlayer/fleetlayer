@@ -1757,6 +1757,40 @@ managers, machines that sleep.
 - **Where the knowledge lives now:** the deployment's own runbook in the company's infrastructure repo; Fleetlayer's
   guide to write: "A second control plane" (server-setup, sign-in, moving, phone), after the setup is finished.
 
+## Your own plane and your company's: what goes where
+
+- **What:** a founder runs agents for their company and for their own life, on the same laptop, the same home
+  server and the same Claude accounts (which the company may pay for). Once a colleague joins, "which plane does this
+  agent belong to?" comes up for every agent, and the obvious answers are wrong. Worked out in Dec 2026 for a
+  two-person company whose plane runs on the founder's home server.
+- **How it's being solved:**
+  - **Place things by whose work they are, not who pays or which machine.** The founder's work mailbox belongs on
+    the company's plane, their personal mailbox on their own. Most of a founder's agents turn out to be company work,
+    so their laptop user and their main agent user are homed on the company's plane, and a small personal plane keeps
+    the personal mailbox, notes and money.
+  - **Privacy between colleagues comes from ownership within the company's plane.** Each person's agents run on nodes
+    they own, private by default (others don't see even their names), shared one session at a time with a person or a
+    team. Shared team agents (CI failures, error triage, support) run on a team-owned machine or Unix user. An admin is
+    trusted by definition: being one doesn't open other people's things, and the design doesn't defend against admins.
+  - **A machine's layers can belong to different planes.** The agent that looks after the hardware a company plane
+    runs on stays on the owner's plane, so an outage of the company's plane doesn't cut off the agent that fixes it;
+    the company's plane shares its health and alerts with it, and it offers a narrow set of actions (VM status,
+    restart) across.
+  - **Work that needs both sides is two agents, not one with every key.** Personal tax needs company records: a
+    personal finance agent asks the company's finance agent, which prepares the report and shares only that, by message
+    and file. Each agent holds only its side's sign-ins. One rule on each plane sets the direction: the personal agent
+    may message the company's, and the company's may only reply within a day of the last message.
+  - **Sign-ins that span both sides need a decision each.** A bank login holding personal and company accounts stays
+    with its owner, and a scheduled job delivers the company's statements to the company's side. A single-player tool
+    gateway signed in to both sides makes any agent that can use it a bridge, so each side's agents need their own
+    tokens or a gateway that limits accounts per caller.
+  - Footguns: a node can't belong to two planes (any process of its Unix user can act as all its sessions), so a
+    machine doing both runs one Unix user per plane, or labels sessions by whose work they are; files across planes
+    need more than messages.
+- **Where the knowledge lives now:** the federation design (stages 1 to 3: plane key, peer link, messages across with
+  reply windows) and the company's own plane runbook. Guide to write once federation ships: "Your own plane and your
+  company's".
+
 - **A demo mode that reviewers and the public see is not a test fixture.** The made-up conversation carried numbers
   the UI tests find their place by ("Answer 150."), and App Review and anyone tapping the demo would have read them.
   Solved by adding the numbers only under the tests' launch argument. The same pass found fenced code collapsing onto
