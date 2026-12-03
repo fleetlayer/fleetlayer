@@ -62,13 +62,18 @@ Most releases need only the installer or a node's own update. These need more, o
   rules: `fleetlayer-control acl add --confirm-sensitive` or `acl apply --confirm-sensitive`) or a strong approval
   (Touch ID, Face ID or a passkey). The approval goes to the tool's owner, who may approve it without being an admin
   (an admin's approval is audited as an admin's); its detail is Fleetlayer's words, with the agent's text apart in
-  `agentDetail`; it holds for one connection, or a day at most when an `ask:` rule says so, never renews with use, and
-  closes the connections opened under it when it ends. Unconfirmed rules leave those requests out; every such rule is a
+  `agentDetail`; it holds for one connection (a day at most), or up to a day when an `ask:` rule says so, never renews
+  with use, isn't skipped by an open role window, and closes the connections opened under it when it ends. A tool that
+  becomes sensitive has its open connections closed; a tool no list describes counts as sensitive. Version 1 rules
+  decide these requests as if the default were deny. Unconfirmed rules leave those requests out; every such rule is a
   warning from `acl apply`, in the log and under `warnings` on `/healthz`. The control plane keeps each node's tool list
   (migration `0072_node_tools`, which also adds `approvals.owner`, `approvals.agent_detail` and
   `acl_rules.confirm_sensitive`), so a restart doesn't turn the check off. Tool callers' names with line breaks,
-  control or hidden characters are refused. **Upgrading a plane with several people:** a rule that lends someone else's
-  agents a browser or writable folders needs `confirm_sensitive: true`. [Sensitive tools](access-control.md#sensitive-tools).
+  control or hidden characters are refused. With several people, the built-in default no longer reaches a sensitive
+  tool for someone else's agents on the tenant's node or a node nobody owns (even with `ask: []`): the tool node's own
+  agents keep it, anyone else needs a confirmed rule, and `acl explain` says so. **Upgrading a plane with several people:** a rule that lends someone else's
+  agents a browser or writable folders needs `confirm_sensitive: true`, and so does any agent that used the tenant
+  node's browser by the default. [Sensitive tools](access-control.md#sensitive-tools).
 - **Fix: a node built from this release's workspace panicked on its first connection and stayed unlinked.** rustls
   found two crypto providers (the mail plugin's SMTP client asked for `ring`, the HTTP client for `aws-lc-rs`) and
   picked neither. Everything now uses `aws-lc-rs`, and a test fails when a dependency turns on both again.

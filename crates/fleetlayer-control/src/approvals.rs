@@ -111,12 +111,13 @@ pub async fn check_spending(
     file(app, tenant, who, verb, target, hold_ms, detail, filing).await.map(|s| (s, None))
 }
 
-/// When the strong approval `who` holds for `verb` on `target` ends (milliseconds), if it's one for a while (not
-/// `once`): a sensitive tool's connections opened under it are closed then (sc-9039).
+/// When a connection opened now under `who`'s strong approval for `verb` on `target` must close (milliseconds): when an
+/// approval for a while ends, or a day from now for one `for: once` (used within the hour it waits), so no connection
+/// outlives a day (sc-9039). None without a strong approval.
 pub async fn strong_until(db: &Db, tenant: &str, who: &str, verb: &str, target: &str) -> anyhow::Result<Option<i64>> {
     let row = sqlx::query(
-        "SELECT expires_at, hold_ms, strong FROM approvals WHERE tenant = ? AND subject = ? AND verb = ? AND target = ?
-         AND status = 'approved' ORDER BY created_at DESC LIMIT 1",
+        "SELECT expires_at, hold_ms, strong, COALESCE(decided_at, 0) FROM approvals WHERE tenant = ? AND subject = ?
+         AND verb = ? AND target = ? AND status = 'approved' ORDER BY created_at DESC LIMIT 1",
     )
     .bind(tenant)
     .bind(who)
@@ -125,8 +126,15 @@ pub async fn strong_until(db: &Db, tenant: &str, who: &str, verb: &str, target: 
     .fetch_optional(db)
     .await?;
     let Some(r) = row else { return Ok(None) };
-    let (expires, hold, strong): (Option<i64>, i64, i64) = (r.get(0), r.get(1), r.get(2));
-    Ok(expires.filter(|e| strong != 0 && hold != crate::policy::ONCE && *e > now_ms()))
+    let (expires, hold, strong, decided): (Option<i64>, i64, i64, i64) = (r.get(0), r.get(1), r.get(2), r.get(3));
+    let now = now_ms();
+    if strong == 0 {
+        return Ok(None);
+    }
+    if hold == crate::policy::ONCE {
+        return Ok((decided > now - 3_600_000).then_some(now + crate::sensitive::MAX_HOLD_MS));
+    }
+    Ok(expires.filter(|e| *e > now).map(|e| e.min(now + crate::sensitive::MAX_HOLD_MS)))
 }
 
 /// Spend approvals `for: once`, all or none: each must still be unspent and unexpired. False (and none spent) when

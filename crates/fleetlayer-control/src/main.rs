@@ -1938,7 +1938,10 @@ async fn main() -> anyhow::Result<()> {
                     // Decided in the chosen tenant, with who belongs to it (membership first, people's teams and roles).
                     let fleet = directory::Fleet::load(&db).await?;
                     let tenant = fleet.tenant(&pt).ok_or_else(|| anyhow::anyhow!("no tenant {pt}"))?;
-                    let scope = Some(policy::Scope::new(&fleet, tenant));
+                    let scope = policy::Scope::new(&fleet, tenant);
+                    // A sensitive tool for someone else's agent, from the tool lists the nodes last sent (sc-9039).
+                    let sensitive = sensitive::hit_in_db(&db, &p, scope, (&from, &can, &to)).await.is_some();
+                    let scope = Some(policy::Scope { sensitive, ..scope });
                     let d = p.decide_in(scope, &from, &can, &to, reply)?;
                     if let Some(why) = p.people_refusal(&d, &from, &can, &to) {
                         println!("DENY: {from} {can} {to}");

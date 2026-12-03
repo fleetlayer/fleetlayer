@@ -868,7 +868,7 @@ impl Handler for FromNode {
                 crate::authz::check_why(app, tenant, &caller, "use_tool", &target, t.justification.as_deref()).await?;
                 // Opened under a sensitive tool's strong approval for a while: the stream closes when it ends, and a
                 // new one is decided afresh (sc-9039). One `for: once` covers this connection until it closes.
-                let until = crate::approvals::strong_until(&app.db, tenant, &caller, "use_tool", &target)
+                let until = crate::authz::strong_until(app, tenant, &caller, "use_tool", &target)
                     .await
                     .map_err(RpcError::internal)?;
                 let server = app
@@ -1263,7 +1263,19 @@ impl Handler for FromNode {
                     if let Err(e) = crate::sensitive::store(&self.app.db, tenant, node, &t.tools).await {
                         tracing::warn!(%node, "couldn't keep its tool list for acl add and acl apply: {e}");
                     }
-                    self.app.links.tools.lock().await.insert(key.clone(), t.tools);
+                    let old = self.app.links.tools.lock().await.insert(key.clone(), t.tools.clone());
+                    // A tool that became sensitive: its open streams were decided without that, so they end and are
+                    // decided afresh (sc-9039).
+                    for tool in t.tools.iter().filter(|n| n.sensitive) {
+                        let was =
+                            old.as_ref().and_then(|o| o.iter().find(|o| o.name == tool.name)).map(|o| o.sensitive);
+                        if was == Some(false) {
+                            let ended = self.app.streams.end_tool(tenant, node, &tool.name).await;
+                            if ended > 0 {
+                                tracing::info!(%node, tool = %tool.name, ended, "a tool became sensitive: its streams end");
+                            }
+                        }
+                    }
                     self.app.links.commands.lock().await.insert(key.clone(), t.commands);
                     self.app.links.harnesses.lock().await.insert(key, t.harnesses);
                     Ok(())

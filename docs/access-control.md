@@ -192,6 +192,14 @@ setting in the node's config: what a node shares is the node's to say, but who m
 audited in one place. The tenant's own nodes reaching out (the Claude hub's and a secrets source's syncs to people's
 nodes, the pages, sign-in and Slack plugins) are its own reach and unchanged.
 
+**Sensitive tools are left out of the default.** With more than one person who signs in, the default never gives a
+[sensitive tool](#sensitive-tools) (a shared browser, writable shared folders) to someone else's agents: not on the
+tenant's node, not on a node nobody owns, and not even to the tenant's own agents for a person's tool. Only the
+tool node's own agents (and its owner's) keep it. Anyone else needs a rule with `confirm_sensitive: true`, or a strong
+approval where an `ask:` rule asks; `acl explain` says so ("a sensitive tool on the tenant's node needs a rule with
+confirm_sensitive: true"). No built-in service opens another node's shared tool, so none needs such a rule. A plane of
+one person keeps the default as it was.
+
 **Who owns what isn't a node's:**
 
 - **A service's data**, `service:<name>/<owner>/<path>`, belongs to `<owner>` (a handle, or `team:<name>`) only for
@@ -389,21 +397,25 @@ the others, giving the tool is never banned, but always confirmed with the warni
 
   `acl apply` and a policy file the server applies itself (`serve --policy-file`) both apply the file, and list each
   such rule as a warning, confirmed or not (in the log, and under `warnings` on `/healthz`, never as degraded). For
-  version 1 rules, `acl add … allow` and `acl apply` of a version 1 file refuse such a rule unless you pass `--confirm-sensitive` (or write `confirm_sensitive: true` on it in the file), which keeps
-  the rule as confirmed. Each confirmed grant is recorded in the audit log. Rules are checked against the tools the
+  version 1 rules, the tenant's default counts as deny for these requests (a plane of one person keeps it), and `acl
+  add … allow` and `acl apply` of a version 1 file refuse such a rule unless you pass `--confirm-sensitive` (or write
+  `confirm_sensitive: true` on it in the file), which keeps the rule as confirmed. Each confirmed grant is recorded in the audit log. Rules are checked against the tools the
   nodes last reported (the control plane keeps each node's list).
 - **An approval** (`ask:` on `use_tool` or `call`) is a strong one: only Touch ID, Face ID or a passkey approves it.
   Its `detail` is Fleetlayer's own words (who asks, the warning, how long it holds); what the agent wrote (its reason or
   tool call) comes apart, as `agentDetail`, marked as the agent's. It goes to the **tool's owner** (or, for a team's
   node, the team's members), who may approve it even if they aren't an admin; the tenant's admins may approve it too,
   and the audit log then says it was decided by an admin, not the owner. It holds for **this one connection**, until
-  the connection closes: an `ask:` rule may say a day or less (`for: 2h`), and anything longer, the default's 30 days
+  the connection closes, and a day at most: an `ask:` rule may say a day or less (`for: 2h`), and anything longer, the default's 30 days
   among it, becomes `for: once`. Whoever approves can't make it longer. A held approval never renews with use, and every
-  connection opened under it is closed when it ends, so the agent asks again. An approval given before the tool was
-  sensitive doesn't count. A fleet with `ask: []` asks nothing: its rules decide, and the first point guards them.
+  connection opened under it is closed when it ends, so the agent asks again. An open role window doesn't skip it. An
+  approval given before the tool was sensitive doesn't count, and a tool that becomes sensitive has its open
+  connections closed. A fleet with `ask: []` asks nothing: its rules decide, and the first point guards them.
 
+The default reach leaves these tools out too: see [what an agent reaches](#what-an-agent-reaches-under-default-allow).
 If the control plane restarts before a node has sent its tool list again, it decides from the list it kept, and a tool
-no list describes counts as sensitive when its name says it's a browser. The calling node names its sessions, so a
+no list describes (a node that hasn't reported since the upgrade) counts as sensitive for someone else's agents until
+its node says otherwise (`acl explain` decides from the kept lists). The calling node names its sessions, so a
 caller name with a line break, control or hidden character is refused before it can appear in Fleetlayer's words.
 
 ## Grants with an expiry

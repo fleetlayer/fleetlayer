@@ -204,13 +204,15 @@ pub async fn apply(db: &Db, tenant: &str, file: &File, check: bool) -> anyhow::R
     for r in &file.rules {
         let ok = valid_pattern;
         anyhow::ensure!(ok(&r.from) && ok(&r.to), "patterns are <tab>@<node> (or *): {} -> {}", r.from, r.to);
-        want.push((r.from.clone(), r.to.clone(), Action::parse(&r.action)?));
+        want.push((r.from.clone(), r.to.clone(), Action::parse(&r.action)?, r.confirm_sensitive));
     }
-    let confirmed = |f: &str, t: &str| file.rules.iter().any(|r| r.from == f && r.to == t && r.confirm_sensitive);
     let have_default = default(db, tenant).await?;
-    let have: Vec<(String, String, Action)> =
-        rules(db, tenant).await?.into_iter().map(|r| (r.from, r.to, r.action)).collect();
-    let line = |(f, t, a): &(String, String, Action)| format!("{} {f} -> {t}", a.as_str());
+    // A rule's confirm_sensitive is part of it: a change to it alone is a change (sc-9039).
+    let have: Vec<(String, String, Action, bool)> =
+        rules(db, tenant).await?.into_iter().map(|r| (r.from, r.to, r.action, r.confirm_sensitive)).collect();
+    let line = |(f, t, a, c): &(String, String, Action, bool)| {
+        format!("{} {f} -> {t}{}", a.as_str(), if *c { " (confirm_sensitive)" } else { "" })
+    };
     let mut changes = vec![];
     if have_default != want_default {
         changes.push(format!("default: {} -> {}", have_default.as_str(), want_default.as_str()));
@@ -231,7 +233,7 @@ pub async fn apply(db: &Db, tenant: &str, file: &File, check: bool) -> anyhow::R
     }
     let mut tx = db.begin().await?;
     sqlx::query("DELETE FROM acl_rules WHERE tenant = ?").bind(tenant).execute(&mut *tx).await?;
-    for (i, (f, t, a)) in want.iter().enumerate() {
+    for (i, (f, t, a, c)) in want.iter().enumerate() {
         sqlx::query(
             "INSERT INTO acl_rules (tenant, position, from_pattern, to_pattern, action, created_at, confirm_sensitive)
              VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -242,7 +244,7 @@ pub async fn apply(db: &Db, tenant: &str, file: &File, check: bool) -> anyhow::R
         .bind(t)
         .bind(a.as_str())
         .bind(now_ms())
-        .bind(confirmed(f, t))
+        .bind(c)
         .execute(&mut *tx)
         .await?;
     }
@@ -290,17 +292,29 @@ pub async fn replying(db: &Db, tenant: &str, from: &str, to: &str) -> anyhow::Re
 
 /// Whether `from` may reach `to`.
 pub async fn allowed(db: &Db, tenant: &str, from: &str, to: &str) -> anyhow::Result<bool> {
-    allowed_for(db, tenant, from, to, false).await
+    allowed_for(db, tenant, from, to, false, true).await
 }
 
 /// [`allowed`], for a request that would give a sensitive tool to someone else's agent (`sensitive`): an allow rule
-/// counts only when it was confirmed for that (`--confirm-sensitive`, sc-9039).
-pub async fn allowed_for(db: &Db, tenant: &str, from: &str, to: &str, sensitive: bool) -> anyhow::Result<bool> {
+/// counts only when it was confirmed for that (`--confirm-sensitive`, sc-9039), and the default is deny unless
+/// `default_kept` (a plane of one person).
+pub async fn allowed_for(
+    db: &Db,
+    tenant: &str,
+    from: &str,
+    to: &str,
+    sensitive: bool,
+    default_kept: bool,
+) -> anyhow::Result<bool> {
     let mut rules = rules(db, tenant).await?;
+    let mut default = default(db, tenant).await?;
     if sensitive {
         rules.retain(|r| r.action == Action::Deny || r.confirm_sensitive);
+        if !default_kept {
+            default = Action::Deny;
+        }
     }
-    Ok(decide(&rules, default(db, tenant).await?, from, to) == Action::Allow)
+    Ok(decide(&rules, default, from, to) == Action::Allow)
 }
 
 /// Mark the stored allow rules `from -> to` as confirmed to give sensitive tools (`acl apply --confirm-sensitive`).

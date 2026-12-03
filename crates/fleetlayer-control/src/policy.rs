@@ -39,7 +39,8 @@ pub const DEFAULT_OWNER_PATHS: &[&str] = &["inbox", "mail", "quietdeck"];
 /// the Claude hub) when the agent isn't the tenant's own, once the tenant has more than one person: look, open a shared
 /// tool (`use_tool`), and say something, delivered to a session as outside data ([`Compiled::outside_to_tenant`]).
 /// Each tool call (`call`) and each run of a shared command (`run`) there runs with the tenant's reach, so it takes a
-/// rule; so does starting, attaching to, steering, answering for or closing its sessions (sc-9040 review).
+/// rule; so does starting, attaching to, steering, answering for or closing its sessions (sc-9040 review). A sensitive
+/// tool there (a browser, writable folders) is left out too: it takes a rule with `confirm_sensitive: true` (sc-9039).
 pub const TENANT_SHARED_VERBS: &[&str] = &["read", "use_tool", "message"];
 
 /// What a subject may do.
@@ -387,6 +388,9 @@ pub struct Decided {
     /// Refused only because no rule allows it: no `deny`, `only` or membership refusal. A share (`shares.rs`) may
     /// fill exactly this gap, never override a rule.
     pub unmatched: bool,
+    /// Refused only because the default leaves out a sensitive tool for someone else's agent (sc-9039): an `ask:`
+    /// rule that covers it may still put it to the person, as a strong approval.
+    pub left_out: bool,
 }
 
 /// A compiled policy, ready to decide.
@@ -694,7 +698,10 @@ impl Compiled {
                 &mut notes,
                 "default".into(),
                 Some("the default is allow, within what the agent's owner reaches"),
-                "permit(principal, action, resource) when { !principal.person && context.reach };".into(),
+                // A sensitive tool given to someone else's agent is left out (sc-9039; a plane of one person keeps it).
+                "permit(principal, action, resource) when { !principal.person && context.reach && \
+                 !context.default_leaves_out };"
+                    .into(),
             )?;
             add(
                 &mut enforced,
@@ -963,6 +970,12 @@ impl Compiled {
     }
 
     /// Whether the scope's tenant has at most one person who signs in (people added with `person add` don't count).
+    /// Whether `who` decides on a plane of one person who signs in, and isn't another tenant's: sc-9039's sensitive
+    /// tools change nothing for it (no confirmed rules needed, the default unchanged).
+    pub fn one_person_exempt(s: Scope, who: &str) -> bool {
+        Compiled::one_person(s) && !s.tenant.foreign(s.fleet, who)
+    }
+
     pub fn one_person(s: Scope) -> bool {
         s.tenant.people.values().filter(|p| p.role != crate::people::AUTOMATION).count() <= 1
     }
@@ -1241,6 +1254,7 @@ impl Compiled {
                 audit_would_deny: vec![],
                 deny_rule: false,
                 unmatched: false,
+                left_out: false,
             });
         }
         let person = who.starts_with("person:");
@@ -1286,6 +1300,9 @@ impl Compiled {
         let child = scope.is_some_and(|s| s.child);
         let team_owns =
             target_owner.strip_prefix("team:").is_some_and(|t| person && Compiled::teams(scope, who).contains(t));
+        // The default leaves out a sensitive tool given to someone else's agent (`default_leaves_out`): it takes a rule
+        // with `confirm_sensitive: true`, or a strong approval (sc-9039). A plane of one person keeps it.
+        let sensitive = scope.is_some_and(|s| s.sensitive && !Compiled::one_person_exempt(s, who));
         let reach = !person && Compiled::agent_reach(scope, (who, verb, target), &who_owner, &target_owner);
         let member_of_team = !person && Compiled::team_agent_to_member(scope, &who_owner, &target_owner);
         let context = Context::from_pairs([
@@ -1296,7 +1313,9 @@ impl Compiled {
             ("reach".to_string(), RestrictedExpression::new_bool(reach)),
             ("member_of_team".to_string(), RestrictedExpression::new_bool(member_of_team)),
             ("now".to_string(), RestrictedExpression::new_long(now)),
-            ("sensitive".to_string(), RestrictedExpression::new_bool(scope.is_some_and(|s| s.sensitive))),
+            // On a plane of one person, unconfirmed rules keep sensitive tools too: nothing changes there.
+            ("sensitive".to_string(), RestrictedExpression::new_bool(sensitive)),
+            ("default_leaves_out".to_string(), RestrictedExpression::new_bool(sensitive)),
         ])?;
         let request = Request::new(principal, uid("Action", verb), resource, context, None)?;
         let authorizer = Authorizer::new();
@@ -1310,17 +1329,31 @@ impl Compiled {
         because.sort();
         let unmatched = !allowed && because.is_empty();
         // An allow that would have let it, but isn't confirmed for sensitive tools: say so.
-        if !allowed && because.is_empty() && scope.is_some_and(|s| s.sensitive) {
+        if !allowed && because.is_empty() && sensitive {
             for (i, r) in self.file.allow.iter().enumerate() {
                 if !r.confirm_sensitive
                     && r.until.as_deref().is_none_or(|u| parse_until(u).is_ok_and(|t| now < t))
                     && self.covers(scope, (&r.who, &r.except, &r.can, &r.to), (who, verb, target))
                 {
                     because.push(format!(
-                        "allow[{i}] would allow it, but {target} is a sensitive tool and {who} isn't its owner's                          agent: the rule needs confirm_sensitive: true"
+                        "allow[{i}] would allow it, but {target} is a sensitive tool and {who} isn't its owner's \
+                         agent: the rule needs confirm_sensitive: true"
                     ));
                 }
             }
+        }
+        // The default would have reached it, but it's a sensitive tool someone else (or nobody) owns: say so.
+        let left_out = !allowed && because.is_empty() && reach && sensitive && self.file.default == "allow";
+        if left_out {
+            let whose = match target_owner.as_str() {
+                "tenant" => "the tenant's node",
+                "" => "a node nobody owns",
+                _ => "someone else's node",
+            };
+            because.push(format!(
+                "the default leaves out {target}: a sensitive tool on {whose} needs a rule with confirm_sensitive: true \
+                 (or an approval)"
+            ));
         }
         if because.is_empty() && !allowed {
             because.push(if person {
@@ -1342,7 +1375,7 @@ impl Compiled {
                 audit_would_deny.sort();
             }
         }
-        Ok(Decided { allowed, because, audit_would_deny, deny_rule, unmatched })
+        Ok(Decided { allowed, because, audit_would_deny, deny_rule, unmatched, left_out })
     }
 
     fn describe(&self, id: &PolicyId) -> String {

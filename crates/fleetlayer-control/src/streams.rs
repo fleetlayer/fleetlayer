@@ -26,6 +26,8 @@ struct Pending {
     /// When it's closed whatever happens (milliseconds since the epoch): a sensitive tool's approval for a while ends
     /// its connections when it does (sc-9039).
     until: Option<i64>,
+    /// The tool it reaches (for [`Streams::end_tool`]).
+    tool: String,
     /// The first side to arrive waits here for the other's socket.
     waiting: Option<(Side, oneshot::Sender<WebSocket>)>,
 }
@@ -37,9 +39,14 @@ pub enum Side {
     Serve,
 }
 
+/// A stream being copied: (tenant, the tool's node, tool), and what ends it at once.
+type Active = ((String, String, String), tokio::sync::watch::Sender<bool>);
+
 #[derive(Default)]
 pub struct Streams {
     pending: Mutex<HashMap<String, Pending>>,
+    /// Streams being copied, by ID: (tenant, the tool's node, tool), and what ends one at once.
+    active: Mutex<HashMap<String, Active>>,
 }
 
 impl Streams {
@@ -72,6 +79,7 @@ impl Streams {
                 use_node: use_node.into(),
                 serve_node: serve_node.into(),
                 until: None,
+                tool: tool.into(),
                 waiting: None,
             },
         );
@@ -83,6 +91,14 @@ impl Streams {
         if let Some(p) = self.pending.lock().await.get_mut(id) {
             p.until = Some(at);
         }
+    }
+
+    /// End every stream to `tool` on `node` now (it became sensitive, sc-9039): their callers open new ones, which are
+    /// decided afresh. How many it ended.
+    pub async fn end_tool(&self, tenant: &str, node: &str, tool: &str) -> usize {
+        let key = (tenant.to_string(), node.to_string(), tool.to_string());
+        let active = self.active.lock().await;
+        active.values().filter(|(k, _)| *k == key).map(|(_, stop)| stop.send(true)).filter(Result::is_ok).count()
     }
 
     pub async fn forget(&self, id: &str) {
@@ -144,6 +160,7 @@ async fn join(app: Arc<App>, id: String, side: Side, socket: WebSocket) {
             let until = p.until.map(|at| {
                 tokio::time::Instant::now() + Duration::from_millis(u64::try_from(at - now_ms()).unwrap_or(0))
             });
+            let key = (p.tenant.clone(), p.serve_node.clone(), p.tool.clone());
             drop(pending);
             let other = match tokio::time::timeout(PAIR_WITHIN, rx).await {
                 Ok(Ok(s)) => s,
@@ -157,7 +174,10 @@ async fn join(app: Arc<App>, id: String, side: Side, socket: WebSocket) {
                 Side::Use => (socket, other),
                 Side::Serve => (other, socket),
             };
-            let (to_tool, from_tool, why) = copy(use_ws, serve_ws, app.links.closing(), until).await;
+            let (stop_tx, stop) = tokio::sync::watch::channel(false);
+            app.streams.active.lock().await.insert(id.clone(), (key, stop_tx));
+            let (to_tool, from_tool, why) = copy(use_ws, serve_ws, app.links.closing(), until, stop).await;
+            app.streams.active.lock().await.remove(&id);
             finish(&app, &id, to_tool, from_tool, why).await;
         }
     }
@@ -176,17 +196,26 @@ async fn copy(
     serve_ws: WebSocket,
     closing: tokio::sync::watch::Receiver<bool>,
     until: Option<tokio::time::Instant>,
+    stop: tokio::sync::watch::Receiver<bool>,
 ) -> (i64, i64, &'static str) {
     let (use_tx, use_rx) = use_ws.split();
     let (serve_tx, serve_rx) = serve_ws.split();
-    relay(use_tx, use_rx, serve_tx, serve_rx, closing, until).await
+    relay(use_tx, use_rx, serve_tx, serve_rx, closing, (until, stop)).await
 }
 
-/// Until `until`, or for ever without one.
-async fn until_deadline(until: Option<tokio::time::Instant>) {
-    match until {
-        Some(t) => tokio::time::sleep_until(t).await,
-        None => std::future::pending().await,
+/// Until `until`, or `stop` says to end it now, whichever comes first; for ever without either.
+async fn until_deadline(until: Option<tokio::time::Instant>, stop: &mut tokio::sync::watch::Receiver<bool>) {
+    let at = async {
+        match until {
+            Some(t) => tokio::time::sleep_until(t).await,
+            None => std::future::pending().await,
+        }
+    };
+    let stopped = async { stop.wait_for(|s| *s).await.is_ok() };
+    tokio::select! {
+        _ = at => {}
+        // Its sender gone (the stream is ending anyway): only the deadline is left.
+        ok = stopped => if !ok { std::future::pending::<()>().await },
     }
 }
 
@@ -208,7 +237,7 @@ async fn relay<UT, UR, ST, SR, E>(
     mut serve_tx: ST,
     mut serve_rx: SR,
     closing: tokio::sync::watch::Receiver<bool>,
-    until: Option<tokio::time::Instant>,
+    (until, stop): (Option<tokio::time::Instant>, tokio::sync::watch::Receiver<bool>),
 ) -> (i64, i64, &'static str)
 where
     UT: futures::Sink<Message> + Unpin,
@@ -221,6 +250,7 @@ where
     let up = {
         let n = to_tool.clone();
         let mut closing = closing.clone();
+        let mut stop = stop.clone();
         async move {
             loop {
                 let m = tokio::select! {
@@ -229,7 +259,7 @@ where
                         let _ = serve_tx.send(crate::link::restarting()).await;
                         break;
                     }
-                    _ = until_deadline(until) => {
+                    _ = until_deadline(until, &mut stop) => {
                         let _ = serve_tx.send(approval_ended()).await;
                         break;
                     }
@@ -250,6 +280,7 @@ where
     let down = {
         let n = from_tool.clone();
         let mut closing = closing.clone();
+        let mut stop = stop.clone();
         async move {
             loop {
                 let m = tokio::select! {
@@ -258,7 +289,7 @@ where
                         let _ = use_tx.send(crate::link::restarting()).await;
                         break;
                     }
-                    _ = until_deadline(until) => {
+                    _ = until_deadline(until, &mut stop) => {
                         let _ = use_tx.send(approval_ended()).await;
                         break;
                     }
@@ -287,7 +318,13 @@ where
             "the tool closed"
         }
     };
-    let why = if until.is_some_and(|t| tokio::time::Instant::now() >= t) { APPROVAL_ENDED } else { why };
+    let why = if *stop.borrow() {
+        "its tool became sensitive"
+    } else if until.is_some_and(|t| tokio::time::Instant::now() >= t) {
+        APPROVAL_ENDED
+    } else {
+        why
+    };
     (to_tool.load(Ordering::Relaxed), from_tool.load(Ordering::Relaxed), why)
 }
 
@@ -342,6 +379,13 @@ mod relay_tests {
     use super::*;
     use futures::channel::mpsc;
 
+    /// A stop that never fires (its sender kept alive for the test).
+    fn never() -> tokio::sync::watch::Receiver<bool> {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        std::mem::forget(tx);
+        rx
+    }
+
     type Rx = futures::stream::Map<mpsc::UnboundedReceiver<Message>, fn(Message) -> Result<Message, ()>>;
 
     /// One leg: what the relay reads from (fed by the returned sender) and writes to (read from the returned receiver).
@@ -356,7 +400,7 @@ mod relay_tests {
         let (use_feed, use_rx, use_tx, _use_out) = leg();
         let (_serve_feed, serve_rx, serve_tx, mut serve_out) = leg();
         let (_closing_tx, closing) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, None));
+        let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, (None, never())));
         use_feed.unbounded_send(Message::Binary(b"hi".to_vec().into())).unwrap();
         assert!(matches!(serve_out.next().await, Some(Message::Binary(_))));
         drop(use_feed); // the caller's node went away
@@ -372,7 +416,7 @@ mod relay_tests {
         let (_use_feed, use_rx, use_tx, mut use_out) = leg();
         let (_serve_feed, serve_rx, serve_tx, mut serve_out) = leg();
         let (closing_tx, closing) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, None));
+        let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, (None, never())));
         tokio::task::yield_now().await;
         closing_tx.send(true).unwrap();
         assert!(matches!(serve_out.next().await, Some(Message::Close(_))));
@@ -386,7 +430,7 @@ mod relay_tests {
         let (use_feed, use_rx, use_tx, _use_out) = leg();
         let (serve_feed, serve_rx, serve_tx, mut serve_out) = leg();
         let (_closing_tx, closing) = tokio::sync::watch::channel(false);
-        let _task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, None));
+        let _task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, (None, never())));
         for _ in 0..5 {
             tokio::time::sleep(Duration::from_secs(30)).await;
             use_feed.unbounded_send(Message::Ping(Vec::new().into())).unwrap();
@@ -403,7 +447,7 @@ mod relay_tests {
         let (_serve_feed, serve_rx, serve_tx, mut serve_out) = leg();
         let (_closing_tx, closing) = tokio::sync::watch::channel(false);
         let until = tokio::time::Instant::now() + Duration::from_secs(60);
-        let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, Some(until)));
+        let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, (Some(until), never())));
         for _ in 0..5 {
             tokio::time::sleep(Duration::from_secs(10)).await;
             use_feed.unbounded_send(Message::Binary(b"x".to_vec().into())).unwrap();
@@ -417,12 +461,29 @@ mod relay_tests {
         assert!(tokio::time::Instant::now() >= until);
     }
 
+    /// A tool that becomes sensitive ends its streams at once (sc-9039 review).
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_ends_the_stream_at_once() {
+        let (use_feed, use_rx, use_tx, mut use_out) = leg();
+        let (_serve_feed, serve_rx, serve_tx, mut serve_out) = leg();
+        let (_closing_tx, closing) = tokio::sync::watch::channel(false);
+        let (stop_tx, stop) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, (None, stop)));
+        use_feed.unbounded_send(Message::Binary(b"x".to_vec().into())).unwrap();
+        assert!(matches!(serve_out.next().await, Some(Message::Binary(_))));
+        stop_tx.send(true).unwrap();
+        let ended = |m: Option<Message>| matches!(m, Some(Message::Close(Some(f))) if f.code == 4003);
+        assert!(ended(serve_out.next().await));
+        assert!(ended(use_out.next().await));
+        assert_eq!(task.await.unwrap().2, "its tool became sensitive");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_leg_that_goes_quiet_is_closed_with_the_other() {
         let (_use_feed, use_rx, use_tx, mut use_out) = leg();
         let (_serve_feed, serve_rx, serve_tx, mut serve_out) = leg();
         let (_closing_tx, closing) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, None));
+        let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, (None, never())));
         // Neither leg sends anything (half-open connections): after IDLE both are closed.
         let started = tokio::time::Instant::now();
         assert!(serve_out.next().await.is_none());

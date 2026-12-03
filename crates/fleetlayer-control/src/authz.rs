@@ -830,7 +830,9 @@ async fn decide_in(
                 (None, true) => crate::policy::ONCE,
                 (None, false) => continue,
             };
+            // An open role window skips asking, but never a sensitive tool's strong request (sc-9039).
             if !forced
+                && s.sensitive.is_none()
                 && let Some(p) = &s.policy
                 && in_window(app, &s.tenant, p, who).await?
             {
@@ -1045,6 +1047,12 @@ async fn say_in(
             return Ok(Some((say, vec![])));
         }
         let mut d = p.decide_in(Some(scope), who, verb, target, reply).map_err(RpcError::internal)?;
+        // Left out of the default only for being a sensitive tool: an `ask:` rule that covers it puts it to the
+        // person, always as a strong approval (sc-9039). With `ask: []`, it takes a confirmed rule.
+        if d.left_out && p.ask_for_in(Some(scope), who, verb, target).is_some() {
+            d.allowed = true;
+            d.because = vec!["default, once the person approves this sensitive tool (strong approval)".into()];
+        }
         // Nothing decides it: a share may open it (a person's read of one page), never past a rule.
         if d.unmatched
             && let Some(why) =
@@ -1074,11 +1082,13 @@ async fn say_in(
         Some(r) => (false, r),
         None => {
             let v1 = matches!(verb, "message" | "use_tool" | "sync");
-            let ok = !v1
-                || reply
-                || crate::acl::allowed_for(&app.db, id, who, target, scope.sensitive)
+            let ok = !v1 || reply || {
+                // A plane of one person (and not another tenant's agent) sees no change from sc-9039.
+                let exempt = Compiled::one_person_exempt(scope, who);
+                crate::acl::allowed_for(&app.db, id, who, target, scope.sensitive && !exempt, exempt)
                     .await
-                    .map_err(RpcError::internal)?;
+                    .map_err(RpcError::internal)?
+            };
             (ok, "a version 1 rule".to_string())
         }
     };
@@ -1092,6 +1102,19 @@ async fn say_in(
         sensitive,
     };
     Ok(Some((say, vec![])))
+}
+
+/// When a stream opened now under strong approvals must close: the earliest [`crate::approvals::strong_until`] across
+/// every tenant that decides `who` doing `verb` to `target` (each files its own strong request, sc-9039).
+pub async fn strong_until(app: &App, home: &str, who: &str, verb: &str, target: &str) -> anyhow::Result<Option<i64>> {
+    let fleet = app.authz.fleet(&app.db).await?;
+    let mut out: Option<i64> = None;
+    for t in fleet.deciders_from(Some(home), who, target) {
+        if let Some(at) = crate::approvals::strong_until(&app.db, &t.id, who, verb, target).await? {
+            out = Some(out.map_or(at, |o| o.min(at)));
+        }
+    }
+    Ok(out)
 }
 
 /// What the person would decide on a request, without asking: nothing recorded, published or filed.
