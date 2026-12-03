@@ -6,24 +6,25 @@ threshold:
   "**": 0.1 # browser anti-aliasing
 uploads:
   - path: screenshots
-# The iPhone app's Liquid Glass tab bar renders a pixel or so differently each run: the bottom 150 px (50 points at 3x)
-# of the screens that show it go unchecked. The conversation hides the bar, and its message box is there, so it's
-# checked whole.
+# The iPhone app's Liquid Glass tab bar renders a pixel or so differently each run, so the bar goes unchecked on the
+# screens that show it: the bottom 260 px of a 3x picture, which is the whole bar and stops under the buttons just
+# above it (Approve, Disconnect).
+# The conversation hides the bar, and its message box is there, so it's checked whole.
 ignore:
   - snapshots: "ios/sessions*"
-    region: { bottom: 150 }
+    region: { bottom: 260 }
   - snapshots: "ios/search*"
-    region: { bottom: 150 }
+    region: { bottom: 260 }
   - snapshots: "ios/machines*"
-    region: { bottom: 150 }
+    region: { bottom: 260 }
   - snapshots: "ios/usage*"
-    region: { bottom: 150 }
+    region: { bottom: 260 }
   - snapshots: "ios/settings*"
-    region: { bottom: 150 }
+    region: { bottom: 260 }
   - snapshots: "ios/approval*"
-    region: { bottom: 150 }
+    region: { bottom: 260 }
   - snapshots: "ios/proposal*"
-    region: { bottom: 150 }
+    region: { bottom: 260 }
 # The iPhone app's (ios/*), from its UI test on a simulator, are a suite of their own (`--name ios`,
 # .github/workflows/ios-screenshots.yml).
 # Published at https://app.visualci.com/g/docspring/fleetlayer.json for fleetlayer.ai/screenshots/: only the approved
