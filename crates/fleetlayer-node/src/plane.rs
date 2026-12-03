@@ -16,7 +16,7 @@ pub async fn card(node: &Node, req: l::PlaneCard) -> Result<Value, RpcError> {
 
 /// A join proof (federation stage 2), from the same plugin under the same grant.
 pub async fn join_proof(node: &Node, req: l::PlaneJoinProof) -> Result<Value, RpcError> {
-    let p = serde_json::json!({"peer": req.peer, "role": req.role, "transcript": req.transcript});
+    let p = serde_json::json!({"peer": req.peer, "role": req.role, "record": req.record});
     ask(node, &req.plugin, ext::method::PLANE_JOIN_PROOF, p).await
 }
 
@@ -78,7 +78,7 @@ mod tests {
             plugin: p.into(),
             peer: "fp_x".into(),
             role: "joiner".into(),
-            transcript: "t".into(),
+            record: serde_json::json!({}),
         };
         assert!(join_proof(&node, jp("star")).await.unwrap_err().message.contains("plane.sign isn't granted"));
         assert!(join_proof(&node, jp("named")).await.unwrap_err().message.contains("isn't running"));

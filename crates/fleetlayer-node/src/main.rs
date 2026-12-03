@@ -235,6 +235,12 @@ impl Node {
         self.plugins.iter().find(|p| p.name() == name)
     }
 
+    /// Whether this node holds a plane signer: a plugin granted `plane.sign` by name. Such a node serves the control
+    /// plane only the signer's requests (`link::FromControl`).
+    pub fn signs_for_plane(&self) -> bool {
+        self.plugins.iter().any(|p| p.config.grants.iter().any(|g| g == "plane.sign"))
+    }
+
     /// Ask the running observer plugins (summaries) until one answers `method`.
     pub async fn ask_observer(
         &self,

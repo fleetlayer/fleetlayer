@@ -59,7 +59,8 @@ addresses with `peer_private_addresses: true`.
    # fp_…  pending (58 min left)  your code: river cabin lunar wheat
    ```
 
-   Read your code to the other admin over a call or a chat you trust, and type theirs:
+   Check that the plane ID beside the code is the one the other admin gives you. Read your code to them over a call
+   or a chat you trust, and type theirs:
 
    ```sh
    fleetlayer-plane-signer confirm fp_… maple orbit stone tiger
@@ -70,7 +71,8 @@ addresses with `peer_private_addresses: true`.
    side makes a new invite. A join nobody confirms within the hour is dropped, on the signer and the control plane.
 
 The codes catch a join where someone in between swapped a key: the two screens would then show codes that don't
-match. Whoever moves second can't steer the codes, because the joining plane commits to its values before it sees the
+match. Each code comes from both plane IDs as well as the join, so a control plane someone has taken over can't reuse
+an honest join to confirm a plane of its own: its code would differ. Whoever moves second can't steer the codes, because the joining plane commits to its values before it sees the
 inviting plane's.
 
 ## Manage peers
@@ -118,5 +120,11 @@ The joining plane dials the inviting plane's `peer_address` and they exchange tw
 The transcript hashes the invite's secret, both cards, the commitment and both nonces. Each code is four words of the
 BIP 39 English list from the transcript and the side's role. Each signer keeps its own list of the planes it signed a
 join proof for (5 an hour at most), pending until a person confirms one there; a control plane can't edit it. The
-signer signs link proofs only for confirmed planes, and keeps its rate limits on disk, so a restart doesn't reset
-them.
+signer never takes a transcript from the control plane: it gets the join's record (both cards, the commitment, both
+nonces and the secret's hash), checks that both cards are valid, that its own is its own plane's and the other is the
+plane asked for, and works the transcript out itself. A plane already on its list (pending or confirmed) can't be
+joined again until `fleetlayer-plane-signer forget` drops it, and no two entries share a transcript. The signer signs
+link proofs only for confirmed planes, keeps its rate limits on disk (refusing everything if that file is damaged), and
+locks its state while it changes it, so a command and a request never overwrite each other.
+
+`/v1/peer` takes at most 8 joins at once, with messages and frames capped at 256 KiB.

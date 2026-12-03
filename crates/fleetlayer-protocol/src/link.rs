@@ -939,18 +939,27 @@ pub struct PlaneCard {
 }
 
 /// `link/plane_join_proof`: the signer plugin, the peer plane's ID, this side's role (`inviter` or `joiner`) and the
-/// join's transcript (base64url, 32 bytes).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// join's record (both cards, the commitment, both nonces and the secret's hash), from which the signer works out the
+/// transcript itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaneJoinProof {
     pub plugin: String,
     pub peer: String,
     pub role: String,
-    pub transcript: String,
+    pub record: serde_json::Value,
 }
 
-/// `link/plane_link_proof`: as a join proof, with the role `dialler` or `acceptor`.
-pub type PlaneLinkProof = PlaneJoinProof;
+/// `link/plane_link_proof`: the signer plugin, the peer plane's ID, this end's role (`dialler` or `acceptor`) and the
+/// link's transcript (base64url, 32 bytes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaneLinkProof {
+    pub plugin: String,
+    pub peer: String,
+    pub role: String,
+    pub transcript: String,
+}
 
 /// `link/pages_serve`: the hosting node receives the push on stream `streamId`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

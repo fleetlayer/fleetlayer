@@ -2222,6 +2222,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.2",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]

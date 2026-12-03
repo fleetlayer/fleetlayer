@@ -151,16 +151,77 @@ pub fn transcript(
     inviter_nonce: &[u8; 32],
     joiner_nonce: &[u8; 32],
 ) -> [u8; 32] {
-    let secret_hash: [u8; 32] = Sha256::digest(secret).into();
+    transcript_from_hash(&secret_hash(secret), inviter_card, joiner_card, commitment, inviter_nonce, joiner_nonce)
+}
+
+/// The secret's hash, as the transcript holds it.
+pub fn secret_hash(secret: &[u8; 32]) -> [u8; 32] {
+    Sha256::digest(secret).into()
+}
+
+/// The transcript from the secret's hash: what a plane signer recomputes, never seeing the secret.
+pub fn transcript_from_hash(
+    secret_hash: &[u8; 32],
+    inviter_card: &Signed,
+    joiner_card: &Signed,
+    commitment: &[u8; 32],
+    inviter_nonce: &[u8; 32],
+    joiner_nonce: &[u8; 32],
+) -> [u8; 32] {
     h(
         DOMAIN_TRANSCRIPT,
-        &[&secret_hash, &card_bytes(inviter_card), &card_bytes(joiner_card), commitment, inviter_nonce, joiner_nonce],
+        &[secret_hash, &card_bytes(inviter_card), &card_bytes(joiner_card), commitment, inviter_nonce, joiner_nonce],
     )
 }
 
-/// The code `role`'s screen shows: four words from a fixed list of 2048, from the transcript.
-pub fn code(role: Role, transcript: &[u8; 32]) -> String {
-    let d = h(DOMAIN_CODE, &[role.as_str().as_bytes(), transcript]);
+/// Everything a join said, as the control plane hands it to its signer: the signer recomputes the transcript from
+/// it, never taking one on trust. Unknown fields are refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub inviter_card: Signed,
+    pub joiner_card: Signed,
+    pub commit: String,
+    pub inviter_nonce: String,
+    pub joiner_nonce: String,
+    pub secret_hash: String,
+}
+
+fn b32(s: &str, what: &str) -> Result<[u8; 32], String> {
+    unb64(s)?.try_into().map_err(|_| format!("{what} is 32 bytes"))
+}
+
+impl Record {
+    /// The transcript, checked: both cards valid at `now`, this side's card (by `role`) is plane `us`, and the other
+    /// side's is plane `peer`. A record naming any other plane, or a card that doesn't check out, is refused.
+    pub fn transcript(&self, us: &str, role: Role, peer: &str, now: i64) -> Result<[u8; 32], String> {
+        let inviter = crate::check_card(&self.inviter_card, now).map_err(|e| format!("the inviter's card: {e}"))?;
+        let joiner = crate::check_card(&self.joiner_card, now).map_err(|e| format!("the joiner's card: {e}"))?;
+        let (own, other) = match role {
+            Role::Inviter => (&inviter, &joiner),
+            Role::Joiner => (&joiner, &inviter),
+        };
+        if own.id != us {
+            return Err("this side's card in the join isn't this plane's".into());
+        }
+        if other.id != peer {
+            return Err("the other side's card in the join isn't the plane asked for".into());
+        }
+        Ok(transcript_from_hash(
+            &b32(&self.secret_hash, "the secret's hash")?,
+            &self.inviter_card,
+            &self.joiner_card,
+            &b32(&self.commit, "the commitment")?,
+            &b32(&self.inviter_nonce, "the inviter's nonce")?,
+            &b32(&self.joiner_nonce, "the joiner's nonce")?,
+        ))
+    }
+}
+
+/// The code `role`'s side shows: four words from a fixed list of 2048, from the role, both plane IDs and the
+/// transcript. The plane IDs are in it so one join's transcript gives other codes for any other pair of planes.
+pub fn code(role: Role, inviter: &str, joiner: &str, transcript: &[u8; 32]) -> String {
+    let d = h(DOMAIN_CODE, &[role.as_str().as_bytes(), inviter.as_bytes(), joiner.as_bytes(), transcript]);
     let words = bip39::Language::English.word_list();
     let bits = u64::from_be_bytes(d[..8].try_into().expect("8 bytes"));
     (0..CODE_WORDS).map(|i| words[((bits >> (64 - 11 * (i + 1))) & 0x7ff) as usize]).collect::<Vec<_>>().join(" ")
@@ -273,16 +334,34 @@ mod tests {
         let (ni, nj) = ([1u8; 32], [2u8; 32]);
         let c = commit(&nj, &cj);
         let t = transcript(&secret, &ci, &cj, &c, &ni, &nj);
-        assert_ne!(code(Role::Inviter, &t), code(Role::Joiner, &t));
-        assert_eq!(code(Role::Joiner, &t).split(' ').count(), CODE_WORDS);
+        let (i, j) = (card_i.id.as_str(), card_j.id.as_str());
+        assert_ne!(code(Role::Inviter, i, j, &t), code(Role::Joiner, i, j, &t));
+        assert_eq!(code(Role::Joiner, i, j, &t).split(' ').count(), CODE_WORDS);
+        // The same transcript gives other codes for another pair of planes.
+        assert_ne!(code(Role::Joiner, i, "fp_other", &t), code(Role::Joiner, i, j, &t));
         assert_eq!(normalise_code(" Abandon  ability\tABLE about "), "abandon ability able about");
         // A different nonce (a grinding attempt after the commitment) changes the transcript and the codes.
         let t2 = transcript(&secret, &ci, &cj, &c, &[9u8; 32], &nj);
-        assert_ne!(code(Role::Joiner, &t), code(Role::Joiner, &t2));
+        assert_ne!(code(Role::Joiner, i, j, &t), code(Role::Joiner, i, j, &t2));
         assert_ne!(commit(&[3u8; 32], &cj), c);
 
         // Another secret, another transcript.
         assert_ne!(transcript(&[8u8; 32], &ci, &cj, &c, &ni, &nj), t);
+
+        // A record gives the signer the same transcript, but only for the planes it names, on the right sides.
+        let rec = Record {
+            inviter_card: ci.clone(),
+            joiner_card: cj.clone(),
+            commit: b64(&c),
+            inviter_nonce: b64(&ni),
+            joiner_nonce: b64(&nj),
+            secret_hash: b64(&secret_hash(&secret)),
+        };
+        assert_eq!(rec.transcript(j, Role::Joiner, i, now).unwrap(), t);
+        assert_eq!(rec.transcript(i, Role::Inviter, j, now).unwrap(), t);
+        assert!(rec.transcript(j, Role::Joiner, "fp_someone_else", now).is_err(), "another peer");
+        assert!(rec.transcript(i, Role::Joiner, j, now).is_err(), "the wrong side");
+        assert!(rec.transcript(j, Role::Joiner, i, now + 2 * crate::CARD_LIFE_SECS).is_err(), "expired cards");
 
         let proof = gj.sign(DOMAIN_JOIN, &join_proof_payload(&card_j.id, &card_i.id, Role::Joiner, &t));
         check_join_proof(&card_j, &proof, &card_i.id, Role::Joiner, &t, now).unwrap();

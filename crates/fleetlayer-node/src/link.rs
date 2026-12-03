@@ -381,9 +381,31 @@ struct FromControl {
     node: Arc<Node>,
 }
 
+/// What the control plane may ask a node that holds a plane signer (a plugin granted `plane.sign`): only the signer's
+/// own requests, a ping and its token's rotation. Anything else that node could do for the control plane (a session,
+/// a terminal, a shared command or tool, a file) would run as the signer's Unix user, where a control plane taken
+/// over could confirm a join or read the plane's key.
+fn signer_node_allows(method: &str) -> bool {
+    matches!(
+        method,
+        ext::method::PING
+            | l::method::PLANE_CARD
+            | l::method::PLANE_JOIN_PROOF
+            | l::method::PLANE_LINK_PROOF
+            | l::method::PLANE_PEERS
+            | l::method::TOKEN_ROTATE
+    )
+}
+
 #[async_trait]
 impl Handler for FromControl {
     async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+        if self.node.signs_for_plane() && !signer_node_allows(method) {
+            tracing::warn!(method, "refused a control plane request: this node holds the plane signer");
+            return Err(RpcError::refused(
+                "this node holds the plane signer: it serves only the signer's requests (docs/plane-identity.md)",
+            ));
+        }
         match method {
             ext::method::PING => Ok(json!({})),
             l::method::SYNC_DELIVER => crate::sync::deliver(&self.node, params(p)?).await,
@@ -460,6 +482,10 @@ impl Handler for FromControl {
     }
 
     async fn notification(&self, _peer: &Peer, method: &str, p: Value) {
+        // A node holding the plane signer takes only a proven move from the control plane.
+        if self.node.signs_for_plane() && method != l::method::MOVED {
+            return;
+        }
         if method == l::method::MOVED {
             let Ok(m) = serde_json::from_value::<l::Moved>(p) else {
                 tracing::warn!("ignored a link/moved it couldn't read");
@@ -515,6 +541,43 @@ impl Handler for FromControl {
 
 #[cfg(test)]
 mod tests {
+    /// A node holding the plane signer serves the control plane only the signer's requests (and a ping and its token's
+    /// rotation): no session, terminal, command, tool, page, transcript, file or message.
+    #[test]
+    fn a_signer_node_serves_only_the_signers_requests() {
+        use super::*;
+        for m in [
+            l::method::PLANE_CARD,
+            l::method::PLANE_JOIN_PROOF,
+            l::method::PLANE_LINK_PROOF,
+            l::method::PLANE_PEERS,
+            ext::method::PING,
+            l::method::TOKEN_ROTATE,
+        ] {
+            assert!(signer_node_allows(m), "{m}");
+        }
+        for m in [
+            l::method::SESSION_SERVE,
+            l::method::SESSION_ACT_SERVE,
+            l::method::TERMINAL_SERVE,
+            l::method::COMMAND_SERVE,
+            l::method::TOOL_SERVE,
+            l::method::PAGES_SERVE,
+            l::method::PAGES_CHAT_SERVE,
+            l::method::TRANSCRIPT_SERVE,
+            l::method::TRANSCRIPT_SEARCH_SERVE,
+            l::method::OWN_FILE_READ,
+            l::method::OWN_FILE_APPLY,
+            l::method::SYNC_DELIVER,
+            l::method::DELIVER,
+            l::method::PARSE,
+            l::method::INSTRUCTIONS,
+            l::method::CATCHUP,
+        ] {
+            assert!(!signer_node_allows(m), "{m}");
+        }
+    }
+
     /// After a control plane came back (a move rolled back), the node links at once when asked, not after the rest
     /// of a backoff that can reach a minute (sc-8440).
     #[tokio::test]

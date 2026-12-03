@@ -432,8 +432,38 @@ pub async fn upgrade(State(app): State<Arc<App>>, _headers: HeaderMap, ws: WebSo
         return (StatusCode::NOT_FOUND, "this plane can't be joined: it has no plane signer set up, or no card now\n")
             .into_response();
     }
+    // At most a few joins at once from anyone who dials in: nothing is authenticated until the second message.
+    let Some(slot) = JoinSlot::take() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "too many joins at once: try again in a minute\n").into_response();
+    };
     let keys: Arc<dyn PlaneKeys> = Arc::new(crate::plane::Signer(app.clone()));
-    ws.max_message_size(256 * 1024).on_upgrade(move |socket| accept(app, keys, socket))
+    ws.max_message_size(256 * 1024).max_frame_size(256 * 1024).on_upgrade(move |socket| async move {
+        accept(app, keys, socket).await;
+        drop(slot);
+    })
+}
+
+/// How many joins may be in progress at once at `/v1/peer`.
+const MAX_JOINS: usize = 8;
+static JOINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One of the [`MAX_JOINS`] slots, given back when dropped.
+struct JoinSlot;
+
+impl JoinSlot {
+    fn take() -> Option<JoinSlot> {
+        use std::sync::atomic::Ordering;
+        JOINS
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MAX_JOINS).then_some(n + 1))
+            .ok()
+            .map(|_| JoinSlot)
+    }
+}
+
+impl Drop for JoinSlot {
+    fn drop(&mut self) {
+        JOINS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// The inviting side of a join.
@@ -517,13 +547,21 @@ async fn inviter(
             return Err(format!("plane {} is already a peer here", theirs.id));
         }
         let t = join::transcript(&secret, &own, &r.card, &commitment, &nonce_i, &nonce_j);
+        let record = join::Record {
+            inviter_card: own.clone(),
+            joiner_card: r.card.clone(),
+            commit: b64(&commitment),
+            inviter_nonce: b64(&nonce_i),
+            joiner_nonce: b64(&nonce_j),
+            secret_hash: b64(&join::secret_hash(&secret)),
+        };
         join::check_join_proof(&theirs, &r.proof, &own_card.id, Role::Joiner, &t, at)?;
         if let Some(a) = &r.address
             && !join::address_ok(a)
         {
             return Err("the joiner's address isn't wss://".into());
         }
-        let proof = keys.join_proof(&theirs.id, Role::Inviter, &t).await?;
+        let proof = keys.join_proof(&theirs.id, Role::Inviter, &record).await?;
         keep_pending(&app.db, &tenant, &name, Role::Inviter, &r.card, &theirs, &t, r.address.as_deref(), "peer")
             .await?;
         Ok(json!({"proof": proof}))
@@ -634,7 +672,15 @@ async fn joiner(
     }
     let nonce_i = unb64_32(&a.nonce, "nonce")?;
     let t = join::transcript(secret, &a.card, own, &commitment, &nonce_i, &nonce_j);
-    let proof = keys.join_proof(&theirs.id, Role::Joiner, &t).await?;
+    let record = join::Record {
+        inviter_card: a.card.clone(),
+        joiner_card: own.clone(),
+        commit: b64(&commitment),
+        inviter_nonce: b64(&nonce_i),
+        joiner_nonce: b64(&nonce_j),
+        secret_hash: b64(&join::secret_hash(secret)),
+    };
+    let proof = keys.join_proof(&theirs.id, Role::Joiner, &record).await?;
     let b = call(
         &mut ws,
         2,
@@ -653,18 +699,27 @@ async fn joiner(
 fn private(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v) => {
+            let o = v.octets();
             v.is_loopback()
                 || v.is_private()
                 || v.is_link_local()
-                || v.is_unspecified()
                 || v.is_broadcast()
-                || v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64
+                || o[0] == 0 // 0.0.0.0/8, "this network"
+                || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64/10, carrier-grade NAT
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0/24, protocol assignments
+                || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18/15, benchmarking
+                || o[0] >= 224 // 224/4 multicast, 240/4 reserved
         }
         std::net::IpAddr::V6(v) => {
+            let s = v.segments();
             v.is_loopback()
                 || v.is_unspecified()
-                || (v.segments()[0] & 0xfe00) == 0xfc00
-                || (v.segments()[0] & 0xffc0) == 0xfe80
+                || v.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00 // fc00::/7, unique local
+                || (s[0] & 0xffc0) == 0xfe80 // fe80::/10, link local
+                || (s[0] & 0xffc0) == 0xfec0 // fec0::/10, site local (old)
+                || s[0] == 0x2002 // 2002::/16, 6to4: an IPv4 address inside
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0]) // 64:ff9b::/96, NAT64
                 || v.to_ipv4_mapped().is_some_and(|m| private(std::net::IpAddr::V4(m)))
         }
     }
@@ -913,8 +968,10 @@ mod tests {
 
         fn code(&self, plane: &str, of: Role) -> String {
             let j = self.joins.lock().unwrap();
-            let (_, _, t) = j.iter().find(|(p, _, _)| p == plane).unwrap();
-            join::code(of, t)
+            let (_, role, t) = j.iter().find(|(p, _, _)| p == plane).unwrap();
+            let me = self.id();
+            let (inviter, joiner) = if *role == Role::Inviter { (me.as_str(), plane) } else { (plane, me.as_str()) };
+            join::code(of, inviter, joiner, t)
         }
 
         fn id(&self) -> String {
@@ -941,9 +998,11 @@ mod tests {
             Ok((signed, c))
         }
 
-        async fn join_proof(&self, peer: &str, role: Role, t: &[u8; 32]) -> Result<Signed, String> {
-            self.joins.lock().unwrap().push((peer.to_string(), role, *t));
-            Ok(self.g.sign(join::DOMAIN_JOIN, &join::join_proof_payload(&self.id(), peer, role, t)))
+        async fn join_proof(&self, peer: &str, role: Role, record: &join::Record) -> Result<Signed, String> {
+            // As the real signer does: the transcript from the record, for these two planes only.
+            let t = record.transcript(&self.id(), role, peer, now())?;
+            self.joins.lock().unwrap().push((peer.to_string(), role, t));
+            Ok(self.g.sign(join::DOMAIN_JOIN, &join::join_proof_payload(&self.id(), peer, role, &t)))
         }
 
         async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String> {
@@ -1088,6 +1147,14 @@ mod tests {
     }
 
     #[test]
+    fn joins_at_once_are_capped() {
+        let slots: Vec<JoinSlot> = (0..MAX_JOINS).map_while(|_| JoinSlot::take()).collect();
+        assert!(JoinSlot::take().is_none(), "past the cap");
+        drop(slots);
+        assert!(JoinSlot::take().is_some(), "given back");
+    }
+
+    #[test]
     fn private_addresses_are_known() {
         for ip in [
             "127.0.0.1",
@@ -1097,14 +1164,26 @@ mod tests {
             "169.254.1.1",
             "100.64.0.1",
             "0.0.0.0",
+            "0.1.2.3",
+            "192.0.0.8",
+            "198.18.0.1",
+            "198.19.255.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
             "::1",
             "fd00::1",
             "fe80::1",
+            "fec0::1",
+            "2002:a00:1::1",
+            "64:ff9b::a00:1",
+            "ff02::1",
             "::ffff:10.0.0.1",
         ] {
             assert!(private(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["8.8.8.8", "100.128.0.1", "2001:db8::1", "::ffff:8.8.8.8"] {
+        for ip in ["8.8.8.8", "100.128.0.1", "198.20.0.1", "192.0.2.1", "2001:db8::1", "2606:4700::1", "::ffff:8.8.8.8"]
+        {
             assert!(!private(ip.parse().unwrap()), "{ip}");
         }
     }

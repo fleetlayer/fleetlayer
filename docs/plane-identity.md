@@ -46,7 +46,11 @@ sudo cat ~plane-signer/recovery.json | jq '{title: "fleetlayer-plane-recovery-ke
 ``` `init` refuses a `--recovery-out` that exists already or is a link, and a state
 directory that's a link.
 
-Then set up a node under that user (as in [Setting up a server](guides/server-setup.md)), with the signer as a plugin:
+Then set up a node under that user (as in [Setting up a server](guides/server-setup.md)), with the signer as its only
+plugin. Run nothing else as that user: no sessions, session managers, shared commands, tools or shared folders. A node
+that holds a plugin granted `plane.sign` serves the control plane only the signer's requests (and a ping and its
+token's rotation) and refuses everything else, because anything run as that user could read the plane's key or
+confirm a join for a control plane someone has taken over.
 
 ```yaml
 plugins:

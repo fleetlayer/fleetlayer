@@ -58,12 +58,12 @@ impl Ephemeral {
 
     /// The shared secret with the other end's ephemeral key, refused when it isn't contributory (a low-order key
     /// would make it a value an attacker knows).
-    pub fn agree(&self, theirs: &[u8; 32]) -> Result<[u8; 32], String> {
+    pub fn agree(&self, theirs: &[u8; 32]) -> Result<SecretKey, String> {
         let s = self.0.diffie_hellman(&x25519_dalek::PublicKey::from(*theirs));
         if !s.was_contributory() {
             return Err("the other end's ephemeral key is a low-order point".into());
         }
-        Ok(s.to_bytes())
+        Ok(SecretKey::new(s.to_bytes()))
     }
 }
 
@@ -139,12 +139,15 @@ pub fn check_proof(
     Ok(proof.kid.clone())
 }
 
-/// The two directions' keys, from the X25519 secret and the transcript.
-pub fn session_keys(shared: &[u8; 32], transcript: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
+/// A key wiped from memory when dropped.
+pub type SecretKey = zeroize::Zeroizing<[u8; 32]>;
+
+/// The two directions' keys, from the X25519 secret and the transcript, wiped when dropped.
+pub fn session_keys(shared: &[u8; 32], transcript: &[u8; 32]) -> (SecretKey, SecretKey) {
     let hk = hkdf::Hkdf::<Sha256>::new(Some(transcript), shared);
-    let (mut d2a, mut a2d) = ([0u8; 32], [0u8; 32]);
-    hk.expand(INFO_D2A, &mut d2a).expect("32 bytes is a valid HKDF length");
-    hk.expand(INFO_A2D, &mut a2d).expect("32 bytes is a valid HKDF length");
+    let (mut d2a, mut a2d) = (SecretKey::new([0u8; 32]), SecretKey::new([0u8; 32]));
+    hk.expand(INFO_D2A, d2a.as_mut()).expect("32 bytes is a valid HKDF length");
+    hk.expand(INFO_A2D, a2d.as_mut()).expect("32 bytes is a valid HKDF length");
     (d2a, a2d)
 }
 
@@ -189,7 +192,7 @@ impl Opener {
             .aead
             .decrypt(&nonce(self.next), sealed)
             .map_err(|_| "a frame that doesn't open: replayed, out of order or forged".to_string())?;
-        self.next += 1;
+        self.next = self.next.checked_add(1).ok_or("the link has had all the frames it can: link again")?;
         Ok(plain)
     }
 }

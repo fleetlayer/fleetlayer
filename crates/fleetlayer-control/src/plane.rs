@@ -106,7 +106,7 @@ pub trait PlaneKeys: Send + Sync {
         &self,
         peer: &str,
         role: fleetlayer_plane::join::Role,
-        transcript: &[u8; 32],
+        record: &fleetlayer_plane::join::Record,
     ) -> Result<fleetlayer_plane::Signed, String>;
     /// The signer's own list of joined planes: `(plane, state, transcript)`, state `pending` or `confirmed`.
     async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String>;
@@ -130,9 +130,8 @@ impl PlaneKeys for Signer {
         &self,
         peer: &str,
         role: fleetlayer_plane::join::Role,
-        transcript: &[u8; 32],
+        record: &fleetlayer_plane::join::Record,
     ) -> Result<fleetlayer_plane::Signed, String> {
-        use base64::Engine;
         let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
         let link = self
             .0
@@ -144,7 +143,7 @@ impl PlaneKeys for Signer {
             plugin: plugin.clone(),
             peer: peer.into(),
             role: role.as_str().into(),
-            transcript: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(transcript),
+            record: serde_json::to_value(record).map_err(|e| e.to_string())?,
         };
         let v: Value = link
             .request_within(l::method::PLANE_JOIN_PROOF, &req, Duration::from_secs(15))
