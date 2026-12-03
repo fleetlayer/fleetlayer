@@ -67,6 +67,7 @@ never in `node.yaml` itself.
 | `postmark` | `token_file` (the server token), `stream`. |
 | `manage_url` | The sign-in service's address, the page "wasn't you?" sends people to. `https://`. |
 | `templates_dir` | Optional: files here replace the built-in words (below). |
+| `bounces_channel` | Optional: the channel a Postmark webhook endpoint (reader `postmark`) publishes bounces on. |
 | `state_dir` | Optional, `~/.local/state/fleetlayer/mail` by default: the outbox, what it has sent, and the devices it has seen. |
 
 ## Which events send an email
@@ -100,6 +101,23 @@ An email still waiting after 15 minutes is the plugin's problem on the node's he
 of the node), with the provider's last answer, so a wrong password or a full quota pages like any other failure.
 Postmark is asked not to track opens or links.
 
+## Bounces and complaints
+
+With Postmark, the plugin hears when an address bounces for good or marks an email as spam, and keeps that address's
+SHA-256 in `suppressed.json`. Security emails still go there, since they can't be turned off, but nothing else will.
+The plugin publishes `mail.bounced` on `notices` once per address, so the operator can check the person's address.
+Set it up:
+
+```sh
+umask 077; head -c 24 /dev/urandom | base64 > postmark-hook-password
+fleetlayer-control endpoint add --label postmark --channel mail-bounces --reader postmark --secret-file postmark-hook-password
+```
+
+In Postmark's server, under Webhooks, add one for Bounce and Spam Complaint at the URL it printed, with basic auth
+(any user name, the password from the file). Then name the channel in the plugin's config: `bounces_channel:
+mail-bounces`. Events on that channel carry an address's hash and domain, never the address. An SMTP provider has no
+webhook; its permanent refusals (5xx) are given up on at once and show in `sent.log`.
+
 ## The words
 
 Each kind has a subject and a body, plain text in [minijinja](https://docs.rs/minijinja) templates. The HTML part is
@@ -117,5 +135,4 @@ fleetlayer-mail send-test --config mail.yaml --to you@example.com   # one email 
 
 ## Coming
 
-Bounces and spam complaints through Postmark's webhook (stopping non-security mail to an address that bounced), Resend
-and SES adapters, and per-person choices for mail that isn't about security (page shares and mentions).
+Resend and SES adapters, and per-person choices for mail that isn't about security (page shares and mentions).

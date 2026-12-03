@@ -406,7 +406,8 @@ pools:
   lowest-tier member that's down first (a higher one only once every lower one is up). Whatever wakes boxes on that
   signal marks the member up, and builds take it at once. Stopping a box stays `lease.idle`.
 - `--exclude <member>` (repeat for more) leaves members out of one request: `scripts/on-dev` does it for a member
-  its `.dev-host` has no line for, and asks the pool again.
+  its `.dev-host` has no line for, and asks the pool again. A name that isn't a member is ignored, so one list serves
+  a pool and its light twin. Leaving out every member is refused.
 - Members keep everything of their own: slots, `admit`, `idle`, alerts and signals. Members can't need approval or
   take a payload, and a pool has at most five.
 - The lease says which member it got (`kind`) and which pool (`pool`). `lease run` passes both to its command, with

@@ -75,6 +75,7 @@ fn home() -> PathBuf {
 struct Running {
     config: Config,
     engine: Mutex<Engine>,
+    suppressed: Mutex<engine::Suppressed>,
     outbox: Outbox,
     provider: Box<dyn Provider>,
     peer: Peer,
@@ -84,9 +85,22 @@ struct Running {
 impl Running {
     /// Take one event: queue its email, if it makes one. Never fails the delivery for want of an email.
     async fn take(&self, id: i64, event: &Value, source: &str) {
+        if self.config.section.bounces_channel.as_deref().is_some_and(|c| event["channel"] == c) {
+            if self.suppressed.lock().await.take(event) {
+                let key = event["body"]["messageKey"].as_str().unwrap_or("an email").to_string();
+                tracing::warn!(key, "an address bounced for good or complained: only security email goes to it now");
+                self.publish_bounce_notice(event, &key).await;
+            }
+            return;
+        }
         let taken = self.engine.lock().await.take(id, event, source, now_ms());
         match taken {
             Ok(Taken::Queue(mail)) => match self.outbox.put(&mail) {
+                // Every email today is about security, which can't be turned off: it goes even to an address that
+                // bounced for good, and the log says so.
+                Ok(true) if self.suppressed.lock().await.has(&mail.to) => {
+                    tracing::warn!(key = %mail.key, "queued a security email to an address that bounced for good")
+                }
                 Ok(true) => tracing::info!(key = %mail.key, kind = %mail.kind, "queued an email"),
                 Ok(false) => {}
                 Err(e) => tracing::error!(key = %mail.key, "queueing an email: {e}"),
@@ -98,6 +112,15 @@ impl Running {
             Ok(Taken::Skip(_)) => {}
             Err(e) => tracing::error!("a template failed: {e}"),
         }
+    }
+
+    async fn publish_bounce_notice(&self, event: &Value, key: &str) {
+        let domain = event["body"]["domain"].as_str().unwrap_or("an unknown domain");
+        let e = json!({"channel": "notices", "kind": "mail.bounced", "subject": key,
+            "summary": format!("{key} bounced for good or was marked as spam (an address at {domain}): only security \
+                email goes to that address now; check the person's address"),
+            "body": {"messageKey": key, "domain": domain, "kind": event["kind"]}, "at": jiff::Timestamp::now()});
+        let _ = self.peer.request_within::<_, Value>(ext::method::EVENT_PUBLISH, &e, Duration::from_secs(20)).await;
     }
 
     async fn publish_notice(&self, handle: &str) {
@@ -156,8 +179,9 @@ impl Running {
             )
         });
         let mut last = self.problem.lock().await;
-        let detail =
-            json!({"waiting": waiting.len(), "lastSent": self.outbox.last_sent(), "provider": self.provider.name()});
+        let suppressed = self.suppressed.lock().await.hashes.len();
+        let detail = json!({"waiting": waiting.len(), "lastSent": self.outbox.last_sent(), "provider": self.provider.name(),
+            "suppressed": suppressed});
         if *last != problem || problem.is_some() {
             self.peer.notify(ext::method::PLUGIN_STATUS, &PluginStatusReport { problem: problem.clone(), detail });
         }
@@ -210,13 +234,19 @@ async fn subscribe(r: Arc<Running>) {
         wait = (wait * 2).min(Duration::from_secs(60));
     }
     tracing::info!("telling people of security events by email");
+    if let Some(ch) = r.config.section.bounces_channel.clone() {
+        match r
+            .peer
+            .request_within::<_, Value>(ext::method::EVENT_SUBSCRIBE, &json!({"channel": ch}), Duration::from_secs(15))
+            .await
+        {
+            Ok(_) => tracing::info!("hearing bounces on {ch}"),
+            Err(e) => tracing::error!("can't hear bounces on {ch}: {}", e.message),
+        }
+    }
     let missed = r
         .peer
-        .request_within::<_, Value>(
-            ext::method::EVENT_MISSED,
-            &json!({"channel": engine::CHANNEL, "limit": 500}),
-            Duration::from_secs(30),
-        )
+        .request_within::<_, Value>(ext::method::EVENT_MISSED, &json!({"limit": 500}), Duration::from_secs(30))
         .await;
     if let Ok(v) = missed {
         for e in v["events"].as_array().into_iter().flatten() {
@@ -247,9 +277,11 @@ impl Handler for MailHandler {
                         config.templates_dir.clone(),
                         config.section.manage_url.clone(),
                     );
+                    let suppressed = engine::Suppressed::open(&config.state_dir);
                     let r = Arc::new(Running {
                         config,
                         engine: Mutex::new(engine),
+                        suppressed: Mutex::new(suppressed),
                         outbox,
                         provider,
                         peer: peer.clone(),

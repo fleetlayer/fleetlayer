@@ -21,10 +21,11 @@ pub enum Reader {
     Alertmanager,
     Sentry,
     Circleci,
+    Postmark,
 }
 
 impl Reader {
-    pub const NAMES: &[&str] = &["generic", "github", "alertmanager", "sentry", "circleci"];
+    pub const NAMES: &[&str] = &["generic", "github", "alertmanager", "sentry", "circleci", "postmark"];
 
     pub fn parse(s: &str) -> Option<Reader> {
         Some(match s {
@@ -33,13 +34,14 @@ impl Reader {
             "alertmanager" => Reader::Alertmanager,
             "sentry" => Reader::Sentry,
             "circleci" => Reader::Circleci,
+            "postmark" => Reader::Postmark,
             _ => return None,
         })
     }
 
     /// Whether this reader's sender signs its deliveries.
     pub fn signs(self) -> bool {
-        SIGNATURE_HEADERS.iter().any(|(_, r)| *r == self)
+        self == Reader::Postmark || SIGNATURE_HEADERS.iter().any(|(_, r)| *r == self)
     }
 
     pub fn name(self) -> &'static str {
@@ -49,6 +51,7 @@ impl Reader {
             Reader::Alertmanager => "alertmanager",
             Reader::Sentry => "sentry",
             Reader::Circleci => "circleci",
+            Reader::Postmark => "postmark",
         }
     }
 
@@ -75,6 +78,9 @@ impl Reader {
         }
         if is_circleci(&j) {
             return Reader::Circleci;
+        }
+        if is_postmark(&j) {
+            return Reader::Postmark;
         }
         Reader::Generic
     }
@@ -113,6 +119,10 @@ const SIGNATURE_HEADERS: &[(&str, Reader)] = &[
 /// signature at all, or a reader whose sender doesn't sign (generic, Alertmanager), is a refusal: an endpoint with a
 /// secret takes only signed deliveries.
 pub fn signature_ok(secret: &str, pinned: Option<Reader>, headers: &HeaderMap, body: &[u8]) -> bool {
+    // Postmark signs nothing: its webhook URL carries HTTP basic auth, whose password is the endpoint's secret.
+    if pinned.is_none_or(|p| p == Reader::Postmark) && basic_password_ok(secret, headers) {
+        return true;
+    }
     SIGNATURE_HEADERS.iter().filter(|(_, r)| pinned.is_none_or(|p| p == *r)).any(|(name, r)| {
         let Some(given) = header(headers, name) else { return false };
         match r {
@@ -128,9 +138,86 @@ pub fn signature_ok(secret: &str, pinned: Option<Reader>, headers: &HeaderMap, b
     })
 }
 
-/// Which senders sign, for messages: `github, sentry, circleci`.
+/// Which senders sign, for messages: `github, sentry, circleci, postmark (basic auth)`.
 pub fn signing_senders() -> String {
-    SIGNATURE_HEADERS.iter().map(|(_, r)| r.name()).collect::<Vec<_>>().join(", ")
+    let mut s = SIGNATURE_HEADERS.iter().map(|(_, r)| r.name()).collect::<Vec<_>>().join(", ");
+    s.push_str(", postmark (basic auth)");
+    s
+}
+
+/// Whether the delivery's HTTP basic auth password is `secret` (any user name), compared in constant time.
+fn basic_password_ok(secret: &str, headers: &HeaderMap) -> bool {
+    use base64::Engine;
+    use subtle::ConstantTimeEq;
+    let Some(b64) = header(headers, "authorization").and_then(|v| v.strip_prefix("Basic ")) else { return false };
+    let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) else { return false };
+    let Some(pass) = raw.iter().position(|b| *b == b':').map(|i| &raw[i + 1..]) else { return false };
+    pass.len() == secret.len() && bool::from(pass.ct_eq(secret.as_bytes()))
+}
+
+// ---------------------------------------------------------------- Postmark
+
+fn is_postmark(j: &Value) -> bool {
+    j.get("RecordType").and_then(Value::as_str).is_some()
+        && (j.get("MessageStream").is_some() || j.get("ServerID").is_some())
+}
+
+/// Postmark's bounce, spam complaint and delivery webhooks, as `postmark.bounce`, `postmark.spam_complaint` and
+/// `postmark.delivery`. The address is never in the event: only its SHA-256 (lower-cased), which the mail plugin
+/// compares with the addresses it sends to, and its domain for people reading the channel. `messageKey` is the mail
+/// plugin's own key for the email (the event it was about), from the message's metadata.
+pub fn postmark_events(channel: &str, body: &[u8]) -> Option<Vec<Event>> {
+    use sha2::Digest;
+    let j: Value = serde_json::from_slice(body).ok()?;
+    let record = j.get("RecordType")?.as_str()?;
+    let s = |p: &str| j.get(p).and_then(Value::as_str).map(str::to_string);
+    let address = s("Email").or_else(|| s("Recipient")).unwrap_or_default().trim().to_lowercase();
+    let domain = address.rsplit_once('@').map(|(_, d)| d.to_string());
+    let sha = (!address.is_empty()).then(|| hex::encode(Sha256::digest(address.as_bytes())));
+    let key = j.pointer("/Metadata/fleetlayer_key").and_then(Value::as_str).map(str::to_string);
+    let (kind, hard, what) = match record {
+        "Bounce" => {
+            let t = s("Type").unwrap_or_else(|| "Bounce".into());
+            // Postmark's permanent kinds: the address won't take mail again.
+            let hard = matches!(
+                t.as_str(),
+                "HardBounce"
+                    | "BadEmailAddress"
+                    | "ManuallyDeactivated"
+                    | "Blocked"
+                    | "SpamNotification"
+                    | "Unsubscribe"
+                    | "AddressChange"
+                    | "DMARCPolicy"
+            );
+            (
+                "postmark.bounce",
+                hard,
+                format!("a {} ({})", if hard { "hard bounce" } else { "soft bounce" }, one_line(&t, 40)),
+            )
+        }
+        "SpamComplaint" => ("postmark.spam_complaint", true, "a spam complaint".to_string()),
+        "Delivery" => ("postmark.delivery", false, "a delivery".to_string()),
+        _ => return Some(vec![]),
+    };
+    let at = s("BouncedAt").or_else(|| s("DeliveredAt")).and_then(|t| t.parse::<jiff::Timestamp>().ok());
+    let summary = format!(
+        "Postmark: {what} for an address at {}{}",
+        domain.as_deref().unwrap_or("an unknown domain"),
+        key.as_deref().map(|k| format!(", email {k}")).unwrap_or_default()
+    );
+    Some(vec![Event {
+        channel: channel.into(),
+        kind: kind.into(),
+        subject: domain.clone(),
+        at: at.unwrap_or_else(jiff::Timestamp::now),
+        dedupe_key: s("ID")
+            .map(|id| format!("postmark:{record}:{id}"))
+            .or_else(|| j.get("ID").map(|v| format!("postmark:{record}:{v}"))),
+        summary,
+        body: json!({"record": record, "hard": hard, "type": s("Type"), "addressSha256": sha, "domain": domain,
+            "messageKey": key, "tag": s("Tag"), "description": s("Description").map(|d| one_line(&d, 200))}),
+    }])
 }
 
 // ---------------------------------------------------------------- shared helpers
@@ -593,5 +680,36 @@ mod tests {
         assert!(!signature_ok("It's a Secret to Everybody", Some(Reader::Generic), &h, b"Hello, World!"));
         assert!(!signature_ok("x", None, &HeaderMap::new(), b"anything"), "unsigned is refused");
         assert!(!signature_ok("secret", None, &headers(&[("sentry-hook-signature", "zz")]), b"foo"));
+    }
+
+    /// Postmark's bounces: read without the address (only its hash and domain), with the mail plugin's key; a hard
+    /// bounce and a complaint are "hard"; basic auth with the endpoint's secret stands in for a signature.
+    #[test]
+    fn postmark_bounces_are_read_without_the_address() {
+        let body = json!({"RecordType": "Bounce", "ID": 4323372036854775807u64, "Type": "HardBounce",
+            "MessageStream": "outbound", "Email": "Sam@Example.com", "BouncedAt": "2026-12-03T09:12:00Z",
+            "Description": "The server was unable to deliver your message", "Metadata": {"fleetlayer_key": "41-approver.activated"},
+            "Tag": "approver.activated"}).to_string();
+        assert_eq!(Reader::detect(&HeaderMap::new(), &HashMap::new(), body.as_bytes()), Reader::Postmark);
+        let e = postmark_events("mail-bounces", body.as_bytes()).unwrap().remove(0);
+        assert_eq!(e.kind, "postmark.bounce");
+        assert_eq!(e.body["hard"], true);
+        assert_eq!(e.body["messageKey"], "41-approver.activated");
+        use sha2::Digest;
+        assert_eq!(e.body["addressSha256"], hex::encode(Sha256::digest(b"sam@example.com")));
+        let all = serde_json::to_string(&e).unwrap().to_lowercase();
+        assert!(!all.contains("sam@"), "no address: {all}");
+        let soft = json!({"RecordType": "Bounce", "Type": "SoftBounce", "MessageStream": "outbound", "Email": "a@b.c"});
+        assert_eq!(postmark_events("c", soft.to_string().as_bytes()).unwrap()[0].body["hard"], false);
+        let spam = json!({"RecordType": "SpamComplaint", "MessageStream": "outbound", "Email": "a@b.c"});
+        assert_eq!(postmark_events("c", spam.to_string().as_bytes()).unwrap()[0].kind, "postmark.spam_complaint");
+        use base64::Engine;
+        let mut h = HeaderMap::new();
+        let auth = base64::engine::general_purpose::STANDARD.encode("postmark:s3cret");
+        h.insert("authorization", format!("Basic {auth}").parse().unwrap());
+        assert!(signature_ok("s3cret", Some(Reader::Postmark), &h, b"{}"));
+        assert!(!signature_ok("other", Some(Reader::Postmark), &h, b"{}"));
+        assert!(!signature_ok("s3cret", Some(Reader::Postmark), &HeaderMap::new(), b"{}"), "no auth, no delivery");
+        assert!(!signature_ok("s3cret", Some(Reader::Github), &h, b"{}"), "basic auth is Postmark's alone");
     }
 }

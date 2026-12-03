@@ -149,3 +149,57 @@ impl Engine {
         })))
     }
 }
+
+/// Addresses that bounced for good or complained, by the SHA-256 of the lower-cased address (`suppressed.json`, never
+/// the address). Security email still goes to them, since it can't be turned off, but nothing else will, and the
+/// operator hears of each once.
+pub struct Suppressed {
+    path: PathBuf,
+    pub hashes: BTreeMap<String, String>,
+}
+
+pub fn address_sha(address: &str) -> String {
+    use sha2::Digest;
+    let a = address.trim().to_lowercase();
+    sha2::Sha256::digest(a.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Suppressed {
+    pub fn open(state_dir: &Path) -> Suppressed {
+        let path = state_dir.join("suppressed.json");
+        let hashes = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Suppressed { path, hashes }
+    }
+
+    /// Take one event from the bounces channel: true when it newly suppresses an address.
+    pub fn take(&mut self, event: &Value) -> bool {
+        let kind = event["kind"].as_str().unwrap_or_default();
+        let body = &event["body"];
+        let hard = (kind == "postmark.bounce" && body["hard"] == true) || kind == "postmark.spam_complaint";
+        let Some(sha) = body["addressSha256"].as_str().filter(|s| s.len() == 64) else { return false };
+        if !hard || self.hashes.contains_key(sha) {
+            return false;
+        }
+        let why = if kind == "postmark.spam_complaint" { "a spam complaint" } else { "a hard bounce" };
+        self.hashes.insert(sha.to_string(), why.to_string());
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let tmp = self.path.with_extension("tmp");
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut f| f.write_all(serde_json::to_string(&self.hashes).unwrap_or_default().as_bytes()))
+            .and_then(|_| std::fs::rename(&tmp, &self.path));
+        if let Err(e) = written {
+            tracing::warn!("keeping the suppressed addresses: {e}");
+        }
+        true
+    }
+
+    pub fn has(&self, address: &str) -> bool {
+        self.hashes.contains_key(&address_sha(address))
+    }
+}

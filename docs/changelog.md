@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`--exclude` ignores a name that isn't one of the pool's members**, instead of refusing the request, so
+  `FLEETLAYER_DEV_SLOT_EXCLUDE` can name a heavy member while on-dev asks the light pool.
+- **Postmark bounces** (sc-8997, stage 4): a webhook endpoint with reader `postmark` turns Postmark's bounce, spam
+  complaint and delivery webhooks into events that carry the address's hash and domain, never the address, checking
+  the URL's basic auth password against the endpoint's secret. The mail plugin, given `bounces_channel`, keeps a hard
+  bounce's or a complaint's address (by its hash) out of everything but security email, and says so once on `notices`.
 - **More security emails** (sc-8997, stage 3): a recovered account, a changed role or removal (to the person), a new
   member or admin and an opened admin window (to every admin), and a machine's workload key confirmed or revoked, on
   the `security` channel and by the mail plugin. `fleetlayer-control person email` takes a member's handle as well as a

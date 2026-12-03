@@ -673,7 +673,7 @@ struct ConfigArgs {
     /// Start from no settings.
     #[arg(long)]
     clear: bool,
-    /// auto, generic, github, alertmanager, sentry or circleci.
+    /// auto, generic, github, alertmanager, sentry, circleci or postmark.
     #[arg(long)]
     reader: Option<String>,
     /// Keep only deliveries where `<path>=<value>[|<value>…]` (or `!=`); repeat for more. Replaces the filters.
@@ -739,7 +739,7 @@ enum EndpointCommand {
         #[arg(long)]
         all_actions: bool,
         /// The reader: auto (by each delivery's headers and shape, the default), generic, github, alertmanager,
-        /// sentry or circleci.
+        /// sentry, circleci or postmark.
         #[arg(long)]
         reader: Option<String>,
         /// The node whose agents may change its settings and attach a parser (with `write` on endpoint:<label>).

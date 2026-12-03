@@ -1087,9 +1087,7 @@ impl Authority {
             }
             let exclude: Vec<&str> =
                 args["exclude"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            if let Some(x) = exclude.iter().find(|x| !pool.members.iter().any(|m| m.kind == **x)) {
-                return Err(format!("{x} isn't a member of the {} pool", pool.name));
-            }
+            // A name that isn't a member is left out of nothing: one list can serve a heavy pool and its light twin.
             let places: Vec<String> =
                 pool.members.iter().filter(|m| !exclude.contains(&m.kind.as_str())).map(|m| m.kind.clone()).collect();
             if places.is_empty() {

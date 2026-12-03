@@ -1796,7 +1796,7 @@ enum EndpointCommand {
         /// Start from no settings.
         #[arg(long)]
         clear: bool,
-        /// auto (by each delivery's headers and shape), generic, github, alertmanager, sentry or circleci.
+        /// auto (by each delivery's headers and shape), generic, github, alertmanager, sentry, circleci or postmark.
         #[arg(long)]
         reader: Option<String>,
         /// Keep only deliveries where `<path>=<value>[|<value>…]` (or `!=`), a path into the JSON body like

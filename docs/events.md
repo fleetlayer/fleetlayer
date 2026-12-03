@@ -94,6 +94,7 @@ events, recognised by its headers and shape:
 | `alertmanager` | its body (`version`, `groupKey`, `alerts[]`), or `?kind=alertmanager` | one per alert, `alertmanager.alert`, subject the alert's name |
 | `sentry` | `Sentry-Hook-Resource`, or the legacy webhook's body | `sentry.alert` (an issue alert), `sentry.issue` (an issue created, resolved, assigned…), `sentry.<resource>` for the rest; subject the project's slug |
 | `circleci` | `circleci-event-type`, or its body | `circleci.workflow-completed`, `circleci.job-completed`; subject `<owner/repo>@<branch>`; failures only by default |
+| `postmark` | its body (`RecordType`, `MessageStream`) | `postmark.bounce` (`hard` true for a permanent one), `postmark.spam_complaint`, `postmark.delivery`; subject the address's domain. The address itself is never in the event, only its SHA-256 (`addressSha256`), with the mail plugin's key for the email (`messageKey`). Postmark signs nothing: its webhook URL's basic auth password is checked against the endpoint's secret (`--secret-file`) |
 | `generic` | anything else | `webhook` (or `?kind=`), summary from a `summary`, `text`, `message` or `title` field, or the text |
 
 What each one reads, and how to point a sender at it: [Monitoring](guides/monitoring.md#6-route-each-alert-to-the-session-that-owns-the-service).

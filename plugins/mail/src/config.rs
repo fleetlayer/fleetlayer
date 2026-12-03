@@ -29,6 +29,9 @@ pub struct Section {
     pub templates_dir: Option<PathBuf>,
     #[serde(default)]
     pub state_dir: Option<PathBuf>,
+    /// The channel a Postmark webhook endpoint (reader `postmark`) publishes bounces and complaints on.
+    #[serde(default)]
+    pub bounces_channel: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

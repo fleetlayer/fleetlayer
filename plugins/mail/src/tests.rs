@@ -285,3 +285,21 @@ fn the_fleets_own_changes_are_mailed_to_who_they_concern() {
         assert!(!r.subject.is_empty() && !r.text.contains("{{"), "{kind}: {}", r.text);
     }
 }
+
+#[test]
+fn a_hard_bounce_or_complaint_suppresses_the_address_by_its_hash_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = crate::engine::Suppressed::open(d.path());
+    let sha = crate::engine::address_sha("Sam@Example.com ");
+    let ev = |kind: &str, hard: bool| {
+        json!({"channel": "mail-bounces", "kind": kind,
+        "body": {"hard": hard, "addressSha256": sha, "domain": "example.com", "messageKey": "41-approver.activated"}})
+    };
+    assert!(!s.take(&ev("postmark.bounce", false)), "a soft bounce passes");
+    assert!(s.take(&ev("postmark.bounce", true)));
+    assert!(!s.take(&ev("postmark.spam_complaint", true)), "once");
+    assert!(s.has("sam@example.com"));
+    let kept = std::fs::read_to_string(d.path().join("suppressed.json")).unwrap();
+    assert!(!kept.contains("sam@"), "no address kept: {kept}");
+    assert!(crate::engine::Suppressed::open(d.path()).has("SAM@example.com"), "kept across a restart");
+}
