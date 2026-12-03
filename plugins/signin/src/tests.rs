@@ -91,6 +91,17 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                         two["tenants"].as_array_mut().unwrap().push(json!({"tenant": "t_home", "slug": "home",
                             "name": "Home", "handle": "two", "role": "admin", "teams": [], "groups": ["home"]}));
                         (StatusCode::OK, Json(two))
+                    } else if b["person"] == "p_imposter" {
+                        // A control plane someone has taken over answers with a listed admin's record (sc-9080).
+                        (StatusCode::OK, Json(p))
+                    } else if b["person"] == "p_slug" {
+                        // An admin listed for Home only, whose Home membership has Acme's ID for a slug, beside an
+                        // Acme membership (sc-9080): a check by slug would pass for Home and pin in Acme.
+                        let mut m = p.clone();
+                        m["id"] = json!("p_slug");
+                        m["tenants"].as_array_mut().unwrap().insert(0, json!({"tenant": "t_home", "slug": "t_acme",
+                            "name": "Home", "handle": "s", "role": "admin", "teams": [], "groups": ["home"]}));
+                        (StatusCode::OK, Json(m))
                     } else {
                         (StatusCode::NOT_FOUND, Json(json!({})))
                     }
@@ -399,6 +410,49 @@ async fn call(
 
 async fn post_json(app: &Arc<web::App>, uri: &str, body: Value) -> Resp {
     call(app, "POST", uri, None, Some(Body::from(body.to_string())), "application/json").await
+}
+
+/// A session for `person` just verified by a passkey of theirs (a copy of p_a's first, kept for them if they have
+/// none), as signing in with it makes: its cookie's value. `via` for an upstream provider's session.
+async fn passkey_session(app: &Arc<web::App>, person: &str, via: Option<&str>) -> String {
+    let id = {
+        let mut people = app.store.people.lock().await;
+        let k = people.people["p_a"].passkeys[0].clone();
+        let c = people.people.entry(person.to_string()).or_insert_with(|| crate::store::Credentials {
+            user_id: k.user_id,
+            passkeys: vec![],
+            links: vec![],
+        });
+        if c.passkeys.is_empty() && person != "p_a" {
+            // Its own credential ID: one ID is one passkey (`People::vouches`).
+            let mut v = serde_json::to_value(&k.passkey).unwrap();
+            fn swap(v: &mut Value, to: &str) {
+                match v {
+                    Value::Object(m) => {
+                        for (key, val) in m.iter_mut() {
+                            if key == "cred_id" {
+                                *val = json!(to);
+                            } else {
+                                swap(val, to);
+                            }
+                        }
+                    }
+                    Value::Array(a) => a.iter_mut().for_each(|x| swap(x, to)),
+                    _ => {}
+                }
+            }
+            let fresh = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(person.as_bytes());
+            swap(&mut v, &fresh);
+            let passkey = serde_json::from_value(v).unwrap();
+            c.passkeys.push(crate::store::StoredPasskey { held: false, passkey, ..k });
+        } else if c.passkeys.is_empty() {
+            c.passkeys.push(crate::store::StoredPasskey { held: false, ..k });
+        }
+        crate::passkeys::id_of(&c.passkeys[0].passkey)
+    };
+    let (value, _) = app.start_session_via(person, via).await.unwrap();
+    app.verified_by(&crate::store::sha256_hex(&value), &id).await;
+    value
 }
 
 /// Make an account from the invite with a software passkey; returns the session cookie.
@@ -1953,6 +2007,24 @@ async fn the_match_page_pins_the_key_it_showed() {
             &base64::engine::general_purpose::STANDARD.decode(k).unwrap(),
         )
     };
+    // sc-9080: "These match" pins a device, so it needs a passkey from the last ten minutes. A session last verified
+    // twenty minutes ago gets a page that can only refuse.
+    {
+        let mut sessions = a.store.sessions.lock().await;
+        for s in sessions.sessions.values_mut() {
+            s.verified_at -= 20 * 60 * 1000;
+        }
+    }
+    let stale = call(&a, "GET", "/stepup/match?tenant=acme&approval=ap_enrol", Some(&cookie), None, "").await;
+    let t = stale.text.split("\"ticket\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
+    let body = json!({"tenant": "acme", "approval": "ap_enrol", "matches": true, "ticket": t}).to_string();
+    let r = call(&a, "POST", "/stepup/match", Some(&cookie), Some(Body::from(body)), "application/json").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(
+        a.workload.as_ref().unwrap().can_pin_approver("apk_9", "t_acme", ENROL_KEYS[1].0).await.is_ok(),
+        "nothing pinned"
+    );
+    assert_eq!(sign_in_with(&a, &mut key, Some(&cookie)).await.status, StatusCode::OK);
     let r = call(&a, "GET", "/stepup/match?tenant=acme&approval=ap_enrol", Some(&cookie), None, "").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(r.text.contains(&print(ENROL_KEYS[0].0)) && r.text.contains(&print(ENROL_KEYS[0].1)), "{}", r.text);
@@ -2221,7 +2293,7 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
     let r = form(&app, "/workload/enrol", signed("enrol", "gone", "", true)).await;
     let code = r.body["confirmUrl"].as_str().unwrap().split("code=").nth(1).unwrap().to_string();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    let (fresh, _) = app.start_session_via("p_a", None).await.unwrap();
+    let fresh = passkey_session(&app, "p_a", None).await;
     let r = call(
         &app,
         "POST",
@@ -2266,15 +2338,34 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
             r.body["confirmUrl"].as_str().unwrap().split("code=").nth(1).unwrap().to_string()
         }
     };
+    // This service's own records decide; the control plane only narrows them (sc-9080). p_member is listed here, but
+    // the control plane says they're no longer an admin; p_slug is listed for Home only.
+    crate::admins::add(dir.path(), "t_acme", "p_member", "operator").unwrap();
+    crate::admins::add(dir.path(), "t_home", "p_slug", "operator").unwrap();
     for (who, person, via, tenant, status) in [
         ("an upstream session", "p_a", Some("t_acme"), "t_acme", StatusCode::UNAUTHORIZED),
-        ("a member", "p_member", None, "t_acme", StatusCode::FORBIDDEN),
+        ("a listed admin the control plane calls a member", "p_member", None, "t_acme", StatusCode::FORBIDDEN),
         ("an admin of another tenant", "p_a", None, "t_home", StatusCode::FORBIDDEN),
+        (
+            "someone the control plane answers for with a listed admin's record",
+            "p_imposter",
+            None,
+            "t_acme",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "an admin listed for another fleet whose slug there is this fleet's ID",
+            "p_slug",
+            None,
+            "t_acme",
+            StatusCode::FORBIDDEN,
+        ),
+        ("someone the control plane doesn't have (removed)", "p_gone", None, "t_acme", StatusCode::SERVICE_UNAVAILABLE),
     ] {
         let code = enrol_code(app.clone()).await;
         // Signed in after the node asked, as a passkey for it would be.
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        let (value, _) = app.start_session_via(person, via).await.unwrap();
+        let value = passkey_session(&app, person, via).await;
         let r = call(
             &app,
             "POST",
@@ -2286,6 +2377,7 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
         .await;
         assert_eq!(r.status, status, "{who}: {}", r.text);
     }
+    assert_eq!(app.workload.as_ref().unwrap().pinned().await.len(), 1, "none of them pinned a key");
     // A passkey used before the node asked doesn't count either.
     let code = enrol_code(app.clone()).await;
     let r = confirm(code).await;
@@ -2616,6 +2708,9 @@ async fn admins_from_the_config_are_listed_and_only_the_config_removes_them() {
     Arc::get_mut(&mut app).unwrap().workload = Some(w);
     let mut passkey = SoftPasskey::new(true);
     let cookie = register(&app, &mut passkey).await;
+    // Listed before they joined: their first passkey came from an invite, so the operator approves it (sc-9080).
+    assert!(app.store.people.lock().await.people["p_a"].passkeys[0].held);
+    crate::approved::command(&["approve", "--dir", dir.path().to_str().unwrap(), "--person", "p_a"]).unwrap();
     let post = |person: &str, action: &str| {
         let (app, cookie) = (app.clone(), cookie.clone());
         let body = json!({"tenant": "t_acme", "person": person, "action": action}).to_string();
@@ -3108,4 +3203,183 @@ async fn a_nodes_sealing_key_binding_is_kept_and_served_for_its_tenant() {
     )
     .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+/// sc-9080: an invite is the control plane's word alone, so a passkey it adds to someone this service already knew
+/// (a recovery), or to a workload admin, is held: it signs in, but confirms no node key, approves no step-up and
+/// can't add a passkey that isn't held, until the operator approves it on this machine.
+#[tokio::test]
+async fn a_passkey_an_invite_adds_to_a_known_person_vouches_for_nothing_until_the_operator_approves_it() {
+    use fleetlayer_secrets::workload as wl;
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path(), &control);
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    Arc::get_mut(&mut a).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
+    let mut first = SoftPasskey::new(true);
+    register(&a, &mut first).await;
+    assert!(!a.store.people.lock().await.people["p_a"].passkeys[0].held, "a new person's first passkey counts");
+    crate::admins::add(dir.path(), "t_acme", "p_a", "operator").unwrap();
+    // An unlisted admin is told how to get on the list, never who is on it (a hostile control plane's target).
+    let two = a.control.person("p_two").await.unwrap().unwrap();
+    let why = crate::workload::administers(&a, &two, "t_acme").unwrap_err();
+    assert!(why.contains("ask one of this fleet's admins") && !why.contains("p_a"), "{why}");
+
+    // A "recovery" invite redeemed as p_a, who has a passkey here already: the new one is held.
+    let mut planted = SoftPasskey::new(true);
+    let cookie = register(&a, &mut planted).await;
+    {
+        let mut people = a.store.people.lock().await;
+        let keys = &mut people.people.get_mut("p_a").unwrap().passkeys;
+        assert!(keys[1].held, "added by an invite to someone known");
+        // The helpers use the person's first passkey: make it the held one.
+        keys.swap(0, 1);
+    }
+
+    // It can't confirm a node's key: told why and how to get it approved.
+    let key = wl::NodeKey::load_or_create(&dir.path().join("node-sign-key")).unwrap();
+    let req = wl::Request {
+        purpose: "enrol".into(),
+        node: "agents".into(),
+        kid: key.fingerprint(),
+        aud: String::new(),
+        iat: crate::store::now_ms() / 1000,
+        nonce: wl::nonce(),
+        public_key: Some(key.public()),
+        approval: None,
+    };
+    let (r, sig) = key.sign(&req);
+    let enrol = call(
+        &a,
+        "POST",
+        "/workload/enrol",
+        None,
+        Some(Body::from(format!("request={r}&signature={sig}"))),
+        "application/x-www-form-urlencoded",
+    )
+    .await;
+    let code = enrol.body["confirmUrl"].as_str().unwrap().split("code=").nth(1).unwrap().to_string();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    assert_eq!(sign_in_with(&a, &mut planted, Some(&cookie)).await.status, StatusCode::OK);
+    let page = call(&a, "GET", &format!("/workload/confirm?code={code}"), Some(&cookie), None, "").await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.text);
+    assert!(page.text.contains("passkeys approve"), "{}", page.text);
+    let body = json!({"code": code, "tenant": "t_acme"}).to_string();
+    let r =
+        call(&a, "POST", "/workload/confirm", Some(&cookie), Some(Body::from(body.clone())), "application/json").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    assert!(a.workload.as_ref().unwrap().pinned().await.is_empty(), "nothing pinned");
+
+    // Nor a step-up, nor add a passkey that would count.
+    let r = step_up(&a, &cookie, &mut planted, "ap_1", "").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    assert!(r.text.contains("operator"), "{}", r.text);
+    // Nor rename itself, nor remove the person's own passkey (now second).
+    let own_id = crate::passkeys::id_of(&a.store.people.lock().await.people["p_a"].passkeys[1].passkey);
+    let planted_id0 = crate::passkeys::id_of(&a.store.people.lock().await.people["p_a"].passkeys[0].passkey);
+    let r = post_as(&a, "/account/passkeys/rename", &cookie, json!({"passkey": planted_id0, "name": "MacBook"})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    let (id, credential) =
+        confirm_with(&a, &mut planted, 0, &cookie, json!({"action": "remove", "passkey": own_id})).await;
+    let r = post_as(&a, "/account/passkeys/remove", &cookie, json!({"id": id, "credential": credential})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    assert_eq!(a.store.people.lock().await.people["p_a"].passkeys.len(), 2, "the person's own passkey stays");
+    let mut third = SoftPasskey::new(true);
+    assert_eq!(add_passkey(&a, &mut planted, &mut third, &cookie).await.status, StatusCode::OK);
+    assert!(a.store.people.lock().await.people["p_a"].passkeys[2].held, "added with a held passkey: held too");
+
+    // The operator approves p_a's held passkeys on the sign-in machine: now it confirms.
+    // Two held now: approving needs each one named, so the one added with it isn't approved alongside.
+    let d = dir.path().to_str().unwrap();
+    assert!(crate::approved::command(&["approve", "--dir", d, "--person", "p_a"]).is_err());
+    let planted_id = crate::passkeys::id_of(&a.store.people.lock().await.people["p_a"].passkeys[0].passkey);
+    crate::approved::command(&["approve", "--dir", d, "--person", "p_a", "--passkey", &planted_id]).unwrap();
+    let r = call(&a, "POST", "/workload/confirm", Some(&cookie), Some(Body::from(body)), "application/json").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+}
+
+/// sc-9080: a step-up page names its fleet by slug or ID, and exactly one membership may answer to it: a membership
+/// whose slug is another fleet's ID makes the fleet ambiguous, and nothing is shown.
+#[tokio::test]
+async fn a_step_up_fleet_that_two_memberships_answer_to_is_refused() {
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    assert!(crate::stepup::fleet(&a, "p_slug", "t_acme").await.unwrap().is_none(), "t_home's slug and t_acme's ID");
+    assert_eq!(crate::stepup::fleet(&a, "p_slug", "acme").await.unwrap().map(|f| f.id), Some("t_acme".into()));
+    assert_eq!(crate::stepup::fleet(&a, "p_a", "t_acme").await.unwrap().map(|f| f.id), Some("t_acme".into()));
+}
+
+/// sc-9080: a device signing in with its approver keys from a session whose passkey is held is added without them:
+/// nothing is pinned, and the device enrols its key later with a passkey that vouches.
+#[tokio::test]
+async fn a_held_passkey_adds_a_device_without_its_approver_keys() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path(), &control);
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    Arc::get_mut(&mut a).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
+    let mut key = SoftPasskey::new(true);
+    let cookie = register(&a, &mut key).await;
+    a.store.people.lock().await.people.get_mut("p_a").unwrap().passkeys[0].held = true;
+    let (verifier, challenge) = pkce();
+    let enc = |k: &str| form_urlencoded::byte_serialize(k.as_bytes()).collect::<String>();
+    let base = authorize_uri("hub", &challenge)
+        .replace("client_id=hub", "client_id=phone")
+        .replace("https%3A%2F%2Fhub.example.com%2Fcb", "ai.fleetlayer.app%3A%2Fsignin");
+    let uri = format!(
+        "{base}&fleetlayer_approver_sign={}&fleetlayer_approver_read={}&fleetlayer_confirm={}",
+        enc(ENROL_KEYS[0].0),
+        enc(ENROL_KEYS[0].1),
+        "0".repeat(64)
+    );
+    let tapped = passkey_for(&a, &mut key, Some(&cookie), &uri, true).await;
+    assert_eq!(tapped.status, StatusCode::OK, "{}", tapped.text);
+    let r = call(&a, "GET", tapped.body["redirect"].as_str().unwrap(), Some(&cookie), None, "").await;
+    let location = r.location.clone().expect("a redirect to the app");
+    let req = Request::builder()
+        .method("POST")
+        .uri("/token")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!(
+            "grant_type=authorization_code&client_id=phone&code={}&redirect_uri=ai.fleetlayer.app%3A%2Fsignin&code_verifier={verifier}&device_label=Mac",
+            code_of(&location)
+        )))
+        .unwrap();
+    let resp = web::router(a.clone()).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let t: Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(t["fleetlayer_device_token"], "fld_for-the-phone", "the device is added");
+    assert!(t.get("fleetlayer_approver").is_none(), "but not its approver keys: {t}");
+    let w = a.workload.as_ref().unwrap();
+    assert!(w.can_pin_approver("apk_9", "t_acme", ENROL_KEYS[1].0).await.is_ok(), "nothing pinned");
+}
+
+/// sc-9080: one credential ID is one passkey. A second entry with someone's credential ID (a software authenticator
+/// picks its own) vouches for neither person, and is seen as registered already.
+#[tokio::test]
+async fn a_credential_id_registered_twice_vouches_for_nobody() {
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let mut key = SoftPasskey::new(true);
+    register(&a, &mut key).await;
+    let mut people = a.store.people.lock().await;
+    let k = people.people["p_a"].passkeys[0].clone();
+    let id = crate::passkeys::id_of(&k.passkey);
+    assert!(people.vouches(dir.path(), "p_a", Some(&id)));
+    assert!(people.has_credential(AsRef::<[u8]>::as_ref(k.passkey.cred_id())));
+    let copy = crate::store::StoredPasskey { held: true, ..k.clone() };
+    people.people.insert(
+        "p_x".into(),
+        crate::store::Credentials { user_id: k.user_id, passkeys: vec![copy.clone()], links: vec![] },
+    );
+    assert!(!people.vouches(dir.path(), "p_x", Some(&id)), "the copy");
+    assert!(!people.vouches(dir.path(), "p_a", Some(&id)), "nor the original, while a copy exists");
+    // Within one person too.
+    people.people.remove("p_x");
+    people.people.get_mut("p_a").unwrap().passkeys.push(copy);
+    assert!(!people.vouches(dir.path(), "p_a", Some(&id)));
 }

@@ -96,6 +96,11 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
 - People, roles and teams:
   - Invite: `fleetlayer-control invite add --handle <h> [--role admin] [--team <t>]`.
   - Lost passkeys: `fleetlayer-control invite add --handle <h> --person <id>`, which gets the same person back in.
+    With `workload:` set, the passkey that adds is held: it signs in, but confirms no node key and approves nothing
+    until the operator runs `fleetlayer-signin passkeys approve --dir <its dir> --person <id> --passkey <id>` on the
+    sign-in service's machine (`passkeys held --dir <its dir>` lists those waiting, with when and how each was added;
+    `--passkey` is needed when several wait). Approve only the ones your person confirms, outside Fleetlayer, that
+    they added: a held passkey's name is whoever added it's choice.
   - The rest: `fleetlayer-control invite list`, `invite revoke <h>`, `member list`, `member role <h> admin`,
     `member remove <h>`, `team add <t>`, `team member <t> <h> [--remove]`. Add `--tenant <slug>` when there's more
     than one place.
@@ -143,7 +148,8 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
   person for their person ID and tenant ID and run `fleetlayer-signin admins add --dir <its dir> --tenant <tenant ID>
   --person <person ID>` on the sign-in service's machine (running it again changes nothing), or, where the machine's
   config is managed, add `{tenant, person}` under `workload: admins:` in the sign-in config; `admins list [--json]`
-  shows the list. Never add someone your person didn't name.
+  shows the list. Never add someone your person didn't name. Someone listed before they joined gets their first
+  passkey held, like a recovery's: approve it with `passkeys approve` once they've signed up.
 - **Changing its address:** put the old one in `previous_issuers` and repoint every client before the old address
   goes. See "Change its address" in the reference. Passkeys keep working only under the same domain.
 

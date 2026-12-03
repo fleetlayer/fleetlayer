@@ -93,7 +93,13 @@ impl Control {
 
     pub async fn person(&self, id: &str) -> anyhow::Result<Option<Person>> {
         match self.post("/v1/signin/person", json!({"person": id})).await? {
-            Some(v) => Ok(Some(serde_json::from_value(v)?)),
+            Some(v) => {
+                let p: Person = serde_json::from_value(v)?;
+                // Whoever is signed in here is this service's own record: an answer about someone else (who may be
+                // on this service's admin list) is never taken for them (sc-9080).
+                anyhow::ensure!(p.id == id, "the control plane answered for another person than the one asked about");
+                Ok(Some(p))
+            }
             None => Ok(None),
         }
     }

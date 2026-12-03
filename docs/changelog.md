@@ -37,6 +37,21 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A chat share needs your passkey** (sc-9063). `POST /v1/shares` with `verb: chat` is refused without the person's
   passkey from the last ten minutes, as changes to people are, from a device or the dashboard; the dashboard asks for
   it when Chat is chosen. Read shares are unchanged.
+- **Fix: who may confirm a node's workload key rests on the sign-in service's own records** (sc-9080). The sign-in
+  service checks its admin list for the person signed in with its passkey, never for whoever the control plane's
+  answer names, and matches the fleet by its exact ID, never by a slug: a control plane someone has taken over could
+  otherwise have answered with a listed admin's record, or given a membership another fleet's ID as its slug, to have
+  a key pinned. The control plane still only narrows the list.
+  - **Passkeys an invite adds are held.** A passkey registered through an invite for someone the sign-in service
+    already knew (a recovery), or for a workload admin, signs in but confirms no node key, approves no step-up and
+    pins no approver device until the operator approves it: `fleetlayer-signin passkeys held|approve --dir <folder>`.
+    One added with a held passkey is held too, a held passkey's session can't rename passkeys or remove the person's
+    others, and a device it signs in is added without its approver keys. `passkeys held` says when and how each was
+    added, and `approve` names one passkey when several wait. A credential ID already registered here is refused.
+    Upgrading changes no existing passkey; an admin listed in the config before joining has their first passkey held.
+  - **Approver devices** ("These match") need a passkey from the last ten minutes; a step-up page's fleet must be one
+    membership's alone (a slug and another fleet's ID can't both answer); and a refusal never names who is on the
+    admin list.
 - **A session shared with you shows even when its machine is private** (sc-9065). `GET /v1/fleet` lists it with
   `sharedBy` (who shared it), and its node by name only (`{name, shared: true}`): nothing else about the node. The
   dashboard shows it under **Shared with you** on the overview, with "shared by" on the sessions and session pages,

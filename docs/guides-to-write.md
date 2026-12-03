@@ -2175,3 +2175,11 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   restart. For the team guide: give a teammate's agents your browser only on purpose, and prefer a tool of the
   team's own (a team node's browser signed in to the team's accounts). Where it lives: `docs/access-control.md`
   (Sensitive tools), `docs/guides/browser.md`, `crates/fleetlayer-control/src/sensitive.rs`.
+- **Recovery by invite can't be the root of trust for admin actions.** Letting whoever runs the directory (the control
+  plane) issue "recovery" invites means it can attach a new passkey to any person, admins included, which defeats a
+  rule like "the sign-in service's own admin list, and the control plane agrees". Solved (sc-9080): a passkey an
+  invite adds to a known person or a listed admin is held (signs in, vouches for no admin action) until the operator
+  approves it on the sign-in machine (`fleetlayer-signin passkeys approve`); approvals live in their own file, read
+  on every check, because the running service rewrites `people.json`. Footgun for setups: list workload admins after
+  they've joined, or approve their first passkey. Written: `docs/plugins/signin.md`, `docs/guides/openbao.md`,
+  `docs/sso.md`, the sign-in skill; to write: a guide on recovering a lost admin passkey.

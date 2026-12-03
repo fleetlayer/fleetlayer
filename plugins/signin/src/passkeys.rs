@@ -49,6 +49,8 @@ pub(crate) struct Adding {
     session: String,
     person: String,
     name: String,
+    /// Confirmed with a held passkey: the new one is held too (`StoredPasskey::held`).
+    held: bool,
     pub(crate) expires: i64,
 }
 
@@ -77,6 +79,10 @@ fn same_origin(app: &App, headers: &HeaderMap) -> bool {
     let origin = url::Url::parse(issuer).ok().map(|u| u.origin().ascii_serialization());
     headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).is_some_and(|o| Some(o) == origin.as_deref())
 }
+
+/// Why a held passkey's session can't do something here.
+const HELD_WORDS: &str = "you signed in with a passkey added through an invite, which waits for the operator's approval: \
+                          sign in with a passkey you had before to do this";
 
 /// The signed-in browser: its person, its session's key, whether it may change passkeys (signed in with one, not
 /// through an upstream provider), and the passkey that last verified it.
@@ -321,13 +327,15 @@ pub async fn add_start(State(app): State<Arc<App>>, headers: HeaderMap, Json(b):
         Ok(ok) => ok,
         Err(r) => return *r,
     };
-    let Some((_, session, _, _)) = signed_in(&app, &headers).await else {
+    let Some((_, session, _, used)) = signed_in(&app, &headers).await else {
         return bad(StatusCode::UNAUTHORIZED, "sign in first");
     };
-    let (user_id, existing) = {
+    let (user_id, existing, held) = {
         let people = app.store.people.lock().await;
         let Some(c) = people.people.get(&person) else { return bad(StatusCode::UNAUTHORIZED, "no account") };
-        (c.user_id, c.passkeys.iter().map(|k| k.passkey.cred_id().clone()).collect::<Vec<_>>())
+        // A held passkey can't add one that isn't: the passkey that confirmed this (the session's last) decides.
+        let held = !people.vouches(&app.store.dir, &person, used.as_deref());
+        (c.user_id, c.passkeys.iter().map(|k| k.passkey.cred_id().clone()).collect::<Vec<_>>(), held)
     };
     let name = clean_name(&b.name)
         .unwrap_or_else(|| app.seen(&headers).device.unwrap_or_else(|| format!("Passkey added {}", when(now_ms()))));
@@ -340,7 +348,7 @@ pub async fn add_start(State(app): State<Arc<App>>, headers: HeaderMap, Json(b):
             let id = random(16);
             let mut p = app.pending.lock().await;
             p.sweep();
-            p.adding.insert(id.clone(), Adding { state, session, person, name, expires: now_ms() + CONFIRM_MS });
+            p.adding.insert(id.clone(), Adding { state, session, person, name, held, expires: now_ms() + CONFIRM_MS });
             Json(json!({"id": id, "options": options})).into_response()
         }
         Err(e) => bad(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -390,6 +398,8 @@ pub async fn add_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(b)
             added_at: now_ms(),
             last_used_at: None,
             name: Some(a.name.clone()),
+            held: a.held,
+            how: Some(if a.held { "the passkeys page, with a held passkey" } else { "the passkeys page" }.into()),
         });
         if let Err(e) = app.store.save_people(&people) {
             tracing::error!("saving people.json: {e}");
@@ -418,8 +428,16 @@ pub async fn remove(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
             Err(r) => return *r,
         };
     let Action::Remove(target) = action else { return bad(StatusCode::BAD_REQUEST, "not a removal") };
+    // The passkey that just confirmed this (`confirmed` records it on the session).
+    let used = signed_in(&app, &headers).await.and_then(|s| s.3);
     let (name, added_at) = {
         let mut people = app.store.people.lock().await;
+        // A held passkey can remove only held ones: never lock the person's own passkeys out (sc-9080).
+        if people.vouches(&app.store.dir, &person, Some(&target))
+            && !people.vouches(&app.store.dir, &person, used.as_deref())
+        {
+            return bad(StatusCode::FORBIDDEN, HELD_WORDS);
+        }
         let Some(c) = people.people.get_mut(&person) else { return bad(StatusCode::UNAUTHORIZED, "no account") };
         if c.passkeys.len() <= 1 {
             return bad(StatusCode::CONFLICT, "that's your only passkey: add another before removing it");
@@ -466,11 +484,16 @@ pub async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
     if !same_origin(&app, &headers) {
         return bad(StatusCode::FORBIDDEN, "not from this service's own page");
     }
-    let Some((person, _, true, _)) = signed_in(&app, &headers).await else {
+    let Some((person, _, true, used)) = signed_in(&app, &headers).await else {
         return bad(StatusCode::UNAUTHORIZED, "sign in with a passkey first");
     };
     let Some(name) = clean_name(&b.name) else { return bad(StatusCode::BAD_REQUEST, "a name of 1 to 60 characters") };
     let mut people = app.store.people.lock().await;
+    // A held passkey's session renames nothing: a held passkey named like the person's laptop is how it would pass
+    // the operator's look (sc-9080).
+    if !people.vouches(&app.store.dir, &person, used.as_deref()) {
+        return bad(StatusCode::FORBIDDEN, HELD_WORDS);
+    }
     let Some(k) =
         people.people.get_mut(&person).and_then(|c| c.passkeys.iter_mut().find(|k| id_of(&k.passkey) == b.passkey))
     else {

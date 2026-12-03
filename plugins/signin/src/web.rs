@@ -803,6 +803,12 @@ async fn authorize(
             return page(StatusCode::INTERNAL_SERVER_ERROR, "Try again", "<p>Sign-in couldn't save that.</p>");
         }
     }
+    // A device's approver keys are pinned at the token (`stepup::enrol_new`): only from a session whose passkey vouches
+    // (not held, sc-9080). Otherwise the device is added without them, and enrols its key later with a passkey that
+    // does.
+    let approver_ok = approver.is_some()
+        && session.via_tenant.is_none()
+        && app.store.people.lock().await.vouches(&app.store.dir, &session.person, session.passkey.as_deref());
     let code = random(32);
     {
         let mut p = app.pending.lock().await;
@@ -821,7 +827,7 @@ async fn authorize(
                 auth_time: session.verified_at / 1000,
                 expires: now_ms() + CODE_MS,
                 email: q.scope.as_deref().unwrap_or("").split(' ').any(|s| s == "email"),
-                approver,
+                approver: approver_ok.then_some(approver).flatten(),
             },
         );
     }
@@ -1450,14 +1456,34 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
         Err(e) => return bad(StatusCode::BAD_REQUEST, format!("the passkey didn't check out: {e}")),
     };
     let used = crate::passkeys::id_of(&passkey);
+    // A credential already registered here, to anyone, isn't taken again: checked before the invite is spent, and
+    // again as it's kept (sc-9080: an authenticator chooses its own credential IDs). Two registrations of one
+    // credential racing past this first check both spend their invites and the second is refused at the insert: the
+    // redeem is a call to the control plane, and holding the people lock across it would stall every sign-in. A spent
+    // invite costs a new one; no passkey is added twice.
+    if app.store.people.lock().await.has_credential(AsRef::<[u8]>::as_ref(passkey.cred_id())) {
+        return bad(StatusCode::CONFLICT, "that passkey is registered here already");
+    }
     // The passkey is good: now the invite. A recovery invite gives back the person it's for.
     let Purpose::Invite { code, display_name } = reg.purpose;
     let redeemed = match app.control.redeem(&code, Some(&display_name), None).await {
         Ok(r) => r,
         Err(e) => return bad(StatusCode::BAD_REQUEST, format!("the invite didn't work: {e}")),
     };
+    // An invite is the control plane's word alone. A passkey it adds to someone this service already knew (a recovery,
+    // or a control plane naming an existing person), or to anyone on a workload admin list, is held: it signs in, but
+    // vouches for no admin action until the operator approves it here (sc-9080).
+    let admin_somewhere =
+        crate::admins::effective(&app.store.dir, app.workload.as_ref().map_or(&[][..], |w| w.admins.as_slice()))
+            .map(|a| a.tenants.values().any(|people| people.contains_key(&redeemed.person)))
+            .unwrap_or(true);
     {
         let mut people = app.store.people.lock().await;
+        if people.has_credential(AsRef::<[u8]>::as_ref(passkey.cred_id())) {
+            return bad(StatusCode::CONFLICT, "that passkey is registered here already");
+        }
+        // Under the same lock as the insert.
+        let held = people.people.contains_key(&redeemed.person) || admin_somewhere;
         let creds = people.people.entry(redeemed.person.clone()).or_insert_with(|| Credentials {
             user_id: reg.user_id,
             passkeys: vec![],
@@ -1470,6 +1496,8 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
             last_used_at: None,
             user_id: reg.user_id,
             name,
+            held,
+            how: Some(format!("{} invite to {}", if redeemed.recovery { "a recovery" } else { "an" }, redeemed.tenant)),
         });
         if let Err(e) = app.store.save_people(&people) {
             return bad(StatusCode::INTERNAL_SERVER_ERROR, format!("saving the passkey: {e}"));

@@ -683,7 +683,12 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
         }
     };
     let here = format!("/workload/confirm?code={code}");
-    let fresh = app.session(&headers).await.filter(|(s, _)| passkey_for(s, created));
+    let fresh = vouching(&app, &headers, created).await;
+    if fresh.is_none()
+        && let Some(why) = held_note(&app, &headers).await
+    {
+        return page(StatusCode::FORBIDDEN, "Your passkey isn't approved yet", &format!("<p>{}</p>", esc(&why)));
+    }
     let Some((session, _)) = fresh else {
         let login = format!("/login?return={}", form_urlencoded::byte_serialize(here.as_bytes()).collect::<String>());
         return page(
@@ -788,7 +793,10 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
     let Some(created) = w.enrolling.lock().await.get(&b.code).filter(|e| e.expires > now).map(|e| e.created) else {
         return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
     };
-    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| passkey_for(s, created)) else {
+    let Some((session, _)) = vouching(&app, &headers, created).await else {
+        if let Some(why) = held_note(&app, &headers).await {
+            return bad(StatusCode::FORBIDDEN, why);
+        }
         return bad(StatusCode::UNAUTHORIZED, "sign in with your passkey again first (after the node asked)");
     };
     let person = match app.control.person(&session.person).await {
@@ -931,23 +939,32 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
     }
 }
 
-/// Whether `person` (as the control plane describes them) administers `tenant`'s workload identity here: an admin of
-/// it according to the control plane, and on this service's own list (`admins`). Err says why not, and the way in.
 /// The workload admins the config lists (`workload: admins:`).
 fn config_admins(app: &App) -> &[(String, String)] {
     app.workload.as_ref().map_or(&[], |w| w.admins.as_slice())
 }
 
+/// Whether `person` administers `tenant`'s workload identity here. This service's own records decide (its list,
+/// `admins.json` and the config's `workload: admins:`, for the person signed in here, `control.person` refusing an
+/// answer about anyone else); the control plane can only narrow that: it must still have them in the fleet, as an
+/// admin. `tenant` is the fleet's ID, matched exactly (never a slug, which the control plane names): a membership whose
+/// slug is another fleet's ID can't pass the check for one fleet and have the key pinned in the other, and two
+/// memberships of one fleet are refused (sc-9080). Err says why not, and the way in.
 pub(crate) fn administers(app: &App, person: &crate::control::Person, tenant: &str) -> Result<(), String> {
-    let Some(m) = person.tenants.iter().find(|m| m.tenant == tenant || m.slug == tenant) else {
+    let mut of = person.tenants.iter().filter(|m| m.tenant == tenant);
+    let Some(m) = of.next() else {
         return Err("you're not in that fleet".into());
     };
+    if of.next().is_some() {
+        return Err("Fleetlayer named that fleet twice for you: nothing is trusted from that answer".into());
+    }
     if m.role != "admin" {
         return Err(format!("only an admin of {} can do this", m.name));
     }
     if crate::admins::listed_with(&app.store.dir, config_admins(app), &m.tenant, &person.id) {
         return Ok(());
     }
+    // Never who is listed: a control plane someone has taken over would learn whom to impersonate (sc-9080).
     let listed =
         crate::admins::effective(&app.store.dir, config_admins(app)).map(|a| a.of(&m.tenant)).unwrap_or_default();
     let ask = if listed.is_empty() {
@@ -958,11 +975,9 @@ pub(crate) fn administers(app: &App, person: &crate::control::Person, tenant: &s
         )
     } else {
         format!(
-            "ask one of the admins listed here ({}) to add you at /workload/admins, or the operator: `fleetlayer-signin \
+            "ask one of this fleet's admins to add you at /workload/admins, or the operator: `fleetlayer-signin \
              admins add --dir <folder> --tenant {} --person {}`",
-            listed.join(", "),
-            m.tenant,
-            person.id
+            m.tenant, person.id
         )
     };
     Err(format!(
@@ -982,11 +997,32 @@ fn passkey_for(s: &crate::store::Session, after: i64) -> bool {
     s.via_tenant.is_none() && now_ms() - s.verified_at < CONFIRM_FRESH_MS && s.verified_at >= after
 }
 
+/// The browser's session, when it may vouch for an admin action: [`passkey_for`], with a passkey that isn't held
+/// (`StoredPasskey::held`: one an invite added waits for the operator's approval).
+pub(crate) async fn vouching(app: &App, headers: &HeaderMap, after: i64) -> Option<(crate::store::Session, String)> {
+    let (s, value) = app.session(headers).await.filter(|(s, _)| passkey_for(s, after))?;
+    app.store.people.lock().await.vouches(&app.store.dir, &s.person, s.passkey.as_deref()).then_some((s, value))
+}
+
+/// Why a fresh passkey session can't vouch, when it's because its passkey is held: words for the person.
+pub(crate) async fn held_note(app: &App, headers: &HeaderMap) -> Option<String> {
+    let (s, _) = app.session(headers).await.filter(|(s, _)| passkey_for(s, 0))?;
+    if app.store.people.lock().await.vouches(&app.store.dir, &s.person, s.passkey.as_deref()) {
+        return None;
+    }
+    Some(format!(
+        "the passkey you signed in with was added through an invite, and waits for the operator's approval before it \
+         can confirm keys or approve requests: ask them to run `fleetlayer-signin passkeys approve --dir <folder> \
+         --person {}` on the sign-in service's machine, or use a passkey you had before",
+        s.person
+    ))
+}
+
 /// `GET /workload/nodes`: the node keys trusted in the fleets the person is an admin of, each with a button to stop
 /// trusting it.
 pub async fn nodes_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let Some(w) = &app.workload else { return off() };
-    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| passkey_for(s, 0)) else {
+    let Some((session, _)) = vouching(&app, &headers, 0).await else {
         let login =
             format!("/login?return={}", form_urlencoded::byte_serialize(b"/workload/nodes").collect::<String>());
         return page(
@@ -1043,7 +1079,7 @@ pub struct RevokeBody {
 /// `POST /workload/revoke` (JSON): stop trusting a node's key, as an admin of its fleet.
 pub async fn revoke(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<RevokeBody>) -> Response {
     let Some(w) = &app.workload else { return off() };
-    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| passkey_for(s, 0)) else {
+    let Some((session, _)) = vouching(&app, &headers, 0).await else {
         return bad(StatusCode::UNAUTHORIZED, "sign in with your passkey again first");
     };
     let Ok(Some(person)) = app.control.person(&session.person).await else {
@@ -1217,7 +1253,7 @@ pub async fn admins_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Res
     if app.workload.is_none() {
         return off();
     }
-    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| passkey_for(s, 0)) else {
+    let Some((session, _)) = vouching(&app, &headers, 0).await else {
         let login =
             format!("/login?return={}", form_urlencoded::byte_serialize(b"/workload/admins").collect::<String>());
         return page(
@@ -1306,7 +1342,7 @@ pub async fn admins_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b
     if app.workload.is_none() {
         return off();
     }
-    let Some((session, _)) = app.session(&headers).await.filter(|(s, _)| passkey_for(s, 0)) else {
+    let Some((session, _)) = vouching(&app, &headers, 0).await else {
         return bad(StatusCode::UNAUTHORIZED, "sign in with your passkey again first");
     };
     let Ok(Some(me)) = app.control.person(&session.person).await else {
@@ -1362,7 +1398,7 @@ pub struct DoneQuery {
 /// A page after a one-shot action: what was done, no form, no button but where to go next. Drawn from this service's
 /// own state, never from the address alone; a listed admin's own passkey session to read it.
 async fn done_page(app: &App, headers: &HeaderMap, title: &str, text: String, next: &str, label: &str) -> Response {
-    if app.session(headers).await.filter(|(s, _)| passkey_for(s, 0)).is_none() {
+    if vouching(app, headers, 0).await.is_none() {
         return axum::response::Redirect::to("/login").into_response();
     }
     page_with(

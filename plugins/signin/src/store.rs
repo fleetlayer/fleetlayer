@@ -22,6 +22,15 @@ pub struct StoredPasskey {
     /// What the person calls it ("work laptop"), shown on their passkeys page and in their emails.
     #[serde(default)]
     pub name: Option<String>,
+    /// Added through an invite to someone this service already knew, or to a workload admin: it signs in, but counts
+    /// for nothing an admin vouches with (confirming node keys, step-up approvals, approver devices, the admins list)
+    /// until the operator approves it on this machine (`fleetlayer-signin passkeys approve`). The control plane's
+    /// invite alone never makes someone's passkey (sc-9080). A passkey added with a held one is held too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// How it was added, for the operator deciding whether to approve a held one ("a recovery invite to t_…").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
 }
 
 /// A person's credentials. Who they are and where they belong is the control plane's; this is only how they prove it.
@@ -56,6 +65,31 @@ pub struct People {
     /// By person ID (`p_…`).
     #[serde(default)]
     pub people: BTreeMap<String, Credentials>,
+}
+
+impl People {
+    /// Whether the passkey `id` (`passkeys::id_of`) of `person` may vouch for admin actions: theirs, and not held
+    /// (or held and approved by the operator). Unknown counts as held (fails closed).
+    /// `dir` is the sign-in folder, where the operator's approvals of held passkeys are (`approved.rs`).
+    /// Exactly one passkey anywhere may carry that ID, and it must be this person's: a second registration of
+    /// someone's credential ID (a software authenticator picks its own) never borrows their unheld one (sc-9080).
+    pub fn vouches(&self, dir: &Path, person: &str, id: Option<&str>) -> bool {
+        let Some(id) = id else { return false };
+        let mut with_id = self
+            .people
+            .iter()
+            .flat_map(|(p, c)| c.passkeys.iter().map(move |k| (p, k)))
+            .filter(|(_, k)| crate::passkeys::id_of(&k.passkey) == id);
+        match (with_id.next(), with_id.next()) {
+            (Some((p, k)), None) => p == person && (!k.held || crate::approved::approved(dir, person, id)),
+            _ => false,
+        }
+    }
+
+    /// Whether a credential ID is registered here already, to anyone.
+    pub fn has_credential(&self, cred_id: &[u8]) -> bool {
+        self.people.values().flat_map(|c| &c.passkeys).any(|k| AsRef::<[u8]>::as_ref(k.passkey.cred_id()) == cred_id)
+    }
 }
 
 /// A browser's sign-in.

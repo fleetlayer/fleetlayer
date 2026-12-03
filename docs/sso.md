@@ -322,7 +322,10 @@ tenant per request. No dynamic registration.
   code's hash, 7 days). Whoever opens the link signs in with their existing account (a new membership) or creates one
   by registering a passkey (a new person). **Recovery** is an invite too: a person who lost their passkeys gets a new
   link from an admin of any of their tenants, which lets them register a new passkey and, if they choose, revoke the
-  old ones. (A tenant admin can recover only the account's sign-in, never see its other tenants.)
+  old ones. (A tenant admin can recover only the account's sign-in, never see its other tenants.) An invite is the
+  control plane's word alone, so a passkey it adds to someone the sign-in service already knew, or to a workload
+  admin, signs in but confirms no node key and approves nothing until the operator approves it on the sign-in
+  service's machine (`fleetlayer-signin passkeys approve`, see the [sign-in plugin](plugins/signin.md)).
 - **Passkeys** (WebAuthn, with [webauthn-rs](https://github.com/kanidm/webauthn-rs), MPL-2.0, used unmodified): a
   person can register several; discoverable credentials, so signing in needs no name typed. The relying party ID is
   the sign-in service's registrable domain by default (`passkey_domain` to choose another domain above it).

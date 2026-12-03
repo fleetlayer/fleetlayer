@@ -131,7 +131,11 @@ pub(crate) async fn enrol_new(
     if s["confirm"] != "enrol" {
         return Err(format!("request {request} isn't this person's enrolment"));
     }
-    let fleet_id = e["fleet"]["id"].as_str().unwrap_or(tenant);
+    // Pinned for the fleet this sign-in is for, never one the control plane's answer names instead.
+    let fleet_id = tenant;
+    if e["fleet"]["id"].as_str().is_some_and(|f| f != tenant) {
+        return Err("the control plane named another fleet for this device's key".into());
+    }
     let k = ShownKey { id: id.to_string(), sign_key: keys.sign.clone() };
     let answer = activate(app, tenant, person, request, fleet_id, &k).await?;
     Ok(json!({"id": id, "request": request, "fleet": e["fleet"], "active": answer["enrolled"].is_string(),
@@ -179,11 +183,16 @@ pub(crate) fn view_sha(v: &Value, fleet: &Fleet) -> String {
 /// The fleet `tenant` (a slug or an ID) as the person's membership names it, or None when they're not in it.
 pub(crate) async fn fleet(app: &App, person: &str, tenant: &str) -> Result<Option<Fleet>, ()> {
     match app.control.person(person).await {
-        Ok(Some(p)) => Ok(p
-            .tenants
-            .iter()
-            .find(|m| m.tenant == tenant || m.slug == tenant)
-            .map(|m| Fleet { id: m.tenant.clone(), name: m.name.clone() })),
+        // Exactly one membership may answer to the value, by ID or by slug: a membership whose slug is another
+        // fleet's ID (or one fleet named twice) is refused, so an approver key is never pinned for a fleet other
+        // than the one asked about (sc-9080). Links carry slugs, so slugs stay.
+        Ok(Some(p)) => {
+            let mut hits = p.tenants.iter().filter(|m| m.tenant == tenant || m.slug == tenant);
+            Ok(match (hits.next(), hits.next()) {
+                (Some(m), None) => Some(Fleet { id: m.tenant.clone(), name: m.name.clone() }),
+                _ => None,
+            })
+        }
         Ok(None) => Ok(None),
         Err(_) => Err(()),
     }
@@ -568,8 +577,23 @@ pub async fn finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Js
     let Ok((user_id, cred_id)) = app.webauthn.identify_discoverable_authentication(&f.credential) else {
         return bad(StatusCode::BAD_REQUEST, "that passkey didn't say whose it is");
     };
+    let used;
     {
         let mut people = app.store.people.lock().await;
+        // One an invite added waits for the operator's approval before it approves anything: the same rule as every
+        // other gate (`People::vouches`, a duplicate credential ID included), sc-9080.
+        let id = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(cred_id));
+        if !people.vouches(&app.store.dir, &st.person, Some(&id)) {
+            return bad(
+                StatusCode::FORBIDDEN,
+                format!(
+                    "this passkey can't approve requests: if it was added through an invite, it waits for the \
+                     operator's approval (`fleetlayer-signin passkeys approve --dir <folder> --person {}` on the \
+                     sign-in service's machine); or use a passkey you had before",
+                    st.person
+                ),
+            );
+        }
         let Some(creds) = people.people.get_mut(&st.person) else {
             return bad(StatusCode::UNAUTHORIZED, "this passkey isn't yours");
         };
@@ -587,9 +611,14 @@ pub async fn finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Js
             }
             Err(e) => return bad(StatusCode::UNAUTHORIZED, format!("the passkey didn't check out: {e}")),
         }
+        used = crate::passkeys::id_of(&stored.passkey);
         if let Err(e) = app.store.save_people(&people) {
             tracing::error!("saving people.json: {e}");
         }
+    }
+    // This browser's session was just verified by that passkey: an older link's match page needs it fresh.
+    if let Some((_, value)) = app.session(&headers).await {
+        app.verified_by(&crate::store::sha256_hex(&value), &used).await;
     }
     // The passkey confirms what the page showed: if the request reads differently now, nothing is confirmed.
     match app.control.approval_view(&st.tenant, &st.approval).await {
@@ -699,6 +728,9 @@ pub async fn match_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
         }
     };
     let html = shown(&view, &fleet);
+    // "These match" pins an approver device, so it needs this person's passkey, used in the last ten minutes and not
+    // held; without one the page can only refuse (sc-9080).
+    let only_refuses = crate::workload::vouching(&app, &headers, 0).await.is_none_or(|(s, _)| s.person != person);
     // The key whose fingerprints this page shows is the one "These match" pins: kept here, never asked for again.
     let ticket = random(16);
     {
@@ -718,7 +750,7 @@ pub async fn match_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
                 fleet,
                 key_id: key_id.to_string(),
                 sign_key: sign_key.to_string(),
-                only_refuses: false,
+                only_refuses,
                 expires: now_ms() + CEREMONY_MS,
             },
         );
@@ -773,6 +805,9 @@ pub async fn match_post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b)
     };
     if b.matches && m.only_refuses {
         return bad(StatusCode::BAD_REQUEST, "they match only with your passkey: use the button that asks for it");
+    }
+    if b.matches && crate::workload::vouching(&app, &headers, 0).await.is_none_or(|(s, _)| s.person != person) {
+        return bad(StatusCode::UNAUTHORIZED, "they match only with your passkey, used in the last ten minutes");
     }
     let tenant = m.fleet.id.clone();
     // A key ID this service pinned already stays pinned to its key: the control plane can't swap it.

@@ -55,7 +55,9 @@ service's machine:
 fleetlayer-signin admins add --dir <its folder> --tenant <tenant ID> --person <your person ID>
 ```
 
-Running it again for someone already listed changes nothing and exits 0. If you manage the machine with configuration
+Running it again for someone already listed changes nothing and exits 0. Add people after they've joined: someone
+listed before they register gets their first passkey held, and you approve it with `fleetlayer-signin passkeys approve
+--dir <its folder> --person <their person ID>`. If you manage the machine with configuration
 management, list them in the sign-in config instead; they're on the list for as long as they're in the file, and
 taking them out of it takes them off:
 
@@ -244,7 +246,11 @@ What goes wrong, and what the error says:
   which the sign-in service trusts only after a person's passkey confirmation.
   - Who may confirm a key or approve an ask-each-time read is the sign-in service's own list, and Fleetlayer must call
     them an admin too: a control plane that's taken over can take that right from someone, never give it. It can
-    still change who may sign in to what (that's its job), but not who vouches for a node.
+    still change who may sign in to what (that's its job), but not who vouches for a node. The list is checked for
+    whoever signed in with the sign-in service's own passkey, and for the fleet by its exact ID: an answer about
+    another person, or a membership that names another fleet's ID as its slug, counts for nothing. Nor can it get a
+    passkey in: one an invite adds to someone the sign-in service knew, or to a listed admin, confirms nothing until
+    the operator approves it on the sign-in machine (`fleetlayer-signin passkeys approve`).
 - **An agent on the node:** the node's key is readable by every process of the node's Unix user (the node is the trust
   boundary, as for its control-plane token). An agent there can ask for tokens as the node and read what the node's
   policy allows. With the key copied elsewhere, it could keep doing so until the key stops being trusted.
