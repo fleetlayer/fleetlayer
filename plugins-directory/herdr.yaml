@@ -25,4 +25,6 @@ security: >-
 description: |
   The session manager plugin. It lists herdr's sessions with their status, streams changes, opens and closes
   sessions, delivers messages by typing them in when nothing better is available, and streams terminals for
-  `fleetlayer attach`. Codex and other agents running in herdr are in the fleet through it.
+  `fleetlayer attach`. Codex and other agents running in herdr are in the fleet through it. It runs beside Rex's or
+  tmux's plugin on one machine, and a session moves between them with `--manager`: [Try a new session manager
+  without switching](https://fleetlayer.ai/docs/guides/session-managers/).

@@ -77,6 +77,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 ## Running it
 
 - [herdr, Rex and tmux as session managers](requirements.md)
+- [Several session managers side by side, and sessions moved between them with their names and messages](guides/session-managers.md)
 - [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)
 - [Any piece moved to another machine with one command](guides/moving.md)

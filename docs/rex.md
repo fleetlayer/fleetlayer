@@ -90,6 +90,8 @@ Fleetlayer routes messages and events to the agents in them, under your rules.
 entry](https://fleetlayer.ai/docs/directory/fleetlayer-rex/)). With it, the Claude Code, Codex and other
 agents in your Rex terminals join the fleet by their tab names as Rex shows them (each Rex session is a workspace), with their status, messages and webhooks,
 starting and closing sessions from anywhere in the fleet, and `fleetlayer attach` on Rex terminals. Rex and herdr can
-also run side by side on one machine, each with its plugin. [The plugin's page](plugins/rex.md) has the setup.
+also run side by side on one machine, each with its plugin, and a session moves from one to the other with its name
+and messages ([Try a new session manager without switching](guides/session-managers.md)). [The plugin's
+page](plugins/rex.md) has the setup.
 
 To start with Fleetlayer, see [Getting started](getting-started.md).
