@@ -15,8 +15,11 @@ asks.
   every key of the plane if they're all lost or stolen. The signer doesn't keep it.
 - **A self-revocation of the first key**, signed at setup, given to you with the recovery key. It ends the first key
   even if someone else holds it.
-- **A history**: every rotation, replacement and revocation, each numbered one more than the last, so nobody can roll
-  the keys back. Anyone can replay it from the first key to get the keys that are current now.
+- **A history**: every rotation, replacement and revocation, each numbered one more than the last and dated no
+  earlier than the one before it, so nobody can roll the keys back. Anyone can replay it from the first key to get the
+  keys that are current now. Only a key with no end can rotate (never one in its overlap, retired or revoked, whatever
+  date it puts on the rotation), a key the plane had before never comes back, and the first key's revocation made at
+  setup counts once.
 - **A public card**, at `https://<control plane>/.well-known/fleetlayer-plane`: the ID, the first key, the recovery
   key's hash, the history and the keys it leaves, signed by a current key. It lasts 24 hours. It carries no name or
   address: those go only to connected fleets over an authenticated link.
@@ -31,8 +34,9 @@ sudo -iu plane-signer fleetlayer-plane-signer init --recovery-out ~/recovery.jso
 ```
 
 `recovery.json` (readable only by that user) holds the recovery key and the self-revocation. Move both into your
-password manager, then delete the file: the signer won't show them again. Don't put them anywhere an agent can read
-them.
+password manager, then shred the file (`shred -u ~/recovery.json`): the signer won't show them again. Don't put them
+anywhere an agent can read them. `init` refuses a `--recovery-out` that exists already or is a link, and a state
+directory that's a link.
 
 Then set up a node under that user (as in [Setting up a server](guides/server-setup.md)), with the signer as a plugin:
 
@@ -40,14 +44,18 @@ Then set up a node under that user (as in [Setting up a server](guides/server-se
 plugins:
   - name: plane-signer
     command: fleetlayer-plane-signer
-    grants: [plane.sign]
+    grants: [plane.sign]     # by name: a "*" grant doesn't give it
 ```
 
-And name it in the control plane's settings (`control.yaml`):
+And name it in the control plane's settings (`control.yaml`), with the plane's ID from `fleetlayer-plane-signer
+show`:
 
 ```yaml
-plane_signer: { node: plane, plugin: plane-signer }
+plane_signer: { node: plane, plugin: plane-signer, id: fp_… }
 ```
+
+The control plane takes only a card for that ID, and only one whose history extends the history it accepted before
+(kept in its database), so a card rolled back to older keys is refused, even after a restart.
 
 **Check:** `curl https://<control plane>/.well-known/fleetlayer-plane` answers with the card, and `/healthz` shows no
 plane problem. `sudo -iu plane-signer fleetlayer-plane-signer show` prints the ID and keys.

@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::App;
 
-static SIGNER: OnceLock<Option<(String, String)>> = OnceLock::new();
+static SIGNER: OnceLock<Option<(String, String, String)>> = OnceLock::new();
 static CARD: Mutex<Option<(fleetlayer_plane::Signed, fleetlayer_plane::Card)>> = Mutex::new(None);
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
@@ -24,18 +24,18 @@ const REFRESH: Duration = Duration::from_secs(3600);
 /// How long before a card expires `/healthz` warns.
 const WARN_BEFORE_SECS: i64 = 12 * 3600;
 
-pub fn configure(signer: Option<(String, String)>) {
+pub fn configure(signer: Option<(String, String, String)>) {
     let _ = SIGNER.set(signer);
 }
 
-fn signer() -> Option<&'static (String, String)> {
+fn signer() -> Option<&'static (String, String, String)> {
     SIGNER.get().and_then(|s| s.as_ref())
 }
 
-/// Ask the signer for a card, check it and keep it. A card for another plane than the one kept (a signer swapped
-/// out underneath) is refused: the plane's ID never changes.
+/// Ask the signer for a card, check it and keep it: only a card for the plane ID `control.yaml` names, whose history
+/// extends the one last accepted (kept in the database, so a restart doesn't forget it).
 pub async fn refresh(app: &App) -> Result<(), String> {
-    let Some((node, plugin)) = signer() else { return Ok(()) };
+    let Some((node, plugin, id)) = signer() else { return Ok(()) };
     let peer = app
         .links
         .peer(crate::db::DEFAULT_TENANT, node)
@@ -45,21 +45,48 @@ pub async fn refresh(app: &App) -> Result<(), String> {
         .request_within(l::method::PLANE_CARD, &l::PlaneCard { plugin: plugin.clone() }, Duration::from_secs(15))
         .await
         .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
-    take(&v["card"], jiff::Timestamp::now().as_second())
+    take(&app.db, id, &v["card"], jiff::Timestamp::now().as_second()).await
 }
 
-/// Check a signed card and keep it.
-pub fn take(card: &Value, now: i64) -> Result<(), String> {
+/// Check a signed card against the plane's ID and the history last accepted, keep it, and record its history.
+pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Result<(), String> {
+    use sqlx::Row;
     let signed: fleetlayer_plane::Signed =
         serde_json::from_value(card.clone()).map_err(|e| format!("the signer's answer isn't a card: {e}"))?;
     let checked = fleetlayer_plane::check_card(&signed, now)?;
-    let mut kept = CARD.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, old)) = kept.as_ref()
-        && old.id != checked.id
-    {
-        return Err(format!("the signer gave a card for plane {}, and this plane is {}", checked.id, old.id));
+    if checked.id != id {
+        return Err(format!("the signer gave a card for plane {}, and control.yaml names {id}", checked.id));
     }
-    *kept = Some((signed, checked));
+    let tenant = crate::db::DEFAULT_TENANT;
+    let stored = sqlx::query("SELECT plane_id, history FROM plane_identity WHERE tenant = ?")
+        .bind(tenant)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(row) = stored {
+        let (old_id, history): (String, String) = (row.get(0), row.get(1));
+        if old_id != checked.id {
+            return Err(format!("this plane was {old_id}, and the signer's card is for {}", checked.id));
+        }
+        let old: Vec<fleetlayer_plane::Signed> = serde_json::from_str(&history).unwrap_or_default();
+        if checked.history.len() < old.len() || checked.history[..old.len()] != old[..] {
+            return Err(
+                "the signer's card has a history that doesn't extend the one accepted before: rolled back".into()
+            );
+        }
+    }
+    sqlx::query(
+        "INSERT INTO plane_identity (tenant, plane_id, history, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (tenant) DO UPDATE SET history = excluded.history, updated_at = excluded.updated_at",
+    )
+    .bind(tenant)
+    .bind(&checked.id)
+    .bind(serde_json::to_string(&checked.history).map_err(|e| e.to_string())?)
+    .bind(crate::db::now_ms())
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    *CARD.lock().unwrap_or_else(|e| e.into_inner()) = Some((signed, checked));
     Ok(())
 }
 
@@ -120,34 +147,45 @@ pub async fn well_known() -> axum::response::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fleetlayer_plane as plane;
 
-    #[test]
-    fn a_card_is_checked_kept_and_never_swapped_for_another_plane() {
-        let (g, r) = (fleetlayer_plane::Key::generate().unwrap(), fleetlayer_plane::Key::generate().unwrap());
-        let now = 1_800_000_000;
-        let card = |g: &fleetlayer_plane::Key, r: &fleetlayer_plane::Key| {
-            let c = fleetlayer_plane::Card {
-                v: 1,
-                id: fleetlayer_plane::plane_id(&g.public(), &r.public()),
-                genesis: fleetlayer_plane::public_b64(&g.public()),
-                recovery_hash: fleetlayer_plane::recovery_hash_b64(&r.public()),
-                history: vec![],
-                keys: vec![fleetlayer_plane::KeyState {
-                    kid: g.kid(),
-                    ed25519: fleetlayer_plane::public_b64(&g.public()),
-                    since: 0,
-                    until: None,
-                }],
-                issued: now,
-                expires: now + fleetlayer_plane::CARD_LIFE_SECS,
-            };
-            serde_json::to_value(g.sign(fleetlayer_plane::DOMAIN_CARD, &serde_json::to_value(c).unwrap())).unwrap()
+    fn card(g: &plane::Key, r: &plane::Key, history: Vec<plane::Signed>, signer: &plane::Key, now: i64) -> Value {
+        let rh = plane::recovery_hash_b64(&r.public());
+        let rh_raw = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &rh).unwrap();
+        let keys = plane::replay(&g.public(), &rh_raw, &history, now).unwrap();
+        let c = plane::Card {
+            v: 1,
+            id: plane::plane_id(&g.public(), &r.public()),
+            genesis: plane::public_b64(&g.public()),
+            recovery_hash: rh,
+            history,
+            keys,
+            issued: now,
+            expires: now + plane::CARD_LIFE_SECS,
         };
-        take(&card(&g, &r), now).unwrap();
-        let other = (fleetlayer_plane::Key::generate().unwrap(), fleetlayer_plane::Key::generate().unwrap());
-        assert!(take(&card(&other.0, &other.1), now).unwrap_err().contains("this plane is"));
-        let mut forged = card(&g, &r);
-        forged["payload"]["expires"] = serde_json::json!(now + 2 * fleetlayer_plane::CARD_LIFE_SECS);
-        assert!(take(&forged, now).is_err(), "a changed card doesn't verify");
+        serde_json::to_value(signer.sign(plane::DOMAIN_CARD, &serde_json::to_value(c).unwrap())).unwrap()
+    }
+
+    /// The plane's ID is pinned, and a card whose history doesn't extend the one accepted before (a rollback) is
+    /// refused, even after a restart (the history is in the database).
+    #[tokio::test]
+    async fn the_plane_id_is_pinned_and_a_rolled_back_card_is_refused() {
+        let db = crate::db::open_memory().await.unwrap();
+        let (g, r) = (plane::Key::generate().unwrap(), plane::Key::generate().unwrap());
+        let id = plane::plane_id(&g.public(), &r.public());
+        let now = 1_800_000_000;
+        take(&db, &id, &card(&g, &r, vec![], &g, now), now).await.unwrap();
+        let other = (plane::Key::generate().unwrap(), plane::Key::generate().unwrap());
+        let theirs = card(&other.0, &other.1, vec![], &other.0, now);
+        assert!(take(&db, &id, &theirs, now).await.unwrap_err().contains("control.yaml names"));
+        let k2 = plane::Key::generate().unwrap();
+        let rot = plane::rotation(&g, &k2.public(), 1, now - 100, false);
+        take(&db, &id, &card(&g, &r, vec![rot], &k2, now), now).await.unwrap();
+        // The old card (no rotation) is a rollback now, even though it's still valid on its own.
+        let old = card(&g, &r, vec![], &g, now);
+        assert!(take(&db, &id, &old, now).await.unwrap_err().contains("rolled back"));
+        let mut forged = card(&g, &r, vec![], &g, now);
+        forged["payload"]["expires"] = serde_json::json!(now + 2 * plane::CARD_LIFE_SECS);
+        assert!(take(&db, &id, &forged, now).await.is_err(), "a changed card doesn't verify");
     }
 }
