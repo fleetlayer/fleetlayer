@@ -857,7 +857,7 @@ pub async fn give_ownerless_to_first(db: &Db, tenant: &str, person: &str) -> any
             .await?;
     let owner = Owner::Person(person.to_string());
     for n in &nodes {
-        node_owner(db, n, Some(&owner), "fleetlayer: the tenant's first person", tenant).await?;
+        node_owner(db, tenant, n, Some(&owner), "fleetlayer: the tenant's first person", tenant).await?;
     }
     Ok(nodes)
 }
@@ -1103,17 +1103,30 @@ pub async fn resolve_owner(db: &Db, tenant: &str, owner: &str) -> anyhow::Result
     Ok(Owner::Person(resolve_person(db, tenant, owner).await?))
 }
 
-/// A node's owner, if it has one.
-pub async fn owner_of_node(db: &Db, node: &str) -> anyhow::Result<Option<Owner>> {
-    let row = sqlx::query("SELECT owner FROM nodes WHERE name = ?").bind(node).fetch_optional(db).await?;
+/// The owner of `tenant`'s node `node` (the tenant it's enrolled in: names are unique only within one), if it has one.
+pub async fn owner_of_node(db: &Db, tenant: &str, node: &str) -> anyhow::Result<Option<Owner>> {
+    let row = sqlx::query("SELECT owner FROM nodes WHERE tenant = ? AND name = ?")
+        .bind(tenant)
+        .bind(node)
+        .fetch_optional(db)
+        .await?;
     Ok(row.and_then(|r| r.get::<Option<String>, _>(0)).and_then(|s| Owner::parse(&s)))
 }
 
-/// Set, transfer or clear a node's owner. `by` is recorded, in the audit log of every tenant concerned.
-pub async fn node_owner(db: &Db, node: &str, owner: Option<&Owner>, by: &str, tenant: &str) -> anyhow::Result<()> {
-    let before = owner_of_node(db, node).await?;
-    let n = sqlx::query("UPDATE nodes SET owner = ? WHERE name = ?")
+/// Set, transfer or clear the owner of the node `node` enrolled in `node_tenant`. `by` is recorded, in the audit log of
+/// `tenant` (whose admin changes it) and every tenant concerned.
+pub async fn node_owner(
+    db: &Db,
+    node_tenant: &str,
+    node: &str,
+    owner: Option<&Owner>,
+    by: &str,
+    tenant: &str,
+) -> anyhow::Result<()> {
+    let before = owner_of_node(db, node_tenant, node).await?;
+    let n = sqlx::query("UPDATE nodes SET owner = ? WHERE tenant = ? AND name = ?")
         .bind(owner.map(|o| o.stored()))
+        .bind(node_tenant)
         .bind(node)
         .execute(db)
         .await?
@@ -1194,9 +1207,14 @@ pub fn ownerless_note(nodes: &[String]) -> Option<String> {
     })
 }
 
-/// Record who enrolled a node.
-pub async fn node_enrolled(db: &Db, node: &str, by: &str) -> anyhow::Result<()> {
-    sqlx::query("UPDATE nodes SET enrolled_by = ? WHERE name = ?").bind(by).bind(node).execute(db).await?;
+/// Record who enrolled `tenant`'s node `node`.
+pub async fn node_enrolled(db: &Db, tenant: &str, node: &str, by: &str) -> anyhow::Result<()> {
+    sqlx::query("UPDATE nodes SET enrolled_by = ? WHERE tenant = ? AND name = ?")
+        .bind(by)
+        .bind(tenant)
+        .bind(node)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -1204,29 +1222,9 @@ pub async fn node_enrolled(db: &Db, node: &str, by: &str) -> anyhow::Result<()> 
 /// the tenant or one of its teams, or the tenant admitted it and its person (if a person owns it) is a member.
 #[allow(dead_code)] // decisions in the owning tenant (docs/sso.md, step 1b) use it
 pub async fn agent_is_member(db: &Db, tenant: &str, agent: &str) -> anyhow::Result<bool> {
-    let node = agent.rsplit_once('@').map(|(_, n)| n).unwrap_or_default();
-    let owner = owner_of_node(db, node).await?;
-    if owner.as_ref().and_then(|o| o.tenant()) == Some(tenant) {
-        return Ok(true);
-    }
-    let rows = sqlx::query("SELECT pattern FROM member_agents WHERE tenant = ?").bind(tenant).fetch_all(db).await?;
-    if !rows.iter().any(|r| crate::acl::glob(&r.get::<String, _>(0), agent)) {
-        return Ok(false);
-    }
-    Ok(match owner {
-        Some(Owner::Person(p)) => is_member(db, tenant, &p).await?,
-        _ => true,
-    })
-}
-
-#[allow(dead_code)] // decisions in the owning tenant (docs/sso.md, step 1b) use it
-async fn is_member(db: &Db, tenant: &str, person: &str) -> anyhow::Result<bool> {
-    Ok(sqlx::query("SELECT 1 FROM members WHERE tenant = ? AND person = ? AND removed_at IS NULL")
-        .bind(tenant)
-        .bind(person)
-        .fetch_optional(db)
-        .await?
-        .is_some())
+    // The decisions' own snapshot, so which node of that name the tenant means is worked out in one place.
+    let fleet = crate::directory::Fleet::load(db).await?;
+    Ok(fleet.tenant(tenant).is_some_and(|t| t.is_member(&fleet, agent)))
 }
 
 /// Remove a person from the whole deployment: from every tenant and team, and their own nodes' tokens stop working.
@@ -1244,20 +1242,23 @@ pub async fn person_remove(db: &Db, person: &str, by: &str) -> anyhow::Result<Ve
     for (t, handle) in &tenants {
         member_remove(db, t, handle, by).await?;
     }
-    let nodes: Vec<String> = sqlx::query("SELECT name FROM nodes WHERE owner = ?")
+    let rows: Vec<(String, String)> = sqlx::query("SELECT tenant, name FROM nodes WHERE owner = ? ORDER BY name")
         .bind(person)
         .fetch_all(db)
         .await?
         .into_iter()
-        .map(|r| r.get(0))
+        .map(|r| (r.get(0), r.get(1)))
         .collect();
-    for n in &nodes {
+    let mut nodes = vec![];
+    for (node_tenant, n) in &rows {
         // A token nobody knows: the node is offline until an admin enrols it again for someone.
-        sqlx::query("UPDATE nodes SET token_hash = ? WHERE name = ?")
+        sqlx::query("UPDATE nodes SET token_hash = ? WHERE tenant = ? AND name = ?")
             .bind(hash(&new_secret()))
+            .bind(node_tenant)
             .bind(n)
             .execute(db)
             .await?;
+        nodes.push(n.clone());
         for (t, _) in &tenants {
             log(db, t, by, "node.revoke", &format!("-@{n}"), "its owner was removed from the deployment").await?;
         }
@@ -1393,7 +1394,7 @@ mod tests {
         let first = invite_redeem(&db, &code, Redeemer::New { display_name: "Nathan" }).await.unwrap();
         assert_eq!(first.machines, ["laptop", "server", "vps"]);
         for n in ["laptop", "server", "vps"] {
-            assert_eq!(owner_of_node(&db, n).await.unwrap(), Some(Owner::Person(first.person.clone())), "{n}");
+            assert_eq!(owner_of_node(&db, t, n).await.unwrap(), Some(Owner::Person(first.person.clone())), "{n}");
         }
         // A node enrolled now is theirs, said; one with no owner on purpose stays so.
         assert_eq!(
@@ -1407,7 +1408,7 @@ mod tests {
             .unwrap();
         let second = invite_redeem(&db, &code, Redeemer::New { display_name: "Dana" }).await.unwrap();
         assert!(second.machines.is_empty());
-        assert_eq!(owner_of_node(&db, "spare").await.unwrap(), None);
+        assert_eq!(owner_of_node(&db, t, "spare").await.unwrap(), None);
         assert_eq!(owner_at_enrolment(&db, t).await.unwrap(), EnrolOwner::Ask);
     }
 
@@ -1420,13 +1421,13 @@ mod tests {
         crate::db::enrol(&db, t, "laptop").await.unwrap();
         let joined = super::join(&db, t, "David", "david", "signin:test via google").await.unwrap();
         assert!(joined.machines.is_empty());
-        assert_eq!(owner_of_node(&db, "laptop").await.unwrap(), None);
+        assert_eq!(owner_of_node(&db, t, "laptop").await.unwrap(), None);
         let code = invite(&db, t, NewInvite { handle: "nathan", role: "admin", teams: &[], person: None }, "admin")
             .await
             .unwrap();
         let admin = invite_redeem(&db, &code, Redeemer::New { display_name: "Nathan" }).await.unwrap();
         assert_eq!(admin.machines, ["laptop"]);
-        assert_eq!(owner_of_node(&db, "laptop").await.unwrap(), Some(Owner::Person(admin.person)));
+        assert_eq!(owner_of_node(&db, t, "laptop").await.unwrap(), Some(Owner::Person(admin.person)));
     }
 
     /// Nodes without an owner are flagged once something reads as a person, and not before (sc-8002).
@@ -1713,9 +1714,9 @@ mod tests {
         crate::db::enrol(&db, "default", "build-vm").await.unwrap();
         crate::db::enrol(&db, "default", "c-laptop").await.unwrap();
         let team = resolve_owner(&db, &acme, "team:engineering").await.unwrap();
-        node_owner(&db, "build-vm", Some(&team), "person:c", &acme).await.unwrap();
-        node_enrolled(&db, "build-vm", "person:c").await.unwrap();
-        node_owner(&db, "c-laptop", Some(&Owner::Person(c.clone())), "admin", &acme).await.unwrap();
+        node_owner(&db, "default", "build-vm", Some(&team), "person:c", &acme).await.unwrap();
+        node_enrolled(&db, "default", "build-vm", "person:c").await.unwrap();
+        node_owner(&db, "default", "c-laptop", Some(&Owner::Person(c.clone())), "admin", &acme).await.unwrap();
         agent_admit(&db, &acme, "*@c-laptop", "admin").await.unwrap();
         assert!(agent_is_member(&db, &acme, "ci@build-vm").await.unwrap(), "a team's node is its tenant's");
         assert!(!agent_is_member(&db, "default", "ci@build-vm").await.unwrap(), "and no other tenant's");
@@ -1724,7 +1725,28 @@ mod tests {
         member_remove(&db, &acme, "c", "person:a").await.unwrap();
         assert!(!agent_is_member(&db, &acme, "work@c-laptop").await.unwrap());
         assert!(agent_is_member(&db, &acme, "ci@build-vm").await.unwrap());
-        assert_eq!(owner_of_node(&db, "build-vm").await.unwrap(), Some(team));
+        assert_eq!(owner_of_node(&db, "default", "build-vm").await.unwrap(), Some(team));
+    }
+
+    /// Node owners are kept by tenant and name (sc-9040 review): two tenants' nodes called `laptop` keep their own
+    /// owners, in the database and in the decisions' snapshot.
+    #[tokio::test]
+    async fn two_tenants_nodes_of_one_name_keep_their_own_owners() {
+        let db = open_memory().await.unwrap();
+        let acme = tenant_add(&db, "acme", "Acme", "admin").await.unwrap().id;
+        let a = join(&db, "default", "a", "admin").await;
+        let c = join(&db, &acme, "c", "admin").await;
+        crate::db::enrol(&db, "default", "laptop").await.unwrap();
+        crate::db::enrol(&db, &acme, "laptop").await.unwrap();
+        node_owner(&db, "default", "laptop", Some(&Owner::Person(a.clone())), "admin", "default").await.unwrap();
+        node_owner(&db, &acme, "laptop", Some(&Owner::Person(c.clone())), "admin", &acme).await.unwrap();
+        assert_eq!(owner_of_node(&db, "default", "laptop").await.unwrap(), Some(Owner::Person(a)));
+        assert_eq!(owner_of_node(&db, &acme, "laptop").await.unwrap(), Some(Owner::Person(c)));
+        let fleet = crate::directory::Fleet::load(&db).await.unwrap();
+        assert_eq!(fleet.tenant("default").unwrap().node_owner(&fleet, "x@laptop"), "person:a");
+        assert_eq!(fleet.tenant("acme").unwrap().node_owner(&fleet, "x@laptop"), "person:c");
+        node_owner(&db, &acme, "laptop", None, "admin", &acme).await.unwrap();
+        assert!(owner_of_node(&db, "default", "laptop").await.unwrap().is_some(), "only Acme's was cleared");
     }
 
     #[tokio::test]
@@ -1734,8 +1756,10 @@ mod tests {
         let b = join(&db, "default", "b", "member").await;
         let token = crate::db::enrol(&db, "default", "b-laptop").await.unwrap();
         let tenant_token = crate::db::enrol(&db, "default", "house-vm").await.unwrap();
-        node_owner(&db, "b-laptop", Some(&Owner::Person(b.clone())), "admin", "default").await.unwrap();
-        node_owner(&db, "house-vm", Some(&Owner::Tenant("default".into())), "admin", "default").await.unwrap();
+        node_owner(&db, "default", "b-laptop", Some(&Owner::Person(b.clone())), "admin", "default").await.unwrap();
+        node_owner(&db, "default", "house-vm", Some(&Owner::Tenant("default".into())), "admin", "default")
+            .await
+            .unwrap();
         assert_eq!(person_remove(&db, &b, "admin").await.unwrap(), ["b-laptop"]);
         assert!(crate::db::node_for_token(&db, &token).await.unwrap().is_none(), "b's token no longer works");
         assert!(crate::db::node_for_token(&db, &tenant_token).await.unwrap().is_some());

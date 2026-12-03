@@ -31,6 +31,16 @@ pub const SECURITY_CHANNEL: &str = "channel:security";
 /// Channels only a plugin an `allow` rule names exactly may subscribe to (`Compiled::people_refusal`).
 pub const PRIVATE_CHANNELS: &[&str] = &[PEOPLE_CHANNEL, SECURITY_CHANNEL];
 
+/// The services whose paths name an owner first when a policy doesn't say (`owner_paths:`): inbox services, where
+/// `service:<name>/<handle>/…` is that person's mail.
+pub const DEFAULT_OWNER_PATHS: &[&str] = &["inbox", "mail", "quietdeck"];
+
+/// What an agent may do, by the built-in default, to what the tenant itself owns (its services' nodes: sign-in, pages,
+/// the Claude hub) when the agent isn't the tenant's own: look, say something, use a shared tool (`use_tool` to open it,
+/// `call` for each call) and run a shared command (`run`). Never start, attach to, steer, answer for or close its
+/// sessions, which would reach everything the tenant's own agents reach (sc-9040 review).
+pub const TENANT_SHARED_VERBS: &[&str] = &["read", "message", "use_tool", "call", "run"];
+
 /// What a subject may do.
 pub const VERBS: &[&str] = &[
     "message",
@@ -304,6 +314,11 @@ pub struct PolicyFile {
     /// (`person:<handle>` or `team:<name>`). The most specific (longest) matching pattern wins.
     #[serde(default)]
     pub owners: BTreeMap<String, String>,
+    /// The services whose targets name their owner first, `service:<name>/<owner>/<path>`: `<owner>` is a person's
+    /// handle or `team:<name>`, and owns it. Every other service's targets have no owner, whatever their path holds.
+    /// Absent: [`DEFAULT_OWNER_PATHS`]; `[]`: none.
+    #[serde(default)]
+    pub owner_paths: Option<Vec<String>>,
     #[serde(default)]
     pub deny: Vec<Rule>,
     #[serde(default)]
@@ -602,6 +617,12 @@ impl Compiled {
                 anyhow::ensure!(ok, "group {name}: {m:?} isn't a pattern, team:<name> or role:<role>");
             }
         }
+        for name in file.owner_paths.iter().flatten() {
+            anyhow::ensure!(
+                !name.is_empty() && !name.contains(['/', '*', ':', '@']),
+                "owner_paths: {name:?} isn't a service's name (the <name> of service:<name>/…)"
+            );
+        }
         for (pattern, owner) in &file.owners {
             anyhow::ensure!(valid_pattern(pattern) && pattern != "*", "owners: {pattern:?} isn't a pattern");
             anyhow::ensure!(
@@ -789,9 +810,18 @@ impl Compiled {
             .collect()
     }
 
+    /// Whether `service`'s targets name their owner first (`owner_paths:`).
+    fn owner_in_path(&self, service: &str) -> bool {
+        match &self.file.owner_paths {
+            Some(list) => list.iter().any(|s| s == service),
+            None => DEFAULT_OWNER_PATHS.contains(&service),
+        }
+    }
+
     /// Who owns `name`, in the scope's tenant: `person:<handle>`, `team:<name>`, `tenant` (a tenant's own node), or ""
-    /// when nobody does. `owners:` first (the most specific pattern), then a person themselves, then a service's path
-    /// (`service:<name>/<owner>/…`), then a node's owner for what's on it.
+    /// when nobody does. `owners:` first (the most specific pattern), then a person themselves, then the path of a
+    /// service that names owners there (`service:<name>/<owner>/…`, `owner_paths:`), then a page or app space named
+    /// after one of the tenant's people (`page:<handle>/…`), then a node's owner for what's on it.
     pub fn owner_of(&self, scope: Option<Scope>, name: &str) -> String {
         let mut candidates = vec![name.to_string()];
         if crate::directory::is_agent_side(name)
@@ -809,13 +839,26 @@ impl Compiled {
         if name.starts_with("person:") {
             return name.to_string();
         }
-        if let Some(rest) = name.strip_prefix("service:")
-            && let Some((_, after)) = rest.split_once('/')
-        {
+        if let Some(rest) = name.strip_prefix("service:") {
+            // Only a service that says its paths name owners: `service:leases/<kind>/…` and `service:workload/<name>`
+            // name no one, even when a person's handle is spelled the same.
+            let Some((service, after)) = rest.split_once('/') else { return String::new() };
+            if !self.owner_in_path(service) {
+                return String::new();
+            }
             let seg = after.split('/').next().unwrap_or_default();
             return match seg.strip_prefix("team:") {
                 Some(t) if valid_slug(t) => format!("team:{t}"),
                 None if valid_slug(seg) => format!("person:{seg}"),
+                _ => String::new(),
+            };
+        }
+        if let Some(rest) = name.strip_prefix("page:").or_else(|| name.strip_prefix("app:")) {
+            // A space named after one of the tenant's people is theirs; any other space is the `owners:` patterns' to
+            // say (pages space names can't hold `team:`).
+            let space = rest.split('/').next().unwrap_or_default();
+            return match scope {
+                Some(s) if s.tenant.people.contains_key(space) => format!("person:{space}"),
                 _ => String::new(),
             };
         }
@@ -826,11 +869,13 @@ impl Compiled {
     /// `target` (owned by `target_owner`), for the built-in default (sc-9040): on a plane with several people, one
     /// person's agents never see or touch another's sessions, tools or data unless a rule or a share opens them.
     ///
-    /// - Things nobody owns, and the tenant's own: always.
-    /// - Its owner's own things: always.
+    /// - An agent on a node owned by a person who isn't a member here: nothing.
     /// - An agent of the tenant's own node (the services everyone uses: sign-in, pages, the Claude hub, a secrets
-    ///   source), and a service sending as itself: everything, as the tenant's infrastructure. Shared agent sessions go
-    ///   on a team's node instead.
+    ///   source), and a service of the tenant sending as itself: everything, as the tenant's infrastructure. Shared
+    ///   agent sessions go on a team's node instead.
+    /// - Things nobody owns: always. Its owner's own things: always.
+    /// - The tenant's own things, for anyone else: only [`TENANT_SHARED_VERBS`] once the tenant has more than one
+    ///   person who signs in (everything before that).
     /// - A message to a person: always (it's how people are told things; whether they may read what it points at is
     ///   decided apart).
     /// - Things a team owns: `read` and `message`, when the agent's owner is that team's member (or the tenant).
@@ -844,17 +889,25 @@ impl Compiled {
         target_owner: &str,
     ) -> bool {
         let Some(s) = scope else { return true };
-        // A service sending as itself (`service:<name>`, a member of the tenant through its send token) counts as the
+        // Its owner is someone else's, not nobody: it reaches what that person reaches here, which is nothing.
+        if s.tenant.owned_by_outsider(s.fleet, who) {
+            return false;
+        }
+        // A service sending as itself (`service:<name>`, a member of this tenant through its send token) counts as the
         // tenant's own, like the tenant's nodes.
-        let tenants_own = who_owner == "tenant" || (who.starts_with("service:") && !who.contains('/'));
-        if target_owner.is_empty() || target_owner == "tenant" || who_owner == target_owner || tenants_own {
+        let service = who.starts_with("service:") && !who.contains('/') && s.tenant.services.iter().any(|x| x == who);
+        let one_person = s.tenant.people.values().filter(|p| p.role != crate::people::AUTOMATION).count() <= 1;
+        if who_owner == "tenant" || service || target_owner.is_empty() || who_owner == target_owner {
             return true;
+        }
+        if target_owner == "tenant" {
+            return one_person || TENANT_SHARED_VERBS.contains(&verb);
         }
         if verb == "message" && target.starts_with("person:") {
             return true;
         }
         if who_owner.is_empty() {
-            return s.tenant.people.values().filter(|p| p.role != crate::people::AUTOMATION).count() <= 1;
+            return one_person;
         }
         if let Some(team) = target_owner.strip_prefix("team:")
             && matches!(verb, "read" | "message")
@@ -1264,8 +1317,9 @@ pub struct Case {
     pub role: Option<String>,
     #[serde(default)]
     pub teams: Vec<String>,
-    /// For an agent (`from: <tab>@<node>`): who owns its node, `person:<handle>` or `team:<name>`, so rules about an
-    /// owner (`to: [owner]`, `owned-by:`) can be tested.
+    /// Who owns the nodes the case names: `person:<handle>`, `team:<name>` or `tenant`. Offline, every node the case
+    /// names (its `from`'s and its `to`'s) is this owner's, or [`CASE_PERSON`]'s when none is given; in a real tenant,
+    /// it replaces the owner of `from`'s node only.
     #[serde(default)]
     pub owner: Option<String>,
     /// Who started the target session (`<tab>@<node>`, `plugin:<name>@<node>` or `-@<node>`), so rules about
@@ -1274,52 +1328,77 @@ pub struct Case {
     pub started_by: Option<String>,
 }
 
-impl Case {
-    /// The fleet and tenant for a case about an agent whose node's owner it names.
-    fn owned(&self) -> Option<(Fleet, crate::directory::Tenant)> {
-        let owner = self.owner.as_deref()?;
-        let node = crate::directory::node_of(&self.from)?;
-        let mut t = crate::directory::Tenant { id: "test".into(), slug: "test".into(), ..Default::default() };
-        t.agents.push("*".into());
-        let mut fleet = Fleet::default();
-        let o = if let Some(h) = owner.strip_prefix("person:") {
-            t.people.insert(
-                h.into(),
-                crate::directory::Person { id: "p_owner".into(), role: "member".into(), teams: vec![] },
-            );
-            t.handles.insert("p_owner".into(), h.into());
-            crate::people::Owner::Person("p_owner".into())
-        } else {
-            let team = owner.strip_prefix("team:")?;
-            t.teams.insert(team.into(), None);
-            crate::people::Owner::Team { tenant: "test".into(), team: team.into() }
-        };
-        fleet.node_owners.insert(node.to_string(), o);
-        Some((fleet, t))
-    }
+/// The person who owns the nodes of an offline case that names no `owner`.
+pub const CASE_PERSON: &str = "someone";
 
-    /// A tenant for a case about a person: that person, with the role and teams the case gives, and every agent
-    /// admitted. None for a case about agents, decided without membership.
-    fn tenant(&self) -> Option<crate::directory::Tenant> {
-        let handle = self.from.strip_prefix("person:")?;
-        let mut t = crate::directory::Tenant { id: "test".into(), slug: "test".into(), ..Default::default() };
-        let person = crate::directory::Person {
-            id: "p_test".into(),
-            role: self.role.clone().unwrap_or_else(|| "member".into()),
-            teams: self.teams.clone(),
+impl Case {
+    /// The fleet and tenant this case is decided in: `real` (the control plane's tenant, with its members, teams and
+    /// nodes' owners) with the case's `owner`, `role` and `teams` laid over it, or offline a tenant made up from the
+    /// case, where every node it names has an owner so what an agent reaches is modelled, never assumed.
+    fn world(&self, real: Option<(&Fleet, &crate::directory::Tenant)>) -> (Fleet, crate::directory::Tenant) {
+        let (mut fleet, mut t) = match real {
+            Some((f, t)) => (f.clone(), t.clone()),
+            None => {
+                let mut t = crate::directory::Tenant { id: "test".into(), slug: "test".into(), ..Default::default() };
+                t.agents.push("*".into());
+                (Fleet::default(), t)
+            }
         };
-        t.people.insert(handle.into(), person);
-        t.handles.insert("p_test".into(), handle.into());
-        t.agents.push("*".into());
-        for team in &self.teams {
-            t.teams.insert(team.clone(), None);
+        if let Some(handle) = self.from.strip_prefix("person:") {
+            case_person(&mut t, handle);
+            let person = t.people.get_mut(handle).expect("just added");
+            if let Some(role) = &self.role {
+                person.role = role.clone();
+            }
+            if !self.teams.is_empty() {
+                person.teams = self.teams.clone();
+            }
+            for team in &self.teams {
+                t.teams.entry(team.clone()).or_insert(None);
+            }
         }
-        Some(t)
+        let nodes: Vec<&str> = match real {
+            Some(_) if self.owner.is_some() => crate::directory::node_of(&self.from).into_iter().collect(),
+            Some(_) => vec![],
+            None => [&self.from, &self.to].into_iter().filter_map(|n| crate::directory::node_of(n)).collect(),
+        };
+        if !nodes.is_empty() {
+            let default_owner = format!("person:{CASE_PERSON}");
+            let owner = self.owner.as_deref().unwrap_or(&default_owner);
+            let o = if owner == "tenant" {
+                Some(crate::people::Owner::Tenant(t.id.clone()))
+            } else if let Some(team) = owner.strip_prefix("team:") {
+                t.teams.entry(team.into()).or_insert(None);
+                Some(crate::people::Owner::Team { tenant: t.id.clone(), team: team.into() })
+            } else {
+                owner.strip_prefix("person:").map(|h| crate::people::Owner::Person(case_person(&mut t, h)))
+            };
+            for node in nodes {
+                fleet.set_node_owner(&t.id, node, o.clone());
+            }
+        }
+        (fleet, t)
     }
 }
 
-/// Check `cases` against `policy`; returns the failures as sentences.
-pub fn run_cases(policy: &Compiled, cases: &[Case]) -> anyhow::Result<Vec<String>> {
+/// The ID of the person `handle` in `t`, added as a member when they aren't one.
+fn case_person(t: &mut crate::directory::Tenant, handle: &str) -> String {
+    if let Some(p) = t.people.get(handle) {
+        return p.id.clone();
+    }
+    let id = format!("p_case_{handle}");
+    t.people.insert(handle.into(), crate::directory::Person { id: id.clone(), role: "member".into(), teams: vec![] });
+    t.handles.insert(id.clone(), handle.into());
+    id
+}
+
+/// Check `cases` against `policy`; returns the failures as sentences. Each case is decided in `real` (the control
+/// plane's tenant) when given, else offline in a tenant made up from it ([`Case::world`]).
+pub fn run_cases(
+    policy: &Compiled,
+    cases: &[Case],
+    real: Option<(&Fleet, &crate::directory::Tenant)>,
+) -> anyhow::Result<Vec<String>> {
     let mut failures = vec![];
     for c in cases {
         let want = match c.expect.as_str() {
@@ -1327,18 +1406,9 @@ pub fn run_cases(policy: &Compiled, cases: &[Case]) -> anyhow::Result<Vec<String
             "deny" => false,
             e => anyhow::bail!("expect is allow or deny (got {e})"),
         };
-        let (fleet, mut tenant) = match c.owned() {
-            Some((f, t)) => (f, Some(t)),
-            None => (Fleet::default(), c.tenant()),
-        };
-        // Who started the target needs a tenant to be said in: one that admits every agent, as for a person's case.
-        if c.started_by.is_some() && tenant.is_none() {
-            let mut t = crate::directory::Tenant { id: "test".into(), slug: "test".into(), ..Default::default() };
-            t.agents.push("*".into());
-            tenant = Some(t);
-        }
+        let (fleet, tenant) = c.world(real);
         let child = c.started_by.as_deref() == Some(c.from.as_str());
-        let scope = tenant.as_ref().map(|tenant| Scope { child, ..Scope::new(&fleet, tenant) });
+        let scope = Some(Scope { child, ..Scope::new(&fleet, &tenant) });
         let d = policy.decide_in(scope, &c.from, &c.can, &c.to, c.reply)?;
         let refusal = policy.people_refusal(&d, &c.from, &c.can, &c.to);
         let allowed = d.allowed && refusal.is_none();
@@ -1599,7 +1669,7 @@ audit:
             case("homeserver@mac", "message", "scratch@agents", Some("homeserver@mac"), "deny"),
             case("homeserver@mac", "close", "vault@agents", Some("homeserver@mac"), "deny"),
         ];
-        assert_eq!(run_cases(&p, &cases).unwrap(), Vec::<String>::new());
+        assert_eq!(run_cases(&p, &cases, None).unwrap(), Vec::<String>::new());
         let e = Compiled::parse("version: 2\ndefault: deny\nallow:\n  - { who: children, can: read, to: \"*\" }\n")
             .err()
             .unwrap();
@@ -1800,7 +1870,7 @@ owners:
             "- { from: mine@mac, owner: person:nathan, can: share, to: page:nathan/x, expect: allow }\n- { from: theirs@vm, owner: person:david, can: share, to: page:nathan/x, expect: deny }\n- { from: ci@shared, owner: team:docspring, can: share, to: page:nathan/x, expect: deny }\n",
         )
         .unwrap();
-        let failures = run_cases(&p, &cases).unwrap();
+        let failures = run_cases(&p, &cases, None).unwrap();
         assert!(failures.is_empty(), "{failures:?}");
     }
 
@@ -1816,10 +1886,10 @@ owners:
             "- { from: plugin:slack@hub, can: subscribe, to: channel:people, expect: allow }\n- { from: ci@node, can: subscribe, to: channel:people, expect: deny }\n- { from: plugin:matrix@hub, can: subscribe, to: channel:people, expect: deny }\n- { from: ci@node, can: subscribe, to: channel:alerts, expect: allow }\n",
         )
         .unwrap();
-        assert_eq!(run_cases(&p, &cases).unwrap(), Vec::<String>::new());
+        assert_eq!(run_cases(&p, &cases, None).unwrap(), Vec::<String>::new());
         let wrong: Vec<Case> =
             yaml_serde::from_str("- { from: ci@node, can: subscribe, to: channel:people, expect: allow }\n").unwrap();
-        let failures = run_cases(&p, &wrong).unwrap();
+        let failures = run_cases(&p, &wrong, None).unwrap();
         assert_eq!(failures.len(), 1);
         assert!(failures[0].contains("got deny because only a plugin an allow rule names exactly"), "{failures:?}");
         // channel:security (sc-8997) the same: only the mail plugin a rule names, never an agent or a default.
@@ -1831,7 +1901,7 @@ owners:
             "- { from: plugin:mail@hub, can: subscribe, to: channel:security, expect: allow }\n- { from: ci@node, can: subscribe, to: channel:security, expect: deny }\n- { from: plugin:slack@hub, can: subscribe, to: channel:security, expect: deny }\n",
         )
         .unwrap();
-        assert_eq!(run_cases(&p, &cases).unwrap(), Vec::<String>::new());
+        assert_eq!(run_cases(&p, &cases, None).unwrap(), Vec::<String>::new());
     }
 
     #[test]
@@ -1840,7 +1910,7 @@ owners:
             "- { from: person:sam, can: sign_in, to: service:hub, expect: deny }\n- { from: person:sam, role: admin, can: sign_in, to: service:hub, expect: allow }\n- { from: person:sam, teams: [support], can: read, to: page:handbook/start, expect: allow }\n- { from: person:sam, can: read, to: page:handbook/start, expect: deny }\n",
         )
         .unwrap();
-        let failures = run_cases(&Compiled::parse(COMPANY).unwrap(), &cases).unwrap();
+        let failures = run_cases(&Compiled::parse(COMPANY).unwrap(), &cases, None).unwrap();
         assert!(failures.is_empty(), "{failures:?}");
     }
 
@@ -1922,7 +1992,7 @@ owners:
             "- { from: x@scraper, can: message, to: billing@laptop, expect: deny }\n- { from: x@scraper, can: message, to: research@laptop, expect: deny }\n",
         )
         .unwrap();
-        let failures = run_cases(&policy(), &cases).unwrap();
+        let failures = run_cases(&policy(), &cases, None).unwrap();
         assert_eq!(failures.len(), 1);
         assert!(failures[0].starts_with("x@scraper message research@laptop: expected deny, got allow"));
     }
@@ -1967,10 +2037,10 @@ owners:
             t.handles.insert(id, h.to_string());
         }
         let mut fleet = Fleet::default();
-        fleet.node_owners.insert("nmac".into(), Owner::Person("p_nathan".into()));
-        fleet.node_owners.insert("dmac".into(), Owner::Person("p_david".into()));
-        fleet.node_owners.insert("shared".into(), Owner::Team { tenant: "co".into(), team: "eng".into() });
-        fleet.node_owners.insert("svc".into(), Owner::Tenant("co".into()));
+        fleet.set_node_owner("co", "nmac", Some(Owner::Person("p_nathan".into())));
+        fleet.set_node_owner("co", "dmac", Some(Owner::Person("p_david".into())));
+        fleet.set_node_owner("co", "shared", Some(Owner::Team { tenant: "co".into(), team: "eng".into() }));
+        fleet.set_node_owner("co", "svc", Some(Owner::Tenant("co".into())));
         (fleet, t)
     }
 
@@ -2030,5 +2100,169 @@ owners:
         assert!(p.decide_in(scope, "api@nmac", "attach", "x@bare", false).unwrap().allowed);
         // And outside a tenant (offline `acl`), as before.
         assert!(p.decide("api@nmac", "read", "notes@dmac", false).unwrap().allowed);
+    }
+
+    /// sc-9040 review: what the tenant itself owns (its services' nodes) is shared, never taken over. Another person's
+    /// agent, or an ownerless node's, may read, message, and use its tools and commands, but never start, attach to,
+    /// steer, answer for or close its sessions; the tenant's own agents and its services may, and so may an explicit
+    /// rule. With one person, nothing changes.
+    #[test]
+    fn the_tenants_nodes_are_shared_not_taken_over() {
+        let p = Compiled::parse(BUILTIN).unwrap();
+        let (fleet, mut tenant) = company(&["nathan", "david"]);
+        tenant.services.push("service:deck".into());
+        let scope = Some(Scope::new(&fleet, &tenant));
+        let ok = |who: &str, verb: &str, target: &str| p.decide_in(scope, who, verb, target, false).unwrap().allowed;
+        for who in ["api@nmac", "-@bare"] {
+            assert!(ok(who, "read", "hub@svc"), "{who}: read");
+            assert!(ok(who, "message", "hub@svc"), "{who}: message");
+            assert!(ok(who, "use_tool", "tool:browser@svc"), "{who}: use_tool");
+            assert!(ok(who, "call", "tool:browser@svc"), "{who}: call");
+            assert!(ok(who, "run", "command:deploy@svc"), "{who}: run");
+            for verb in ["start", "attach", "command", "close", "interrupt", "answer", "sync"] {
+                assert!(!ok(who, verb, "hub@svc"), "{who} may not {verb} the tenant's session");
+            }
+        }
+        // The tenant's own agents and its services: everything.
+        assert!(ok("plugin:pages@svc", "attach", "hub@svc"));
+        assert!(ok("service:deck", "attach", "hub@svc"));
+        assert!(ok("service:deck", "attach", "api@nmac"));
+        // A service that isn't this tenant's is no part of its infrastructure.
+        assert!(!ok("service:stranger", "attach", "hub@svc"));
+        assert!(!ok("service:stranger", "attach", "api@nmac"));
+        // An explicit rule still opens it.
+        let open =
+            Compiled::parse("version: 2\ndefault: allow\nallow:\n  - { who: api@nmac, can: attach, to: hub@svc }\n")
+                .unwrap();
+        assert!(open.decide_in(scope, "api@nmac", "attach", "hub@svc", false).unwrap().allowed);
+        assert!(!open.decide_in(scope, "api@dmac", "attach", "hub@svc", false).unwrap().allowed);
+        // One person: as before.
+        let (fleet, tenant) = company(&["nathan"]);
+        let scope = Some(Scope::new(&fleet, &tenant));
+        for verb in ["start", "attach", "command", "close"] {
+            assert!(p.decide_in(scope, "api@nmac", verb, "hub@svc", false).unwrap().allowed, "{verb}");
+        }
+    }
+
+    /// sc-9040 review: a service's path names an owner only when the service says it does (`owner_paths:`). The
+    /// sign-in service's workload check and a lease are nobody's, so a tenant of one person's nodes keeps them, and a
+    /// person whose handle is spelled like the path's segment gets nothing from it.
+    #[test]
+    fn service_paths_name_owners_only_where_the_service_says_so() {
+        use crate::people::Owner;
+        let p = Compiled::parse(BUILTIN).unwrap();
+        let (mut fleet, tenant) = company(&["nathan"]);
+        fleet.set_node_owner("co", "agents", Some(Owner::Person("p_nathan".into())));
+        let scope = Some(Scope::new(&fleet, &tenant));
+        let ok = |p: &Compiled, s, who: &str, verb: &str, target: &str| {
+            p.decide_in(s, who, verb, target, false).unwrap().allowed
+        };
+        assert!(ok(&p, scope, "-@agents", "read", "service:workload/openbao-workload"));
+        assert!(ok(&p, scope, "plugin:leases@agents", "write", "service:leases/gmail-filter/k1"));
+        // People named like the segments: still nobody's.
+        let (mut fleet, tenant) = company(&["nathan", "openbao-workload", "gmail-filter", "kind"]);
+        fleet.set_node_owner("co", "agents", Some(Owner::Person("p_nathan".into())));
+        let scope = Some(Scope::new(&fleet, &tenant));
+        for target in ["service:workload/openbao-workload", "service:leases/gmail-filter/k1", "service:leases/kind/x"] {
+            assert_eq!(p.owner_of(scope, target), "", "{target}");
+        }
+        assert!(ok(&p, scope, "-@agents", "read", "service:workload/openbao-workload"));
+        assert!(ok(&p, scope, "plugin:leases@agents", "write", "service:leases/gmail-filter/k1"));
+        assert!(!ok(&p, scope, "person:gmail-filter", "write", "service:leases/gmail-filter/k1"), "no own-default");
+        assert!(!ok(&p, scope, "person:kind", "read", "service:leases/kind/x"));
+        // Inbox services name their owners, as before: people's own default is unchanged there.
+        assert_eq!(p.owner_of(scope, "service:inbox/kind/inbox"), "person:kind");
+        assert_eq!(p.owner_of(scope, "service:quietdeck/team:eng/inbox"), "team:eng");
+        assert!(ok(&p, scope, "person:kind", "read", "service:inbox/kind/inbox"));
+        assert!(!ok(&p, scope, "person:nathan", "read", "service:inbox/kind/inbox"));
+        // A policy says which services do, replacing the built-in list.
+        let own = Compiled::parse("version: 2\ndefault: allow\nowner_paths: [deck]\n").unwrap();
+        assert_eq!(own.owner_of(scope, "service:deck/kind/notes"), "person:kind");
+        assert_eq!(own.owner_of(scope, "service:inbox/kind/inbox"), "");
+        assert!(Compiled::parse("version: 2\ndefault: allow\nowner_paths: [\"a/b\"]\n").is_err());
+    }
+
+    /// sc-9040 review: a page or app space named after one of the tenant's people is theirs, so on a plane with several
+    /// people one person's agents can't write another's space; `owners:` still wins, and other spaces have no owner.
+    #[test]
+    fn a_space_named_after_a_person_is_theirs() {
+        let p = Compiled::parse(BUILTIN).unwrap();
+        let (fleet, tenant) = company(&["nathan", "david"]);
+        let scope = Some(Scope::new(&fleet, &tenant));
+        let ok = |p: &Compiled, who: &str, verb: &str, target: &str| {
+            p.decide_in(scope, who, verb, target, false).unwrap().allowed
+        };
+        assert_eq!(p.owner_of(scope, "page:david/notes"), "person:david");
+        assert_eq!(p.owner_of(scope, "app:david/calc"), "person:david");
+        assert_eq!(p.owner_of(scope, "page:handbook/start"), "");
+        assert!(!ok(&p, "api@nmac", "write", "page:david/notes"));
+        assert!(!ok(&p, "api@nmac", "write", "app:david/calc"));
+        assert!(ok(&p, "api@dmac", "write", "page:david/notes"));
+        assert!(ok(&p, "person:david", "write", "page:david/notes"), "their own, by the people's default");
+        assert!(ok(&p, "api@nmac", "write", "page:handbook/start"), "a space nobody owns");
+        let owned = Compiled::parse("version: 2\ndefault: allow\nowners:\n  \"page:david/*\": team:eng\n").unwrap();
+        assert_eq!(owned.owner_of(scope, "page:david/notes"), "team:eng");
+        assert!(!ok(&owned, "api@dmac", "write", "page:david/notes"), "the team's now: members only read it");
+        assert!(ok(&owned, "api@nmac", "read", "page:david/notes"));
+    }
+
+    /// sc-9040 review: an agent on a node owned by someone who isn't a member here reaches nothing here, unlike a node
+    /// nobody owns (which, with one person, reaches everything).
+    #[test]
+    fn an_outsiders_agents_reach_nothing() {
+        use crate::people::Owner;
+        let p = Compiled::parse(BUILTIN).unwrap();
+        for people in [&["nathan"][..], &["nathan", "david"][..]] {
+            let (mut fleet, tenant) = company(people);
+            fleet.set_node_owner("co", "cmac", Some(Owner::Person("p_carol".into())));
+            let scope = Some(Scope::new(&fleet, &tenant));
+            let ok =
+                |who: &str, verb: &str, target: &str| p.decide_in(scope, who, verb, target, false).unwrap().allowed;
+            for verb in ["read", "message", "attach"] {
+                assert!(!ok("x@cmac", verb, "web@nmac"), "{people:?}: {verb}");
+                assert!(!ok("x@cmac", verb, "y@bare"), "{people:?}: {verb}, even what nobody owns");
+            }
+            assert!(!ok("x@cmac", "read", "hub@svc"));
+            assert_eq!(ok("-@bare", "read", "web@nmac"), people.len() == 1, "{people:?}: an ownerless node");
+        }
+    }
+
+    /// `acl test` decides inside a tenant (sc-9040 review): offline, every node a case names has an owner, so what an
+    /// agent reaches is modelled rather than always allowed; with the control plane's tenant, its owners count, and a
+    /// case's `owner` is laid over them.
+    #[test]
+    fn acl_test_decides_inside_a_tenant() {
+        let p = Compiled::parse(BUILTIN).unwrap();
+        let cases: Vec<Case> = yaml_serde::from_str(
+            "- { from: -@agents, can: read, to: service:workload/openbao-workload, expect: allow }\n\
+             - { from: plugin:leases@agents, can: write, to: service:leases/gmail-filter/k1, expect: allow }\n",
+        )
+        .unwrap();
+        assert_eq!(run_cases(&p, &cases, None).unwrap(), Vec::<String>::new());
+        // Read as owners (the first review's reading), both are someone else's and refused: the cases catch it, where
+        // `acl test` used to decide without a tenant and allow them whatever owned them.
+        let old = Compiled::parse("version: 2\ndefault: allow\nowner_paths: [workload, leases]\n").unwrap();
+        let failures = run_cases(&old, &cases, None).unwrap();
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert!(failures[0].contains("expected allow, got deny"), "{failures:?}");
+        // In the real tenant: Nathan's agent doesn't read David's session, unless the case says Nathan owns both.
+        let (fleet, tenant) = company(&["nathan", "david"]);
+        let real: Vec<Case> = yaml_serde::from_str(
+            "- { from: api@nmac, can: read, to: notes@dmac, expect: deny }\n\
+             - { from: api@dmac, owner: person:david, can: read, to: notes@dmac, expect: allow }\n\
+             - { from: api@nmac, owner: person:david, can: read, to: notes@dmac, expect: allow }\n\
+             - { from: person:nathan, can: read, to: notes@dmac, expect: deny }\n\
+             - { from: person:david, can: read, to: notes@dmac, expect: allow }\n",
+        )
+        .unwrap();
+        assert_eq!(run_cases(&p, &real, Some((&fleet, &tenant))).unwrap(), Vec::<String>::new());
+        // Offline, the nodes a case names are one owner's.
+        let offline: Vec<Case> = yaml_serde::from_str(
+            "- { from: api@nmac, can: read, to: notes@dmac, expect: allow }\n\
+             - { from: person:sam, can: read, to: notes@dmac, expect: deny }\n\
+             - { from: person:sam, owner: person:sam, can: read, to: notes@dmac, expect: allow }\n",
+        )
+        .unwrap();
+        assert_eq!(run_cases(&p, &offline, None).unwrap(), Vec::<String>::new());
     }
 }

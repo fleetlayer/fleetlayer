@@ -74,9 +74,11 @@ deployment (one control plane, one sign-in service)
 
 Things in a tenant belong to a member or to a team of it:
 
-- **spaces of pages**, and **services' data**: everything under `service:<name>/<owner>/…` belongs to that owner
-  (an inbox service's inbox for Sam is `service:inbox/sam/inbox`; a team's shared inbox is
-  `service:inbox/team:support/inbox`). Each belongs to the tenant whose service holds it.
+- **spaces of pages** (a space named after a member, `page:sam/…`, is theirs), and **services' data**: for a service
+  listed in the policy's `owner_paths:` (by default `inbox`, `mail` and `quietdeck`), everything under
+  `service:<name>/<owner>/…` belongs to that owner (an inbox service's inbox for Sam is `service:inbox/sam/inbox`; a
+  team's shared inbox is `service:inbox/team:support/inbox`). Other services' paths name no owner. Each belongs to the
+  tenant whose service holds it.
 
 Owners and member agents are kept on the control plane (not secret). The policy file can say owners for patterns too
 (`owners:`, for spaces before an admin page does); the most specific pattern wins.

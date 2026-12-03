@@ -1180,7 +1180,9 @@ mod tests {
     async fn a_share_ends_with_its_sharers_right_and_its_expiry() {
         let (app, nathan, _) = example().await;
         let s = done(create(&app, "default", &nathan, "david", PAGE, None, None, None).await.unwrap());
-        crate::authz::store(&app.db, "default", "version: 2\ndefault: deny\nask: []\n").await.unwrap();
+        // The space named after Nathan is his unless `owners:` says otherwise (sc-9040 review): give it to a team.
+        let moved = "version: 2\ndefault: deny\nask: []\nowners:\n  \"page:nathan/*\": team:archive\n";
+        crate::authz::store(&app.db, "default", moved).await.unwrap();
         assert!(!reads(&app, "person:david", PAGE).await, "Nathan no longer owns the space");
         crate::authz::store(&app.db, "default", POLICY).await.unwrap();
         assert!(reads(&app, "person:david", PAGE).await);
@@ -1534,7 +1536,7 @@ mod tests {
         let (app, nathan, _) = example().await;
         crate::db::enrol(&app.db, "default", "laptop").await.unwrap();
         let owner = people::Owner::Person(nathan.clone());
-        people::node_owner(&app.db, "laptop", Some(&owner), "admin", "default").await.unwrap();
+        people::node_owner(&app.db, "default", "laptop", Some(&owner), "admin", "default").await.unwrap();
         people::agent_admit(&app.db, "default", "qa@laptop", "admin").await.unwrap();
         let rule = "allow:\n  - { who: qa@laptop, can: [write, share], to: \"page:nathan/*\" }\n";
         let asking = format!("version: 2\ndefault: deny\nowners:\n  \"page:nathan/*\": person:nathan\n{rule}");

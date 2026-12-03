@@ -458,13 +458,18 @@ enum AclCommand {
         #[arg(long)]
         policy: Option<PathBuf>,
     },
-    /// Check a file of expected decisions (`[{from, can, to, expect: allow|deny}]`) against a policy file, offline.
-    /// A case about a person gives their `role` (admin or member) and `teams`.
-    /// Exits non-zero on any mismatch: run it in CI.
+    /// Check a file of expected decisions (`[{from, can, to, expect: allow|deny}]`) against a policy file. Decided in
+    /// the control plane's tenant (--tenant), with its members, teams and nodes' owners, when its database is there
+    /// (--db, or the default one); otherwise, or with --offline, in a tenant made up from each case, where the nodes a
+    /// case names are its `owner`'s. A case gives a person's `role` (admin or member) and `teams`, and who owns the
+    /// nodes (`owner`). Exits non-zero on any mismatch: run it in CI.
     Test {
         cases: PathBuf,
         #[arg(long)]
         policy: PathBuf,
+        /// Never read a database: decide in a tenant made up from each case.
+        #[arg(long)]
+        offline: bool,
     },
     /// Suggest the smallest `only` rules that allow what each subject actually did (messages and tool connections).
     Suggest {
@@ -815,9 +820,10 @@ async fn main() -> anyhow::Result<()> {
     if cli.db.is_none() {
         cli.db = settings.db.clone();
     }
-    // `acl test` reads only its files: it works anywhere, with no database (CI runs it in a clean checkout), and never
-    // opens the one --db names.
-    let offline = matches!(&cli.command, Command::Acl { command: AclCommand::Test { .. } });
+    // `acl test` decides in the real tenant when the control plane's database is there, read only; with --offline, or
+    // with no database named and none at the default place (CI in a clean checkout), it reads only its files.
+    let acl_test = matches!(&cli.command, Command::Acl { command: AclCommand::Test { .. } });
+    let offline = matches!(&cli.command, Command::Acl { command: AclCommand::Test { offline: true, .. } });
     let read_only = reads_only(&cli.command);
     let open = |p: PathBuf| async move { if read_only { db::open_read_only(&p).await } else { db::open(&p).await } };
     let db_path = match &cli.db {
@@ -826,13 +832,17 @@ async fn main() -> anyhow::Result<()> {
         None => {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
             let path = default_db(std::path::Path::new("fleetlayer-control.db"), &home);
-            // An admin command run from the wrong folder mustn't quietly start an empty control plane.
-            anyhow::ensure!(
-                path.exists() || matches!(cli.command, Command::Serve { .. }),
-                "no control plane database at {} (pass --db, or set FLEETLAYER_CONTROL_DB)",
-                path.display()
-            );
-            Some(path)
+            if acl_test && !path.exists() {
+                None
+            } else {
+                // An admin command run from the wrong folder mustn't quietly start an empty control plane.
+                anyhow::ensure!(
+                    path.exists() || matches!(cli.command, Command::Serve { .. }),
+                    "no control plane database at {} (pass --db, or set FLEETLAYER_CONTROL_DB)",
+                    path.display()
+                );
+                Some(path)
+            }
         }
     };
     let db = match &db_path {
@@ -925,9 +935,9 @@ async fn main() -> anyhow::Result<()> {
                 },
             };
             let token = db::enrol(&db, t, &name).await?;
-            people::node_enrolled(&db, &name, &cli.actor).await?;
+            people::node_enrolled(&db, t, &name, &cli.actor).await?;
             if let Some(o) = &owner {
-                people::node_owner(&db, &name, Some(o), &cli.actor, &tenant.id).await?;
+                people::node_owner(&db, t, &name, Some(o), &cli.actor, &tenant.id).await?;
             }
             if !no_admit && owner.as_ref().and_then(|o| o.tenant()).is_none() {
                 people::agent_admit(&db, &tenant.id, &format!("*@{name}"), &cli.actor).await?;
@@ -1023,7 +1033,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Node { command: NodeCommand::List } => {
             for n in db::nodes(&db, t).await? {
                 let seen = n.last_seen_at.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok());
-                let owner = people::owner_of_node(&db, &n.name).await?.map(|o| o.stored());
+                let owner = people::owner_of_node(&db, t, &n.name).await?.map(|o| o.stored());
                 println!(
                     "{:<20} {:<16} {:<10} {:<28} {}",
                     n.name,
@@ -1063,7 +1073,7 @@ async fn main() -> anyhow::Result<()> {
                 "none" => None,
                 o => Some(people::resolve_owner(&db, &tenant.id, o).await?),
             };
-            people::node_owner(&db, &name, owner.as_ref(), &cli.actor, &tenant.id).await?;
+            people::node_owner(&db, t, &name, owner.as_ref(), &cli.actor, &tenant.id).await?;
             println!("{name} now belongs to {}.", owner.map(|o| o.stored()).unwrap_or_else(|| "nobody".into()));
             Ok(())
         }
@@ -1867,12 +1877,28 @@ async fn main() -> anyhow::Result<()> {
                     }
                     Ok(())
                 }
-                AclCommand::Test { cases, policy } => {
+                AclCommand::Test { cases, policy, .. } => {
                     let p = policy::Compiled::parse(&std::fs::read_to_string(&policy)?)
                         .map_err(|e| anyhow::anyhow!("{}: {e}", policy.display()))?;
                     let list: Vec<policy::Case> = yaml_serde::from_str(&std::fs::read_to_string(&cases)?)
                         .map_err(|e| anyhow::anyhow!("{}: {e}", cases.display()))?;
-                    let failures = policy::run_cases(&p, &list)?;
+                    // In the real tenant when there's a database (its people, teams and nodes' owners), else offline.
+                    let fleet = match &db_path {
+                        Some(_) => Some(directory::Fleet::load(&db).await?),
+                        None => None,
+                    };
+                    let real = match &fleet {
+                        Some(f) => {
+                            let tenant = f.tenant(&pt).ok_or_else(|| anyhow::anyhow!("no tenant {pt}"))?;
+                            eprintln!("Deciding in tenant {}, with its people, teams and nodes' owners.", tenant.slug);
+                            Some((f, tenant))
+                        }
+                        None => {
+                            eprintln!("Deciding offline, in a tenant made up from each case.");
+                            None
+                        }
+                    };
+                    let failures = policy::run_cases(&p, &list, real)?;
                     for f in &failures {
                         println!("FAIL {f}");
                     }
@@ -2325,6 +2351,7 @@ fn reads_only(c: &Command) -> bool {
                     | AclCommand::Show
                     | AclCommand::Log { .. }
                     | AclCommand::Check { .. }
+                    | AclCommand::Test { .. }
             }
             | Command::Node { command: NodeCommand::List }
             | Command::Role { command: RoleCommand::List }

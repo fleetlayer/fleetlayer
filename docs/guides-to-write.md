@@ -2122,3 +2122,10 @@ Two more that aren't build failures:
 
 Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosApp/project.yml, kmp-versions.env),
 `scripts/on-dev kmp` (and its `docker_opts`), `.github/workflows/mobile.yml`, NOTICE.
+- **A policy test that passed while the live plane refused.** `acl test` used to decide without a tenant, so what an
+  agent reaches under `default: allow` (sc-9040) was always true there, and a change that refused real requests (a
+  service's path read as a person's, `service:workload/<name>`, `service:leases/<kind>/…`) passed every deployer's
+  test. Now `acl test` decides in the control plane's tenant when its database is there, or offline in one made up from
+  each case, with every node a case names owned by its `owner`. For the guide on testing a policy: run `acl test` on
+  the control plane's machine too, not only in CI, and give cases about other people's things an `owner`. Where it
+  lives: `docs/access-control.md` (the `acl test` row), `crates/fleetlayer-control/src/policy.rs` (`run_cases`).

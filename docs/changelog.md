@@ -50,6 +50,16 @@ Most releases need only the installer or a node's own update. These need more, o
   tenant has one person who signs in. A fleet of one person sees no change. **Upgrading a plane with several people:**
   set each node's owner first (`fleetlayer-control node owner <node> tenant` for shared services, `team:<name>` for
   shared agent sessions), or ownerless nodes lose what other people own.
+  After review: with several people, the tenant's own nodes are shared, not taken over: other agents may read,
+  message, and use their tools and commands, but never start, attach to, steer, answer for or close their sessions.
+  A service's path names an owner (`service:<name>/<owner>/…`) only for the services in the policy's new
+  `owner_paths:` (default `inbox`, `mail`, `quietdeck`), so `service:leases/…` and `service:workload/…` belong to
+  nobody, whoever's handle matches. A page or app space named after a member is theirs (`owners:` still wins). An
+  agent of a node owned by a person outside the tenant reaches nothing there, and only the tenant's own services count
+  as its infrastructure. Node owners are kept per tenant and node name. A node may ask about a service
+  (`link/access_check`) only with `peek`. `acl test` now decides inside a tenant: the control plane's (people, teams,
+  nodes' owners) when its database is there, else (or with `--offline`) one made up from each case, where the nodes a
+  case names are its `owner`'s, so it catches what an agent can't reach.
 
 - **`fleetlayer me` lists the harnesses each node can start sessions with** (sc-8985), beside where you may start
   them, marking an ACP agent's as having no terminal (`harnesses` per start target in `--json`), so an agent no

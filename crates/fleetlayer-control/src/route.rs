@@ -532,7 +532,7 @@ async fn speaker_line(
     let Some(t) = fleet.tenant(tenant) else { return Ok(None) };
     let handle = person.strip_prefix("person:").unwrap_or(person);
     let Some(p) = t.people.get(handle) else { return Ok(None) };
-    if let Some(crate::people::Owner::Person(owner)) = fleet.node_owners.get(node)
+    if let Some(crate::people::Owner::Person(owner)) = t.owner_of_node(&fleet, node)
         && *owner == p.id
     {
         return Ok(None);
@@ -2270,7 +2270,7 @@ mod tests {
                 ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
             }
             let owner = crate::people::Owner::Person(ids[0].clone());
-            crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
             let policy =
                 "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: person:dana, can: attach, to: review@home }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
@@ -2310,7 +2310,7 @@ mod tests {
             assert!(speaker_of(&app, "default", "home", typed).await.is_none(), "a look-alike typed at the terminal");
             // A tenant's node: everyone is named, its people included.
             let tenant = crate::people::Owner::Tenant("default".into());
-            crate::people::node_owner(&app.db, "home", Some(&tenant), "admin", "default").await.unwrap();
+            crate::people::node_owner(&app.db, "default", "home", Some(&tenant), "admin", "default").await.unwrap();
             crate::authz::store(
                 &app.db,
                 "default",
@@ -2338,7 +2338,7 @@ mod tests {
                 ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
             }
             let owner = crate::people::Owner::Person(ids[0].clone());
-            crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
             let policy = "version: 2\ndefault: allow\nask: []\nowners:\n  \"page:nathan/*\": person:nathan\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             let page = "page:nathan/2026-12-01-qa";
@@ -2399,7 +2399,7 @@ mod tests {
             assert_eq!(served.len(), 1);
             assert_eq!(served[0]["text"], "From dana (a page's chat): fix the header");
             // The sharer may no longer attach to the session: nor may the person they shared with.
-            crate::people::node_owner(&app.db, "home", None, "admin", "default").await.unwrap();
+            crate::people::node_owner(&app.db, "default", "home", None, "admin", "default").await.unwrap();
             let deny = format!("{policy}deny:\n  - {{ who: person:nathan, can: attach, to: review@home }}\n");
             crate::authz::store(&app.db, "default", &deny).await.unwrap();
             assert!(say(Some(page)).await.is_err());
@@ -2427,7 +2427,7 @@ mod tests {
             }
             // Nathan owns the session's node; Dana doesn't, and no rule gives her more.
             let owner = crate::people::Owner::Person(ids[0].clone());
-            crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
             crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
             let e =
                 say_as_person(&app, "default", "person:dana", "review@home", "yes", None, vec![]).await.unwrap_err();
@@ -2551,9 +2551,9 @@ mod tests {
                 ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
             }
             let owner = crate::people::Owner::Person(ids[0].clone());
-            crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
             // Both nodes Nathan's: with two people, an agent reaches only its own person's sessions (sc-9040).
-            crate::people::node_owner(&app.db, "laptop", Some(&owner), "admin", "default").await.unwrap();
+            crate::people::node_owner(&app.db, "default", "laptop", Some(&owner), "admin", "default").await.unwrap();
             let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"triage@*\", can: interrupt }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             let e = interrupt_as_person(&app, "default", "person:dana", "review@home").await.unwrap_err();
@@ -2732,7 +2732,7 @@ mod tests {
             // As the tenant's first person, Sam was given the nodes enrolled before him (sc-8002): here, Sam reads
             // only what the rule below gives him.
             for n in ["home", "laptop"] {
-                crate::people::node_owner(&app.db, n, None, "admin", "default").await.unwrap();
+                crate::people::node_owner(&app.db, "default", n, None, "admin", "default").await.unwrap();
             }
             let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"person:sam\", can: read, to: [\"review@home\", \"-@home\", \"-@laptop\"] }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
@@ -2847,7 +2847,7 @@ mod tests {
                 ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
             }
             let owner = crate::people::Owner::Person(ids[0].clone());
-            crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
             crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
             let range = || l::TranscriptRange { subagents: Some(true), lines: Some(1), ..Default::default() };
 
@@ -2892,7 +2892,7 @@ mod tests {
                 ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
             }
             let owner = crate::people::Owner::Person(ids[0].clone());
-            crate::people::node_owner(&app.db, "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
             crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
             let range = || l::TranscriptRange {
                 image: Some(l::ImageAsk { at: 0, path: "/tmp/shot.png".into() }),

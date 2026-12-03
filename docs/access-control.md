@@ -42,7 +42,7 @@ agents they limit can't change.
 | A webhook endpoint's settings and parser (`read` to see them, `write` to change them: only from its owner node) | `endpoint:<label>` | `endpoint:sentry` |
 | A group | `group:<name>` | `group:untrusted-input` |
 | A person, a team, the admins | `person:<handle>`, `team:<name>`, `role:admin` | `person:sam` |
-| A web service, or someone's data in it | `service:<name>[/<owner>/<path>]` | `service:mail/sam/inbox` |
+| A web service, or someone's data in it | `service:<name>[/<owner>/<path>]` (an owner only for the services in `owner_paths:`) | `service:mail/sam/inbox` |
 | An internet host a role may connect to | `host:<name>[:<port>]` | `host:api.github.com`, `host:*.pastebin.com` |
 | A page, or an app, in a space | `page:<space>/<path>`, `app:<space>/<name>` | `page:handbook/*` |
 | What someone owns | `owned-by:person:<handle>`, `owned-by:team:<name>`; `owner` in `to` | `owned-by:team:support` |
@@ -172,14 +172,42 @@ until a rule allows it or the session is shared:
 |---|---|
 | a person | that person's nodes and things; things their teams own, to `read` and `message`; the tenant's and nobody's |
 | a team | that team's nodes and things; the tenant's and nobody's; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed) |
-| the tenant (or the agent is a service sending as itself, `service:<name>`) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the Claude hub, a secrets source) |
+| the tenant (or the agent is one of the tenant's services sending as itself, `service:<name>` with its send token) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the Claude hub, a secrets source) |
 | nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's |
+| a person who isn't a member of this tenant | nothing here (unlike a node nobody owns), until a rule or a share allows it |
+
+**The tenant's things are shared, never taken over.** Once the tenant has more than one person who signs in, an agent
+that isn't the tenant's own may `read`, `message`, use the tools (`use_tool`, `call`) and run the shared commands
+(`run`) of the tenant's nodes, but never `start`, `attach`, `command`, `interrupt`, `answer`, `close` or `sync` there:
+a session on the tenant's node reaches everything, so driving one would reach everything too. Those stay for the
+tenant's own agents, its services, and a rule that names them.
+
+**Who owns what isn't a node's:**
+
+- **A service's data**, `service:<name>/<owner>/<path>`, belongs to `<owner>` (a handle, or `team:<name>`) only for
+  the services whose paths say so: `owner_paths:` in the policy, by default `[inbox, mail, quietdeck]`. Every other
+  service's targets belong to nobody, whatever their path holds: `service:leases/<kind>/…` and
+  `service:workload/<name>` name no one, even when a person's handle is spelled the same. A policy's `owner_paths:`
+  replaces the list (`[]` for none).
+- **A page or app space** named after one of the tenant's people (`page:sam/…`, `app:sam/…`) is that person's. Other
+  spaces belong to nobody unless `owners:` says, and `owners:` always wins (`"page:sam/*": team:eng`). The control
+  plane knows which node hosts each space, but not who owns it: the tenant's pages node hosts everyone's spaces.
 
 A message to a person (`person:<handle>`) always reaches them. So on a company's plane, enrol the machines that run
 shared services with `--owner tenant`, the machines that run shared agent sessions with `--owner team:<name>`, and each
 person's own machines as theirs. `acl explain` names `default` or `default_team_message` when one of them decides. A
 member who doesn't want a team's agents messaging their sessions asks an admin for a `deny` rule (`{who:
 "owned-by:team:eng", can: message, to: ["owned-by:person:sam"]}`).
+
+Streams are decided when they open. A tool or command stream, or a terminal, opened while the plane had one person
+stays open when a second person joins, until it closes; the next one is decided under the new reach. Close long-lived
+streams (or restart the nodes) when a plane gains its second person.
+
+`link/access_check`, how a service asks the control plane about someone (the sign-in service, pages, the dashboard),
+answers any node that's a member of the tenant, about any person in it: those services exist to check people who
+sign in to them. A node files requests (with an audit entry, or an approval request) only in its own agents' names and
+people's: about another node's agent, or a service (`service:<name>`), it may only look (`peek`), and a service files
+its own requests with its send token.
 
 Three views still show more than one person's reach, on purpose: a tenant's admins see every approval request and
 `access` event, since they're the ones who decide requests; the pages service reads every session's status, to show
@@ -684,7 +712,7 @@ who may connect, and the node's own `tools:` list filters by name.
 |---|---|
 | `acl apply <file> [--check]` | Make the stored policy match the file; `--check` prints the difference without applying |
 | `acl explain --from <who> --can <verb> --to <what>` | The decision in a tenant (`--tenant`), and the rules that made it |
-| `acl test <tests.yaml> --policy <file>` | Check expected decisions (`{from, can, to, expect: allow\|deny}`, with `role` and `teams` for a person, and `owner` (`person:<handle>` or `team:<name>`) for an agent's node, to test rules about an owner) against a policy file, offline; exits non-zero on a mismatch |
+| `acl test <tests.yaml> --policy <file> [--offline]` | Check expected decisions (`{from, can, to, expect: allow\|deny}`, with `role` and `teams` for a person, and `owner` (`person:<handle>`, `team:<name>` or `tenant`) for the nodes a case names) against a policy file; exits non-zero on a mismatch. Decided in the control plane's tenant (`--tenant`, with its people, teams and nodes' owners) when its database is there (`--db`, or the default one), with each case's `owner` (of its `from`'s node), `role` and `teams` laid over it. Otherwise, or with `--offline` (CI in a clean checkout), in a tenant made up from each case, where every node the case names is its `owner`'s (a person called `someone` when it gives none), so what an agent reaches is modelled rather than always allowed |
 | `acl suggest [--days 7]` | The smallest `only` rules that allow what each agent actually did, from the message log |
 | `acl log [--limit 30]` | Recent refusals, and what audit rules would have refused |
 | `role list` | Roles with windows, whether each is open, and recent windows (who asked, when it closed, nodes that haven't confirmed) |

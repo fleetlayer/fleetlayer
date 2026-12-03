@@ -39,7 +39,9 @@ pub struct Tenant {
 #[derive(Debug, Clone, Default)]
 pub struct Fleet {
     pub tenants: Vec<Tenant>,
-    pub node_owners: HashMap<String, Owner>,
+    /// Every node, keyed by the tenant it's enrolled in and its name (a node's name is unique only within its tenant,
+    /// the nodes table's key), with its owner when it has one. [`Tenant::owner_of_node`] picks the one a tenant means.
+    pub node_owners: HashMap<(String, String), Option<Owner>>,
 }
 
 /// The node a subject or target is on: the part after the last `@` (`tool:browser@laptop` is on `laptop`).
@@ -92,7 +94,7 @@ impl Tenant {
             return self.services.iter().any(|s| s == name);
         }
         let Some(node) = node_of(name) else { return false };
-        let owner = fleet.node_owners.get(node);
+        let owner = self.owner_of_node(fleet, node);
         // A team's or tenant's node: its agents are its tenant's, without being admitted.
         if owner.and_then(|o| o.tenant()) == Some(self.id.as_str()) {
             return true;
@@ -113,16 +115,56 @@ impl Tenant {
     /// or someone outside this tenant).
     pub fn node_owner(&self, fleet: &Fleet, name: &str) -> String {
         let Some(node) = node_of(name) else { return String::new() };
-        match fleet.node_owners.get(node) {
+        match self.owner_of_node(fleet, node) {
             Some(Owner::Person(p)) => self.handles.get(p).map(|h| format!("person:{h}")).unwrap_or_default(),
             Some(Owner::Team { tenant, team }) if *tenant == self.id => format!("team:{team}"),
             Some(Owner::Tenant(t)) if *t == self.id => "tenant".into(),
             _ => String::new(),
         }
     }
+
+    /// Whether `name` is on a node a person owns who isn't a member here: unlike a node nobody owns, its agents reach
+    /// nothing here by the built-in default (sc-9040), though an explicit rule may still let them.
+    pub fn owned_by_outsider(&self, fleet: &Fleet, name: &str) -> bool {
+        let Some(node) = node_of(name) else { return false };
+        matches!(self.owner_of_node(fleet, node), Some(Owner::Person(p)) if !self.handles.contains_key(p))
+    }
+
+    /// The owner of the node called `node`, as this tenant means it. Its own node of that name first (the tenant a
+    /// request is routed in names its own nodes); otherwise the only node of that name in the deployment (a node
+    /// enrolled in one tenant and owned by, or admitted into, another), or, when several tenants have one, the only
+    /// one whose owner belongs here. None when it has no owner, there's no such node, or which one is meant is unclear.
+    pub fn owner_of_node<'f>(&self, fleet: &'f Fleet, node: &str) -> Option<&'f Owner> {
+        if let Some(o) = fleet.node_owners.get(&(self.id.clone(), node.to_string())) {
+            return o.as_ref();
+        }
+        let named: Vec<Option<&Owner>> =
+            fleet.node_owners.iter().filter(|((_, n), _)| n == node).map(|(_, o)| o.as_ref()).collect();
+        if let [one] = named.as_slice() {
+            return *one;
+        }
+        let here: Vec<&Owner> = named.into_iter().flatten().filter(|o| self.belongs_here(o)).collect();
+        match here.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        }
+    }
+
+    /// Whether an owner is this tenant's: one of its people, one of its teams, or the tenant itself.
+    fn belongs_here(&self, o: &Owner) -> bool {
+        match o {
+            Owner::Person(p) => self.handles.contains_key(p),
+            _ => o.tenant() == Some(self.id.as_str()),
+        }
+    }
 }
 
 impl Fleet {
+    /// Record the node `name`, enrolled in `tenant`, with its owner (tests, `acl test`'s cases).
+    pub fn set_node_owner(&mut self, tenant: &str, name: &str, owner: Option<Owner>) {
+        self.node_owners.insert((tenant.to_string(), name.to_string()), owner);
+    }
+
     pub async fn load(db: &Db) -> anyhow::Result<Fleet> {
         let mut tenants: BTreeMap<String, Tenant> = BTreeMap::new();
         for r in sqlx::query("SELECT id, slug FROM tenants ORDER BY created_at, id").fetch_all(db).await? {
@@ -167,10 +209,9 @@ impl Fleet {
             }
         }
         let mut node_owners = HashMap::new();
-        for r in sqlx::query("SELECT name, owner FROM nodes WHERE owner IS NOT NULL").fetch_all(db).await? {
-            if let Some(o) = Owner::parse(&r.get::<String, _>(1)) {
-                node_owners.insert(r.get(0), o);
-            }
+        for r in sqlx::query("SELECT tenant, name, owner FROM nodes").fetch_all(db).await? {
+            let owner = r.get::<Option<String>, _>(2).and_then(|o| Owner::parse(&o));
+            node_owners.insert((r.get(0), r.get(1)), owner);
         }
         // The deployment's first tenant first, as `tenant_or_first` picks it.
         let mut list: Vec<Tenant> = tenants.into_values().collect();
@@ -258,12 +299,16 @@ pub mod tests {
         for t in [&mut acme, &mut home] {
             t.handles = t.people.iter().map(|(h, p)| (p.id.clone(), h.clone())).collect();
         }
-        let node_owners = HashMap::from([
-            ("laptop".to_string(), Owner::Person("p_a".into())),
-            ("c-vm".to_string(), Owner::Person("p_c".into())),
-            ("build-vm".to_string(), Owner::Team { tenant: "t_acme".into(), team: "engineering".into() }),
-        ]);
-        Fleet { tenants: vec![home, acme], node_owners }
+        let mut f = Fleet { tenants: vec![home, acme], node_owners: HashMap::new() };
+        // Enrolled in the deployment's first tenant, as `fleetlayer-control node add` does, whoever owns them.
+        f.set_node_owner("default", "laptop", Some(Owner::Person("p_a".into())));
+        f.set_node_owner("default", "c-vm", Some(Owner::Person("p_c".into())));
+        f.set_node_owner(
+            "default",
+            "build-vm",
+            Some(Owner::Team { tenant: "t_acme".into(), team: "engineering".into() }),
+        );
+        f
     }
 
     #[test]
@@ -307,5 +352,32 @@ pub mod tests {
         assert_eq!(acme.node_owner(&f, "billing@laptop"), "person:a");
         assert_eq!(acme.node_owner(&f, "x@build-vm"), "team:engineering");
         assert_eq!(f.tenant("home").unwrap().node_owner(&f, "x@c-vm"), "", "C isn't in Home");
+        assert!(f.tenant("home").unwrap().owned_by_outsider(&f, "x@c-vm"), "and that's not the same as nobody's");
+        assert!(!acme.owned_by_outsider(&f, "x@c-vm"));
+    }
+
+    /// Two tenants each with a node called `laptop`, owned by different people: each tenant sees its own node's owner,
+    /// and a tenant without one sees the one owned by its member (sc-9040 review).
+    #[test]
+    fn node_owners_are_keyed_by_tenant_and_name() {
+        let mut f = example();
+        f.node_owners.clear();
+        f.set_node_owner("default", "laptop", Some(Owner::Person("p_b".into())));
+        f.set_node_owner("t_acme", "laptop", Some(Owner::Person("p_c".into())));
+        let (home, acme) = (f.tenant("home").unwrap(), f.tenant("acme").unwrap());
+        assert_eq!(home.node_owner(&f, "x@laptop"), "person:b");
+        assert_eq!(acme.node_owner(&f, "x@laptop"), "person:c");
+        // A third tenant with no laptop of its own, where only B is a member: B's.
+        let mut third = Tenant { id: "t_third".into(), slug: "third".into(), ..Default::default() };
+        third.people.insert("b".into(), Person { id: "p_b".into(), role: "member".into(), teams: vec![] });
+        third.handles.insert("p_b".into(), "b".into());
+        assert_eq!(third.node_owner(&f, "x@laptop"), "person:b");
+        // Where neither owner belongs, which laptop is meant is unclear: nobody's.
+        third.handles.clear();
+        third.people.clear();
+        assert_eq!(third.owner_of_node(&f, "laptop"), None);
+        // An ownerless node of the tenant's own isn't lent another tenant's owner.
+        f.set_node_owner("default", "laptop", None);
+        assert_eq!(f.tenant("home").unwrap().node_owner(&f, "x@laptop"), "");
     }
 }

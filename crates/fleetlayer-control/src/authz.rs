@@ -518,6 +518,14 @@ pub async fn access_check(
             req.who
         )));
     }
+    // Nor in a service's: a service sends as itself with its own token, so a node may only look at what it may do
+    // (no audit entry or approval request filed in the service's name).
+    if req.who.starts_with("service:") && !req.peek {
+        return Err(RpcError::refused(format!(
+            "node {node} may ask about {} only with peek: a service's requests are its own to file",
+            req.who
+        )));
+    }
     check_as(app, &fleet, tenant, req).await
 }
 
@@ -1551,11 +1559,11 @@ mod tests {
         let a = join(db, "default", "a", None).await;
         join(db, &acme, "a", Some(&a)).await;
         crate::db::enrol(db, "default", "laptop").await.unwrap();
-        people::node_owner(db, "laptop", Some(&Owner::Person(a)), "admin", "default").await.unwrap();
+        people::node_owner(db, "default", "laptop", Some(&Owner::Person(a)), "admin", "default").await.unwrap();
         people::agent_admit(db, "default", "recipes@laptop", "admin").await.unwrap();
         people::agent_admit(db, &acme, "billing@laptop", "admin").await.unwrap();
         crate::db::enrol(db, "default", "web").await.unwrap();
-        people::node_owner(db, "web", Some(&Owner::Tenant(acme.clone())), "admin", &acme).await.unwrap();
+        people::node_owner(db, "default", "web", Some(&Owner::Tenant(acme.clone())), "admin", &acme).await.unwrap();
         (app, acme)
     }
 
@@ -2218,7 +2226,9 @@ mod tests {
         assert_eq!(body["outside_data"][0], "detail");
         // Another node of the tenant (the egress proxy's) can't file in -@web's name, only look.
         crate::db::enrol(&app.db, "default", "egressbox").await.unwrap();
-        people::node_owner(&app.db, "egressbox", Some(&Owner::Tenant(acme.clone())), "admin", &acme).await.unwrap();
+        people::node_owner(&app.db, "default", "egressbox", Some(&Owner::Tenant(acme.clone())), "admin", &acme)
+            .await
+            .unwrap();
         let other = ask("connect", "host:other.example", why);
         let e = access_check(&app, "egressbox", &other).await.unwrap_err();
         assert!(e.message.contains("only with peek"), "{}", e.message);
@@ -2315,6 +2325,12 @@ mod tests {
         assert!(!d.allowed && d.reason.contains("isn't a member of acme"), "{d:?}");
         // Only about a tenant's own things.
         assert!(access_check(&app, "web", &ask("person:a", "read", "billing@laptop")).await.is_err());
+        // About a service, it may only look: its requests are its own to file.
+        let e = access_check(&app, "web", &ask("service:deck", "read", "service:pages")).await.unwrap_err();
+        assert!(e.message.contains("only with peek"), "{}", e.message);
+        let peek =
+            fleetlayer_protocol::link::AccessCheck { peek: true, ..ask("service:deck", "read", "service:pages") };
+        assert!(access_check(&app, "web", &peek).await.is_ok());
         assert!(log(&app.db, &acme).await.iter().any(|l| l == "allowed person:a sign_in service:pages"));
     }
 
