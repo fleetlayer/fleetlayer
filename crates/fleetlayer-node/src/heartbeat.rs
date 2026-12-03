@@ -33,6 +33,7 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     }
     // A sync a person must unblock (an approval, a changed key, an access rule) for over an hour.
     problems.extend(node.sync.problems(Duration::from_secs(3600)).await);
+    problems.extend(node.sync.pq_problems(node).await);
     // A delivered secret redacted from what was leaving the node in the last day: rotate it.
     problems.extend(node.secrets.problems());
     // A role window that didn't close cleanly here (a hook failed, a session wouldn't close).

@@ -1249,9 +1249,21 @@ machine holds and every other needs. Fleetlayer gives them one mechanism, **bund
 
 ### Node keys
 
-At enrolment every node makes an **X25519 keypair** (the [age](https://age-encryption.org) format). The private key
-never leaves the node's own config directory (mode 0600). The public key is registered with the control plane, which
-serves the directory of node keys.
+Every node makes two keypairs in the [age](https://age-encryption.org) format: an **X25519** one (`node-key`) and a
+**post-quantum** one (`node-pq-key`, age's hybrid ML-KEM-768 + X25519). The private keys never leave the node's own
+config directory (mode 0600). The public keys go to the control plane in `link/hello` (`publicKey`, `pqPublicKey`),
+which keeps the first of each it sees and serves them in the fleet directory.
+
+Every copy sealed to a node has **both layers**: the post-quantum recipient inside, the X25519 recipient outside, so
+opening it takes both keys. A source pins a target's keys the first time it sees them (`known-keys.json`) and refuses a
+changed key, and a post-quantum key that's missing once it was pinned. Before anything secret goes to a target, the
+target **proves** it holds its post-quantum key: the source sends a probe (`SyncPublishSealed.probe`: a challenge and
+both names, sealed with both layers, checked by access control as the bundle is; for an offline target the bundle is owed, so the source probes again when it's back), and
+the target answers `{proof}` with a hash over the names, its key's fingerprint and the challenge, which the control
+plane passes back (`TargetResult.proof`). A target with no post-quantum key gets the X25519 layer alone only during the
+six hours after the source first ran with post-quantum keys, and that fails the source's heartbeat for an hour; a
+target that gets such a copy raises a `sync.pq` reading and refuses one after its own six hours. A target unproven six
+hours after its key was pinned fails the heartbeat too ([Post-quantum sealing](credentials.md#post-quantum-sealing)).
 
 ### Bundles
 

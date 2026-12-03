@@ -426,8 +426,18 @@ impl Local {
             // of this Unix user could read the key itself, so this gives nothing new; values never leave this node.
             "node/secrets_open" => {
                 let sealed = p["sealed"].as_str().ok_or_else(|| RpcError::invalid_params("sealed"))?;
-                let items = crate::sync::open(&node.identity, sealed)
-                    .map_err(|e| RpcError::refused(format!("opening it with this node's key: {e}")))?;
+                let (items, nested) = crate::sync::open(node, sealed)
+                    .map_err(|e| RpcError::refused(format!("opening it with this node's keys: {e}")))?;
+                if !nested
+                    && !crate::pq::in_grace(
+                        &node.home.join(".local/state/fleetlayer"),
+                        jiff::Timestamp::now().as_second(),
+                    )
+                {
+                    return Err(RpcError::refused(
+                        "it came with the X25519 layer alone, and this node takes secrets only with its post-quantum layer",
+                    ));
+                }
                 answer(&json!({"items": items}))
             }
             // Values a run of this Unix user got without delivery (asked each time): redacted from what the node sends

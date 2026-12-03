@@ -1474,7 +1474,7 @@ pub async fn deliver_event_with(
     {
         let r = deliver_to_plugin(app, tenant, node, plugin, id, e, source).await;
         let watch = line.map(str::to_string);
-        return TargetResult { target, ok: r.is_ok(), error: r.err().map(|e| e.message), watch };
+        return TargetResult { target, ok: r.is_ok(), error: r.err().map(|e| e.message), watch, proof: None };
     }
     let d = DeliverRequest {
         name: String::new(),
@@ -1495,7 +1495,13 @@ pub async fn deliver_event_with(
     };
     let r = deliver(app, tenant, &target, d).await;
     // Kept with the delivery: a session that missed it reads the line again when it catches up (sc-7967).
-    TargetResult { target, ok: r.is_ok(), error: r.err().map(|e| e.message), watch: line.map(str::to_string) }
+    TargetResult {
+        target,
+        ok: r.is_ok(),
+        error: r.err().map(|e| e.message),
+        watch: line.map(str::to_string),
+        proof: None,
+    }
 }
 
 #[cfg(test)]

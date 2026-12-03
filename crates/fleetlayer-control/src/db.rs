@@ -145,7 +145,7 @@ pub async fn enrol(db: &Db, tenant: &str, name: &str) -> anyhow::Result<String> 
     let token = format!("fln_{}", new_secret());
     sqlx::query(
         "INSERT INTO nodes (tenant, name, token_hash, created_at, enrolment) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (tenant, name) DO UPDATE SET token_hash = excluded.token_hash, public_key = NULL,
+         ON CONFLICT (tenant, name) DO UPDATE SET token_hash = excluded.token_hash, public_key = NULL, pq_public_key = NULL,
          enrolment = excluded.enrolment, pending_token_hash = NULL",
     )
     .bind(tenant)
@@ -166,6 +166,31 @@ pub fn valid_name(name: &str) -> bool {
 /// (`node_tokens::node_for_token`).
 pub async fn node_for_token(db: &Db, token: &str) -> anyhow::Result<Option<(String, String)>> {
     crate::node_tokens::node_for_token(db, token).await
+}
+
+/// Record a node's post-quantum public key the first time; afterwards, only the same key is accepted.
+pub async fn check_pq_key(db: &Db, tenant: &str, name: &str, key: &str) -> anyhow::Result<Result<(), String>> {
+    let row = sqlx::query("SELECT pq_public_key FROM nodes WHERE tenant = ? AND name = ?")
+        .bind(tenant)
+        .bind(name)
+        .fetch_one(db)
+        .await?;
+    match row.get::<Option<String>, _>(0) {
+        None => {
+            sqlx::query("UPDATE nodes SET pq_public_key = ? WHERE tenant = ? AND name = ?")
+                .bind(key)
+                .bind(tenant)
+                .bind(name)
+                .execute(db)
+                .await?;
+            Ok(Ok(()))
+        }
+        Some(k) if k == key => Ok(Ok(())),
+        Some(_) => Ok(Err(format!(
+            "node {name} presented a different post-quantum key than the one it had; if it was rebuilt, enrol it \
+             again with fleetlayer-control node add {name}"
+        ))),
+    }
 }
 
 /// Record a node's public key the first time; afterwards, only the same key is accepted. Err names the mismatch.
@@ -241,12 +266,15 @@ pub struct NodeRow {
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
     pub public_key: Option<String>,
+    /// Its post-quantum key (`age1pq1…`), once it has presented one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pq_public_key: Option<String>,
 }
 
 pub async fn nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<NodeRow>> {
     let rows = sqlx::query(
-        "SELECT name, machine, user_name, version, created_at, last_seen_at, public_key, build_commit FROM nodes
-         WHERE tenant = ? ORDER BY name",
+        "SELECT name, machine, user_name, version, created_at, last_seen_at, public_key, build_commit, pq_public_key
+         FROM nodes WHERE tenant = ? ORDER BY name",
     )
     .bind(tenant)
     .fetch_all(db)
@@ -262,6 +290,7 @@ pub async fn nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<NodeRow>> {
             created_at: r.get(4),
             last_seen_at: r.get(5),
             public_key: r.get(6),
+            pq_public_key: r.get(8),
         })
         .collect())
 }

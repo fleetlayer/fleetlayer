@@ -34,6 +34,7 @@ mod pages;
 mod parsers;
 mod plane;
 mod plugins;
+mod pq;
 mod readings;
 mod says;
 mod secrets;
@@ -136,6 +137,9 @@ pub struct Node {
     /// This node's age public key (`age1…`).
     pub public_key: String,
     pub identity: age::x25519::Identity,
+    /// Its post-quantum key (`age1pq1…`) and identity: secrets sealed to it carry both layers (`crate::sync`).
+    pub pq_public_key: String,
+    pub pq_identity: age::pq::Identity,
     pub sync: sync::Sync,
     pub opt_ins: tools::OptIns,
     /// The latest checks of the remote MCP servers this node shares.
@@ -183,7 +187,9 @@ impl Node {
         tools: Vec<tools::ToolConfig>,
     ) -> Arc<Node> {
         crate::test_watchdog::watch();
+        #[allow(deprecated)]
         let key = age::x25519::Identity::generate();
+        let pq = age::pq::Identity::generate();
         Arc::new(Node {
             name: "n".into(),
             machine: "m".into(),
@@ -208,6 +214,8 @@ impl Node {
             command_runs: Default::default(),
             public_key: key.to_public().to_string(),
             identity: key,
+            pq_public_key: pq.to_public().to_string(),
+            pq_identity: pq,
             sync: Default::default(),
             opt_ins: Default::default(),
             gate: Default::default(),
@@ -341,7 +349,12 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     let tools_socket = socket.with_extension("tools.sock");
     let (local_listener, _socket_file) = socket::claim(&socket, socket::WAIT)?;
     let (tools_listener, _tools_socket_file) = socket::claim(&tools_socket, socket::WAIT)?;
+    // An existing node gaining its post-quantum key gets a few hours' grace for nodes that haven't yet; a new one none.
+    let upgrading =
+        config::config_dir().join("node-key").exists() && !config::config_dir().join("node-pq-key").exists();
     let key = keys::load_or_create(&config::config_dir().join("node-key"))?;
+    let pq = keys::load_or_create_pq(&config::config_dir().join("node-pq-key"))?;
+    pq::init_since(&config::home().join(".local/state/fleetlayer"), jiff::Timestamp::now().as_second(), upgrading)?;
     let node = Arc::new(Node {
         name: cfg.name(),
         config_path,
@@ -375,6 +388,8 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         command_runs: Default::default(),
         public_key: key.to_public().to_string(),
         identity: key,
+        pq_public_key: pq.to_public().to_string(),
+        pq_identity: pq,
         sync: sync::Sync::default(),
         opt_ins: tools::OptIns::default(),
         gate: gate::Health::default(),

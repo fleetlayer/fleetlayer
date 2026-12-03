@@ -360,6 +360,10 @@ pub struct Hello {
     /// sees and refuses a different one until the node is enrolled again.
     #[serde(default, rename = "publicKey", skip_serializing_if = "Option::is_none")]
     pub public_key: Option<String>,
+    /// The node's age post-quantum public key (`age1pq1…`, hybrid ML-KEM-768 + X25519), which secrets are sealed to
+    /// inside the X25519 layer. Kept the same way: the first one seen, a different one refused.
+    #[serde(default, rename = "pqPublicKey", skip_serializing_if = "Option::is_none")]
+    pub pq_public_key: Option<String>,
     /// Roles whose windows this node watches (its config's `windows:`), to run hooks when one opens or closes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
@@ -727,6 +731,10 @@ pub struct SyncPublishSealed {
     pub bundle: String,
     pub version: u64,
     pub copies: Vec<SealedCopy>,
+    /// A probe: each copy holds only a challenge proving the target holds its post-quantum key, checked by access
+    /// control as the bundle itself is, never applied; an offline target's bundle stays owed, so it's probed again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub probe: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -743,6 +751,9 @@ pub struct SyncDeliver {
     /// The publishing node.
     pub from: String,
     pub sealed: String,
+    /// A probe (`SyncPublishSealed::probe`): answered with `{proof}`, not applied.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub probe: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -755,6 +766,9 @@ pub struct TargetResult {
     /// kept so catching up later (`fleetlayer events`) shows it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<String>,
+    /// A probe's answer from the target, passed back as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<String>,
 }
 
 /// A watch: the first event on `channel` (about `subject`, of one of `kinds`) goes to `target`, once.

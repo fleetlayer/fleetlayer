@@ -464,7 +464,13 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
         let (name, node) = crate::route::split_target(parent).unwrap_or_default();
         let plugin = name.strip_prefix("plugin:").unwrap_or(name);
         let r = crate::route::deliver_to_plugin(app, tenant, node, plugin, id, &e, &source).await;
-        TargetResult { target: parent.clone(), ok: r.is_ok(), error: r.err().map(|e| e.message), watch: None }
+        TargetResult {
+            target: parent.clone(),
+            ok: r.is_ok(),
+            error: r.err().map(|e| e.message),
+            watch: None,
+            proof: None,
+        }
     } else {
         let text = notice_text(&child, parent, what, last.as_deref(), summary.as_deref());
         let from = From {
@@ -491,7 +497,13 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
             repeat_key: None,
         };
         let r = crate::route::deliver(app, tenant, parent, d).await;
-        TargetResult { target: parent.clone(), ok: r.is_ok(), error: r.err().map(|e| e.message), watch: None }
+        TargetResult {
+            target: parent.clone(),
+            ok: r.is_ok(),
+            error: r.err().map(|e| e.message),
+            watch: None,
+            proof: None,
+        }
     };
     let _ = db::event_delivered(&app.db, id, &json!([r])).await;
     let _ =

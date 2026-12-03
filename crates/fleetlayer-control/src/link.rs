@@ -632,6 +632,15 @@ impl Handler for FromNode {
                         .map_err(RpcError::internal)?
                         .map_err(RpcError::refused)?;
                 }
+                if let Some(key) = &h.pq_public_key {
+                    if !key.starts_with("age1pq1") || key.len() > 4096 {
+                        return Err(RpcError::invalid_params("pqPublicKey isn't an age post-quantum recipient"));
+                    }
+                    db::check_pq_key(&app.db, tenant, &self.node, key)
+                        .await
+                        .map_err(RpcError::internal)?
+                        .map_err(RpcError::refused)?;
+                }
                 db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version, h.commit.as_deref())
                     .await
                     .map_err(RpcError::internal)?;
@@ -748,6 +757,7 @@ impl Handler for FromNode {
                 let s: l::SyncPublishSealed = params(p)?;
                 let mut results = vec![];
                 for copy in s.copies {
+                    let mut proof = None;
                     let target = format!("sync:{}@{}", s.bundle, copy.node);
                     let from = format!("-@{}", self.node);
                     let r = if let Err(e) = crate::authz::check(app, tenant, &from, "sync", &target).await {
@@ -776,11 +786,20 @@ impl Handler for FromNode {
                                     version: s.version,
                                     from: self.node.clone(),
                                     sealed: copy.sealed,
+                                    probe: s.probe,
                                 };
                                 match peer
                                     .request_within::<_, Value>(l::method::SYNC_DELIVER, &d, Duration::from_secs(60))
                                     .await
                                 {
+                                    // A probe's answer goes back to the source as is; it changes nothing owed.
+                                    Ok(v) if s.probe => match v["proof"].as_str() {
+                                        Some(pr) => {
+                                            proof = Some(pr.to_string());
+                                            Ok(())
+                                        }
+                                        None => Err(v["error"].as_str().unwrap_or("no proof").to_string()),
+                                    },
                                     Ok(v) if v["applied"].as_bool() == Some(true) || v["reason"].is_string() => {
                                         let _ = sqlx::query(
                                             "DELETE FROM sync_pending WHERE tenant = ? AND bundle = ? AND target = ?",
@@ -798,7 +817,13 @@ impl Handler for FromNode {
                             }
                         }
                     };
-                    results.push(l::TargetResult { target: copy.node, ok: r.is_ok(), error: r.err(), watch: None });
+                    results.push(l::TargetResult {
+                        target: copy.node,
+                        ok: r.is_ok(),
+                        error: r.err(),
+                        watch: None,
+                        proof,
+                    });
                 }
                 answer(&json!({"results": results}))
             }

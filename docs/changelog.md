@@ -34,6 +34,11 @@ Most releases need only the installer or a node's own update. These need more, o
   signer's node relinking and then waited five minutes, so `/healthz` failed meanwhile (long enough to trip a deploy's
   health check). The card is now refreshed the moment the signer's node links, and retried every 10 seconds while
   there's none.
+- **Post-quantum sealing to nodes** (sc-9054, part 1). Every node makes an age post-quantum key (hybrid ML-KEM-768 +
+  X25519) beside its X25519 one, and every secret sealed to it carries both layers. A target proves it holds its
+  post-quantum key with a probe before the first secret goes; a missing or changed post-quantum key is refused once
+  pinned; sealing with the X25519 layer alone happens only in the first six hours of an upgrade and fails the
+  heartbeat. age 0.13.0 (pinned exactly). [Post-quantum sealing](credentials.md#post-quantum-sealing).
 - **Connected fleets: joining** (sc-8087, federation stage 2, first part). Two control planes with plane signers join
   with `fleetlayer-control peer invite` and `peer join`; each admin reads the code from their own plane signer and types
   the other's there (`fleetlayer-plane-signer peers`, `confirm`), so a control plane can't confirm a join by itself,

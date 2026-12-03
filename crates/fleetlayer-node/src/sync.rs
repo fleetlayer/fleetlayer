@@ -17,9 +17,7 @@
 //! (`sync_pending`): it isn't retried from here and doesn't fail the heartbeat.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -39,6 +37,10 @@ pub struct Sync {
     lock: Mutex<()>,
     /// How the latest version of each bundle went for each target, by (bundle, target).
     deliveries: Mutex<HashMap<(String, String), Delivery>>,
+    /// Targets this node sealed to with the X25519 layer alone, and when (`crate::pq`).
+    classical: Mutex<HashMap<String, i64>>,
+    /// Sources that sent this node secrets with the X25519 layer alone, and when.
+    downgraded: Mutex<HashMap<String, i64>>,
 }
 
 /// What became of a version sent to a target.
@@ -63,7 +65,7 @@ impl Got {
         let Some(e) = error.filter(|_| !ok) else { return Got::Applied };
         if e.contains("is offline") {
             Got::Offline
-        } else if e.contains("key changed") {
+        } else if e.contains("key changed") || e.contains("post-quantum") {
             Got::KeyChanged(e.into())
         } else if e.contains("waiting for the person to approve request") {
             Got::Approval(approval_id(e).unwrap_or_default())
@@ -227,6 +229,14 @@ impl Sync {
         }
     }
 
+    /// What post-quantum sealing needs a person for, for the heartbeat (`crate::pq::problems`).
+    pub async fn pq_problems(&self, node: &Node) -> Vec<String> {
+        let pins = read_map(&state_dir(node).join("known-keys.json"));
+        let classical = self.classical.lock().await.clone();
+        let downgraded = self.downgraded.lock().await.clone();
+        crate::pq::problems(&pins, &classical, &downgraded, now_s())
+    }
+
     /// Problems a person must fix that have lasted over `longer_than`, for the heartbeat.
     pub async fn problems(&self, longer_than: Duration) -> Vec<String> {
         let cutoff = jiff::Timestamp::now() - jiff::SignedDuration::try_from(longer_than).unwrap_or_default();
@@ -265,26 +275,162 @@ fn write_map(path: &std::path::Path, map: &HashMap<String, Value>) -> std::io::R
     std::fs::rename(tmp, path)
 }
 
-/// Seal `items` to an age recipient, armored.
-pub fn seal(recipient: &str, items: &[SyncItem]) -> anyhow::Result<String> {
-    let r = age::x25519::Recipient::from_str(recipient).map_err(|e| anyhow::anyhow!("bad key {recipient}: {e}"))?;
-    let plain = serde_json::to_vec(items)?;
-    let enc = age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient))?;
-    let mut out = vec![];
-    let armor = age::armor::ArmoredWriter::wrap_output(&mut out, age::armor::Format::AsciiArmor)?;
-    let mut w = enc.wrap_output(armor)?;
-    w.write_all(&plain)?;
-    w.finish()?.finish()?;
-    Ok(String::from_utf8(out)?)
+/// Open a sealed copy with this node's keys (`crate::pq::open`): its items, and whether it had both layers.
+pub fn open(node: &Node, sealed: &str) -> anyhow::Result<(Vec<SyncItem>, bool)> {
+    let o = crate::pq::open(&node.identity, &node.pq_identity, sealed)?;
+    Ok((serde_json::from_slice(&o.plain)?, o.nested))
 }
 
-/// Open a sealed copy with this node's identity.
-pub fn open(identity: &age::x25519::Identity, sealed: &str) -> anyhow::Result<Vec<SyncItem>> {
-    let dec = age::Decryptor::new(age::armor::ArmoredReader::new(sealed.as_bytes()))?;
-    let mut r = dec.decrypt(std::iter::once(identity as &dyn age::Identity))?;
-    let mut plain = vec![];
-    r.read_to_end(&mut plain)?;
-    Ok(serde_json::from_slice(&plain)?)
+fn now_s() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+/// Each node's keys as the fleet lists them.
+async fn offered_keys(peer: &fleetlayer_plugin::Peer) -> Result<HashMap<String, crate::pq::Offered>, RpcError> {
+    let fleet: Value = peer.request(l::method::FLEET, &json!({})).await?;
+    Ok(fleet["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            Some((
+                n["name"].as_str()?.to_string(),
+                crate::pq::Offered {
+                    x25519: n["publicKey"].as_str()?.to_string(),
+                    pq: n["pqPublicKey"].as_str().map(str::to_string),
+                },
+            ))
+        })
+        .collect())
+}
+
+/// How to seal to each target, from the pins (updated and saved): the one place pins are decided, for bundles and
+/// `seal_for` alike. A target refused (no key, a changed or stripped key, no post-quantum key past the grace) goes into
+/// `results` with why.
+async fn plan(
+    node: &Node,
+    targets: &[String],
+    offered: &HashMap<String, crate::pq::Offered>,
+    results: &mut Vec<Value>,
+) -> Result<Vec<(String, crate::pq::Plan)>, RpcError> {
+    let now = now_s();
+    let grace = crate::pq::in_grace(&state_dir(node), now);
+    let _guard = node.sync.lock.lock().await;
+    let pins_path = state_dir(node).join("known-keys.json");
+    let mut pins = read_map(&pins_path);
+    let mut out = vec![];
+    for t in targets {
+        let Some(keys) = offered.get(t) else {
+            results.push(json!({"target": t, "ok": false, "error": format!("node {t} has no key yet (it hasn't linked since keys arrived)")}));
+            continue;
+        };
+        match crate::pq::decide(&mut pins, &pins_path, t, keys, grace, now) {
+            Ok(p) => out.push((t.clone(), p)),
+            Err(e) => {
+                tracing::error!(target = %t, "refusing to seal: {e}");
+                results.push(json!({"target": t, "ok": false, "error": e}));
+            }
+        }
+    }
+    write_map(&pins_path, &pins).map_err(RpcError::internal)?;
+    Ok(out)
+}
+
+/// Prove each target whose post-quantum key isn't proven yet, before anything secret goes to it: a probe (a challenge,
+/// sealed with both layers) through the control plane as `bundle` (so access control decides it as it does the
+/// bundle), answered with a hash over this node, the target, its key and the challenge. Targets that prove themselves
+/// are marked proven and kept; the rest go into `results` with why.
+async fn prove(
+    node: &Node,
+    peer: &fleetlayer_plugin::Peer,
+    bundle: &str,
+    version: u64,
+    plans: Vec<(String, crate::pq::Plan)>,
+    results: &mut Vec<Value>,
+) -> Result<Vec<(String, crate::pq::Plan)>, RpcError> {
+    use crate::pq::Plan;
+    let mut asked: HashMap<String, (String, [u8; 32])> = HashMap::new();
+    let mut copies = vec![];
+    for (t, p) in &plans {
+        if let Plan::Nested { x25519, pq, proven: false } = p {
+            let (c, plain) = crate::pq::challenge(&node.name, t).map_err(|e| RpcError::internal(e.to_string()))?;
+            match crate::pq::seal_nested(x25519, pq, &plain) {
+                Ok(sealed) => {
+                    copies.push(SealedCopy { node: t.clone(), sealed });
+                    asked.insert(t.clone(), (pq.clone(), c));
+                }
+                Err(e) => results.push(json!({"target": t, "ok": false, "error": e.to_string()})),
+            }
+        }
+    }
+    if copies.is_empty() {
+        return Ok(plans
+            .into_iter()
+            .filter(|(t, p)| !matches!(p, Plan::Nested { proven: false, .. }) || asked.contains_key(t))
+            .collect());
+    }
+    let r: Value = peer
+        .request_within(
+            l::method::SYNC_PUBLISH,
+            &SyncPublishSealed { bundle: bundle.to_string(), version, copies, probe: true },
+            Duration::from_secs(60),
+        )
+        .await?;
+    let mut proven = vec![];
+    for x in r["results"].as_array().into_iter().flatten() {
+        let Some(t) = x["target"].as_str() else { continue };
+        let Some((pq, c)) = asked.get(t) else { continue };
+        let expected = crate::pq::answer(&node.name, t, pq, c);
+        match x["proof"].as_str() {
+            Some(got) if crate::pq::answer_matches(got, &expected) => proven.push((t.to_string(), pq.clone())),
+            Some(_) => {
+                tracing::error!(target = %t, "a post-quantum proof that doesn't check out");
+                results.push(json!({"target": t, "ok": false, "error": format!(
+                    "node {t} didn't prove its post-quantum key: the answer doesn't match (a key someone swapped in?); \
+                     nothing secret goes to it")}));
+            }
+            None => results.push(json!({"target": t, "ok": false, "error": x["error"].as_str().map_or_else(
+                || format!("node {t} hasn't proven its post-quantum key yet"),
+                |e| format!("proving node {t}'s post-quantum key: {e}"))})),
+        }
+    }
+    if !proven.is_empty() {
+        let _guard = node.sync.lock.lock().await;
+        let pins_path = state_dir(node).join("known-keys.json");
+        let mut pins = read_map(&pins_path);
+        for (t, pq) in &proven {
+            crate::pq::mark_proven(&mut pins, t, pq, now_s());
+            tracing::info!(target = %t, "a node proved its post-quantum key");
+        }
+        write_map(&pins_path, &pins).map_err(RpcError::internal)?;
+    }
+    Ok(plans
+        .into_iter()
+        .filter_map(|(t, p)| match p {
+            Plan::Nested { x25519, pq, proven: false } => {
+                proven.iter().any(|(pt, _)| pt == &t).then_some((t, Plan::Nested { x25519, pq, proven: true }))
+            }
+            other => Some((t, other)),
+        })
+        .collect())
+}
+
+/// Seal `plain` to a target by its plan: both layers once proven, the X25519 layer alone for a target with no
+/// post-quantum key in the grace (recorded, a reading, and the heartbeat fails for an hour).
+async fn seal_planned(node: &Node, target: &str, plan: &crate::pq::Plan, plain: &[u8]) -> anyhow::Result<String> {
+    use crate::pq::Plan;
+    match plan {
+        Plan::Nested { x25519, pq, proven: true } => crate::pq::seal_nested(x25519, pq, plain),
+        Plan::Nested { .. } => anyhow::bail!("node {target} hasn't proven its post-quantum key"),
+        Plan::Classical { x25519 } => {
+            tracing::warn!(target, "sealing with the X25519 layer alone: the target has no post-quantum key");
+            node.sync.classical.lock().await.insert(target.to_string(), now_s());
+            let reading = json!({"kind": "sync.pq", "key": format!("classical@{target}"), "at": jiff::Timestamp::now(),
+                "data": {"target": target, "state": "classical", "action": format!("upgrade {target}: it has no post-quantum key")}});
+            crate::readings::publish(node, &reading).await;
+            crate::pq::seal_classical(x25519, plain)
+        }
+    }
 }
 
 /// A bundle a plugin may publish: it must start with the plugin's name.
@@ -363,53 +509,27 @@ pub async fn relinked(node: &Node) {
     node.sync.all_due_now().await;
 }
 
-/// Seal `p` for `targets` and send it.
+/// Seal `p` for `targets` and send it: pins decided, unproven targets proven first, then each copy sealed by its plan.
 async fn send(node: &Arc<Node>, p: &SyncPublish, targets: &[String]) -> Result<Value, RpcError> {
     let peer =
         node.link.peer().await.ok_or_else(|| RpcError::not_here("this node isn't linked to a control plane now"))?;
-    let fleet: Value = peer.request(l::method::FLEET, &json!({})).await?;
-    let keys: HashMap<String, String> = fleet["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|n| Some((n["name"].as_str()?.to_string(), n["publicKey"].as_str()?.to_string())))
-        .collect();
-    let mut copies = vec![];
+    let offered = offered_keys(&peer).await?;
     let mut results = vec![];
-    {
-        let _guard = node.sync.lock.lock().await;
-        let pins_path = state_dir(node).join("known-keys.json");
-        let mut pins = read_map(&pins_path);
-        for t in targets {
-            let Some(key) = keys.get(t) else {
-                results.push(json!({"target": t, "ok": false, "error": format!("node {t} has no key yet (it hasn't linked since keys arrived)")}));
-                continue;
-            };
-            match pins.get(t).and_then(Value::as_str) {
-                Some(pinned) if pinned != key => {
-                    tracing::error!(target = %t, "refusing to seal: its key changed since it was pinned");
-                    results.push(json!({"target": t, "ok": false, "error": format!(
-                        "node {t}'s key changed ({pinned} → {key}); remove its pin in {} if that's expected", pins_path.display())}));
-                    continue;
-                }
-                Some(_) => {}
-                None => {
-                    tracing::info!(target = %t, fingerprint = %crate::keys::fingerprint(key), "pinned a node's key");
-                    pins.insert(t.clone(), json!(key));
-                }
-            }
-            match seal(key, &p.items) {
-                Ok(sealed) => copies.push(SealedCopy { node: t.clone(), sealed }),
-                Err(e) => results.push(json!({"target": t, "ok": false, "error": e.to_string()})),
-            }
+    let plans = plan(node, targets, &offered, &mut results).await?;
+    let plans = prove(node, &peer, &p.bundle, p.version, plans, &mut results).await?;
+    let plain = serde_json::to_vec(&p.items).map_err(|e| RpcError::internal(e.to_string()))?;
+    let mut copies = vec![];
+    for (t, plan) in &plans {
+        match seal_planned(node, t, plan, &plain).await {
+            Ok(sealed) => copies.push(SealedCopy { node: t.clone(), sealed }),
+            Err(e) => results.push(json!({"target": t, "ok": false, "error": e.to_string()})),
         }
-        write_map(&pins_path, &pins).map_err(RpcError::internal)?;
     }
     if !copies.is_empty() {
         let r: Value = peer
             .request_within(
                 l::method::SYNC_PUBLISH,
-                &SyncPublishSealed { bundle: p.bundle.clone(), version: p.version, copies },
+                &SyncPublishSealed { bundle: p.bundle.clone(), version: p.version, copies, probe: false },
                 Duration::from_secs(60),
             )
             .await?;
@@ -418,39 +538,23 @@ async fn send(node: &Arc<Node>, p: &SyncPublish, targets: &[String]) -> Result<V
     Ok(json!({"results": results}))
 }
 
-/// Seal `items` to `target`'s key, pinned as for bundles (`_fleetlayer.dev/sync/seal`): a plugin hands the ciphertext
-/// back in an answer, and only `target`'s node can open it.
+/// Seal `items` to `target`'s keys, pinned and proven as for bundles (`_fleetlayer.dev/sync/seal`): a plugin hands
+/// the ciphertext back in an answer, and only `target`'s node can open it. The proof goes as the plugin's own name.
 pub async fn seal_for(node: &Arc<Node>, plugin: &str, s: ext::SyncSeal) -> Result<Value, RpcError> {
     let peer =
         node.link.peer().await.ok_or_else(|| RpcError::not_here("this node isn't linked to a control plane now"))?;
-    let fleet: Value = peer.request(l::method::FLEET, &json!({})).await?;
-    let key = fleet["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|n| n["name"].as_str() == Some(s.target.as_str()))
-        .and_then(|n| n["publicKey"].as_str().map(str::to_string))
-        .ok_or_else(|| RpcError::refused(format!("node {} has no key yet", s.target)))?;
-    let _guard = node.sync.lock.lock().await;
-    let pins_path = state_dir(node).join("known-keys.json");
-    let mut pins = read_map(&pins_path);
-    match pins.get(&s.target).and_then(Value::as_str) {
-        Some(pinned) if pinned != key => {
-            tracing::error!(target = %s.target, plugin, "refusing to seal: its key changed since it was pinned");
-            return Err(RpcError::refused(format!(
-                "node {}'s key changed ({pinned} → {key}); remove its pin in {} if that's expected",
-                s.target,
-                pins_path.display()
-            )));
-        }
-        Some(_) => {}
-        None => {
-            tracing::info!(target = %s.target, fingerprint = %crate::keys::fingerprint(&key), "pinned a node's key");
-            pins.insert(s.target.clone(), json!(key));
-            write_map(&pins_path, &pins).map_err(RpcError::internal)?;
-        }
-    }
-    let sealed = seal(&key, &s.items).map_err(|e| RpcError::internal(e.to_string()))?;
+    let offered = offered_keys(&peer).await?;
+    let mut results = vec![];
+    let targets = [s.target.clone()];
+    let plans = plan(node, &targets, &offered, &mut results).await?;
+    let plans = prove(node, &peer, &format!("{plugin}/reveal"), now_s() as u64, plans, &mut results).await?;
+    let Some((t, plan)) = plans.into_iter().next() else {
+        let why = results.first().and_then(|r| r["error"].as_str()).unwrap_or("refused").to_string();
+        tracing::error!(target = %s.target, plugin, "refusing to seal: {why}");
+        return Err(RpcError::refused(why));
+    };
+    let plain = serde_json::to_vec(&s.items).map_err(|e| RpcError::internal(e.to_string()))?;
+    let sealed = seal_planned(node, &t, &plan, &plain).await.map_err(|e| RpcError::refused(e.to_string()))?;
     Ok(json!({"sealed": sealed}))
 }
 
@@ -466,7 +570,42 @@ pub async fn wanted(node: &Arc<Node>, bundle: &str, target: &str) {
 
 /// The control plane brings a sealed copy for this node.
 pub async fn deliver(node: &Arc<Node>, d: SyncDeliver) -> Result<Value, RpcError> {
-    let items = open(&node.identity, &d.sealed).map_err(|e| RpcError::refused(format!("opening {}: {e}", d.bundle)))?;
+    let opened = crate::pq::open(&node.identity, &node.pq_identity, &d.sealed)
+        .map_err(|e| RpcError::refused(format!("opening {}: {e}", d.bundle)))?;
+    // A probe: prove this node holds its post-quantum key, and apply nothing.
+    if d.probe {
+        if !opened.nested {
+            return Err(RpcError::refused("a post-quantum probe must carry both layers"));
+        }
+        let (c, source, target) =
+            crate::pq::challenge_of(&opened.plain).map_err(|e| RpcError::refused(e.to_string()))?;
+        // Only a probe for this node, from the node the control plane says sent it.
+        let welcomed = node.link.welcomed().await;
+        if (target != node.name && welcomed.as_deref() != Some(target.as_str())) || source != d.from {
+            return Err(RpcError::refused("a post-quantum probe for another node, or from another source"));
+        }
+        // The answer covers the names the source sealed in, and this node's own post-quantum key: it can only be made
+        // by a holder of both of this node's keys, for this probe.
+        return Ok(json!({"proof": crate::pq::answer(&source, &target, &node.pq_public_key, &c)}));
+    }
+    if !opened.nested {
+        // An upgraded node getting the X25519 layer alone: an old source, or a control plane that stripped this node's
+        // post-quantum key. Said loudly either way, and refused once the grace is over.
+        tracing::warn!(bundle = %d.bundle, from = %d.from, "secrets arrived with the X25519 layer alone");
+        node.sync.downgraded.lock().await.insert(d.from.clone(), now_s());
+        let reading = json!({"kind": "sync.pq", "key": format!("downgrade@{}", d.from), "at": jiff::Timestamp::now(),
+            "data": {"from": d.from, "bundle": d.bundle, "state": "downgraded"}});
+        crate::readings::publish(node, &reading).await;
+        if !crate::pq::in_grace(&state_dir(node), now_s()) {
+            return Err(RpcError::refused(format!(
+                "{} came with the X25519 layer alone, and this node takes secrets only with its post-quantum layer: \
+                 upgrade {}",
+                d.bundle, d.from
+            )));
+        }
+    }
+    let items: Vec<SyncItem> =
+        serde_json::from_slice(&opened.plain).map_err(|e| RpcError::refused(format!("opening {}: {e}", d.bundle)))?;
     let _guard = node.sync.lock.lock().await;
     let applied_path = state_dir(node).join("applied.json");
     let mut applied = read_map(&applied_path);
@@ -559,14 +698,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sealed_copy_opens_only_with_its_key() {
-        let a = age::x25519::Identity::generate();
-        let b = age::x25519::Identity::generate();
+    fn a_sealed_copy_opens_only_with_its_keys() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (Node::for_test(d.path()), Node::for_test(d.path()));
         let items = vec![SyncItem::text("accounts.json", "{\"token\":\"secret\"}")];
-        let sealed = seal(&a.to_public().to_string(), &items).unwrap();
+        let sealed =
+            crate::pq::seal_nested(&a.public_key, &a.pq_public_key, &serde_json::to_vec(&items).unwrap()).unwrap();
         assert!(sealed.starts_with("-----BEGIN AGE ENCRYPTED FILE-----"));
         assert!(!sealed.contains("secret"));
-        assert_eq!(open(&a, &sealed).unwrap(), items);
+        assert_eq!(open(&a, &sealed).unwrap(), (items, true));
         assert!(open(&b, &sealed).is_err());
     }
 
@@ -673,5 +813,123 @@ mod tests {
         assert!(owns("claude-auth-manager", "claude-auth-manager/tokens"));
         assert!(!owns("claude-auth-manager", "other/tokens"));
         assert!(!owns("claude", "claude-auth-manager/tokens"));
+    }
+
+    /// A control plane in the test: lists target `b`'s keys (as given) and relays each copy to `b`'s own `deliver`,
+    /// passing a probe's proof back, keeping the real copies.
+    struct FakeControl {
+        b: Arc<Node>,
+        listed: (String, Option<String>),
+        kept: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl fleetlayer_plugin::Handler for FakeControl {
+        async fn request(&self, _p: &fleetlayer_plugin::Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+            match method {
+                l::method::FLEET => {
+                    Ok(json!({"nodes": [{"name": "b", "publicKey": self.listed.0, "pqPublicKey": self.listed.1}]}))
+                }
+                l::method::SYNC_PUBLISH => {
+                    let s: SyncPublishSealed = serde_json::from_value(p).map_err(RpcError::invalid_params)?;
+                    let mut results = vec![];
+                    for c in s.copies {
+                        let d = SyncDeliver {
+                            bundle: s.bundle.clone(),
+                            version: s.version,
+                            from: "n".into(),
+                            sealed: c.sealed.clone(),
+                            probe: s.probe,
+                        };
+                        let r = deliver(&self.b, d).await;
+                        if !s.probe {
+                            self.kept.lock().unwrap().push(c.sealed);
+                        }
+                        results.push(match r {
+                            Ok(v) => json!({"target": "b", "ok": true, "proof": v["proof"]}),
+                            Err(e) => json!({"target": "b", "ok": false, "error": e.message}),
+                        });
+                    }
+                    Ok(json!({"results": results}))
+                }
+                _ => Err(RpcError::method_not_found(method)),
+            }
+        }
+    }
+
+    struct Quiet;
+    #[async_trait::async_trait]
+    impl fleetlayer_plugin::Handler for Quiet {
+        async fn request(&self, _p: &fleetlayer_plugin::Peer, m: &str, _v: Value) -> Result<Value, RpcError> {
+            Err(RpcError::method_not_found(m))
+        }
+    }
+
+    /// A peer for node `a` whose other end is `control`.
+    fn peer_to(control: Arc<FakeControl>) -> fleetlayer_plugin::Peer {
+        let (a_side, c_side) = tokio::io::duplex(1 << 20);
+        let (ar, aw) = tokio::io::split(a_side);
+        let (cr, cw) = tokio::io::split(c_side);
+        let (_c, _) = fleetlayer_plugin::connect(cr, cw, control);
+        let (peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Quiet));
+        std::mem::forget(_c);
+        peer
+    }
+
+    /// The whole way, through a control plane: a target with a post-quantum key is probed first and proves it holds the
+    /// key (nothing secret has gone yet), is then marked proven, and the real copy carries both layers and opens only
+    /// with both of its keys. A target listed with a post-quantum key it doesn't hold (swapped in) fails the probe, and
+    /// gets nothing; once pinned, a listing without the key (stripped) is refused before anything is sealed.
+    #[tokio::test]
+    async fn a_target_proves_its_post_quantum_key_before_any_secret_goes() {
+        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (Node::for_test(da.path()), Node::for_test(db.path()));
+        // The control plane knows b as "b" (its node.yaml says "n"): a probe for "b" is for it.
+        b.link.set_welcomed("b").await;
+        let control = Arc::new(FakeControl {
+            b: b.clone(),
+            listed: (b.public_key.clone(), Some(b.pq_public_key.clone())),
+            kept: Default::default(),
+        });
+        let peer = peer_to(control.clone());
+        let targets = ["b".to_string()];
+        let offered = offered_keys(&peer).await.unwrap();
+        let mut results = vec![];
+        let plans = plan(&a, &targets, &offered, &mut results).await.unwrap();
+        assert!(matches!(plans[0].1, crate::pq::Plan::Nested { proven: false, .. }));
+        let plans = prove(&a, &peer, "x/bundle", 1, plans, &mut results).await.unwrap();
+        assert!(results.is_empty(), "{results:?}");
+        assert!(matches!(plans[0].1, crate::pq::Plan::Nested { proven: true, .. }));
+        assert!(control.kept.lock().unwrap().is_empty(), "only the probe went");
+        let items = vec![SyncItem::text("token", "secret")];
+        let sealed = seal_planned(&a, "b", &plans[0].1, &serde_json::to_vec(&items).unwrap()).await.unwrap();
+        assert_eq!(open(&b, &sealed).unwrap(), (items, true));
+        // Proven now: a later plan needs no probe.
+        let again = plan(&a, &targets, &offered, &mut results).await.unwrap();
+        assert!(matches!(again[0].1, crate::pq::Plan::Nested { proven: true, .. }));
+        // Stripped: once pinned, a listing without the post-quantum key is refused.
+        let stripped =
+            HashMap::from([("b".to_string(), crate::pq::Offered { x25519: b.public_key.clone(), pq: None })]);
+        let mut r = vec![];
+        assert!(plan(&a, &targets, &stripped, &mut r).await.unwrap().is_empty());
+        assert!(r[0]["error"].as_str().unwrap().contains("missing"), "{r:?}");
+
+        // Swapped: a fresh source sees b listed with a post-quantum key b doesn't hold.
+        let dc = tempfile::tempdir().unwrap();
+        let c = Node::for_test(dc.path());
+        let impostor = age::pq::Identity::generate().to_public().to_string();
+        let control = Arc::new(FakeControl {
+            b: b.clone(),
+            listed: (b.public_key.clone(), Some(impostor)),
+            kept: Default::default(),
+        });
+        let peer = peer_to(control.clone());
+        let offered = offered_keys(&peer).await.unwrap();
+        let mut results = vec![];
+        let plans = plan(&c, &targets, &offered, &mut results).await.unwrap();
+        let plans = prove(&c, &peer, "x/bundle", 1, plans, &mut results).await.unwrap();
+        assert!(plans.is_empty(), "nothing to seal to");
+        assert!(results[0]["error"].as_str().unwrap().contains("post-quantum"), "{results:?}");
+        assert!(control.kept.lock().unwrap().is_empty());
     }
 }

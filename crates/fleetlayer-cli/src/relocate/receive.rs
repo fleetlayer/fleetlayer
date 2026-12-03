@@ -144,7 +144,7 @@ pub fn probe() -> anyhow::Result<()> {
         let id = up::random_hex(16)?;
         let dir = session_dir(&id)?;
         up::private_dir(&dir)?;
-        let key = age::x25519::Identity::generate();
+        let key = age::pq::Identity::generate();
         up::create(&dir.join("key"), key.to_string().expose_secret(), 0o600)?;
         (Some(id), Some(key.to_public().to_string()))
     };
@@ -174,7 +174,7 @@ pub fn unpack(id: &str) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let dir = session_dir(id)?;
     let key = std::fs::read_to_string(dir.join("key")).map_err(|_| anyhow::anyhow!("no move {id} here"))?;
-    let identity = age::x25519::Identity::from_str(key.trim()).map_err(|e| anyhow::anyhow!("the move's key: {e}"))?;
+    let identity = age::pq::Identity::from_str(key.trim()).map_err(|e| anyhow::anyhow!("the move's key: {e}"))?;
     let staging = dir.join("staging");
     std::fs::create_dir(&staging).map_err(|e| anyhow::anyhow!("{}: {e} (unpacked already?)", staging.display()))?;
     let manifest: Manifest = archive::read_sealed(&identity, std::io::stdin().lock(), &staging)?;
