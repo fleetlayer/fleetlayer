@@ -94,6 +94,32 @@ pub enum Dest {
     Local(PathBuf),
 }
 
+/// The key exchange SSH agrees with `host` (from `ssh -v`), if it says.
+fn ssh_kex(host: &str) -> Option<String> {
+    let out = Command::new("ssh")
+        .args(["-v", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "true"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    kex_of(&String::from_utf8_lossy(&out.stderr))
+}
+
+/// `debug1: kex: algorithm: mlkem768x25519-sha256` in an `ssh -v` log.
+fn kex_of(log: &str) -> Option<String> {
+    log.lines().find_map(|l| l.split("kex: algorithm: ").nth(1)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// A note when the key exchange isn't post-quantum.
+fn kex_note(kex: &str) -> Option<String> {
+    if kex.starts_with("mlkem") || kex.starts_with("sntrup") {
+        return None;
+    }
+    Some(format!(
+        "SSH to it agrees {kex}, which isn't post-quantum: what the move carries is sealed post-quantum anyway, but \
+         its commands and paths aren't. OpenSSH 9.0 or later on both ends fixes that."
+    ))
+}
+
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -736,6 +762,13 @@ pub async fn run(a: MoveArgs) -> anyhow::Result<()> {
     let (node_name, public_key) = node_identity(&here).await;
 
     let mut notes = std::mem::take(&mut i.notes);
+    // What SSH negotiates with the destination: the move's contents are sealed post-quantum whatever it is, but its
+    // commands and paths travel under SSH's own key exchange.
+    if let Dest::Ssh(host) = &dest
+        && let Some(n) = ssh_kex(host).as_deref().and_then(kex_note)
+    {
+        notes.push(n);
+    }
     let state_files = component::files_under(&i.state, &mut notes)?;
     let mut content_files_by_dir = vec![];
     for d in &i.content {
@@ -1107,5 +1140,16 @@ mod tests {
         std::fs::write(&beside, "k").unwrap();
         assert_eq!(retire_path(&beside, Some("20261128")).unwrap(), "deleted (a signing key isn't kept)");
         assert!(!beside.exists() && !d.path().join("tokens.json.signing-key.moved-20261128").exists());
+    }
+
+    /// The key exchange read from an `ssh -v` log, and a note only when it isn't post-quantum.
+    #[test]
+    fn a_classical_ssh_key_exchange_gets_a_note() {
+        let log = "debug1: SSH2_MSG_KEXINIT sent\ndebug1: kex: algorithm: curve25519-sha256\ndebug1: kex: host key algorithm: ssh-ed25519\n";
+        assert_eq!(kex_of(log).as_deref(), Some("curve25519-sha256"));
+        assert!(kex_note("curve25519-sha256").unwrap().contains("isn't post-quantum"));
+        assert!(kex_note("mlkem768x25519-sha256").is_none());
+        assert!(kex_note("sntrup761x25519-sha512@openssh.com").is_none());
+        assert_eq!(kex_of("no such line"), None);
     }
 }
