@@ -125,6 +125,7 @@ struct RawKind {
     alert_wait_after: Option<String>,
     idle_after: Option<String>,
     signals: Option<String>,
+    start_down: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -211,6 +212,9 @@ pub struct Kind {
     pub idle_after: Option<SignedDuration>,
     /// The channel `lease.queue` and `lease.idle` go to (default `capacity`, where `lease.slow` goes).
     pub signals: String,
+    /// Marked down with this reason when the authority first sees the kind (a box that has no server yet). After
+    /// that the stored up or down state wins, so a reload never undoes a `kind up`.
+    pub start_down: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -487,6 +491,7 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
         alert_wait_after,
         idle_after,
         signals,
+        start_down: raw.start_down.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
     })
 }
 

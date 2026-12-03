@@ -524,6 +524,7 @@ impl Authority {
     async fn signals(self: &Arc<Self>, engine: &mut Engine, settings: &Settings) {
         let now = Timestamp::now();
         let mut queued = false;
+        start_down(engine, settings, now);
         for k in settings.kinds.values() {
             let of = |p: Phase| engine.state.leases.values().filter(move |l| l.kind == k.name && l.phase == p);
             let waiting = of(Phase::Waiting).count();
@@ -557,9 +558,18 @@ impl Authority {
                 Some((after, ready)) => {
                     let waited = oldest.map(|o| now.duration_since(o)).unwrap_or(SignedDuration::ZERO);
                     let tripped = ready && waited >= after;
-                    if tripped != engine.state.queue_alerted.contains(&k.name) {
+                    // Still waiting long after it said so: once more every REMIND, in case that event was missed.
+                    let remind = tripped
+                        && engine.state.queue_alerted.contains(&k.name)
+                        && engine
+                            .state
+                            .queue_alerted_at
+                            .get(&k.name)
+                            .is_none_or(|at| now.duration_since(*at) >= QUEUE_REMIND.max(after));
+                    if remind || tripped != engine.state.queue_alerted.contains(&k.name) {
                         let summary = if tripped {
                             engine.state.queue_alerted.insert(k.name.clone());
+                            engine.state.queue_alerted_at.insert(k.name.clone(), now);
                             format!(
                                 "{}: {waiting} waiting for a slot, the first for {} min",
                                 k.name,
@@ -567,8 +577,10 @@ impl Authority {
                             )
                         } else {
                             engine.state.queue_alerted.remove(&k.name);
+                            engine.state.queue_alerted_at.remove(&k.name);
                             format!("{}: no one has waited {} for a slot now", k.name, crate::engine::words(after))
                         };
+                        let summary = if remind { format!("{summary} (still)") } else { summary };
                         out.push((
                             "lease.queue",
                             tripped,
@@ -579,6 +591,7 @@ impl Authority {
                                 "since": oldest,
                                 "alertWaitAfterSecs": after.as_secs(),
                                 "down": down,
+                                "reminder": remind,
                             }),
                         ));
                     }
@@ -1640,5 +1653,28 @@ fn read_state(paths: &Paths) -> anyhow::Result<State> {
             }
             _ => Err(anyhow::anyhow!("{e} (and no readable backup at {}): fix or remove it", backup.display())),
         },
+    }
+}
+
+/// How often a `lease.queue` that stays tripped is said again (at least its own wait).
+const QUEUE_REMIND: SignedDuration = SignedDuration::from_mins(15);
+
+/// Kinds seen for the first time with `start_down` are marked down. The first look takes every kind as seen.
+pub(crate) fn start_down(engine: &mut Engine, settings: &Settings, now: Timestamp) {
+    let Some(known) = engine.state.known_kinds.as_mut() else {
+        engine.state.known_kinds = Some(settings.kinds.keys().cloned().collect());
+        return;
+    };
+    for k in settings.kinds.values() {
+        if known.insert(k.name.clone())
+            && let Some(reason) = &k.start_down
+        {
+            engine.state.down.entry(k.name.clone()).or_insert_with(|| crate::engine::Down {
+                since: now,
+                by: "leases.yaml (start_down)".into(),
+                reason: reason.clone(),
+            });
+            tracing::info!(kind = %k.name, "a new kind starts down: {reason}");
+        }
     }
 }

@@ -1463,11 +1463,20 @@ async fn a_kinds_queue_and_idle_signals_trip_once_and_clear() {
     assert!(q.body["oldestWaitSecs"].as_u64().unwrap() >= 6 * 60);
     let reading = fake.readings.lock().unwrap().iter().rev().find(|r| r.key == "build-server").cloned().unwrap();
     assert_eq!(reading.data["queueAlert"], true);
+    a.round().await;
+    assert_eq!(of(&fake, "lease.queue").len(), 1, "not again at once");
+    // Still waiting fifteen minutes later: said once more (sc-8966: one sent across a control plane restart went
+    // missing), marked as a reminder.
+    a.engine.lock().await.state.queue_alerted_at.insert("build-server".into(), now - mins(16));
+    a.round().await;
+    eventually(|| of(&fake, "lease.queue").len() == 2).await;
+    let again = &of(&fake, "lease.queue")[1];
+    assert_eq!((again.body["state"].as_str(), again.body["reminder"].as_bool()), (Some("tripped"), Some(true)));
     // The waiter gives up: cleared.
     a.engine.lock().await.state.leases.retain(|_, l| l.phase != Phase::Waiting);
     a.round().await;
-    eventually(|| of(&fake, "lease.queue").len() == 2).await;
-    assert_eq!(of(&fake, "lease.queue")[1].body["state"], "cleared");
+    eventually(|| of(&fake, "lease.queue").len() == 3).await;
+    assert_eq!(of(&fake, "lease.queue")[2].body["state"], "cleared");
 }
 
 /// A kind marked down isn't idle: `lease.idle` never trips while it's down (however long nobody has used it), a
@@ -1744,4 +1753,27 @@ fn a_kinds_idle_caps_the_requests() {
     let (id, _) = e.acquire(&s, req(Some(mins(10))), t0()).unwrap();
     let l = e.get(id).unwrap();
     assert_eq!((l.idle_secs, l.idle_asked_secs), (600, None), "less is fine");
+}
+
+/// sc-8966: a kind with start_down is marked down when the authority first sees it, never on the first look (an
+/// upgrade marks nothing down), and a reload never undoes a `kind up`.
+#[test]
+fn a_new_kind_with_start_down_starts_down_once() {
+    let first = settings::parse("kinds:\n  box1:\n    slots: 1\n    start_down: \"no server yet\"\n").unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    crate::runner::start_down(&mut e, &first, t0());
+    assert!(e.state.down.is_empty(), "the first look takes every kind as seen");
+    let more = settings::parse(
+        "kinds:\n  box1:\n    slots: 1\n    start_down: \"no server yet\"\n  box2:\n    slots: 1\n    start_down: \"paused\"\n",
+    )
+    .unwrap();
+    crate::runner::start_down(&mut e, &more, t0());
+    assert_eq!(e.state.down.get("box2").map(|d| d.reason.as_str()), Some("paused"));
+    assert!(!e.state.down.contains_key("box1"));
+    e.state.down.remove("box2");
+    crate::runner::start_down(&mut e, &more, t0());
+    assert!(e.state.down.is_empty(), "marked up stays up");
+    // Saved with the state: a restarted authority keeps what it knew.
+    let back: State = serde_json::from_str(&serde_json::to_string(&e.state).unwrap()).unwrap();
+    assert!(back.known_kinds.unwrap().contains("box2"));
 }

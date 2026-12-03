@@ -331,11 +331,17 @@ kinds:
     alert_wait_after: 5m     # lease.queue: someone has waited 5 minutes for a slot
     idle_after: 30m          # lease.idle: nobody has held, waited for or asked for a slot for 30 minutes
     signals: capacity        # the channel (default capacity, where lease.slow goes too)
+    start_down: "no server yet"   # marked down when the authority first sees this kind
 ```
 
+- **`start_down`** marks a kind down, with that reason, the first time the authority sees it in its settings (a box
+  added before its server exists). After that the stored state wins: a reload never undoes `kind up`, and kinds that
+  existed before this setting was read aren't touched.
+
 - **`lease.queue`** trips once someone has waited `alert_wait_after` for a slot, and clears once no one has (a slot
-  started for them, or they gave up). Body `{kind, state: tripped|cleared, waiting, oldestWaitSecs, since,
-  alertWaitAfterSecs, slots}`.
+  started for them, or they gave up). While it stays tripped it's said again every 15 minutes (or `alert_wait_after`
+  if longer), with `reminder: true`, so one missed event doesn't leave a box asleep. Body `{kind, state:
+  tripped|cleared, waiting, oldestWaitSecs, since, alertWaitAfterSecs, slots, reminder}`.
 - **`lease.idle`** trips once the kind has had no holder and nobody waiting or asking for `idle_after`, and clears
   the moment someone takes or asks for a slot: that is the earliest sign the box is wanted. Body `{kind, state,
   since, idleSecs, waiting, idleAfterSecs, slots}`. Idle time counts from when the authority started, the first

@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Leases: `start_down` and a repeated `lease.queue`** (sc-8966): a kind with `start_down: "<reason>"` is marked down
+  the first time the authority sees it, so a box with no server yet never takes a build; a reload never undoes a
+  `kind up`. A tripped `lease.queue` is said again every 15 minutes while the wait lasts (`reminder: true`).
 - **A kind's `idle` caps a lease's** (sc-8988): `--idle` can ask for less, never more, and `lease acquire` says when it
   was clipped. `lease.slow` names the leases held for a whole session while others wait (`sessionHolds`), and the
   leases skill steers builds to `lease run`.
