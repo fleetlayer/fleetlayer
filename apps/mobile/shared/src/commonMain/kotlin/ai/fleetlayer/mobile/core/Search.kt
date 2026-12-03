@@ -155,3 +155,16 @@ val TimelineRow.start: Long
         is TimelineRow.Folded -> fold.first.offset
         is TimelineRow.Tool -> row.call.id.offset
     }
+
+/** The text goes in the body, never the address, so no access log keeps it. */
+fun APIRequest.Companion.search(text: String, limit: Int? = null, perSession: Int? = null): APIRequest {
+    val body = jsonObjectOf("q" to text.trimSpacesAndLineEnds().json, "limit" to limit.json, "perSession" to perSession.json)
+    return APIRequest(method = "POST", path = "v1/search", body = requestBody(body))
+}
+
+/**
+ * Searches every transcript the person may read. A control plane from before search answers `NotFound`; one asked
+ * more than 10 times a minute, `TooManyRequests`.
+ */
+suspend fun <T : Transport> Client<T>.search(text: String, limit: Int? = null, perSession: Int? = null): TranscriptSearch =
+    get(APIRequest.search(text, limit, perSession)) { TranscriptSearch.fromJson(it) }

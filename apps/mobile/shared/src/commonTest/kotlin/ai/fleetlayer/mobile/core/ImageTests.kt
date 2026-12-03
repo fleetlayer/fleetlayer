@@ -1,14 +1,34 @@
 package ai.fleetlayer.mobile.core
 
+import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 
 class ImagesInAMessageTest {
-    // Reading an image from the fleet (anImageIsReadInPiecesUntilItsWhole, onlyAnImageThatIsWhatItSaysIsKept,
-    // anImageThatNeverArrivesOrIsRefusedPartWayIsGivenUpOn) comes with the API.
+    private val shown = ShownImage(caption = "", path = "/tmp/a.png")
+
+    private companion object {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2)
+
+        /** Pieces of four bytes of `whole`, as a fleet that says the image is `type` and `size(offset)` long. */
+        fun fleet(whole: ByteArray, type: String = "png", size: (Int) -> Int): Client<Scripted> = Client(
+            Scripted { request ->
+                val query = request.query.associate { it.name to (it.value ?: "") }
+                assertEquals("v1/sessions/image", request.path)
+                assertEquals("4096", query["at"])
+                assertEquals("/tmp/a.png", query["path"])
+                val from = (query["offset"] ?: "0").toInt()
+                val piece = whole.copyOfRange(from, minOf(from + 4, whole.size))
+                200 to """{"sessionId":"s","type":"$type","size":${size(from)},"offset":$from,"next":${from + piece.size},"data":"${Base64.Default.encode(piece)}"}"""
+            },
+        )
+    }
 
     @Test
     fun anImageIsALineOfItsOwnWithAnAbsolutePath() {
@@ -40,12 +60,48 @@ class ImagesInAMessageTest {
             assertEquals(paths, found, text)
         }
     }
+
+    @Test
+    fun anImageIsReadInPiecesUntilItsWhole() = runTest {
+        val image = fleet(png) { 10 }.image("api@laptop", shown, ItemID(offset = 4096, index = 0))
+        assertEquals(LoadedImage(type = "png", data = png), image)
+    }
+
+    @Test
+    fun onlyAnImageThatIsWhatItSaysIsKept() = runTest {
+        val tiff = byteArrayOf(0x49, 0x49, 0x2A, 0x00, 1, 2, 3, 4, 5, 6)
+        val item = ItemID(offset = 4096, index = 0)
+        // Other bytes under a type the app shows, a type it doesn't, a length that changes, more than it said.
+        for (client in listOf(
+            fleet(tiff) { 10 }, fleet(png, type = "tiff") { 10 },
+            fleet(png) { if (it == 0) 10 else 9 }, fleet(png) { 6 },
+        )) {
+            assertEquals(APIError.Unreadable, apiError { client.image("api@laptop", shown, item) })
+        }
+    }
+
+    @Test
+    fun anImageThatNeverArrivesOrIsRefusedPartWayIsGivenUpOn() = runTest {
+        val item = ItemID(offset = 0, index = 0)
+        val empty = Client(Scripted { 200 to """{"sessionId":"s","type":"png","size":10,"offset":0,"next":0,"data":""}""" })
+        assertEquals(APIError.Unreadable, apiError { empty.image("api@laptop", shown, item) })
+        val limited = Client(
+            Scripted { request ->
+                if (request.query.any { it.name == "offset" }) {
+                    429 to "too many images this minute"
+                } else {
+                    200 to """{"sessionId":"s","type":"png","size":10,"offset":0,"next":4,"data":"${Base64.Default.encode(png.copyOf(4))}"}"""
+                }
+            },
+        )
+        apiError { limited.image("api@laptop", shown, item) }
+    }
 }
 
 class PicturesWithAMessageTest {
     private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4)
 
-    /** SayImage's part of aSayCarriesItsPicturesAsBase64WithTheirKind; the request that carries it comes with the API. */
+    /** SayImage's part of aSayCarriesItsPicturesAsBase64WithTheirKind; the request's part is below. */
     @Test
     fun aPictureIsAPngOrAJpegUnderItsSizeAsBase64() {
         val image = assertNotNull(SayImage.from(png))
@@ -58,5 +114,51 @@ class PicturesWithAMessageTest {
         assertEquals("gif", imageType("GIF89a...".encodeToByteArray()))
         assertEquals("webp", imageType("RIFF\u0000\u0000\u0000\u0000WEBPVP8 ".encodeToByteArray()))
         assertNull(imageType("RIFF".encodeToByteArray()))
+    }
+
+    /** The request's part of aSayCarriesItsPicturesAsBase64WithTheirKind (Swift's encoder also wrote `image\/png`). */
+    @Test
+    fun aSayCarriesItsPicturesAsBase64WithTheirKind() {
+        val message = OutboxMessage(
+            id = "m-12345678", to = "planning@server", text = "", createdAt = DisplayClock.now, ifStatusChangedAt = null, images = listOf("a.png"),
+        )
+        val image = assertNotNull(SayImage.from(png))
+        val body = assertNotNull(APIRequest.say(message, listOf(image)).body).decodeToString()
+        assertTrue(body.contains(""""images":[{"""))
+        assertTrue(body.contains(""""mediaType":"image/png"""))
+        assertTrue(body.contains(Base64.Default.encode(png)))
+        assertFalse(assertNotNull(APIRequest.say(message).body).decodeToString().contains("images"))
+    }
+
+    @Test
+    fun aMessageWhosePictureIsGoneIsNotSentWithoutIt() = runTest {
+        var asked = 0
+        val client = Client(
+            Scripted {
+                asked += 1
+                200 to """{"done":"typed"}"""
+            },
+        )
+        val outbox = Outbox()
+        outbox.enqueue(
+            OutboxMessage(
+                id = "m-12345678", to = "planning@server", text = "look", createdAt = DisplayClock.now, ifStatusChangedAt = null,
+                images = listOf("gone.png"),
+            ),
+        )
+        val sender = Sender(client, outbox = outbox) {}
+        sender.pictures { null }
+        sender.drain()
+        assertEquals(0, asked)
+        val state = assertIs<OutboxMessage.State.Failed>(sender.outbox.messages.first().state)
+        assertTrue(state.why.contains("picture"))
+    }
+
+    @Test
+    fun anOutboxSavedBeforePicturesStillLoads() {
+        val old = """{"id":"m-12345678","to":"a@b","text":"hi","createdAt":0,"state":{"queued":{}},"unanswered":false}"""
+        val message = readJson(old) { OutboxMessage.fromJson(it) }
+        assertNull(message.images)
+        assertEquals("hi", message.text)
     }
 }

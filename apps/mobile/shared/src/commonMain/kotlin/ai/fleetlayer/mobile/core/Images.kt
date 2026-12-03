@@ -106,3 +106,31 @@ fun imageType(data: ByteArray): String? {
     if (data.size >= 12 && startsWith("RIFF") && (8 until 12).all { data[it] == "WEBP"[it - 8].code.toByte() }) return "webp"
     return null
 }
+
+/** An image as the fleet sent it. */
+class LoadedImage(val type: String, val data: ByteArray) {
+    override fun equals(other: Any?): Boolean = other is LoadedImage && other.type == type && other.data.contentEquals(data)
+
+    override fun hashCode(): Int = type.hashCode() * 31 + data.contentHashCode()
+
+    override fun toString(): String = "LoadedImage(type=$type, ${data.size} bytes)"
+}
+
+/** One piece of an image, as `GET /v1/sessions/image` sends it. */
+internal class ImagePiece(val type: String, val size: Int, val offset: Int, val next: Int, val data: String) {
+    companion object {
+        fun fromJson(json: JsonElement): ImagePiece {
+            val o = json.asObject()
+            return ImagePiece(
+                type = o.required("type") { it.asString() },
+                size = o.required("size") { it.asInt() },
+                offset = o.required("offset") { it.asInt() },
+                next = o.required("next") { it.asInt() },
+                data = o.required("data") { it.asString() },
+            )
+        }
+    }
+}
+
+/** The longest image the app reads: what the node serves at most. */
+const val IMAGE_MAX = 20 shl 20

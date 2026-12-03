@@ -6,14 +6,22 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 
 class SearchingTest {
-    // The request and the client's errors (theTextGoesInTheBodyNeverTheAddress, tooManySearchesAndAnOldControlPlane)
-    // come with the API.
-
-    /** How an answer reads; the API's client hands its body to `TranscriptSearch.fromJson`. */
     @Test
-    fun anAnswerSaysWhatWasntSearched() {
+    fun theTextGoesInTheBodyNeverTheAddress() {
+        val request = APIRequest.search("  deploy \"the key\"  ")
+        assertEquals("POST", request.method)
+        assertEquals("v1/search", request.path)
+        assertTrue(request.query.isEmpty())
+        assertEquals("""{"q":"deploy \"the key\""}""", (request.body ?: ByteArray(0)).decodeToString())
+        assertEquals("https://fleet.example/v1/search", request.url("https://fleet.example"))
+        assertEquals("""{"limit":20,"perSession":2,"q":"abc"}""", (APIRequest.search("abc", limit = 20, perSession = 2).body ?: ByteArray(0)).decodeToString())
+    }
+
+    @Test
+    fun anAnswerSaysWhatWasntSearched() = runTest {
         val json = """
         {"hits": [
           {"node": "studio", "sessionId": "d3m0-0001", "tab": "api", "offset": 18432, "kind": "assistant",
@@ -21,7 +29,8 @@ class SearchingTest {
           {"node": "laptop", "sessionId": "d3m0-0002", "agentId": "a1f", "offset": 4096, "excerpt": "write it up"}],
          "missing": [{"node": "build", "why": "offline"}], "partial": true, "indexing": ["laptop"]}
         """
-        val found = readJson(json) { TranscriptSearch.fromJson(it) }
+        val client = Client(Scripted { 200 to json })
+        val found = client.search("migration")
         assertEquals(2, found.hits.size)
         assertTrue(found.partial)
         assertEquals(listOf("laptop"), found.indexing)
@@ -41,6 +50,12 @@ class SearchingTest {
         assertTrue(bare.missing.isEmpty())
         assertFalse(bare.partial)
         assertTrue(bare.indexing.isEmpty())
+    }
+
+    @Test
+    fun tooManySearchesAndAnOldControlPlane() = runTest {
+        assertEquals(APIError.TooManyRequests, apiError { Client(Scripted { 429 to """{"error": "10 searches a minute"}""" }).search("abc") })
+        assertEquals(APIError.NotFound, apiError { Client(Scripted { 404 to "" }).search("abc") })
     }
 
     @Test

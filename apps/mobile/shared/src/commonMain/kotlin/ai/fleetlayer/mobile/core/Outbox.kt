@@ -1,0 +1,430 @@
+package ai.fleetlayer.mobile.core
+
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * What the person wrote and the phone hasn't delivered yet.
+ *
+ * Rules (the design's "offline queue"): messages to one session go in order; each has its own ID, which the control
+ * plane remembers, so a retry is never typed twice; one the control plane can't deliver yet is tried again under the
+ * same ID, with its reason shown; one whose outcome isn't known, or whose text was left in the session's input line
+ * too long, stops for the person to decide and is never sent again or thrown away by itself.
+ */
+@Serializable(with = OutboxMessage.Serializer::class)
+data class OutboxMessage(
+    /** The message ID sent to the control plane. */
+    val id: String,
+    /** `<tab or ID>@<node>`. */
+    val to: String,
+    val text: String,
+    val createdAt: Instant,
+    /**
+     * No longer sent or set: says carry no condition on the session's state. Kept so an outbox saved by an older
+     * version still loads.
+     */
+    val ifStatusChangedAt: String?,
+    val state: State = State.Queued,
+    /** Its pictures: the names the app keeps them under on the phone. Their bytes are read when it's sent. */
+    val images: List<String>? = null,
+    /**
+     * A try went out and no answer said what happened to it. Its words stay as they are until one does: the control
+     * plane may already hold this ID with them.
+     */
+    val unanswered: Boolean = false,
+    /**
+     * Why the last try didn't go through, when trying again later is right ("someone is typing in it"): shown under a
+     * message that keeps waiting, so the person isn't left guessing.
+     */
+    val waiting: String? = null,
+    /**
+     * The last try left this message's own text in the session's input line (the next try only presses Enter).
+     * Deleting it then takes the text back out first.
+     */
+    val left: Boolean? = null,
+) {
+    enum class Held(val raw: String) {
+        /**
+         * The session took a turn after this was written. From before says stopped carrying that condition: one saved
+         * in this state is simply sent.
+         */
+        MOVED_ON("movedOn"),
+
+        /**
+         * Its text was typed into the session's input line and not entered, and is no longer the control plane's to
+         * enter: it waited too long, or was sent or cleared there.
+         */
+        LEFT_GONE("leftGone"),
+
+        /** It was sent and no answer came back: it may have been typed. */
+        OUTCOME_UNKNOWN("outcomeUnknown");
+
+        companion object {
+            fun fromJson(json: JsonElement): Held = json.asString().let { raw -> entries.firstOrNull { it.raw == raw } ?: notShaped("not a hold: $raw") }
+        }
+    }
+
+    sealed interface State {
+        data object Queued : State
+
+        data object Sending : State
+
+        data class Held(val why: OutboxMessage.Held) : State
+
+        data class Failed(val why: String) : State
+
+        /** As the iPhone app wrote it: `{"queued":{}}`, `{"held":{"_0":"movedOn"}}`, `{"failed":{"_0":"…"}}`. */
+        fun toJson(): JsonElement = when (this) {
+            Queued -> jsonObjectOf("queued" to JsonObject(emptyMap()))
+            Sending -> jsonObjectOf("sending" to JsonObject(emptyMap()))
+            is Held -> jsonObjectOf("held" to jsonObjectOf("_0" to JsonPrimitive(why.raw)))
+            is Failed -> jsonObjectOf("failed" to jsonObjectOf("_0" to why.json))
+        }
+
+        companion object {
+            /** One key, naming the state; anything else doesn't read. */
+            fun fromJson(json: JsonElement): State {
+                val o = json.asObject()
+                if (o.size != 1) notShaped("expected one state")
+                val (key, value) = o.entries.first()
+                val payload = value.asObject()
+                return when (key) {
+                    "queued" -> Queued
+                    "sending" -> Sending
+                    "held" -> Held(payload.required("_0") { OutboxMessage.Held.fromJson(it) })
+                    "failed" -> Failed(payload.required("_0") { it.asString() })
+                    else -> notShaped("not a state: $key")
+                }
+            }
+        }
+    }
+
+    fun toJson(): JsonElement = jsonObjectOf(
+        "id" to id.json, "to" to to.json, "text" to text.json, "createdAt" to createdAt.toSavedJson(),
+        "ifStatusChangedAt" to ifStatusChangedAt.json, "state" to state.toJson(), "unanswered" to unanswered.json,
+        "waiting" to waiting.json, "left" to left.json, "images" to images.json,
+    )
+
+    companion object {
+        /** A new message's ID: the phone makes one for each message, and the control plane types each at most once. */
+        @OptIn(ExperimentalUuidApi::class)
+        fun newID(): String = Uuid.random().toString().lowercase()
+
+        fun fromJson(json: JsonElement): OutboxMessage {
+            val o = json.asObject()
+            return OutboxMessage(
+                id = o.required("id") { it.asString() },
+                to = o.required("to") { it.asString() },
+                text = o.required("text") { it.asString() },
+                createdAt = o.required("createdAt") { it.asSavedTime() },
+                ifStatusChangedAt = o.optional("ifStatusChangedAt") { it.asString() },
+                state = o.required("state") { State.fromJson(it) },
+                unanswered = o.required("unanswered") { it.asBoolean() },
+                waiting = o.optional("waiting") { it.asString() },
+                left = o.optional("left") { it.asBoolean() },
+                images = o.optional("images") { list -> list.asList { it.asString() } },
+            )
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<OutboxMessage>("ai.fleetlayer.mobile.core.OutboxMessage", { OutboxMessage.fromJson(it) }, { it.toJson() })
+}
+
+/** How one try at sending went. */
+sealed interface SendOutcome {
+    data object Sent : SendOutcome
+
+    /** The session moved on since it was written (409 `moved_on`). */
+    data object MovedOn : SendOutcome
+
+    /** The control plane says an earlier try's outcome isn't known (409 `outcome_unknown`): the person decides. */
+    data object OutcomeUnknown : SendOutcome
+
+    /**
+     * Nothing was typed and trying again later is right: the session is working, the node is offline, too many
+     * requests. The ID is free again. With the control plane's reason, when it gave one. `left`: this message's own
+     * text is in the session's input line, kept for the next try.
+     */
+    data class TryLater(val why: String?, val left: Boolean = false) : SendOutcome
+
+    /**
+     * Its text was left in the input line and is gone from there, or can't be entered any more (409 `left_gone`): the
+     * person decides.
+     */
+    data class LeftGone(val why: String) : SendOutcome
+
+    /**
+     * No answer from the control plane (no connection, a timeout, a proxy's error). It may have the message: the same
+     * ID is sent again, and its answer says which.
+     */
+    data object NoAnswer : SendOutcome
+
+    /** Refused for good (not allowed, no such session, text that can't be said). */
+    data class Refused(val why: String) : SendOutcome
+
+    /** How a try's record names it, as the iPhone app wrote it: `tryLater(Optional("working"), left: false)`. */
+    val description: String
+        get() = when (this) {
+            Sent -> "sent"
+            MovedOn -> "movedOn"
+            OutcomeUnknown -> "outcomeUnknown"
+            is TryLater -> "tryLater(${why?.let { "Optional(${quoted(it)})" } ?: "nil"}, left: $left)"
+            is LeftGone -> "leftGone(${quoted(why)})"
+            NoAnswer -> "noAnswer"
+            is Refused -> "refused(${quoted(why)})"
+        }
+
+    companion object {
+        /** From the control plane's answer to `POST /v1/sessions/say`. */
+        fun from(status: Int, body: ByteArray): SendOutcome {
+            val parsed = lenient { readJson(body.decodeToString()) { SayRefusal.fromJson(it) } }
+            val text = parsed?.message ?: body.decodeToString()
+            return when (status) {
+                in 200 until 300 -> Sent
+                409 -> when {
+                    parsed?.error == "moved_on" -> MovedOn
+                    parsed?.error == "outcome_unknown" -> OutcomeUnknown
+                    parsed?.error == "left_gone" -> LeftGone(text.prefixCharacters(300))
+                    // In the input line as a pasted block the node can't check: it will never enter it or take it back
+                    // itself, so trying again is no use until the person has looked at the terminal.
+                    parsed?.reason == "left_unchecked" -> LeftGone(text.prefixCharacters(300))
+                    // Not delivered yet (it's blocked on a prompt, someone is typing in it, the screen changed).
+                    else -> TryLater(if (text.isEmpty()) null else text.prefixCharacters(200), left = parsed?.typed == "left")
+                }
+                503 -> TryLater("its machine is offline")
+                429 -> TryLater(null)
+                in 500 until 600 -> NoAnswer
+                else -> Refused(text)
+            }
+        }
+
+        private fun quoted(text: String): String =
+            "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\""
+    }
+}
+
+/** What a refused say says: its code, its message, and what was typed. */
+private class SayRefusal(val error: String?, val message: String?, val typed: String?, val reason: String?) {
+    companion object {
+        fun fromJson(json: JsonElement): SayRefusal {
+            val o = json.asObject()
+            val data = o.optional("data") { it.asObject() }
+            return SayRefusal(
+                error = o.optional("error") { it.asString() },
+                message = o.optional("message") { it.asString() },
+                typed = data?.optional("typed") { it.asString() },
+                reason = data?.optional("reason") { it.asString() },
+            )
+        }
+    }
+}
+
+/**
+ * The messages waiting to go, oldest first.
+ *
+ * It changes in place, like a value being edited: take a `copy()` before handing it to something that keeps it.
+ */
+@Serializable(with = Outbox.Serializer::class)
+class Outbox private constructor(messages: List<OutboxMessage>) {
+    constructor() : this(emptyList())
+
+    /** Oldest first. */
+    var messages: List<OutboxMessage> = messages
+        private set
+
+    fun copy(): Outbox = Outbox(messages)
+
+    fun enqueue(message: OutboxMessage) {
+        messages = messages + message
+    }
+
+    fun pending(to: String): List<OutboxMessage> = messages.filter { it.to == to }
+
+    /**
+     * The next message to send to `to`: its oldest, when that one is queued. A message that's being sent, held or
+     * failed keeps the ones behind it waiting, so nothing arrives out of order.
+     */
+    fun next(to: String): OutboxMessage? {
+        val first = messages.firstOrNull { it.to == to } ?: return null
+        return if (first.state == OutboxMessage.State.Queued) first else null
+    }
+
+    /** Every session with a message ready to go. */
+    val ready: List<String>
+        get() {
+            val seen = HashSet<String>()
+            return messages.mapNotNull { m -> if (seen.add(m.to) && m.state == OutboxMessage.State.Queued) m.to else null }
+        }
+
+    fun sending(id: String) {
+        update(id) { it.copy(state = OutboxMessage.State.Sending, unanswered = true) }
+    }
+
+    fun record(id: String, outcome: SendOutcome) {
+        when (outcome) {
+            SendOutcome.Sent -> messages = messages.filter { it.id != id }
+            SendOutcome.MovedOn -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.MOVED_ON)) }
+            SendOutcome.OutcomeUnknown -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN)) }
+            is SendOutcome.TryLater -> update(id) {
+                it.copy(state = OutboxMessage.State.Queued, unanswered = false, waiting = outcome.why, left = outcome.left)
+            }
+            is SendOutcome.LeftGone -> update(id) {
+                it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE), waiting = outcome.why, left = false)
+            }
+            SendOutcome.NoAnswer -> update(id) { it.copy(state = OutboxMessage.State.Queued) }
+            is SendOutcome.Refused -> update(id) { it.copy(state = OutboxMessage.State.Failed(outcome.why)) }
+        }
+    }
+
+    /**
+     * The app was closed while messages were on their way. Each goes again under the same ID, which is typed at most
+     * once: the control plane answers that it was sent, or that it can't tell.
+     */
+    fun recover() {
+        messages = messages.map { m ->
+            if (m.state == OutboxMessage.State.Sending || m.state == OutboxMessage.State.Held(OutboxMessage.Held.MOVED_ON)) {
+                m.copy(state = OutboxMessage.State.Queued)
+            } else {
+                m
+            }
+        }
+    }
+
+    /**
+     * The person says to send a stopped message again. One whose outcome isn't known, or whose text was left and is
+     * gone, goes under a new ID (`newID`), since the old one is never typed again.
+     */
+    fun sendAnyway(id: String, newID: String) {
+        update(id) { m ->
+            val stopped = m.state == OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN) ||
+                m.state == OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE)
+            m.copy(
+                id = if (stopped) newID else m.id, unanswered = false, waiting = null, left = null, ifStatusChangedAt = null,
+                state = OutboxMessage.State.Queued,
+            )
+        }
+    }
+
+    /**
+     * How many messages ahead of this one, for the same session, have stopped for the person to decide: it waits
+     * behind them.
+     */
+    fun stoppedAhead(id: String): Int {
+        val me = messages.indexOfFirst { it.id == id }
+        if (me < 0) return 0
+        return messages.subList(0, me).count { m ->
+            m.to == messages[me].to && (m.state is OutboxMessage.State.Held || m.state is OutboxMessage.State.Failed)
+        }
+    }
+
+    /** The person sends this one ahead of the stopped messages it waits behind. */
+    fun skipAhead(id: String) {
+        val me = messages.indexOfFirst { it.id == id }
+        if (me < 0) return
+        val first = messages.indexOfFirst { it.to == messages[me].to }
+        if (first < 0 || first >= me) return
+        val list = messages.toMutableList()
+        list.add(first, list.removeAt(me))
+        messages = list
+    }
+
+    /** Whether deleting this message must first take its text back out of the session's input line. */
+    fun mustWithdraw(id: String): Boolean {
+        val m = messages.firstOrNull { it.id == id } ?: return false
+        return m.left == true || m.state == OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN)
+    }
+
+    /** Says why a message is still here (a delete that couldn't go through yet). */
+    fun note(id: String, why: String) {
+        update(id) { it.copy(waiting = why) }
+    }
+
+    fun discard(id: String) {
+        messages = messages.filter { it.id != id }
+    }
+
+    /**
+     * Change a message's words while it waits. Not once a try has gone out unanswered: the same ID with other words
+     * would be answered as the first ones.
+     */
+    fun edit(id: String, text: String) {
+        update(id) { m -> if (m.unanswered) m else m.copy(text = text) }
+    }
+
+    private fun update(id: String, change: (OutboxMessage) -> OutboxMessage) {
+        val i = messages.indexOfFirst { it.id == id }
+        if (i < 0) return
+        messages = messages.toMutableList().also { it[i] = change(it[i]) }
+    }
+
+    override fun equals(other: Any?): Boolean = other is Outbox && other.messages == messages
+
+    override fun hashCode(): Int = messages.hashCode()
+
+    override fun toString(): String = "Outbox($messages)"
+
+    fun toJson(): JsonElement = jsonObjectOf("messages" to JsonArray(messages.map { it.toJson() }))
+
+    companion object {
+        fun fromJson(json: JsonElement): Outbox =
+            Outbox(json.asObject().required("messages") { list -> list.asList { OutboxMessage.fromJson(it) } })
+    }
+
+    object Serializer : JsonShapeSerializer<Outbox>("ai.fleetlayer.mobile.core.Outbox", { Outbox.fromJson(it) }, { it.toJson() })
+}
+
+/**
+ * How long to wait before trying again what the control plane couldn't deliver yet: 2, 5, 10, 30, then every 60
+ * seconds.
+ */
+class SayBackoff {
+    var tries: Int = 0
+        private set
+
+    fun next(): Duration {
+        val waits = listOf(2, 5, 10, 30, 60)
+        val wait = waits[minOf(tries, waits.size - 1)].seconds
+        tries += 1
+        return wait
+    }
+
+    override fun equals(other: Any?): Boolean = other is SayBackoff && other.tries == tries
+
+    override fun hashCode(): Int = tries
+}
+
+/** What came of taking a message's text back out of a session's input line. */
+sealed interface Withdrawn {
+    /** Taken out, already gone, or never there: the message can be deleted. */
+    data object Clear : Withdrawn
+
+    /** It was delivered after all. */
+    data object Delivered : Withdrawn
+
+    /**
+     * It was waiting in the session's queue and has been taken out of it: its text, for the person to change. The
+     * queue only comes out whole, so `others` are the texts of messages that came out with it and weren't put back:
+     * they're said again.
+     */
+    data class Unqueued(val text: String, val others: List<String>) : Withdrawn
+
+    /**
+     * Taken out of the session's input line, where it sat with other messages of the person's that had come out of
+     * the queue together: those came out with it (their IDs), and are said again.
+     */
+    data class TookOut(val with: List<String>) : Withdrawn
+
+    /**
+     * Not yet: a try is still running, or a prompt or menu is in the way. The message stays, with the control plane's
+     * reason when it gave one, and the person asks again later.
+     */
+    data class NotYet(val why: String?) : Withdrawn
+}

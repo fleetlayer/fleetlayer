@@ -1,9 +1,11 @@
 package ai.fleetlayer.mobile.core
 
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -362,6 +364,27 @@ class SavedTest {
         assertEquals(300L, back.next)
         assertEquals(200L, back.oldest)
     }
+
+    @Test
+    fun settingsFromAnOlderOrNewerVersionStillLoad() {
+        assertEquals(ViewSettings(), readJson("{}") { ViewSettings.fromJson(it) })
+        val s = readJson("""{"grouping":"by colour","order":"recent","justFinished":null,"modes":{"45be@server":"everything"}}""") { ViewSettings.fromJson(it) }
+        assertEquals(Grouping.MACHINE, s.grouping)
+        assertEquals(SessionOrder.RECENT, s.order)
+        assertNull(s.justFinished)
+        assertEquals(s, Json.decodeFromString(ViewSettings.Serializer, Json.encodeToString(ViewSettings.Serializer, s)))
+    }
+
+    @Test
+    fun waitsDoubleToHalfAMinute() {
+        val b = Backoff()
+        assertEquals(listOf(1, 2, 4, 8, 16, 30, 30).map { it.seconds }, (0 until 7).map { b.next(jitter = 0.0) })
+        assertEquals(22.5.seconds, b.next(jitter = 1.0))
+        b.succeeded()
+        assertEquals(0.875.seconds, b.next(jitter = 0.5))
+        assertEquals(36, OutboxMessage.newID().length)
+        assertNotEquals(OutboxMessage.newID(), OutboxMessage.newID())
+    }
 }
 
 class FoldsTest {
@@ -449,6 +472,83 @@ class ConversationsTest {
         val plain = readJson("""{"node": "server", "sessionId": "s3"}""", { Session.fromJson(it) })
         assertNull(plain.pausedForUsage)
         assertNull(plain.usageTier)
+    }
+
+    @Test
+    fun aUsageTrendSaysWhatsLeftAndWhenItRunsDry() {
+        // The reference answer in docs/usage.md, with times filled in.
+        val json = """
+        {"now": "2026-12-01T06:00:00Z", "since": "2026-11-24T06:00:00Z",
+         "accounts": [{"kind": "claude", "key": "a", "email": "sam@example.com", "number": 3, "tier": "default_claude_max_20x",
+           "windows": {
+             "sevenDay": {"pct": 89, "resetsAt": "2026-12-03T12:00:00Z", "ratePerHour": 1.4, "avgPerHour": 0.9, "runsOutAt": "2026-12-01T14:00:00Z", "beforeReset": true},
+             "fiveHour": {"pct": 12, "resetsAt": "2026-12-01T09:00:00Z", "ratePerHour": null, "avgPerHour": null, "runsOutAt": "2026-12-02T14:00:00Z", "beforeReset": false},
+             "models": {"Fable": {"pct": 40}}},
+           "binding": "sevenDay", "plans": [], "series": [],
+           "tokens": {"perHour": 2100000, "avgPerHour": 1800000, "costPerHour": 11.4, "avgCostPerHour": 9.8, "unpriced": []}},
+          {"kind": "pi", "key": "openai", "windows": {}, "series": [], "tokens": {"perHour": 10, "costPerHour": 0.2}}],
+         "fleets": {"claude": {"accounts": 5, "capacity": 500, "left": 61, "ratePerHour": 3.1, "avgPerHour": 2.2,
+           "nextResetAt": "2026-12-03T12:00:00Z",
+           "atRate": {"dryAt": "2026-12-02T01:40:00Z", "backAt": "2026-12-02T20:40:00Z", "gapHours": 19, "apiCost": 216.6},
+           "atAvg": null, "tokensPerHour": 6300000, "costPerHour": 31.2, "avgCostPerHour": 26.0, "apiCostToNextReset": 1092.0,
+           "series": [{"at": "2026-11-30T06:00:00Z", "left": 70, "accounts": 5, "rate": 3.0}, {"at": "2026-12-01T06:00:00Z", "left": 61}, {"at": "bad", "left": 1}]},
+          "pi": {"accounts": 1, "capacity": 0, "left": 0, "atRate": null, "atAvg": null, "series": []},
+          "codex": {"accounts": 1, "capacity": 100, "left": 80, "atRate": null,
+            "atAvg": {"dryAt": "2026-12-04T00:00:00Z", "backAt": null, "gapHours": null}, "series": []}}}
+        """
+        val trend = readJson(json) { UsageTrend.fromJson(it) }
+        // Claude's pool first; a pool with no limits (pi's API keys) isn't one.
+        assertEquals(listOf("claude", "codex"), trend.pools.map { it.name })
+        val claude = assertNotNull(trend.fleets["claude"])
+        assertEquals(12.2, claude.percentLeft)
+        assertEquals(2, claude.history.size)
+        assertEquals(61.0, claude.history.last().left)
+        val outlook = assertNotNull(claude.outlook)
+        assertEquals(parseTime("2026-12-02T01:40:00Z"), outlook.dry)
+        assertEquals(19.0, outlook.gapHours)
+        assertFalse(outlook.atAverage)
+        // Nothing at the rate now: the day's average is what's told, and said to be.
+        assertEquals(true, trend.fleets["codex"]?.outlook?.atAverage)
+        assertNull(trend.fleets["pi"]?.outlook)
+        // An account's window runs out only when that's before it starts again.
+        assertEquals(parseTime("2026-12-01T14:00:00Z"), trend.window(of = "a", "7d")?.runsOut)
+        assertNull(trend.window(of = "a", "5h")?.runsOut)
+        assertNull(trend.window(of = "a", "Fable")?.runsOut)
+        assertNull(trend.window(of = "zz", "7d"))
+
+        assertEquals(listOf("30 minutes", "1 hour", "19 hours", "3 days"), listOf(0.5, 1.0, 19.2, 72.0).map(::hoursInWords))
+        assertEquals(listOf("$9.50", "$31", "$1,092", "$1,234,567"), listOf(9.5, 31.2, 1092.0, 1234567.4).map(::dollars))
+    }
+
+    @Test
+    fun anEnrolmentRequestSaysWhichDeviceAndItsFingerprints() {
+        // The control plane's own sentence (approvers.rs, `enroll`).
+        val detail = "Enrol an approver key named \"Sam\u2019s \\\"work\\\" iPhone\", from device Sam's iPhone, for person:sam. From then on it decides requests as you, after a fingerprint or Face ID on that device. Its fingerprints: sign 0a1b 2c3d 4e5f 6071 0a1b 2c3d 4e5f 6071, read 8192 a3b4 c5d6 e7f8 8192 a3b4 c5d6 e7f8. Approve only if you're setting up that device right now and it shows the same fingerprints."
+        val request = Approval(id = "ap_1", from = "person:sam", verb = "enroll", to = "approver:sam/apk_9", detail = detail, holdMs = 0, createdAt = 1, status = "pending")
+        assertEquals("sam", request.enrols?.handle)
+        assertEquals("apk_9", request.enrols?.key)
+        val read = assertNotNull(EnrolDetail.parse(request.detail))
+        assertEquals("Sam\u2019s \"work\" iPhone", read.name)
+        assertEquals("device Sam's iPhone", read.node)
+        assertEquals("0a1b 2c3d 4e5f 6071 0a1b 2c3d 4e5f 6071", read.signFingerprint)
+        assertEquals("8192 a3b4 c5d6 e7f8 8192 a3b4 c5d6 e7f8", read.readFingerprint)
+        // Anything else is no enrolment, and is shown as it came.
+        assertNull(EnrolDetail.parse("Its fingerprints: sign 0a1b, read 8192."))
+        assertNull(EnrolDetail.parse(null))
+        assertNull(request.copy(verb = "call").enrols)
+        assertNull(request.copy(to = "approver:sam/somebody").enrols)
+
+        val keys = readJson(
+            """[{"id": "apk_1", "handle": "sam", "name": "Mac", "node": "device Mac", "status": "active", "request": "ap_1", "signFingerprint": "0a1b 2c3d 4e5f 6071", "readFingerprint": "8192 a3b4 c5d6 e7f8", "createdAt": 1000, "lastUsedAt": null, "usableAt": 600000}, {"id": "apk_2", "handle": "sam", "name": "Phone", "status": "pending"}]""",
+        ) { list -> list.asList { ApproverKey.fromJson(it) } }
+        val early = Instant.fromEpochSeconds(100)
+        val late = Instant.fromEpochSeconds(601)
+        assertEquals(Instant.fromEpochSeconds(600), keys[0].approvesFrom(now = early))
+        assertNull(keys[0].approvesFrom(now = late))
+        assertFalse(keys[1].isActive)
+        assertNull(keys[1].approvesFrom(now = early))
+        val row = readJson("""{"id": "ap_2", "line": "x", "from": "a@b", "verb": "call", "to": "tool:t", "strong": true}""") { ListedApproval.fromJson(it) }
+        assertEquals(true, row.strong)
     }
 
     @Test
@@ -641,5 +741,311 @@ class ReadingATimeTest {
         // The quickest of a few goes: the first on a JVM also loads and compiles the code.
         val took = (0 until 3).minOf { TimeSource.Monotonic.measureTime { arrange(sessions, emptyList(), Grouping.NODE, SessionOrder.RECENT) } }
         assertTrue(took < 20.milliseconds, "$took")
+    }
+}
+
+class ClaudeUsageTest {
+    private fun readings(json: String): List<UsageReading> = readJson(json) { ReadingsAnswer.fromJson(it) }.readings
+
+    @Test
+    fun eachFigureComesFromTheNewestReadingThatHasIt() {
+        val now = parseTime("2026-12-01T00:00:00Z")!!
+        val accounts = claudeUsage(
+            readings(
+                """
+                {"readings":[
+                 {"kind":"claude.usage","key":"b","node":"n1","at":"2026-11-30T10:00:00Z","data":{"sevenDay":{"pct":10,"resetsAt":"2026-12-06T12:00:00Z"}}},
+                 {"kind":"claude.usage","key":"a","node":"n1","at":"2026-11-30T10:00:00.5Z","data":{"fiveHour":{"pct":40,"resetsAt":"2026-12-01T03:00:00Z"},"sevenDay":{"pct":20,"resetsAt":"2026-12-06T12:00:00.000Z"},"models":{"Fable":{"pct":5,"resetsAt":"2026-12-06T11:59:59.941794+00:00"}}}},
+                 {"kind":"claude.usage","key":"a","node":"n2","at":"2026-11-30T11:00:00Z","data":{"sevenDay":{"pct":24,"resetsAt":"2026-12-06T12:00:00Z"},"models":{"Fable":{"pct":8,"resetsAt":"2026-12-06T11:59:59.941794+00:00"}}}},
+                 {"kind":"claude.usage","key":"a","node":"n3","at":"2026-11-30T09:00:00Z","data":{"sevenDay":{"pct":1}}},
+                 {"kind":"claude.signin_age","key":"a","node":"hub","at":"2026-11-30T09:00:00Z","data":{"email":"sam@example.com","number":2,"tier":"max"}},
+                 {"kind":"claude.signin_age","key":"b","node":"hub","at":"2026-11-30T09:00:00Z","data":{"email":"alex@example.com","number":1}},
+                 {"kind":"claude.signin_age","key":"c","node":"hub","at":"2026-11-30T09:00:00Z","data":{"email":"unused@example.com","number":3}}
+                ]}
+                """,
+            ),
+            now = now,
+        )
+        assertEquals(listOf("alex@example.com", "sam@example.com"), accounts.map { it.email })
+        val sam = accounts[1]
+        assertEquals(24.0, sam.sevenDay?.percent)
+        assertEquals(40.0, sam.fiveHour?.percent)
+        assertEquals(listOf("Fable"), sam.models.map { it.name })
+        assertEquals(8.0, sam.models[0].window.percent)
+        assertNotNull(sam.models[0].window.resets)
+        assertEquals(parseTime("2026-11-30T11:00:00Z"), sam.at)
+    }
+
+    @Test
+    fun anAllowanceWhoseResetHasPassedHasStartedAgain() {
+        val now = parseTime("2026-12-01T04:00:00Z")!!
+        val accounts = claudeUsage(
+            readings("""{"readings":[{"kind":"claude.usage","key":"a","at":"2026-11-30T23:00:00Z","data":{"fiveHour":{"pct":90,"resetsAt":"2026-12-01T03:00:00Z"},"sevenDay":{"pct":140,"resetsAt":"2026-12-06T12:00:00Z"}}}]}"""),
+            now = now,
+        )
+        assertEquals(UsageWindow(percent = 0.0), accounts[0].fiveHour)
+        assertEquals(100.0, accounts[0].sevenDay?.percent)
+    }
+}
+
+class IconRulesTest {
+    @Test
+    fun theFirstRuleThatMatchesGivesTheIcon() {
+        val rules = listOf(
+            IconRule(id = "a", match = IconRule.Match.STARTS_WITH, text = "ds ", icon = IconChoice(image = "logo.png")),
+            IconRule(id = "b", match = IconRule.Match.CONTAINS, text = "Review", icon = IconChoice(icon = SessionIcon(icon = "eye"))),
+        )
+        assertEquals("a", iconRule("DS review", rules)?.id)
+        assertEquals("b", iconRule("pr review", rules)?.id)
+        // Starts with, not holds; and a rule with no text matches nothing.
+        assertNull(iconRule("docs ds ", rules))
+        assertNull(iconRule("x", listOf(IconRule(id = "c", match = IconRule.Match.CONTAINS, text = "", icon = IconChoice()))))
+    }
+
+    @Test
+    fun settingsFromBeforeIconsStillLoad() {
+        val old = readJson("""{"grouping":"machine"}""") { ViewSettings.fromJson(it) }
+        assertTrue(old.showIcons && old.iconRules.isEmpty() && old.pictures.isEmpty())
+        val new = ViewSettings(
+            iconRules = listOf(IconRule(id = "a", match = IconRule.Match.CONTAINS, text = "x", icon = IconChoice(image = "p.png"))),
+            showIcons = false,
+        )
+        assertEquals(new, Json.decodeFromString(ViewSettings.Serializer, Json.encodeToString(ViewSettings.Serializer, new)))
+    }
+}
+
+class OutboxesTest {
+    private fun message(id: String, to: String = "api@server", text: String = "hi") =
+        OutboxMessage(id = id, to = to, text = text, createdAt = Instant.fromEpochSeconds(0), ifStatusChangedAt = "2026-11-29T10:00:00Z")
+
+    @Test
+    fun messagesToOneSessionGoInOrder() {
+        val box = Outbox()
+        box.enqueue(message("m1"))
+        box.enqueue(message("m2"))
+        box.enqueue(message("m3", to = "ci@laptop"))
+        assertEquals(listOf("api@server", "ci@laptop"), box.ready)
+        assertEquals("m1", box.next("api@server")?.id)
+        box.sending("m1")
+        assertNull(box.next("api@server"))
+        assertEquals(listOf("ci@laptop"), box.ready)
+        box.record("m1", SendOutcome.TryLater("someone is typing in it"))
+        assertEquals("someone is typing in it", box.messages.first().waiting)
+        assertEquals("m1", box.next("api@server")?.id)
+        box.sending("m1")
+        box.record("m1", SendOutcome.Sent)
+        assertEquals("m2", box.next("api@server")?.id)
+        assertEquals(1, box.pending("api@server").size)
+    }
+
+    @Test
+    fun aStaleOrUnknownMessageWaitsForThePerson() {
+        val box = Outbox()
+        box.enqueue(message("m1"))
+        box.enqueue(message("m2"))
+        box.record("m1", SendOutcome.MovedOn)
+        assertNull(box.next("api@server"), "the one behind it waits too")
+        box.sendAnyway("m1", newID = "m1b")
+        assertEquals("m1", box.next("api@server")?.id)
+        assertNull(box.next("api@server")?.ifStatusChangedAt)
+        box.sending("m1")
+        box.recover()
+        assertEquals("m1", box.next("api@server")?.id, "closed mid-send: the same ID goes again")
+        box.edit("m1", text = "other words")
+        assertEquals("hi", box.messages[0].text, "it may already be held under this ID")
+        box.sending("m1")
+        box.record("m1", SendOutcome.NoAnswer)
+        assertEquals(OutboxMessage.State.Queued, box.messages[0].state)
+        assertTrue(box.messages[0].unanswered)
+        box.sending("m1")
+        box.record("m1", SendOutcome.OutcomeUnknown)
+        assertEquals(OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN), box.messages[0].state)
+        box.sendAnyway("m1", newID = "m1b")
+        assertEquals("m1b", box.next("api@server")?.id, "never the ID that may have been typed")
+        box.record("m1b", SendOutcome.Refused("not allowed"))
+        assertEquals(OutboxMessage.State.Failed("not allowed"), box.messages[0].state)
+        box.discard("m1b")
+        box.edit("m2", text = "changed")
+        assertEquals("changed", box.next("api@server")?.text)
+    }
+
+    @Test
+    fun theControlPlanesAnswers() {
+        fun json(s: String) = s.encodeToByteArray()
+        assertEquals(SendOutcome.Sent, SendOutcome.from(200, json("""{"done":"typed"}""")))
+        assertEquals(SendOutcome.MovedOn, SendOutcome.from(409, json("""{"error":"moved_on","statusChangedAt":null}""")))
+        assertEquals(SendOutcome.OutcomeUnknown, SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))
+        assertEquals(SendOutcome.TryLater("working"), SendOutcome.from(409, json("""{"code":-32012,"message":"working"}""")))
+        assertEquals(SendOutcome.TryLater("its machine is offline"), SendOutcome.from(503, json("node laptop is offline")))
+        assertEquals(SendOutcome.TryLater(null), SendOutcome.from(429, json("")))
+        assertEquals(SendOutcome.NoAnswer, SendOutcome.from(500, json("")))
+        assertEquals(SendOutcome.NoAnswer, SendOutcome.from(504, json("")))
+        assertEquals(SendOutcome.Refused("sam may not attach"), SendOutcome.from(403, json("""{"code":-32011,"message":"sam may not attach"}""")))
+    }
+
+    @Test
+    fun theOutboxSurvivesBeingSaved() {
+        val box = Outbox()
+        box.enqueue(message("m1"))
+        box.record("m1", SendOutcome.MovedOn)
+        val saved = Json.encodeToString(Outbox.Serializer, box)
+        assertEquals(box, Json.decodeFromString(Outbox.Serializer, saved))
+        // As the iPhone app wrote it: a state is an object naming it.
+        assertTrue(saved.contains(""""state":{"held":{"_0":"movedOn"}}"""), saved)
+    }
+}
+
+class ColoursTest {
+    @Test
+    fun theWorkingMarkIsAYellowPulseOrDotAndNeverASpinner() {
+        var s = ViewSettings()
+        assertEquals(WorkingStyle.PULSE, s.working)
+        assertEquals("#f2cb62", s.colour(of = StatusMark.WORKING, dark = true).description)
+        assertEquals("#df8e1d", s.colour(of = StatusMark.WORKING, dark = false).description)
+        s = s.copy(working = WorkingStyle.DOT)
+        assertEquals("#f2cb62", s.colour(of = StatusMark.WORKING, dark = true).description)
+        assertEquals(listOf(WorkingStyle.DOT, WorkingStyle.PULSE), WorkingStyle.entries)
+        // Settings saved while a spinner could be chosen load as the pulse.
+        val old = readJson("""{"working":"spinner","colours":{"workingSpinner":"#ffffff"}}""") { ViewSettings.fromJson(it) }
+        assertEquals(WorkingStyle.PULSE, old.working)
+        assertEquals("#f2cb62", old.colour(of = StatusMark.WORKING, dark = true).description)
+        assertEquals("#ea4350", s.colour(of = StatusMark.NEEDS_YOU, dark = true).description)
+        assertEquals(s.colour(of = StatusMark.MUTED_IDLE, dark = true), s.colour(of = StatusMark.STOPPED, dark = true))
+    }
+
+    @Test
+    fun eachWayOfDrawingItKeepsItsOwnColour() {
+        var s = ViewSettings()
+        s = s.copy(colours = s.colours.withWorking(WorkingStyle.PULSE, HexColour.parse("#94E2D5")))
+        s = s.copy(working = WorkingStyle.DOT)
+        assertEquals("#f2cb62", s.colour(of = StatusMark.WORKING, dark = true).description, "the pulse's colour isn't the dot's")
+        s = s.copy(colours = s.colours.withWorking(WorkingStyle.DOT, HexColour.parse("f80")))
+        s = s.copy(working = WorkingStyle.PULSE)
+        assertEquals("#94e2d5", s.colour(of = StatusMark.WORKING, dark = true).description)
+        assertEquals("#94e2d5", s.colour(of = StatusMark.WORKING, dark = false).description)
+        s = s.copy(working = WorkingStyle.DOT)
+        assertEquals("#ff8800", s.colour(of = StatusMark.WORKING, dark = false).description)
+        val back = Json.decodeFromString(ViewSettings.Serializer, Json.encodeToString(ViewSettings.Serializer, s))
+        assertEquals(s, back)
+        s = s.copy(colours = s.colours.withWorking(WorkingStyle.DOT, null))
+        assertEquals("#f2cb62", s.colour(of = StatusMark.WORKING, dark = true).description)
+    }
+
+    @Test
+    fun coloursAreReadCarefully() {
+        assertEquals("#abcdef", HexColour.parse(" #ABCDEF ")?.description)
+        assertEquals("#aabbcc", HexColour.parse("#abc")?.description)
+        assertNull(HexColour.parse("#abcd"))
+        assertNull(HexColour.parse("yellow"))
+        assertNull(HexColour.parse("#ggg"))
+        assertNull(HexColour.parse(""))
+        val rgb = HexColour.parse("#ff8000")!!.rgb
+        assertEquals(1.0, rgb.red)
+        assertEquals(0.0, rgb.blue)
+        assertTrue(abs(rgb.green - 0.502) < 0.001)
+        val s = readJson("""{"working":"wobble","colours":{"unread":"blue","read":"#0f0"}}""") { ViewSettings.fromJson(it) }
+        assertEquals(WorkingStyle.PULSE, s.working)
+        assertNull(s.colours.unread)
+        assertEquals("#00ff00", s.colours.read?.description)
+        assertEquals(12, MarkColours.palette.size)
+        assertEquals(12, MarkColours.palette.toSet().size)
+    }
+}
+
+class DeliveryContractTest {
+    private fun json(text: String) = text.encodeToByteArray()
+
+    private fun message(id: String, to: String = "api@laptop") =
+        OutboxMessage(id = id, to = to, text = id, createdAt = DisplayClock.now, ifStatusChangedAt = null)
+
+    @Test
+    fun theControlPlanesAnswersBecomeOutcomes() {
+        assertEquals(SendOutcome.Sent, SendOutcome.from(200, json("""{"done":"queued","repeat":true}""")))
+        val typing = """{"code":-32012,"message":"someone is typing in api","data":{"typed":"none","reason":"typing"}}"""
+        assertEquals(SendOutcome.TryLater("someone is typing in api"), SendOutcome.from(409, json(typing)))
+        val left = """{"code":-32012,"message":"the turn ended before Enter","data":{"typed":"left","reason":"screen_changed"}}"""
+        assertEquals(SendOutcome.TryLater("the turn ended before Enter", left = true), SendOutcome.from(409, json(left)))
+        val gone = """{"error":"left_gone","message":"waited in api's input line too long, or was sent or cleared there"}"""
+        assertEquals(SendOutcome.LeftGone("waited in api's input line too long, or was sent or cleared there"), SendOutcome.from(409, json(gone)))
+        assertEquals(SendOutcome.OutcomeUnknown, SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))
+        assertEquals(SendOutcome.Refused("not allowed"), SendOutcome.from(403, json("not allowed")))
+    }
+
+    @Test
+    fun aSayCarriesItsIDAndNoConditionOnTheSession() {
+        val m = message("m1").copy(ifStatusChangedAt = "2026-11-30T06:00:00Z")
+        val body = assertNotNull(APIRequest.say(m).body)
+        val sent = readJson(body.decodeToString()) { it.asObject() }
+        assertEquals("m1", sent["messageId"]?.asString())
+        assertNull(sent["ifStatusChangedAt"])
+    }
+
+    @Test
+    fun oneNotDeliveredYetIsTriedAgainUnderTheSameIDAndSaysWhy() {
+        val box = Outbox()
+        box.enqueue(message("m1"))
+        box.sending("m1")
+        box.record("m1", SendOutcome.TryLater("the turn ended before Enter", left = true))
+        val m = box.next("api@laptop")
+        assertEquals("m1", m?.id)
+        assertEquals("the turn ended before Enter", m?.waiting)
+        assertEquals(true, m?.left)
+        // Its text is in the input line: deleting it takes that back out first.
+        assertTrue(box.mustWithdraw("m1"))
+        box.sending("m1")
+        box.record("m1", SendOutcome.TryLater("someone is typing in api"))
+        assertFalse(box.mustWithdraw("m1"))
+    }
+
+    @Test
+    fun oneWhoseTextIsGoneStopsAndGoesAgainOnlyUnderANewID() {
+        val box = Outbox()
+        box.enqueue(message("m1"))
+        box.enqueue(message("m2"))
+        box.sending("m1")
+        box.record("m1", SendOutcome.LeftGone("waited too long"))
+        assertEquals(OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE), box.messages.first().state)
+        assertEquals("waited too long", box.messages.first().waiting)
+        // Never sent again or thrown away by itself, and the one behind waits.
+        assertTrue(box.ready.isEmpty())
+        assertNull(box.next("api@laptop"))
+        assertEquals(1, box.stoppedAhead("m2"))
+        box.sendAnyway("m1", newID = "m1b")
+        assertEquals("m1b", box.next("api@laptop")?.id)
+        assertEquals(0, box.stoppedAhead("m2"))
+    }
+
+    @Test
+    fun aMessageBehindAStoppedOneCanGoFirst() {
+        val box = Outbox()
+        for (id in listOf("m1", "m2", "m3")) box.enqueue(message(id))
+        box.enqueue(message("o1", to = "web@laptop"))
+        box.sending("m1")
+        box.record("m1", SendOutcome.OutcomeUnknown)
+        assertTrue(box.mustWithdraw("m1"))
+        assertEquals(1, box.stoppedAhead("m3"))
+        assertEquals(0, box.stoppedAhead("o1"))
+        box.skipAhead("m3")
+        assertEquals(listOf("m3", "m1", "m2"), box.pending("api@laptop").map { it.id })
+        assertEquals("m3", box.next("api@laptop")?.id)
+        assertEquals(0, box.stoppedAhead("m3"))
+        // The other session's message stays where it was.
+        assertEquals(listOf("m3", "m1", "m2", "o1"), box.messages.map { it.id })
+    }
+
+    @Test
+    fun anOutboxSavedWhileHeldForASessionThatMovedOnIsSimplySent() {
+        val box = Outbox()
+        box.enqueue(message("m1"))
+        box.sending("m1")
+        box.record("m1", SendOutcome.MovedOn)
+        box.recover()
+        assertEquals("m1", box.next("api@laptop")?.id)
+    }
+
+    @Test
+    fun waitsGrowToAMinuteAndStayThere() {
+        val backoff = SayBackoff()
+        assertEquals(listOf(2, 5, 10, 30, 60, 60, 60).map { it.seconds }, (0 until 7).map { backoff.next() })
     }
 }

@@ -1,0 +1,615 @@
+package ai.fleetlayer.mobile.core
+
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.io.encoding.Base64
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+/** One `name=value` of a request's query; a value of null is the name alone. */
+data class QueryItem(val name: String, val value: String?)
+
+/** One HTTP request to the control plane, as plain data: the app's networking sends it, tests read it. */
+class APIRequest(
+    val method: String = "GET",
+    val path: String,
+    val query: List<QueryItem> = emptyList(),
+    val body: ByteArray? = null,
+    /** Headers of its own, beside the device's token (an approver key's signature). */
+    val headers: Map<String, String> = emptyMap(),
+) {
+    /** Its address at a control plane at `base` (`https://fleet.example` or `https://fleet.example/base/`). */
+    fun url(base: String): String {
+        val joined = if (base.endsWith("/")) base + encode(path, PATH_ALLOWED) else base + "/" + encode(path, PATH_ALLOWED)
+        if (query.isEmpty()) return joined
+        // "+" is encoded too: a server reads it as a space.
+        return joined + "?" + query.joinToString("&") { item ->
+            encode(item.name, QUERY_VALUE_ALLOWED) + (item.value?.let { "=" + encode(it, QUERY_VALUE_ALLOWED) } ?: "")
+        }
+    }
+
+    /**
+     * Every header the request goes with, as the device with this token (none: only its own headers): the token, its
+     * own headers, and the body's type when it has one.
+     */
+    fun allHeaders(token: String?): Map<String, String> = buildMap {
+        if (token != null) put("Authorization", "Bearer $token")
+        putAll(headers)
+        if (body != null) put("Content-Type", "application/json")
+    }
+
+    override fun equals(other: Any?): Boolean =
+        other is APIRequest && other.method == method && other.path == path && other.query == query &&
+            other.headers == headers && (other.body?.contentEquals(body) ?: (body == null))
+
+    override fun hashCode(): Int = ((method.hashCode() * 31 + path.hashCode()) * 31 + query.hashCode()) * 31 + headers.hashCode()
+
+    override fun toString(): String = "APIRequest($method $path $query${body?.let { " " + it.decodeToString() } ?: ""})"
+
+    companion object {
+        val me = APIRequest(path = "v1/me")
+        val fleet = APIRequest(path = "v1/fleet")
+        val devices = APIRequest(path = "v1/devices")
+
+        /** The newest readings about Claude accounts' usage, and the ones that name the accounts. */
+        val usage = APIRequest(path = "v1/readings", query = listOf(QueryItem("kind", "claude.usage,claude.signin_age")))
+
+        /** Marks a session read or unread (until it next changes status), or muted. */
+        val view = APIRequest(path = "v1/me/view")
+
+        /** The fleet once it differs from the one `etag` named, waiting up to `wait` seconds (60 at most) for that. */
+        fun fleet(unless: String, wait: Int): APIRequest =
+            APIRequest(path = "v1/fleet", query = listOf(QueryItem("unless", unless), QueryItem("wait", wait.toString())))
+
+        fun removeDevice(id: String): APIRequest = APIRequest(method = "DELETE", path = "v1/devices/$id")
+
+        /**
+         * A page of a session's timeline. `agentId` reads one of its subagents. `tail` is how far back to look, in
+         * bytes of the transcript (for the newest page and for an older one): a small one makes a small, fast answer;
+         * without it the server looks back 2 MiB.
+         */
+        fun timeline(to: String, request: Timeline.Request, tail: Long? = null, agentId: String? = null): APIRequest {
+            val query = mutableListOf(QueryItem("to", to))
+            when (request) {
+                Timeline.Request.Newest -> {}
+                is Timeline.Request.After -> query.add(QueryItem("after", request.cursor.toString()))
+                is Timeline.Request.Before -> query.add(QueryItem("before", request.cursor.toString()))
+            }
+            if (tail != null && request.takesTail) query.add(QueryItem("tail", tail.toString()))
+            if (agentId != null) query.add(QueryItem("agentId", agentId))
+            return APIRequest(path = "v1/sessions/timeline", query = query)
+        }
+
+        /** The agents a session started that have conversations of their own. */
+        fun subagents(to: String): APIRequest = APIRequest(path = "v1/sessions/subagents", query = listOf(QueryItem("to", to)))
+
+        /** The whole record an item came from (a tool call's input, a result's output, text an item cut). */
+        fun record(to: String, of: ItemID, agentId: String? = null): APIRequest {
+            val query = mutableListOf(QueryItem("to", to), QueryItem("at", of.offset.toString()))
+            if (agentId != null) query.add(QueryItem("agentId", agentId))
+            return APIRequest(path = "v1/sessions/record", query = query)
+        }
+
+        fun image(to: String, image: ShownImage, item: ItemID, agentId: String? = null, offset: Int = 0): APIRequest {
+            val query = mutableListOf(QueryItem("to", to), QueryItem("at", item.offset.toString()), QueryItem("path", image.path))
+            if (agentId != null) query.add(QueryItem("agentId", agentId))
+            if (offset > 0) query.add(QueryItem("offset", offset.toString()))
+            return APIRequest(path = "v1/sessions/image", query = query)
+        }
+
+        /**
+         * Sends a message from the outbox. Its ID means it's typed at most once however often this is sent. `images`
+         * are the message's pictures, read from the phone's storage for this try.
+         */
+        fun say(message: OutboxMessage, images: List<SayImage> = emptyList()): APIRequest {
+            // No condition on the session's state: a working session queues what's said to it.
+            val body = jsonObjectOf(
+                "to" to message.to.json, "text" to message.text.json, "from" to "the phone".json,
+                "messageId" to message.id.json, "images" to images.takeIf { it.isNotEmpty() }?.let { list -> JsonArray(list.map { it.toJson() }) },
+            )
+            return APIRequest(method = "POST", path = "v1/sessions/say", body = requestBody(body))
+        }
+
+        /** Stops a working session's turn, as Esc does in its terminal. */
+        fun interrupt(to: String): APIRequest =
+            APIRequest(method = "POST", path = "v1/sessions/interrupt", body = requestBody(jsonObjectOf("to" to to.json)))
+
+        /** Takes a message's own text back out of the session's input line, so the next one can go. */
+        fun withdraw(to: String, messageId: String): APIRequest = APIRequest(
+            method = "POST", path = "v1/sessions/withdraw",
+            body = requestBody(jsonObjectOf("to" to to.json, "messageId" to messageId.json)),
+        )
+
+        /** Has a working session read what's queued in it now; its running work goes to the background. */
+        fun sendNow(to: String): APIRequest =
+            APIRequest(method = "POST", path = "v1/sessions/send-now", body = requestBody(jsonObjectOf("to" to to.json)))
+
+        fun answer(to: String, prompt: String, answers: List<PromptAnswer>): APIRequest = APIRequest(
+            method = "POST", path = "v1/sessions/answer",
+            body = requestBody(jsonObjectOf("to" to to.json, "prompt" to prompt.json, "answers" to JsonArray(answers.map { it.toJson() }))),
+        )
+
+        /** Replaces the person's view; `rev` is the one this change was made from. */
+        fun putView(view: FleetView, rev: Int?): APIRequest =
+            APIRequest(method = "PUT", path = "v1/me/view", body = requestBody(jsonObjectOf("view" to view.toJson(), "rev" to rev.json)))
+
+        fun mark(session: Session, read: Boolean? = null, muted: Boolean? = null): APIRequest {
+            val body = jsonObjectOf(
+                "node" to session.node.json, "sessionId" to session.sessionId.json, "read" to read.json, "muted" to muted.json,
+            )
+            return APIRequest(method = "POST", path = "v1/sessions/mark", body = requestBody(body))
+        }
+
+        fun resume(session: Session): APIRequest = APIRequest(
+            method = "POST", path = "v1/sessions/resume",
+            body = requestBody(jsonObjectOf("node" to session.node.json, "sessionId" to session.sessionId.json)),
+        )
+
+        // Characters a path or a query value keeps as they are; everything else is percent-encoded (UTF-8).
+        private const val UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+        private const val PATH_ALLOWED = "$UNRESERVED!$&'()*+,;=:@/"
+
+        /** A query's characters, without the ones that would end a value or a pair: `&`, `=`, `+` and `#`. */
+        private const val QUERY_VALUE_ALLOWED = "$UNRESERVED!$'()*,;:@/?"
+
+        private fun encode(text: String, allowed: String): String = buildString {
+            for (byte in text.encodeToByteArray()) {
+                val b = byte.toInt() and 0xff
+                if (b < 0x80 && allowed.indexOf(b.toChar()) >= 0) {
+                    append(b.toChar())
+                } else {
+                    append('%').append(HEX_UPPER[b shr 4]).append(HEX_UPPER[b and 15])
+                }
+            }
+        }
+
+        private const val HEX_UPPER = "0123456789ABCDEF"
+    }
+}
+
+/** A request's body: JSON with its keys in order at every level, as the iPhone app wrote them. */
+internal fun requestBody(json: JsonElement): ByteArray = json.sortedKeys().toString().encodeToByteArray()
+
+internal fun JsonElement.sortedKeys(): JsonElement = when (this) {
+    is JsonObject -> JsonObject(
+        LinkedHashMap<String, JsonElement>().also { out ->
+            for (key in keys.sortedWith(::compareCodePoints)) out[key] = getValue(key).sortedKeys()
+        },
+    )
+    is JsonArray -> JsonArray(map { it.sortedKeys() })
+    else -> this
+}
+
+/** Why a request didn't give what was asked for. */
+sealed class APIError(message: String) : Exception(message) {
+    /** No answer: no connection, a timeout, the control plane unreachable. Nothing is known about what happened. */
+    data object Unreachable : APIError("unreachable")
+
+    /** The device was removed or its token is no longer good: sign in again. */
+    data object SignedOut : APIError("signed out")
+
+    data class Refused(val reason: String) : APIError(reason)
+
+    data object NotFound : APIError("not found")
+
+    /** 409: the thing asked about has changed (a prompt that's gone, a session that's working). */
+    data class Conflict(val reason: String) : APIError(reason)
+
+    data object TooManyRequests : APIError("too many requests")
+
+    /** The session's node is offline. */
+    data object NodeOffline : APIError("node offline")
+
+    data class Server(val status: Int) : APIError("server error $status")
+
+    /** An answer this version of the app can't read. */
+    data object Unreadable : APIError("unreadable")
+
+    /** Whether asking again later, unchanged, may work. */
+    val isTemporary: Boolean
+        get() = when (this) {
+            Unreachable, TooManyRequests, NodeOffline, is Server -> true
+            else -> false
+        }
+
+    companion object {
+        /** The error an answer says, or null when it's a success (2xx). */
+        fun from(status: Int, body: ByteArray): APIError? {
+            val parsed = lenient {
+                readJson(body.decodeToString()) { json ->
+                    val o = json.asObject()
+                    o.optional("message") { it.asString() } to o.optional("error") { it.asString() }
+                }
+            }
+            val text = parsed?.first ?: parsed?.second ?: body.copyOf(minOf(400, body.size)).decodeToString()
+            return when (status) {
+                in 200 until 300 -> null
+                401 -> SignedOut
+                404 -> NotFound
+                409 -> Conflict(text)
+                429 -> TooManyRequests
+                503 -> NodeOffline
+                in 500 until 600 -> Server(status)
+                else -> Refused(text)
+            }
+        }
+    }
+}
+
+/** An answer's status and body. */
+class TransportResponse(val status: Int, val body: ByteArray)
+
+/**
+ * What carries a request to the control plane and brings back its status and body. The app's is its HTTP client; a
+ * test's is a function. It throws only when no answer came.
+ */
+interface Transport {
+    suspend fun send(request: APIRequest): TransportResponse
+}
+
+/** The control plane, as one of this person's devices. */
+class Client<T : Transport>(val transport: T) {
+    /** The answer, or no answer at all as `Unreachable`. Cancelling the caller still cancels. */
+    private suspend fun answer(request: APIRequest): TransportResponse = try {
+        transport.send(request)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        throw APIError.Unreachable
+    }
+
+    internal suspend fun raw(request: APIRequest): ByteArray {
+        val answer = answer(request)
+        APIError.from(answer.status, answer.body)?.let { throw it }
+        return answer.body
+    }
+
+    internal suspend fun <V> get(request: APIRequest, read: (JsonElement) -> V): V {
+        val body = raw(request)
+        return try {
+            readJson(body.decodeToString(throwOnInvalidSequence = true), read)
+        } catch (_: JsonShapeException) {
+            throw APIError.Unreadable
+        } catch (_: CharacterCodingException) {
+            throw APIError.Unreadable
+        }
+    }
+
+    suspend fun view(): ViewAnswer = get(APIRequest.view) { ViewAnswer.fromJson(it) }
+
+    /** Burn rates and forecasts over the last week. A control plane from before them answers `NotFound`. */
+    suspend fun usageTrend(): UsageTrend =
+        get(APIRequest(path = "v1/usage/trend", query = listOf(QueryItem("since", "7d")))) { UsageTrend.fromJson(it) }
+
+    suspend fun usage(): List<AccountUsage> = claudeUsage(get(APIRequest.usage) { ReadingsAnswer.fromJson(it) }.readings)
+
+    /** Saves the person's view. `Conflict` when another device changed it since `rev`: read it and try again. */
+    suspend fun putView(view: FleetView, rev: Int?): ViewAnswer = get(APIRequest.putView(view, rev)) { ViewAnswer.fromJson(it) }
+
+    suspend fun me(): Me = get(APIRequest.me) { Me.fromJson(it) }
+
+    suspend fun fleet(): Fleet = get(APIRequest.fleet) { Fleet.fromJson(it) }
+
+    /**
+     * Waits up to `wait` seconds for the fleet to differ from `held`; null when it didn't. The transport's own timeout
+     * must be longer than the wait.
+     */
+    suspend fun fleet(after: Fleet, wait: Int = 50): Fleet? {
+        val etag = after.etag ?: return fleet()
+        val answer = get(APIRequest.fleet(unless = etag, wait = wait)) { FleetAnswer.fromJson(it) }
+        if (answer.unchanged == true) return null
+        val nodes = answer.nodes ?: throw APIError.Unreadable
+        val sessions = answer.sessions ?: throw APIError.Unreadable
+        return Fleet(nodes = nodes, sessions = sessions, etag = answer.etag, view = answer.view, viewRev = answer.viewRev)
+    }
+
+    suspend fun timeline(to: String, request: Timeline.Request, tail: Long? = null, agentId: String? = null): TimelinePage =
+        get(APIRequest.timeline(to, request, tail, agentId)) { TimelinePage.fromJson(it) }
+
+    /** A session's subagents, newest first. `Conflict` from a node too old to list them. */
+    suspend fun subagents(to: String): List<Subagent> =
+        get(APIRequest.subagents(to)) { json -> json.asObject().required("subagents") { list -> list.asList { Subagent.fromJson(it) } } }
+
+    /** The record an item came from, as its harness wrote it (JSON). */
+    suspend fun record(to: String, of: ItemID, agentId: String? = null): ByteArray = raw(APIRequest.record(to, of, agentId))
+
+    /** An image a message shows, read a piece at a time. */
+    suspend fun image(to: String, image: ShownImage, item: ItemID, agentId: String? = null): LoadedImage {
+        var data = ByteArray(0)
+        var count = 0
+        var size: Int? = null
+        while (true) {
+            val piece = get(APIRequest.image(to, image, item, agentId, offset = count)) { ImagePiece.fromJson(it) }
+            // One image from start to end: the same length and type in every piece, each where the last one ended.
+            val bytes = try {
+                Base64.Default.decode(piece.data)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            if (bytes == null || piece.offset != count || piece.size > IMAGE_MAX || (size != null && size != piece.size) ||
+                bytes.isEmpty() || count + bytes.size > piece.size
+            ) {
+                throw APIError.Unreadable
+            }
+            if (size == null) data = ByteArray(piece.size)
+            size = piece.size
+            bytes.copyInto(data, count)
+            count += bytes.size
+            // Only what its first bytes say it is, and only a kind the app shows: checked as soon as they're here.
+            val whole = count == piece.size
+            if ((count >= 12 || whole) && (count - bytes.size < 12 || whole)) {
+                if (imageType(data.copyOf(minOf(count, 12))) != piece.type) throw APIError.Unreadable
+            }
+            if (whole) return LoadedImage(type = piece.type, data = data)
+        }
+    }
+
+    /** One try at sending an outbox message. Never throws: every way it can go is an outcome the outbox records. */
+    suspend fun say(message: OutboxMessage, images: List<SayImage> = emptyList()): SendOutcome {
+        val answer = try {
+            transport.send(APIRequest.say(message, images))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return SendOutcome.NoAnswer
+        }
+        return SendOutcome.from(answer.status, answer.body)
+    }
+
+    /** Stops a working session's turn. `Conflict` when it isn't working, waits on a prompt or someone is typing in it. */
+    suspend fun interrupt(to: String): Interrupted =
+        if (get(APIRequest.interrupt(to)) { json -> json.asObject().required("done") { it.asString() } } == "stopped") {
+            Interrupted.STOPPED
+        } else {
+            Interrupted.INTERRUPTED
+        }
+
+    /**
+     * Takes a message's text back out of its session's input line before the message is deleted. A control plane from
+     * before this existed (404) has nothing to take back.
+     */
+    suspend fun withdraw(to: String, messageId: String): Withdrawn {
+        val answer = answer(APIRequest.withdraw(to, messageId))
+        when (answer.status) {
+            in 200 until 300 -> {
+                val done = lenient { readJson(answer.body.decodeToString()) { Unqueued.fromJson(it) } }
+                if (done?.done == "unqueued") return Withdrawn.Unqueued(done.text ?: "", others = done.others ?: emptyList())
+                if (done?.done == "withdrawn" && !done.with.isNullOrEmpty()) return Withdrawn.TookOut(with = done.with)
+                return Withdrawn.Clear
+            }
+            404 -> return Withdrawn.Clear
+            409 -> {
+                // Only `delivered` means it went in. Anything else (a try still running, a prompt in the way) keeps it.
+                val refusal = lenient { readJson(answer.body.decodeToString()) { Refusal.fromJson(it) } }
+                if (refusal?.error == "delivered") return Withdrawn.Delivered
+                // Left in the input line where the node can't check it: nothing more to take back from here.
+                if (refusal?.reason == "left_unchecked") return Withdrawn.Clear
+                // The queue came out and couldn't go back: the person's messages sit in the session's input line.
+                val inBox = refusal?.inBox
+                if (!inBox.isNullOrEmpty()) {
+                    return Withdrawn.NotYet(
+                        if (inBox.size == 1) {
+                            "It's in the session's input line now. Edit it again to take it out."
+                        } else {
+                            "Your ${inBox.size} waiting messages are in the session's input line now. Edit one again to take them out."
+                        },
+                    )
+                }
+                return Withdrawn.NotYet(refusal?.message)
+            }
+            else -> throw APIError.from(answer.status, answer.body) ?: APIError.Unreadable
+        }
+    }
+
+    suspend fun sendNow(to: String) {
+        raw(APIRequest.sendNow(to))
+    }
+
+    suspend fun answer(to: String, prompt: String, answers: List<PromptAnswer>) {
+        raw(APIRequest.answer(to, prompt, answers))
+    }
+
+    suspend fun mark(session: Session, read: Boolean? = null, muted: Boolean? = null): SessionMark =
+        get(APIRequest.mark(session, read, muted)) { json -> json.asObject().required("mark") { SessionMark.fromJson(it) } }
+
+    suspend fun resume(session: Session) {
+        raw(APIRequest.resume(session))
+    }
+
+    suspend fun devices(): List<Device> =
+        get(APIRequest.devices) { json -> json.asObject().required("devices") { list -> list.asList { Device.fromJson(it) } } }
+
+    suspend fun removeDevice(id: String) {
+        raw(APIRequest.removeDevice(id))
+    }
+}
+
+private class FleetAnswer(
+    val unchanged: Boolean?,
+    val etag: String?,
+    val nodes: List<Node>?,
+    val sessions: List<Session>?,
+    val view: FleetView?,
+    val viewRev: Int?,
+) {
+    companion object {
+        fun fromJson(json: JsonElement): FleetAnswer {
+            val o = json.asObject()
+            return FleetAnswer(
+                unchanged = o.optional("unchanged") { it.asBoolean() },
+                etag = o.optional("etag") { it.asString() },
+                nodes = o.optional("nodes") { list -> list.asList { Node.fromJson(it) } },
+                sessions = o.optional("sessions") { list -> list.asList { Session.fromJson(it) } },
+                view = o.optional("view") { FleetView.fromJson(it) },
+                viewRev = o.optional("viewRev") { it.asInt() },
+            )
+        }
+    }
+}
+
+/** `GET` and `PUT /v1/me/view`. */
+data class ViewAnswer(val rev: Int, val view: FleetView) {
+    companion object {
+        fun fromJson(json: JsonElement): ViewAnswer {
+            val o = json.asObject()
+            return ViewAnswer(rev = o.required("rev") { it.asInt() }, view = o.required("view") { FleetView.fromJson(it) })
+        }
+    }
+}
+
+/** `GET /v1/me`: who this device acts as. */
+data class Me(val person: Person, val tenant: String, val device: ThisDevice) {
+    data class Person(val id: String, val handle: String) {
+        companion object {
+            fun fromJson(json: JsonElement): Person {
+                val o = json.asObject()
+                return Person(id = o.required("id") { it.asString() }, handle = o.required("handle") { it.asString() })
+            }
+        }
+    }
+
+    data class ThisDevice(val id: String, val label: String? = null) {
+        companion object {
+            fun fromJson(json: JsonElement): ThisDevice {
+                val o = json.asObject()
+                return ThisDevice(id = o.required("id") { it.asString() }, label = o.optional("label") { it.asString() })
+            }
+        }
+    }
+
+    companion object {
+        fun fromJson(json: JsonElement): Me {
+            val o = json.asObject()
+            return Me(
+                person = o.required("person") { Person.fromJson(it) },
+                tenant = o.required("tenant") { it.asString() },
+                device = o.required("device") { ThisDevice.fromJson(it) },
+            )
+        }
+    }
+}
+
+/** One of the person's devices. */
+data class Device(
+    val id: String,
+    val label: String? = null,
+    /** Milliseconds since 1970. */
+    val createdAt: Long? = null,
+    val lastUsedAt: Long? = null,
+    /** Whether it's the one asking. */
+    val current: Boolean? = null,
+) {
+    companion object {
+        fun fromJson(json: JsonElement): Device {
+            val o = json.asObject()
+            return Device(
+                id = o.required("id") { it.asString() },
+                label = o.optional("label") { it.asString() },
+                createdAt = o.optional("createdAt") { it.asLong() },
+                lastUsedAt = o.optional("lastUsedAt") { it.asLong() },
+                current = o.optional("current") { it.asBoolean() },
+            )
+        }
+    }
+}
+
+/** What stopping a session did. */
+enum class Interrupted {
+    /** It reads idle now: whatever is waiting to be said can go. */
+    STOPPED,
+
+    /** Esc went in but it's still working, usually on a message that was queued in it. */
+    INTERRUPTED,
+}
+
+/** A refusal: its code as `{error}`, or a JSON-RPC error's `message`, and what its `data` says. */
+private class Refusal(val error: String?, val message: String?, val reason: String?, val inBox: List<String>?) {
+    companion object {
+        fun fromJson(json: JsonElement): Refusal {
+            val o = json.asObject()
+            val data = o.optional("data") { it.asObject() }
+            return Refusal(
+                error = o.optional("error") { it.asString() },
+                message = o.optional("message") { it.asString() },
+                reason = data?.optional("reason") { it.asString() },
+                inBox = data?.optional("inBox") { list -> list.asList { held -> held.asObject().required("messageId") { it.asString() } } },
+            )
+        }
+    }
+}
+
+private class Unqueued(val done: String?, val text: String?, val others: List<String>?, val with: List<String>?) {
+    companion object {
+        fun fromJson(json: JsonElement): Unqueued {
+            val o = json.asObject()
+            return Unqueued(
+                done = o.optional("done") { it.asString() },
+                text = o.optional("text") { it.asString() },
+                others = o.optional("others") { list -> list.asList { other -> other.asObject().required("text") { it.asString() } } },
+                with = o.optional("with") { list -> list.asList { it.asString() } },
+            )
+        }
+    }
+}
+
+/** An agent a session started, with a conversation of its own. */
+@Serializable(with = Subagent.Serializer::class)
+data class Subagent(
+    val agentId: String,
+    /** What it was asked to do, in a few words. */
+    val description: String? = null,
+    val kind: String? = null,
+    val startedAt: String? = null,
+    val updatedAt: String? = null,
+    val finished: Boolean? = null,
+) {
+    val id: String get() = agentId
+
+    /**
+     * Still at work: not finished, and its conversation grew in the last ten minutes (one that stopped growing was
+     * most likely stopped).
+     */
+    fun running(now: Instant): Boolean {
+        if (finished == true) return false
+        val updated = parseTime(updatedAt) ?: return false
+        return now - updated < 600.seconds
+    }
+
+    /** The name to show: what it was asked, else its kind, else the start of its ID. */
+    val name: String get() = description ?: kind ?: agentId.prefixCharacters(8)
+
+    fun toJson(): JsonElement = jsonObjectOf(
+        "agentId" to agentId.json, "description" to description.json, "kind" to kind.json, "startedAt" to startedAt.json,
+        "updatedAt" to updatedAt.json, "finished" to finished.json,
+    )
+
+    companion object {
+        fun fromJson(json: JsonElement): Subagent {
+            val o = json.asObject()
+            return Subagent(
+                agentId = o.required("agentId") { it.asString() },
+                description = o.optional("description") { it.asString() },
+                kind = o.optional("kind") { it.asString() },
+                startedAt = o.optional("startedAt") { it.asString() },
+                updatedAt = o.optional("updatedAt") { it.asString() },
+                finished = o.optional("finished") { it.asBoolean() },
+            )
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<Subagent>("ai.fleetlayer.mobile.core.Subagent", { Subagent.fromJson(it) }, { it.toJson() })
+}
+
+/** Running ones first, then the newest. */
+fun subagentOrder(list: List<Subagent>, now: Instant): List<Subagent> =
+    list.withIndex().sortedWith { a, b ->
+        val ra = a.value.running(now)
+        val rb = b.value.running(now)
+        if (ra != rb) return@sortedWith if (ra) -1 else 1
+        val sa = a.value.startedAt ?: ""
+        val sb = b.value.startedAt ?: ""
+        if (sa != sb) compareCodePoints(sb, sa) else a.index.compareTo(b.index)
+    }.map { it.value }
