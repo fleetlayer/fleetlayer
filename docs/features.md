@@ -28,6 +28,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 
 - [The dashboard: machines, sessions, events and approvals, live](dashboard.md)
 - [A page for each session on the dashboard: its conversation, read as you, and its handoffs](dashboard.md#the-pages)
+- [A Managers page: which session managers (herdr, Rex, tmux) run on which machines, their versions and health, and the sessions each holds](dashboard.md#the-pages)
 - [A Capacity page: CPU, memory, pressure and disk on every machine and inside its VMs and containers](plugins/capacity.md)
 - [A Usage page: each Claude account's 5-hour, weekly and per-model use with its reset times, other harnesses' usage, and the month's spend](dashboard.md#the-pages)
 - [Every machine on your phone, through one herdr relay](guides/phone.md)

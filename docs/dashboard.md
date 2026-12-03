@@ -14,7 +14,7 @@ look around, not the only way in. The same dashboard works with a control plane 
 ## The pages
 
 The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
-Sessions, Events, Access), the fleet (Machines, Capacity, Usage, Services, Graph, Readings) and its admin (People,
+Sessions, Managers, Events, Access), the fleet (Machines, Capacity, Usage, Services, Graph, Readings) and its admin (People,
 Teams, Rules).
 
 - **Overview**: four numbers (machines online, sessions, what's waiting on you, problems), a list of what needs you
@@ -52,10 +52,14 @@ Teams, Rules).
   https.
 - **Sessions**: every running session, grouped by whether it's waiting on you, working, idle or done, with who
   started it and its latest one-line summary, its usage tier and whether it's paused for usage
-  ([Pausing](usage.md#pausing-optional-sessions)); filter by node. Each session has a **page of its own**: its
+  ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. Each session has a **page of its own**: its
   summary, folder and session ID, the handoffs into and out of it, and its conversation a page at a time (what people
   and other sessions said, the agent's answers, each tool call as one line with its result and the agent's reasoning
   folded away), with Earlier and Newest to move through it.
+- **Managers**: each session manager in use (herdr, Rex, tmux, any plugin with the session-manager
+  role), the nodes that run it with its plugin's version and health on each (from the node's `node.status` reading),
+  and how many sessions it holds on each node, linking to those sessions. Sessions no manager holds (a plain terminal)
+  get their own list.
 - **Events**: the newest hundred events (webhooks, CI results, schedules) and which sessions each reached.
 - **Access**: requests waiting for a person's approval, with Approve and Deny, and the windowed roles (`docs/access-control.md`,
   "Windows"): which are open and until when, with Close now, and the recent windows; and the signed-in person's
@@ -206,7 +210,7 @@ figures from an earlier month, and marks a figure not read for twice its interva
   page for that request, which comes back to the dashboard to confirm; the control plane accepts it within five
   minutes, once, and only from that person. The login key's holder can't open windows from the dashboard.
 - When the access check can't be made (the control plane is down), the dashboard shows nothing rather than guessing.
-- The **Sessions** and **Events** pages, and every count of sessions, show a signed-in person only the sessions the
+- The **Sessions**, **Managers** and **Events** pages, and every count of sessions, show a signed-in person only the sessions the
   access policy lets them `read` and the events about them (the control plane answers `GET /v1/fleet` and
   `/v1/events` as them, with the delegate token): two people signed in at once each see their own. Events on other
   channels (alerts, CI, `access`) show to admins, and to anyone else only where a rule lets them `subscribe` to the

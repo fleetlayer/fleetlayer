@@ -245,6 +245,16 @@ impl Demo {
                 "Rolled the gateway update out to the VPS and checked every service answers.",
             ),
         ];
+        // Rex holds the laptop's design review and the studio's captions, tmux the VPS's deploy; the laptop's notes are in a
+        // plain terminal.
+        for x in sessions.iter_mut() {
+            match x["sessionId"].as_str() {
+                Some("b2d9" | "0c5a") => x["manager"] = json!("rex"),
+                Some("e8f1") => x["manager"] = Value::Null,
+                Some("f4e2") => x["manager"] = json!("tmux"),
+                _ => {}
+            }
+        }
         // Optional work: a second docs worker that pauses first when usage runs low, and one paused now.
         for x in sessions.iter_mut() {
             match x["sessionId"].as_str() {
@@ -415,6 +425,11 @@ impl Demo {
                 "healthy": problem.is_empty(), "problem": if problem.is_empty() { Value::Null } else { json!(problem.join("; ")) },
                 "version": "0.4.0", "os": os, "plugins": plugins}})
         };
+        // A node that hasn't upgraded a plugin yet.
+        let older = |mut p: Value, v: &str| {
+            p["version"] = json!(v);
+            p
+        };
         let sm = &["session_manager"][..];
         let h = &["harness"][..];
         // Capacity, usage and queues, each its own json! (one macro this long would pass its recursion limit).
@@ -518,18 +533,19 @@ impl Demo {
                 "forecast": {"disks": [{"mount": "/", "daysToFull": 6.4}], "weekPeakMemPct": 41.0, "samples": 168}}}),
         ];
         let mut readings = json!({"readings": [
-            status("laptop", "macos", vec![plugin("herdr", "running", None, &[], sm), plugin("claude-code", "running", None, &[], h),
+            status("laptop", "macos", vec![plugin("herdr", "running", None, &[], sm), plugin("rex", "running", None, &[], sm),
+                plugin("claude-code", "running", None, &[], h),
                 plugin("shared-folders", "running", None, &[], &[]),
                 plugin("cookies", "running", Some("The x.com cookies have expired: sign in to x.com again in Chrome"), &[], &[])]),
-            status("studio", "macos", vec![plugin("herdr", "running", None, &[], sm), plugin("claude-code", "running", None, &[], h)]),
+            status("studio", "macos", vec![plugin("rex", "running", None, &[], sm), plugin("claude-code", "running", None, &[], h)]),
             status("workers", "linux", vec![plugin("herdr", "running", None, &[], sm), plugin("claude-code", "running", None, &[], h),
                 plugin("summaries", "running", None, &[], &["observer"]), plugin("scheduler", "running", None, &[], &["event_source"]),
                 plugin("pages", "running", None, &["pages"], &[]), plugin("1password", "running", None, &[], &["sync_target"])]),
             status("reviewer", "linux", vec![plugin("herdr", "running", None, &[], sm), plugin("claude-code", "running", None, &[], h),
                 plugin("egress", "running", None, &[], &[])]),
-            status("build", "linux", vec![plugin("herdr", "running", None, &[], sm), plugin("codex", "running", None, &[], h),
+            status("build", "linux", vec![older(plugin("herdr", "running", None, &[], sm), "0.3.8"), plugin("codex", "running", None, &[], h),
                 plugin("file-sync", "running", None, &[], &["sync_target"])]),
-            status("edge", "linux", vec![plugin("signin", "running", None, &["signin"], &[]),
+            status("edge", "linux", vec![plugin("tmux", "running", None, &[], sm), plugin("signin", "running", None, &["signin"], &[]),
                 plugin("claude-auth-manager", "running", None, &["hub"], &[]), plugin("dashboard", "running", None, &["dashboard"], &[])]),
             // The web services: each gateway's routes (plugins' and listed ones), and the sign-in service's clients.
             {"kind": "gateway.services", "key": "edge", "node": "edge", "at": iso(now - 40_000), "data": {
@@ -724,7 +740,7 @@ mod tests {
             let c = crate::views::Ctx { can_act: true, csrf: "tok", now: at, stepup: &|_: &str| None, here: "/" };
             [
                 crate::views::overview(&s, &c),
-                crate::views::sessions(&s, &c, None),
+                crate::views::sessions(&s, &c, None, None),
                 crate::views::machines(&s, &c),
                 crate::views::events(&s, &c),
                 crate::views::access(&s, &c),
@@ -745,7 +761,7 @@ mod tests {
         let s = super::Demo::new().snapshot();
         let c =
             crate::views::Ctx { can_act: true, csrf: "t", now: super::now_ms(), stepup: &|_: &str| None, here: "/" };
-        let o = crate::views::sessions(&s, &c, None);
+        let o = crate::views::sessions(&s, &c, None, None);
         assert!(
             o.contains(
                 r#"title="Claude usage is low: 13% of the week left across 3 accounts">paused for usage, tier 1</span>"#
@@ -764,7 +780,7 @@ mod tests {
         let o = crate::views::overview(&s, &c);
         assert!(o.contains(">Shared with you <span") && o.contains("shared by dana"), "{o}");
         assert!(o.contains(r#"href="/sessions/dana-mac/6d2b""#), "{o}");
-        assert!(crate::views::sessions(&s, &c, None).contains("shared by dana"));
+        assert!(crate::views::sessions(&s, &c, None, None).contains("shared by dana"));
         assert!(!crate::views::machines(&s, &c).contains("dana-mac"), "not a machine");
     }
 

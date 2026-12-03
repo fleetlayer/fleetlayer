@@ -29,6 +29,7 @@ mod control;
 mod demo;
 mod graph;
 mod icons;
+mod managers;
 mod model;
 mod services;
 mod share;

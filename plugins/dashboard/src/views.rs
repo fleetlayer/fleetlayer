@@ -822,25 +822,64 @@ pub fn search_results(q: &str, answer: Result<&serde_json::Value, &str>, csrf: &
     o
 }
 
-pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>) -> String {
+/// Whether a session is held by `manager` (`none`: by no manager, a plain terminal).
+fn held_by(x: &Session, manager: &str) -> bool {
+    match x.manager.as_deref().filter(|m| !m.is_empty()) {
+        Some(m) => m == manager,
+        None => manager == "none",
+    }
+}
+
+pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>, manager: Option<&str>) -> String {
     let mut o = errors(s);
-    let live: Vec<&Session> = s.live_sessions().filter(|x| node.is_none_or(|n| x.node == n)).collect();
+    let live: Vec<&Session> = s
+        .live_sessions()
+        .filter(|x| node.is_none_or(|n| x.node == n) && manager.is_none_or(|m| held_by(x, m)))
+        .collect();
     let where_ = node.map(|n| format!(" on {n}")).unwrap_or_else(|| " across the fleet".into());
+    let in_ = match manager {
+        Some("none") => " in a plain terminal".to_string(),
+        Some("rex") => " in Rex".to_string(),
+        Some(m) => format!(" in {m}"),
+        None => String::new(),
+    };
     o.push_str(&page_head(
         "Sessions",
-        &esc(&format!("{} running{where_}.", plural(live.len(), "session", "sessions"))),
+        &esc(&format!("{} running{in_}{where_}.", plural(live.len(), "session", "sessions"))),
     ));
     o.push_str(&search_form(c.csrf, ""));
+    // The node filter keeps the manager filter, and the manager filter is one chip to take off.
+    let m_q = manager.map(|m| format!("manager={}&", enc(m))).unwrap_or_default();
     o.push_str(r#"<nav class="filters" aria-label="Filter by node">"#);
-    let _ = write!(o, r#"<a href="/sessions"{}>All</a>"#, if node.is_none() { r#" aria-current="page""# } else { "" });
+    if let Some(m) = manager {
+        let all_managers = node.map(|n| format!("/sessions?node={}", enc(n))).unwrap_or_else(|| "/sessions".into());
+        let _ = write!(
+            o,
+            r#"<a href="{}" class="filter-on" title="Show every manager's sessions">{} {}</a>"#,
+            esc(&all_managers),
+            esc(match m {
+                "none" => "No manager",
+                "rex" => "Rex",
+                m => m,
+            }),
+            icon("x")
+        );
+    }
+    let _ = write!(
+        o,
+        r#"<a href="/sessions{}"{}>All</a>"#,
+        esc(&manager.map(|m| format!("?manager={}", enc(m))).unwrap_or_default()),
+        if node.is_none() { r#" aria-current="page""# } else { "" }
+    );
     for n in &s.nodes {
-        let count = s.sessions_on(&n.name).len();
+        let count = s.sessions_on(&n.name).iter().filter(|x| manager.is_none_or(|m| held_by(x, m))).count();
         if count == 0 {
             continue;
         }
         let _ = write!(
             o,
-            r#"<a href="/sessions?node={}"{}>{} <span class="count">{count}</span></a>"#,
+            r#"<a href="/sessions?{}node={}"{}>{} <span class="count">{count}</span></a>"#,
+            esc(&m_q),
             esc(&enc(&n.name)),
             if node == Some(n.name.as_str()) { r#" aria-current="page""# } else { "" },
             esc(&n.name)
@@ -1442,8 +1481,8 @@ mod tests {
         assert!(o.contains("old-mini") && o.contains("is offline"));
         for page in [
             machines(&s, &c),
-            sessions(&s, &c, None),
-            sessions(&s, &c, Some("build")),
+            sessions(&s, &c, None, None),
+            sessions(&s, &c, Some("build"), None),
             events(&s, &c),
             access(&s, &c),
             readings(&s, &c),
@@ -1456,7 +1495,21 @@ mod tests {
         let mut evil = s.clone();
         evil.sessions[0].meta.tab = Some("<img src=x onerror=alert(1)>".into());
         assert!(!overview(&evil, &c).contains("<img src=x"));
-        assert!(!sessions(&evil, &c, None).contains("<img src=x"));
+        assert!(!sessions(&evil, &c, None, None).contains("<img src=x"));
+    }
+
+    #[test]
+    fn the_sessions_page_filters_by_manager() {
+        let s = crate::demo::Demo::new().snapshot();
+        let c = ctx();
+        let rex = sessions(&s, &c, None, Some("rex"));
+        assert!(rex.contains("2 sessions running in Rex across the fleet."), "{rex}");
+        assert!(rex.contains("design-review@laptop") && !rex.contains("api-refactor@workers"), "{rex}");
+        assert!(rex.contains(r#"href="/sessions?manager=rex&amp;node=studio""#), "the node filter keeps it: {rex}");
+        assert!(rex.contains(r#"<a href="/sessions" class="filter-on""#), "one chip takes it off: {rex}");
+        let plain = sessions(&s, &c, Some("laptop"), Some("none"));
+        assert!(plain.contains("1 session running in a plain terminal on laptop.") && plain.contains("notes@laptop"));
+        assert!(plain.contains(r#"<a href="/sessions?node=laptop" class="filter-on""#), "{plain}");
     }
 
     #[test]
@@ -1486,7 +1539,7 @@ mod tests {
         let s = Snapshot::default();
         let c = ctx();
         assert!(overview(&s, &c).contains("No machines yet"));
-        assert!(sessions(&s, &c, None).contains("No sessions running"));
+        assert!(sessions(&s, &c, None, None).contains("No sessions running"));
         assert!(events(&s, &c).contains("No events yet"));
     }
 

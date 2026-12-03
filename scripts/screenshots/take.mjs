@@ -14,6 +14,7 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright")
 const pages = [
   ["overview", "/"],
   ["sessions", "/sessions"],
+  ["managers", "/managers"],
   ["session", "/sessions/workers/d1f0"],
   // The same page with its Share pane open (sc-9063).
   ["session-share", "/sessions/workers/d1f0?share=1"],

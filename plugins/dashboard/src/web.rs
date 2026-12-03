@@ -322,6 +322,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/links", post(link_add))
         .route("/_/links/{name}/remove", post(link_remove))
         .route("/sessions", get(page_sessions))
+        .route("/managers", get(page_managers))
         .route("/sessions/{node}/{session}", get(page_session))
         .route("/_/sessions/{node}/{session}/share", post(session_share))
         .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
@@ -426,6 +427,7 @@ enum Page {
     Usage,
     Services,
     Sessions,
+    Managers,
     Events,
     Access,
     Graph,
@@ -438,6 +440,7 @@ enum Page {
 const NAV: &[(Page, &str, &str)] = &[
     (Page::Overview, "/", "Overview"),
     (Page::Sessions, "/sessions", "Sessions"),
+    (Page::Managers, "/managers", "Managers"),
     (Page::Events, "/events", "Events"),
     (Page::Access, "/access", "Access"),
     (Page::Machines, "/machines", "Machines"),
@@ -458,6 +461,7 @@ const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
         &[
             (Page::Overview, "layout-dashboard"),
             (Page::Sessions, "list-details"),
+            (Page::Managers, "terminal-2"),
             (Page::Events, "webhook"),
             (Page::Access, "shield-check"),
         ],
@@ -487,6 +491,9 @@ struct PageQuery {
     /// The Usage page's spend, for one tag only (`agents`, `ci`, `production`...).
     #[serde(default)]
     tag: Option<String>,
+    /// The Sessions page, for one session manager only (`none`: the sessions no manager holds).
+    #[serde(default)]
+    manager: Option<String>,
 }
 
 fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> String {
@@ -621,6 +628,10 @@ async fn page_sessions(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Sessions).await
 }
 
+async fn page_managers(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Managers).await
+}
+
 async fn page_events(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Events).await
 }
@@ -653,10 +664,17 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     let path = NAV.iter().find(|(p, _, _)| *p == which).map(|(_, h, _)| *h).unwrap_or("/");
     let mut here = path.to_string();
     let mut refresh = format!("{path}?fragment=1");
+    // The Sessions page's filters, kept by the address it comes back to and by its live view.
+    let mut filters = vec![];
+    if let Some(m) = q.manager.as_deref().filter(|_| which == Page::Sessions) {
+        filters.push(format!("manager={}", form_urlencoded::byte_serialize(m.as_bytes()).collect::<String>()));
+    }
     if let Some(n) = &q.node {
-        let n: String = form_urlencoded::byte_serialize(n.as_bytes()).collect();
-        here = format!("{path}?node={n}");
-        refresh = format!("{path}?fragment=1&node={n}");
+        filters.push(format!("node={}", form_urlencoded::byte_serialize(n.as_bytes()).collect::<String>()));
+    }
+    if !filters.is_empty() {
+        here = format!("{path}?{}", filters.join("&"));
+        refresh = format!("{path}?fragment=1&{}", filters.join("&"));
     }
     // Spend moved from Capacity to Usage: an old link with a tag lands on the same list.
     if which == Page::Capacity
@@ -699,7 +717,8 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
             let mine = app.services_for(&v, snap.services()).await;
             crate::services::page(&snap, &mine, &crate::services::Ctx { can_manage: powers.act, csrf: &v.csrf })
         }
-        Page::Sessions => views::sessions(&snap, &c, q.node.as_deref()),
+        Page::Sessions => views::sessions(&snap, &c, q.node.as_deref(), q.manager.as_deref()),
+        Page::Managers => crate::managers::page(&snap, &c),
         Page::Events => views::events(&snap, &c),
         Page::Access => views::access(&snap, &c),
         Page::Graph => views::graph(&snap, &c),

@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The dashboard has a Managers page** (sc-9127). It lists each session manager in use across the
+  fleet (herdr, Rex, tmux), the nodes that run it with its version and health, and how many sessions it holds there,
+  each count a link to those sessions; sessions in a plain terminal get their own list. The Sessions page filters by
+  manager (`/sessions?manager=rex`, `manager=none` for no manager). Like every page, it shows a person only the nodes
+  and sessions they may read.
+
 - **The Matrix plugin's bundled SQLite is patched** (sc-9075): matrix-sdk 0.20, whose SQLite store takes
   libsqlite3-sys 0.39 (RUSTSEC-2026-0459, the bundled SQLite's CVE-2026-119375). The plugin keeps the bot's session
   and room state in that file. CI's `cargo audit` now checks the plugin with no exception.
@@ -50,6 +56,7 @@ Most releases need only the installer or a node's own update. These need more, o
 - **`fleetlayer up` finds Rex on a Mac.** Rex.app keeps its CLI inside the server bundle it installs and puts none on
   PATH, so `up` never added the Rex plugin there. It now falls back to that bundle's `rex` on macOS
   ([Rex plugin](plugins/rex.md#setup)).
+
 - **`acl test` in a real tenant decides a case about a node the tenant doesn't have by its rules, not by membership.**
   A case giving `owner:` for such a node enrolls it for the case and admits its agents, as `node add` does for a
   person's node; before, every such case was refused as "isn't a member", so an `expect: deny` case passed whatever
