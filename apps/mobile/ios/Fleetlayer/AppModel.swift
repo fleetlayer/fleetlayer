@@ -160,10 +160,23 @@ final class AppModel {
         enter(account, token: token)
     }
 
-    /// Signs out of the fleet being shown and forgets what the phone kept of it. Another fleet, if there is one,
-    /// is shown in its place.
-    func disconnect() {
-        guard let account = current else { return }
+    /// Signs out of a fleet (the one being shown when none is named) and forgets what the phone kept of it. When it
+    /// was the one shown, another fleet, if there is one, is shown in its place.
+    func disconnect(_ which: Account? = nil) {
+        guard let account = which ?? current else { return }
+        guard account == current else {
+            Keychain.set(nil, for: account.tokenName)
+            let scope = account.scope
+            for name in ["connection", "outbox", "sent", "say-tries", "drafts"] { Files.remove(name, scope: scope) }
+            Files.removeAll(prefix: "t-", scope: scope)
+            Outgoing.forget(scope: scope)
+            Approvals.forget(account)
+            accounts.removeAll { $0.id == account.id }
+            Files.save(accounts, "accounts")
+            // Its follower stops with the rest, and starts again for the fleets still here.
+            watchOthers()
+            return
+        }
         leave()
         Keychain.set(nil, for: account.tokenName)
         let scope = account.scope

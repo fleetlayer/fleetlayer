@@ -2939,13 +2939,13 @@ mod tests {
         let now = crate::db::now_ms();
         let read_h = |id: &str| signed(&read, &crate::approvers::read_bytes(&key, id, now), Some(now));
         assert!(get_approval(State(app.clone()), read_h("ap_tool"), path("ap_tool")).await.is_err(), "not active yet");
-        // Activation is bound to the key's own enrolment request. Sam's first key is active once matched, and cools
-        // off for ten minutes before it approves anything.
+        // Activation is bound to the key's own enrolment request. Sam's first key is active once matched, and approves
+        // at once.
         use crate::approvers::{Step, confirm};
         assert_eq!(confirm(db, DEFAULT_TENANT, &key, "ap_other", &sam, true, None).await.unwrap(), Step::Gone);
         assert!(matches!(
             confirm(db, DEFAULT_TENANT, &key, &e.request, &sam, true, None).await.unwrap(),
-            Step::Active { usable_at } if usable_at > crate::db::now_ms() + 9 * 60_000
+            Step::Active { usable_at } if usable_at <= crate::db::now_ms()
         ));
         // Reads: the read key, for that request, at about now.
         let Json(v) = get_approval(State(app.clone()), read_h("ap_tool"), path("ap_tool")).await.unwrap();
@@ -2976,8 +2976,15 @@ mod tests {
         }
         let v2 = crate::approvers::decision_bytes_v2(DEFAULT_TENANT, issuer.as_deref(), &r, true).unwrap();
         let h = signed(&sign, &v2, None);
+        // A key with a later start (one enrolled while first keys still cooled off) approves from then, not before.
+        sqlx::query("UPDATE approver_keys SET usable_at = ? WHERE id = ?")
+            .bind(crate::db::now_ms() + 60_000)
+            .bind(&key)
+            .execute(db)
+            .await
+            .unwrap();
         let err = post_approval(State(app.clone()), h.clone(), path("ap_tool"), body(true)).await.unwrap_err();
-        assert!(err.1.contains("less than ten minutes ago"), "cooling off: {}", err.1);
+        assert!(err.1.contains("doesn't approve yet"), "a later start: {}", err.1);
         sqlx::query("UPDATE approver_keys SET usable_at = 0 WHERE id = ?").bind(&key).execute(db).await.unwrap();
         let with_for = Json(ApprovalBody { approve: true, hold: Some("1h".into()) });
         assert!(post_approval(State(app.clone()), h.clone(), path("ap_tool"), with_for).await.is_err(), "no `for`");
@@ -3007,7 +3014,7 @@ mod tests {
             .unwrap();
         assert_eq!(confirm(db, DEFAULT_TENANT, &late.id, &late.request, &sam, true, None).await.unwrap(), Step::Gone);
         // A second key, while sam has an active one: the passkey and These match aren't enough on their own; sam's
-        // existing device signs yes too, and only then does it count (with no cool-off).
+        // existing device signs yes too, and only then does it count.
         let (sign2, read2) = (pair(), pair());
         let second = crate::approvers::enroll(
             &app,

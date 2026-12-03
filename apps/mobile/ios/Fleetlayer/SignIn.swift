@@ -29,7 +29,7 @@ enum SignIn {
         guard let base = url(address) else { throw Problem(text: "That isn't an address.") }
         let found: Discovery
         do {
-            let (data, _) = try await URLSession.shared.data(from: base.appending(path: ".well-known/openid-configuration"))
+            let (data, _) = try await patiently(URLRequest(url: base.appending(path: ".well-known/openid-configuration")))
             found = try JSONDecoder().decode(Discovery.self, from: data)
         } catch {
             throw Problem(text: "No sign-in service answered at that address.")
@@ -106,10 +106,24 @@ enum SignIn {
         guard let base = url(fleet) else { return nil }
         var request = URLRequest(url: base.appending(path: ".well-known/fleetlayer"))
         request.timeoutInterval = 15
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await patiently(request),
             (response as? HTTPURLResponse)?.statusCode == 200
         else { return nil }
         return (try? JSONDecoder().decode(Plane.self, from: data))?.signin
+    }
+
+    /// A request that waits while iOS asks the person whether the app may reach devices on their local network,
+    /// where a fleet at a home address is. Until they answer, every connection there fails at once as "not connected
+    /// to the internet"; once they allow it, the next try goes through.
+    static func patiently(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let end = ContinuousClock.now + .seconds(120)
+        while true {
+            do {
+                return try await URLSession.shared.data(for: request)
+            } catch let error as URLError where error.code == .notConnectedToInternet && ContinuousClock.now < end {
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     static func url(_ address: String) -> URL? {

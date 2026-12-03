@@ -25,8 +25,8 @@ never shown or signed: what the person reads is what they sign.
 
 Opened by hand, the app sets the Mac up: you type the fleet's address, sign in on the fleet's sign-in page (the Mac
 becomes a device of yours, with a token of its own), and the app makes its keys and hands over their public halves.
-The sign-in page then opens in your browser: confirm with your passkey, check that it shows the two fingerprints the
-app shows, and click **These match**. A key that isn't confirmed within 15 minutes lapses, and setting up starts over
+The sign-in page then opens in your browser: check that it shows the two fingerprints the app shows, and click **They
+match: confirm with passkey**. A key that isn't confirmed within 15 minutes lapses, and setting up starts over
 with new keys. Nothing else can enrol the Mac: no node, no terminal command, no other program running as you.
 
 The sign-in service needs a client for it: name `approve-mac`, `device: true`, redirect address

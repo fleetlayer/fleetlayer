@@ -207,7 +207,8 @@ public struct ApproverKey: Decodable, Equatable, Sendable, Identifiable {
     public var readFingerprint: String?
     public var createdAt: Int64?
     public var lastUsedAt: Int64?
-    /// A person's first key approves from then (milliseconds since 1970); it may refuse sooner.
+    /// When the key starts approving (milliseconds since 1970); it may refuse sooner. Keys approve as soon as they're
+    /// enrolled now: only a key enrolled while a person's first key still waited ten minutes has one ahead.
     public var usableAt: Int64?
 
     public var isActive: Bool { status == "active" }

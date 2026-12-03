@@ -183,7 +183,7 @@ struct SetupWindow: View {
                     Label("Approves for \(host)", systemImage: "checkmark.seal").font(.headline)
                 } else {
                     Label("Confirm this Mac", systemImage: "person.badge.key").font(.headline)
-                    Text("On the sign-in page, confirm with your passkey, then check it shows these two fingerprints and click These match.")
+                    Text("Check the sign-in page shows these two fingerprints, then click They match and confirm with your passkey.")
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
@@ -200,7 +200,7 @@ struct SetupWindow: View {
                 HStack {
                     Button(mac.active ? "Remove from this Mac" : "Cancel", role: .destructive) { Task { await model.remove() } }
                     Spacer()
-                    if !mac.active { Button("Open the sign-in page") { model.openPage() }.keyboardShortcut(.defaultAction) }
+                    if !mac.active { Button("Open the sign-in page") { Task { await model.openPage() } }.keyboardShortcut(.defaultAction) }
                 }
             } else {
                 Label("Approve with Touch ID", systemImage: "touchid").font(.headline)

@@ -35,6 +35,9 @@ targets:
         # No Dock icon: it's a prompt that comes and goes.
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer Approve
+        # macOS asks the person once before the app may reach their local network, where a fleet at a home address
+        # is; this is the reason it shows.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: To reach your fleet when it runs on your own network.
         # The Secure Enclave keys live in the app's own keychain access group, which needs this entitlement and so a
         # provisioning profile in the bundle.
         CODE_SIGN_ENTITLEMENTS: Approve/Approve.entitlements

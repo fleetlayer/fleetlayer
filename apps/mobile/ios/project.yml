@@ -46,6 +46,7 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSFaceIDUsageDescription: Unlock Fleetlayer, and approve what your agents ask for.
         INFOPLIST_KEY_NSCameraUsageDescription: Take a picture to send to a session.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: To reach your fleet when it runs on your own network.
         # Only the system's own encryption (HTTPS, and signatures made by the Secure Enclave).
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools

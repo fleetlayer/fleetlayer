@@ -90,10 +90,8 @@ your passkey, Touch ID and Face ID:
 1. Install the Fleetlayer Approve app (it ships with Fleetlayer's macOS release) in `/Applications`.
 2. Open it and click **Set up**. It signs in through your sign-in page, the same way the phone app does, and becomes
    a device of yours. Then it makes its keys and shows their two fingerprints. Your sign-in page opens on the
-   enrolment request:
-   - confirm it with your passkey;
-   - check the page shows the same two fingerprints as the app, then click **These match**.
-   Nothing else can enrol it: not an agent, not a terminal command, not the admin token.
+   enrolment request. Check the page shows the same two fingerprints as the app, then click **They match: confirm with
+   passkey**. Nothing else can enrol it: not an agent, not a terminal command, not the admin token.
 
    The sign-in service needs the app as a client, as it does the phone app ([An app on a person's own device](plugins/signin.md#an-app-on-a-persons-own-device)):
    ```yaml
@@ -122,9 +120,8 @@ window. `fleetlayer status` shows a problem when the app isn't installed or the 
 ### Setting it up on a phone
 
 In the Fleetlayer app, open Settings and tap **Set up** under "Approve from this phone". The app makes its keys and
-shows their fingerprints ("Approves" and "Reads"). Then it opens the sign-in page:
-- confirm with your passkey;
-- check the page shows the same two fingerprints, and tap **These match**.
+shows their fingerprints ("Approves" and "Reads"). Then it opens the sign-in page. Check the page shows the same two
+fingerprints, and tap **They match: confirm with passkey**.
 
 Until then, the Approvals tab says "Waiting for your passkey", and "Confirm with your passkey" opens the page again.
 The same screen lists your other approving devices, each with when it was last used; swipe one to remove it.
@@ -141,12 +138,12 @@ If the fingerprints on the page don't match your device, tap **They don't match*
 else asked to act as you.
 
 **Your first device, and every one after it.**
-- **The first device** you enrol is active once you've confirmed it, but approves nothing for ten minutes. It's listed
-  at once under "Approving devices" on the dashboard's Access page, and announced on the `access` channel. If you
-  didn't add it, Remove it there or from the phone.
+- **The first device** you enrol approves as soon as you've confirmed it: you enrol a device to use it. It's listed
+  at once under "Approving devices" on the dashboard's Access page, and announced on the `access` channel
+  (`access.approver`). If you didn't add it, Remove it there or from the phone.
 - **Every device after that** also needs a yes from one you already have. The enrolment request shows up on that
   device like any other request, and you approve it with Touch ID or Face ID there. It counts once both are done
-  (passkey with "These match", and the other device's yes), and then it approves at once.
+  (the passkey on the page with its fingerprints, and the other device's yes), and then it approves at once.
 
 ### Keys you no longer use
 
@@ -235,15 +232,17 @@ the same vector (`ApprovalTests`, `VectorTests`).
 
 Enrolling (`POST /v1/approver_keys` with the device's own token) files an `enroll` request on
 `approver:<handle>/<key ID>`. It's approved one way only:
-- the person's passkey on that request at the sign-in service's `/stepup?approval=<id>` page;
-- then "These match" on the page that follows (`/stepup/match`), which shows the key's name and fingerprints.
+- the person's passkey on that request at the sign-in service's `/stepup?tenant=<fleet ID>&approval=<id>` page, which
+  shows the key's name and fingerprints: its button is "They match: confirm with passkey", so the passkey is also the
+  person's word that they match. "They don't match" there refuses it without a passkey.
+- (A page opened from an older link, without the fingerprints, is followed by "These match" on `/stepup/match`.)
 
 `POST /v1/approvals/<id>` refuses to approve an enrolment, whatever the token, the admin token included. It may still
 refuse one. Until it's approved the key decides nothing, and a pending key lapses after 15 minutes. When the person already
 has an active key, the new one also needs that key's signed approval of the enrolment request (a signed
 `POST /v1/approvals/<id>`). The answer is `{vouched: true, waiting: "match"}` until the passkey half is done too. A
-person's first key has `usableAt` ten minutes after it's activated: until then it may refuse but not approve. Each
-newly active key is announced as an `access.approver` event. A read signed by a
+key approves from the moment it's activated (`usableAt`; a key enrolled before 3 December 2026, while a person's first
+key still waited ten minutes, may refuse before then but not approve). Each newly active key is announced as an `access.approver` event. A read signed by a
 key that isn't active answers `403`, saying whether the key "is pending", "is lapsed" or "is removed". A device token removes only its own person's keys.
 
 `/stepup` returns to `return=` only in three places:

@@ -174,7 +174,8 @@ Footguns:
   main-actor classes itself.
 - **Enrolling a key through a node, or a command, lets any program running as the person enrol a key of its own.**
   Each device enrols itself with its own device token (the Mac app signs in as the phone does). The key counts only
-  after the person's passkey and a "These match" on the sign-in page, which shows the fingerprints the device shows.
+  after the person's passkey on the sign-in page that shows the fingerprints the device shows ("They match: confirm
+  with passkey").
 - **Keep the Mac app's token and addresses in one keychain item in its own access group, not a file.** Another program
   could rewrite a file to send the token to a server of its own.
 - **SwiftUI's `webAuthenticationSession` has no window to present from in an app that builds its window with AppKit**

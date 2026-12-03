@@ -94,24 +94,48 @@ enum Pairing {
     }
 
     /// Where the fleet's sign-in service is, as its control plane says.
-    static func service(of fleet: URL) async -> URL? {
+    static func service(of fleet: URL) async throws(Problem) -> URL {
         struct Plane: Decodable {
             let signin: String?
         }
         var request = URLRequest(url: fleet.appending(path: ".well-known/fleetlayer"))
         request.timeoutInterval = 15
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-            (response as? HTTPURLResponse)?.statusCode == 200,
-            let signin = (try? JSONDecoder().decode(Plane.self, from: data))?.signin
-        else { return nil }
-        return url(signin)
+        let answer: (Data, URLResponse)
+        do {
+            answer = try await patiently(request)
+        } catch let error as URLError where error.code == .notConnectedToInternet {
+            throw Problem(text: offline)
+        } catch {
+            throw Problem(text: "No fleet answered at that address.")
+        }
+        guard (answer.1 as? HTTPURLResponse)?.statusCode == 200,
+            let signin = (try? JSONDecoder().decode(Plane.self, from: answer.0))?.signin, let service = url(signin)
+        else { throw Problem(text: "No fleet answered at that address.") }
+        return service
+    }
+
+    static let offline =
+        "Can't reach your network. If this Mac is online, allow Fleetlayer Approve in System Settings › Privacy & Security › Local Network."
+
+    /// A request that waits while macOS asks the person whether this app may reach devices on their local network,
+    /// where a fleet at a home address is. Until they answer, and after they refuse, every connection there fails at
+    /// once as "not connected to the internet"; once they allow it, the next try goes through.
+    static func patiently(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let end = ContinuousClock.now + .seconds(120)
+        while true {
+            do {
+                return try await URLSession.shared.data(for: request)
+            } catch let error as URLError where error.code == .notConnectedToInternet && ContinuousClock.now < end {
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     /// The device token, or nil when the person closed the sign-in window.
     static func signIn(at base: URL) async throws(Problem) -> String? {
         let found: Discovery
         do {
-            let (data, _) = try await URLSession.shared.data(from: base.appending(path: ".well-known/openid-configuration"))
+            let (data, _) = try await patiently(URLRequest(url: base.appending(path: ".well-known/openid-configuration")))
             found = try JSONDecoder().decode(Discovery.self, from: data)
         } catch {
             throw Problem(text: "The fleet's sign-in service didn't answer.")
@@ -198,7 +222,9 @@ enum Pairing {
     static func run(_ url: URL, scheme: String) async throws -> URL {
         let anchor = WebSignIn()
         return try await withCheckedThrowingContinuation { waiting in
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { back, error in
+            // The answer comes on one of the system's own threads: a closure of this main-actor class would crash
+            // there on Swift's isolation check, so this one belongs to no actor.
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { @Sendable back, error in
                 // Kept until the answer comes.
                 _ = anchor
                 if let back { waiting.resume(returning: back) } else { waiting.resume(throwing: error ?? CancellationError()) }
@@ -244,7 +270,7 @@ enum Pairing {
                 mac = paired
             } else {
                 guard let fleet = Pairing.url(address) else { throw Pairing.Problem(text: "That isn't an address.") }
-                guard let service = await Pairing.service(of: fleet) else { throw Pairing.Problem(text: "No fleet answered at that address.") }
+                let service = try await Pairing.service(of: fleet)
                 guard let token = try await Pairing.signIn(at: service) else { return }
                 mac = Paired(server: fleet.absoluteString, signin: service.absoluteString, token: token)
                 try mac.save()
@@ -262,7 +288,7 @@ enum Pairing {
             mac.readFingerprint = ApproverBytes.fingerprint(of: made.read, sha256: sha256)
             try mac.save()
             paired = mac
-            openPage()
+            await openPage()
         } catch let found as Pairing.Problem {
             problem = found.text
         } catch APIError.notFound {
@@ -276,12 +302,19 @@ enum Pairing {
         }
     }
 
-    /// The sign-in page for the waiting key, in the person's own browser, where their passkey is.
-    func openPage() {
+    /// The sign-in page for the waiting key, in the person's own browser, where their passkey is. It names the fleet
+    /// (`tenant`) as well as the request: the page shows nothing without both.
+    func openPage() async {
         guard let paired, let request = paired.request, let base = Pairing.url(paired.signin),
             var page = URLComponents(url: base.appending(path: "stepup"), resolvingAgainstBaseURL: false)
         else { return }
-        page.queryItems = [URLQueryItem(name: "approval", value: request)]
+        var fleet = paired.fleet
+        if fleet == nil, let client = client(paired) { fleet = try? await client.approverFleet() }
+        guard let tenant = fleet?.id else {
+            problem = "Your fleet didn't say which fleet this is. Try again."
+            return
+        }
+        page.queryItems = [URLQueryItem(name: "tenant", value: tenant), URLQueryItem(name: "approval", value: request)]
         if let url = page.url { NSWorkspace.shared.open(url) }
     }
 

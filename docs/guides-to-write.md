@@ -189,6 +189,18 @@ managers, machines that sleep.
   Apple's dialling a LAN address gets "No route to host (os error 65)" until Local Network access is allowed. The
   node retries with backoff, so it usually links once the person allows the prompt. If a fresh install keeps failing
   that way, check System Settings > Privacy & Security > Local Network. Seen installing the first Mac node, 26 Nov 2026.
+- **An app's first request to a fleet on the local network fails while macOS or iOS asks about it.** The first
+  connection to a LAN address puts up "would like to find and connect to devices on your local network", and every
+  request fails at once with `NSURLErrorNotConnectedToInternet` (-1009) until the person answers; after Allow, the
+  next one goes through. So the person saw "No fleet answered at that address" the moment they clicked Set up, with
+  the prompt on top. The Mac's Fleetlayer Approve and the iPhone app now retry a -1009 every second for up to two
+  minutes on their sign-in requests (`patiently` in `Pairing.swift` and `SignIn.swift`), and say why they ask
+  (`NSLocalNetworkUsageDescription`). Seen 3 Dec 2026.
+- **A Swift 6 app whose default actor is MainActor crashes when a system callback arrives on another thread.**
+  `ASWebAuthenticationSession`'s completion handler, written inside a `@MainActor` class, is inferred to be
+  main-actor, and runs on an XPC queue: Swift's isolation check aborts the app ("Block was expected to execute on
+  queue com.apple.main-thread") the moment sign-in comes back. Mark such closures `@Sendable` so they belong to no
+  actor. Fleetlayer Approve crashed that way on its first real sign-in, 3 Dec 2026.
   Written: `docs/guides/node-services.md`.
 - **macOS asks for the same permission again after every upgrade, and signing alone doesn't stop it.** For a
   command-line binary (no app bundle), macOS stores a privacy answer (Files and Folders, Local Network) under the

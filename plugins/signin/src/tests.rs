@@ -233,7 +233,10 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                         return (StatusCode::FORBIDDEN, "person:a isn't an admin of acme".to_string());
                     }
                     s.lock().unwrap().events.push(format!("stepup_call {} {} {}", b["tenant"], b["person"], b["approval"]));
-                    (StatusCode::OK, json!({"approval": b["approval"], "person": "person:a", "expiresAt": 1}).to_string())
+                    // An enrolment of the person's own key: the control plane says it still needs "they match".
+                    let confirm = b["approval"].as_str().is_some_and(|a| a.starts_with("ap_enrol")).then_some("enrol");
+                    (StatusCode::OK, json!({"approval": b["approval"], "person": "person:a", "expiresAt": 1,
+                        "confirm": confirm}).to_string())
                 }
             }),
         )
@@ -1874,6 +1877,60 @@ async fn the_match_page_pins_the_key_it_showed() {
     let ticket = r.text.split("\"ticket\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
     let r = post(ticket, "ap_enrol_again").await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
+}
+
+/// An enrolment's step-up page shows the device's fingerprints, worked out here from its keys, and its one passkey
+/// button is the person's "they match": the device is enrolled and the key the page showed is pinned, with no second
+/// page. "They don't match" needs no passkey, and can't be turned into a yes.
+#[tokio::test]
+async fn an_enrolment_is_one_passkey_on_the_page_that_shows_its_fingerprints() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path(), &control);
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    Arc::get_mut(&mut a).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
+    let mut key = SoftPasskey::new(true);
+    let cookie = register(&a, &mut key).await;
+    let print = |k: &str| {
+        fleetlayer_secrets::workload::approver_fingerprint(
+            &base64::engine::general_purpose::STANDARD.decode(k).unwrap(),
+        )
+    };
+    let r = call(&a, "GET", "/stepup?tenant=acme&approval=ap_enrol", Some(&cookie), None, "").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(r.text.contains(&print(ENROL_KEYS[0].0)) && r.text.contains(&print(ENROL_KEYS[0].1)), "{}", r.text);
+    assert!(!r.text.contains("made up"), "never the control plane's fingerprints: {}", r.text);
+    assert!(r.text.contains("They match: confirm with passkey") && r.text.contains("They don't match"), "{}", r.text);
+
+    // "They don't match" from this page: a no, never a yes.
+    let ticket = r.text.split("\"ticket\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
+    let post = |matches: bool| {
+        let (a, cookie, ticket) = (a.clone(), cookie.clone(), ticket.clone());
+        async move {
+            let body = json!({"tenant": "acme", "approval": "ap_enrol", "matches": matches, "ticket": ticket});
+            call(&a, "POST", "/stepup/match", Some(&cookie), Some(Body::from(body.to_string())), "application/json")
+                .await
+        }
+    };
+    assert_eq!(post(true).await.status, StatusCode::BAD_REQUEST, "a yes needs the passkey");
+
+    // The passkey: enrolled at once, the key pinned, and back to the app.
+    let r = step_up(&a, &cookie, &mut key, "ap_enrol", "ai.fleetlayer.mobile:/stepup").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.body["redirect"], "ai.fleetlayer.mobile:/stepup", "no second page");
+    let w = a.workload.as_ref().unwrap();
+    assert!(w.can_pin_approver("apk_9", "t_acme", ENROL_KEYS[0].0).await.is_ok());
+    assert!(w.can_pin_approver("apk_9", "t_acme", ENROL_KEYS[1].0).await.is_err(), "pinned to the key shown");
+    // Without a return, the sign-in service's own "enrolled" page.
+    let r = step_up(&a, &cookie, &mut key, "ap_enrol", "").await;
+    assert_eq!(r.body["redirect"], "/stepup/enrolled", "{}", r.text);
+
+    // The same key ID with another key: refused before the control plane hears of it.
+    let r = step_up(&a, &cookie, &mut key, "ap_enrol_again", "").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
+    let events = seen.lock().unwrap().events.clone();
+    assert!(!events.iter().any(|e| e.contains("ap_enrol_again")), "{events:?}");
 }
 
 #[test]

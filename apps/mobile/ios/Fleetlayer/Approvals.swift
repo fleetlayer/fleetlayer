@@ -161,12 +161,19 @@ struct Enrolment: Codable, Equatable {
         follow()
     }
 
-    /// The sign-in service's page where the person's passkey makes the key count.
+    /// The sign-in service's page where the person's passkey makes the key count. It names the fleet (`tenant`) as
+    /// well as the request: the page shows nothing without both.
     func passkeyPage() async -> URL? {
         guard let enrolment, Approval.isID(enrolment.request), let service = await SignIn.service(of: fleet.absoluteString),
             let base = SignIn.url(service), var page = URLComponents(url: base.appending(path: "stepup"), resolvingAgainstBaseURL: false)
         else { return nil }
-        page.queryItems = [URLQueryItem(name: "approval", value: enrolment.request), URLQueryItem(name: "return", value: "ai.fleetlayer.mobile:/stepup")]
+        var paired = enrolment.fleet
+        if paired == nil { paired = try? await client.approverFleet() }
+        guard let tenant = paired?.id else { return nil }
+        page.queryItems = [
+            URLQueryItem(name: "tenant", value: tenant), URLQueryItem(name: "approval", value: enrolment.request),
+            URLQueryItem(name: "return", value: "ai.fleetlayer.mobile:/stepup"),
+        ]
         return page.url
     }
 
@@ -335,21 +342,27 @@ struct ApproverSettings: View {
     var body: some View {
         Form {
             if let enrolment = model.approvals?.enrolment {
+                // What to do comes first, above the fingerprints it talks about.
                 Section {
-                    LabeledContent("Approves", value: enrolment.signFingerprint)
-                    LabeledContent("Reads", value: enrolment.readFingerprint)
-                } footer: {
-                    if !enrolment.active {
-                        if confirmed, model.approvals?.hasAnother == true {
-                            Text("Now approve it on a device that already approves.")
-                        } else {
-                            Text("On the sign-in page, confirm with your passkey, then check it shows these two fingerprints and tap These match.")
-                        }
-                    } else if let from = model.approvals?.listed?.approvesFrom(now: DisplayClock.now) {
-                        Text("Approves from \(from.formatted(date: .omitted, time: .shortened)). It can refuse now.")
+                    Group {
+                        LabeledContent("Approves", value: enrolment.signFingerprint)
+                        LabeledContent("Reads", value: enrolment.readFingerprint)
                     }
+                    .monospaced()
+                } header: {
+                    Group {
+                        if !enrolment.active {
+                            if confirmed, model.approvals?.hasAnother == true {
+                                Text("Now approve it on a device that already approves.")
+                            } else {
+                                Text("Check the sign-in page shows these two fingerprints, then tap They match and confirm with your passkey.")
+                            }
+                        } else if let from = model.approvals?.listed?.approvesFrom(now: DisplayClock.now) {
+                            Text("Approves from \(from.formatted(date: .omitted, time: .shortened)). It can refuse now.")
+                        }
+                    }
+                    .textCase(nil)
                 }
-                .monospaced()
                 if !enrolment.active {
                     Section {
                         Button("Open the sign-in page") { Task { await confirm() } }

@@ -64,6 +64,10 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(account == model.current ? .isSelected : [])
+                            // Not on a full swipe: it forgets what's typed and unsent for that fleet.
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button("Disconnect", role: .destructive) { model.disconnect(account) }
+                            }
                         }
                     }
                     Button("Add a fleet") { adding = true }

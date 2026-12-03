@@ -30,6 +30,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Enrolling an approving device is one passkey, and the device approves at once.** The sign-in page shows the
+  device's two fingerprints with one button, "They match: confirm with passkey"; the separate "These match" page
+  after the passkey is gone, and "They don't match" sits beside it, needing no passkey. A person's first device no
+  longer waits ten minutes before it approves: it's announced on the `access` channel (`access.approver`) at once.
+  The Mac's Fleetlayer Approve no longer crashes when its sign-in comes back, and both apps open the step-up page with
+  the fleet's ID (`tenant`), which it needs, and wait for the system's local network prompt instead of failing at
+  once. The iPhone app's Settings › Fleets disconnects a fleet with a swipe.
 - **`scripts/on-dev`: `slice=<unit>` and `cpus=<list|all>` on a `.dev-host` line**: a build's scope inside the host's
   build slice, and its cores (0-7 as before by default; `all` pins none), so a host with two slots uses all its cores.
 - **The control plane's memory no longer grows when status events fall behind** (3 Dec 2026: killed at its 256 MiB

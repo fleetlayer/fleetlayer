@@ -31,9 +31,6 @@ pub const PREFIX: &str = "apk_";
 const MAX_KEYS: i64 = 10;
 /// How long a key may wait for its person to approve it.
 pub const PENDING_MS: i64 = 15 * 60_000;
-/// How long a person's first key waits after it's activated before it decides anything: time to remove one an agent
-/// slipped past them (their phone and the dashboard are told at once).
-pub const COOL_OFF_MS: i64 = 10 * 60_000;
 /// How far a read's clock may be from ours.
 const READ_SKEW_MS: i64 = 5 * 60_000;
 
@@ -305,7 +302,9 @@ pub fn enrols(verb: &str, target: &str) -> Option<(String, String)> {
 }
 
 /// Tell the person's devices and the dashboard that a key became active (`access.approver`), so one they didn't add
-/// can be removed while it cools off.
+/// can be removed. It approves at once: a person enrols a device to use it (Nathan, 3 Dec 2026: "if i enroll my
+/// device, of course i'm going to need to use it to approve a deploy immediately"), so this event, and the email a
+/// mail component sends from it, is what tells them about one they didn't add.
 pub async fn announce_active(app: &App, tenant: &str, k: &Key, usable_at: i64) {
     let e = fleetlayer_protocol::ext::Event {
         channel: "access".into(),
@@ -314,13 +313,9 @@ pub async fn announce_active(app: &App, tenant: &str, k: &Key, usable_at: i64) {
         at: jiff::Timestamp::now(),
         dedupe_key: Some(format!("{}/active", k.id)),
         summary: format!(
-            "A new approver key, {:?} from {}, now decides requests as person:{}{}. Not yours? Remove it now \
+            "A new approver key, {:?} from {}, now decides requests as person:{}. Not yours? Remove it now \
              (DELETE /v1/approver_keys/{}, the phone's Settings or the dashboard's Access page).",
-            k.name,
-            k.node,
-            k.handle,
-            if usable_at > now_ms() { ", from ten minutes from now" } else { "" },
-            k.id
+            k.name, k.node, k.handle, k.id
         ),
         body: serde_json::json!({"id": k.id, "handle": k.handle, "name": k.name, "node": k.node, "usableAt": usable_at,
             "signFingerprint": fingerprint(&k.sign_key), "readFingerprint": fingerprint(&k.read_key)}),
@@ -354,8 +349,7 @@ pub enum Step {
 
 /// Record one half of key `id`'s enrolment (request `request`, person ID `person`): `matched` (the passkey and These
 /// match on the sign-in page) or `vouched_by` (an active key of the same person signed yes). A person's first key is
-/// active once matched, deciding nothing for [`COOL_OFF_MS`]; any later key needs both halves, and then decides at
-/// once.
+/// active once matched; any later key needs both halves. Either decides at once.
 pub async fn confirm(
     db: &Db,
     tenant: &str,
@@ -389,8 +383,7 @@ pub async fn confirm(
         .await?;
     let first = !has_active(db, tenant, &handle, id).await?;
     let usable_at = match (matched_at.is_some(), vouched.is_some(), first) {
-        (true, _, true) => now + COOL_OFF_MS,
-        (true, true, false) => now,
+        (true, _, true) | (true, true, false) => now,
         (false, _, _) => return Ok(Step::Waiting("match")),
         (true, false, false) => return Ok(Step::Waiting("vouch")),
     };
@@ -554,11 +547,9 @@ pub async fn check_decision(
 ) -> Result<(Key, String), String> {
     let key_id = header(headers, KEY_HEADER).ok_or("no approver key")?;
     let (k, pid) = active(app, tenant, key_id).await?;
-    // A first key's cool-off: it may refuse, but approves nothing yet.
+    // A key enrolled with a later start (keys from before the first key's cool-off was removed) approves from then.
     if approve && usable_at(&app.db, tenant, key_id).await?.is_some_and(|u| u > now_ms()) {
-        return Err(format!(
-            "approver key {key_id} was enrolled less than ten minutes ago: it approves from then on (refusing works now)"
-        ));
+        return Err(format!("approver key {key_id} doesn't approve yet (refusing works now)"));
     }
     // v2 binds the fleet (this tenant, this install's sign-in issuer); v1 is accepted until the apps that sign it are
     // gone (sc-8761's follow-up drops it).
