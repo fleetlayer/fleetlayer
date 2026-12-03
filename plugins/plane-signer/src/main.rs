@@ -32,8 +32,9 @@ use tokio::sync::Mutex;
 
 /// The most cards signed in an hour; past it the signer refuses and says so.
 const CARDS_PER_HOUR: usize = 30;
-/// The most join proofs signed in an hour.
+/// The most joins started in an hour (a `begin` or an `answer`), and the most answers.
 const JOINS_PER_HOUR: usize = 5;
+const ANSWERS_PER_HOUR: usize = 2;
 /// The most link proofs signed in an hour, for one peer and in all.
 const LINKS_PER_PEER_HOUR: usize = 12;
 const LINKS_PER_HOUR: usize = 60;
@@ -536,15 +537,19 @@ async fn join_step(
         RpcError::refused(e)
     };
     let peer = match &step {
-        Step::Begin { peer } | Step::Reveal { peer, .. } | Step::Finish { peer, .. } => peer.clone(),
+        Step::Begin { peer, .. } | Step::Reveal { peer, .. } | Step::Finish { peer, .. } => peer.clone(),
         Step::Answer { .. } => String::new(),
     };
     if matches!(step, Step::Begin { .. } | Step::Reveal { .. } | Step::Finish { .. }) {
         may_join(dir, &k.id, &peer, at).map_err(|e| refused(e.to_string(), &peer))?;
     }
-    if matches!(step, Step::Begin { .. } | Step::Answer { .. })
-        && !allow(dir, &[("join", JOINS_PER_HOUR)], at).map_err(|e| RpcError::internal(e.to_string()))?
-    {
+    note_unfinished(dir, joins, at).await;
+    let kinds: &[(&str, usize)] = match step {
+        Step::Begin { .. } => &[("join", JOINS_PER_HOUR)],
+        Step::Answer { .. } => &[("join", JOINS_PER_HOUR), ("answer", ANSWERS_PER_HOUR)],
+        _ => &[],
+    };
+    if !kinds.is_empty() && !allow(dir, kinds, at).map_err(|e| RpcError::internal(e.to_string()))? {
         log(dir, json!({"event": "refused", "kind": "join", "peer": peer, "why": "rate limit"}));
         return Err(RpcError::new(
             fleetlayer_protocol::rpc::code::BUSY,
@@ -560,6 +565,35 @@ async fn join_step(
         tracing::warn!(peer = %peer, "a join with a new plane: pending until a person confirms it here");
     }
     Ok(done.answer)
+}
+
+/// Count answered joins that expired unfinished: each is a guess at the codes someone could have made and dropped. The
+/// total goes in `unfinished.json` (`peers` shows it) and each one in the log.
+async fn note_unfinished(dir: &Path, joins: &Mutex<plane::join::Joins>, at: i64) {
+    let n = joins.lock().await.unfinished(at);
+    if n == 0 {
+        return;
+    }
+    log(dir, json!({"event": "unfinished", "kind": "join", "count": n}));
+    tracing::warn!(count = n, "answered joins expired without a finish");
+    let path = dir.join("unfinished.json");
+    let written = lock(dir).and_then(|_lock| {
+        let total = unfinished_total(dir) + n as u64;
+        write_private(&path, &serde_json::to_vec(&json!({"total": total, "last": at}))?, false)?;
+        Ok(())
+    });
+    if let Err(e) = written {
+        tracing::warn!("recording unfinished joins: {e}");
+    }
+}
+
+/// How many answered joins have expired unfinished on this signer, ever.
+fn unfinished_total(dir: &Path) -> u64 {
+    std::fs::read(dir.join("unfinished.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["total"].as_u64())
+        .unwrap_or(0)
 }
 
 /// Signatures of each kind in the last hour, kept on disk (`limits.json`) so a restart doesn't reset them.
@@ -748,7 +782,19 @@ async fn main() -> anyhow::Result<()> {
                     tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
                 )
                 .init();
-            fleetlayer_plugin::serve_stdio(Arc::new(SignerHandler(Arc::new(Signer::default())))).await;
+            let signer = Arc::new(Signer::default());
+            // Answered joins that expire unfinished are counted even when no further step comes.
+            let sweeper = signer.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let dir = sweeper.dir.lock().await.clone();
+                    if let Some(dir) = dir {
+                        note_unfinished(&dir, &sweeper.joins, now()).await;
+                    }
+                }
+            });
+            fleetlayer_plugin::serve_stdio(Arc::new(SignerHandler(signer))).await;
             Ok(())
         }
         Some(Command::Init { recovery_out }) => {
@@ -782,6 +828,10 @@ async fn main() -> anyhow::Result<()> {
             let peers = load_peers(&dir, at)?;
             if peers.peers.is_empty() {
                 println!("No planes joined.");
+            }
+            let unfinished = unfinished_total(&dir);
+            if unfinished > 0 {
+                println!("{unfinished} join(s) answered here but never finished (see signer.log)");
             }
             for (id, e) in &peers.peers {
                 match e.state {
@@ -944,34 +994,35 @@ mod tests {
         let ocard = o.card(at);
         match role {
             plane::join::Role::Joiner => {
-                let b = ours(Step::Begin { peer: o.id() }).await?;
-                let a = oj.step(&o.id(), &ocard, &o.g, Step::Answer { commit: get(&b, "commit") }, at)?.answer;
-                let r = ours(Step::Reveal {
-                    peer: o.id(),
-                    peer_card: signed(&a, "card"),
-                    peer_nonce: get(&a, "nonce"),
-                    secret_hash: sh.clone(),
-                })
-                .await?;
+                let b = ours(Step::Begin { peer: o.id(), secret_hash: sh.clone() }).await?;
+                let a = oj
+                    .step(
+                        &o.id(),
+                        &ocard,
+                        &o.g,
+                        Step::Answer { commit: get(&b, "commit"), secret_hash: sh.clone() },
+                        at,
+                    )?
+                    .answer;
+                let r =
+                    ours(Step::Reveal { peer: o.id(), peer_card: signed(&a, "card"), peer_nonce: get(&a, "nonce") })
+                        .await?;
                 let f = Step::Finish {
                     peer: k.id.clone(),
                     commit: get(&b, "commit"),
                     joiner_nonce: get(&r, "nonce"),
                     joiner_card: signed(&r, "card"),
                     joiner_proof: signed(&r, "proof"),
-                    secret_hash: sh,
                 };
                 Ok(oj.step(&o.id(), &ocard, &o.g, f, at)?.record.unwrap().2)
             }
             plane::join::Role::Inviter => {
-                let b = oj.step(&o.id(), &ocard, &o.g, Step::Begin { peer: k.id.clone() }, at)?.answer;
-                let a = ours(Step::Answer { commit: get(&b, "commit") }).await?;
-                let rv = Step::Reveal {
-                    peer: k.id.clone(),
-                    peer_card: signed(&a, "card"),
-                    peer_nonce: get(&a, "nonce"),
-                    secret_hash: sh.clone(),
-                };
+                let b = oj
+                    .step(&o.id(), &ocard, &o.g, Step::Begin { peer: k.id.clone(), secret_hash: sh.clone() }, at)?
+                    .answer;
+                let a = ours(Step::Answer { commit: get(&b, "commit"), secret_hash: sh.clone() }).await?;
+                let rv =
+                    Step::Reveal { peer: k.id.clone(), peer_card: signed(&a, "card"), peer_nonce: get(&a, "nonce") };
                 let r = oj.step(&o.id(), &ocard, &o.g, rv, at)?;
                 let t = r.record.unwrap().2;
                 ours(Step::Finish {
@@ -980,7 +1031,6 @@ mod tests {
                     joiner_nonce: get(&r.answer, "nonce"),
                     joiner_card: signed(&r.answer, "card"),
                     joiner_proof: signed(&r.answer, "proof"),
-                    secret_hash: sh,
                 })
                 .await?;
                 Ok(t)
@@ -1052,11 +1102,13 @@ mod tests {
         let (p, c) = (Other::new(), Other::new());
         let sh = b64(&[4u8; 32]);
         let step = |s| async { join_step(&dir, &k, &joins, s, at).await.map_err(|e| e.message) };
-        let reveal =
-            Step::Reveal { peer: p.id(), peer_card: p.card(at), peer_nonce: b64(&[1u8; 32]), secret_hash: sh.clone() };
+        let reveal = Step::Reveal { peer: p.id(), peer_card: p.card(at), peer_nonce: b64(&[1u8; 32]) };
         assert!(step(reveal).await.is_err(), "a reveal it didn't begin");
         let mut oj = plane::join::Joins::default();
-        let b = oj.step(&p.id(), &p.card(at), &p.g, Step::Begin { peer: k.id.clone() }, at).unwrap().answer;
+        let b = oj
+            .step(&p.id(), &p.card(at), &p.g, Step::Begin { peer: k.id.clone(), secret_hash: sh.clone() }, at)
+            .unwrap()
+            .answer;
         let commit = b["commit"].as_str().unwrap().to_string();
         let finish = |peer: String, card: plane::Signed| Step::Finish {
             peer,
@@ -1064,12 +1116,11 @@ mod tests {
             joiner_nonce: b64(&[2u8; 32]),
             joiner_card: card,
             joiner_proof: p.g.sign(plane::join::DOMAIN_JOIN, &json!({})),
-            secret_hash: sh.clone(),
         };
         assert!(step(finish(p.id(), p.card(at))).await.is_err(), "a commitment it never answered");
-        let a1 = step(Step::Answer { commit: commit.clone() }).await.unwrap();
+        let a1 = step(Step::Answer { commit: commit.clone(), secret_hash: sh.clone() }).await.unwrap();
         assert!(step(finish(p.id(), p.card(at))).await.unwrap_err().contains("committed"), "a broken opening");
-        let a2 = step(Step::Answer { commit: commit.clone() }).await.unwrap();
+        let a2 = step(Step::Answer { commit: commit.clone(), secret_hash: sh.clone() }).await.unwrap();
         assert_ne!(a1["nonce"], a2["nonce"], "fresh nonces");
         assert!(step(finish(c.id(), c.card(at))).await.is_err(), "another plane's card");
         assert!(load_peers(&dir, at).unwrap().peers.is_empty(), "nothing recorded");

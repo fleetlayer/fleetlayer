@@ -113,8 +113,9 @@ The joining plane dials the inviting plane's `peer_address` and they exchange tw
 The nonces and proofs come from each plane's signer, never from the control planes, which only carry them:
 
 1. `peer/join_commit {protocol, secret, commit}`: the invite's secret, which the inviting plane checks against the
-   hash it kept and uses up, and the joining signer's commitment to a nonce it made and its plane's card. The inviting
-   signer makes its own nonce only now, once it holds the commitment, and the answer is that nonce and its card.
+   hash it kept and uses up, and the joining signer's commitment to a nonce it made, its plane's card, the secret's
+   hash and the inviting plane's ID. The inviting signer keeps the secret's hash and makes its own nonce only now, once
+   it holds the commitment, and the answer is that nonce and its card.
 2. `peer/join_reveal {nonce, card, proof, address}`: the joining signer opens its commitment and proves, with its
    signature over the transcript naming the inviting plane. The inviting signer checks the opening, the card and the
    proof itself, and answers with its own proof.
@@ -122,7 +123,9 @@ The nonces and proofs come from each plane's signer, never from the control plan
 The transcript hashes the invite's secret, both cards, the commitment and both nonces. Each code is four words of the
 BIP 39 English list from the side's role, both plane IDs and the transcript. Because each signer makes its own nonce,
 and the joining one commits before it sees the other's, no one (not even a control plane someone has taken over) can
-search for values that make the codes come out as they like: each join is one guess in 2^44.
+search for values that make the codes come out as they like: every input of the transcript is fixed by a signer before
+the other side's nonce is revealed, so each join is one guess in 2^44. A signer answers at most 2 joins an hour, and
+counts answered joins that were never finished (`fleetlayer-plane-signer peers` shows the total; each is in its log).
 
 Each signer keeps its own list of joined planes, which a control plane can't edit: pending until a person confirms
 one there, then confirmed. A join that ended (a wrong code, or nobody confirmed it within the hour) keeps its plane
@@ -130,4 +133,6 @@ out for a day, or until `fleetlayer-plane-signer forget`, and a plane on the lis
 join counts toward a limit of 5 an hour. The signer signs link proofs only for confirmed planes, keeps its limits on
 disk (refusing everything if that file is damaged), and locks its state while it changes it.
 
-`/v1/peer` takes at most 8 joins at once, and 2 from one address, with messages and frames capped at 256 KiB.
+`/v1/peer` takes at most 8 joins at once, and 2 from one address, with messages and frames capped at 256 KiB. The
+address is the connection's own, unless it comes from a proxy you list in `control.yaml` (`trusted_proxies:
+[10.42.0.0/16]`), whose last X-Forwarded-For entry is then believed.

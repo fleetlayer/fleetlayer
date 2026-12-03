@@ -856,6 +856,7 @@ async fn main() -> anyhow::Result<()> {
     pausing::configure(settings.pausing.clone());
     plane::configure(settings.plane_signer.clone());
     peers::configure(settings.peer_address.clone(), settings.peer_private_addresses);
+    node_tokens::trust_proxies(settings.trusted_proxies.clone());
     if cli.db.is_none() {
         cli.db = settings.db.clone();
     }
@@ -2334,7 +2335,8 @@ async fn serve(
     let servers = async {
         tokio::try_join!(
             async {
-                axum::serve(api_listener, api)
+                // The connection's address, for limits per address (`node_tokens::source`).
+                axum::serve(api_listener, api.into_make_service_with_connect_info::<std::net::SocketAddr>())
                     .with_graceful_shutdown(stop(app.clone()))
                     .await
                     .map_err(anyhow::Error::from)

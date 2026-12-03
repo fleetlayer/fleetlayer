@@ -55,6 +55,8 @@ struct File {
     peer_address: Option<String>,
     #[serde(default)]
     peer_private_addresses: bool,
+    #[serde(default)]
+    trusted_proxies: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -127,6 +129,9 @@ pub struct Settings {
     pub peer_address: Option<String>,
     /// `peer_private_addresses`: joining may dial a plane on loopback or a private network (off by default).
     pub peer_private_addresses: bool,
+    /// `trusted_proxies`: the proxies (addresses or CIDR ranges) whose X-Forwarded-For names the client, for limits
+    /// per address. Without them, the connection's own address counts.
+    pub trusted_proxies: Vec<(std::net::IpAddr, u8)>,
 }
 
 fn home() -> PathBuf {
@@ -218,6 +223,11 @@ impl Settings {
                 })
                 .transpose()?,
             peer_private_addresses: f.peer_private_addresses,
+            trusted_proxies: f
+                .trusted_proxies
+                .iter()
+                .map(|r| crate::node_tokens::parse_range(r).map_err(|e| anyhow::anyhow!("trusted_proxies: {r}: {e}")))
+                .collect::<anyhow::Result<_>>()?,
         })
     }
 }

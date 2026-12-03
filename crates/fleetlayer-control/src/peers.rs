@@ -423,13 +423,13 @@ async fn next_rpc(socket: &mut WebSocket, method: &str) -> Result<(u64, Value), 
 }
 
 /// `GET /v1/peer`: a joining plane's WebSocket. No bearer token: the invite's secret and the plane keys are the proof.
-pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+pub async fn upgrade(State(app): State<Arc<App>>, parts: axum::http::request::Parts, ws: WebSocketUpgrade) -> Response {
     if crate::plane::own_card(now()).is_none() {
         return (StatusCode::NOT_FOUND, "this plane can't be joined: it has no plane signer set up, or no card now\n")
             .into_response();
     }
     // At most a few joins at once from anyone who dials in: nothing is authenticated until the second message.
-    let Some(slot) = JoinSlot::take(&crate::node_tokens::source(&headers)) else {
+    let Some(slot) = JoinSlot::take(&crate::node_tokens::source(&parts)) else {
         return (StatusCode::SERVICE_UNAVAILABLE, "too many joins at once: try again in a minute\n").into_response();
     };
     let keys: Arc<dyn PlaneKeys> = Arc::new(crate::plane::Signer(app.clone()));
@@ -524,7 +524,9 @@ async fn inviter(
         };
         *used = Some((tenant.clone(), name.clone()));
         // The nonce is the signer's own, made only now that it holds the commitment.
-        let a = keys.join(join::Step::Answer { commit: c.commit.clone() }).await?;
+        let a = keys
+            .join(join::Step::Answer { commit: c.commit.clone(), secret_hash: b64(&join::secret_hash(&secret)) })
+            .await?;
         let a: CommitAnswer = serde_json::from_value(a).map_err(|e| format!("the plane signer's answer: {e}"))?;
         Ok((commitment, secret, own_card, tenant, name, a))
     }
@@ -546,7 +548,7 @@ async fn inviter(
     let step = async {
         let r: RevealParams = serde_json::from_value(p).map_err(|e| format!("peer/join_reveal: {e}"))?;
         let nonce_j = unb64_32(&r.nonce, "nonce")?;
-        if join::commit(&nonce_j, &r.card) != commitment {
+        if join::commit(&nonce_j, &r.card, &join::secret_hash(&secret), &own_card.id) != commitment {
             return Err("the joiner's nonce and card aren't what it committed to".to_string());
         }
         let at = now();
@@ -572,7 +574,6 @@ async fn inviter(
                 joiner_nonce: r.nonce.clone(),
                 joiner_card: r.card.clone(),
                 joiner_proof: r.proof.clone(),
-                secret_hash: b64(&join::secret_hash(&secret)),
             })
             .await?;
         let proof: Signed =
@@ -671,7 +672,8 @@ async fn joiner(
     }
     // The signer makes the nonce and commits to it with its card: this control plane never sees the nonce until the
     // signer reveals it.
-    let begun = keys.join(join::Step::Begin { peer: inv.plane.clone() }).await?;
+    let begun =
+        keys.join(join::Step::Begin { peer: inv.plane.clone(), secret_hash: b64(&join::secret_hash(secret)) }).await?;
     let commit = begun["commit"].as_str().ok_or("the plane signer gave no commitment")?.to_string();
     let a =
         call(&mut ws, 1, "peer/join_commit", json!({"protocol": PROTOCOL, "secret": b64(secret), "commit": commit}))
@@ -684,12 +686,7 @@ async fn joiner(
     }
     let nonce_i = unb64_32(&a.nonce, "nonce")?;
     let revealed = keys
-        .join(join::Step::Reveal {
-            peer: theirs.id.clone(),
-            peer_card: a.card.clone(),
-            peer_nonce: a.nonce.clone(),
-            secret_hash: b64(&join::secret_hash(secret)),
-        })
+        .join(join::Step::Reveal { peer: theirs.id.clone(), peer_card: a.card.clone(), peer_nonce: a.nonce.clone() })
         .await?;
     let own: Signed =
         serde_json::from_value(revealed["card"].clone()).map_err(|e| format!("the plane signer's card: {e}"))?;
@@ -1171,6 +1168,26 @@ mod tests {
         assert!(invite(&a.db, t, &ka.id(), "ws://127.0.0.1.example/v1/peer", "ok", 3600, "admin").await.is_err());
     }
 
+    /// The source of a join is the connection's address, unless that's a trusted proxy: then the last address it
+    /// put in X-Forwarded-For. A client can't pick its own bucket with the header.
+    #[test]
+    fn a_joins_source_is_believed_only_from_a_trusted_proxy() {
+        let parts = |peer: &str, xff: Option<&str>| {
+            let mut b = axum::http::Request::builder().uri("/v1/peer");
+            if let Some(x) = xff {
+                b = b.header("x-forwarded-for", x);
+            }
+            let mut r = b.body(()).unwrap();
+            r.extensions_mut().insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(peer.parse().unwrap()));
+            r.into_parts().0
+        };
+        crate::node_tokens::trust_proxies(vec![crate::node_tokens::parse_range("10.42.0.0/16").unwrap()]);
+        assert_eq!(crate::node_tokens::source(&parts("203.0.113.5:4000", Some("198.51.100.7"))), "203.0.113.5");
+        assert_eq!(crate::node_tokens::source(&parts("10.42.1.9:4000", Some("1.1.1.1, 198.51.100.7"))), "198.51.100.7");
+        assert_eq!(crate::node_tokens::source(&parts("10.42.1.9:4000", None)), "10.42.1.9");
+        assert!(crate::node_tokens::parse_range("10.0.0.0/40").is_err());
+    }
+
     #[test]
     fn joins_at_once_are_capped() {
         let a: Vec<JoinSlot> = (0..MAX_JOINS_PER_SOURCE).map_while(|_| JoinSlot::take("198.51.100.1")).collect();
@@ -1235,7 +1252,7 @@ mod tests {
         let (card_b, _) = kb.card(now()).unwrap();
         let (card_c, _) = kc.card(now()).unwrap();
         let nonce = [4u8; 32];
-        let commit = join::commit(&nonce, &card_b);
+        let commit = join::commit(&nonce, &card_b, &join::secret_hash(&secret), &ka.id());
         let req = json!({"jsonrpc": "2.0", "id": 1, "method": "peer/join_commit",
                          "params": {"protocol": 1, "secret": b64(&secret), "commit": b64(&commit)}});
         ws.send(M::Text(req.to_string().into())).await.unwrap();

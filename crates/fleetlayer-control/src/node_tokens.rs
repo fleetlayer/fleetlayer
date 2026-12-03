@@ -493,13 +493,14 @@ pub async fn record(db: &Db, tenant: &str, kind: &str, node: &str, summary: Stri
 /// token for the node's own, once. Every refusal is the same 401, limited per address, and nothing names the token.
 pub async fn post_join(
     axum::extract::State(app): axum::extract::State<Arc<App>>,
-    headers: axum::http::HeaderMap,
+    parts: axum::http::request::Parts,
     body: Option<axum::Json<l::JoinRequest>>,
 ) -> axum::response::Response {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
     let refused = || (StatusCode::UNAUTHORIZED, REFUSED).into_response();
-    let source = source(&headers);
+    let headers = &parts.headers;
+    let source = source(&parts);
     if !may_try(&source) {
         return (StatusCode::TOO_MANY_REQUESTS, "too many join attempts: try again in a minute").into_response();
     }
@@ -531,16 +532,62 @@ pub async fn post_join(
     }
 }
 
-/// Where a join comes from: the address the nearest proxy appended to X-Forwarded-For, or `direct`.
-pub(crate) fn source(headers: &axum::http::HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.rsplit(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 64)
-        .unwrap_or("direct")
-        .to_string()
+static TRUSTED_PROXIES: std::sync::OnceLock<Vec<(std::net::IpAddr, u8)>> = std::sync::OnceLock::new();
+
+/// `trusted_proxies` in control.yaml: the proxies (addresses or CIDR ranges) whose X-Forwarded-For is believed.
+pub fn trust_proxies(list: Vec<(std::net::IpAddr, u8)>) {
+    let _ = TRUSTED_PROXIES.set(list);
+}
+
+fn in_range(ip: std::net::IpAddr, (net, bits): (std::net::IpAddr, u8)) -> bool {
+    match (ip, net) {
+        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(n)) => {
+            let mask = if bits == 0 { 0 } else { u32::MAX << (32 - u32::from(bits.min(32))) };
+            u32::from(a) & mask == u32::from(n) & mask
+        }
+        (std::net::IpAddr::V6(a), std::net::IpAddr::V6(n)) => {
+            let mask = if bits == 0 { 0 } else { u128::MAX << (128 - u32::from(bits.min(128))) };
+            u128::from(a) & mask == u128::from(n) & mask
+        }
+        _ => false,
+    }
+}
+
+/// A `trusted_proxies` entry: an address, or an address and prefix length (`10.42.0.0/16`).
+pub fn parse_range(s: &str) -> anyhow::Result<(std::net::IpAddr, u8)> {
+    let (ip, bits) = match s.split_once('/') {
+        Some((ip, bits)) => (ip.parse::<std::net::IpAddr>()?, bits.parse::<u8>()?),
+        None => {
+            let ip: std::net::IpAddr = s.parse()?;
+            (ip, if ip.is_ipv4() { 32 } else { 128 })
+        }
+    };
+    anyhow::ensure!(bits <= if ip.is_ipv4() { 32 } else { 128 }, "{s}: the prefix is too long");
+    Ok((ip, bits))
+}
+
+/// Where a request comes from: the connection's own address, or, when that address is a trusted proxy
+/// (`trusted_proxies`), the last address it appended to X-Forwarded-For. A server always knows the connection's
+/// address; without it (some tests) the header's last entry, or `direct`.
+pub(crate) fn source(parts: &axum::http::request::Parts) -> String {
+    let forwarded = || {
+        parts
+            .headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(str::to_string)
+    };
+    let peer = parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
+    match peer {
+        Some(ip) if TRUSTED_PROXIES.get().is_some_and(|t| t.iter().any(|r| in_range(ip, *r))) => {
+            forwarded().unwrap_or_else(|| ip.to_string())
+        }
+        Some(ip) => ip.to_string(),
+        None => forwarded().unwrap_or_else(|| "direct".to_string()),
+    }
 }
 
 /// A time in words for the operator.
@@ -680,9 +727,11 @@ mod tests {
             h.insert("x-forwarded-for", from.parse().unwrap());
             let app = app.clone();
             async move {
+                let mut req = axum::http::Request::new(());
+                *req.headers_mut() = h;
                 let r = post_join(
                     axum::extract::State(app),
-                    h,
+                    req.into_parts().0,
                     Some(axum::Json(l::JoinRequest { public_key: KEY.into() })),
                 )
                 .await;
