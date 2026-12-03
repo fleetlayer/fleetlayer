@@ -174,47 +174,161 @@ pub fn transcript_from_hash(
     )
 }
 
-/// Everything a join said, as the control plane hands it to its signer: the signer recomputes the transcript from
-/// it, never taking one on trust. Unknown fields are refused.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Record {
-    pub inviter_card: Signed,
-    pub joiner_card: Signed,
-    pub commit: String,
-    pub inviter_nonce: String,
-    pub joiner_nonce: String,
-    pub secret_hash: String,
-}
-
 fn b32(s: &str, what: &str) -> Result<[u8; 32], String> {
     unb64(s)?.try_into().map_err(|_| format!("{what} is 32 bytes"))
 }
 
-impl Record {
-    /// The transcript, checked: both cards valid at `now`, this side's card (by `role`) is plane `us`, and the other
-    /// side's is plane `peer`. A record naming any other plane, or a card that doesn't check out, is refused.
-    pub fn transcript(&self, us: &str, role: Role, peer: &str, now: i64) -> Result<[u8; 32], String> {
-        let inviter = crate::check_card(&self.inviter_card, now).map_err(|e| format!("the inviter's card: {e}"))?;
-        let joiner = crate::check_card(&self.joiner_card, now).map_err(|e| format!("the joiner's card: {e}"))?;
-        let (own, other) = match role {
-            Role::Inviter => (&inviter, &joiner),
-            Role::Joiner => (&joiner, &inviter),
-        };
-        if own.id != us {
-            return Err("this side's card in the join isn't this plane's".into());
+fn random32() -> Result<[u8; 32], String> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).map_err(|e| format!("no randomness: {e}"))?;
+    Ok(b)
+}
+
+/// One step of a join, as the control plane asks its plane signer. The signers own the commit-then-reveal: each makes
+/// its own nonce, the joiner's signer commits to its nonce and card before it sees anything of the inviter's, and the
+/// inviter's signer makes its nonce only once it holds that commitment and checks the opening itself. So neither
+/// control plane, even one someone has taken over, can choose values that steer the codes: each join is one guess.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Step {
+    /// Joiner: make a nonce and commit to it with this plane's card. → `{card, commit}`.
+    Begin { peer: String },
+    /// Inviter: given the joiner's commitment, make a nonce. → `{nonce, card}`.
+    Answer { commit: String },
+    /// Joiner: the inviter's card and nonce arrived; open the commitment and prove. → `{nonce, card, proof}`.
+    Reveal { peer: String, peer_card: Signed, peer_nonce: String, secret_hash: String },
+    /// Inviter: the joiner revealed; check the opening and its proof, and prove. → `{proof}`.
+    Finish {
+        peer: String,
+        commit: String,
+        joiner_nonce: String,
+        joiner_card: Signed,
+        joiner_proof: Signed,
+        secret_hash: String,
+    },
+}
+
+/// How long a begun or answered join waits for its next step, and how many may wait at once.
+pub const STEP_SECS: i64 = 300;
+const MAX_OPEN: usize = 16;
+
+struct Begun {
+    nonce: [u8; 32],
+    card: Signed,
+    commit: [u8; 32],
+    at: i64,
+}
+
+struct Answered {
+    nonce: [u8; 32],
+    card: Signed,
+    at: i64,
+}
+
+/// What a signer holds between a join's steps (in memory: a restart ends joins in progress).
+#[derive(Default)]
+pub struct Joins {
+    begun: std::collections::HashMap<String, Begun>,
+    answered: std::collections::HashMap<String, Answered>,
+}
+
+#[derive(Debug)]
+/// A finished step: the answer to send back, and for `Reveal` and `Finish`, the join to record (the peer, this side's
+/// role and the transcript) before the answer goes out.
+pub struct Done {
+    pub answer: Value,
+    pub record: Option<(String, Role, [u8; 32])>,
+}
+
+impl Joins {
+    fn sweep(&mut self, now: i64) {
+        self.begun.retain(|_, b| now - b.at < STEP_SECS);
+        self.answered.retain(|_, a| now - a.at < STEP_SECS);
+    }
+
+    /// Take one step for the plane `us`, whose current card is `own_card` and whose key is `key`. A step whose
+    /// earlier step isn't held here (expired, already used, or never made) is refused.
+    pub fn step(
+        &mut self,
+        us: &str,
+        own_card: &Signed,
+        key: &crate::Key,
+        step: Step,
+        now: i64,
+    ) -> Result<Done, String> {
+        self.sweep(now);
+        match step {
+            Step::Begin { peer } => {
+                if peer == us {
+                    return Err("a plane doesn't join itself".into());
+                }
+                if self.begun.len() >= MAX_OPEN {
+                    return Err("too many joins in progress".into());
+                }
+                let nonce = random32()?;
+                let c = commit(&nonce, own_card);
+                self.begun.insert(peer, Begun { nonce, card: own_card.clone(), commit: c, at: now });
+                Ok(Done { answer: json!({"card": own_card, "commit": b64(&c)}), record: None })
+            }
+            Step::Answer { commit: c } => {
+                b32(&c, "the commitment")?;
+                if self.answered.len() >= MAX_OPEN {
+                    return Err("too many joins in progress".into());
+                }
+                if self.answered.contains_key(&c) {
+                    return Err("that commitment was answered already".into());
+                }
+                let nonce = random32()?;
+                self.answered.insert(c, Answered { nonce, card: own_card.clone(), at: now });
+                Ok(Done { answer: json!({"nonce": b64(&nonce), "card": own_card}), record: None })
+            }
+            Step::Reveal { peer, peer_card, peer_nonce, secret_hash } => {
+                let b = self.begun.remove(&peer).ok_or("no join begun with that plane here (or it took too long)")?;
+                let theirs = crate::check_card(&peer_card, now).map_err(|e| format!("the inviter's card: {e}"))?;
+                if theirs.id != peer {
+                    return Err("the inviter's card isn't the plane this join began with".into());
+                }
+                let t = transcript_from_hash(
+                    &b32(&secret_hash, "the secret's hash")?,
+                    &peer_card,
+                    &b.card,
+                    &b.commit,
+                    &b32(&peer_nonce, "the inviter's nonce")?,
+                    &b.nonce,
+                );
+                let proof = key.sign(DOMAIN_JOIN, &join_proof_payload(us, &peer, Role::Joiner, &t));
+                Ok(Done {
+                    answer: json!({"nonce": b64(&b.nonce), "card": b.card, "proof": proof}),
+                    record: Some((peer, Role::Joiner, t)),
+                })
+            }
+            Step::Finish { peer, commit: c, joiner_nonce, joiner_card, joiner_proof, secret_hash } => {
+                let a = self
+                    .answered
+                    .remove(&c)
+                    .ok_or("no join answered with that commitment here (or it took too long)")?;
+                let nonce_j = b32(&joiner_nonce, "the joiner's nonce")?;
+                let commitment = b32(&c, "the commitment")?;
+                if commit(&nonce_j, &joiner_card) != commitment {
+                    return Err("the joiner's nonce and card aren't what it committed to".into());
+                }
+                let theirs = crate::check_card(&joiner_card, now).map_err(|e| format!("the joiner's card: {e}"))?;
+                if theirs.id != peer || peer == us {
+                    return Err("the joiner's card isn't the plane asked for".into());
+                }
+                let t = transcript_from_hash(
+                    &b32(&secret_hash, "the secret's hash")?,
+                    &a.card,
+                    &joiner_card,
+                    &commitment,
+                    &a.nonce,
+                    &nonce_j,
+                );
+                check_join_proof(&theirs, &joiner_proof, us, Role::Joiner, &t, now)?;
+                let proof = key.sign(DOMAIN_JOIN, &join_proof_payload(us, &peer, Role::Inviter, &t));
+                Ok(Done { answer: json!({"proof": proof}), record: Some((peer, Role::Inviter, t)) })
+            }
         }
-        if other.id != peer {
-            return Err("the other side's card in the join isn't the plane asked for".into());
-        }
-        Ok(transcript_from_hash(
-            &b32(&self.secret_hash, "the secret's hash")?,
-            &self.inviter_card,
-            &self.joiner_card,
-            &b32(&self.commit, "the commitment")?,
-            &b32(&self.inviter_nonce, "the inviter's nonce")?,
-            &b32(&self.joiner_nonce, "the joiner's nonce")?,
-        ))
     }
 }
 
@@ -348,21 +462,6 @@ mod tests {
         // Another secret, another transcript.
         assert_ne!(transcript(&[8u8; 32], &ci, &cj, &c, &ni, &nj), t);
 
-        // A record gives the signer the same transcript, but only for the planes it names, on the right sides.
-        let rec = Record {
-            inviter_card: ci.clone(),
-            joiner_card: cj.clone(),
-            commit: b64(&c),
-            inviter_nonce: b64(&ni),
-            joiner_nonce: b64(&nj),
-            secret_hash: b64(&secret_hash(&secret)),
-        };
-        assert_eq!(rec.transcript(j, Role::Joiner, i, now).unwrap(), t);
-        assert_eq!(rec.transcript(i, Role::Inviter, j, now).unwrap(), t);
-        assert!(rec.transcript(j, Role::Joiner, "fp_someone_else", now).is_err(), "another peer");
-        assert!(rec.transcript(i, Role::Joiner, j, now).is_err(), "the wrong side");
-        assert!(rec.transcript(j, Role::Joiner, i, now + 2 * crate::CARD_LIFE_SECS).is_err(), "expired cards");
-
         let proof = gj.sign(DOMAIN_JOIN, &join_proof_payload(&card_j.id, &card_i.id, Role::Joiner, &t));
         check_join_proof(&card_j, &proof, &card_i.id, Role::Joiner, &t, now).unwrap();
         assert!(check_join_proof(&card_j, &proof, &card_i.id, Role::Inviter, &t, now).is_err());
@@ -376,5 +475,102 @@ mod tests {
         payload["also"] = json!("x");
         let extra = gj.sign(DOMAIN_JOIN, &payload);
         assert!(check_join_proof(&card_j, &extra, &card_i.id, Role::Joiner, &t, now).is_err());
+    }
+
+    /// A whole join between two signers: the joiner's signer commits first, the inviter's makes its nonce only after,
+    /// both end with the same transcript and each other's valid proofs. Steps out of order, a broken opening, a card
+    /// for another plane, a reused commitment and a replayed step are refused.
+    #[test]
+    fn two_signers_run_the_commit_reveal_themselves() {
+        let now = 1_800_000_000;
+        let (gi, ri, gj, rj) =
+            (Key::generate().unwrap(), Key::generate().unwrap(), Key::generate().unwrap(), Key::generate().unwrap());
+        let (ci, cj) = (card_of(&gi, &ri, now), card_of(&gj, &rj, now));
+        let (i, j) = (crate::check_card(&ci, now).unwrap().id, crate::check_card(&cj, now).unwrap().id);
+        let (mut inviter, mut joiner) = (Joins::default(), Joins::default());
+        let sh = b64(&secret_hash(&[7u8; 32]));
+        let get = |v: &Value, k: &str| v[k].as_str().unwrap().to_string();
+        let signed = |v: &Value, k: &str| serde_json::from_value::<Signed>(v[k].clone()).unwrap();
+
+        // Out of order: no reveal or finish without the earlier step.
+        let reveal_first = Step::Reveal {
+            peer: i.clone(),
+            peer_card: ci.clone(),
+            peer_nonce: b64(&[1u8; 32]),
+            secret_hash: sh.clone(),
+        };
+        assert!(joiner.step(&j, &cj, &gj, reveal_first, now).is_err());
+
+        let begun = joiner.step(&j, &cj, &gj, Step::Begin { peer: i.clone() }, now).unwrap().answer;
+        let c = get(&begun, "commit");
+        let answered = inviter.step(&i, &ci, &gi, Step::Answer { commit: c.clone() }, now).unwrap().answer;
+        assert!(
+            inviter.step(&i, &ci, &gi, Step::Answer { commit: c.clone() }, now).is_err(),
+            "one answer per commitment"
+        );
+        let reveal = Step::Reveal {
+            peer: i.clone(),
+            peer_card: signed(&answered, "card"),
+            peer_nonce: get(&answered, "nonce"),
+            secret_hash: sh.clone(),
+        };
+        let revealed = joiner.step(&j, &cj, &gj, reveal.clone(), now).unwrap();
+        let (_, role_j, _) = revealed.record.unwrap();
+        assert_eq!(role_j, Role::Joiner);
+        assert!(joiner.step(&j, &cj, &gj, reveal, now).is_err(), "a reveal is used once");
+        let r = revealed.answer;
+
+        // A broken opening (another nonce than committed) is refused, and so is a card for another plane.
+        let bad = Step::Finish {
+            peer: j.clone(),
+            commit: c.clone(),
+            joiner_nonce: b64(&[9u8; 32]),
+            joiner_card: signed(&r, "card"),
+            joiner_proof: signed(&r, "proof"),
+            secret_hash: sh.clone(),
+        };
+        assert!(inviter.step(&i, &ci, &gi, bad, now).unwrap_err().contains("committed"));
+        // That used the answered join up: a fresh one for the rest.
+        let begun = joiner.step(&j, &cj, &gj, Step::Begin { peer: i.clone() }, now).unwrap().answer;
+        let c = get(&begun, "commit");
+        let answered = inviter.step(&i, &ci, &gi, Step::Answer { commit: c.clone() }, now).unwrap().answer;
+        let r = joiner
+            .step(
+                &j,
+                &cj,
+                &gj,
+                Step::Reveal {
+                    peer: i.clone(),
+                    peer_card: signed(&answered, "card"),
+                    peer_nonce: get(&answered, "nonce"),
+                    secret_hash: sh.clone(),
+                },
+                now,
+            )
+            .unwrap();
+        let (_, _, t_j) = r.record.unwrap();
+        let r = r.answer;
+        let finish = Step::Finish {
+            peer: j.clone(),
+            commit: c.clone(),
+            joiner_nonce: get(&r, "nonce"),
+            joiner_card: signed(&r, "card"),
+            joiner_proof: signed(&r, "proof"),
+            secret_hash: sh.clone(),
+        };
+        let done = inviter.step(&i, &ci, &gi, finish.clone(), now).unwrap();
+        let (peer, role_i, t_i) = done.record.unwrap();
+        assert_eq!((peer.as_str(), role_i), (j.as_str(), Role::Inviter));
+        assert_eq!(t_i, t_j, "both signers worked out the same transcript");
+        let proof_i = signed(&done.answer, "proof");
+        check_join_proof(&crate::check_card(&ci, now).unwrap(), &proof_i, &j, Role::Inviter, &t_i, now).unwrap();
+        assert!(inviter.step(&i, &ci, &gi, finish, now).is_err(), "a finish is used once");
+        assert_eq!(code(Role::Joiner, &i, &j, &t_i), code(Role::Joiner, &i, &j, &t_j), "the codes match across");
+        // A step left too long is gone.
+        joiner.step(&j, &cj, &gj, Step::Begin { peer: i.clone() }, now).unwrap();
+        let late =
+            Step::Reveal { peer: i.clone(), peer_card: ci.clone(), peer_nonce: b64(&[1u8; 32]), secret_hash: sh };
+        assert!(joiner.step(&j, &cj, &gj, late, now + STEP_SECS).is_err());
+        let _ = role_j;
     }
 }

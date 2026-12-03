@@ -50,7 +50,10 @@ Then set up a node under that user (as in [Setting up a server](guides/server-se
 plugin. Run nothing else as that user: no sessions, session managers, shared commands, tools or shared folders. A node
 that holds a plugin granted `plane.sign` serves the control plane only the signer's requests (and a ping and its
 token's rotation) and refuses everything else, because anything run as that user could read the plane's key or
-confirm a join for a control plane someone has taken over.
+confirm a join for a control plane someone has taken over. For the same reason that node ignores the control plane's
+`link/moved`: when the control plane moves, change `control.url` in the signer node's node.yaml by hand. A control
+plane someone has taken over can still rotate that node's token to one it knows (its one allowed change), which
+locks out the real plane until you enrol the node again: a nuisance, never access to the key.
 
 ```yaml
 plugins:

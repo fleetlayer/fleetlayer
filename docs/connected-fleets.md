@@ -109,22 +109,25 @@ identities on your plane.
 
 ## How a join works
 
-The joining plane dials the inviting plane's `peer_address` and they exchange two JSON-RPC requests over a WebSocket:
+The joining plane dials the inviting plane's `peer_address` and they exchange two JSON-RPC requests over a WebSocket.
+The nonces and proofs come from each plane's signer, never from the control planes, which only carry them:
 
 1. `peer/join_commit {protocol, secret, commit}`: the invite's secret, which the inviting plane checks against the
-   hash it kept and uses up, and a commitment to the joining plane's nonce and card. The answer is the inviting
-   plane's nonce and card.
-2. `peer/join_reveal {nonce, card, proof, address}`: the committed nonce and card, and a join proof, the joining
-   plane's signature over the transcript naming the inviting plane. The answer is the inviting plane's own join proof.
+   hash it kept and uses up, and the joining signer's commitment to a nonce it made and its plane's card. The inviting
+   signer makes its own nonce only now, once it holds the commitment, and the answer is that nonce and its card.
+2. `peer/join_reveal {nonce, card, proof, address}`: the joining signer opens its commitment and proves, with its
+   signature over the transcript naming the inviting plane. The inviting signer checks the opening, the card and the
+   proof itself, and answers with its own proof.
 
 The transcript hashes the invite's secret, both cards, the commitment and both nonces. Each code is four words of the
-BIP 39 English list from the transcript and the side's role. Each signer keeps its own list of the planes it signed a
-join proof for (5 an hour at most), pending until a person confirms one there; a control plane can't edit it. The
-signer never takes a transcript from the control plane: it gets the join's record (both cards, the commitment, both
-nonces and the secret's hash), checks that both cards are valid, that its own is its own plane's and the other is the
-plane asked for, and works the transcript out itself. A plane already on its list (pending or confirmed) can't be
-joined again until `fleetlayer-plane-signer forget` drops it, and no two entries share a transcript. The signer signs
-link proofs only for confirmed planes, keeps its rate limits on disk (refusing everything if that file is damaged), and
-locks its state while it changes it, so a command and a request never overwrite each other.
+BIP 39 English list from the side's role, both plane IDs and the transcript. Because each signer makes its own nonce,
+and the joining one commits before it sees the other's, no one (not even a control plane someone has taken over) can
+search for values that make the codes come out as they like: each join is one guess in 2^44.
 
-`/v1/peer` takes at most 8 joins at once, with messages and frames capped at 256 KiB.
+Each signer keeps its own list of joined planes, which a control plane can't edit: pending until a person confirms
+one there, then confirmed. A join that ended (a wrong code, or nobody confirmed it within the hour) keeps its plane
+out for a day, or until `fleetlayer-plane-signer forget`, and a plane on the list can't start another join. Starting a
+join counts toward a limit of 5 an hour. The signer signs link proofs only for confirmed planes, keeps its limits on
+disk (refusing everything if that file is damaged), and locks its state while it changes it.
+
+`/v1/peer` takes at most 8 joins at once, and 2 from one address, with messages and frames capped at 256 KiB.

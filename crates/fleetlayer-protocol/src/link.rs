@@ -103,9 +103,9 @@ pub mod method {
     /// Control plane → node: the plane's card from the signer plugin it names (federation stage 1), which needs the
     /// `plane.sign` grant. `PlaneCard` → `{card}`.
     pub const PLANE_CARD: &str = "link/plane_card";
-    /// Control plane → node: a join proof from the signer plugin it names (federation stage 2), with the same grant.
-    /// `PlaneJoinProof` → `{proof}`.
-    pub const PLANE_JOIN_PROOF: &str = "link/plane_join_proof";
+    /// Control plane → node: one step of a join, for the signer plugin it names (federation stage 2), with the same
+    /// grant. `PlaneJoin` → the signer's answer.
+    pub const PLANE_JOIN: &str = "link/plane_join";
     /// Control plane → node: a link proof from the signer plugin (`PlaneLinkProof` → `{proof}`), same grant.
     pub const PLANE_LINK_PROOF: &str = "link/plane_link_proof";
     /// Control plane → node: the signer plugin's list of joined planes (`PlaneCard` → `{peers}`), same grant.
@@ -938,16 +938,12 @@ pub struct PlaneCard {
     pub plugin: String,
 }
 
-/// `link/plane_join_proof`: the signer plugin, the peer plane's ID, this side's role (`inviter` or `joiner`) and the
-/// join's record (both cards, the commitment, both nonces and the secret's hash), from which the signer works out the
-/// transcript itself.
+/// `link/plane_join`: the signer plugin and the join step to pass it, as is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PlaneJoinProof {
+pub struct PlaneJoin {
     pub plugin: String,
-    pub peer: String,
-    pub role: String,
-    pub record: serde_json::Value,
+    pub step: serde_json::Value,
 }
 
 /// `link/plane_link_proof`: the signer plugin, the peer plane's ID, this end's role (`dialler` or `acceptor`) and the

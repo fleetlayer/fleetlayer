@@ -14,10 +14,9 @@ pub async fn card(node: &Node, req: l::PlaneCard) -> Result<Value, RpcError> {
     ask(node, &req.plugin, ext::method::PLANE_CARD, serde_json::json!({})).await
 }
 
-/// A join proof (federation stage 2), from the same plugin under the same grant.
-pub async fn join_proof(node: &Node, req: l::PlaneJoinProof) -> Result<Value, RpcError> {
-    let p = serde_json::json!({"peer": req.peer, "role": req.role, "record": req.record});
-    ask(node, &req.plugin, ext::method::PLANE_JOIN_PROOF, p).await
+/// One step of a join (federation stage 2), passed as is to the same plugin under the same grant.
+pub async fn join(node: &Node, req: l::PlaneJoin) -> Result<Value, RpcError> {
+    ask(node, &req.plugin, ext::method::PLANE_JOIN, req.step).await
 }
 
 /// A link proof, from the same plugin under the same grant; the signer refuses a plane nobody confirmed on it.
@@ -74,13 +73,9 @@ mod tests {
         let e = card(&node, l::PlaneCard { plugin: "named".into() }).await.unwrap_err();
         assert!(e.message.contains("isn't running"), "{}", e.message);
         // A join proof goes through the same check.
-        let jp = |p: &str| l::PlaneJoinProof {
-            plugin: p.into(),
-            peer: "fp_x".into(),
-            role: "joiner".into(),
-            record: serde_json::json!({}),
-        };
-        assert!(join_proof(&node, jp("star")).await.unwrap_err().message.contains("plane.sign isn't granted"));
-        assert!(join_proof(&node, jp("named")).await.unwrap_err().message.contains("isn't running"));
+        let jp =
+            |p: &str| l::PlaneJoin { plugin: p.into(), step: serde_json::json!({"step": "begin", "peer": "fp_x"}) };
+        assert!(join(&node, jp("star")).await.unwrap_err().message.contains("plane.sign isn't granted"));
+        assert!(join(&node, jp("named")).await.unwrap_err().message.contains("isn't running"));
     }
 }

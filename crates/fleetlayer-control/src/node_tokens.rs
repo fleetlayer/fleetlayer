@@ -532,7 +532,7 @@ pub async fn post_join(
 }
 
 /// Where a join comes from: the address the nearest proxy appended to X-Forwarded-For, or `direct`.
-fn source(headers: &axum::http::HeaderMap) -> String {
+pub(crate) fn source(headers: &axum::http::HeaderMap) -> String {
     headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())

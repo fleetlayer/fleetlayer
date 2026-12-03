@@ -102,12 +102,8 @@ pub fn own_card(now: i64) -> Option<(fleetlayer_plane::Signed, fleetlayer_plane:
 #[async_trait::async_trait]
 pub trait PlaneKeys: Send + Sync {
     fn card(&self, now: i64) -> Result<(fleetlayer_plane::Signed, fleetlayer_plane::Card), String>;
-    async fn join_proof(
-        &self,
-        peer: &str,
-        role: fleetlayer_plane::join::Role,
-        record: &fleetlayer_plane::join::Record,
-    ) -> Result<fleetlayer_plane::Signed, String>;
+    /// One step of a join, run by the signer (which makes its own nonces): its answer.
+    async fn join(&self, step: fleetlayer_plane::join::Step) -> Result<Value, String>;
     /// The signer's own list of joined planes: `(plane, state, transcript)`, state `pending` or `confirmed`.
     async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String>;
 }
@@ -126,12 +122,7 @@ impl PlaneKeys for Signer {
         own_card(now).ok_or_else(|| "this plane has no current card: its signer hasn't answered".to_string())
     }
 
-    async fn join_proof(
-        &self,
-        peer: &str,
-        role: fleetlayer_plane::join::Role,
-        record: &fleetlayer_plane::join::Record,
-    ) -> Result<fleetlayer_plane::Signed, String> {
+    async fn join(&self, step: fleetlayer_plane::join::Step) -> Result<Value, String> {
         let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
         let link = self
             .0
@@ -139,17 +130,10 @@ impl PlaneKeys for Signer {
             .peer(crate::db::DEFAULT_TENANT, node)
             .await
             .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
-        let req = l::PlaneJoinProof {
-            plugin: plugin.clone(),
-            peer: peer.into(),
-            role: role.as_str().into(),
-            record: serde_json::to_value(record).map_err(|e| e.to_string())?,
-        };
-        let v: Value = link
-            .request_within(l::method::PLANE_JOIN_PROOF, &req, Duration::from_secs(15))
+        let req = l::PlaneJoin { plugin: plugin.clone(), step: serde_json::to_value(step).map_err(|e| e.to_string())? };
+        link.request_within(l::method::PLANE_JOIN, &req, Duration::from_secs(15))
             .await
-            .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
-        serde_json::from_value(v["proof"].clone()).map_err(|e| format!("the signer's answer isn't a proof: {e}"))
+            .map_err(|e| format!("the plane signer on {node}: {}", e.message))
     }
 
     async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String> {

@@ -63,10 +63,6 @@ fn unb64_32(s: &str, what: &str) -> Result<[u8; 32], String> {
         .ok_or_else(|| format!("{what} isn't 32 bytes of base64url"))
 }
 
-fn random32() -> Result<[u8; 32], String> {
-    Ok(rand::random())
-}
-
 /// A peer's local name: lower-case letters, digits and hyphens, 1 to 40 characters, starting with a letter.
 pub fn valid_name(name: &str) -> Result<(), String> {
     let ok = (1..=40).contains(&name.len())
@@ -427,13 +423,13 @@ async fn next_rpc(socket: &mut WebSocket, method: &str) -> Result<(u64, Value), 
 }
 
 /// `GET /v1/peer`: a joining plane's WebSocket. No bearer token: the invite's secret and the plane keys are the proof.
-pub async fn upgrade(State(app): State<Arc<App>>, _headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
     if crate::plane::own_card(now()).is_none() {
         return (StatusCode::NOT_FOUND, "this plane can't be joined: it has no plane signer set up, or no card now\n")
             .into_response();
     }
     // At most a few joins at once from anyone who dials in: nothing is authenticated until the second message.
-    let Some(slot) = JoinSlot::take() else {
+    let Some(slot) = JoinSlot::take(&crate::node_tokens::source(&headers)) else {
         return (StatusCode::SERVICE_UNAVAILABLE, "too many joins at once: try again in a minute\n").into_response();
     };
     let keys: Arc<dyn PlaneKeys> = Arc::new(crate::plane::Signer(app.clone()));
@@ -443,26 +439,38 @@ pub async fn upgrade(State(app): State<Arc<App>>, _headers: HeaderMap, ws: WebSo
     })
 }
 
-/// How many joins may be in progress at once at `/v1/peer`.
+/// How many joins may be in progress at once at `/v1/peer`, in all and from one address (the nearest proxy's
+/// X-Forwarded-For entry, or `direct`).
 const MAX_JOINS: usize = 8;
-static JOINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MAX_JOINS_PER_SOURCE: usize = 2;
+static JOINS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
+    std::sync::LazyLock::new(Default::default);
 
-/// One of the [`MAX_JOINS`] slots, given back when dropped.
-struct JoinSlot;
+/// One of the join slots, given back when dropped.
+struct JoinSlot(String);
 
 impl JoinSlot {
-    fn take() -> Option<JoinSlot> {
-        use std::sync::atomic::Ordering;
-        JOINS
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MAX_JOINS).then_some(n + 1))
-            .ok()
-            .map(|_| JoinSlot)
+    fn take(source: &str) -> Option<JoinSlot> {
+        let mut j = JOINS.lock().unwrap_or_else(|e| e.into_inner());
+        let all: usize = j.values().sum();
+        let mine = j.get(source).copied().unwrap_or(0);
+        if all >= MAX_JOINS || mine >= MAX_JOINS_PER_SOURCE {
+            return None;
+        }
+        j.insert(source.to_string(), mine + 1);
+        Some(JoinSlot(source.to_string()))
     }
 }
 
 impl Drop for JoinSlot {
     fn drop(&mut self) {
-        JOINS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let mut j = JOINS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = j.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                j.remove(&self.0);
+            }
+        }
     }
 }
 
@@ -498,7 +506,7 @@ async fn inviter(
         let commitment = unb64_32(&c.commit, "commit")?;
         let secret = unb64_32(&c.secret, "secret")?;
         let at = now();
-        let (own, own_card) = keys.card(at)?;
+        let (_, own_card) = keys.card(at)?;
         let invite_id = join::invite_id(&secret);
         let (tenant, name) = match use_invite(&app.db, &invite_id, at).await {
             Ok(v) => v,
@@ -515,19 +523,22 @@ async fn inviter(
             }
         };
         *used = Some((tenant.clone(), name.clone()));
-        Ok((commitment, secret, own, own_card, tenant, name))
+        // The nonce is the signer's own, made only now that it holds the commitment.
+        let a = keys.join(join::Step::Answer { commit: c.commit.clone() }).await?;
+        let a: CommitAnswer = serde_json::from_value(a).map_err(|e| format!("the plane signer's answer: {e}"))?;
+        Ok((commitment, secret, own_card, tenant, name, a))
     }
     .await;
-    let (commitment, secret, own, own_card, tenant, name) = match step {
+    let (commitment, secret, own_card, tenant, name, a) = match step {
         Ok(v) => v,
         Err(e) => {
             let _ = socket.send(Message::Text(answer(id, Err(e.clone())).into())).await;
             return Err(e);
         }
     };
-    let nonce_i = random32()?;
+    let (own, nonce_i) = (a.card.clone(), unb64_32(&a.nonce, "nonce")?);
     socket
-        .send(Message::Text(answer(id, Ok(json!({"nonce": b64(&nonce_i), "card": own}))).into()))
+        .send(Message::Text(answer(id, Ok(json!({"nonce": a.nonce, "card": a.card}))).into()))
         .await
         .map_err(|e| e.to_string())?;
 
@@ -547,21 +558,25 @@ async fn inviter(
             return Err(format!("plane {} is already a peer here", theirs.id));
         }
         let t = join::transcript(&secret, &own, &r.card, &commitment, &nonce_i, &nonce_j);
-        let record = join::Record {
-            inviter_card: own.clone(),
-            joiner_card: r.card.clone(),
-            commit: b64(&commitment),
-            inviter_nonce: b64(&nonce_i),
-            joiner_nonce: b64(&nonce_j),
-            secret_hash: b64(&join::secret_hash(&secret)),
-        };
         join::check_join_proof(&theirs, &r.proof, &own_card.id, Role::Joiner, &t, at)?;
         if let Some(a) = &r.address
             && !join::address_ok(a)
         {
             return Err("the joiner's address isn't wss://".into());
         }
-        let proof = keys.join_proof(&theirs.id, Role::Inviter, &record).await?;
+        // The signer checks the opening and the joiner's proof itself, from what it kept at the answer.
+        let done = keys
+            .join(join::Step::Finish {
+                peer: theirs.id.clone(),
+                commit: b64(&commitment),
+                joiner_nonce: r.nonce.clone(),
+                joiner_card: r.card.clone(),
+                joiner_proof: r.proof.clone(),
+                secret_hash: b64(&join::secret_hash(&secret)),
+            })
+            .await?;
+        let proof: Signed =
+            serde_json::from_value(done["proof"].clone()).map_err(|e| format!("the plane signer's proof: {e}"))?;
         keep_pending(&app.db, &tenant, &name, Role::Inviter, &r.card, &theirs, &t, r.address.as_deref(), "peer")
             .await?;
         Ok(json!({"proof": proof}))
@@ -591,14 +606,14 @@ pub async fn join_plane(
     let at = now();
     let inv = join::Invite::decode(invite_text, at)?;
     let secret = inv.secret()?;
-    let (own, own_card) = keys.card(at)?;
+    let (_, own_card) = keys.card(at)?;
     if inv.plane == own_card.id {
         return Err("that invite is this plane's own".into());
     }
     if already_peer(&app.db, &inv.plane).await? {
         return Err(format!("plane {} is already a peer here", inv.plane));
     }
-    let r = joiner(app, keys, &inv, &secret, &own, &own_card, tenant, name, address, allow_private, by).await;
+    let r = joiner(app, keys, &inv, &secret, &own_card, tenant, name, address, allow_private, by).await;
     let target = format!("peer:{name}");
     match &r {
         Ok(_) => {}
@@ -613,7 +628,6 @@ async fn joiner(
     keys: &dyn PlaneKeys,
     inv: &join::Invite,
     secret: &[u8; 32],
-    own: &Signed,
     own_card: &plane::Card,
     tenant: &str,
     name: &str,
@@ -655,15 +669,13 @@ async fn joiner(
             return Ok(v["result"].clone());
         }
     }
-    let nonce_j = random32()?;
-    let commitment = join::commit(&nonce_j, own);
-    let a = call(
-        &mut ws,
-        1,
-        "peer/join_commit",
-        json!({"protocol": PROTOCOL, "secret": b64(secret), "commit": b64(&commitment)}),
-    )
-    .await?;
+    // The signer makes the nonce and commits to it with its card: this control plane never sees the nonce until the
+    // signer reveals it.
+    let begun = keys.join(join::Step::Begin { peer: inv.plane.clone() }).await?;
+    let commit = begun["commit"].as_str().ok_or("the plane signer gave no commitment")?.to_string();
+    let a =
+        call(&mut ws, 1, "peer/join_commit", json!({"protocol": PROTOCOL, "secret": b64(secret), "commit": commit}))
+            .await?;
     let a: CommitAnswer = serde_json::from_value(a).map_err(|e| format!("the other plane's answer: {e}"))?;
     let at = now();
     let theirs = plane::check_card(&a.card, at)?;
@@ -671,21 +683,24 @@ async fn joiner(
         return Err(format!("the other plane is {}, and the invite named {}", theirs.id, inv.plane));
     }
     let nonce_i = unb64_32(&a.nonce, "nonce")?;
-    let t = join::transcript(secret, &a.card, own, &commitment, &nonce_i, &nonce_j);
-    let record = join::Record {
-        inviter_card: a.card.clone(),
-        joiner_card: own.clone(),
-        commit: b64(&commitment),
-        inviter_nonce: b64(&nonce_i),
-        joiner_nonce: b64(&nonce_j),
-        secret_hash: b64(&join::secret_hash(secret)),
-    };
-    let proof = keys.join_proof(&theirs.id, Role::Joiner, &record).await?;
+    let revealed = keys
+        .join(join::Step::Reveal {
+            peer: theirs.id.clone(),
+            peer_card: a.card.clone(),
+            peer_nonce: a.nonce.clone(),
+            secret_hash: b64(&join::secret_hash(secret)),
+        })
+        .await?;
+    let own: Signed =
+        serde_json::from_value(revealed["card"].clone()).map_err(|e| format!("the plane signer's card: {e}"))?;
+    let nonce_j = unb64_32(revealed["nonce"].as_str().unwrap_or_default(), "the plane signer's nonce")?;
+    let commitment = unb64_32(&commit, "the plane signer's commitment")?;
+    let t = join::transcript(secret, &a.card, &own, &commitment, &nonce_i, &nonce_j);
     let b = call(
         &mut ws,
         2,
         "peer/join_reveal",
-        json!({"nonce": b64(&nonce_j), "card": own, "proof": proof, "address": address}),
+        json!({"nonce": b64(&nonce_j), "card": own, "proof": revealed["proof"], "address": address}),
     )
     .await?;
     let _ = ws.close(None).await;
@@ -949,11 +964,18 @@ mod tests {
         r: Key,
         /// What its signer's list would hold: (plane, role, transcript) for each join proof it signed.
         joins: std::sync::Mutex<Vec<(String, Role, [u8; 32])>>,
+        /// The signer's commit-reveal state, as the real signer keeps it.
+        steps: std::sync::Mutex<join::Joins>,
     }
 
     impl TestKeys {
         fn new() -> Arc<TestKeys> {
-            Arc::new(TestKeys { g: Key::generate().unwrap(), r: Key::generate().unwrap(), joins: Default::default() })
+            Arc::new(TestKeys {
+                g: Key::generate().unwrap(),
+                r: Key::generate().unwrap(),
+                joins: Default::default(),
+                steps: Default::default(),
+            })
         }
 
         /// The signer's list with the join with `plane` confirmed (as `fleetlayer-plane-signer confirm` would).
@@ -998,11 +1020,14 @@ mod tests {
             Ok((signed, c))
         }
 
-        async fn join_proof(&self, peer: &str, role: Role, record: &join::Record) -> Result<Signed, String> {
-            // As the real signer does: the transcript from the record, for these two planes only.
-            let t = record.transcript(&self.id(), role, peer, now())?;
-            self.joins.lock().unwrap().push((peer.to_string(), role, t));
-            Ok(self.g.sign(join::DOMAIN_JOIN, &join::join_proof_payload(&self.id(), peer, role, &t)))
+        async fn join(&self, step: join::Step) -> Result<Value, String> {
+            // As the real signer does: its own nonces, its own transcript.
+            let (own, _) = self.card(now())?;
+            let done = self.steps.lock().unwrap().step(&self.id(), &own, &self.g, step, now())?;
+            if let Some(r) = done.record {
+                self.joins.lock().unwrap().push(r);
+            }
+            Ok(done.answer)
         }
 
         async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String> {
@@ -1148,10 +1173,15 @@ mod tests {
 
     #[test]
     fn joins_at_once_are_capped() {
-        let slots: Vec<JoinSlot> = (0..MAX_JOINS).map_while(|_| JoinSlot::take()).collect();
-        assert!(JoinSlot::take().is_none(), "past the cap");
-        drop(slots);
-        assert!(JoinSlot::take().is_some(), "given back");
+        let a: Vec<JoinSlot> = (0..MAX_JOINS_PER_SOURCE).map_while(|_| JoinSlot::take("198.51.100.1")).collect();
+        assert_eq!(a.len(), MAX_JOINS_PER_SOURCE);
+        assert!(JoinSlot::take("198.51.100.1").is_none(), "one address can't take them all");
+        let rest: Vec<JoinSlot> =
+            (0..MAX_JOINS).filter_map(|i| JoinSlot::take(&format!("198.51.100.{}", i + 2))).collect();
+        assert_eq!(a.len() + rest.len(), MAX_JOINS);
+        assert!(JoinSlot::take("198.51.100.99").is_none(), "past the cap in all");
+        drop(a);
+        assert!(JoinSlot::take("198.51.100.1").is_some(), "given back");
     }
 
     #[test]

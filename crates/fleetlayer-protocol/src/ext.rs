@@ -91,9 +91,10 @@ pub mod method {
     /// Node → the plane signer plugin (federation): `{}` → `{card}`, the plane's public card freshly signed, built by
     /// the signer from its own keys and history.
     pub const PLANE_CARD: &str = "_fleetlayer.dev/plane/card";
-    /// Node → the plane signer plugin (federation stage 2): `{peer, role, record}` → `{proof}`, a join proof over the
-    /// transcript the signer works out from the record, naming the peer plane, which it adds to its own list, pending.
-    pub const PLANE_JOIN_PROOF: &str = "_fleetlayer.dev/plane/join_proof";
+    /// Node → the plane signer plugin (federation stage 2): one step of a join (`{step: begin|answer|reveal|finish,
+    /// …}`, `fleetlayer_plane::join::Step`). The signer runs the commit-reveal itself, making its own nonces, and adds
+    /// a join it proves to its own list, pending.
+    pub const PLANE_JOIN: &str = "_fleetlayer.dev/plane/join";
     /// Node → the plane signer plugin: `{peer, role, transcript}` → `{proof}`, a link proof, signed only for a plane a
     /// person confirmed on the signer itself (`fleetlayer-plane-signer confirm`).
     pub const PLANE_LINK_PROOF: &str = "_fleetlayer.dev/plane/link_proof";

@@ -390,7 +390,7 @@ fn signer_node_allows(method: &str) -> bool {
         method,
         ext::method::PING
             | l::method::PLANE_CARD
-            | l::method::PLANE_JOIN_PROOF
+            | l::method::PLANE_JOIN
             | l::method::PLANE_LINK_PROOF
             | l::method::PLANE_PEERS
             | l::method::TOKEN_ROTATE
@@ -420,7 +420,7 @@ impl Handler for FromControl {
             l::method::COMMAND_SERVE => crate::commands::serve(self.node.clone(), params(p)?).await,
             l::method::PAGES_SERVE => crate::pages::serve(self.node.clone(), params(p)?).await,
             l::method::PLANE_CARD => crate::plane::card(&self.node, params(p)?).await,
-            l::method::PLANE_JOIN_PROOF => crate::plane::join_proof(&self.node, params(p)?).await,
+            l::method::PLANE_JOIN => crate::plane::join(&self.node, params(p)?).await,
             l::method::PLANE_LINK_PROOF => crate::plane::link_proof(&self.node, params(p)?).await,
             l::method::PLANE_PEERS => crate::plane::peers(&self.node, params(p)?).await,
             l::method::PAGES_CHAT_SERVE => crate::pages::chat_serve(&self.node, params(p)?).await,
@@ -482,8 +482,13 @@ impl Handler for FromControl {
     }
 
     async fn notification(&self, _peer: &Peer, method: &str, p: Value) {
-        // A node holding the plane signer takes only a proven move from the control plane.
-        if self.node.signs_for_plane() && method != l::method::MOVED {
+        // A node holding the plane signer takes no notification from the control plane, not even a move: a control
+        // plane someone has taken over could "prove" a move to an address of theirs. Its admin changes control.url by
+        // hand (docs/plane-identity.md).
+        if self.node.signs_for_plane() {
+            if method == l::method::MOVED {
+                tracing::warn!("ignored link/moved: this node holds the plane signer, so its admin moves it by hand");
+            }
             return;
         }
         if method == l::method::MOVED {
@@ -548,7 +553,7 @@ mod tests {
         use super::*;
         for m in [
             l::method::PLANE_CARD,
-            l::method::PLANE_JOIN_PROOF,
+            l::method::PLANE_JOIN,
             l::method::PLANE_LINK_PROOF,
             l::method::PLANE_PEERS,
             ext::method::PING,
