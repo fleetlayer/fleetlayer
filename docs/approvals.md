@@ -135,8 +135,8 @@ phone never approves anything. Refuse needs no Face ID.
 - only you approve it, with your passkey and your own check of the fingerprints (32 hex digits each, worked out by
   the sign-in service from the keys themselves);
 - an enrolment you don't confirm within 15 minutes lapses.
-If the fingerprints on the page don't match your device, tap **They don't match**: the key is removed, and something
-else asked to act as you.
+If the fingerprints on the page don't match your device, tap **They don't match**, on the page or in the app: the
+key is removed (or, while the Mac is still signing in, nothing is added), and something else asked to act as you.
 
 **Your first device, and every one after it.**
 - **The first device** you enrol approves as soon as you've confirmed it: you enrol a device to use it. It's listed

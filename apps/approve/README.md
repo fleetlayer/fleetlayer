@@ -23,14 +23,16 @@ never shown or signed: what the person reads is what they sign.
 
 ## The Mac app
 
-Opened by hand, the app sets the Mac up: you type the fleet's address, sign in on the fleet's sign-in page (the Mac
-becomes a device of yours, with a token of its own), and the app makes its keys and hands over their public halves.
-The sign-in page then opens in your browser: check that it shows the two fingerprints the app shows, and click **They
-match: confirm with passkey**. A key that isn't confirmed within 15 minutes lapses, and setting up starts over
-with new keys. Nothing else can enrol the Mac: no node, no terminal command, no other program running as you.
+Opened by hand, the app sets the Mac up with one passkey: you type the fleet's address and click Set up. The app makes
+its keys first and sends their public halves with its sign-in, and while the fleet's sign-in page is open its window
+shows their two fingerprints. Check the page shows the same two and click **They match: add this device with your
+passkey**: that passkey makes the Mac a device of yours (with a token of its own) and enrols its key. If they don't
+match, click **They don't match**, on the page or in the app's window: either one closes the sign-in, and nothing is
+added. A sign-in service that doesn't take the keys at sign-in gets them afterwards, on its confirmation page, where
+the same check applies; a key that isn't confirmed within 15 minutes lapses, and setting up starts over with new keys. Nothing else can enrol the Mac: no node, no terminal command, no other program running as you.
 
-The sign-in service needs a client for it: name `approve-mac`, `device: true`, redirect address
-`ai.fleetlayer.approve:/signin`.
+The sign-in service needs a client for it: name `approve-mac`, `label: Fleetlayer Approve` (what its sign-in page
+calls it), `device: true`, redirect address `ai.fleetlayer.approve:/signin`.
 
 The device token, the fleet's addresses and the key's ID are one keychain item in the app's own access group, so
 another program running as the same person can't read the token or point the app at a server of its own.

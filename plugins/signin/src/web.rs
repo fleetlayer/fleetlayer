@@ -928,7 +928,21 @@ fn device_page(
                     esc(&reads)
                 ),
                 format!("They match: {}", button.replacen("Add", "add", 1).replacen("Sign", "sign", 1)),
-                format!("<a class=\"btn btn-block\" href=\"{}\">They don't match</a>", esc(refuse_to)),
+                // The panel first, then the answer to the app: whether or not the browser closes the page when the
+                // app takes it, nobody is left on the page they just said no to.
+                format!(
+                    "<a id=\"no\" class=\"btn btn-block\" href=\"{}\">They don't match</a>\
+                     <script>document.getElementById('no').addEventListener('click', e => {{\
+                       e.preventDefault();\
+                       const to = e.currentTarget.href;\
+                       const card = document.querySelector('.login-card');\
+                       card.innerHTML = '<h1>Not added</h1><p>This device wasn\\'t added, and its keys weren\\'t \
+                         enrolled. If you didn\\'t start this, tell whoever looks after your fleet.</p>\
+                         <p class=\"hint\">You can close this page.</p>';\
+                       location.href = to;\
+                     }});</script>",
+                    esc(refuse_to)
+                ),
             )
         }
         None => (text, button.to_string(), String::new()),

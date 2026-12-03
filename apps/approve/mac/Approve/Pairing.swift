@@ -247,8 +247,15 @@ enum Pairing {
 
 /// The system's sign-in window, over the app's own window.
 @MainActor final class WebSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
+    /// The one that's open, so "They don't match" in the app's own window can close it.
+    private static var open: ASWebAuthenticationSession?
+
+    /// Closes the open sign-in window: its sign-in ends as if the person had closed it.
+    static func cancel() { open?.cancel() }
+
     static func run(_ url: URL, scheme: String) async throws -> URL {
         let anchor = WebSignIn()
+        defer { open = nil }
         return try await withCheckedThrowingContinuation { waiting in
             // The answer comes on one of the system's own threads: a closure of this main-actor class would crash
             // there on Swift's isolation check, so this one belongs to no actor.
@@ -258,6 +265,7 @@ enum Pairing {
                 if let back { waiting.resume(returning: back) } else { waiting.resume(throwing: error ?? CancellationError()) }
             }
             session.presentationContextProvider = anchor
+            open = session
             if !session.start() { waiting.resume(throwing: CancellationError()) }
         }
     }
@@ -281,6 +289,10 @@ enum Pairing {
     private(set) var problem: String?
     /// While the sign-in page is open: the fingerprints of the keys it was sent, to compare with the ones it shows.
     private(set) var signingIn: (sign: String, read: String)?
+    /// The person said the fingerprints don't match while the sign-in page was open.
+    private var mismatched = false
+
+    static let notAdded = "This Mac wasn't added, because the fingerprints didn't match. If you didn't start this, tell whoever looks after your fleet."
     private let keys = ApproverKeys()
 
     private func client(_ paired: Paired) -> Client<URLSessionTransport>? {
@@ -304,11 +316,23 @@ enum Pairing {
                 // The keys first, so the sign-in page shows their fingerprints and its one passkey enrols them too.
                 keys.remove()
                 let made = try keys.make()
+                mismatched = false
                 signingIn = (
                     ApproverBytes.fingerprint(of: made.sign, sha256: sha256), ApproverBytes.fingerprint(of: made.read, sha256: sha256)
                 )
                 defer { signingIn = nil }
-                guard let signed = try await Pairing.signIn(at: service, keys: made) else { return }
+                let signed = try await Pairing.signIn(at: service, keys: made)
+                if mismatched {
+                    // Even if the sign-in had already gone through, the Mac adds nothing it was told doesn't match.
+                    if let signed, let key = signed.approver?.id, Approval.isID(key) {
+                        let made = Paired(server: fleet.absoluteString, signin: service.absoluteString, token: signed.token)
+                        if let client = client(made) { try? await client.removeApproverKey(key) }
+                    }
+                    keys.remove()
+                    problem = Self.notAdded
+                    return
+                }
+                guard let signed else { return }
                 mac = Paired(server: fleet.absoluteString, signin: service.absoluteString, token: signed.token)
                 if let enrolled = signed.approver, Approval.isID(enrolled.id), Approval.isID(enrolled.request) {
                     (mac.key, mac.request, mac.enrolledAt, mac.active) = (enrolled.id, enrolled.request, Date(), enrolled.active == true)
@@ -389,6 +413,18 @@ enum Pairing {
             }
             try? await Task.sleep(for: .seconds(2))
         }
+    }
+
+    /// "They don't match", from this window: while the sign-in page is open, it's closed and nothing is added; once a
+    /// key waits for its confirmation, the key is taken off the person's account and this Mac is no longer a device.
+    func mismatch() async {
+        if signingIn != nil {
+            mismatched = true
+            WebSignIn.cancel()
+            return
+        }
+        await remove()
+        problem = Self.notAdded
     }
 
     /// Takes the key off the person's account and off this Mac. The Mac stays a device of theirs.

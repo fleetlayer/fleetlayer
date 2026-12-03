@@ -208,7 +208,11 @@ struct SetupWindow: View {
                 }
                 Fingerprints(sign: mac.signFingerprint ?? "", read: mac.readFingerprint ?? "")
                 HStack {
-                    Button(mac.active ? "Remove from this Mac" : "Cancel", role: .destructive) { Task { await model.remove() } }
+                    if mac.active {
+                        Button("Remove from this Mac", role: .destructive) { Task { await model.remove() } }
+                    } else {
+                        Button("They don't match", role: .destructive) { Task { await model.mismatch() } }
+                    }
                     Spacer()
                     if !mac.active { Button("Open the sign-in page") { Task { await model.openPage() } }.keyboardShortcut(.defaultAction) }
                 }
@@ -218,6 +222,11 @@ struct SetupWindow: View {
                 Text("Check the sign-in page shows these two fingerprints, then click They match and use your passkey.")
                     .fixedSize(horizontal: false, vertical: true)
                 Fingerprints(sign: shown.sign, read: shown.read)
+                HStack {
+                    Button("They don't match", role: .destructive) { Task { await model.mismatch() } }
+                    Spacer()
+                    ProgressView().controlSize(.small)
+                }
             } else {
                 Label("Set up approvals on this Mac", systemImage: "checkmark.shield").font(.headline)
                 Text("When an agent asks for something your fleet asks you about, a window opens here and you approve it with Touch ID. Enter your fleet's address, then sign in with your passkey.")
@@ -239,7 +248,8 @@ struct SetupWindow: View {
                 Text(problem).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .disabled(model.busy)
+        // While the sign-in page is open, "They don't match" stays usable.
+        .disabled(model.busy && model.signingIn == nil)
         .padding(20)
         .frame(width: 420, alignment: .leading)
         .task {

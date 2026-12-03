@@ -623,6 +623,8 @@ async fn a_device_signing_in_with_its_approver_keys_is_enrolled_by_that_one_pass
     assert!(r.text.contains(&print(ENROL_KEYS[0].0)) && r.text.contains(&print(ENROL_KEYS[0].1)), "{}", r.text);
     assert!(r.text.contains("They match: add this device with your passkey"), "{}", r.text);
     assert!(r.text.contains("ai.fleetlayer.app:/signin?error=access_denied"), "They don't match: {}", r.text);
+    // Saying no shows its own panel before the app gets the answer.
+    assert!(r.text.contains("<h1>Not added</h1>"), "the panel after They don't match: {}", r.text);
 
     // Only one key, a key that isn't one, or keys for a service that isn't an app on a device: refused.
     for bad in [
