@@ -57,7 +57,7 @@ kinds:
     slots: 1                    # one held at a time; the rest wait in turn
     ttl: 2h                     # a lease's limit unless --ttl asks for less (default 2h)
     max_ttl: 6h                 # the most --ttl may ask for (default 24h, or ttl if longer)
-    idle: 30m                   # a session holder idle this long loses it (default 30m)
+    idle: 30m                   # a session holder idle this long loses it (default 30m; --idle may ask for less, not more)
   build-server-light:
     description: Checks that don't link (fmt, check, clippy)
     slots: 3
@@ -291,7 +291,8 @@ those waits, so capacity decisions read the real ones. A short `idle:` on light 
 sessions stopped using them.
 
 **Alerting when builds really wait.** A kind's `alert` publishes one `lease.slow` event on the `capacity` channel
-when its real waits pass it, and `lease.ok` when they're back under it:
+when its real waits pass it, and `lease.ok` when they're back under it. It names the leases held for a whole session
+(`sessionHolds`), the usual cause on a one-slot kind: `lease run` gives the slot back when its command ends.
 
 ```yaml
 kinds:

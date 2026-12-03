@@ -1724,3 +1724,24 @@ async fn a_pool_takes_its_own_machine_first_and_the_rented_box_only_as_overflow(
     assert!(e.to_string().contains("refused"), "{e}");
     assert!(a.engine.lock().await.state.down.contains_key("build-server"));
 }
+
+/// sc-8988: a kind's idle caps what a request asks for (#4901 asked for two hours on a half-hour kind), and says so.
+#[test]
+fn a_kinds_idle_caps_the_requests() {
+    let s = settings::parse("kinds:\n  heavy:\n    slots: 1\n    idle: 30m\n").unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    let req = |idle: Option<SignedDuration>| Request {
+        kind: "heavy".into(),
+        reason: "cargo test".into(),
+        holder: "a@n".into(),
+        idle,
+        ..Default::default()
+    };
+    let (id, _) = e.acquire(&s, req(Some(mins(120))), t0()).unwrap();
+    let l = e.get(id).unwrap();
+    assert_eq!((l.idle_secs, l.idle_asked_secs), (1800, Some(7200)));
+    e.release(&s, id, Some("a@n"), t0()).unwrap();
+    let (id, _) = e.acquire(&s, req(Some(mins(10))), t0()).unwrap();
+    let l = e.get(id).unwrap();
+    assert_eq!((l.idle_secs, l.idle_asked_secs), (600, None), "less is fine");
+}

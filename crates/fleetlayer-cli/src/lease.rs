@@ -484,9 +484,18 @@ fn held_line(lease: &Value) -> String {
             "Holding {kind} lease #{id} until {by} exits ({until} at the latest); it's released then, or with fleetlayer lease release {id}"
         );
     }
-    format!(
+    let mut line = format!(
         "Holding {kind} lease #{id} until {until} at the latest. Release it when you're done: fleetlayer lease release {id}"
-    )
+    );
+    // The request asked for longer idle than the kind allows: it was clipped, and the holder should know.
+    if let (Some(asked), Some(got)) = (lease["idleAskedSecs"].as_i64(), lease["idleSecs"].as_i64()) {
+        line.push_str(&format!(
+            "\n(--idle {} min is more than {kind} allows: it's released after {} min idle)",
+            asked / 60,
+            got / 60
+        ));
+    }
+    line
 }
 
 /// The ID on stdout (for `id=$(fleetlayer lease acquire …)`), the rest on stderr.

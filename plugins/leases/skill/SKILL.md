@@ -48,9 +48,11 @@ your own leases.
 - Always release, even when the work failed. A lease you forget ends at its TTL (2h by default), and the plugin
   reports it as a problem.
 - Your lease is tied to your session: it ends if your session stops, or if you stay idle (or wait on the person)
-  past its idle limit (30m by default). So don't end your turn with a lease held while a build runs in the
+  past its idle limit (30m by default; `--idle` can ask for less, never more than the kind's). So don't end your turn with a lease held while a build runs in the
   background: wait for the build in the foreground, or tie the lease to the build's process with `--pid <pid>`
   (released when that process exits).
+- For a build or a test run on a busy machine, use `lease run`, not a session-held `acquire`: the slot goes back the
+  moment the command ends. `lease.slow` names the leases held for a whole session while others wait.
 - Scripts that take a slot themselves (Fleetlayer's `scripts/on-dev` does, through `scripts/fleetlayer-dev-slot`)
   need nothing from you.
   Don't take a slot by hand around them: with one slot, yours and theirs wait on each other. If one stops with

@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A kind's `idle` caps a lease's** (sc-8988): `--idle` can ask for less, never more, and `lease acquire` says when it
+  was clipped. `lease.slow` names the leases held for a whole session while others wait (`sessionHolds`), and the
+  leases skill steers builds to `lease run`.
 - **Resend and Amazon SES for security emails** (sc-8997, stage 5): the mail plugin sends through Resend's API (with
   the event's key as its idempotency key) or SES's v2 API (an IAM user's key, requests signed with AWS Signature
   Version 4 by the plugin itself), besides SMTP and Postmark.

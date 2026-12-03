@@ -121,6 +121,9 @@ pub struct Lease {
     pub expires_at: Option<Timestamp>,
     pub ttl_secs: i64,
     pub idle_secs: i64,
+    /// The idle the request asked for when it was more than its kind allows (`idle_secs` is the kind's then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_asked_secs: Option<i64>,
     /// While asking: what the access policy said last (the approval request it waits on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<String>,
@@ -584,7 +587,13 @@ impl Engine {
             Some(t) => t,
             None => kind.ttl,
         };
-        let idle = req.idle.unwrap_or(kind.idle);
+        // A kind's idle is a cap: a request can ask for less, never more (#4901 held docspring-dev's only heavy slot
+        // for two idle hours against its half-hour, with five waiting).
+        let (idle, idle_asked_secs) = match req.idle {
+            Some(i) if i > kind.idle => (kind.idle, Some(i.as_secs())),
+            Some(i) => (i, None),
+            None => (kind.idle, None),
+        };
         let is_script = req.holder.starts_with("-@");
         let tie = match (req.tie, req.fallback_pid) {
             (Some(Tie::Session), Some(pid)) if is_script => Tie::Process { pid },
@@ -659,6 +668,7 @@ impl Engine {
             expires_at: None,
             ttl_secs: ttl.as_secs(),
             idle_secs: idle.as_secs(),
+            idle_asked_secs,
             approval: None,
             request_key,
             priority: req.priority,

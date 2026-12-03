@@ -447,13 +447,30 @@ impl Authority {
                 w.dedup();
                 w
             };
+            // Held for a whole session rather than a command: on a busy kind, `lease run` gives the slot back as soon
+            // as the build ends.
+            let session_holds: Vec<String> = engine
+                .state
+                .leases
+                .values()
+                .filter(|l| l.kind == k.name && l.phase == Phase::Held && matches!(l.tie, crate::engine::Tie::Session))
+                .map(|l| format!("#{} {}", l.id, l.holder))
+                .collect();
             let (kind, summary) = if slow {
                 engine.state.alerted.insert(k.name.clone());
                 let longest = waits.iter().map(|(_, s)| *s).max().unwrap_or(0);
+                let held_by = if session_holds.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; held for a whole session by {} (lease run frees it when the command ends)",
+                        session_holds.join(", ")
+                    )
+                };
                 (
                     "lease.slow",
                     format!(
-                        "{}: {} waits of {}+ minutes in the last {} (longest {} min, {} in line now); held-but-idle {} min",
+                        "{}: {} waits of {}+ minutes in the last {} (longest {} min, {} in line now); held-but-idle {} min{held_by}",
                         k.name,
                         waits.len(),
                         a.wait.as_secs() / 60,
@@ -486,6 +503,7 @@ impl Authority {
                     "waiting": waiting,
                     "waited": who,
                     "heldIdleSecs": idle,
+                    "sessionHolds": session_holds,
                     "alert": {"waitSecs": a.wait.as_secs(), "count": a.count, "withinSecs": a.within.as_secs()},
                     "slots": k.slots,
                     "authority": self.me,
