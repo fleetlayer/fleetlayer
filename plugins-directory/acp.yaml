@@ -1,5 +1,5 @@
 name: acp
-summary: Runs any ACP agent (Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, driven from the dashboard, the phone and other sessions.
+summary: Runs any ACP agent (Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, driven from anywhere.
 kind: plugin
 roles: [harness]
 ships_with_fleetlayer: true

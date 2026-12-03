@@ -61,7 +61,8 @@ when it isn't). It outlives the node: a node restart, such as an update, cuts no
   `0700` folder under `~/.local/state/fleetlayer/acp`).
 - It writes each session's conversation as it happens, in that folder, and keeps the agents' logs there.
 - After the host itself restarts (a reboot, a new version), it loads each live session again where the agent supports
-  it, and the session carries on idle; one whose agent can't load sessions ends.
+  it, and the session carries on idle: a reload never sends a prompt or resumes a turn by itself (a turn the restart
+  cut short is noted in the transcript). One whose agent can't load sessions ends.
 - It moves to a new version only when no turn runs and no prompt waits. If that hasn't happened after a day, the node
   says so in its status, with both versions, so you restart the host when it suits you
   (`systemctl --user restart fleetlayer-acp`, or `launchctl kickstart -k gui/$(id -u)/dev.fleetlayer.acp`).
