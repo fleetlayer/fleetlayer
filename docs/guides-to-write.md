@@ -2079,7 +2079,7 @@ managers, machines that sleep.
   CryptoProvider"); the node then stays unlinked. Solved by keeping every dependency on `aws-lc-rs` (lettre's
   `aws-lc-rs` feature, not `ring`) and a test that fails when both are on. For anyone writing plugins: build a
   release the way it ships (the whole workspace) before deploying, and check `cargo tree -i ring -e features`. Where
-  it lives: `crates/fleetlayer-node/tests/tls_provider.rs`, `plugins/mail/Cargo.toml`.
+  it lives: `crates/fleetlayer-node/tests/tls_provider.rs`, `crates/fleetlayer-cli/tests/tls_link.rs` (the real node binary up to a TLS handshake), `plugins/mail/Cargo.toml`.
 
 - **A key the control plane must use but shouldn't hold.** The plane's federation key signs its card and, later, its
   link proofs, so it has to be online, but a control plane holding it in plain text gives it to anyone who takes the
