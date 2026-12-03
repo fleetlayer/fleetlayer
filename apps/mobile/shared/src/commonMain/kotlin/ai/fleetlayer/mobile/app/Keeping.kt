@@ -11,8 +11,8 @@ import kotlin.uuid.Uuid
  * newest page of each conversation, and the record of each try at sending. Each is JSON text in the iPhone app's
  * shapes, so a fleet's state reads the same wherever it was written.
  *
- * Stage 4 writes these to the phone's storage (one folder per fleet, as the iPhone app's `Files` does). Until then
- * [MemoryStore] holds them for as long as the app runs.
+ * [FileStore] keeps them in the phone's storage, named as the iPhone app's `Files` names them; [MemoryStore] holds
+ * them for as long as the app runs (the made-up fleet's launch, tests).
  */
 interface PhoneStore {
     fun read(name: String): String?
@@ -44,8 +44,8 @@ class MemoryStore : PhoneStore {
  * (the iPhone app's `Outgoing`). The names it gives out are what the outbox holds; the sender reads a message's
  * pictures by them as it goes.
  *
- * Stage 4 keeps them in the phone's storage (a folder per fleet, readable only once the phone has been unlocked).
- * Until then [MemoryPictures] holds them while the app runs.
+ * [FilePictures] keeps them in the phone's storage (a folder per fleet, readable only once the phone has been
+ * unlocked); [MemoryPictures] holds them while the app runs.
  */
 interface PictureStore {
     /** Keeps a picked picture, made at most `most` bytes; the name it's kept under, or null when it isn't a picture. */
@@ -57,6 +57,9 @@ interface PictureStore {
 
     /** Forgets every picture no message holds any more, except ones kept in the last day (one being attached now). */
     fun tidy(keeping: Set<String>)
+
+    /** Forgets every picture: the phone was signed out of the fleet. */
+    fun forget()
 }
 
 /** Pictures held in memory, made small by `shrink` (the platform's: a JPEG of at most 2,048 points a side). */
@@ -90,15 +93,19 @@ class MemoryPictures(
         val day = now() - 1.days
         held.entries.removeAll { (name, kept) -> name !in keeping && kept.at < day }
     }
+
+    override fun forget() {
+        held.clear()
+    }
 }
 
-/** One store per fleet, made as each is first shown, held in memory until stage 4 keeps them on the phone. */
+/** One store per fleet, made as each is first shown, held in memory (the made-up fleet's launch, tests). */
 fun memoryStores(): (Account) -> PhoneStore {
     val stores = HashMap<String, PhoneStore>()
     return { account -> stores.getOrPut(account.id) { MemoryStore() } }
 }
 
-/** One picture store per fleet, held in memory until stage 4 keeps them on the phone. */
+/** One picture store per fleet, held in memory (the made-up fleet's launch, tests). */
 fun memoryPictures(shrink: suspend (ByteArray, Int) -> ByteArray?): (Account) -> PictureStore {
     val stores = HashMap<String, PictureStore>()
     return { account -> stores.getOrPut(account.id) { MemoryPictures(shrink) } }
@@ -106,9 +113,9 @@ fun memoryPictures(shrink: suspend (ByteArray, Int) -> ByteArray?): (Account) ->
 
 /**
  * The pictures saved to use as icons (a logo from the photo library, a website's own icon): kept on this phone, never
- * with the fleet. Stage 4 keeps them in the app's own storage (the iPhone app's `IconPictures`, a folder readable once
- * the phone has been unlocked) and fetches a website's icon over the network; until then [MemoryIconPictures] holds
- * them while the app runs and finds no website's icon.
+ * with the fleet. [FileIconPictures] keeps them in the app's own storage (the iPhone app's `IconPictures`, a folder
+ * readable once the phone has been unlocked) and fetches a website's icon over the network; [MemoryIconPictures]
+ * holds them while the app runs and finds no website's icon.
  */
 interface IconPictures {
     /** Keeps a picture, made small (192 points a side at most, its shape kept): the name it's kept under, or null. */
@@ -144,7 +151,7 @@ class MemoryIconPictures(private val shrink: suspend (ByteArray) -> ByteArray? =
         held.remove(name)
     }
 
-    /** No network until stage 4: no website answers. */
+    /** No network here: no website answers. */
     override suspend fun favicon(site: String): ByteArray? = null
 }
 

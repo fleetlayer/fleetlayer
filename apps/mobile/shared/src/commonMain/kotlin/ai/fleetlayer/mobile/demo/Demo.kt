@@ -31,11 +31,16 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
 /**
- * A made-up fleet served inside the app, for anyone without a fleet of their own yet and for whoever reviews the app.
- * Nothing leaves the phone: its addresses can't exist on any network. Until the app has a network transport (stage 4
- * of sc-9048) it always starts here.
+ * A made-up fleet served inside the app, for anyone without a fleet of their own yet (the sign-in screen offers it) and
+ * for whoever reviews the app. Nothing leaves the phone: its addresses can't exist on any network.
+ *
+ * A debug build launched with `-demo` (the simulator, the pictures of the app) opens on it with nothing kept on the
+ * phone, and takes the rest of these launch arguments; without `-demo` they do nothing but `-place.tab` and
+ * `-place.sessions`.
  */
 data class DemoOptions(
+    /** The made-up fleet's launch (`-demo`): no sign-in, no lock, and nothing read from or written to the phone. */
+    val on: Boolean = false,
     /**
      * The pictures of the app (`-frozen`) are taken at one fixed moment, so every run draws the same times and a
      * changed picture means changed code. Otherwise the made-up fleet's times are counted back from its launch.
@@ -90,6 +95,7 @@ data class DemoOptions(
         fun from(arguments: List<String>): DemoOptions {
             fun after(flag: String): String? = arguments.indexOf(flag).takeIf { it >= 0 }?.let { arguments.getOrNull(it + 1) }
             return DemoOptions(
+                on = "-demo" in arguments,
                 frozen = "-frozen" in arguments,
                 numbered = "-plain" !in arguments,
                 two = "-two-fleets" in arguments,

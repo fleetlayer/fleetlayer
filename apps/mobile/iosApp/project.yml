@@ -6,16 +6,27 @@ options:
   bundleIdPrefix: ai.fleetlayer
   deploymentTarget:
     iOS: "17.0"
+packages:
+  # Crash reports: the shared Kotlin calls sentry-cocoa through Sentry's Kotlin Multiplatform SDK, which is built
+  # against this version (gradle/libs.versions.toml). MIT, listed in NOTICE.
+  Sentry:
+    url: https://github.com/getsentry/sentry-cocoa
+    exactVersion: 9.35.0
 targets:
   Fleetlayer:
     type: application
     platform: iOS
     sources: [iosApp]
+    dependencies:
+      - package: Sentry
+        product: Sentry
     # Written by xcodegen, merged with the generated keys below. Compose needs full frame rates on ProMotion screens.
     info:
       path: iosApp/Info.plist
       properties:
         CADisableMinimumFrameDurationOnPhone: true
+        # Where crash reports go (CrashReports.kt reads it): SENTRY_DSN below.
+        SentryDSN: $(SENTRY_DSN)
     preBuildScripts:
       - name: Compile the shared Kotlin
         basedOnDependencyAnalysis: false
@@ -31,6 +42,9 @@ targets:
       base:
         # Until it replaces the SwiftUI app (apps/mobile/ios), its own ID, so both can be on one phone.
         PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.app.next
+        # Where crash reports go, given on the command line by the builds that reach people (SENTRY_DSN=…, from
+        # 1Password) and kept out of the repository, so nobody else's build reports to DocSpring's Sentry. Empty: none.
+        SENTRY_DSN: ""
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer (new)
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

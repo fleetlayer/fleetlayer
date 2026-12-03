@@ -9,6 +9,9 @@ activity-compose = "1.13.0"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.13.0"
 navigationevent = "1.1.0"
+ktor = "3.6.2"
+# MIT. Built against sentry-cocoa 9.35.0: the iOS host links that version (iosApp/project.yml, shared/build.gradle.kts).
+sentry-kmp = "0.30.0"
 
 [libraries]
 compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose-multiplatform" }
@@ -23,6 +26,13 @@ activity-compose = { module = "androidx.activity:activity-compose", version.ref 
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "kotlinx-coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
+# The network: Ktor's client over each platform's own HTTP stack (URLSession on iOS, OkHttp on Android and the JVM).
+ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
+ktor-client-darwin = { module = "io.ktor:ktor-client-darwin", version.ref = "ktor" }
+ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "ktor" }
+ktor-client-mock = { module = "io.ktor:ktor-client-mock", version.ref = "ktor" }
+# Crash reports (MIT): sentry-cocoa on iOS, sentry-android on Android (without its NDK and session replay parts).
+sentry-kmp = { module = "io.sentry:sentry-kotlin-multiplatform", version.ref = "sentry-kmp" }
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

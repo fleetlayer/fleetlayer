@@ -78,6 +78,17 @@ fun SettingsScreen(push: (Route) -> Unit) {
             }
             FormSection { row { PushRow(it, "Approve from this phone") { push(Route.Approver) } } }
             FormSection { row { ToggleRow(it, "Show conversation details", settings.debug) { on -> model.settings = model.settings.copy(debug = on) } } }
+            model.crashReports?.takeIf { it.available }?.let { reports ->
+                var sending by remember { mutableStateOf(reports.wanted) }
+                FormSection(footer = "Where in the app it crashed, its version, and the phone's model and system version. Never your fleet, your sessions or who you are.") {
+                    row {
+                        ToggleRow(it, "Send crash reports", sending) { on ->
+                            sending = on
+                            reports.set(on)
+                        }
+                    }
+                }
+            }
             // One fleet needs no list of them.
             val several = model.accounts.size > 1
             FormSection(header = if (several) "Fleets" else null) {

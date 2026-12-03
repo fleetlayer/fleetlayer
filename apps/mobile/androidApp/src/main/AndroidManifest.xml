@@ -5,6 +5,10 @@
         android:label="Fleetlayer"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <!-- Where crash reports go (CrashReports.kt): from SENTRY_DSN when the build that reaches people is made, empty
+             otherwise. The app starts Sentry itself, with its own options, so the SDK's start of its own is off. -->
+        <meta-data android:name="ai.fleetlayer.sentry-dsn" android:value="${sentryDsn}" />
+        <meta-data android:name="io.sentry.auto-init" android:value="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

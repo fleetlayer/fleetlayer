@@ -1,0 +1,144 @@
+package ai.fleetlayer.mobile.app
+
+import ai.fleetlayer.mobile.core.asObject
+import ai.fleetlayer.mobile.core.asString
+import ai.fleetlayer.mobile.core.lenient
+import ai.fleetlayer.mobile.core.optional
+import ai.fleetlayer.mobile.core.readJson
+import ai.fleetlayer.mobile.core.required
+import ai.fleetlayer.mobile.core.sha256
+import io.ktor.http.URLBuilder
+import io.ktor.http.Url
+import io.ktor.http.parseQueryString
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.io.encoding.Base64
+
+/**
+ * The system's own sign-in sheet: `ASWebAuthenticationSession` on iOS, a Custom Tab on Android. Part 2 of stage 4
+ * brings both; until then the app has [NoSheet].
+ */
+interface SignInSheet {
+    /**
+     * Shows `url` until the service sends the person back to `callbackScheme`: the address it sent them back to, or
+     * null when the person closed the sheet. Throws [SignInProblem] when the sheet couldn't be shown or failed.
+     */
+    suspend fun authenticate(url: String, callbackScheme: String): String?
+
+    /** Shows a page until it's closed or sends the person back to `callbackScheme`. */
+    suspend fun open(page: String, callbackScheme: String)
+}
+
+/** No sign-in sheet yet (part 2 of stage 4 brings the platforms'): signing in at a service doesn't finish. */
+object NoSheet : SignInSheet {
+    override suspend fun authenticate(url: String, callbackScheme: String): String? = throw SignInProblem("Sign-in didn't finish.")
+
+    override suspend fun open(page: String, callbackScheme: String) {}
+}
+
+/**
+ * Signing this phone in at the fleet's sign-in service, over the network: the iPhone app's `SignIn`. OpenID Connect's
+ * authorization code flow with PKCE as the device client [SignIn.CLIENT]; the person uses their passkey in `sheet` and
+ * says yes to adding the device, and the token response carries a device token for the control plane.
+ */
+class NetworkSignIn(
+    private val fetch: Fetch,
+    private val sheet: SignInSheet,
+    /** What the control plane lists this phone as. */
+    private val deviceName: String,
+) : SignIn {
+    override suspend fun service(fleet: String): String? {
+        val base = SignIn.url(fleet) ?: return null
+        val answer = try {
+            fetch.patiently { fetch.get(join(base, ".well-known/fleetlayer"), timeoutMillis = 15_000) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        if (answer.status != 200) return null
+        return lenient { readJson(answer.body.decodeToString()) { it.asObject().optional("signin") { s -> s.asString() } } }
+    }
+
+    override suspend fun run(service: String): String? {
+        val base = SignIn.url(service) ?: throw SignInProblem("That isn't an address.")
+        val found = try {
+            val answer = fetch.patiently { fetch.get(join(base, ".well-known/openid-configuration")) }
+            readJson(answer.body.decodeToString()) { json ->
+                val o = json.asObject()
+                Discovery(o.required("authorization_endpoint") { it.asString() }, o.required("token_endpoint") { it.asString() })
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw SignInProblem("No sign-in service answered at that address.")
+        }
+        // Both endpoints must be the service's own: the code and its verifier go nowhere else.
+        val home = Url(base)
+        val asks = runCatching { Url(found.authorization) }.getOrNull()
+        val takes = runCatching { Url(found.token) }.getOrNull()
+        if (asks == null || takes == null || asks.host != home.host || takes.host != home.host || takes.protocol != home.protocol) {
+            throw SignInProblem("That sign-in service points somewhere else.")
+        }
+
+        val verifier = random(48)
+        val state = random(24)
+        val challenge = encoded(sha256(verifier.encodeToByteArray()))
+        val asking = URLBuilder(found.authorization).apply {
+            parameters.append("response_type", "code")
+            parameters.append("client_id", SignIn.CLIENT)
+            parameters.append("redirect_uri", SignIn.REDIRECT)
+            parameters.append("scope", "openid")
+            parameters.append("state", state)
+            parameters.append("nonce", random(24))
+            parameters.append("code_challenge", challenge)
+            parameters.append("code_challenge_method", "S256")
+        }.buildString()
+
+        val back = sheet.authenticate(asking, SignIn.SCHEME) ?: return null
+        // The address it was sent back to (`ai.fleetlayer.mobile:/signin?code=…&state=…`), by its query alone.
+        val answer = runCatching { parseQueryString(back.substringAfter('?', "").substringBefore('#')) }.getOrNull()
+        val code = answer?.get("code")
+        if (answer?.get("state") != state || code == null) throw SignInProblem("Sign-in was refused.")
+
+        val tokens = try {
+            fetch.postForm(
+                found.token,
+                listOf(
+                    "grant_type" to "authorization_code",
+                    "client_id" to SignIn.CLIENT,
+                    "code" to code,
+                    "redirect_uri" to SignIn.REDIRECT,
+                    "code_verifier" to verifier,
+                    "device_label" to deviceName,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw SignInProblem("The sign-in service didn't answer.")
+        }
+        if (tokens.status != 200) throw SignInProblem("This fleet doesn't add devices by sign-in yet.")
+        val token = try {
+            readJson(tokens.body.decodeToString()) { json -> json.asObject().optional("fleetlayer_device_token") { it.asString() } }
+        } catch (_: Exception) {
+            throw SignInProblem("The sign-in service didn't answer.")
+        }
+        return token ?: throw SignInProblem("This fleet doesn't add devices by sign-in yet.")
+    }
+
+    override suspend fun open(page: String, callbackScheme: String) = sheet.open(page, callbackScheme)
+
+    private class Discovery(val authorization: String, val token: String)
+
+    companion object {
+        /** `path` under the address `base`, as `URL.appending(path:)` makes it. */
+        internal fun join(base: String, path: String): String {
+            val end = base.indexOfAny(charArrayOf('?', '#')).let { if (it < 0) base.length else it }
+            return base.substring(0, end).trimEnd('/') + "/" + path
+        }
+
+        private fun random(bytes: Int): String = encoded(secureBytes(bytes))
+
+        private fun encoded(data: ByteArray): String = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode(data)
+    }
+}

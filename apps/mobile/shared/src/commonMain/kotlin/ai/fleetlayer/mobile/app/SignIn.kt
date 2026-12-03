@@ -11,11 +11,11 @@ import kotlin.coroutines.cancellation.CancellationException
 class SignInProblem(val text: String) : Exception(text)
 
 /**
- * Signing this phone in at a fleet's sign-in service, and the pages that service shows. Stage 4 brings the real one:
- * OpenID Connect's authorization code flow with PKCE as the device client [CLIENT], in the system's own sign-in sheet
- * (`ASWebAuthenticationSession` on iOS, a Custom Tab on Android), as the Swift app's `SignIn` does: the person uses
- * their passkey there and says yes to adding the device, and the token response carries a device token for the
- * control plane. Until then the app has [DemoSignIn], with no network.
+ * Signing this phone in at a fleet's sign-in service, and the pages that service shows. [NetworkSignIn] is the real
+ * one: OpenID Connect's authorization code flow with PKCE as the device client [CLIENT], in the system's own sign-in
+ * sheet ([SignInSheet]: `ASWebAuthenticationSession` on iOS, a Custom Tab on Android, from part 2 of stage 4), as the
+ * Swift app's `SignIn` does: the person uses their passkey there and says yes to adding the device, and the token
+ * response carries a device token for the control plane. The made-up fleet's launch has [DemoSignIn], with no network.
  */
 interface SignIn {
     /** Where the fleet's sign-in service is, as its control plane says (`/.well-known/fleetlayer`); null when it doesn't. */
@@ -55,8 +55,8 @@ interface SignIn {
 }
 
 /**
- * The sign-in until there's a network (stage 4): no control plane says where its sign-in service is, so the screen
- * asks for it, and no sign-in service answers.
+ * The sign-in of the made-up fleet's launch, with no network: no control plane says where its sign-in service is, so
+ * the screen asks for it, and no sign-in service answers.
  */
 class DemoSignIn : SignIn {
     override suspend fun service(fleet: String): String? = null

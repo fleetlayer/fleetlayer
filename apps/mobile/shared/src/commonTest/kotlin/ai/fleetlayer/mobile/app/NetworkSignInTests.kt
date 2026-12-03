@@ -1,0 +1,145 @@
+package ai.fleetlayer.mobile.app
+
+import ai.fleetlayer.mobile.app.Network.configure
+import ai.fleetlayer.mobile.core.sha256
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
+import io.ktor.http.headersOf
+import io.ktor.http.parseQueryString
+import io.ktor.utils.io.ByteReadChannel
+import kotlin.io.encoding.Base64
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlinx.coroutines.test.runTest
+
+class NetworkSignInTests {
+    private val json = headersOf(HttpHeaders.ContentType, "application/json")
+
+    /** A sign-in service at `signin.example.com`; `token` is what its token endpoint answers, `form` what it was sent. */
+    private class Service(val discovery: String, val token: String = """{"fleetlayer_device_token":"fld_new"}""") {
+        var form: Map<String, String> = emptyMap()
+    }
+
+    private fun http(service: Service) = HttpClient(
+        MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            when (request.url.toString()) {
+                "https://fleet.example.com/.well-known/fleetlayer" -> respond(ByteReadChannel("""{"signin":"https://signin.example.com"}"""), HttpStatusCode.OK, headers)
+                "https://signin.example.com/.well-known/openid-configuration" -> respond(ByteReadChannel(service.discovery), HttpStatusCode.OK, headers)
+                "https://signin.example.com/token" -> {
+                    service.form = parseQueryString(request.body.toByteArray().decodeToString()).entries().associate { it.key to it.value.single() }
+                    respond(ByteReadChannel(service.token), HttpStatusCode.OK, headers)
+                }
+                else -> respond(ByteReadChannel("{}"), HttpStatusCode.NotFound, headers)
+            }
+        },
+    ) { configure() }
+
+    /** A sheet where the person signs in at once: the service sends them back with a code and the state it was given. */
+    private class Agreeing : SignInSheet {
+        var asked: Url? = null
+
+        override suspend fun authenticate(url: String, callbackScheme: String): String {
+            asked = Url(url)
+            return "$callbackScheme:/signin?code=c1&state=${asked!!.parameters["state"]}"
+        }
+
+        override suspend fun open(page: String, callbackScheme: String) {}
+    }
+
+    private val good = """{"authorization_endpoint":"https://signin.example.com/authorize","token_endpoint":"https://signin.example.com/token"}"""
+
+    @Test
+    fun theFleetSaysWhereItsSignInServiceIs() = runTest {
+        val signIn = NetworkSignIn(Fetch(http(Service(good))), NoSheet, "Sam's phone")
+        assertEquals("https://signin.example.com", signIn.service("fleet.example.com"))
+        assertNull(signIn.service("other.example.com"))
+        assertNull(signIn.service("not an address"))
+    }
+
+    @Test
+    fun signingInGivesTheDeviceToken() = runTest {
+        val service = Service(good)
+        val sheet = Agreeing()
+        val token = NetworkSignIn(Fetch(http(service)), sheet, "Sam's phone").run("signin.example.com")
+        assertEquals("fld_new", token)
+        val asked = sheet.asked!!
+        assertEquals("signin.example.com", asked.host)
+        assertEquals("/authorize", asked.encodedPath)
+        assertEquals("mobile", asked.parameters["client_id"])
+        assertEquals("ai.fleetlayer.mobile:/signin", asked.parameters["redirect_uri"])
+        assertEquals("S256", asked.parameters["code_challenge_method"])
+        // The verifier sent with the code is the one the challenge was made from.
+        val verifier = service.form.getValue("code_verifier")
+        val challenge = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode(sha256(verifier.encodeToByteArray()))
+        assertEquals(challenge, asked.parameters["code_challenge"])
+        assertEquals("c1", service.form["code"])
+        assertEquals("authorization_code", service.form["grant_type"])
+        assertEquals("Sam's phone", service.form["device_label"])
+    }
+
+    @Test
+    fun aServiceThatPointsElsewhereIsRefused() = runTest {
+        val elsewhere = """{"authorization_endpoint":"https://signin.example.com/authorize","token_endpoint":"https://evil.example.com/token"}"""
+        val problem = assertFailsWith<SignInProblem> { NetworkSignIn(Fetch(http(Service(elsewhere))), Agreeing(), "phone").run("signin.example.com") }
+        assertEquals("That sign-in service points somewhere else.", problem.text)
+    }
+
+    @Test
+    fun aFleetThatDoesntAddDevicesBySignInSaysSo() = runTest {
+        val problem = assertFailsWith<SignInProblem> {
+            NetworkSignIn(Fetch(http(Service(good, token = """{"access_token":"x"}"""))), Agreeing(), "phone").run("signin.example.com")
+        }
+        assertEquals("This fleet doesn't add devices by sign-in yet.", problem.text)
+        val none = assertFailsWith<SignInProblem> { NetworkSignIn(Fetch(http(Service(good))), Agreeing(), "phone").run("nobody.example.com") }
+        assertEquals("No sign-in service answered at that address.", none.text)
+    }
+
+    @Test
+    fun aDifferentStateIsRefused() = runTest {
+        val forged = object : SignInSheet {
+            override suspend fun authenticate(url: String, callbackScheme: String) = "$callbackScheme:/signin?code=c1&state=other"
+            override suspend fun open(page: String, callbackScheme: String) {}
+        }
+        val problem = assertFailsWith<SignInProblem> { NetworkSignIn(Fetch(http(Service(good))), forged, "phone").run("signin.example.com") }
+        assertEquals("Sign-in was refused.", problem.text)
+    }
+
+    @Test
+    fun addressesJoinAsURLAppendingDoes() {
+        assertEquals("https://a.example.com/.well-known/x", NetworkSignIn.join("https://a.example.com", ".well-known/x"))
+        assertEquals("https://a.example.com/base/.well-known/x", NetworkSignIn.join("https://a.example.com/base/", ".well-known/x"))
+    }
+
+    @Test
+    fun aLinkResolvesAgainstItsPage() {
+        assertEquals("https://example.com/icon.png", Favicon.resolve("/icon.png", "https://example.com/docs/page"))
+        assertEquals("https://example.com/docs/icon.png", Favicon.resolve("icon.png", "https://example.com/docs/page"))
+        assertEquals("https://cdn.example.com/i.png", Favicon.resolve("//cdn.example.com/i.png", "https://example.com/"))
+        assertEquals("https://other.example.com/i.png", Favicon.resolve("https://other.example.com/i.png", "https://example.com/"))
+        assertEquals("https://example.com/icon.png", Favicon.resolve("icon.png", "https://example.com"))
+    }
+
+    @Test
+    fun aWebsitesLargestIconIsFound() = runTest {
+        val page = """<html><head><link rel="icon" href="/small.ico"><link rel="apple-touch-icon" sizes="180x180" href="/apple.png"></head></html>"""
+        val http = HttpClient(
+            MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/" -> respond(ByteReadChannel(page), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/html"))
+                    "/apple.png" -> respond(ByteReadChannel("PNG!"), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/png"))
+                    else -> respond(ByteReadChannel("nope"), HttpStatusCode.NotFound, json)
+                }
+            },
+        ) { configure() }
+        assertEquals("PNG!", Favicon.find(Fetch(http), "Example.com/some/page") { it.decodeToString() == "PNG!" }?.decodeToString())
+        assertNull(Favicon.find(Fetch(http), "not a site") { true })
+    }
+}

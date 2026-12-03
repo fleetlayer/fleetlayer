@@ -169,6 +169,16 @@ gesture) and the AndroidX libraries it and the Android host use
 listenablefuture placeholder, which they pull in. Its Gradle wrapper (apps/mobile/gradlew, gradle/wrapper) is Gradle's
 (https://github.com/gradle/gradle, Apache License 2.0).
 
+Its network is Ktor's client (https://github.com/ktor/ktor, Apache License 2.0), over URLSession on iOS and OkHttp
+(https://github.com/square/okhttp, Apache License 2.0) on Android, with what they pull in: kotlinx-io
+(https://github.com/Kotlin/kotlinx-io) and Okio (https://github.com/square/okio), both Apache License 2.0, and SLF4J's
+API (https://github.com/qos-ch/slf4j, MIT License, Copyright (c) 2004-2022 QOS.ch Sarl). Its crash reports go through
+Sentry's Kotlin Multiplatform SDK (https://github.com/getsentry/sentry-kotlin-multiplatform, MIT License, Copyright (c)
+2020 Sentry), which uses sentry-cocoa on iOS (linked by the iOS host, MIT License, Copyright (c) 2015 Sentry) and on
+Android sentry-java's sentry and sentry-android-core (https://github.com/getsentry/sentry-java, MIT License, Copyright
+(c) 2019 Sentry, and (c) 2015 Salomon BRYS for its ANRWatchDog) with epitaph (https://github.com/abovevacant/epitaph, MIT
+License, Copyright (c) 2026 Above Vacant), all as libraries, unmodified.
+
 The iPhone build links Compose Multiplatform's graphics library Skiko (https://github.com/JetBrains/skiko, Apache
 License 2.0) statically, and with it these libraries, unmodified: Skia (https://skia.org, BSD 3-Clause, Copyright (c)
 2011 Google Inc.), ICU (https://icu.unicode.org, Unicode License v3), HarfBuzz (https://harfbuzz.github.io, the "Old

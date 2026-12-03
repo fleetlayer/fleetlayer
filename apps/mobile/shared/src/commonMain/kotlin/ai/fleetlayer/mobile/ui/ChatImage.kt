@@ -1,8 +1,10 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.app.Folder
 import ai.fleetlayer.mobile.core.ItemID
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.ShownImage
+import ai.fleetlayer.mobile.core.sha256
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,18 +48,29 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Images the chat has drawn, kept while the app runs (at most 64 MB of them), and the bytes they came from, so an
- * image is fetched from the fleet once. Stage 4 keeps the bytes in the phone's cache folder (which the system may
- * empty), as the iPhone app does; until then they're held here too, at most 32 MB of them.
+ * image is fetched from the fleet once: held here (at most 32 MB of them) and kept in the phone's cache folder
+ * ([disk], `images/<SHA-256 of its key>`, which the system may empty), as the iPhone app's `ImageShelf` keeps them.
  */
 object ImageShelf {
     private val drawn = LinkedHashMap<String, ImageBitmap>()
     private var drawnCost = 0L
     private val bytes = LinkedHashMap<String, ByteArray>()
     private var bytesCost = 0L
+
+    /** Where the bytes are kept on the phone, once the app has said (none for the made-up fleet's launch). */
+    var disk: Folder? = null
+
+    /** Writes to the disk, one at a time, off the main thread. */
+    private val writing = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     fun image(key: String): ImageBitmap? = drawn[key]?.also {
         drawn.remove(key)
@@ -74,9 +87,33 @@ object ImageShelf {
         }
     }
 
-    fun bytes(key: String): ByteArray? = bytes[key]
+    /** An image's bytes, held here or kept on the phone; null when it hasn't been fetched yet. */
+    suspend fun bytes(key: String): ByteArray? {
+        bytes[key]?.let { return it }
+        val disk = disk ?: return null
+        val data = withContext(Dispatchers.IO) { disk.read(file(key)) } ?: return null
+        hold(data, key)
+        return data
+    }
 
+    /** Keeps an image's bytes, as just fetched. */
     fun keepBytes(data: ByteArray, key: String) {
+        hold(data, key)
+        val disk = disk ?: return
+        writing.launch { disk.write(file(key), data) }
+    }
+
+    /** Forgets every image: the fleet that showed them was signed out of. */
+    fun forget() {
+        drawn.clear()
+        drawnCost = 0
+        bytes.clear()
+        bytesCost = 0
+        val disk = disk ?: return
+        writing.launch { disk.delete() }
+    }
+
+    private fun hold(data: ByteArray, key: String) {
         bytes.remove(key)?.let { bytesCost -= it.size }
         bytes[key] = data
         bytesCost += data.size
@@ -85,6 +122,8 @@ object ImageShelf {
             bytesCost -= bytes.remove(oldest)!!.size
         }
     }
+
+    private fun file(key: String): String = sha256(key.encodeToByteArray()).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
     private fun cost(image: ImageBitmap): Long = image.width.toLong() * image.height * 4
 }

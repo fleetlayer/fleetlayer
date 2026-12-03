@@ -20,9 +20,22 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
   `Fleetlayer` scheme. Its build phase runs Gradle for the framework; set `JAVA_HOME` if `/usr/libexec/java_home`
   doesn't find the JDK. `./gradlew :shared:iosSimulatorArm64Test` runs the shared tests on the simulator.
 - CI: `.github/workflows/mobile.yml`.
-- **The made-up fleet:** until the app has a network transport, it always opens on a fake control plane
-  (`shared/.../demo/Demo.kt`, a port of the iPhone app's). It takes the iPhone app's launch arguments for pictures:
-  `-frozen` (the clock stops at 9:41 on 1 December 2026), `-plain`, `-two-fleets`, `-demoTheme dark`, `-place.tab 2`,
+- **The real thing and the made-up fleet** (`shared/.../Launch.kt` picks at launch): normally the app talks to fleets
+  over the network (Ktor's client: URLSession on iOS, OkHttp on Android) and keeps what the iPhone app keeps, laid out
+  as it lays it out (`app/FileStores.kt`): JSON files in Application Support on iOS (the app's files folder on Android),
+  `settings.json` and `accounts.json` for the phone, `outbox.json`, `drafts.json`, `t-….json` and the rest per fleet
+  (`f<id>-` before each name but the first fleet's), pictures in `<scope>outgoing/` and `icon-pictures/`, conversation
+  images in Caches' `images/`, and the last fleet shown and the crash-report switch in `UserDefaults` (a
+  `preferences.json` on Android). "Look around a demo fleet" on the sign-in screen is answered inside the app. Until
+  part 2 of stage 4 brings the keychain, a real fleet's device token is held only while the app runs.
+- **Crash reports:** Sentry's Kotlin Multiplatform SDK, set up as the iPhone app's `CrashReports.swift`
+  (`app/CrashReports*.kt`). The DSN comes from `SENTRY_DSN` when the build is made (iOS: the `SENTRY_DSN` build setting,
+  read from Info.plist's `SentryDSN`; Android: the manifest placeholder in `androidApp/build.gradle.kts`); empty, which
+  every build from the repository is, sends nothing. The iOS host links sentry-cocoa 9.35.0, the version the SDK is
+  built against; the shared tests' iOS executables get the same version's framework from `fetchSentryCocoa`.
+- **The made-up fleet:** a debug build launched with `-demo` opens on a fake control plane
+  (`shared/.../demo/Demo.kt`, a port of the iPhone app's) and keeps nothing on the phone. With `-demo` it takes the
+  iPhone app's launch arguments for pictures: `-frozen` (the clock stops at 9:41 on 1 December 2026), `-plain`, `-two-fleets`, `-demoTheme dark`, `-place.tab 2`,
   `-demoSearch build` to open on a transcript search, and `-place.sessions planning-1@server` to open on a session's
   conversation (the made-up sessions are `planning`, `docs` (working, with a subagent), `deploy` (asking permission)
   and `review` (one that can't be typed into) on `server`, and the rest of the list). `-demoExtras` adds what the
@@ -33,10 +46,10 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
   approve, so the Approvals tab shows with its two made-up requests. `-demoPage <page>` opens on a screen reached by
   taps: `marks`, `mark.working`, `icons`, `rule`, `approver` and `addfleet` under Settings; `icon` (the planning
   session's icon), `view`, `view.custom` and `groups` (the Custom grouping with one group) over Sessions; `ap_1` and
-  `ap_2` (a request, with `-demoApprover`); and with `-fresh`, `signin.service` and `signin.token`. Until stage 4 the
-  phone's keys, keychain, sign-in sheet and lock are made-up stand-ins (`DemoSigner`, `MemoryTokens`, `DemoSignIn`,
+  `ap_2` (a request, with `-demoApprover`); and with `-fresh`, `signin.service` and `signin.token`. Until part 2 of
+  stage 4 the phone's keys, keychain, sign-in sheet and lock are stand-ins (`DemoSigner`, `LaunchTokens`, `NoSheet`,
   `OpenLock`) that sign and keep nothing real. On iOS pass them to `xcrun simctl launch`; on Android as
-  the activity's `args` extra (`adb shell am start -n ai.fleetlayer.mobile/.android.MainActivity --es args "-frozen -plain"`).
+  the activity's `args` extra (`adb shell am start -n ai.fleetlayer.mobile/.android.MainActivity --es args "-demo -frozen -plain"`).
 - Two things the build needs that aren't obvious: Compose resources (the icon font in `composeResources/`) need
   `androidResources { enable = true }` with the Android KMP library plugin, and `navigationevent-compose` must be a
   direct dependency, because only Compose's iOS variant brings it in.

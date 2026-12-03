@@ -63,12 +63,12 @@ data class Reach(val session: String, val agent: String?, val offset: Long)
  * it directly. Its work runs in [scope]: the app's main dispatcher, or a test's.
  *
  * A session's conversation, saying and the outbox are in [chats], one for the fleet shown. What it keeps on the phone
- * goes through [PhoneStore] and [PictureStore] (`stores`, `pictures`): in memory until stage 4 writes them to the
- * phone's storage.
+ * goes through [PhoneStore] and [PictureStore] (`stores`, `pictures`): files in the phone's storage, or memory for the
+ * made-up fleet's launch and tests (`app/Launch.kt` picks).
  *
- * What stage 4 replaces with the platform's own: the device tokens ([TokenStore], the keychain), the approver keys
- * ([ApprovalSigner], the Secure Enclave and Android Keystore), the sign-in sheet ([SignIn]), the phone's lock
- * ([DeviceLock]) and the saved icon pictures ([IconPictures]).
+ * What part 2 of stage 4 replaces with the platform's own: the device tokens ([TokenStore], the keychain), the
+ * approver keys ([ApprovalSigner], the Secure Enclave and Android Keystore), the sign-in sheet ([SignInSheet]) and the
+ * phone's lock ([DeviceLock]).
  */
 class AppModel(
     private val scope: CoroutineScope,
@@ -97,6 +97,14 @@ class AppModel(
     val iconPictures: IconPictures = MemoryIconPictures(),
     /** What the control plane lists this phone as. */
     private val deviceName: String = "Phone",
+    /** The fleet shown when the app last closed, by its ID: shown first again. */
+    shownFirst: String? = null,
+    /** Where the fleet shown is kept, by its ID: called each time another is shown. */
+    private val keepShown: (String) -> Unit = {},
+    /** Called once the fleet shown was signed out of, before another is shown: the images it showed and the place go. */
+    private val forgotten: () -> Unit = {},
+    /** The crash reports' switch, in builds that can send them. */
+    val crashReports: CrashReports? = null,
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -165,7 +173,7 @@ class AppModel(
     private var savingView: Job? = null
 
     init {
-        accounts.firstOrNull()?.let { enter(it) }
+        (accounts.firstOrNull { it.id == shownFirst } ?: accounts.firstOrNull())?.let { enter(it) }
     }
 
     /** Shows another of the fleets the phone is signed in to. */
@@ -221,6 +229,8 @@ class AppModel(
         tokens.set(null, account.tokenName)
         Approvals.forget(signers(account), stores(account))
         stores(account).clear()
+        pictures(account).forget()
+        if (shown) forgotten()
         accounts = accounts.filter { it.id != account.id }
         keepAccounts(accounts)
         if (!shown) {
@@ -262,6 +272,7 @@ class AppModel(
     private fun enter(account: Account) {
         val token = tokens.token(account.tokenName) ?: return
         current = account
+        keepShown(account.id)
         val client = Client(transport(Endpoint(account.address, token)))
         this.client = client
         val store = stores(account)
