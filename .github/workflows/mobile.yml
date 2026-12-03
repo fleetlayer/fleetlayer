@@ -56,8 +56,15 @@ jobs:
         with:
           path: apps/mobile/.gradle-home/caches
           key: kmp-gradle-${{ hashFiles('apps/mobile/gradle/libs.versions.toml', 'apps/mobile/gradle/wrapper/gradle-wrapper.properties') }}
+      # Twice now, Gradle in the container couldn't resolve the Kotlin plugin from any repository while the Gradle
+      # download itself worked, and a re-run passed. A failed first try runs once more, refreshing what's cached and with
+      # --info, so the log says why (the lines naming what couldn't be fetched).
       - name: Shared tests (JVM, Android host)
-        run: docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh test
+        run: |
+          kmp() { docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh "$@"; }
+          kmp test || { echo "::warning::Gradle failed; trying once more with --refresh-dependencies --info"
+            kmp test --refresh-dependencies --info > gradle-retry.log 2>&1 || { grep -iE "could not|refused|status code|timed out|unknown host|ssl" gradle-retry.log | head -40; tail -40 gradle-retry.log; exit 1; }
+            grep -iE "could not|refused|status code|timed out|unknown host" gradle-retry.log | head -20 || true; }
       - name: Android debug APK
         run: docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh android
 
