@@ -567,8 +567,8 @@ pub fn parse_range(s: &str) -> anyhow::Result<(std::net::IpAddr, u8)> {
 }
 
 /// Where a request comes from: the connection's own address, or, when that address is a trusted proxy
-/// (`trusted_proxies`), the last address it appended to X-Forwarded-For. A server always knows the connection's
-/// address; without it (some tests) the header's last entry, or `direct`.
+/// (`trusted_proxies`), the last address it appended to X-Forwarded-For. Without the connection's address (a listener
+/// that doesn't record it), `direct`: the header alone is never believed.
 pub(crate) fn source(parts: &axum::http::request::Parts) -> String {
     let forwarded = || {
         parts
@@ -586,7 +586,7 @@ pub(crate) fn source(parts: &axum::http::request::Parts) -> String {
             forwarded().unwrap_or_else(|| ip.to_string())
         }
         Some(ip) => ip.to_string(),
-        None => forwarded().unwrap_or_else(|| "direct".to_string()),
+        None => "direct".to_string(),
     }
 }
 
@@ -724,11 +724,14 @@ mod tests {
         let call = |token: &str, from: &str| {
             let mut h = axum::http::HeaderMap::new();
             h.insert("authorization", format!("Bearer {token}").parse().unwrap());
-            h.insert("x-forwarded-for", from.parse().unwrap());
+            // Each caller is its own connection; a header naming another address isn't believed without a proxy.
+            h.insert("x-forwarded-for", "203.0.113.200".parse().unwrap());
+            let peer: std::net::SocketAddr = format!("{from}:40000").parse().unwrap();
             let app = app.clone();
             async move {
                 let mut req = axum::http::Request::new(());
                 *req.headers_mut() = h;
+                req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
                 let r = post_join(
                     axum::extract::State(app),
                     req.into_parts().0,

@@ -571,6 +571,10 @@ async fn join_step(
 /// total goes in `unfinished.json` (`peers` shows it) and each one in the log.
 async fn note_unfinished(dir: &Path, joins: &Mutex<plane::join::Joins>, at: i64) {
     let n = joins.lock().await.unfinished(at);
+    record_unfinished(dir, n, at);
+}
+
+fn record_unfinished(dir: &Path, n: usize, at: i64) {
     if n == 0 {
         return;
     }
@@ -794,7 +798,13 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             });
-            fleetlayer_plugin::serve_stdio(Arc::new(SignerHandler(signer))).await;
+            fleetlayer_plugin::serve_stdio(Arc::new(SignerHandler(signer.clone()))).await;
+            // Stopping: answered joins still open count as unfinished, so a restart can't hide them.
+            let dir = signer.dir.lock().await.clone();
+            if let Some(dir) = dir {
+                let n = signer.joins.lock().await.close();
+                record_unfinished(&dir, n, now());
+            }
             Ok(())
         }
         Some(Command::Init { recovery_out }) => {

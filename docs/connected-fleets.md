@@ -135,4 +135,5 @@ disk (refusing everything if that file is damaged), and locks its state while it
 
 `/v1/peer` takes at most 8 joins at once, and 2 from one address, with messages and frames capped at 256 KiB. The
 address is the connection's own, unless it comes from a proxy you list in `control.yaml` (`trusted_proxies:
-[10.42.0.0/16]`), whose last X-Forwarded-For entry is then believed.
+[10.42.0.0/16]`), whose last X-Forwarded-For entry is then believed. List only the proxies themselves where you can:
+anything in a listed range can claim any address.

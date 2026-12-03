@@ -317,23 +317,51 @@ impl Joins {
                     .answered
                     .remove(&c)
                     .ok_or("no join answered with that commitment here (or it took too long)")?;
-                let nonce_j = b32(&joiner_nonce, "the joiner's nonce")?;
-                let commitment = b32(&c, "the commitment")?;
-                // The opening covers the secret's hash the inviter's signer kept at its answer and its own plane ID:
-                // nothing the control plane hands over now can change the transcript.
-                if commit(&nonce_j, &joiner_card, &a.secret_hash, us) != commitment {
-                    return Err("the joiner's nonce and card aren't what it committed to".into());
+                // An answered join whose finish fails is a guess dropped too: counted like one that expired.
+                let r = Self::finish(us, &peer, &c, &joiner_nonce, &joiner_card, &joiner_proof, &a, key, now);
+                if r.is_err() {
+                    self.unfinished += 1;
                 }
-                let theirs = crate::check_card(&joiner_card, now).map_err(|e| format!("the joiner's card: {e}"))?;
-                if theirs.id != peer || peer == us {
-                    return Err("the joiner's card isn't the plane asked for".into());
-                }
-                let t = transcript_from_hash(&a.secret_hash, &a.card, &joiner_card, &commitment, &a.nonce, &nonce_j);
-                check_join_proof(&theirs, &joiner_proof, us, Role::Joiner, &t, now)?;
-                let proof = key.sign(DOMAIN_JOIN, &join_proof_payload(us, &peer, Role::Inviter, &t));
-                Ok(Done { answer: json!({"proof": proof}), record: Some((peer, Role::Inviter, t)) })
+                r
             }
         }
+    }
+
+    /// Answered joins still open when the signer stops: each counts as unfinished. Clears them.
+    pub fn close(&mut self) -> usize {
+        let n = self.answered.len() + std::mem::take(&mut self.unfinished);
+        self.answered.clear();
+        self.begun.clear();
+        n
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish(
+        us: &str,
+        peer: &str,
+        c: &str,
+        joiner_nonce: &str,
+        joiner_card: &Signed,
+        joiner_proof: &Signed,
+        a: &Answered,
+        key: &crate::Key,
+        now: i64,
+    ) -> Result<Done, String> {
+        let nonce_j = b32(joiner_nonce, "the joiner's nonce")?;
+        let commitment = b32(c, "the commitment")?;
+        // The opening covers the secret's hash the inviter's signer kept at its answer and its own plane ID: nothing
+        // the control plane hands over now can change the transcript.
+        if commit(&nonce_j, joiner_card, &a.secret_hash, us) != commitment {
+            return Err("the joiner's nonce and card aren't what it committed to".into());
+        }
+        let theirs = crate::check_card(joiner_card, now).map_err(|e| format!("the joiner's card: {e}"))?;
+        if theirs.id != peer || peer == us {
+            return Err("the joiner's card isn't the plane asked for".into());
+        }
+        let t = transcript_from_hash(&a.secret_hash, &a.card, joiner_card, &commitment, &a.nonce, &nonce_j);
+        check_join_proof(&theirs, joiner_proof, us, Role::Joiner, &t, now)?;
+        let proof = key.sign(DOMAIN_JOIN, &join_proof_payload(us, peer, Role::Inviter, &t));
+        Ok(Done { answer: json!({"proof": proof}), record: Some((peer.to_string(), Role::Inviter, t)) })
     }
 }
 
@@ -594,6 +622,7 @@ mod tests {
             joiner_proof: signed(&r, "proof"),
         };
         assert!(inviter.step(&i, &ci, &gi, finish, now).unwrap_err().contains("committed"), "another secret's hash");
+        assert_eq!(inviter.unfinished(now), 1, "a failed finish counts as unfinished");
         // An answered join that expires unfinished is counted, once.
         let begun = joiner.step(&j, &cj, &gj, Step::Begin { peer: i.clone(), secret_hash: sh.clone() }, now).unwrap();
         let c = get(&begun.answer, "commit");
@@ -601,5 +630,10 @@ mod tests {
         assert_eq!(inviter.unfinished(now), 0);
         assert_eq!(inviter.unfinished(now + STEP_SECS), 1);
         assert_eq!(inviter.unfinished(now + STEP_SECS), 0, "counted once");
+        // Answered joins still open when the signer stops count too.
+        let begun = joiner.step(&j, &cj, &gj, Step::Begin { peer: i.clone(), secret_hash: sh.clone() }, now).unwrap();
+        let c = get(&begun.answer, "commit");
+        inviter.step(&i, &ci, &gi, Step::Answer { commit: c, secret_hash: sh.clone() }, now).unwrap();
+        assert_eq!(inviter.close(), 1);
     }
 }
