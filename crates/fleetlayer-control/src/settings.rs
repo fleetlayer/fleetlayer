@@ -52,6 +52,7 @@ struct File {
     other_names: Vec<String>,
     usage: Option<UsageFile>,
     plane_signer: Option<PlaneSignerFile>,
+    peer_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -120,6 +121,8 @@ pub struct Settings {
     /// `plane_signer: {node, plugin, id}`: the node and plugin holding the plane's federation key, and the plane's ID
     /// (`crate::plane`).
     pub plane_signer: Option<(String, String, String)>,
+    /// `peer_address`: where other planes dial this one to join and link (`wss://<host>/v1/peer`, `crate::peers`).
+    pub peer_address: Option<String>,
 }
 
 fn home() -> PathBuf {
@@ -198,6 +201,16 @@ impl Settings {
                         p.id
                     );
                     Ok((p.node, p.plugin, p.id))
+                })
+                .transpose()?,
+            peer_address: f
+                .peer_address
+                .map(|a| {
+                    anyhow::ensure!(
+                        fleetlayer_plane::join::address_ok(&a),
+                        "peer_address: {a:?} must be wss:// (plain ws:// only to this machine)"
+                    );
+                    Ok(a)
                 })
                 .transpose()?,
         })

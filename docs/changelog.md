@@ -30,6 +30,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Connected fleets: joining** (sc-8087, federation stage 2, first part). Two control planes with plane signers join
+  with `fleetlayer-control peer invite` and `peer join`; each admin types the code the other screen shows (`peer
+  confirm`), and a wrong code ends the join. The joining plane commits to its values first, so neither side can steer
+  the codes. Peers can be listed, suspended, resumed and removed; every change is audited and published as
+  `peer.changed` on `access`. The signer signs join proofs (5 an hour) and keeps its own list of joined planes. Off
+  unless `plane_signer` and `peer_address` are set. The link between peers comes next. [Connected
+  fleets](connected-fleets.md).
 - **Fix: a node built from this release's workspace panicked on its first connection and stayed unlinked.** rustls
   found two crypto providers (the mail plugin's SMTP client asked for `ring`, the HTTP client for `aws-lc-rs`) and
   picked neither. Everything now uses `aws-lc-rs`, and a test fails when a dependency turns on both again.

@@ -1,5 +1,5 @@
 name: plane-signer
-summary: Holds a control plane's identity key on a node of its own and signs the plane's card; the control plane never holds it.
+summary: Holds a control plane's identity key on a node of its own and signs the plane's card and join proofs; the control plane never holds it.
 kind: plugin
 roles: []
 ships_with_fleetlayer: true
@@ -21,8 +21,8 @@ config: |
   # and in control.yaml: plane_signer: { node: <this node>, plugin: plane-signer }
 security: >-
   Runs on a node of its own Unix user: its key never leaves that user's state directory, and the control plane only
-  asks it for a freshly signed card. It builds the card from its own keys and history, signs at most 30 an hour, and
-  logs every signature. Rotation is a command on its own machine. The recovery key is handed out once at setup and
+  asks it for a freshly signed card or a join proof. It builds the card from its own keys and history, signs at most 30
+  cards and 5 join proofs an hour, keeps its own list of the planes it joined, and logs every signature. Rotation is a command on its own machine. The recovery key is handed out once at setup and
   never kept.
 docs: plane-identity
 description: |

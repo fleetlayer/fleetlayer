@@ -12,6 +12,8 @@
 //! Everything signed is a domain string, a zero byte, then the canonical JSON of the payload (keys sorted, no spaces,
 //! integers only): the same bytes on every side.
 
+pub mod join;
+
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

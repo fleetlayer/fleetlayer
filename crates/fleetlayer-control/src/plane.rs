@@ -92,6 +92,66 @@ pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Resul
     Ok(())
 }
 
+/// The plane's own card, if it has a current one.
+pub fn own_card(now: i64) -> Option<(fleetlayer_plane::Signed, fleetlayer_plane::Card)> {
+    CARD.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|(_, c)| c.expires > now)
+}
+
+/// What joining and linking need from the plane's key, which only its signer holds: the plane's current card and
+/// proofs. The live one asks the signer through its node; tests stand in for it.
+#[async_trait::async_trait]
+pub trait PlaneKeys: Send + Sync {
+    fn card(&self, now: i64) -> Result<(fleetlayer_plane::Signed, fleetlayer_plane::Card), String>;
+    async fn join_proof(
+        &self,
+        peer: &str,
+        role: fleetlayer_plane::join::Role,
+        transcript: &[u8; 32],
+    ) -> Result<fleetlayer_plane::Signed, String>;
+}
+
+/// The plane's keys through its signer.
+pub struct Signer(pub Arc<App>);
+
+#[async_trait::async_trait]
+impl PlaneKeys for Signer {
+    fn card(&self, now: i64) -> Result<(fleetlayer_plane::Signed, fleetlayer_plane::Card), String> {
+        if signer().is_none() {
+            return Err(
+                "this plane has no plane signer set up (plane_signer in control.yaml, docs/plane-identity.md)".into()
+            );
+        }
+        own_card(now).ok_or_else(|| "this plane has no current card: its signer hasn't answered".to_string())
+    }
+
+    async fn join_proof(
+        &self,
+        peer: &str,
+        role: fleetlayer_plane::join::Role,
+        transcript: &[u8; 32],
+    ) -> Result<fleetlayer_plane::Signed, String> {
+        use base64::Engine;
+        let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
+        let link = self
+            .0
+            .links
+            .peer(crate::db::DEFAULT_TENANT, node)
+            .await
+            .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+        let req = l::PlaneJoinProof {
+            plugin: plugin.clone(),
+            peer: peer.into(),
+            role: role.as_str().into(),
+            transcript: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(transcript),
+        };
+        let v: Value = link
+            .request_within(l::method::PLANE_JOIN_PROOF, &req, Duration::from_secs(15))
+            .await
+            .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
+        serde_json::from_value(v["proof"].clone()).map_err(|e| format!("the signer's answer isn't a proof: {e}"))
+    }
+}
+
 /// Every hour, a fresh card; a failure is kept for `/healthz` and tried again in five minutes.
 pub async fn run(app: Arc<App>) {
     if signer().is_none() {

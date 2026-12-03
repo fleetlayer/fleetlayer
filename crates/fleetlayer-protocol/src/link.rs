@@ -103,6 +103,9 @@ pub mod method {
     /// Control plane → node: the plane's card from the signer plugin it names (federation stage 1), which needs the
     /// `plane.sign` grant. `PlaneCard` → `{card}`.
     pub const PLANE_CARD: &str = "link/plane_card";
+    /// Control plane → node: a join proof from the signer plugin it names (federation stage 2), with the same grant.
+    /// `PlaneJoinProof` → `{proof}`.
+    pub const PLANE_JOIN_PROOF: &str = "link/plane_join_proof";
     /// Node → control plane: a session posts a reply in a page's chat, or reads its history (`fleetlayer pages reply`,
     /// `fleetlayer pages chat`), after `write` (a reply) or `read` (the history) on `page:<space>/<folder>`.
     /// `PagesChat` → the pages plugin's answer.
@@ -929,6 +932,17 @@ pub const PAGES_REPLY_MAX: usize = 8000;
 #[serde(rename_all = "camelCase")]
 pub struct PlaneCard {
     pub plugin: String,
+}
+
+/// `link/plane_join_proof`: the signer plugin, the peer plane's ID, this side's role (`inviter` or `joiner`) and the
+/// join's transcript (base64url, 32 bytes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaneJoinProof {
+    pub plugin: String,
+    pub peer: String,
+    pub role: String,
+    pub transcript: String,
 }
 
 /// `link/pages_serve`: the hosting node receives the push on stream `streamId`.

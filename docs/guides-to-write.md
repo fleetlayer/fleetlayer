@@ -2120,3 +2120,15 @@ Two more that aren't build failures:
 
 Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosApp/project.yml, kmp-versions.env),
 `scripts/on-dev kmp` (and its `docker_opts`), `.github/workflows/mobile.yml`, NOTICE.
+
+- **Joining two control planes without a trusted third party.** Two admins who know each other but not each other's
+  servers need to connect their planes without either trusting a hosted directory. Solved with a one-time invite (only
+  a hash kept), a commit-then-reveal exchange so the second mover can't steer the result, and a four-word code each
+  admin reads to the other over a channel they already trust; a wrong code ends the join. The same pattern fits any
+  pairing of two servers. Where it lives: `docs/connected-fleets.md`, `crates/fleetlayer-plane/src/join.rs`,
+  `crates/fleetlayer-control/src/peers.rs`.
+- **Moving a recovery key into a password manager without an agent ever seeing it.** The setup writes the key to a
+  file only a separate Unix user can read; a person (or a session signed in as them, with their own password manager
+  sign-in) pipes it into a new item with jq and the password manager's CLI, printing nothing, then shreds the file.
+  Don't use a vault that agents' tokens can read or that is mirrored into the agents' secrets store. Where it lives:
+  `docs/plane-identity.md`.

@@ -1,0 +1,106 @@
+# Connected fleets
+
+Two Fleetlayer control planes can join, so that later their agents can message each other across them: your own
+fleet and your company's, or two companies working together. Each side stays in charge of its own fleet. A connected
+fleet is called a peer here.
+
+Joining needs [plane identity](plane-identity.md) on both sides: each plane proves who it is with its own key, held by
+its signer, never by the control plane.
+
+> [!NOTE]
+> This release covers joining: invites, the codes each admin types, and the list of peers with their states. The
+> link between two active peers, and anything crossing it, come in the next releases. Until then a joined peer can't
+> reach anything on your plane.
+
+## Set it up
+
+Each plane needs a signer (`plane_signer` in `control.yaml`, see [Plane identity](plane-identity.md)) and an address
+other planes can dial, in `control.yaml`:
+
+```yaml
+peer_address: wss://fleet.example.com/v1/peer
+```
+
+`/v1/peer` is on the control plane's API port. Expose it through the same proxy as the rest of the API, over TLS.
+Joining needs no token: the invite and the plane keys are the proof.
+
+## Join two planes
+
+1. **On the inviting plane**, make an invite, naming the other plane as you'll call it:
+
+   ```sh
+   fleetlayer-control peer invite acme
+   ```
+
+   It prints an invite (`fli_…`), good once, for an hour (`--hours` up to 168). Give it to the other plane's admin
+   privately. Only a hash of its secret is kept.
+
+2. **On the joining plane**, join with it, naming the inviting plane as you'll call it:
+
+   ```sh
+   fleetlayer-control peer join fli_… home
+   ```
+
+   The two control planes check each other's cards and keys and each pins the other's key history. Each side then
+   shows a code of four words. `peer join` prints yours; on the inviting side, `peer list` shows it.
+
+3. **Each admin types the other's code.** Read your code to the other admin over a call or a chat you trust, and
+   type theirs:
+
+   ```sh
+   fleetlayer-control peer confirm home river cabin lunar wheat
+   ```
+
+   The right code makes the peer active on your side. Typing the code from your own screen is refused and changes
+   nothing. Any other code ends the join: the peer is removed and the inviting side makes a new invite. A peer
+   nobody confirms within the hour is removed.
+
+The codes catch a join where someone in between swapped a key: the two screens would then show codes that don't
+match. Whoever moves second can't steer the codes, because the joining plane commits to its values before it sees the
+inviting plane's.
+
+## Manage peers
+
+```sh
+fleetlayer-control peer list           # name, state, plane ID, and each pending peer's code
+fleetlayer-control peer suspend acme --reason "investigating"
+fleetlayer-control peer resume acme
+fleetlayer-control peer remove acme    # forgets its keys; its row stays in the list with --all
+```
+
+A peer belongs to the tenant it joined (`--tenant`), and a plane can be a peer of only one tenant here. Every change
+goes into the audit log, and the control plane publishes `peer.changed` on the `access` channel for each one,
+including those made with `fleetlayer-control`.
+
+## What a peer record holds
+
+| Field | What it holds |
+|---|---|
+| name | what this plane calls the peer |
+| plane ID | the peer's ID, which comes from its keys and never changes |
+| tenant | the tenant here the peer belongs to |
+| state | `pending`, `active`, `suspended` or `removed` |
+| role | whether this plane invited or joined |
+| history | the peer's key history as pinned at the join; a later card must extend it |
+| card | its last public card |
+| transcript | what the join said, hashed; both codes come from it |
+| address | where to dial it, when it gave one |
+| confirmed by | who typed the code here, and when |
+| suspension | why, when it's suspended |
+
+A peer's name, and anything its card says, are labels for people. They never become grants, policy names or
+identities on your plane.
+
+## How a join works
+
+The joining plane dials the inviting plane's `peer_address` and they exchange two JSON-RPC requests over a WebSocket:
+
+1. `peer/join_commit {protocol, secret, commit}`: the invite's secret, which the inviting plane checks against the
+   hash it kept and uses up, and a commitment to the joining plane's nonce and card. The answer is the inviting
+   plane's nonce and card.
+2. `peer/join_reveal {nonce, card, proof, address}`: the committed nonce and card, and a join proof, the joining
+   plane's signature over the transcript naming the inviting plane. The answer is the inviting plane's own join proof.
+
+The transcript hashes the invite's secret, both cards, the commitment and both nonces. Each code is four words of the
+BIP 39 English list from the transcript and the side's role. Each signer keeps its own list of the planes it signed a
+join proof for (5 an hour at most), which a control plane can't edit.

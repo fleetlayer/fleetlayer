@@ -78,6 +78,8 @@ where `meta` is the `fleetlayer.dev/session` object from protocol section 4.
 | `link/sync_deliver` | `{bundle, version, from, sealed}` → `{applied}`, or `{reason}` when it was deliberately not applied, or `{error}`: a sealed bundle for this node, applied by its `sync_target` plugins. |
 | `link/sync_wanted` | notification, `{bundle, node}`: a target that missed a bundle is back, or its sync was just approved: publish the bundle again for it. |
 | `link/reading_update` | notification, `{readings}`: new readings of the kinds this node subscribed to, from any node it may read. |
+| `link/plane_card` | `{plugin}` → `{card}`: the plane's public card, freshly signed by the signer plugin `plugin` (`_fleetlayer.dev/plane/card`), which must be granted `plane.sign` by name in node.yaml ([Plane identity](plane-identity.md)). |
+| `link/plane_join_proof` | `{plugin, peer, role, transcript}` → `{proof}`: a join proof over a join's transcript naming the peer plane, from the same plugin under the same grant (`_fleetlayer.dev/plane/join_proof`); the signer adds the peer to its own list ([Connected fleets](connected-fleets.md)). |
 | `link/moved` | notification, `{url, proof}`: the control plane has moved to this `ws://` or `wss://` link URL (`fleetlayer move control`). It's sent as the old copy stops. The node sends its token there only after `GET <web address>/v1/move-proof?nonce=<proof>` answers 200 (the new copy holds the old one's folder), never follows `wss://` down to `ws://`, keeps its old address as the fallback, and saves the new one as `control.url` in node.yaml once that answer says `"confirmed": true` (the move passed its health check). If the move isn't confirmed within an hour, the node stops trying the new address. |
 
 ## Access control

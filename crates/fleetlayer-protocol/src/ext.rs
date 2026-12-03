@@ -91,6 +91,9 @@ pub mod method {
     /// Node → the plane signer plugin (federation): `{}` → `{card}`, the plane's public card freshly signed, built by
     /// the signer from its own keys and history.
     pub const PLANE_CARD: &str = "_fleetlayer.dev/plane/card";
+    /// Node → the plane signer plugin (federation stage 2): `{peer, role, transcript}` → `{proof}`, a join proof
+    /// over the transcript naming the peer plane, which the signer adds to its own list of peers.
+    pub const PLANE_JOIN_PROOF: &str = "_fleetlayer.dev/plane/join_proof";
     pub const EVENT_HEARTBEAT: &str = "_fleetlayer.dev/event/heartbeat";
     pub const ACTION_RUN: &str = "_fleetlayer.dev/action/run";
     pub const ACTION_PROGRESS: &str = "_fleetlayer.dev/action/progress";

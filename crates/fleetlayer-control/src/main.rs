@@ -28,6 +28,7 @@ mod node_tokens;
 mod pages;
 mod parents;
 mod pausing;
+mod peers;
 mod people;
 mod pin_check;
 mod plane;
@@ -236,12 +237,60 @@ enum Command {
         #[command(subcommand)]
         command: InstructionsCommand,
     },
+    /// Connected fleets: invite another plane, join one, type its code, list, suspend, resume, remove
+    /// (`docs/connected-fleets.md`).
+    Peer {
+        #[command(subcommand)]
+        command: PeerCommand,
+    },
     /// Where a channel's events go when nobody subscribes (`<tab>@<node>`), or `--none`.
     Fallback {
         channel: String,
         target: Option<String>,
         #[arg(long)]
         none: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PeerCommand {
+    /// An invite for another plane to join this one as <name>: pass it to that plane's admin, who runs `peer join`.
+    Invite {
+        name: String,
+        /// How long it's good for, in hours (1 by default, 168 at most).
+        #[arg(long, default_value_t = 1)]
+        hours: i64,
+    },
+    /// Join the plane an invite names, calling it <name> here. Prints the code to read to the other admin.
+    Join {
+        invite: String,
+        name: String,
+    },
+    /// Type the code the other plane's screen shows, to make the peer active on this side.
+    Confirm {
+        name: String,
+        /// The four words, as one argument or several.
+        #[arg(required = true, num_args = 1..)]
+        code: Vec<String>,
+    },
+    /// The peers, with each pending one's code.
+    List {
+        /// Removed peers too.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Stop a peer's link without forgetting it.
+    Suspend {
+        name: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    Resume {
+        name: String,
+    },
+    /// Remove a peer: its link ends and its pins go; its row stays in the history.
+    Remove {
+        name: String,
     },
 }
 
@@ -812,6 +861,7 @@ async fn main() -> anyhow::Result<()> {
     api::other_names_are(settings.other_names.clone());
     pausing::configure(settings.pausing.clone());
     plane::configure(settings.plane_signer.clone());
+    peers::configure(settings.peer_address.clone());
     if cli.db.is_none() {
         cli.db = settings.db.clone();
     }
@@ -894,6 +944,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(pausing::run(app.clone()));
             tokio::spawn(approvers::run(app.clone()));
             tokio::spawn(plane::run(app.clone()));
+            tokio::spawn(peers::run(app.clone()));
             tokio::spawn(hooks::run_deadlines(app.clone()));
             if !policy_files.is_empty() {
                 // Applied before the server answers, so it never decides with an older policy than the file's.
@@ -1950,6 +2001,60 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        Command::Peer { command } => {
+            let t = people::tenant_or_first(&db, cli.tenant.as_deref()).await?.id;
+            match command {
+                PeerCommand::Invite { name, hours } => {
+                    let (_, _, id) = settings.plane_signer.clone().ok_or_else(|| {
+                        anyhow::anyhow!("this plane has no plane signer: set plane_signer in control.yaml first (docs/plane-identity.md)")
+                    })?;
+                    let address = settings.peer_address.clone().ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "set peer_address in control.yaml: where other planes dial this one (wss://<host>/v1/peer)"
+                        )
+                    })?;
+                    let text = peers::invite(&db, &t, &id, &address, &name, hours * 3600, &cli.actor).await?;
+                    println!("{text}");
+                    eprintln!(
+                        "Give this to the other plane's admin, who runs `fleetlayer-control peer join <invite> <name>`. It's good \
+                         once, for {hours} hour{}.",
+                        if hours == 1 { "" } else { "s" }
+                    );
+                }
+                PeerCommand::Join { invite, name } => {
+                    let v = peers::cli_join(&settings, cli.tenant.as_deref(), &invite, &name, &cli.actor).await?;
+                    println!(
+                        "Joined {} ({}), pending. Your code: {}\nRead it to the other plane's admin, and type theirs with \
+                         `fleetlayer-control peer confirm {name} <their code>` within the hour.",
+                        name,
+                        v["plane"].as_str().unwrap_or("?"),
+                        v["code"].as_str().unwrap_or("?")
+                    );
+                }
+                PeerCommand::Confirm { name, code } => {
+                    peers::confirm(&db, &t, &name, &code.join(" "), &cli.actor).await?;
+                    println!(
+                        "{name} is active on this side. The link starts once the other side has typed your code too."
+                    );
+                }
+                PeerCommand::List { all } => {
+                    for p in peers::list(&db, &t, all).await? {
+                        let extra = match p.state.as_str() {
+                            "pending" => format!("  your code: {}", p.code.unwrap_or_default()),
+                            "suspended" => format!("  ({})", p.suspended.unwrap_or_default()),
+                            _ => String::new(),
+                        };
+                        println!("{:<20} {:<10} {}{extra}", p.name, p.state, p.plane);
+                    }
+                }
+                PeerCommand::Suspend { name, reason } => {
+                    peers::set_state(&db, &t, &name, "suspended", reason.as_deref(), &cli.actor).await?
+                }
+                PeerCommand::Resume { name } => peers::set_state(&db, &t, &name, "active", None, &cli.actor).await?,
+                PeerCommand::Remove { name } => peers::set_state(&db, &t, &name, "removed", None, &cli.actor).await?,
+            }
+            Ok(())
+        }
         Command::Instructions { command } => {
             let t = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
             let when = |ms: i64| {
@@ -2147,6 +2252,8 @@ async fn serve(
         .route("/version", get(version))
         .route("/.well-known/fleetlayer", get(api::well_known))
         .route("/.well-known/fleetlayer-plane", get(plane::well_known))
+        .route("/v1/peer", get(peers::upgrade))
+        .route("/v1/peers/join", axum::routing::post(peers::post_join))
         .route("/livez", get(api::livez))
         .route("/v1/move-proof", get(move_proof))
         .route("/v1/link", get(link::upgrade))
@@ -2347,6 +2454,7 @@ fn reads_only(c: &Command) -> bool {
             | Command::Team { command: TeamCommand::List }
             | Command::Agent { command: AgentCommand::List }
             | Command::Invite { command: InviteCommand::List }
+            | Command::Peer { command: PeerCommand::List { .. } }
     )
 }
 
