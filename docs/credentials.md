@@ -235,6 +235,13 @@ anything, since the outer layer still needs the node's own X25519 key.
 
 - **Each node proves its post-quantum key** before the first secret goes to it, with a probe carrying only a challenge.
   A node that answers wrongly gets nothing, and its source's heartbeat says so.
+- **Anchored outside the control plane.** A node enrolled for workload identity (`identity: {issuer}`, confirmed with
+  an admin's passkey on the sign-in service) signs its sealing keys with its workload key and leaves that binding at
+  the sign-in service. When a source with an identity issuer first pins a node's keys, it checks them once against
+  that binding, fetched from the sign-in service, never the control plane: a match is recorded on the pin for good, and
+  a binding naming other keys refuses the node. So faking a node's keys takes both the control plane and the sign-in
+  service, and pins anchored before elliptic curves fall stay trustworthy after. A node not enrolled yet stays
+  unanchored but still has to prove its key; enrol each node to anchor it.
 - **A key can't be stripped.** Once a source has pinned a node's post-quantum key, a fleet listing without it counts
   as a changed key and is refused.
 - **Older nodes:** for six hours after an existing node first runs with post-quantum keys, it still seals to and opens

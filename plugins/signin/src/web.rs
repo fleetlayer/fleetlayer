@@ -464,6 +464,8 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/workload/jwks", get(crate::workload::jwks))
         .route("/workload/approver_keys/{key}", get(crate::workload::approver_key))
         .route("/workload/enrol", post(crate::workload::enrol))
+        .route("/workload/node_keys", post(crate::workload::post_node_keys))
+        .route("/workload/node_keys/{node}", get(crate::workload::get_node_keys))
         .route("/workload/confirm", get(crate::workload::confirm_page).post(crate::workload::confirm))
         .route("/workload/token", post(crate::workload::token))
         .route("/workload/nodes", get(crate::workload::nodes_page))

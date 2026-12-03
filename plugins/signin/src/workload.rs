@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Form, Query, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use fleetlayer_secrets::workload as wl;
@@ -92,6 +92,18 @@ struct Pins {
     /// By the key's fingerprint.
     #[serde(default)]
     keys: BTreeMap<String, Pinned>,
+    /// Each pinned node's newest binding of its sealing keys (`wl::Binding`), by its workload key's fingerprint: served
+    /// only beside a current pin for that key.
+    #[serde(default)]
+    bindings: BTreeMap<String, StoredBinding>,
+}
+
+/// A node's sealing-key binding as it sent it: the encoded binding and its signature.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StoredBinding {
+    pub binding: String,
+    pub signature: String,
+    pub at: i64,
 }
 
 struct Enrolling {
@@ -373,6 +385,75 @@ impl Workload {
     pub async fn pinned(&self) -> Vec<Pinned> {
         self.pins.lock().await.keys.values().cloned().collect()
     }
+
+    /// Keep a node's binding of its sealing keys: signed by a key pinned here for that node, and newer than the one
+    /// kept (an older or equal one is refused, so a replay can't roll it back).
+    pub async fn keep_binding(&self, body: &str, signature: &str) -> Result<(), (StatusCode, String)> {
+        let b = wl::read_binding(body).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        let mut pins = self.pins.lock().await;
+        let pin = pins.keys.get(&b.kid).cloned().ok_or((
+            StatusCode::NOT_FOUND,
+            "no key pinned here with that fingerprint: enrol the node first".to_string(),
+        ))?;
+        let public = wl::public_key(&pin.public_key).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let b = wl::verify_binding(body, signature, &public).map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
+        if b.node != pin.node {
+            return Err((StatusCode::BAD_REQUEST, "the binding names another node than the key's".into()));
+        }
+        if !b.x25519.starts_with("age1") || !b.pq.starts_with("age1pq1") || b.pq.len() > 4096 || b.x25519.len() > 128 {
+            return Err((StatusCode::BAD_REQUEST, "the binding's keys aren't age recipients".into()));
+        }
+        if pins.bindings.get(&b.kid).is_some_and(|old| old.at >= b.at) {
+            return Err((StatusCode::CONFLICT, "a binding as new or newer is kept already".into()));
+        }
+        pins.bindings.insert(
+            b.kid.clone(),
+            StoredBinding { binding: body.to_string(), signature: signature.to_string(), at: b.at },
+        );
+        self.save(&pins).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        Ok(())
+    }
+
+    /// The bindings of every key pinned here for `node` (one per tenant it's pinned in), with that key.
+    pub async fn bindings_for(&self, node: &str) -> Vec<serde_json::Value> {
+        let pins = self.pins.lock().await;
+        pins.keys
+            .iter()
+            .filter(|(_, p)| p.node == node)
+            .filter_map(|(kid, p)| {
+                let b = pins.bindings.get(kid)?;
+                Some(serde_json::json!({"tenant": p.tenant, "node": p.node, "kid": kid, "publicKey": p.public_key,
+                    "binding": b.binding, "signature": b.signature}))
+            })
+            .collect()
+    }
+}
+
+/// The form a node sends its binding in.
+#[derive(Deserialize)]
+pub struct BindingForm {
+    binding: String,
+    signature: String,
+}
+
+/// `POST /workload/node_keys` (form `binding`, `signature`): a node's binding of its sealing keys, signed with its
+/// pinned workload key; kept, the newest per key.
+pub async fn post_node_keys(State(app): State<Arc<App>>, Form(f): Form<BindingForm>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    match w.keep_binding(&f.binding, &f.signature).await {
+        Ok(()) => Json(serde_json::json!({"kept": true})).into_response(),
+        Err((status, e)) => bad(status, e),
+    }
+}
+
+/// `GET /workload/node_keys/<node>`: the node's sealing-key bindings, each with the workload key a person confirmed
+/// here, for sources to check once when they pin the node's sealing keys (never through the control plane).
+pub async fn get_node_keys(State(app): State<Arc<App>>, Path(node): Path<String>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    if !valid_node(&node) {
+        return bad(StatusCode::BAD_REQUEST, "not a node's name");
+    }
+    Json(serde_json::json!({"bindings": w.bindings_for(&node).await})).into_response()
 }
 
 /// Where a request came from, for the per-address limit: the address the trusted proxy appended to

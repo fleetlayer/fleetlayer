@@ -116,6 +116,60 @@ impl NodeKey {
     }
 }
 
+/// What a node's sealing-key binding starts with when signed (`NodeKey::sign_binding`): never a request's domain.
+const BINDING_DOMAIN: &str = "fleetlayer node sealing keys v1\n";
+
+/// A node's binding of its sealing keys (sc-9054): its age X25519 and post-quantum public keys, signed with its
+/// workload key. The sign-in service keeps the newest per pinned key and serves it; a source checks it once, against
+/// the key the sign-in service pinned after a person confirmed it, when it pins the node's sealing keys, so a key the
+/// control plane swapped in can't pass, now or after elliptic curves fall (for pins made before then).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    pub node: String,
+    /// The workload key's fingerprint ([`fingerprint`]).
+    pub kid: String,
+    pub x25519: String,
+    pub pq: String,
+    /// Unix seconds: a newer binding replaces an older one at the sign-in service.
+    pub at: i64,
+}
+
+impl NodeKey {
+    /// The binding, encoded, and its signature (`binding`, `signature`).
+    pub fn sign_binding(&self, b: &Binding) -> (String, String) {
+        let body = B64.encode(serde_json::to_vec(b).unwrap_or_default());
+        let sig = self.0.sign(format!("{BINDING_DOMAIN}{body}").as_bytes());
+        (body, B64.encode(sig.to_bytes()))
+    }
+}
+
+/// A binding read without checking it (to find which key to check it with).
+pub fn read_binding(body: &str) -> Result<Binding, String> {
+    let bytes = B64.decode(body).map_err(|_| "the binding isn't base64url".to_string())?;
+    if bytes.len() > 8192 {
+        return Err("the binding is too long".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("the binding isn't readable: {e}"))
+}
+
+/// Check a binding's signature with `public`.
+pub fn verify_binding(body: &str, signature: &str, public: &[u8; 32]) -> Result<Binding, String> {
+    let b = read_binding(body)?;
+    let vk = VerifyingKey::from_bytes(public).map_err(|_| "not a valid Ed25519 key".to_string())?;
+    let sig: [u8; 64] = B64
+        .decode(signature)
+        .ok()
+        .and_then(|x| x.try_into().ok())
+        .ok_or_else(|| "the signature isn't readable".to_string())?;
+    vk.verify_strict(format!("{BINDING_DOMAIN}{body}").as_bytes(), &Signature::from_bytes(&sig))
+        .map_err(|_| "the binding's signature doesn't match the node's key".to_string())?;
+    if b.kid != fingerprint(public) {
+        return Err("the binding names another key".into());
+    }
+    Ok(b)
+}
+
 /// A key's fingerprint as people compare it: `SHA256:` and the first 16 bytes of its digest in hex, in groups of four.
 pub fn fingerprint(public: &[u8; 32]) -> String {
     let d = Sha256::digest(public);
@@ -433,5 +487,24 @@ mod tests {
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::write(&p, "nonsense").unwrap();
         assert!(NodeKey::load_or_create(&p).is_err());
+    }
+
+    /// A binding checks out only with its own key and its own domain: not with another key, not as a request, and
+    /// not after any change.
+    #[test]
+    fn a_binding_checks_out_only_with_its_key() {
+        let (k, other) = (NodeKey::from_seed([1; 32]), NodeKey::from_seed([2; 32]));
+        let pk: [u8; 32] = public_key(&k.public()).unwrap();
+        let b =
+            Binding { node: "n".into(), kid: k.fingerprint(), x25519: "age1x".into(), pq: "age1pq1y".into(), at: 5 };
+        let (body, sig) = k.sign_binding(&b);
+        assert_eq!(verify_binding(&body, &sig, &pk).unwrap(), b);
+        assert!(verify_binding(&body, &sig, &public_key(&other.public()).unwrap()).is_err(), "another key");
+        let (body2, sig2) = other.sign_binding(&b);
+        assert!(verify_binding(&body2, &sig2, &public_key(&other.public()).unwrap()).is_err(), "names another kid");
+        let tampered = B64.encode(serde_json::to_vec(&Binding { pq: "age1pq1z".into(), ..b.clone() }).unwrap());
+        assert!(verify_binding(&tampered, &sig, &pk).is_err(), "changed");
+        // A request's signature isn't a binding's.
+        assert!(verify(&body, &sig, &pk, 5).is_err());
     }
 }
