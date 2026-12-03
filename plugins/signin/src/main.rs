@@ -27,6 +27,7 @@ mod forward;
 mod google;
 mod keys;
 mod logout;
+mod passkeys;
 mod stepup;
 mod store;
 mod teams;

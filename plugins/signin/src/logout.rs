@@ -137,6 +137,32 @@ impl App {
         Ok(ended.len())
     }
 
+    /// End every session of `person` last verified by the passkey `passkey` (it was removed), sending their logouts.
+    /// Answers the ended sessions' keys.
+    pub async fn end_sessions_verified_by(&self, person: &str, passkey: &str) -> anyhow::Result<Vec<String>> {
+        let now = now_ms();
+        let ended: Vec<(String, Session)> = {
+            let mut sessions = self.store.sessions.lock().await;
+            let keys: Vec<String> = sessions
+                .sessions
+                .iter()
+                .filter(|(_, s)| s.person == person && s.passkey.as_deref() == Some(passkey))
+                .map(|(k, _)| k.clone())
+                .collect();
+            let ended = keys.into_iter().filter_map(|k| sessions.sessions.remove(&k).map(|s| (k, s))).collect();
+            self.store.save_sessions(&sessions)?;
+            ended
+        };
+        if ended.is_empty() {
+            return Ok(vec![]);
+        }
+        self.forward_cache.forget(person).await;
+        let logouts = ended.iter().flat_map(|(k, s)| self.logouts_for(k, s, now)).collect();
+        self.queue(logouts).await?;
+        tracing::info!(person, sessions = ended.len(), "signed out the sessions of a removed passkey");
+        Ok(ended.into_iter().map(|(k, _)| k).collect())
+    }
+
     /// Act on `revocations.json` (the `signout` command): sign out everyone named, for sessions from before then.
     pub async fn apply_revocations(&self) -> anyhow::Result<()> {
         let path = self.store.dir.join("revocations.json");

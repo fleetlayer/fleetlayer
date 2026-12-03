@@ -188,6 +188,9 @@ Two traps in the proxies themselves:
 Copy the configs for Caddy, Traefik and nginx from [forward-auth](../plugins/signin.md#services-that-cant-sign-people-in-themselves-forward-auth)
 rather than writing them from memory.
 
+People add, rename and remove their own passkeys at `/account/passkeys` on the sign-in service. Each change asks for a
+passkey they have now, and the last one can't be removed ([Your passkeys](../plugins/signin.md#your-passkeys)).
+
 ## 6. Signing out, everywhere
 
 With single sign-on, each service keeps its own session once you're in. Signing out of one service, or at the sign-in

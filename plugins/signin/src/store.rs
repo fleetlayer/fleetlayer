@@ -19,6 +19,9 @@ pub struct StoredPasskey {
     pub added_at: i64,
     #[serde(default)]
     pub last_used_at: Option<i64>,
+    /// What the person calls it ("work laptop"), shown on their passkeys page and in their emails.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// A person's credentials. Who they are and where they belong is the control plane's; this is only how they prove it.
@@ -64,6 +67,9 @@ pub struct Session {
     /// When they last proved it with a passkey: changes that can't be undone easily ask again after ten minutes.
     #[serde(default)]
     pub verified_at: i64,
+    /// The passkey that last verified it (`passkeys::id_of`): removing that passkey ends this session.
+    #[serde(default)]
+    pub passkey: Option<String>,
     /// Signed in through an upstream provider: the one tenant it signs in for (its ID).
     #[serde(default)]
     pub via_tenant: Option<String>,

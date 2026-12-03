@@ -377,6 +377,10 @@ async fn call(
     if body.is_some() {
         req = req.header(header::CONTENT_TYPE, ctype);
     }
+    // A browser sends its page's origin with every POST; the passkeys page checks it.
+    if method == "POST" {
+        req = req.header(header::ORIGIN, ORIGIN);
+    }
     if method == "POST" && uri == "/token" {
         req = req.header(
             header::AUTHORIZATION,
@@ -2719,4 +2723,163 @@ async fn listed_admins_add_others_who_are_admins_and_never_empty_the_list() {
     let body = json!({"tenant": "t_acme", "person": "p_two", "action": "add"}).to_string();
     let r = call(&app, "POST", "/workload/admins", None, Some(Body::from(body)), "application/json").await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+/// A passkey assertion with `key` (the person's passkey number `n`) for a confirmation started at `/account/passkeys/confirm`.
+async fn confirm_with(
+    app: &Arc<web::App>,
+    key: &mut SoftPasskey,
+    n: usize,
+    cookie: &str,
+    body: Value,
+) -> (Value, Value) {
+    let (user_id, cred_id) = {
+        let people = app.store.people.lock().await;
+        let k = &people.people["p_a"].passkeys[n];
+        (k.user_id, k.passkey.cred_id().clone())
+    };
+    let start = call(
+        app,
+        "POST",
+        "/account/passkeys/confirm",
+        Some(cookie),
+        Some(Body::from(body.to_string())),
+        "application/json",
+    )
+    .await;
+    assert_eq!(start.status, StatusCode::OK, "{}", start.text);
+    let mut options = start.body["options"].clone();
+    options["publicKey"]["allowCredentials"] =
+        json!([{"type": "public-key", "id": B64.encode(AsRef::<[u8]>::as_ref(&cred_id))}]);
+    let mut cred =
+        key.do_authentication(Url::parse(ORIGIN).unwrap(), serde_json::from_value(options).unwrap()).unwrap();
+    cred.response.user_handle = Some(user_id.as_bytes().to_vec());
+    (start.body["id"].clone(), serde_json::to_value(cred).unwrap())
+}
+
+async fn post_as(app: &Arc<web::App>, uri: &str, cookie: &str, body: Value) -> Resp {
+    call(app, "POST", uri, Some(cookie), Some(Body::from(body.to_string())), "application/json").await
+}
+
+/// Adding a passkey needs a passkey given for adding, from this session, and then the new one's registration.
+async fn add_passkey(app: &Arc<web::App>, key: &mut SoftPasskey, new: &mut SoftPasskey, cookie: &str) -> Resp {
+    let (id, credential) = confirm_with(app, key, 0, cookie, json!({"action": "add"})).await;
+    let start = post_as(
+        app,
+        "/account/passkeys/add/start",
+        cookie,
+        json!({"id": id, "credential": credential, "name": "work laptop"}),
+    )
+    .await;
+    assert_eq!(start.status, StatusCode::OK, "{}", start.text);
+    let mut options = start.body["options"].clone();
+    options["publicKey"]["authenticatorSelection"]["residentKey"] = json!("discouraged");
+    options["publicKey"]["authenticatorSelection"]["requireResidentKey"] = json!(false);
+    let cred = new.do_registration(Url::parse(ORIGIN).unwrap(), serde_json::from_value(options).unwrap()).unwrap();
+    post_as(app, "/account/passkeys/add/finish", cookie, json!({"id": start.body["id"], "credential": cred})).await
+}
+
+/// sc-9006: a person adds, renames and removes their own passkeys. Adding and removing each take a passkey given for
+/// that action from this browser's session, once, within two minutes; the last passkey stays; removing one ends the
+/// sessions it last verified.
+#[tokio::test]
+async fn a_person_manages_their_passkeys_with_a_passkey_for_each_change() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let mut first = SoftPasskey::new(true);
+    let mut second = SoftPasskey::new(true);
+    let cookie = register(&a, &mut first).await;
+
+    // The page lists the one passkey, which can't be removed.
+    let page = call(&a, "GET", "/account/passkeys", Some(&cookie), None, "").await;
+    assert!(page.text.contains("your only passkey") && page.text.contains("this browser"), "{}", page.text);
+    let only = a.store.people.lock().await.people["p_a"].passkeys[0].clone();
+    let first_id = crate::passkeys::id_of(&only.passkey);
+    let refused =
+        post_as(&a, "/account/passkeys/confirm", &cookie, json!({"action": "remove", "passkey": first_id})).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "the last passkey stays");
+
+    // Without the page's own origin, nothing.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/account/passkeys/confirm")
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, "https://evil.example.com")
+        .body(Body::from(json!({"action": "add"}).to_string()))
+        .unwrap();
+    let resp = web::router(a.clone()).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // Add: a passkey for adding, then the new one.
+    let added = add_passkey(&a, &mut first, &mut second, &cookie).await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.text);
+    let keys = a.store.people.lock().await.people["p_a"].passkeys.clone();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[1].name.as_deref(), Some("work laptop"));
+    let second_id = crate::passkeys::id_of(&keys[1].passkey);
+    assert!(seen.lock().unwrap().events.iter().any(|e| e.starts_with("passkey_added")), "told the control plane");
+
+    // A passkey given for adding isn't one for removing, and none is good twice.
+    let (id, credential) = confirm_with(&a, &mut first, 0, &cookie, json!({"action": "add"})).await;
+    let wrong =
+        post_as(&a, "/account/passkeys/remove", &cookie, json!({"id": id, "credential": credential.clone()})).await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST, "{}", wrong.text);
+    assert!(wrong.text.contains("something else"), "{}", wrong.text);
+    let again = post_as(&a, "/account/passkeys/add/start", &cookie, json!({"id": id, "credential": credential})).await;
+    assert_eq!(again.status, StatusCode::BAD_REQUEST, "used once: {}", again.text);
+
+    // One given in another browser session, or that waited too long, is refused.
+    let other = sign_in(&a, &mut first).await.cookie.expect("another browser");
+    let (id, credential) =
+        confirm_with(&a, &mut first, 0, &cookie, json!({"action": "remove", "passkey": second_id})).await;
+    let elsewhere = post_as(&a, "/account/passkeys/remove", &other, json!({"id": id, "credential": credential})).await;
+    assert_eq!(elsewhere.status, StatusCode::UNAUTHORIZED, "{}", elsewhere.text);
+    let (id, credential) =
+        confirm_with(&a, &mut first, 0, &cookie, json!({"action": "remove", "passkey": second_id})).await;
+    for c in a.pending.lock().await.confirming.values_mut() {
+        c.expires = 0;
+    }
+    let late = post_as(&a, "/account/passkeys/remove", &cookie, json!({"id": id, "credential": credential})).await;
+    assert_eq!(late.status, StatusCode::BAD_REQUEST, "{}", late.text);
+
+    // Rename needs only the session.
+    let renamed =
+        post_as(&a, "/account/passkeys/rename", &cookie, json!({"passkey": second_id, "name": "old laptop\n"})).await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.text);
+    assert_eq!(a.store.people.lock().await.people["p_a"].passkeys[1].name.as_deref(), Some("old laptop"));
+
+    // A browser signed in with the second passkey is signed out when it's removed; this one stays.
+    let laptop = passkey_for_n(&a, &mut second, 1).await.cookie.expect("signed in with the second passkey");
+    assert_eq!(call(&a, "GET", "/account/passkeys", Some(&laptop), None, "").await.status, StatusCode::OK);
+    let (id, credential) =
+        confirm_with(&a, &mut first, 0, &cookie, json!({"action": "remove", "passkey": second_id})).await;
+    let removed = post_as(&a, "/account/passkeys/remove", &cookie, json!({"id": id, "credential": credential})).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.text);
+    assert_eq!(removed.body["redirect"], "/account/passkeys", "this browser was verified by the first passkey");
+    assert_eq!(a.store.people.lock().await.people["p_a"].passkeys.len(), 1);
+    let gone = call(&a, "GET", "/account/passkeys", Some(&laptop), None, "").await;
+    assert!(gone.status.is_redirection(), "the laptop's session ended: {}", gone.status);
+    assert!(call(&a, "GET", "/account/passkeys", Some(&cookie), None, "").await.status.is_success());
+    assert!(seen.lock().unwrap().events.iter().any(|e| e.starts_with("passkey_removed")));
+}
+
+/// Sign in with the person's passkey number `n`.
+async fn passkey_for_n(app: &Arc<web::App>, key: &mut SoftPasskey, n: usize) -> Resp {
+    let (user_id, cred_id) = {
+        let people = app.store.people.lock().await;
+        let k = &people.people["p_a"].passkeys[n];
+        (k.user_id, k.passkey.cred_id().clone())
+    };
+    let start = post_json(app, "/passkey/login/start", json!({})).await;
+    let mut options = start.body["options"].clone();
+    options["publicKey"]["allowCredentials"] =
+        json!([{"type": "public-key", "id": B64.encode(AsRef::<[u8]>::as_ref(&cred_id))}]);
+    let mut cred =
+        key.do_authentication(Url::parse(ORIGIN).unwrap(), serde_json::from_value(options).unwrap()).unwrap();
+    cred.response.user_handle = Some(user_id.as_bytes().to_vec());
+    let body = json!({"id": start.body["id"], "credential": cred, "return": "/", "device": false}).to_string();
+    call(app, "POST", "/passkey/login/finish", None, Some(Body::from(body)), "application/json").await
 }

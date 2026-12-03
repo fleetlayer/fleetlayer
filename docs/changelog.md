@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Your passkeys** (sc-9006): people see their passkeys at `/account/passkeys` on the sign-in service, add one, rename
+  one, and remove one (never the last). Adding and removing each need a passkey given for that action from that
+  browser, used once within two minutes, so a copied cookie can't add or remove a passkey. Removing one signs out the
+  browsers it last signed in. Adds and removals reach the `security` channel and the person's email.
 - **Security emails** (sc-8997): the new mail plugin, `fleetlayer-mail`, emails people from the `security` channel
   when a new approving device is added or removed, they sign in from a device or network not seen for them before, a
   passkey is added or removed, or they're signed out everywhere. It sends through SMTP (Gmail with an app password, any

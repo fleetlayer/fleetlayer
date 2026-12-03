@@ -411,6 +411,26 @@ it, and the link that comes with the request opens
   origins: its own, a client's (from its `redirect_uris`), or one in `stepup_return_origins`. Anywhere else, the page
   says "you can close this tab", so the link can't be used to send someone to another site.
 
+## Your passkeys
+
+Each person manages their own passkeys at `/account/passkeys` (Your passkeys, on the signed-in page): each passkey's
+name, when it was added and last used, and which one signed in this browser.
+
+- **Adding a passkey** takes two passkey steps. First, a passkey they have now, given for adding. Then the new one's
+  registration.
+- **Removing one** takes a passkey given for removing that one. The last passkey can't be removed. Removing one signs
+  out every browser it last signed in, with logouts to the services those signed in to. The page offers Sign out
+  everywhere beside it.
+- **Renaming** needs only the signed-in browser: a name is a label (at most 60 characters), shown on the page and in
+  emails.
+
+A passkey given for a change is a fresh WebAuthn check with user verification. Its challenge is bound to this browser's
+session, the action and, for a removal, the passkey being removed. It's good once, for two minutes. A signed-in browser
+alone, or a cookie copied from one, can't add a passkey or remove one. Every change comes only from the service's own
+page (its Origin), and adds and removals are recorded as `passkey_added` and `passkey_removed`, with the browser's address
+and device. They reach the [`security` channel](../events.md#security-security) and the person's email. A person signed
+in through an upstream provider sees the list but changes it only after signing in with a passkey.
+
 ## Signing out
 
 - **Signing out** of a service, or on the sign-in page, ends the sign-in session and tells every service that

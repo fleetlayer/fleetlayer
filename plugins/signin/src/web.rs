@@ -119,6 +119,10 @@ pub(crate) struct Pending {
     pub(crate) matching: HashMap<String, crate::stepup::Matching>,
     codes: HashMap<String, Code>,
     access: HashMap<String, Access>,
+    /// A passkey given for adding or removing one (`passkeys`), by a random ID.
+    pub(crate) confirming: HashMap<String, crate::passkeys::Confirming>,
+    /// A new passkey's registration under way, after its confirmation.
+    pub(crate) adding: HashMap<String, crate::passkeys::Adding>,
 }
 
 impl Pending {
@@ -131,6 +135,8 @@ impl Pending {
         self.matching.retain(|_, m| m.expires > now);
         self.codes.retain(|_, c| c.expires > now);
         self.access.retain(|_, a| a.expires > now);
+        self.confirming.retain(|_, c| c.expires > now);
+        self.adding.retain(|_, a| a.expires > now);
     }
 }
 
@@ -206,7 +212,7 @@ impl App {
         self.session_cookie(value, max_age_secs).to_str().unwrap().to_string()
     }
 
-    fn session_cookie(&self, value: &str, max_age_secs: i64) -> HeaderValue {
+    pub(crate) fn session_cookie(&self, value: &str, max_age_secs: i64) -> HeaderValue {
         let secure = if self.settings.issuer.starts_with("https://") { "; Secure" } else { "" };
         HeaderValue::from_str(&format!(
             "{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure}",
@@ -226,6 +232,18 @@ impl App {
         let sessions = self.store.sessions.lock().await;
         let s = sessions.sessions.get(&sha256_hex(&value))?;
         (s.expires_at > now_ms()).then(|| (s.clone(), value.clone()))
+    }
+
+    /// Mark a session as verified now by the passkey `passkey` (`passkeys::id_of`).
+    pub(crate) async fn verified_by(&self, session_key: &str, passkey: &str) {
+        let mut sessions = self.store.sessions.lock().await;
+        if let Some(s) = sessions.sessions.get_mut(session_key) {
+            s.verified_at = now_ms();
+            s.passkey = Some(passkey.to_string());
+        }
+        if let Err(e) = self.store.save_sessions(&sessions) {
+            tracing::error!("saving the session: {e:#}");
+        }
     }
 
     /// Where a request came from, for the security events (the workload settings' trusted proxies, else one).
@@ -262,6 +280,7 @@ impl App {
                 via_tenant: via_tenant.map(String::from),
                 clients: Default::default(),
                 forward: Default::default(),
+                passkey: None,
             },
         );
         self.store.save_sessions(&sessions)?;
@@ -435,6 +454,12 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/passkey/login/finish", post(login_finish))
         .route("/passkey/register/start", post(register_start))
         .route("/passkey/register/finish", post(register_finish))
+        .route("/account/passkeys", get(crate::passkeys::page_get))
+        .route("/account/passkeys/confirm", post(crate::passkeys::confirm))
+        .route("/account/passkeys/add/start", post(crate::passkeys::add_start))
+        .route("/account/passkeys/add/finish", post(crate::passkeys::add_finish))
+        .route("/account/passkeys/remove", post(crate::passkeys::remove))
+        .route("/account/passkeys/rename", post(crate::passkeys::rename))
         .route("/api/check", post(api_check))
         .route("/workload/jwks", get(crate::workload::jwks))
         .route("/workload/approver_keys/{key}", get(crate::workload::approver_key))
@@ -1308,6 +1333,7 @@ async fn login_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): 
         }
         Err(e) => return bad(StatusCode::UNAUTHORIZED, format!("the passkey didn't check out: {e}")),
     }
+    let used = crate::passkeys::id_of(&stored.passkey);
     if let Err(e) = app.store.save_people(&people) {
         tracing::error!("saving people.json: {e}");
     }
@@ -1326,6 +1352,7 @@ async fn login_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): 
         let mut sessions = app.store.sessions.lock().await;
         if let Some(live) = sessions.sessions.get_mut(&sha256_hex(&value)) {
             live.verified_at = now_ms();
+            live.passkey = Some(used.clone());
             let verified_at = live.verified_at;
             if let Err(e) = app.store.save_sessions(&sessions) {
                 tracing::error!("saving the session: {e:#}");
@@ -1338,6 +1365,7 @@ async fn login_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): 
     }
     match app.start_session(&person).await {
         Ok((value, cookie)) => {
+            app.verified_by(&sha256_hex(&value), &used).await;
             let verified_at =
                 app.store.sessions.lock().await.sessions.get(&sha256_hex(&value)).map(|s| s.verified_at).unwrap_or(0);
             let mut resp = Json(json!({"redirect": next(&value, verified_at)})).into_response();
@@ -1404,6 +1432,7 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
         Ok(p) => p,
         Err(e) => return bad(StatusCode::BAD_REQUEST, format!("the passkey didn't check out: {e}")),
     };
+    let used = crate::passkeys::id_of(&passkey);
     // The passkey is good: now the invite. A recovery invite gives back the person it's for.
     let Purpose::Invite { code, display_name } = reg.purpose;
     let redeemed = match app.control.redeem(&code, Some(&display_name), None).await {
@@ -1417,7 +1446,14 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
             passkeys: vec![],
             links: vec![],
         });
-        creds.passkeys.push(StoredPasskey { passkey, added_at: now_ms(), last_used_at: None, user_id: reg.user_id });
+        let name = self_device_name(&headers);
+        creds.passkeys.push(StoredPasskey {
+            passkey,
+            added_at: now_ms(),
+            last_used_at: None,
+            user_id: reg.user_id,
+            name,
+        });
         if let Err(e) = app.store.save_people(&people) {
             return bad(StatusCode::INTERNAL_SERVER_ERROR, format!("saving the passkey: {e}"));
         }
@@ -1427,7 +1463,8 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
         .event_from(&redeemed.tenant, &redeemed.person, "passkey_added", None, detail, &app.seen(&headers))
         .await;
     match app.start_session(&redeemed.person).await {
-        Ok((_, cookie)) => {
+        Ok((value, cookie)) => {
+            app.verified_by(&sha256_hex(&value), &used).await;
             // The first person: the machines enrolled before anyone signed up are theirs now; the next page says so.
             let to = match redeemed.machines.len() {
                 0 => "/".to_string(),
@@ -1528,7 +1565,7 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<H
                 "Signed in",
                 &format!(
                     "<p>You're signed in as <b>{}</b>. Services that use Fleetlayer let you straight in.</p>{mine}\
-                     <div class=\"actions\">{manage}<form method=\"post\" action=\"/logout\"><button class=\"btn\">Sign out</button></form>\
+                     <div class=\"actions\">{manage}<a class=\"btn\" href=\"/account/passkeys\">Your passkeys</a><form method=\"post\" action=\"/logout\"><button class=\"btn\">Sign out</button></form>\
                      <form method=\"post\" action=\"/logout/everywhere\"><button class=\"btn btn-quiet-danger\">Sign out everywhere</button>\
                      </form></div><p class=\"hint\">Everywhere: every browser and device signed in as you, and every service \
                      they signed in to.</p>",
@@ -1676,3 +1713,9 @@ function register() {
   };
 }
 "#;
+
+/// A new passkey's default name: the device that made it ("Safari on macOS").
+fn self_device_name(headers: &HeaderMap) -> Option<String> {
+    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    crate::control::device_of(ua)
+}
