@@ -11,6 +11,7 @@ macro_rules! print {
 }
 
 mod browser_upload;
+mod chat;
 mod lease;
 mod mcp_bridge;
 #[cfg(test)]
@@ -283,7 +284,8 @@ enum Command {
         #[arg(long, default_value_t = 120)]
         call_timeout: u64,
     },
-    /// Watch or drive a session's terminal anywhere in the fleet: `fleetlayer attach planning@laptop`. Ctrl-] leaves.
+    /// Watch or drive a session's terminal anywhere in the fleet: `fleetlayer attach planning@laptop`. Ctrl-] leaves. A
+    /// session with no terminal (an ACP agent) opens as a chat: its conversation, a line for messages, /pick, /stop, /now.
     Attach {
         /// `<tab>@<node>`, or `<tab>` on this node.
         target: String,
@@ -1584,7 +1586,7 @@ impl Handler for NoRequests {
 }
 
 /// One `--pick`: `2`, `1,3` or `=free text`.
-fn parse_answer(p: &str) -> anyhow::Result<Value> {
+pub(crate) fn parse_answer(p: &str) -> anyhow::Result<Value> {
     if let Some(text) = p.strip_prefix('=') {
         return Ok(json!({"text": text}));
     }
@@ -1899,7 +1901,7 @@ fn endpoint_settings(e: &Value) -> Vec<String> {
     out
 }
 
-fn caller() -> Value {
+pub(crate) fn caller() -> Value {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     json!({
         // Claude Code's own, or the one the node gave a session it started where the agent passes none (Codex's MCP
@@ -1961,7 +1963,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let socket = cli.socket.clone().unwrap_or_else(default_socket);
     let cli_socket = socket.clone();
     if let Command::Attach { target, observe, raw, why } = &cli.command {
-        return attach(&socket.with_extension("tools.sock"), target, *observe, *raw, why.as_deref()).await;
+        return match attach(&socket.with_extension("tools.sock"), target, *observe, *raw, why.as_deref()).await {
+            // A session with no terminal (an ACP agent): its conversation as a chat in this terminal instead.
+            Err(e) if !*raw && chat::no_terminal(&e.to_string()) => {
+                chat::run(&socket, target, *observe, why.as_deref()).await
+            }
+            r => r,
+        };
     }
     if let Command::Pages { command: PagesCommand::Push { dir, space, name, new, why } } = &cli.command {
         let push = pages::Push { dir, space, name: name.as_deref(), new: *new, why: why.as_deref(), caller: caller() };

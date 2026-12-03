@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`fleetlayer attach` for a session with no terminal** (sc-8984): an ACP agent's session opens as a chat in the
+  terminal. You see its conversation as it happens and its prompts with numbered options. Type a line to send it a
+  message; `/pick <n>` answers a prompt, `/stop` stops its turn, `/now` has it read what's queued, and `/quit` leaves.
 - **Shared browser: `browser_focus` tries once more when the page replaced its context** (sc-8956): on pages that
   rebuild their JavaScript context as they come to the front (Sentry's settings pages), the marker's evaluation failed
   with "Execution context was destroyed" four times in a row; it's sent again after a moment, in the new context.

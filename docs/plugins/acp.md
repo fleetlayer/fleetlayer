@@ -6,7 +6,9 @@ node, driven from the dashboard, the phone app and other sessions, with its perm
 you are. It's a choice you make per start or per machine; sessions in herdr, tmux or Rex stay exactly as they are.
 
 The trade-off: such a session has no terminal, so nothing outside Fleetlayer can reach it. You watch and steer it
-through Fleetlayer's dashboard, phone app and commands, not through the agent's own interface.
+through Fleetlayer's dashboard, phone app and commands, not through the agent's own interface. In a terminal,
+`fleetlayer attach <session>` opens it as a chat: its conversation as it happens, a line to type messages into (sent
+as messages from you), its prompts with numbered options, and `/pick <n>`, `/stop`, `/now` and `/quit`.
 
 ## Set it up
 

@@ -315,7 +315,8 @@ fleetlayer session handoff-note h0123456789abcdef   # the note again (the new se
 ```
 
 To watch a session's terminal: `fleetlayer attach review@server --observe` (Ctrl-] leaves). Without `--observe` you
-type into it, which also asks first; prefer a message.
+type into it, which also asks first; prefer a message. A session with no terminal (an ACP agent) opens as a chat instead: its
+conversation, a line for messages, `/pick <n>` for its prompt, `/stop`, `/now`, `/quit`.
 
 ## A session that's waiting on the person (from v0.3.10)
 
