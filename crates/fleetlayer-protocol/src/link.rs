@@ -732,7 +732,7 @@ pub struct SyncPublishSealed {
     pub version: u64,
     pub copies: Vec<SealedCopy>,
     /// A probe: each copy holds only a challenge proving the target holds its post-quantum key, checked by access
-    /// control as the bundle itself is, never kept for an offline target and never applied.
+    /// control as the bundle itself is, never applied; an offline target's bundle stays owed, so it's probed again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub probe: bool,
 }

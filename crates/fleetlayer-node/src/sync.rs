@@ -382,7 +382,7 @@ async fn prove(
         let Some((pq, c)) = asked.get(t) else { continue };
         let expected = crate::pq::answer(&node.name, t, pq, c);
         match x["proof"].as_str() {
-            Some(got) if got == expected => proven.push((t.to_string(), pq.clone())),
+            Some(got) if crate::pq::answer_matches(got, &expected) => proven.push((t.to_string(), pq.clone())),
             Some(_) => {
                 tracing::error!(target = %t, "a post-quantum proof that doesn't check out");
                 results.push(json!({"target": t, "ok": false, "error": format!(
@@ -579,6 +579,11 @@ pub async fn deliver(node: &Arc<Node>, d: SyncDeliver) -> Result<Value, RpcError
         }
         let (c, source, target) =
             crate::pq::challenge_of(&opened.plain).map_err(|e| RpcError::refused(e.to_string()))?;
+        // Only a probe for this node, from the node the control plane says sent it.
+        let welcomed = node.link.welcomed().await;
+        if (target != node.name && welcomed.as_deref() != Some(target.as_str())) || source != d.from {
+            return Err(RpcError::refused("a post-quantum probe for another node, or from another source"));
+        }
         // The answer covers the names the source sealed in, and this node's own post-quantum key: it can only be made
         // by a holder of both of this node's keys, for this probe.
         return Ok(json!({"proof": crate::pq::answer(&source, &target, &node.pq_public_key, &c)}));
@@ -879,6 +884,8 @@ mod tests {
     async fn a_target_proves_its_post_quantum_key_before_any_secret_goes() {
         let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (a, b) = (Node::for_test(da.path()), Node::for_test(db.path()));
+        // The control plane knows b as "b" (its node.yaml says "n"): a probe for "b" is for it.
+        b.link.set_welcomed("b").await;
         let control = Arc::new(FakeControl {
             b: b.clone(),
             listed: (b.public_key.clone(), Some(b.pq_public_key.clone())),

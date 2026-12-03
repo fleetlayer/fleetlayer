@@ -349,8 +349,12 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     let tools_socket = socket.with_extension("tools.sock");
     let (local_listener, _socket_file) = socket::claim(&socket, socket::WAIT)?;
     let (tools_listener, _tools_socket_file) = socket::claim(&tools_socket, socket::WAIT)?;
+    // An existing node gaining its post-quantum key gets a few hours' grace for nodes that haven't yet; a new one none.
+    let upgrading =
+        config::config_dir().join("node-key").exists() && !config::config_dir().join("node-pq-key").exists();
     let key = keys::load_or_create(&config::config_dir().join("node-key"))?;
     let pq = keys::load_or_create_pq(&config::config_dir().join("node-pq-key"))?;
+    pq::init_since(&config::home().join(".local/state/fleetlayer"), jiff::Timestamp::now().as_second(), upgrading)?;
     let node = Arc::new(Node {
         name: cfg.name(),
         config_path,

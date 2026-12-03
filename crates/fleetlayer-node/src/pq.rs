@@ -6,7 +6,7 @@
 //!
 //! A source pins a target's post-quantum key the first time it sees it, beside the X25519 one, and seals real secrets
 //! only once the target has proven it holds that key: a probe (a challenge, sealed with both layers, checked by access
-//! control as the bundle is, never kept for later) that the target answers with a hash over the source, the target, the
+//! control as the bundle is; an offline target's bundle stays owed and is probed again when it's back) that the target answers with a hash over the source, the target, the
 //! key's fingerprint and the challenge. Once pinned, a post-quantum key that's missing or different is a changed key,
 //! refused like a changed X25519 key. Sealing with the X25519 layer alone happens only for a target that has never shown
 //! a post-quantum key, during a few hours after this node first ran with post-quantum keys (a fleet upgrading together);
@@ -169,7 +169,8 @@ pub fn seal_classical(x25519: &str, plain: &[u8]) -> anyhow::Result<String> {
 
 /// What a sealed copy held, and whether it had both layers.
 pub struct Opened {
-    pub plain: Vec<u8>,
+    /// Wiped from memory when dropped.
+    pub plain: zeroize::Zeroizing<Vec<u8>>,
     pub nested: bool,
 }
 
@@ -184,6 +185,7 @@ pub fn open(x25519: &age::x25519::Identity, pq: &age::pq::Identity, sealed: &str
         Ok(plain)
     })
     .map_err(|_| anyhow::anyhow!("a sealed copy that can't be read"))??;
+    let outer = zeroize::Zeroizing::new(outer);
     if !outer.starts_with(AGE_MAGIC) {
         return Ok(Opened { plain: outer, nested: false });
     }
@@ -196,22 +198,28 @@ pub fn open(x25519: &age::x25519::Identity, pq: &age::pq::Identity, sealed: &str
     })
     .map_err(|_| anyhow::anyhow!("a sealed copy whose post-quantum layer can't be read"))?
     .map_err(|e| anyhow::anyhow!("its post-quantum layer doesn't open with this node's post-quantum key: {e}"))?;
-    Ok(Opened { plain: inner, nested: true })
+    Ok(Opened { plain: zeroize::Zeroizing::new(inner), nested: true })
 }
 
 /// A probe's challenge, and the answer a target gives: a hash over the source, the target, the target's post-quantum
-/// key fingerprint and the challenge.
+/// recipient and the challenge.
 pub fn answer(source: &str, target: &str, pq: &str, challenge: &[u8]) -> String {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
-    for part in [PROOF_DOMAIN.as_bytes(), source.as_bytes(), target.as_bytes(), crate::keys::fingerprint(pq).as_bytes()]
-    {
+    // The whole recipient, not a short fingerprint of it.
+    for part in [PROOF_DOMAIN.as_bytes(), source.as_bytes(), target.as_bytes(), pq.as_bytes()] {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part);
     }
     h.update((challenge.len() as u64).to_be_bytes());
     h.update(challenge);
     hex::encode(h.finalize())
+}
+
+/// Whether a probe's answer is the one expected, compared in constant time.
+pub fn answer_matches(got: &str, expected: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    got.len() == expected.len() && bool::from(got.as_bytes().ct_eq(expected.as_bytes()))
 }
 
 /// A fresh challenge for a probe from `source` to `target`, and the probe's plaintext: the challenge and both names,
@@ -231,20 +239,35 @@ pub fn challenge_of(plain: &[u8]) -> anyhow::Result<(Vec<u8>, String, String)> {
     Ok((c, name("source")?, name("target")?))
 }
 
-/// When this node first ran with post-quantum keys (`pq-since` in its state folder), recorded on the first call.
-pub fn since(state: &std::path::Path, now: i64) -> i64 {
+/// The start of this node's grace (`pq-since` in its state folder), set once when the node starts: the moment an
+/// existing node first ran with post-quantum keys (it had an X25519 key before it made its post-quantum one), or 0, no
+/// grace at all, for a node made with both keys. Written whole (a temporary file renamed over), and moved with the node.
+/// A file that's there but can't be read is an error: the node doesn't start rather than guess.
+pub fn init_since(state: &std::path::Path, now: i64, upgrading: bool) -> anyhow::Result<i64> {
     let path = state.join("pq-since");
-    if let Some(t) = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse().ok()) {
-        return t;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => text.trim().parse().map_err(|e| {
+            anyhow::anyhow!("{} can't be read ({e}): fix it, or write 0 (no grace) into it", path.display())
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let at = if upgrading { now } else { 0 };
+            std::fs::create_dir_all(state)?;
+            let tmp = state.join("pq-since.tmp");
+            std::fs::write(&tmp, at.to_string())?;
+            std::fs::rename(&tmp, &path)?;
+            Ok(at)
+        }
+        Err(e) => Err(anyhow::anyhow!("reading {}: {e}", path.display())),
     }
-    let _ = std::fs::create_dir_all(state);
-    let _ = std::fs::write(&path, now.to_string());
-    now
 }
 
-/// Whether the grace (sealing to, or opening from, a node with no post-quantum key) still holds.
+/// Whether the grace (sealing to, or opening from, a node with no post-quantum key) holds now. Anything unreadable, and
+/// a node made with both keys (0), has none.
 pub fn in_grace(state: &std::path::Path, now: i64) -> bool {
-    now - since(state, now) < GRACE_SECS
+    std::fs::read_to_string(state.join("pq-since"))
+        .ok()
+        .and_then(|t| t.trim().parse::<i64>().ok())
+        .is_some_and(|since| since > 0 && now - since < GRACE_SECS)
 }
 
 /// What the post-quantum sealing needs a person for, for the heartbeat: targets unproven too long, and X25519-only
@@ -306,6 +329,7 @@ mod tests {
         let sealed = seal_nested(&xr, &qr, b"secret").unwrap();
         let o = open(&x, &q, &sealed).unwrap();
         assert_eq!((o.plain.as_slice(), o.nested), (&b"secret"[..], true));
+        assert!(answer_matches("abc", "abc") && !answer_matches("abc", "abd") && !answer_matches("ab", "abc"));
         assert!(open(&x2, &q, &sealed).is_err(), "another X25519 key");
         assert!(open(&x, &q2, &sealed).is_err(), "another post-quantum key");
         let classical = seal_classical(&xr, b"secret").unwrap();
@@ -378,11 +402,20 @@ mod tests {
         assert!(problems(&HashMap::new(), &recent, &recent, 100 + CLASSICAL_SECS).is_empty());
     }
 
+    /// The grace is set once at start: from then for an existing node gaining its post-quantum key, none for a node
+    /// made with both keys; it's kept as written; an unreadable file is an error and gives no grace.
     #[test]
-    fn the_grace_starts_on_first_run() {
-        let d = tempfile::tempdir().unwrap();
-        assert!(in_grace(d.path(), 1000));
-        assert!(in_grace(d.path(), 1000 + GRACE_SECS - 1));
-        assert!(!in_grace(d.path(), 1000 + GRACE_SECS));
+    fn the_grace_is_set_at_start_and_only_for_an_upgrade() {
+        let (up, new, bad) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        assert_eq!(init_since(up.path(), 1000, true).unwrap(), 1000);
+        assert_eq!(init_since(up.path(), 5000, false).unwrap(), 1000, "kept as written");
+        assert!(in_grace(up.path(), 1000 + GRACE_SECS - 1));
+        assert!(!in_grace(up.path(), 1000 + GRACE_SECS));
+        assert_eq!(init_since(new.path(), 1000, false).unwrap(), 0);
+        assert!(!in_grace(new.path(), 1000), "a new node has none");
+        std::fs::write(bad.path().join("pq-since"), "garbage").unwrap();
+        assert!(init_since(bad.path(), 1000, true).is_err());
+        assert!(!in_grace(bad.path(), 1000), "unreadable: none");
+        assert!(!in_grace(tempfile::tempdir().unwrap().path(), 1000), "missing: none");
     }
 }

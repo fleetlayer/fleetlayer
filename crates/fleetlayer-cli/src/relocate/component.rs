@@ -508,7 +508,7 @@ pub fn inspect(here: &Here, kind: &Kind, announced: &[Value]) -> anyhow::Result<
                 i.state.push(t);
             }
             let st = here.home.join(".local/state/fleetlayer");
-            for f in ["known-keys.json", "applied.json", "tools"] {
+            for f in ["known-keys.json", "applied.json", "pq-since", "tools"] {
                 if st.join(f).exists() {
                     i.state.push(st.join(f));
                 }

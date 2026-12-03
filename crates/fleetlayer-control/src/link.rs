@@ -763,8 +763,6 @@ impl Handler for FromNode {
                         Err(e.message)
                     } else {
                         match app.links.peer(tenant, &copy.node).await {
-                            // A probe is never kept for later: the source probes again when the target is back.
-                            None if s.probe => Err(format!("node {} is offline", copy.node)),
                             None => {
                                 sqlx::query(
                                     "INSERT INTO sync_pending (tenant, bundle, source, target, version, since) VALUES (?, ?, ?, ?, ?, ?)

@@ -37,8 +37,11 @@ pub fn load_or_create(path: &Path) -> anyhow::Result<Identity> {
 
 /// Load the node's post-quantum identity, or make one and save it.
 pub fn load_or_create_pq(path: &Path) -> anyhow::Result<age::pq::Identity> {
-    match std::fs::read_to_string(path) {
+    match std::fs::read_to_string(path).map(zeroize::Zeroizing::new) {
         Ok(text) => {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path)?.permissions().mode();
+            anyhow::ensure!(mode & 0o077 == 0, "{} can be read by others: chmod 600 it", path.display());
             let line = text.lines().find(|l| l.starts_with("AGE-SECRET-KEY-PQ-")).unwrap_or_default();
             age::pq::Identity::from_str(line.trim()).map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))
         }
@@ -85,5 +88,7 @@ mod tests {
         assert_eq!(x.to_public().to_string(), y.to_public().to_string());
         assert!(x.to_public().to_string().starts_with("age1pq1"));
         assert_eq!(std::fs::metadata(&q).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::set_permissions(&q, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load_or_create_pq(&q).err().unwrap().to_string().contains("chmod 600"));
     }
 }

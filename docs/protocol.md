@@ -1258,7 +1258,7 @@ Every copy sealed to a node has **both layers**: the post-quantum recipient insi
 opening it takes both keys. A source pins a target's keys the first time it sees them (`known-keys.json`) and refuses a
 changed key, and a post-quantum key that's missing once it was pinned. Before anything secret goes to a target, the
 target **proves** it holds its post-quantum key: the source sends a probe (`SyncPublishSealed.probe`: a challenge and
-both names, sealed with both layers, checked by access control as the bundle is, never kept for an offline target), and
+both names, sealed with both layers, checked by access control as the bundle is; for an offline target the bundle is owed, so the source probes again when it's back), and
 the target answers `{proof}` with a hash over the names, its key's fingerprint and the challenge, which the control
 plane passes back (`TargetResult.proof`). A target with no post-quantum key gets the X25519 layer alone only during the
 six hours after the source first ran with post-quantum keys, and that fails the source's heartbeat for an hour; a

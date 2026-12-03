@@ -33,6 +33,8 @@ const HOLD_LIMIT: usize = 5000;
 #[derive(Default)]
 pub struct Link {
     peer: Mutex<Option<Peer>>,
+    /// The name the control plane knows this node by (its welcome), which can differ from node.yaml's.
+    welcomed: Mutex<Option<String>>,
     last_error: Mutex<Option<String>>,
     held: Mutex<std::collections::VecDeque<(String, Value)>>,
     /// The local address the link goes out from, while linked: which network this machine is on now.
@@ -90,6 +92,16 @@ async fn check_proof(m: &Moving) -> Option<bool> {
 }
 
 impl Link {
+    /// The name the control plane last welcomed this node by.
+    pub async fn welcomed(&self) -> Option<String> {
+        self.welcomed.lock().await.clone()
+    }
+
+    #[cfg(test)]
+    pub async fn set_welcomed(&self, name: &str) {
+        *self.welcomed.lock().await = Some(name.to_string());
+    }
+
     pub async fn peer(&self) -> Option<Peer> {
         self.peer.lock().await.clone().filter(|p| !p.is_closed())
     }
@@ -297,6 +309,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
         );
     }
     tracing::info!(url = %cfg.url, node = %welcome.node, "linked to the control plane");
+    *node.link.welcomed.lock().await = Some(welcome.node.clone());
     let moving = node.link.moved_to.lock().await.clone();
     if let Some(m) = moving.filter(|m| m.url == cfg.url) {
         watch_confirmation(node.clone(), m);
