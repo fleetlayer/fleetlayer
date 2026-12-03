@@ -218,8 +218,9 @@ struct SetupWindow: View {
                 }
                 .padding(.top, 8)
                 if mac.active {
-                    Text("You can close this window. Requests to approve open one here by themselves.")
+                    Text("You can close this window. Approval requests will open a new window.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 8)
                 }
             } else if let shown = model.signingIn {
                 // The sign-in page is open, with the same two beside its passkey button.
