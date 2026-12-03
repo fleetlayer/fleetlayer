@@ -344,6 +344,24 @@ impl Registry {
     /// A plugin's roles as it last declared them, for the capabilities of the sessions it runs or speaks for. Roles
     /// that changed (a plugin upgraded) change those sessions' capabilities though nothing else about them did, so
     /// watchers read the whole list again.
+    /// The harnesses this node's plugins speak for, by name, and whether each runs its sessions with no terminal.
+    pub fn harnesses(&self) -> Vec<fleetlayer_protocol::link::HarnessInfo> {
+        let c = self.caps.lock().expect("caps");
+        let mut out: Vec<fleetlayer_protocol::link::HarnessInfo> = c
+            .roles
+            .values()
+            .filter_map(|r| r.harness.as_ref())
+            .flat_map(|h| {
+                h.harnesses
+                    .iter()
+                    .map(|n| fleetlayer_protocol::link::HarnessInfo { name: n.clone(), no_terminal: h.hosts })
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out.dedup_by(|a, b| a.name == b.name);
+        out
+    }
+
     pub fn set_roles(&self, plugin: &str, roles: ext::Roles) {
         let old = self.caps.lock().expect("caps").roles.insert(plugin.to_string(), roles.clone());
         if old.is_some_and(|old| old != roles) {

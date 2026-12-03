@@ -3,7 +3,7 @@
 //!
 //! A plugin calls [`serve_stdio`]; the node connects to each plugin's child process with [`connect`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
@@ -37,10 +37,45 @@ pub trait Handler: Send + Sync + 'static {
 
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>>;
 
+/// What waits to be written to the other side, oldest first. Unbounded unless [`Peer::limit_out`] caps it in bytes,
+/// as the control plane does for each node: a node that stops reading can't make it grow without end.
+struct Out {
+    q: std::sync::Mutex<OutQ>,
+    ready: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct OutQ {
+    /// Each line and whether it may be dropped to make room (a notification of a method `limit_out` names).
+    lines: VecDeque<(String, bool)>,
+    bytes: usize,
+    /// No more senders: the writer finishes what's queued and stops.
+    senders_gone: bool,
+    /// The writer stopped (the other side is gone): sends fail.
+    writer_gone: bool,
+    limit: Option<Limit>,
+    dropped: u64,
+}
+
+struct Limit {
+    bytes: usize,
+    droppable: &'static [&'static str],
+}
+
+/// Held by every clone of a peer: when the last goes, the writer is told no more is coming.
+struct Senders(Arc<Out>);
+
+impl Drop for Senders {
+    fn drop(&mut self) {
+        self.0.q.lock().unwrap_or_else(|e| e.into_inner()).senders_gone = true;
+        self.0.ready.notify_one();
+    }
+}
+
 /// One end of a connection. Cheap to clone; every clone sends on the same connection.
 #[derive(Clone)]
 pub struct Peer {
-    out: mpsc::UnboundedSender<String>,
+    out: Arc<Senders>,
     pending: Pending,
     next_id: Arc<AtomicI64>,
 }
@@ -60,6 +95,16 @@ impl Peer {
         params: &P,
         timeout: Duration,
     ) -> Result<R, RpcError> {
+        // Far over its cap, the other side isn't reading: refused at once rather than queued behind everything else.
+        {
+            let q = self.out.0.q.lock().unwrap_or_else(|e| e.into_inner());
+            if q.limit.as_ref().is_some_and(|l| q.bytes > l.bytes * 4) {
+                return Err(RpcError::new(
+                    code::BUSY,
+                    format!("{method} wasn't sent: the other side isn't reading what's sent to it"),
+                ));
+            }
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let params = serde_json::to_value(params).map_err(RpcError::internal)?;
         let (tx, rx) = oneshot::channel();
@@ -91,14 +136,77 @@ impl Peer {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.out.is_closed()
+        self.out.0.q.lock().unwrap_or_else(|e| e.into_inner()).writer_gone
+    }
+
+    /// Cap what waits to be written at `bytes`. When a line wouldn't fit, the oldest waiting notifications of the
+    /// `droppable` methods (readings, which the next one replaces) go first, then the new line if it's one of them.
+    /// Nothing else is ever dropped: requests, answers and other notifications always queue, so a reader that stops
+    /// for good is cut off by its own timeouts, never by losing an event.
+    pub fn limit_out(&self, bytes: usize, droppable: &'static [&'static str]) {
+        self.out.0.q.lock().unwrap_or_else(|e| e.into_inner()).limit = Some(Limit { bytes, droppable });
+    }
+
+    /// How many droppable lines were dropped for want of room so far.
+    pub fn dropped_out(&self) -> u64 {
+        self.out.0.q.lock().unwrap_or_else(|e| e.into_inner()).dropped
     }
 
     fn send(&self, m: &Message) -> bool {
-        match serde_json::to_string(m) {
-            Ok(line) => self.out.send(line).is_ok(),
-            Err(_) => false,
+        let Ok(line) = serde_json::to_string(m) else { return false };
+        let mut q = self.out.0.q.lock().unwrap_or_else(|e| e.into_inner());
+        if q.writer_gone {
+            return false;
         }
+        let droppable = m.id.is_none()
+            && q.limit.as_ref().is_some_and(|l| m.method.as_deref().is_some_and(|me| l.droppable.contains(&me)));
+        if let Some(max) = q.limit.as_ref().map(|l| l.bytes) {
+            while q.bytes + line.len() > max {
+                let Some(i) = q.lines.iter().position(|(_, d)| *d) else { break };
+                if let Some((gone, _)) = q.lines.remove(i) {
+                    q.bytes -= gone.len();
+                    q.dropped += 1;
+                }
+            }
+            if droppable && q.bytes + line.len() > max {
+                q.dropped += 1;
+                return true;
+            }
+        }
+        q.bytes += line.len();
+        q.lines.push_back((line, droppable));
+        drop(q);
+        self.out.0.ready.notify_one();
+        true
+    }
+}
+
+/// The writer's half: the next line to write, waiting for one; None once every sender is gone and nothing's left.
+async fn next_line(out: &Out) -> Option<String> {
+    loop {
+        {
+            let mut q = out.q.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((line, _)) = q.lines.pop_front() {
+                q.bytes -= line.len();
+                return Some(line);
+            }
+            if q.senders_gone {
+                return None;
+            }
+        }
+        out.ready.notified().await;
+    }
+}
+
+/// Marks the writer gone when it stops, however it stops (an error, or aborted with the connection).
+struct WriterGone(Arc<Out>);
+
+impl Drop for WriterGone {
+    fn drop(&mut self) {
+        let mut q = self.0.q.lock().unwrap_or_else(|e| e.into_inner());
+        q.writer_gone = true;
+        q.lines.clear();
+        q.bytes = 0;
     }
 }
 
@@ -124,12 +232,14 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     H: Handler,
 {
-    let (out, mut rx) = mpsc::unbounded_channel::<String>();
-    let peer = Peer { out, pending: Pending::default(), next_id: Arc::new(AtomicI64::new(1)) };
+    let out = Arc::new(Out { q: std::sync::Mutex::new(OutQ::default()), ready: tokio::sync::Notify::new() });
+    let peer =
+        Peer { out: Arc::new(Senders(out.clone())), pending: Pending::default(), next_id: Arc::new(AtomicI64::new(1)) };
 
     let mut writer = writer;
     let write_task = tokio::spawn(async move {
-        while let Some(line) = rx.recv().await {
+        let _gone = WriterGone(out.clone());
+        while let Some(line) = next_line(&out).await {
             if writer.write_all(line.as_bytes()).await.is_err()
                 || writer.write_all(b"\n").await.is_err()
                 || writer.flush().await.is_err()
@@ -337,5 +447,49 @@ mod tests {
         let (a, _b) = pair();
         let e = a.request_within::<_, Value>("slow", &json!({}), Duration::from_millis(20)).await.unwrap_err();
         assert!(e.message.contains("didn't answer"), "{e}");
+    }
+
+    /// sc-8996: a reader that never reads can't make the queue grow past its cap with readings: the oldest go first,
+    /// and nothing else is dropped.
+    #[tokio::test]
+    async fn a_capped_queue_drops_the_oldest_readings_and_nothing_else() {
+        let (ours, _theirs_never_read) = tokio::io::duplex(64);
+        let (r, w) = tokio::io::split(ours);
+        let (peer, _task) = connect(r, w, Arc::new(Echo));
+        peer.limit_out(2000, &["reading"]);
+        let pad = "x".repeat(100);
+        for i in 0..100 {
+            peer.notify("reading", &json!({"n": i, "pad": pad}));
+        }
+        peer.notify("event", &json!({"keep": true}));
+        for i in 100..120 {
+            peer.notify("reading", &json!({"n": i, "pad": pad}));
+        }
+        {
+            let q = peer.out.0.q.lock().unwrap();
+            assert!(q.bytes <= 2000 + 200, "capped: {}", q.bytes);
+            assert!(peer_dropped(&q) > 80, "readings dropped: {}", q.dropped);
+            assert!(q.lines.iter().any(|(l, _)| l.contains("\"keep\"")), "the event stays");
+            let newest = q.lines.iter().rev().find(|(l, _)| l.contains("reading")).map(|(l, _)| l.clone()).unwrap();
+            assert!(newest.contains("\"n\":119"), "the newest readings are the ones kept: {newest}");
+        }
+        // Far over the cap (events and answers queue past it), a request is refused at once as busy.
+        for i in 0..80 {
+            peer.notify("event", &json!({"n": i, "pad": pad}));
+        }
+        let e = peer.request::<_, Value>("echo", &json!({})).await.unwrap_err();
+        assert_eq!(e.code, code::BUSY, "{}", e.message);
+        // Without a cap nothing is dropped.
+        let (ours, _x) = tokio::io::duplex(64);
+        let (r, w) = tokio::io::split(ours);
+        let (open, _t) = connect(r, w, Arc::new(Echo));
+        for i in 0..100 {
+            open.notify("reading", &json!({"n": i, "pad": pad}));
+        }
+        assert_eq!(open.dropped_out(), 0);
+    }
+
+    fn peer_dropped(q: &OutQ) -> u64 {
+        q.dropped
     }
 }

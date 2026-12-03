@@ -345,6 +345,10 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
     if meta.roles.session_manager.is_some() || meta.roles.harness.is_some() {
         relist(node, plugin).await;
     }
+    // Which harnesses it can start sessions with changed: the control plane hears it (`fleetlayer me`).
+    if meta.roles.harness.is_some() {
+        crate::me::announce(node).await;
+    }
     let polls = meta.roles.session_manager.as_ref().is_some_and(|r| !r.events);
     let harness_only = meta.roles.session_manager.is_none() && meta.roles.harness.as_ref().is_some_and(|h| h.list);
 

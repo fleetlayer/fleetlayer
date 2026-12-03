@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`fleetlayer me` lists the harnesses each node can start sessions with** (sc-8985), beside where you may start
+  them, marking an ACP agent's as having no terminal (`harnesses` per start target in `--json`), so an agent no
+  longer guesses what `--harness` takes.
+- **The control plane caps what waits for each node at 16 MB** (sc-8996): a node that stops reading can't grow it
+  without end. Its reading updates (each replaced by the next) are dropped first, oldest first; events, requests and
+  answers never are. A request is refused at once as busy when the queue is far over its cap.
 - **`fleetlayer attach` for a session with no terminal** (sc-8984): an ACP agent's session opens as a chat in the
   terminal. You see its conversation as it happens and its prompts with numbered options. Type a line to send it a
   message; `/pick <n>` answers a prompt, `/stop` stops its turn, `/now` has it read what's queued, and `/quit` leaves.

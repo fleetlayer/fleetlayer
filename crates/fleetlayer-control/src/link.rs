@@ -26,6 +26,8 @@ use crate::db::{self, Subscription};
 const PING_EVERY: Duration = Duration::from_secs(30);
 /// How often a linked node's "last seen" is written: whether it's linked now comes from the link itself.
 const LAST_SEEN_EVERY: Duration = Duration::from_secs(300);
+/// The most that may wait to be sent to one node, in bytes, before its readings are dropped (oldest first).
+const OUT_LIMIT: usize = 16 << 20;
 const MISSED_PINGS: u32 = 3;
 
 pub struct NodeConn {
@@ -46,6 +48,8 @@ pub struct Links {
     pub tools: Mutex<HashMap<(String, String), Vec<l::ToolInfo>>>,
     /// The commands each node shares, by (tenant, node), from the same `link/tools` (`fleetlayer commands`).
     pub commands: Mutex<HashMap<(String, String), Vec<l::CommandInfo>>>,
+    /// Each node's harnesses (from its tools announcement), for `me`'s list of where a session may start.
+    pub harnesses: Mutex<HashMap<(String, String), Vec<l::HarnessInfo>>>,
     next: AtomicU64,
     /// True once the control plane is shutting down: links and streams close with "restarting" so nodes reconnect.
     closing: tokio::sync::watch::Sender<bool>,
@@ -178,6 +182,9 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
     });
     let handler = Arc::new(FromNode { app: app.clone(), tenant: tenant.clone(), node: name.clone() });
     let (peer, task) = fleetlayer_plugin::connect_frames(in_rx, out_tx, handler);
+    // What waits for a node that stopped reading is capped: readings (each replaced by the next) go first, and
+    // nothing else is ever dropped (sc-8996).
+    peer.limit_out(OUT_LIMIT, &[fleetlayer_protocol::link::method::READING_UPDATE]);
 
     if let Some(old) =
         app.links.nodes.lock().await.insert((tenant.clone(), name.clone()), NodeConn { peer: peer.clone(), conn })
@@ -196,8 +203,14 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
         tokio::spawn(async move {
             let mut missed = 0;
             let mut recorded = std::time::Instant::now();
+            let mut dropped = 0;
             loop {
                 tokio::time::sleep(PING_EVERY).await;
+                let now_dropped = peer.dropped_out();
+                if now_dropped > dropped {
+                    tracing::warn!(node = %name, dropped = now_dropped - dropped, "readings for a node that reads slowly were dropped to keep its queue under its cap");
+                    dropped = now_dropped;
+                }
                 match peer.request_within::<_, Value>(ext::method::PING, &json!({}), Duration::from_secs(10)).await {
                     Ok(_) => {
                         missed = 0;
@@ -1206,7 +1219,8 @@ impl Handler for FromNode {
                 Ok(t) => {
                     let key = (tenant.to_string(), node.to_string());
                     self.app.links.tools.lock().await.insert(key.clone(), t.tools);
-                    self.app.links.commands.lock().await.insert(key, t.commands);
+                    self.app.links.commands.lock().await.insert(key.clone(), t.commands);
+                    self.app.links.harnesses.lock().await.insert(key, t.harnesses);
                     Ok(())
                 }
                 Err(e) => Err(e.into()),

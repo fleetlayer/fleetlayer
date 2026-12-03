@@ -76,7 +76,10 @@ pub async fn announce(node: &Node) {
 
 pub async fn announce_to(node: &Node, peer: &Peer) {
     let commands = node.commands.iter().map(|c| c.info()).collect();
-    peer.notify(l::method::TOOLS, &l::Tools { tools: infos(node).await, commands });
+    peer.notify(
+        l::method::TOOLS,
+        &l::Tools { tools: infos(node).await, commands, harnesses: node.registry.harnesses() },
+    );
 }
 
 #[cfg(test)]

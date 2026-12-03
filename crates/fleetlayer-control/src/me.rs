@@ -139,12 +139,15 @@ pub async fn answer(app: &App, tenant: &str, node: &str, caller: &str) -> Result
     // Where it may start sessions: its own node without asking anyone; others as the policy says, for a new tab,
     // checked against the node's own address (`-@<node>`, which tenant membership is keyed on; a rule on `*@<node>`
     // matches it). Approvals are per tab, so none is looked up.
+    let harnesses = app.links.harnesses.lock().await.clone();
+    let harnesses_of = |n: &str| harnesses.get(&(tenant.to_string(), n.to_string())).cloned().unwrap_or_default();
     for (name, _version) in &visible {
         if name == node {
             out.start.push(MeTarget {
                 name: name.clone(),
                 node: name.clone(),
                 state: "allowed".into(),
+                harnesses: harnesses_of(name),
                 ..Default::default()
             });
             continue;
@@ -157,7 +160,7 @@ pub async fn answer(app: &App, tenant: &str, node: &str, caller: &str) -> Result
             if why(&d) {
                 justify.insert("start");
             }
-            out.start.push(MeTarget { until: None, ..t });
+            out.start.push(MeTarget { until: None, harnesses: harnesses_of(name), ..t });
         }
     }
 
@@ -206,7 +209,15 @@ fn target_of(d: &Dry, name: &str, node: &str, offline: bool) -> Option<MeTarget>
         Dry::Ask { pending: Some(id), .. } => ("pending", Some(id.clone()), None),
         Dry::Refused { request, .. } => ("refused", Some(request.clone()), None),
     };
-    Some(MeTarget { name: name.into(), node: node.into(), state: state.into(), request, until, offline })
+    Some(MeTarget {
+        name: name.into(),
+        node: node.into(),
+        state: state.into(),
+        request,
+        until,
+        offline,
+        harnesses: vec![],
+    })
 }
 
 /// `0.3.9`, `0.3.9-rc.3` or `v0.3.10` as numbers; a pre-release counts as its release.

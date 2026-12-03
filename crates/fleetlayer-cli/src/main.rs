@@ -1367,16 +1367,33 @@ fn me_text(v: &Value) -> String {
         .iter()
         .map(|t| {
             let n = t["name"].as_str().unwrap_or("?");
-            match (n == node, t["state"].as_str()) {
+            let mut line = match (n == node, t["state"].as_str()) {
                 (true, _) => format!("{n} (this node)"),
                 (false, Some("ask")) => format!("{n} (asks your person first)"),
                 _ => n.to_string(),
+            };
+            // The harnesses it can start sessions with (`--harness <name>`).
+            let harnesses: Vec<String> = t["harnesses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|h| {
+                    let name = h["name"].as_str()?;
+                    Some(if h["noTerminal"] == true { format!("{name} (no terminal)") } else { name.to_string() })
+                })
+                .collect();
+            if !harnesses.is_empty() {
+                line.push_str(&format!(" [{}]", harnesses.join(", ")));
             }
+            line
         })
         .collect();
     if !start.is_empty() {
-        let _ =
-            writeln!(o, "Start or resume sessions on: {} (`fleetlayer session start --on <node>`).", start.join(", "));
+        let _ = writeln!(
+            o,
+            "Start or resume sessions on: {} (`fleetlayer session start --on <node> [--harness <name>]`, harnesses in brackets).",
+            start.join(", ")
+        );
     }
     if !tools.is_empty() && !unknown.is_empty() {
         let _ = writeln!(o, "Not reported, so not listed: {}.", unknown.join("; "));

@@ -1302,6 +1302,19 @@ pub struct Tools {
     /// The commands it shares (`commands:` in node.yaml).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CommandInfo>,
+    /// The harnesses its plugins can start sessions with (`session start --harness <name>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harnesses: Vec<HarnessInfo>,
+}
+
+/// A harness a node can start sessions with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessInfo {
+    pub name: String,
+    /// Its sessions run with no terminal (an ACP plugin's agents): reached through Fleetlayer only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_terminal: bool,
 }
 
 /// One tool a node shares.
@@ -1496,6 +1509,9 @@ pub struct MeTarget {
     /// The node is offline now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub offline: bool,
+    /// Where it may start sessions (`me`'s `start`): the harnesses that node can start them with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harnesses: Vec<HarnessInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -284,7 +284,8 @@ it: close it with `herdr tab close <id>`, as the refusal says, and try again), a
 characters (emoji made with zero-width joiners or variation selectors, like ✔️, count; ✅ is fine). `--model` and `--effort` (low, medium, high, xhigh, max) choose the
 agent's model and thinking effort, on start and resume; left out, the agent's own defaults. `--harness` takes
 `claude` (the default), `codex`, `pi`, `omp`, `opencode`, `cursor` or `gemini` (docs/harnesses.md says what works with
-each); OpenCode, Cursor and Gemini take `--model` but refuse `--effort`. A resume that fails (the
+each), or a name an ACP plugin's agents give; `fleetlayer me` lists each node's harnesses in brackets ("no terminal"
+for an ACP agent's); OpenCode, Cursor and Gemini take `--model` but refuse `--effort`. A resume that fails (the
 agent has no such session) closes the tab it opened and says the agent's own last line. One that would wait on a
 screen nobody sees (Claude Code's first-run setup or login on that machine, Codex's hooks review or sign-in, Gemini
 CLI's sign-in) fails with which screen and what to do:
