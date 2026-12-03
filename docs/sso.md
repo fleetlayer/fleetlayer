@@ -49,7 +49,8 @@ deployment (one control plane, one sign-in service)
 - **A node belongs to a person, a team or a tenant.** A person's node is their device: every session, shell and
   plugin on it (`<tab>@<node>`, `-@<node>`, `plugin:<name>@<node>`) is that person's agent. A team's or tenant's
   node (a shared build VM) belongs to that one tenant: its agents are that tenant's members, and members of no other
-  tenant unless that tenant admits them explicitly. Nodes are named once per deployment.
+  tenant unless that tenant admits them explicitly. A node's name is unique within its tenant; two tenants may each
+  have a node of the same name, each with its own owner.
 - **Whoever enrols a node isn't its owner for that.** Enrolling one for a team needs a maintainer of the team, for a
   tenant an admin of it; who enrolled it is recorded. Admins transfer ownership (person to team, team to team), with
   an audit entry in every tenant concerned.
