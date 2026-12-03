@@ -46,35 +46,39 @@ enum CrashReports {
             options.enableAutoSessionTracking = false
             options.attachScreenshot = false
             options.attachViewHierarchy = false
-            options.beforeSend = { event in
-                // No user, and an address that names no one: given none, Sentry uses the connection's IP address and
-                // works out the sender's town from it, whatever sendDefaultPii says.
-                let nobody = User()
-                nobody.ipAddress = "0.0.0.0"
-                event.user = nobody
-                event.serverName = nil
-                event.request = nil
-                event.breadcrumbs = nil
-                event.message = nil
-                event.extra = nil
-                event.tags = nil
-                // An Objective-C exception's reason can describe the object it was given (a string's text); the
-                // exception's name and where it was thrown stay. Swift's own crash messages carry no data.
-                for exception in event.exceptions ?? [] where exception.mechanism?.type == "nsexception" {
-                    exception.value = ""
-                }
-                // Each library's path holds the app's per-install folder ID; its name and debug ID are enough.
-                for image in event.debugMeta ?? [] {
-                    image.codeFile = image.codeFile.map { ($0 as NSString).lastPathComponent }
-                }
-                // A hash that stays the same for this phone and app: it would tell one person's reports apart.
-                if var app = event.context?["app"] {
-                    app.removeValue(forKey: "device_app_hash")
-                    event.context?["app"] = app
-                }
-                return event
-            }
+            options.beforeSend = scrub
         }
+    }
+
+    /// What a report carries, cut down before it's sent. Sentry calls it on its own queue, so it's nonisolated: tied to
+    /// the main actor (the app's default), Swift stopped the app each time a report was sent (FLEETLAYER-IOS-3).
+    nonisolated private static func scrub(_ event: Event) -> Event? {
+        // No user, and an address that names no one: given none, Sentry uses the connection's IP address and
+        // works out the sender's town from it, whatever sendDefaultPii says.
+        let nobody = User()
+        nobody.ipAddress = "0.0.0.0"
+        event.user = nobody
+        event.serverName = nil
+        event.request = nil
+        event.breadcrumbs = nil
+        event.message = nil
+        event.extra = nil
+        event.tags = nil
+        // An Objective-C exception's reason can describe the object it was given (a string's text); the
+        // exception's name and where it was thrown stay. Swift's own crash messages carry no data.
+        for exception in event.exceptions ?? [] where exception.mechanism?.type == "nsexception" {
+            exception.value = ""
+        }
+        // Each library's path holds the app's per-install folder ID; its name and debug ID are enough.
+        for image in event.debugMeta ?? [] {
+            image.codeFile = image.codeFile.map { ($0 as NSString).lastPathComponent }
+        }
+        // A hash that stays the same for this phone and app: it would tell one person's reports apart.
+        if var app = event.context?["app"] {
+            app.removeValue(forKey: "device_app_hash")
+            event.context?["app"] = app
+        }
+        return event
     }
 
     #if DEBUG

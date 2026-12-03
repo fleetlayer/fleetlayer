@@ -52,13 +52,17 @@ jobs:
           load: true
           cache-from: type=gha,scope=fleetlayer-kmp
           cache-to: type=gha,scope=fleetlayer-kmp,mode=max
+      # Gradle's downloads, kept between runs: without them every run fetches everything from Maven Central, which
+      # answers a busy runner's address with HTTP 429. A change of versions starts from the last cache, not from nothing.
       - uses: actions/cache@v4
         with:
-          path: apps/mobile/.gradle-home/caches
+          path: |
+            apps/mobile/.gradle-home/caches
+            apps/mobile/.gradle-home/wrapper
           key: kmp-gradle-${{ hashFiles('apps/mobile/gradle/libs.versions.toml', 'apps/mobile/gradle/wrapper/gradle-wrapper.properties') }}
-      # Twice now, Gradle in the container couldn't resolve the Kotlin plugin from any repository while the Gradle
-      # download itself worked, and a re-run passed. A failed first try runs once more, refreshing what's cached and with
-      # --info, so the log says why (the lines naming what couldn't be fetched).
+          restore-keys: kmp-gradle-
+      # A failed first try runs once more, refreshing what's cached and with --info, so the log says why (the lines
+      # naming what couldn't be fetched). That's how the 429s above were found.
       - name: Shared tests (JVM, Android host)
         run: |
           kmp() { docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh "$@"; }
@@ -67,6 +71,11 @@ jobs:
             grep -iE "could not|refused|status code|timed out|unknown host" gradle-retry.log | head -20 || true; }
       - name: Android debug APK
         run: docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh android
+      # The container writes Gradle's files as root, some readable by root only, and the cache step then can't read
+      # them to save the cache ("Cannot open: Permission denied"): they become the runner's own first.
+      - name: Gradle's files back to the runner
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" apps/mobile/.gradle-home || true
 
   ios:
     runs-on: macos-15
